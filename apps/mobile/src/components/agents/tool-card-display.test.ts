@@ -20,10 +20,21 @@ import {
 
 import { getToolDisplay, type ToolDisplay, toolPartHasDetails } from './tool-card-display';
 import { getToolRowIcon } from './tool-row-icon';
+import { buildResultRowsModel, countResultRows } from './tool-list-model';
+import type * as ToolListModel from './tool-list-model';
 
 // tool-card-display imports the Lucide icon components; the pure project cannot
 // parse the Flow-sourced react-native runtime, so stub the module with distinct
 // sentinels and assert the exact icon each tool maps to.
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModel>();
+  return {
+    ...actual,
+    buildResultRowsModel: vi.fn(actual.buildResultRowsModel),
+    countResultRows: vi.fn(actual.countResultRows),
+  };
+});
+
 vi.mock('@/components/ui/icons', () => ({
   Cpu: 'Cpu',
   Eye: 'Eye',
@@ -521,6 +532,58 @@ describe('getToolDisplay badge rules', () => {
       getDisplay(makeToolPart('glob', completed({ pattern: 'src/**/*.ts' }, 'Found 1 file'))).badge
     ).toBeUndefined();
   });
+
+  it('counts glob and grep badges without building a result-rows model', () => {
+    vi.mocked(buildResultRowsModel).mockClear();
+    vi.mocked(countResultRows).mockClear();
+
+    expect(
+      getDisplay(makeToolPart('glob', completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts'))).badge
+    ).toBe('2 files');
+    expect(
+      getDisplay(makeToolPart('grep', completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2'))).badge
+    ).toBe('2 matches');
+
+    expect(buildResultRowsModel).not.toHaveBeenCalled();
+    expect(countResultRows).toHaveBeenCalledWith('a.ts\nb.ts', 'glob');
+    expect(countResultRows).toHaveBeenCalledWith('a.ts:1\nb.ts:2', 'grep');
+  });
+
+  it('skips result counting and the badge when badges are excluded', () => {
+    vi.mocked(countResultRows).mockClear();
+
+    const glob = getToolDisplay(
+      makeToolPart('glob', completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts')),
+      { includeBadge: false }
+    );
+    const grep = getToolDisplay(
+      makeToolPart('grep', completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2')),
+      { includeBadge: false }
+    );
+
+    expect(glob).toEqual({
+      title: 'glob',
+      subtitle: '**/*.ts',
+      badge: undefined,
+      translatable: true,
+    });
+    expect(grep).toEqual({ title: 'grep', subtitle: 'x', badge: undefined, translatable: true });
+    expect(countResultRows).not.toHaveBeenCalled();
+  });
+
+  it('skips the read badge when badges are excluded', () => {
+    const read = getToolDisplay(
+      makeToolPart('read', completed({ filePath: 'src/a.ts', offset: 10, limit: 20 })),
+      { includeBadge: false }
+    );
+
+    expect(read).toEqual({
+      title: 'read',
+      subtitle: 'a.ts',
+      badge: undefined,
+      translatable: true,
+    });
+  });
 });
 
 describe('getToolDisplay badge rules — live CLI shapes', () => {
@@ -742,6 +805,20 @@ describe('toolPartHasDetails', () => {
       true
     );
   });
+
+  it.each(['read', 'bash', 'mcp', 'unknown-tool'])(
+    'projects a %s part that arrived without an input or an output',
+    tool => {
+      const missing = JSON.parse('{"input":null,"output":null}') as {
+        input: Record<string, unknown>;
+        output: string;
+      };
+      const part = makeToolPart(tool, { ...completed(), ...missing });
+
+      expect(getToolDisplay(part).title).not.toBe('');
+      expect(toolPartHasDetails(part)).toBe(false);
+    }
+  );
 
   it('returns true when a completed part has an image attachment', () => {
     const part = makeToolPart('read', {

@@ -26,6 +26,10 @@ export const profileMetadataSchema = z.object({
   updatedAt: z.string(),
 });
 
+export const profileMetadataWithOwnerSchema = profileMetadataSchema.extend({
+  ownerType: profileOwnerTypeSchema,
+});
+
 export const profileSummarySchema = profileMetadataSchema.extend({
   varCount: z.number(),
   commandCount: z.number(),
@@ -38,6 +42,10 @@ export const profileSummarySchema = profileMetadataSchema.extend({
 
 export const profileSummaryWithOwnerSchema = profileSummarySchema.extend({
   ownerType: profileOwnerTypeSchema,
+});
+
+export const profileOverviewSchema = profileSummarySchema.extend({
+  lastUsedAt: z.iso.datetime().nullable(),
 });
 
 export const profileVarResponseSchema = z.object({
@@ -153,5 +161,12 @@ export const profileResponseWithOwnerSchema = profileResponseSchema.extend({
 export const combinedProfilesResultSchema = z.object({
   orgProfiles: z.array(profileSummaryWithOwnerSchema),
   personalProfiles: z.array(profileSummaryWithOwnerSchema),
+  effectiveDefaultId: z.uuid().nullable(),
+});
+
+/** Combined metadata-only profiles result for org context. */
+export const combinedProfileMetadataResultSchema = z.object({
+  orgProfiles: z.array(profileMetadataWithOwnerSchema),
+  personalProfiles: z.array(profileMetadataWithOwnerSchema),
   effectiveDefaultId: z.uuid().nullable(),
 });

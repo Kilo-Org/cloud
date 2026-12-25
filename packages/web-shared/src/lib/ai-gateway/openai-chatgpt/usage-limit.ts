@@ -1,4 +1,9 @@
 import * as z from 'zod';
+import {
+  UPSTREAM_CHATGPT_BUSINESS_USAGE_LIMIT_CODE,
+  UPSTREAM_CHATGPT_SHARING_LIMIT_CODES,
+  UPSTREAM_CHATGPT_USAGE_LIMIT_MARKERS,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-error-codes';
 
 /**
  * Detection for the ChatGPT plan usage limit.
@@ -27,13 +32,9 @@ import * as z from 'zod';
  */
 export const CHATGPT_USAGE_SETTINGS_URL = 'https://chatgpt.com/settings/usage';
 
-export const CHATGPT_BUSINESS_USAGE_LIMIT_CODE =
-  'subscription_sharing_workplace_individual_usage_limit_exceeded';
+export const CHATGPT_BUSINESS_USAGE_LIMIT_CODE = UPSTREAM_CHATGPT_BUSINESS_USAGE_LIMIT_CODE;
 
-export const ChatGptSharingLimitCodeSchema = z.enum([
-  'subscription_sharing_usage_limit_exceeded',
-  CHATGPT_BUSINESS_USAGE_LIMIT_CODE,
-]);
+export const ChatGptSharingLimitCodeSchema = z.enum(UPSTREAM_CHATGPT_SHARING_LIMIT_CODES);
 export type ChatGptSharingLimitCode = z.infer<typeof ChatGptSharingLimitCodeSchema>;
 
 /** The only status that carries a plan limit. */
@@ -46,11 +47,7 @@ const USAGE_LIMIT_STATUS = 429;
  * covers both the plan allowance and an app-specific weekly limit, which can be
  * exhausted while the plan still has allowance.
  */
-const USAGE_LIMIT_MARKERS = new Set<string>([
-  'usage_limit_reached',
-  'insufficient_quota',
-  ...ChatGptSharingLimitCodeSchema.options,
-]);
+const USAGE_LIMIT_MARKERS = new Set<string>(UPSTREAM_CHATGPT_USAGE_LIMIT_MARKERS);
 
 /**
  * How long a recorded limit stays visible when OpenAI reported no reset delay.

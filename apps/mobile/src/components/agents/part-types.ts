@@ -82,8 +82,9 @@ function withoutReasoningPartsOfMessage(message: StoredMessage): StoredMessage {
   if (cached !== undefined) {
     return cached;
   }
-  const parts = message.parts.filter(part => !isReasoningPart(part));
-  const derived = parts.length === message.parts.length ? message : { ...message, parts };
+  const derived = message.parts.some(part => isReasoningPart(part))
+    ? { ...message, parts: message.parts.filter(part => !isReasoningPart(part)) }
+    : message;
   withoutReasoningPartsMemo.set(message, derived);
   return derived;
 }
@@ -97,11 +98,19 @@ function withoutReasoningPartsOfMessage(message: StoredMessage): StoredMessage {
  * unchanged row keeps its identity while thinking is hidden.
  */
 export function withoutReasoningParts(messages: readonly StoredMessage[]): StoredMessage[] {
-  const next = messages.map(message => withoutReasoningPartsOfMessage(message));
-  const changed = next.some((message, index) => message !== messages[index]);
+  let next: StoredMessage[] | undefined = undefined;
+  let index = 0;
+  for (const message of messages) {
+    const derived = withoutReasoningPartsOfMessage(message);
+    if (derived !== message) {
+      next ??= [...messages];
+      next[index] = derived;
+    }
+    index += 1;
+  }
   // Hand back the input array itself when nothing was removed. Callers only
   // read the result, so widening the readonly view is safe.
-  return changed ? next : (messages as StoredMessage[]);
+  return next ?? (messages as StoredMessage[]);
 }
 
 export function isCompactionPart(part: Part): part is CompactionPart {

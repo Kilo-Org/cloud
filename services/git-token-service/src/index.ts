@@ -1224,7 +1224,8 @@ export class GitTokenRPCEntrypoint
       params.repo,
       repositoryId,
       token,
-      await this.egress.forInstallation(installation.installationId)
+      await this.egress.forInstallation(installation.installationId),
+      this.env.GITHUB_API_BASE_URL
     );
     if (failure) return { success: false, reason: failure };
     return {
@@ -1492,114 +1493,122 @@ export class GitTokenRPCEntrypoint
           if (claims.version === 2) {
             const repositoryId = claims.repositoryId;
             const integrationId = claims.integrationId;
-            return redeemLegacyGitHubCapability(params, claims, {
-              // A capability bound to a repository ID is always redeemed by that ID.
-              resolveAuth: params =>
-                repositoryId !== undefined && integrationId !== undefined
-                  ? this.#resolveRepositoryIdAuth({
-                      userId: params.userId,
-                      ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
-                      expectedIntegrationId: integrationId,
-                      repositoryId,
-                    })
-                  : this.#resolveCloudAgentAuthForRepo(params),
-              resolveUserAuth: params => this.#redeemPinnedUserAuthorization(params),
-              scopeUserToken: async ({
-                token,
-                owner,
-                repo,
-                installationId,
-                appType,
-                installationPermissions,
-                expectedRepositoryId,
-                expectedRepositoryNodeIds,
-                repository: probedRepository,
-              }) => {
-                try {
-                  let rawPermissions = installationPermissions;
-                  if (rawPermissions === undefined) {
-                    const lookup = await this.#findManagedInstallationWithLoginRepair({
-                      userId: claims.userId,
-                      accessPurpose: claims.accessPurpose ?? 'workflow',
-                      ...(claims.orgId !== undefined ? { orgId: claims.orgId } : {}),
-                      ...(claims.integrationId !== undefined
-                        ? { expectedIntegrationId: claims.integrationId }
-                        : {}),
-                      githubRepo: `${owner}/${repo}`,
+            return redeemLegacyGitHubCapability(
+              params,
+              claims,
+              {
+                // A capability bound to a repository ID is always redeemed by that ID.
+                resolveAuth: params =>
+                  repositoryId !== undefined && integrationId !== undefined
+                    ? this.#resolveRepositoryIdAuth({
+                        userId: params.userId,
+                        ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
+                        expectedIntegrationId: integrationId,
+                        repositoryId,
+                      })
+                    : this.#resolveCloudAgentAuthForRepo(params),
+                resolveUserAuth: params => this.#redeemPinnedUserAuthorization(params),
+                scopeUserToken: async ({
+                  token,
+                  owner,
+                  repo,
+                  installationId,
+                  appType,
+                  installationPermissions,
+                  expectedRepositoryId,
+                  expectedRepositoryNodeIds,
+                  repository: probedRepository,
+                }) => {
+                  try {
+                    let rawPermissions = installationPermissions;
+                    if (rawPermissions === undefined) {
+                      const lookup = await this.#findManagedInstallationWithLoginRepair({
+                        userId: claims.userId,
+                        accessPurpose: claims.accessPurpose ?? 'workflow',
+                        ...(claims.orgId !== undefined ? { orgId: claims.orgId } : {}),
+                        ...(claims.integrationId !== undefined
+                          ? { expectedIntegrationId: claims.integrationId }
+                          : {}),
+                        githubRepo: `${owner}/${repo}`,
+                      });
+                      rawPermissions = lookup.success ? lookup.permissions : null;
+                    }
+                    const permissions =
+                      narrowSessionRepositoryPermissions(rawPermissions) ??
+                      (await this.githubService.resolveSessionRepositoryPermissions(
+                        installationId,
+                        appType,
+                        rawPermissions
+                      ));
+                    const resources = new GitHubTaskResources(token, this.env, this.secretsCtx);
+                    let repositoryId: number;
+                    let repositoryNodeId: string;
+                    if (probedRepository) {
+                      repositoryId = probedRepository.id;
+                      repositoryNodeId = probedRepository.nodeId;
+                    } else {
+                      const repository = await resources.repository(owner, repo);
+                      repositoryId = repository.id;
+                      repositoryNodeId = repository.node_id;
+                    }
+                    if (
+                      expectedRepositoryId !== undefined &&
+                      repositoryId !== expectedRepositoryId
+                    ) {
+                      return { success: false, reason: 'repository_mismatch' };
+                    }
+                    if (expectedRepositoryNodeIds?.some(nodeId => nodeId !== repositoryNodeId)) {
+                      return { success: false, reason: 'repository_mismatch' };
+                    }
+                    const scopedToken = await resources.scopeUserToken({
+                      owner,
+                      repositoryIds: [repositoryId],
+                      permissions,
                     });
-                    rawPermissions = lookup.success ? lookup.permissions : null;
+                    return { success: true, token: scopedToken };
+                  } catch (error) {
+                    if (error instanceof GitHubRepositoryPermissionsUnavailableError) {
+                      return { success: false, reason: 'repository_permissions_unavailable' };
+                    }
+                    return {
+                      success: false,
+                      reason:
+                        error instanceof GitHubTaskResourceError
+                          ? error.reason
+                          : 'source_unavailable',
+                    };
                   }
-                  const permissions =
-                    narrowSessionRepositoryPermissions(rawPermissions) ??
-                    (await this.githubService.resolveSessionRepositoryPermissions(
-                      installationId,
-                      appType,
-                      rawPermissions
-                    ));
-                  const resources = new GitHubTaskResources(token, this.env, this.secretsCtx);
-                  let repositoryId: number;
-                  let repositoryNodeId: string;
-                  if (probedRepository) {
-                    repositoryId = probedRepository.id;
-                    repositoryNodeId = probedRepository.nodeId;
-                  } else {
-                    const repository = await resources.repository(owner, repo);
-                    repositoryId = repository.id;
-                    repositoryNodeId = repository.node_id;
+                },
+                verifyRepositoryNodeIds: async ({
+                  token,
+                  owner,
+                  repo,
+                  expectedRepositoryNodeIds,
+                  githubFetch,
+                }) => {
+                  try {
+                    const repository = await new GitHubTaskResources(
+                      token,
+                      this.env,
+                      this.secretsCtx,
+                      githubFetch
+                    ).repository(owner, repo);
+                    return expectedRepositoryNodeIds.every(nodeId => nodeId === repository.node_id)
+                      ? null
+                      : 'repository_mismatch';
+                  } catch (error) {
+                    return error instanceof GitHubTaskResourceError &&
+                      error.reason === 'repository_mismatch'
+                      ? 'repository_mismatch'
+                      : 'source_unavailable';
                   }
-                  if (expectedRepositoryId !== undefined && repositoryId !== expectedRepositoryId) {
-                    return { success: false, reason: 'repository_mismatch' };
-                  }
-                  if (expectedRepositoryNodeIds?.some(nodeId => nodeId !== repositoryNodeId)) {
-                    return { success: false, reason: 'repository_mismatch' };
-                  }
-                  const scopedToken = await resources.scopeUserToken({
-                    owner,
-                    repositoryIds: [repositoryId],
-                    permissions,
-                  });
-                  return { success: true, token: scopedToken };
-                } catch (error) {
-                  if (error instanceof GitHubRepositoryPermissionsUnavailableError) {
-                    return { success: false, reason: 'repository_permissions_unavailable' };
-                  }
-                  return {
-                    success: false,
-                    reason:
-                      error instanceof GitHubTaskResourceError
-                        ? error.reason
-                        : 'source_unavailable',
-                  };
-                }
+                },
+                installationFetch: installationId => this.egress.forInstallation(installationId),
+                matchesIdentity: (identity, auth) => this.#matchesSessionIdentity(identity, auth),
+                formatAuthorization: (url, token) => this.#formatUpstreamAuthorization(url, token),
               },
-              verifyRepositoryNodeIds: async ({
-                token,
-                owner,
-                repo,
-                expectedRepositoryNodeIds,
-                githubFetch,
-              }) => {
-                try {
-                  const repository = await new GitHubTaskResources(
-                    token,
-                    this.env,
-                    this.secretsCtx,
-                    githubFetch
-                  ).repository(owner, repo);
-                  return expectedRepositoryNodeIds.every(nodeId => nodeId === repository.node_id)
-                    ? null
-                    : 'repository_mismatch';
-                } catch (error) {
-                  return error instanceof GitHubTaskResourceError &&
-                    error.reason === 'repository_mismatch'
-                    ? 'repository_mismatch'
-                    : 'source_unavailable';
-                }
-              },
-              installationFetch: installationId => this.egress.forInstallation(installationId),
-              matchesIdentity: (identity, auth) => this.#matchesSessionIdentity(identity, auth),
-              formatAuthorization: (url, token) => this.#formatUpstreamAuthorization(url, token),
-            });
+              this.env.GITHUB_API_BASE_URL
+            );
           }
 
           // Validate the URL before evaluating the task request.

@@ -61,7 +61,18 @@ vi.mock('expo-crypto', () => ({
   randomUUID: () => 'not-used',
 }));
 
-vi.mock('@/lib/query/schedule-cache-maintenance', () => ({ scheduleCacheMaintenance: vi.fn() }));
+const maintenanceMocks = vi.hoisted(() => ({
+  scheduleCacheMaintenance: vi.fn(),
+  reconcileFirstPage: vi.fn(),
+}));
+
+vi.mock('@/lib/query/schedule-cache-maintenance', () => ({
+  scheduleCacheMaintenance: maintenanceMocks.scheduleCacheMaintenance,
+}));
+
+vi.mock('@/lib/query/infinite-retention', () => ({
+  reconcileFirstPage: maintenanceMocks.reconcileFirstPage,
+}));
 
 vi.mock('@/lib/operation-key', async importOriginal => {
   const actual = await importOriginal<typeof OperationKeyModule>();
@@ -115,9 +126,7 @@ vi.mock('@tanstack/react-query', () => ({
     return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false };
   },
   useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) => {
-      invalidateQueriesMock(...args);
-    },
+    invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
     getQueryData: (...args: unknown[]) => getQueryDataMock(...args),
     setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
     cancelQueries: (...args: unknown[]) => cancelQueriesMock(...args),
@@ -128,10 +137,18 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getConfig: { queryKey: () => ['securityAgent', 'getConfig'] } },
+    securityAgent: {
+      getConfig: { queryKey: () => ['securityAgent', 'getConfig'] },
+      getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
+      listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
+    },
     organizations: {
       securityAgent: {
         getConfig: { queryKey: () => ['organizations', 'securityAgent', 'getConfig'] },
+        getDashboardStats: {
+          queryKey: () => ['organizations', 'securityAgent', 'getDashboardStats'],
+        },
+        listFindings: { queryKey: () => ['organizations', 'securityAgent', 'listFindings'] },
       },
     },
   }),
@@ -203,6 +220,14 @@ function trialRejection(): Error {
   return Object.assign(new Error(ORGANIZATION_TRIAL_EXPIRED_MESSAGE), {
     data: { code: 'FORBIDDEN' },
   });
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>(_resolve => {
+    resolve = _resolve;
+  });
+  return { promise, resolve };
 }
 
 describe('useTriggerSecuritySync (P1-A-08e wiring)', () => {
@@ -501,6 +526,77 @@ describe('useSaveSecurityAgentConfig (expectedRevision)', () => {
       expect.objectContaining({ expectedRevision: null })
     );
   });
+});
+
+describe('useSaveSecurityAgentConfig (cache invalidations)', () => {
+  beforeEach(() => {
+    lastCapturedOptions = null;
+    invalidateQueriesMock.mockReset();
+    maintenanceMocks.scheduleCacheMaintenance.mockReset();
+    maintenanceMocks.reconcileFirstPage.mockReset();
+    maintenanceMocks.scheduleCacheMaintenance.mockImplementation((run: () => void) => {
+      run();
+    });
+  });
+
+  afterEach(() => {
+    invalidateQueriesMock.mockReset();
+    maintenanceMocks.scheduleCacheMaintenance.mockReset();
+    maintenanceMocks.reconcileFirstPage.mockReset();
+  });
+
+  it.each([
+    {
+      label: 'personal',
+      scope: 'personal',
+      configKey: ['securityAgent', 'getConfig'],
+      statsKey: ['securityAgent', 'getDashboardStats'],
+      findingsKey: ['securityAgent', 'listFindings'],
+    },
+    {
+      label: 'organization',
+      scope: ORG_ID,
+      configKey: ['organizations', 'securityAgent', 'getConfig'],
+      statsKey: ['organizations', 'securityAgent', 'getDashboardStats'],
+      findingsKey: ['organizations', 'securityAgent', 'listFindings'],
+    },
+  ])(
+    'starts config and dashboard stats invalidations concurrently for $label before reconciling findings',
+    async ({ scope, configKey, statsKey, findingsKey }) => {
+      const configDeferred = deferred();
+      const statsDeferred = deferred();
+      invalidateQueriesMock.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
+        if (JSON.stringify(queryKey) === JSON.stringify(configKey)) {
+          return configDeferred.promise;
+        }
+        if (JSON.stringify(queryKey) === JSON.stringify(statsKey)) {
+          return statsDeferred.promise;
+        }
+        throw new Error(`Unexpected query key: ${JSON.stringify(queryKey)}`);
+      });
+
+      useSaveSecurityAgentConfig(scope);
+      const settled = lastCapturedOptions?.onSettled?.();
+
+      expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: configKey });
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: statsKey });
+      expect(maintenanceMocks.scheduleCacheMaintenance).not.toHaveBeenCalled();
+
+      configDeferred.resolve();
+      await Promise.resolve();
+      expect(maintenanceMocks.scheduleCacheMaintenance).not.toHaveBeenCalled();
+
+      statsDeferred.resolve();
+      await settled;
+
+      expect(maintenanceMocks.scheduleCacheMaintenance).toHaveBeenCalledTimes(1);
+      expect(maintenanceMocks.reconcileFirstPage).toHaveBeenCalledWith(
+        expect.objectContaining({ invalidateQueries: expect.any(Function) }),
+        findingsKey
+      );
+    }
+  );
 });
 
 describe('useSaveSecurityAgentConfig (generation guard + scope)', () => {
@@ -1012,6 +1108,19 @@ describe('ledger marker copy per surface', () => {
       expect(isSecuritySyncRetryable(mapped)).toBe(false);
       expect(securityRetainsOperationKey(mapped)).toBe(false);
     }
+  });
+
+  it('maps a repository outside the integration onto the repository-access copy', () => {
+    const rejection = Object.assign(new Error('Repository not found in your GitHub integration'), {
+      data: { code: 'FORBIDDEN', upstreamCode: 'security_github_repository_not_found' },
+    });
+    const mapped = mapSecuritySyncOperationError(rejection);
+    expect(mapped.message).toBe(
+      'Repository is no longer available to GitHub App. Refresh repository access, then retry.'
+    );
+    expect(securitySyncPreconditionFor(mapped)).toBe('repositoryNotFound');
+    expect(isSecuritySyncRetryable(mapped)).toBe(false);
+    expect(securityRetainsOperationKey(mapped)).toBe(false);
   });
 
   it('finds the precondition on a server-shaped error too', () => {

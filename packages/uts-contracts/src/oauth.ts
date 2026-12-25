@@ -1,6 +1,11 @@
-import { EVENT_SERVICE_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  EVENT_SERVICE_PRODUCTION_ORIGIN,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  STS_GIT_TOKEN_SERVICE_AUDIENCE,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
   LATENCY_INGEST_AUDIENCE,
@@ -101,6 +106,8 @@ export function resourceOfAudience(audience: string): string {
 const DEVELOPMENT_ISSUER = new URL(UTS_ENDPOINTS.development.issuer);
 /** Local AI Attribution Worker dev origin, on the loopback host the development issuer uses. */
 const AI_ATTRIBUTION_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8787`;
+/** Local git-token-service dev origin, on the loopback host the development issuer uses. */
+const GIT_TOKEN_SERVICE_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8802`;
 
 /**
  * The HTTPS resource origins each environment accepts as RFC 8707 resource indicators, and the
@@ -136,14 +143,14 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
     'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
     'https://ai-attribution.kiloapps.io': AI_ATTRIBUTION_AUDIENCE,
-    'https://session-sync.kiloapps.io': 'session-sync',
+    [SESSION_SYNC_PRODUCTION_ORIGIN]: 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
     [EVENT_SERVICE_PRODUCTION_ORIGIN]: 'event-service',
     [LATENCY_INGEST_PRODUCTION_ORIGIN]: LATENCY_INGEST_AUDIENCE,
     'https://chat.kiloapps.io': 'kilo-chat',
     'https://ingest.kilosessions.ai': 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
-    'https://git-token-service.kilosessions.ai': 'git-token-service',
+    [GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
     'https://pages.kiloapps.io': 'pages',
@@ -165,7 +172,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8808': 'kilo-chat',
     'http://localhost:8821': 'session-ingest',
     'http://localhost:8818': 'user-data-export',
-    'http://localhost:8802': 'git-token-service',
+    [GIT_TOKEN_SERVICE_DEVELOPMENT_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     'http://localhost:8794': 'cloud-agent-next',
     'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
     'http://localhost:8825': 'sts',

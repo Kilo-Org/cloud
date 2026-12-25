@@ -1,5 +1,7 @@
 import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
-import { isIpAddress, isPublicIp } from './providers/ip-address';
+import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
+import { bareIpLiteral } from '@kilocode/web-shared/lib/http/ip-literal';
+import { isPublicIp } from './providers/ip-address';
 
 /**
  * The one maximum for a request header value that the gateway keeps, shared with
@@ -38,11 +40,6 @@ export function boundedMetadataValue(value: string | null): string | null {
  * value that is not a public IP literal records no address.
  */
 export function clientIpLiteral(forwardedFor: string | null): string | null {
-  const firstHop = forwardedFor?.split(',')[0]?.trim();
-  if (!firstHop) return null;
-  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(firstHop);
-  const ipv4WithPort = /^([^:]+):\d+$/.exec(firstHop);
-  const candidate = bracketed?.[1] ?? ipv4WithPort?.[1] ?? firstHop;
-  if (candidate.includes('%')) return null;
-  return isIpAddress(candidate) && isPublicIp(candidate) ? candidate : null;
+  const literal = bareIpLiteral(firstForwardedHop(forwardedFor) ?? undefined);
+  return literal !== undefined && isPublicIp(literal) ? literal : null;
 }

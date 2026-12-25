@@ -76,7 +76,7 @@ import {
   getSummariesForRuns,
   getRoutingCaseResultsForEntries,
   insertRun,
-  MAX_RUNNING_RUNS_PER_QUEUE,
+  MAX_RUNNING_RUNS_PER_USER_QUEUE,
   listPendingCurrentProfiles,
   listReadyCurrentProfilesForEntries,
   listStaleRunningDeciderRuns,
@@ -212,6 +212,7 @@ import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { fetchBenchmarkUserToken, type BenchmarkTokenAudience } from './benchmark-token';
 import {
   PLATFORM_SUBSCRIPTION_OWNER,
+  readPlatformSubscriptionPublishHold,
   servingSubscriptionSnapshot,
   snapshotPairs,
   syncSubscriptionSnapshot,
@@ -1213,7 +1214,7 @@ export class NoEntriesClaimedError extends Error {
 
 /**
  * Thrown when a decider queue refuses a new run because one of its runs is still
- * starting or it already holds MAX_RUNNING_RUNS_PER_QUEUE runs. The claims are
+ * starting or it already holds its queue's active-run cap. The claims are
  * released; the next drain retries.
  */
 export class QueueRunNotAdmittedError extends Error {
@@ -1594,9 +1595,11 @@ function logQueueDrainSkipped(
 /**
  * Why a queue drain started no run. `active_run` means the queue's slot is
  * taken and the new work waits for it; `nothing_pending` means the queue holds
- * nothing to claim, so it waits for a registration, not for a run to end.
+ * nothing to claim, so it waits for a registration, not for a run to end;
+ * `publish_held` means pending candidates cannot become publishable from this
+ * drain because a moved alias still has an unready replacement pair outside it.
  */
-export type DrainSkipReason = 'active_run' | 'nothing_pending';
+export type DrainSkipReason = 'active_run' | 'nothing_pending' | 'publish_held';
 
 export async function drainQueue(
   env: Env,
@@ -1664,7 +1667,7 @@ export async function drainQueue(
   // copies and chunk creation) stays serial. insertRun enforces this atomically;
   // this read skips the claim and catalog work while the queue cannot admit a run.
   const occupancy = await getQueueRunOccupancy(env.BENCH_DB, router, queue);
-  if (queueRunAdmissionBlocked(occupancy)) {
+  if (queueRunAdmissionBlocked(occupancy, queue)) {
     options.skipped?.push('active_run');
     logQueueDrainSkipped(router, queue, occupancy);
     return null;
@@ -1723,6 +1726,33 @@ export async function drainQueue(
     model: row.model,
     variant: variantFromStorage(row.variant),
   }));
+
+  // Eligibility gate: a moved platform alias holds the whole table publish until its new
+  // target is fully ready. When an unready replacement pair is outside this drain's
+  // claimable work (a settled failed variant, or an unresolved alias), no run this drain
+  // starts can publish, so don't spend on one; operator requeue/retry clears the hold.
+  const publishHold = await readPlatformSubscriptionPublishHold(
+    env.BENCH_DB,
+    config,
+    [...remeasures, ...available].map(row => ({
+      model: row.model,
+      variant: variantFromStorage(row.variant),
+    }))
+  );
+  if (publishHold !== null) {
+    options.skipped?.push('publish_held');
+    console.log(
+      JSON.stringify({
+        event: 'benchmark_queue_drain_skipped_publish_held',
+        router,
+        queue,
+        model: publishHold.model,
+        reason: publishHold.reason,
+        pendingPairs: publishHold.pendingPairs,
+      })
+    );
+    return null;
+  }
 
   try {
     const result = await startRun(env, 'decider', {
@@ -2094,7 +2124,7 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
     if (!(await keepLease())) return;
     for (const runId of await listSettledSchedulerRuns(
       env.BENCH_DB,
-      REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_QUEUE
+      REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_USER_QUEUE
     )) {
       if (!(await keepLease())) return;
       await settleScheduledRun(env, runId, ctx);

@@ -13,6 +13,7 @@ import { createLiveSession } from './attempt.test-helpers';
 import { MAX_RECONNECT_ATTEMPTS } from './backoff';
 import { live } from './live';
 import { closeSession, resumeSshSessions, retrySession } from './manager';
+import { enqueueSshClear } from './native-teardown';
 import { patchSession, sessionById, writeSession } from './session-store';
 
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
@@ -28,6 +29,8 @@ const state = vi.hoisted(() => ({
   closeShell: vi.fn(),
   connect: vi.fn(),
   connectVia: vi.fn(),
+  parsePrivateKey: vi.fn(),
+  errorCode: 'ChannelClosed',
   getHost: vi.fn<(db: unknown, id: string) => SshHost | null>(),
   openShell: vi.fn(),
   access: vi.fn(),
@@ -67,7 +70,7 @@ vi.mock('./biometric', async importOriginal => {
   return { ...original, requireKeyAccess: state.access };
 });
 vi.mock('../native', () => ({
-  nativeErrorCode: () => 'ChannelClosed',
+  nativeErrorCode: () => state.errorCode,
   sshPackage: () =>
     Promise.resolve({
       disconnect: state.disconnect,
@@ -75,7 +78,7 @@ vi.mock('../native', () => ({
       connect: state.connect,
       connectVia: state.connectVia,
       openShell: state.openShell,
-      parsePrivateKey: vi.fn(),
+      parsePrivateKey: state.parsePrivateKey,
     }),
 }));
 
@@ -83,6 +86,7 @@ let entry = createLiveSession(state.host);
 beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
+  state.errorCode = 'ChannelClosed';
   state.app.currentState = 'active';
   state.app.addEventListener.mockImplementation(() => ({ remove: state.remove }));
   live.clear();
@@ -108,6 +112,175 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+function tick(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+}
+
+it('waits for active and follow-up SSH clears before authenticating or connecting', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  const first = Promise.withResolvers<undefined>();
+  const second = Promise.withResolvers<undefined>();
+  let firstClear: Promise<void> | null = null;
+  let secondClear: Promise<void> | null = null;
+  let pending: Promise<void> | null = null;
+  try {
+    firstClear = enqueueSshClear(() => first.promise);
+    pending = attempt(entry);
+    await vi.waitFor(() => {
+      expect(sessionById('app')?.phase).toEqual({ kind: 'connecting', attempt: 11 });
+    });
+    await tick();
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+
+    secondClear = enqueueSshClear(() => second.promise);
+    first.resolve(undefined);
+    await tick();
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+
+    second.resolve(undefined);
+    await pending;
+    expect(state.access).toHaveBeenCalledTimes(1);
+    expect(state.connect).toHaveBeenCalledTimes(1);
+    expect(sessionById('app')?.phase.kind).toBe('connected');
+  } finally {
+    first.resolve(undefined);
+    second.resolve(undefined);
+    if (firstClear !== null) {
+      await firstClear;
+    }
+    if (secondClear !== null) {
+      await secondClear;
+    }
+    if (pending !== null) {
+      await pending;
+    }
+  }
+});
+
+it('halts a connecting attempt when sign-out starts during the SSH clear barrier', async () => {
+  const gate = Promise.withResolvers<undefined>();
+  let clear: Promise<void> | null = null;
+  let pending: Promise<void> | null = null;
+  try {
+    clear = enqueueSshClear(() => gate.promise);
+    pending = attempt(entry);
+    await vi.waitFor(() => {
+      expect(sessionById('app')?.phase).toEqual({ kind: 'connecting', attempt: 11 });
+    });
+    await tick();
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+
+    setSignOutActive(true);
+    gate.resolve(undefined);
+    await pending;
+
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+    expect(entry.connecting).toBe(false);
+    expect(entry.attemptAbort).toBeNull();
+    expect(entry.timer).toBeNull();
+    expect(sessionById('app')?.phase).toEqual({
+      kind: 'closed',
+      reason: 'disconnected',
+      retryable: true,
+    });
+    await vi.waitFor(() => {
+      expect(state.disconnect.mock.calls.map(call => call[0])).toEqual([
+        'target',
+        'inner',
+        'outer',
+      ]);
+    });
+  } finally {
+    setSignOutActive(false);
+    gate.resolve(undefined);
+    if (clear !== null) {
+      await clear;
+    }
+    if (pending !== null) {
+      await pending;
+    }
+  }
+});
+
+it.each(['close', 'failure'] as const)(
+  'halts a connecting attempt when the session is %s while awaiting the SSH clear barrier',
+  async ending => {
+    entry.nativeSessionId = null;
+    entry.jumpSessionIds = [];
+    const gate = Promise.withResolvers<undefined>();
+    let clear: Promise<void> | null = null;
+    let pending: Promise<void> | null = null;
+    try {
+      clear = enqueueSshClear(() => gate.promise);
+      pending = attempt(entry);
+      await vi.waitFor(() => {
+        expect(sessionById('app')?.phase).toEqual({ kind: 'connecting', attempt: 11 });
+      });
+      await tick();
+      if (ending === 'close') {
+        await closeSession(entry.id);
+      } else {
+        fail(entry, 'user');
+      }
+      gate.resolve(undefined);
+      await pending;
+
+      expect(state.access).not.toHaveBeenCalled();
+      expect(state.connect).not.toHaveBeenCalled();
+      expect(entry.connecting).toBe(false);
+      expect(entry.attemptAbort).toBeNull();
+      if (ending === 'close') {
+        expect(sessionById('app')).toBeNull();
+      } else {
+        expect(sessionById('app')?.phase).toEqual({
+          kind: 'closed',
+          reason: 'user',
+          retryable: false,
+        });
+      }
+    } finally {
+      gate.resolve(undefined);
+      if (clear !== null) {
+        await clear;
+      }
+      if (pending !== null) {
+        await pending;
+      }
+    }
+  }
+);
+
+it('does not queue an auto-attach command when the stored tmux name contains control characters', async () => {
+  const unsafeHost = { ...state.host, tmuxAttach: true, tmuxSessionName: 'work\u0003session' };
+  state.getHost.mockReturnValue(unsafeHost);
+  entry = createLiveSession(unsafeHost);
+  live.set(entry.id, entry);
+
+  await attempt(entry);
+
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+  expect(sessionById('app')?.pendingCommand).toBeNull();
+});
+
+it('queues a quoted auto-attach command for a printable tmux session name', async () => {
+  const safeHost = { ...state.host, tmuxAttach: true, tmuxSessionName: "my 'work' café" };
+  state.getHost.mockReturnValue(safeHost);
+  entry = createLiveSession(safeHost);
+  live.set(entry.id, entry);
+
+  await attempt(entry);
+
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+  expect(sessionById('app')?.pendingCommand).toBe("tmux new -A -s 'my '\\''work'\\'' café'\r");
 });
 
 it('starts a requested retry immediately and clears the pending backoff timer', async () => {
@@ -486,4 +659,79 @@ it('reports a failed reconnect when the last retry ends with a session disconnec
   });
   expect(entry.reconnecting).toBe(false);
   expect(sessionById('app')?.phase.kind).toBe('closed');
+});
+
+it('connects with a key without parsing it synchronously on the JS thread', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+
+  await attempt(entry);
+
+  expect(state.parsePrivateKey).not.toHaveBeenCalled();
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      auth: { type: 'key', privateKeyOpenssh: 'key', passphrase: undefined },
+    })
+  );
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+});
+
+it('asks for a first passphrase without marking it failed when the native connect rejects', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  state.errorCode = 'WrongPassphrase';
+  state.connect.mockRejectedValueOnce(new Error('wrong passphrase'));
+
+  await attempt(entry);
+
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: false });
+  expect(state.parsePrivateKey).not.toHaveBeenCalled();
+});
+
+it('marks a supplied passphrase as failed when the native connect rejects it', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  entry.passphrase = 'secret';
+  entry.reconnecting = true;
+  state.errorCode = 'WrongPassphrase';
+  state.connect.mockRejectedValueOnce(new Error('wrong passphrase'));
+
+  await attempt(entry);
+
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      auth: { type: 'key', privateKeyOpenssh: 'key', passphrase: 'secret' },
+    })
+  );
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: true });
+  expect(entry.reconnecting).toBe(false);
+  expect(vi.mocked(captureEvent)).toHaveBeenCalledWith(SSH_RECONNECT_EVENT, {
+    outcome: 'requires_input',
+  });
+});
+
+it('keeps WrongPassphrase failed by default when no passphrase attempt is reported', () => {
+  fail(entry, 'WrongPassphrase');
+
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: true });
+});
+
+it('abandons opened hops and closes with the mapped reason on a non-passphrase key error', async () => {
+  const target: SshHost = { ...state.host, jumpHostId: 'jump' };
+  const jump: SshHost = { ...state.host, id: 'jump', hostname: 'jump.test' };
+  state.getHost.mockImplementation((_db, id) => (id === 'jump' ? jump : target));
+  state.errorCode = 'KeyParse';
+  state.connect.mockResolvedValue('hop');
+  state.connectVia.mockRejectedValueOnce(new Error('key parse failed'));
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+
+  await attempt(entry);
+
+  expect(state.disconnect).toHaveBeenCalledWith('hop');
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'KeyParse',
+    retryable: false,
+  });
 });

@@ -6,6 +6,13 @@ import {
   isKnownPlatform,
   isVersionBelow,
 } from '@kilocode/app-shared/app-version';
+import {
+  LATENCY_INGEST_PATH,
+  LatencyBatchSchema,
+  MAX_BATCH_SAMPLES,
+  MAX_PAYLOAD_BYTES,
+} from '@kilocode/app-shared/observability';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -17,13 +24,8 @@ import {
   userBearerFamily,
   type UserBearerEnv,
 } from '@kilocode/worker-uts-auth';
-import * as z from 'zod';
-
-/** Reject a request whose raw body is larger than this before parsing it. */
-export const MAX_PAYLOAD_BYTES = 64 * 1024;
-
-/** Reject a batch with more samples than this. */
-export const MAX_BATCH_SAMPLES = 50;
+import { LatencyIngestSecretConfigError } from './secrets.js';
+export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES } from '@kilocode/app-shared/observability';
 
 /**
  * Reject a version header longer than this. Store builds report versions such
@@ -38,29 +40,13 @@ const UNKNOWN_PLATFORM = 'unknown';
 /** Prefix of the limiter key, so the edge-client bucket is never confusable. */
 const CLIENT_KEY_PREFIX = 'client:';
 
-/** The only route this handler serves. */
-const INGEST_ROUTE = '/v1/latency';
-
 /**
- * Route value for a request that did not match `INGEST_ROUTE`. The duration
+ * Route value for a request that did not match `LATENCY_INGEST_PATH`. The duration
  * line logs this fixed value rather than the requested pathname, because an
  * unauthenticated caller controls the pathname and would otherwise place
  * arbitrary text in the line.
  */
 const UNMATCHED_ROUTE = 'unmatched';
-
-const LatencySampleSchema = z
-  .object({
-    requestId: z.string(),
-    procedures: z.array(z.string()),
-    ttfbMs: z.number(),
-    totalMs: z.number(),
-    status: z.number(),
-    ok: z.boolean(),
-  })
-  .strict();
-
-const LatencyBatchSchema = z.object({ samples: z.array(LatencySampleSchema) }).strict();
 
 /**
  * The one user route: one telemetry batch. The token is a session-bound UTS access token; a
@@ -151,7 +137,7 @@ function logIngestDuration(
   dimensions: ClientDimensions | null
 ): void {
   deps.log({
-    route: url.pathname === INGEST_ROUTE ? INGEST_ROUTE : UNMATCHED_ROUTE,
+    route: url.pathname === LATENCY_INGEST_PATH ? LATENCY_INGEST_PATH : UNMATCHED_ROUTE,
     method: request.method,
     status,
     durationMs: Date.now() - startedAt,
@@ -174,6 +160,39 @@ function errorResponse(status: number): Response {
  */
 function clientKey(request: Request): string {
   return `${CLIENT_KEY_PREFIX}${request.headers.get('cf-connecting-ip') ?? 'unknown'}`;
+}
+
+/**
+ * Attribute a failed legacy signing-secret read with bounded fields only: the secret
+ * name, the error class, and for a typed STS refusal its reason, retryability, and
+ * code. Raw error messages and secret values never reach the log.
+ */
+function logSecretReadError(deps: LatencyIngestDeps, error: unknown): void {
+  if (error instanceof SecretUnavailableError) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'SecretUnavailableError',
+      secretReason: error.reason,
+      retryable: error.retryable,
+      errorCode: error.code,
+    });
+    return;
+  }
+  if (error instanceof LatencyIngestSecretConfigError) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'LatencyIngestSecretConfigError',
+      secretReason: error.reason,
+    });
+    return;
+  }
+  deps.log({
+    type: 'secret_read_error',
+    secret: 'NEXTAUTH_SECRET',
+    errorClass: error instanceof Error ? error.name : typeof error,
+  });
 }
 
 /**
@@ -200,8 +219,21 @@ async function authenticateBearer(
     }
     return 401;
   }
-  const secret = await deps.readNextAuthSecret();
-  if (secret === undefined || secret.length === 0) return 503;
+  let secret: string | undefined;
+  try {
+    secret = await deps.readNextAuthSecret();
+  } catch (error) {
+    logSecretReadError(deps, error);
+    return 503;
+  }
+  if (secret === undefined || secret.length === 0) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: secret === undefined ? 'MissingSecret' : 'EmptySecret',
+    });
+    return 503;
+  }
   try {
     await verifyKiloTokenForResource(token, secret, {
       audience: KILO_API_AUDIENCE,
@@ -236,7 +268,7 @@ async function routeLatencyIngest(
   url: URL,
   deps: LatencyIngestDeps
 ): Promise<RouteResult> {
-  if (request.method !== 'POST' || url.pathname !== INGEST_ROUTE) {
+  if (request.method !== 'POST' || url.pathname !== LATENCY_INGEST_PATH) {
     return { response: errorResponse(404), dimensions: null };
   }
 

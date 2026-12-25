@@ -55,7 +55,10 @@ export function keepPreviousDataForQueryKey<TQueryData>(
  * access denial is not a server fault) instead of reporting every failure the
  * same way.
  */
-export function useAgentProfileList(organizationId?: string) {
+export function useAgentProfileList(
+  organizationId?: string,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
   const trpc = useTRPC();
   const isOrganization = organizationId !== undefined;
 
@@ -66,7 +69,7 @@ export function useAgentProfileList(organizationId?: string) {
 
   const personal = useQuery({
     ...personalOptions,
-    enabled: !isOrganization,
+    enabled: enabled && !isOrganization,
     placeholderData: keepPreviousDataForQueryKey(personalOptions.queryKey),
     networkMode: 'always',
     // `networkMode: 'always'` also disables the derived reconnect refetch
@@ -78,7 +81,7 @@ export function useAgentProfileList(organizationId?: string) {
   });
   const combined = useQuery({
     ...combinedOptions,
-    enabled: isOrganization,
+    enabled: enabled && isOrganization,
     placeholderData: keepPreviousDataForQueryKey(combinedOptions.queryKey),
     networkMode: 'always',
     refetchOnReconnect: 'always',
@@ -106,6 +109,43 @@ export function useAgentProfileList(organizationId?: string) {
       ? (combined.data?.effectiveDefaultId ?? null)
       : (personal.data?.find(profile => profile.isDefault)?.id ?? null),
     isLoading: query.isPending,
+    isError: query.isError,
+    error: query.error,
+    isRefetching: query.isRefetching,
+    refetch: query.refetch,
+  };
+}
+
+/**
+ * List profile metadata for the active scope without collection counts.
+ *
+ * Personal context reads `listMetadata` with `{}`; organization context reads
+ * `listMetadata` with `{ organizationId }`, so the picker fetches only the
+ * scope it renders instead of the combined org and personal summaries.
+ * `enabled` keeps the read idle until the caller's flow opens.
+ *
+ * `placeholderData` keeps rows across a same-key refetch and drops the previous
+ * scope's rows the moment the organization changes. `networkMode: 'always'`
+ * plus an explicit `refetchOnReconnect` match the other profile reads, and
+ * `isLoading` stays false while the read is disabled even though React Query
+ * reports a disabled pending query as pending.
+ */
+export function useAgentProfileMetadataList(organizationId?: string, enabled = true) {
+  const trpc = useTRPC();
+  const options = trpc.agentProfiles.listMetadata.queryOptions(
+    organizationId === undefined ? {} : { organizationId }
+  );
+  const query = useQuery({
+    ...options,
+    enabled,
+    placeholderData: keepPreviousDataForQueryKey(options.queryKey),
+    networkMode: 'always',
+    refetchOnReconnect: 'always',
+  });
+
+  return {
+    profiles: query.data ?? [],
+    isLoading: enabled && query.isPending,
     isError: query.isError,
     error: query.error,
     isRefetching: query.isRefetching,

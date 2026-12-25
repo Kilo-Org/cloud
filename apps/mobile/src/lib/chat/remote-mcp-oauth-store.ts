@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { REMOTE_MCP_OAUTH_KEY } from '@/lib/storage-keys';
 
@@ -86,16 +87,16 @@ export async function readRemoteMcpOAuth(
 
 /**
  * Merges fields into this server's state. State saved for another URL is
- * replaced. The epoch check, the read and the write run in one synchronous
- * step after the disk read, so neither a concurrent write nor a sign-out can
- * land between them.
+ * replaced. The auth-transition check, the read and the write run in one
+ * synchronous step after the disk read, so neither a concurrent write nor a
+ * sign-out can land between them.
  */
 export async function writeRemoteMcpOAuth(
   owner: { readonly id: string; readonly url: string; readonly epoch: number },
   patch: Omit<Partial<RemoteMcpOAuthState>, 'url'>
 ): Promise<void> {
   await store.whenLoaded();
-  if (!isCurrentAuthEpoch(owner.epoch)) {
+  if (!isCurrentAuthEpoch(owner.epoch) || isSignOutActive()) {
     return;
   }
   const { id, url } = owner;

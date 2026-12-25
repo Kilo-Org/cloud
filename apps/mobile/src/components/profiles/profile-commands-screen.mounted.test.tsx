@@ -35,6 +35,7 @@ type RenderedQueryError = {
 const h = vi.hoisted(() => ({
   error: vi.fn(),
   connectivity: 'online' as string,
+  fieldRenders: new Map<string, number>(),
   query: {
     data: undefined as TestCommands | undefined,
     error: undefined as unknown,
@@ -98,7 +99,13 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', async () => {
   const { createElement, useRef } = await import('react');
   return {
-    FormField: (props: { defaultValue?: string; onChangeText?: (value: string) => void }) => {
+    FormField: (props: {
+      label?: string;
+      defaultValue?: string;
+      onChangeText?: (value: string) => void;
+    }) => {
+      const label = props.label ?? '';
+      h.fieldRenders.set(label, (h.fieldRenders.get(label) ?? 0) + 1);
       // Native uncontrolled text only accepts defaultValue when mounted.
       const nativeText = useRef(props.defaultValue);
       return createElement('FormField', {
@@ -139,6 +146,7 @@ function pressEmptyAction(renderer: Awaited<ReturnType<typeof mountScreen>>['ren
 describe('ProfileCommandsScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    h.fieldRenders.clear();
     resetFormDraftsForTests();
     permissionState.permission = 'allowed';
     h.connectivity = 'online';
@@ -320,6 +328,22 @@ describe('ProfileCommandsScreen', () => {
       profileId: 'profile-1',
       commands: ['b', 'a'],
     });
+
+    unmount();
+  });
+
+  it('re-renders only the edited command row on each keystroke', async () => {
+    h.query.data = testCommands(['alpha', 'beta', 'gamma']);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    const before = new Map(h.fieldRenders);
+
+    changeRowText(renderer.root, 1, 'beta edited');
+
+    expect(h.fieldRenders.get('Command 1')).toBe(before.get('Command 1'));
+    expect(h.fieldRenders.get('Command 3')).toBe(before.get('Command 3'));
+    expect(h.fieldRenders.get('Command 2')).toBeGreaterThan(before.get('Command 2') ?? 0);
 
     unmount();
   });

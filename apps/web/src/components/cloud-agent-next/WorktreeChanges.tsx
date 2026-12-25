@@ -48,6 +48,7 @@ import {
   groupWorktreeChangesByRepository,
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
+  shouldRefreshWorktreeChangesOnOpen,
   worktreeChangesMessages,
   type WorktreeChangesFile,
   type WorktreeChangesTreeNode,
@@ -231,7 +232,19 @@ export function WorktreeChangesView({
   const selected = resolveWorktreeChangesSelection(selectedPath, files);
   const selectedFile = files.find(file => getWorktreeChangesFileKey(file) === selected);
   if (selected !== selectedPath) setSelectedPath(selected);
-  const [mode, setMode] = useState<WorktreeFileViewMode>('diff');
+  const activeFileKey = selectedFile ? getWorktreeChangesFileKey(selectedFile) : null;
+  const [modeState, setModeState] = useState<{
+    fileKey: string | null;
+    mode: WorktreeFileViewMode;
+  }>({ fileKey: null, mode: 'diff' });
+  if (modeState.fileKey !== activeFileKey) {
+    setModeState({ fileKey: activeFileKey, mode: 'diff' });
+  }
+  const mode = modeState.fileKey === activeFileKey ? modeState.mode : 'diff';
+  const handleModeChange = useCallback(
+    (value: WorktreeFileViewMode) => setModeState({ fileKey: activeFileKey, mode: value }),
+    [activeFileKey]
+  );
   const [mobilePane, setMobilePane] = useState<'list' | 'diff'>('list');
   const handleViewModeChange = useCallback(
     (value: WorktreeChangesViewMode) => setViewMode(value),
@@ -247,10 +260,6 @@ export function WorktreeChangesView({
     640,
     'cloud-agent:worktree-changes-list-width'
   );
-
-  useEffect(() => {
-    setMode('diff');
-  }, [selected]);
 
   useEffect(() => {
     if (!open) setMobilePane('list');
@@ -318,7 +327,7 @@ export function WorktreeChangesView({
               path={selectedFile.path}
               scope={selectedFile.scope}
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={handleModeChange}
               review={review}
               reviewScope={reviewScope}
             />
@@ -506,6 +515,8 @@ function WorktreeChanges({
   activeTabRef: RefObject<HTMLButtonElement | null>;
   commentCounts?: ReadonlyMap<string, number>;
 }) {
+  const manager = useManager();
+  const refreshSignal = useAtomValue(manager.atoms.worktreeChangesRefresh);
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
   const { saved, queryKey } = useSavedWorktreeChanges({
@@ -539,8 +550,26 @@ function WorktreeChanges({
     }
     if (!saved.isFetchedAfterMount || saved.isFetching || attemptedOpeningRefresh.current) return;
     attemptedOpeningRefresh.current = true;
-    mutate();
-  }, [open, saved.isFetchedAfterMount, saved.isFetching, mutate]);
+    if (
+      shouldRefreshWorktreeChangesOnOpen({
+        snapshot: saved.data?.snapshot,
+        savedReadFailed: saved.isError,
+        refreshSignal,
+        cloudAgentSessionId,
+      })
+    ) {
+      mutate();
+    }
+  }, [
+    open,
+    saved.isFetchedAfterMount,
+    saved.isFetching,
+    saved.data?.snapshot,
+    saved.isError,
+    refreshSignal,
+    cloudAgentSessionId,
+    mutate,
+  ]);
 
   const snapshot = saved.data?.snapshot;
   const snapshotMeta = useMemo(() => readWorktreeSnapshotMeta(snapshot), [snapshot]);

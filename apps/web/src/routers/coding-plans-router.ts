@@ -1,5 +1,6 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { and, count, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
+import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 
@@ -46,6 +47,7 @@ import {
   getCodingPlanPrice,
   isCodingPlanDisabledForNewSignups,
 } from '@/lib/coding-plans/pricing';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addAdminAuditMetadata,
@@ -166,7 +168,14 @@ async function listOwnedSubscriptions(userId: string) {
     .where(eq(coding_plan_subscriptions.user_id, userId));
 }
 
-async function getOwnedSubscription(userId: string, subscriptionId: string) {
+type OwnedSubscriptionContext = { user: { id: string }; requestCache?: object };
+
+const inFlightOwnedSubscriptions = new WeakMap<
+  object,
+  Map<string, Promise<CodingPlanSubscriptionRow>>
+>();
+
+async function queryOwnedSubscription(userId: string, subscriptionId: string) {
   const [subscription] = await db
     .select(codingPlanSubscriptionColumns)
     .from(coding_plan_subscriptions)
@@ -187,6 +196,34 @@ async function getOwnedSubscription(userId: string, subscriptionId: string) {
   }
 
   return subscription;
+}
+
+/**
+ * Coalesces concurrent ownership lookups within one request so tRPC procedures in the same batch
+ * share a single query. Keys on the request-scoped `requestCache` object, which survives the
+ * per-procedure context copies middleware `next({ ctx })` shallow-merges create. Entries are
+ * removed as soon as the promise settles, so sequential calls always observe fresh database
+ * state.
+ */
+function getOwnedSubscription(
+  ctx: OwnedSubscriptionContext,
+  subscriptionId: string
+): Promise<CodingPlanSubscriptionRow> {
+  const cacheKey = ctx.requestCache ?? ctx;
+  let bySubscriptionId = inFlightOwnedSubscriptions.get(cacheKey);
+  if (!bySubscriptionId) {
+    bySubscriptionId = new Map();
+    inFlightOwnedSubscriptions.set(cacheKey, bySubscriptionId);
+  }
+
+  const existing = bySubscriptionId.get(subscriptionId);
+  if (existing) return existing;
+
+  const promise = queryOwnedSubscription(ctx.user.id, subscriptionId).finally(() => {
+    bySubscriptionId.delete(subscriptionId);
+  });
+  bySubscriptionId.set(subscriptionId, promise);
+  return promise;
 }
 
 function toCodingPlanSubscriptionView(subscription: CodingPlanSubscriptionRow) {
@@ -571,6 +608,17 @@ function adminSubscriptionStatusFilter(
   return eq(coding_plan_subscriptions.status, status);
 }
 
+/** Reports an unexpected failure and answers without its text, which can name internal services. */
+function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError {
+  captureException(sanitizeErrorForTelemetry(error), {
+    tags: { area: 'coding-plans', operation },
+  });
+  return new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: 'We could not complete this Coding Plan request. Please try again.',
+  });
+}
+
 export const codingPlansRouter = createTRPCRouter({
   catalog: baseProcedure.query(async ({ ctx }) => {
     assertSignedOrganizationScope(ctx, undefined);
@@ -672,7 +720,7 @@ export const codingPlansRouter = createTRPCRouter({
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .query(async ({ input, ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);
-      const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
+      const subscription = await getOwnedSubscription(ctx, input.subscriptionId);
       return toCodingPlanSubscriptionView(subscription);
     }),
 
@@ -682,7 +730,7 @@ export const codingPlansRouter = createTRPCRouter({
     .output(CodingPlanUsageOutputSchema)
     .query(async ({ input, ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);
-      const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
+      const subscription = await getOwnedSubscription(ctx, input.subscriptionId);
       try {
         return await getCodingPlanUsageResponse(ctx.user.id, subscription);
       } catch (error) {
@@ -705,32 +753,39 @@ export const codingPlansRouter = createTRPCRouter({
     .output(billingHistoryResponseSchema)
     .query(async ({ input, ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);
-      const subscription = toCodingPlanSubscriptionView(
-        await getOwnedSubscription(ctx.user.id, input.subscriptionId)
-      );
       const offset = input.cursor ? Number.parseInt(input.cursor, 10) || 0 : 0;
-      const transactions = await db
-        .select({
-          id: credit_transactions.id,
-          date: credit_transactions.created_at,
-          amountMicrodollars: credit_transactions.amount_microdollars,
-          description: credit_transactions.description,
-        })
-        .from(coding_plan_terms)
-        .innerJoin(
-          credit_transactions,
-          eq(coding_plan_terms.credit_transaction_id, credit_transactions.id)
-        )
-        .where(
-          and(
-            eq(coding_plan_terms.subscription_id, input.subscriptionId),
-            eq(coding_plan_terms.user_id, ctx.user.id),
-            eq(credit_transactions.kilo_user_id, ctx.user.id)
+      const transactionsPromise = Promise.resolve(
+        db
+          .select({
+            id: credit_transactions.id,
+            date: credit_transactions.created_at,
+            amountMicrodollars: credit_transactions.amount_microdollars,
+            description: credit_transactions.description,
+          })
+          .from(coding_plan_terms)
+          .innerJoin(
+            credit_transactions,
+            eq(coding_plan_terms.credit_transaction_id, credit_transactions.id)
           )
-        )
-        .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
-        .limit(26)
-        .offset(offset);
+          .where(
+            and(
+              eq(coding_plan_terms.subscription_id, input.subscriptionId),
+              eq(coding_plan_terms.user_id, ctx.user.id),
+              eq(credit_transactions.kilo_user_id, ctx.user.id)
+            )
+          )
+          .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+          .limit(26)
+          .offset(offset)
+      );
+      // If ownership verification rejects below, this concurrent query is abandoned; observe its
+      // rejection so it is never reported as unhandled.
+      void transactionsPromise.catch(() => {});
+
+      const subscription = toCodingPlanSubscriptionView(
+        await getOwnedSubscription(ctx, input.subscriptionId)
+      );
+      const transactions = await transactionsPromise;
 
       return {
         entries: transactions.slice(0, 25).map(transaction => ({
@@ -776,7 +831,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('already has a live subscription')) {
           throw new TRPCError({ code: 'CONFLICT', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'subscribe');
       }
     }),
 
@@ -794,7 +849,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('not currently accepting new signups')) {
           throw new TRPCError({ code: 'FORBIDDEN', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'request-availability-notification');
       }
     }),
 
@@ -809,7 +864,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No active subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'cancel');
       }
     }),
 
@@ -907,7 +962,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No live subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'admin-terminate');
       }
     }),
 
@@ -928,7 +983,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No active subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'admin-cancel');
       }
     }),
 
@@ -959,7 +1014,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No active subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'admin-extend');
       }
     }),
 

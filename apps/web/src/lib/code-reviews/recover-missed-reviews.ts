@@ -55,6 +55,7 @@ import {
 } from '@/lib/integrations/github/runtime-authorization';
 import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { PLATFORM, GITHUB_ACTION } from '@/lib/integrations/core/constants';
+import { isGitHubForkPullRequest } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import {
@@ -756,9 +757,10 @@ async function isStoredReviewTypeStillSelected(params: {
   review: CloudAgentCodeReview;
   pull: OpenPullRequest;
   config: z.infer<typeof RestartConfigSchema>;
+  fallbackFullName: string;
   readEntitlement: () => Promise<AutomatedReviewEntitlement>;
 }): Promise<StoredReviewTypeSelection> {
-  const { review, pull, config, readEntitlement } = params;
+  const { review, pull, config, fallbackFullName, readEntitlement } = params;
   if (review.review_type !== 'council') return 'selected';
 
   const councilConfigActive = isCouncilActive(config.council);
@@ -779,7 +781,10 @@ async function isStoredReviewTypeStillSelected(params: {
   const prFacts: AutomatedReviewPrFacts = {
     isDraft: pull.draft,
     isBot: pull.authorType === 'Bot',
-    isFork: pull.headRepoFullName !== pull.baseRepoFullName,
+    isFork: isGitHubForkPullRequest(
+      pull.headRepoFullName,
+      pull.baseRepoFullName || fallbackFullName
+    ),
     author: pull.authorLogin,
     labels: pull.labels,
   };
@@ -809,9 +814,10 @@ async function admitRestart(params: {
   owner: Owner;
   review: CloudAgentCodeReview;
   pull: OpenPullRequest;
+  fallbackFullName: string;
   run: RecoveryRun;
 }): Promise<RestartAdmission> {
-  const { owner, review, pull, run } = params;
+  const { owner, review, pull, fallbackFullName, run } = params;
   let entitlementPromise: Promise<AutomatedReviewEntitlement> | undefined;
   const readEntitlement = () => {
     entitlementPromise ??= readRunAutomatedReviewEntitlement(run, owner, PLATFORM.GITHUB);
@@ -855,6 +861,7 @@ async function admitRestart(params: {
       review,
       pull,
       config,
+      fallbackFullName,
       readEntitlement,
     });
     if (reviewTypeSelection === 'check_failed') {
@@ -1017,11 +1024,12 @@ async function restartFailedReview(params: {
   pull: OpenPullRequest;
   owner: Owner;
   scope: ReviewScope;
+  fallbackFullName: string;
   run: RecoveryRun;
   /** The caller already admitted this failed session's spend. */
   spendAdmitted: boolean;
 }): Promise<void> {
-  const { review, pull, owner, scope, run, spendAdmitted } = params;
+  const { review, pull, owner, scope, fallbackFullName, run, spendAdmitted } = params;
   const { summary } = run;
 
   // A review row at this head used to end the sweep's interest in it. A row
@@ -1076,7 +1084,7 @@ async function restartFailedReview(params: {
   let retried = false;
   let attemptCreated = false;
   try {
-    const admission = await admitRestart({ owner, review, pull, run });
+    const admission = await admitRestart({ owner, review, pull, fallbackFullName, run });
     if (!admission.admitted) {
       // No run was spent and nothing is left to count as a provider failure.
       summary.skippedRetryRefused += 1;
@@ -1265,6 +1273,7 @@ async function recoverFailedReviewCandidate(params: {
     pull,
     owner: target.reviewOwner,
     scope: target.scope,
+    fallbackFullName: entry.fullName,
     run,
     spendAdmitted: true,
   });
@@ -1309,6 +1318,7 @@ async function recoverPullRequest(params: {
       pull,
       owner: reviewOwner,
       scope,
+      fallbackFullName: entry.fullName,
       run,
       spendAdmitted: false,
     });

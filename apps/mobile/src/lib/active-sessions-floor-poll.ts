@@ -17,6 +17,7 @@ import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import {
   CancelledError,
+  onlineManager,
   type QueryClient,
   type QueryFunction,
   type QueryKey,
@@ -39,6 +40,8 @@ import { isPermissionDeniedError } from '@/lib/trpc-error';
 /** The interval the repo shipped before the poll moved out of React Query. */
 const CONNECTED_FLOOR_POLL_MS = 30_000;
 const DISCONNECTED_FLOOR_POLL_MS = 10_000;
+/** Upper bound for the disconnected failure backoff. */
+const MAX_DISCONNECTED_FLOOR_POLL_MS = 60_000;
 
 /**
  * Route segments that render live agent rows, or that render a control derived
@@ -101,24 +104,20 @@ function areCapabilitiesEqual(
   current: CachedActiveSession['capabilities'],
   next: CachedActiveSession['capabilities']
 ): boolean {
-  if (current === next) {
-    return true;
-  }
-  if (current === undefined || next === undefined) {
-    return false;
-  }
-  return Object.is(current.attachments, next.attachments);
+  return (
+    current === next ||
+    (current !== undefined &&
+      next !== undefined &&
+      Object.is(current.attachments, next.attachments))
+  );
 }
 
 function areAssociatedPrEqual(
   current: CachedActiveSession['associatedPr'],
   next: CachedActiveSession['associatedPr']
 ): boolean {
-  if (current === next) {
-    return true;
-  }
   if (current === undefined || next === undefined) {
-    return false;
+    return current === next;
   }
   return (
     Object.is(current.url, next.url) &&
@@ -273,10 +272,15 @@ type UseActiveSessionsFloorPollOptions = {
 /**
  * Owns the `activeSessions.list` floor poll for the app. The interval is armed
  * only while `enabled && visible` and re-arms when `connected` flips (30s
- * connected, 10s offline, the intervals the query shipped). A tick is skipped
- * while the app is not foregrounded, while a tick is already in flight, or
- * before the first payload is in the cache (nothing to compare against, and an
- * empty cache belongs to the initial fetch, not this poll).
+ * connected, 10s offline, the intervals the query shipped). While disconnected,
+ * consecutive failed ticks back off exponentially with jitter up to a 60s cap;
+ * a success, a connection flip, or a fresh visible edge resets the backoff.
+ * A tick is skipped
+ * while the app is not foregrounded, while the device is offline, while a tick
+ * is already in flight, while React Query is already fetching this exact query
+ * key (an observer mount, pull-to-refresh or live-sync refresh owns that
+ * request), or before the first payload is in the cache (nothing to compare
+ * against, and an empty cache belongs to the initial fetch, not this poll).
  *
  * On the false->true edge of the `enabled && visible` gate — a surface that
  * shows live agents becoming visible, or the read gate re-arming — one leading
@@ -310,8 +314,33 @@ export function useActiveSessionsFloorPoll({
       return undefined;
     }
     const controller = new AbortController();
+    let consecutiveFailures = 0;
+    let timeout: ReturnType<typeof setTimeout> | undefined = undefined;
+    const schedule = (): void => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      let delay = CONNECTED_FLOOR_POLL_MS;
+      if (!connected) {
+        if (consecutiveFailures === 0) {
+          delay = DISCONNECTED_FLOOR_POLL_MS;
+        } else {
+          const ceiling = Math.min(
+            DISCONNECTED_FLOOR_POLL_MS * 2 ** consecutiveFailures,
+            MAX_DISCONNECTED_FLOOR_POLL_MS
+          );
+          delay = ceiling / 2 + Math.random() * (ceiling / 2);
+        }
+      }
+      timeout = setTimeout(() => {
+        void runTick();
+      }, delay);
+    };
     const tick = async (): Promise<void> => {
-      if (AppState.currentState !== 'active' || inFlight.current) {
+      if (AppState.currentState !== 'active' || !onlineManager.isOnline() || inFlight.current) {
+        return;
+      }
+      if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') {
         return;
       }
       // The payload this tick compares against, captured before the fetch.
@@ -331,6 +360,7 @@ export function useActiveSessionsFloorPoll({
           signal: controller.signal,
           meta: undefined,
         });
+        consecutiveFailures = 0;
         // The effect was re-armed or unmounted while this request ran; the
         // interval it belonged to is gone, so the tick must not write.
         if (controller.signal.aborted) {
@@ -385,6 +415,7 @@ export function useActiveSessionsFloorPoll({
             reportTrpcError(error);
           }
         } else {
+          consecutiveFailures += 1;
           // The poll runs outside React Query, so the query cache never sees
           // its failure. A refused session credential still goes to the one
           // auth handler, which refreshes the token or ends the session, as a
@@ -405,19 +436,24 @@ export function useActiveSessionsFloorPoll({
         }
       }
     };
+    const runTick = async (): Promise<void> => {
+      try {
+        await tick();
+      } finally {
+        schedule();
+      }
+    };
     const shouldLeadTick = !armed.current;
     armed.current = true;
     if (shouldLeadTick) {
-      void tick();
+      void runTick();
+    } else {
+      schedule();
     }
-    const interval = setInterval(
-      () => {
-        void tick();
-      },
-      connected ? CONNECTED_FLOOR_POLL_MS : DISCONNECTED_FLOOR_POLL_MS
-    );
     return () => {
-      clearInterval(interval);
+      if (timeout !== undefined) {
+        clearTimeout(timeout);
+      }
       // Stop the in-flight request as well as future ticks: an aborted fetch
       // cannot resolve into a write after the app left the live surface, and
       // clearing the flag lets the interval armed by the next effect tick

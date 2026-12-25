@@ -38,6 +38,7 @@ import type { SignInMethods } from '../../src/signin/flows';
 import { ssoAuthorityForDomain, type SsoAuthority } from '../../src/sso-authority/ports';
 import { sha256 } from '../../src/token/credentials';
 import { exemptOnlyStore, fakeGrants, storeFailure, testScopes } from '../runtime/oauth-support';
+import { IdentityStoreError } from '../../src/db/client';
 import { fakeSignIn } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 import { signInInput } from '../secrets-support';
@@ -480,8 +481,10 @@ function emailOtpFaultDeps(options: {
 }
 
 /** The fakes of a token call whose email code settles an existing account. */
-function settlingEmailDeps() {
-  const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+function settlingEmailDeps(issueCode?: () => Promise<never>) {
+  const grants = fakeGrants({
+    issueCode: issueCode ?? (async () => ({ outcome: 'issued', orgRole: null })),
+  });
   const provider = fakeProviderStore({
     localSignInOwner: async () => 'account-1',
     verifyEmailCode: async () => ({
@@ -2011,6 +2014,80 @@ describe('native sign-in token', () => {
   it('refuses a GET', async () => {
     const result = await call(nativeDeps({}), UTS_NATIVE_SIGNIN_TOKEN_PATH, {}, 'GET');
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
+  });
+
+  it('classifies and logs a grant-store failure during code issuance', async () => {
+    const failure = new IdentityStoreError('retryable', {
+      sqlState: '08006',
+      constraint: 'grant_codes_pkey',
+      table: 'grant_codes',
+      systemCode: 'ECONNREFUSED',
+    });
+    const { deps } = settlingEmailDeps(async () => {
+      throw failure;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await handleNativeSignInRequest(
+        jsonRequest(
+          UTS_NATIVE_SIGNIN_TOKEN_PATH,
+          tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+        ),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        deps
+      );
+      if (result === null) throw new Error('no native token handler');
+      expect(result.status).toBe(400);
+      expect(result.headers.get('Retry-After')).toBeNull();
+      expect(await result.json()).toMatchObject({
+        error: 'invalid_grant',
+        error_description:
+          'the sign-in was completed but its authorization code could not be issued; sign in again',
+      });
+      const events = errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as JsonBody);
+      expect(events).toContainEqual({
+        event: 'uts.oauth.store_failed',
+        endpoint: 'native_sign_in',
+        failure: 'retryable',
+        sqlState: '08006',
+        constraint: 'grant_codes_pkey',
+        systemCode: 'ECONNREFUSED',
+      });
+      expect(errorSpy.mock.calls).toHaveLength(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('logs the error class without the message for a non-store code issuance failure', async () => {
+    const message = 'secret-credential-material';
+    const { deps } = settlingEmailDeps(async () => {
+      throw new Error(message);
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await handleNativeSignInRequest(
+        jsonRequest(
+          UTS_NATIVE_SIGNIN_TOKEN_PATH,
+          tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+        ),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        deps
+      );
+      if (result === null) throw new Error('no native token handler');
+      expect(result.status).toBe(400);
+      expect(result.headers.get('Retry-After')).toBeNull();
+      expect(await result.json()).toMatchObject({ error: 'invalid_grant' });
+      const events = errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as JsonBody);
+      expect(events).toContainEqual({
+        event: 'uts.oauth.failed',
+        endpoint: 'native_sign_in',
+        error: 'Error',
+      });
+      expect(errorSpy.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(message);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

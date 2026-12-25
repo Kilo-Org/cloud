@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalSearchParams } from 'expo-router';
 import { toast } from 'sonner-native';
 
@@ -116,15 +116,25 @@ export function useNewSessionPrefillTargets(input: UseNewSessionPrefillTargetsIn
     storedRepo = null,
   } = input;
   const prefill = useNewSessionPrefill();
-  const [selectedRepo, setSelectedRepo] = useState('');
+  const [selectedRepo, setSelectedRepoState] = useState('');
+  // Whether the current selection came from the stored draft or the route
+  // prefill rather than from the user's picker choice. Only a seeded selection
+  // belongs to the screen's arrival state.
+  const [isSeededRepoSelection, setIsSeededRepoSelection] = useState(false);
+  const setSelectedRepo = useCallback((next: string) => {
+    setIsSeededRepoSelection(false);
+    setSelectedRepoState(next);
+  }, []);
   const hasAppliedRepo = useRef(false);
   const hasSeededStoredRepo = useRef(false);
   const hasFiredToast = useRef(false);
 
   const storedSeed = resolveStoredRepoSelection({ prefill, selectedRepo, storedRepo });
-  if (!hasSeededStoredRepo.current && storedSeed) {
+  const storedRepoSeedPending = !hasSeededStoredRepo.current && storedSeed !== null;
+  if (storedRepoSeedPending) {
     hasSeededStoredRepo.current = true;
-    setSelectedRepo(storedSeed);
+    setIsSeededRepoSelection(true);
+    setSelectedRepoState(storedSeed);
   }
 
   // The bound can settle the region before a prefill lands. Give the request up
@@ -147,7 +157,8 @@ export function useNewSessionPrefillTargets(input: UseNewSessionPrefillTargetsIn
     hasAppliedRepo.current = true;
     const resolved = resolvePrefillRepoSelection(repositories, prefill);
     if (resolved) {
-      setSelectedRepo(resolved);
+      setIsSeededRepoSelection(true);
+      setSelectedRepoState(resolved);
     }
   }
 
@@ -177,6 +188,14 @@ export function useNewSessionPrefillTargets(input: UseNewSessionPrefillTargetsIn
   return {
     selectedRepo,
     setSelectedRepo,
+    /** Whether the selection was seeded from the stored draft or route prefill. */
+    isSeededRepoSelection,
+    /**
+     * Whether this render is applying the stored draft's repository. True for
+     * the render pass that seeds the selection, before the seeded state is
+     * visible to its caller.
+     */
+    storedRepoSeedPending,
     /** Whether the route prefill can still replace the selection. */
     repoSeedPending: isRepoSeedPending({
       prefillRepo: prefill.repo,

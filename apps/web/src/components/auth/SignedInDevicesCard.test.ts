@@ -22,9 +22,17 @@ const mockQueryResult: {
   refetch: mockRefetch,
 };
 let capturedQueryFn: ((ctx: { signal: AbortSignal }) => Promise<unknown>) | undefined;
+type CapturedQueryOptions = {
+  queryKey?: readonly unknown[];
+  staleTime?: number | ((query: { state: { data?: unknown } }) => number);
+  gcTime?: number;
+  queryFn?: (ctx: { signal: AbortSignal }) => Promise<unknown>;
+};
+let capturedQueryOptions: CapturedQueryOptions | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (opts: { queryFn?: (ctx: { signal: AbortSignal }) => Promise<unknown> }) => {
+  useQuery: (opts: CapturedQueryOptions) => {
+    capturedQueryOptions = opts;
     capturedQueryFn = opts.queryFn;
     return mockQueryResult;
   },
@@ -92,6 +100,8 @@ beforeEach(() => {
   mockFetch.mockReset();
   mockRefetch.mockReset();
   mockRefetch.mockResolvedValue({});
+  capturedQueryOptions = undefined;
+  capturedQueryFn = undefined;
   (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
 
@@ -163,6 +173,36 @@ describe('SignedInDevicesCard', () => {
     expect(readyHtml).toContain('Acme Corp');
     expect(readyHtml).toContain('darwin');
     expect(readyHtml).toContain('Disconnect');
+  });
+
+  it('keeps a stable session-scoped query key with bounded cache and error retry freshness', () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    renderToStaticMarkup(createElement(SignedInDevicesCard, BASE));
+
+    expect(capturedQueryOptions?.queryKey).toEqual(['uts-signed-in-devices', 'session-reference']);
+    expect(capturedQueryOptions?.gcTime).toBe(5 * 60_000);
+    const staleTime = capturedQueryOptions?.staleTime;
+    expect(typeof staleTime).toBe('function');
+    if (typeof staleTime !== 'function') throw new Error('expected a staleTime function');
+    const staleFor = (data: unknown) => staleTime({ state: { data } });
+    expect(staleFor({ status: 'ready', devices: [DEVICE] })).toBe(60_000);
+    expect(staleFor({ status: 'empty' })).toBe(60_000);
+    expect(staleFor({ status: 'retryable', message: 'Try again.' })).toBe(0);
+    expect(staleFor({ status: 'failed', message: 'Failed.' })).toBe(0);
+    expect(staleFor({ status: 'stale' })).toBe(0);
+    expect(staleFor(undefined)).toBe(0);
+
+    // A remount in the same session reuses the cache key; another session never does.
+    mockQueryResult.data = { status: 'empty' };
+    renderToStaticMarkup(createElement(SignedInDevicesCard, BASE));
+    expect(capturedQueryOptions?.queryKey).toEqual(['uts-signed-in-devices', 'session-reference']);
+    renderToStaticMarkup(
+      createElement(SignedInDevicesCard, { ...BASE, sessionRef: 'other-session-reference' })
+    );
+    expect(capturedQueryOptions?.queryKey).toEqual([
+      'uts-signed-in-devices',
+      'other-session-reference',
+    ]);
   });
 
   it('disconnects a device on 204 and refetches the list', async () => {

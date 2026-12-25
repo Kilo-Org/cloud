@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "start": "node --import tsx ../../dev/local/auth/worker.ts",
-    "test": "vitest run && vitest run --config vitest.node.config.ts",
+    "test": "vitest run & main_pid=$!; vitest run --config vitest.node.config.ts & node_pid=$!; wait $main_pid; main_ec=$?; wait $node_pid; node_ec=$?; test $main_ec -eq 0 -a $node_ec -eq 0",
     "test:watch": "vitest",
     "cf-typegen": "wrangler types",
     "typecheck": "tsgo --noEmit",

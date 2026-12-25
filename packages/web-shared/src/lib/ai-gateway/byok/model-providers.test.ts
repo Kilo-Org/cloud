@@ -15,13 +15,30 @@ import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gate
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getVercelModelsMetadataFromDatabase: jest.fn(),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
+  getVercelLanguageModelIds: jest.fn((models: Record<string, { id: string; type?: string }>) =>
+    Object.values(models)
+      .filter(model => model.type === 'language')
+      .map(model => model.id)
+  ),
+  extractVercelInferenceProviderIdsFromModel: jest.fn(
+    (model: { endpoints: Array<{ provider_name?: string }> }) => [
+      ...new Set(
+        model.endpoints
+          .map(endpoint => endpoint.provider_name)
+          .filter((providerName): providerName is string => providerName !== undefined)
+      ),
+    ]
+  ),
   isValidOpenRouterModelId: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(async (modelId: string) => modelId),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
-  canRouteToVercel: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/vercel'
+  );
+  return { __esModule: true, ...actual, canRouteToVercel: jest.fn() };
+});
 
 const ROUTES: ReadonlySet<string> = new Set(['groq']);
 const SONNET = 'anthropic/claude-sonnet-4.5';
@@ -33,6 +50,8 @@ beforeEach(() => {
   jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({
     [SONNET]: {
       id: SONNET,
+      name: SONNET,
+      type: 'language',
       endpoints: [{ provider_name: 'anthropic' }, { provider_name: 'bedrock' }],
     } as GatewayModelWithEndpoints,
   });
@@ -53,7 +72,8 @@ describe('addUserByokAvailability', () => {
 
     expect(restricted.hasUserByokAvailable).toBe(false);
     expect(unrestricted.hasUserByokAvailable).toBe(true);
-    expect(getVercelModelsMetadataFromDatabase).toHaveBeenCalledTimes(1);
+    expect(getVercelModelsMetadataFromDatabase).toHaveBeenCalledTimes(2);
+    expect(getVercelLanguageModelIdsFromDatabase).not.toHaveBeenCalled();
     expect(canRouteToVercel).not.toHaveBeenCalled();
   });
 
@@ -62,6 +82,7 @@ describe('addUserByokAvailability', () => {
       [SONNET]: {
         id: SONNET,
         name: SONNET,
+        type: 'language',
         endpoints: [{ provider_name: 'vertexAnthropic' }],
       } as GatewayModelWithEndpoints,
     });

@@ -229,26 +229,30 @@ export async function resolveVoiceInputStartLanguageTag(appLanguage: string): Pr
  * tag chosen in the other mode — a gateway `zh-Hans` used in device mode —
  * from reaching the recogniser and failing with `language-not-supported`.
  * Gateway mode reconciles against the static app list, so it never fetches the
- * device's locales. A failed or empty device answer is no evidence the stored
- * tag is wrong, so device mode keeps it rather than discarding an explicit
- * choice on a probe that returned nothing.
+ * device's locales; an automatic or unmatched gateway choice resolves to the
+ * app language. A failed or empty device answer is no evidence the stored tag
+ * is wrong, so device mode keeps it rather than discarding an explicit choice
+ * on a probe that returned nothing.
  */
 export async function resolveVoiceInputSessionLanguageTag(
   storedTag: string | null,
   mode: 'device' | 'gateway',
   appLanguage: string
 ): Promise<string> {
+  if (mode === 'gateway') {
+    return reconcileVoiceInputLanguageTag(storedTag, SUPPORTED_LANGUAGES) ?? appLanguage;
+  }
+
   if (storedTag === null) {
     return resolveVoiceInputStartLanguageTag(appLanguage);
   }
 
-  const deviceLocales = mode === 'device' ? await getVoiceRecognitionLocales() : null;
-  if (mode === 'device' && (deviceLocales === null || deviceLocales.locales.length === 0)) {
+  const deviceLocales = await getVoiceRecognitionLocales();
+  if (deviceLocales === null || deviceLocales.locales.length === 0) {
     return storedTag;
   }
 
-  const optionTags = deviceLocales === null ? SUPPORTED_LANGUAGES : deviceLocales.locales;
-  const reconciled = reconcileVoiceInputLanguageTag(storedTag, optionTags);
+  const reconciled = reconcileVoiceInputLanguageTag(storedTag, deviceLocales.locales);
   return reconciled ?? resolveVoiceInputStartLanguageTag(appLanguage);
 }
 

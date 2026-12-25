@@ -9,11 +9,12 @@ import { trackSshConnectSucceeded, trackSshReconnect } from '../analytics';
 import { type SshDatabase } from '../database';
 import { listForwardsForHost } from '../forwards';
 import { autoStartForwards } from '../forwards-runtime';
+import { hostTarget } from '../host-target';
 import { getHost, type SshHost, updateHost } from '../hosts';
 import { getKey } from '../keys';
 import { nativeErrorCode, sshPackage } from '../native';
 import { newId } from '../id';
-import { quoteShellArg } from '../shell-quote';
+import { hasControlChars, quoteShellArg } from '../shell-quote';
 import { sshDatabase } from '../store';
 import { requireKeyAccess, waitForForeground } from './biometric';
 import { disconnectAll } from './connection';
@@ -101,6 +102,7 @@ async function openChain(
   }
   const { auth } = result;
   entry.connectAttemptId = newId();
+  entry.connectAttemptTarget = hostTarget(hop);
   const options: SshPackage.ConnectOptions = {
     // Only the session the person opened carries its row's id: a jump hop's
     // connection has no screen of its own, so a reload must not adopt it.
@@ -116,6 +118,7 @@ async function openChain(
       via === null ? ssh.connect(options) : ssh.connectVia(via, options)
     );
     entry.connectAttemptId = null;
+    entry.connectAttemptTarget = null;
     opened.push(nativeSessionId);
     openingNativeSessionIds.set(nativeSessionId, {
       appSessionId: entry.id,
@@ -130,7 +133,10 @@ async function openChain(
     return await openChain(opening, hops.slice(1), nativeSessionId);
   } catch (error) {
     await abandonOpened(entry, opened);
-    fail(entry, reasonOf(error), { hop });
+    fail(entry, reasonOf(error), {
+      hop,
+      passphraseAttempted: auth.type === 'key' && auth.passphrase !== undefined,
+    });
     return false;
   }
 }
@@ -240,6 +246,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
     entry.attemptAbort = null;
     entry.connecting = false;
     entry.connectAttemptId = null;
+    entry.connectAttemptTarget = null;
   }
 }
 
@@ -322,19 +329,6 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
       return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
     }
     const passphrase = entry.passphrase ?? key.passphrase ?? undefined;
-    try {
-      const ssh = await sshPackage();
-      ssh.parsePrivateKey(key.privateKeyOpenssh, passphrase);
-    } catch (error) {
-      const reason = reasonOf(error);
-      if (reason === 'WrongPassphrase') {
-        setPhase(entry, { kind: 'awaiting-passphrase', failed: passphrase !== undefined });
-        finishReconnect(entry, 'requires_input');
-        return { kind: 'cancelled' };
-      }
-      fail(entry, reason);
-      return { kind: 'cancelled' };
-    }
     return {
       kind: 'auth',
       auth: { type: 'key', privateKeyOpenssh: key.privateKeyOpenssh, passphrase },
@@ -344,7 +338,10 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
   return { kind: 'auth', auth: { type: 'keyboardInteractive' } };
 }
 
-function tmuxAttachCommand(host: SshHost): string {
+function tmuxAttachCommand(host: SshHost): string | null {
+  if (host.tmuxSessionName !== null && hasControlChars(host.tmuxSessionName)) {
+    return null;
+  }
   const requested = host.tmuxSessionName?.trim() ?? '';
   const name = requested.length === 0 ? DEFAULT_TMUX_SESSION : requested;
   return `tmux new -A -s ${quoteShellArg(name)}\r`;

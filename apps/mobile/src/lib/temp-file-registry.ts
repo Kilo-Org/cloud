@@ -60,19 +60,86 @@ function deleteRegisteredFile(uri: string): void {
 }
 
 /**
- * Register an app-owned temp file for later reaping. Idempotent per URI, but
- * a second registration refreshes `createdAt`: downloads reuse a deterministic
+ * Register app-owned temp files for later reaping. Idempotent per URI, but a
+ * second registration refreshes `createdAt`: downloads reuse a deterministic
  * cache filename, so re-sharing the same file rewrites that URI and the TTL
  * must run from the newest write. Keeping the first timestamp would let the
- * next reap delete a copy the receiving app is still reading.
+ * next reap delete a copy the receiving app is still reading. Empty batches
+ * are a no-op; all non-empty batches persist at most once.
  */
-export function registerTempFile(uri: string): void {
+export function registerTempFiles(uris: readonly string[]): void {
+  if (uris.length === 0) {
+    return;
+  }
   const current = loadEntries();
-  const existing = current.find(entry => entry.uri === uri);
-  if (existing) {
-    existing.createdAt = Date.now();
+  const now = Date.now();
+  if (uris.length === 1) {
+    const uri = uris[0] as string;
+    const existing = current.find(entry => entry.uri === uri);
+    if (existing) {
+      existing.createdAt = now;
+    } else {
+      current.push({ uri, createdAt: now });
+    }
+    persistEntries();
+    return;
+  }
+  const byUri = new Map(current.map(entry => [entry.uri, entry]));
+  for (const uri of uris) {
+    const existing = byUri.get(uri);
+    if (existing) {
+      existing.createdAt = now;
+    } else {
+      const entry = { uri, createdAt: now };
+      current.push(entry);
+      byUri.set(uri, entry);
+    }
+  }
+  persistEntries();
+}
+
+/** Register a single app-owned temp file for later reaping. */
+export function registerTempFile(uri: string): void {
+  registerTempFiles([uri]);
+}
+
+/**
+ * Atomically re-key a registered temp file from `previousUri` to `nextUri`,
+ * refreshing `createdAt`. Used after a completed download is moved from its
+ * `.part-` attempt name onto its destination name: the old entry would
+ * otherwise linger until the TTL reaper deleted a file that no longer exists.
+ * A destination that is already tracked is refreshed rather than duplicated.
+ * Persists at most once.
+ */
+export function replaceTempFile(previousUri: string, nextUri: string): void {
+  const current = loadEntries();
+  const now = Date.now();
+  if (previousUri === nextUri) {
+    const existing = current.find(entry => entry.uri === nextUri);
+    if (existing) {
+      existing.createdAt = now;
+    } else {
+      current.push({ uri: nextUri, createdAt: now });
+    }
+    persistEntries();
+    return;
+  }
+  const previousIndex = current.findIndex(entry => entry.uri === previousUri);
+  const nextIndex = current.findIndex(entry => entry.uri === nextUri);
+  const previous = current[previousIndex];
+  const next = current[nextIndex];
+  if (previous) {
+    if (next) {
+      next.createdAt = now;
+      current.splice(previousIndex, 1);
+    } else {
+      previous.uri = nextUri;
+      previous.createdAt = now;
+    }
+  } else if (next) {
+    next.createdAt = now;
   } else {
-    current.push({ uri, createdAt: Date.now() });
+    current.push({ uri: nextUri, createdAt: now });
   }
   persistEntries();
 }

@@ -1026,7 +1026,13 @@ export function BenchmarkConfigEditor({
           </div>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2">
+        <div
+          // Non-default benchmarkUserId/benchmarkOrgId overrides can be saved here, but
+          // runtime UTS bot-token minting (mintBotToken and UTS BOT_TOKEN_POLICIES)
+          // rejects any identity pair other than DEFAULT_BENCHMARK_USER_ID and
+          // DEFAULT_BENCHMARK_ORG_ID.
+          className="grid gap-4 md:grid-cols-2"
+        >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="benchmark-user-id" className="text-sm font-medium">
               Benchmark user override
@@ -2157,7 +2163,7 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
             </div>
             <p className="text-muted-foreground text-xs">
               This button starts the platform queue, which is the only queue this console can start;
-              it also drains on a timer and holds up to 4 active runs. User work is not started
+              it also drains on a timer and holds 1 active run at a time. User work is not started
               here: a user starts their own pool benchmark from the pool, and it appears in
               Benchmark requests above once they confirm it.
             </p>

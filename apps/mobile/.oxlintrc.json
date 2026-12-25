@@ -26,6 +26,10 @@
     {
       "name": "no-destructive-alert",
       "specifier": "../../tools/oxlint/no-destructive-alert.mjs"
+    },
+    {
+      "name": "validated-route-params",
+      "specifier": "../../tools/oxlint/validated-route-params/index.ts"
     }
   ],
   "options": {
@@ -363,6 +367,7 @@
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
+    "validated-route-params/require-parsed-param": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -551,6 +556,27 @@
       }
     },
     {
+      // The streaming fence walk holds the incremental chunk buffer, the bounded
+      // walk cache, and its secondary lookup indexes together; the compact
+      // representation trades lines for quadratic clone avoidance.
+      "files": [
+        "src/components/agents/code-block-fence-walk.ts",
+        "src/components/agents/code-block-lazy-highlight.test.ts"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 650, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The floor poll keeps its payload comparison, refusal publishing, and
+      // self-scheduling backoff in one module so the cache and abort fences
+      // share a single owner.
+      "files": ["src/lib/active-sessions-floor-poll.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The logout record is one persisted contract: its schema, the migration from the previous
       // shape and the three writers share the same invariants, so the file stays one module.
       "files": ["src/lib/auth/logout-cleanup.ts"],
@@ -559,11 +585,77 @@
       }
     },
     {
+      // Needs-input actions keep the auth fences, polling waits, and manager
+      // teardown in one module so no async boundary can drift from the fence.
+      "files": ["src/lib/notification-action-interaction.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 460, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // Reviewer config writes wrap their optimistic, network, error, and
       // settle callbacks with auth-epoch fences; keep the hooks together.
       "files": ["src/lib/hooks/use-code-reviewer.ts"],
       "rules": {
         "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Review list and detail hooks share the review polling cadence and
+      // consecutive-failure budget, so keep both surfaces in one module.
+      "files": ["src/lib/hooks/use-code-reviews.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Favorite mutations span every cached preference scope and share one
+      // dirty-burst marker, so the optimistic, rollback, and settle fences stay
+      // together.
+      "files": ["src/lib/hooks/use-model-preferences.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The regression suite walks every account, sign-out, and burst
+      // interleaving of the same hook.
+      "files": ["src/lib/hooks/use-model-preferences.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The catalog owns the listing contract and the shared parsed-tree helpers
+      // kept beside the detail and size computations that consume them.
+      "files": ["src/lib/chat/hf-catalog.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The catalog list and detail cache suites share repository tree fixtures
+      // across progressive loading, cache reuse, and error/abort scenarios.
+      "files": ["src/lib/chat/hf-catalog.test.ts", "src/lib/chat/hf-smallest-batch.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 550, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The remote MCP module owns the discovery, revocation fence and open
+      // bridge lifecycle together so a server's active-attempt check cannot
+      // drift from the state that fences it.
+      "files": ["src/lib/chat/remote-mcp.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The store owns its list mutations and their synchronous notification
+      // together so a coalesced write cannot hide an intermediate state.
+      "files": ["src/lib/chat/remote-mcp-store.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -579,6 +671,42 @@
       ],
       "rules": {
         "unicorn/filename-case": "off"
+      }
+    },
+    {
+      // The provider keeps the recorded background interval and its timeout
+      // check with the unlock state machine so they share one source of truth.
+      "files": ["src/lib/app-unlock-context.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The file actions hook owns its lazy share-download subscription beside
+      // every other SFTP action, and its mounted suite shares one browser harness.
+      "files": [
+        "src/lib/ssh/files/use-file-actions.ts",
+        "src/lib/ssh/files/use-file-actions.mounted.test.tsx"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The importer plans and atomically writes an SSH config batch in one
+      // module so the preview and the import share the same validation and
+      // ordering rules.
+      "files": ["src/lib/ssh/config-import.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // One mounted suite pins the list states and the focus refresh together
+      // over the shared renderer harness.
+      "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
     }
   ]

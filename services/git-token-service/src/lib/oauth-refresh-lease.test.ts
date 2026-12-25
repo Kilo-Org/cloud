@@ -53,6 +53,22 @@ describe('oauth-refresh-lease', () => {
     }
   );
 
+  it('extends the lease expiry by the commit wait budget', () => {
+    const providerRequestBudgetMs = 10_000;
+    const commitWaitBudgetMs = 35_000;
+    const query = buildClaimRefreshLeaseQuery(db, {
+      kind: 'user-github-app-token',
+      credentialId,
+      attemptId,
+      providerRequestBudgetMs,
+      commitWaitBudgetMs,
+    }).toSQL();
+
+    expect(query.params).toContain(
+      providerRequestBudgetMs + REFRESH_LEASE_SETTLE_MS + commitWaitBudgetMs
+    );
+  });
+
   it('reports whether the attempt claimed or still held the lease', async () => {
     const claimedTx = {
       insert: vi.fn(() => ({

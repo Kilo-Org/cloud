@@ -22,6 +22,7 @@ type ScreenState = {
   accessError: boolean;
   exports: Export[];
   listError: boolean;
+  listEnabled: boolean | undefined;
   mutations: Record<string, unknown>;
   calls: { name: string; input: unknown }[];
   pending: string;
@@ -34,6 +35,7 @@ const state = vi.hoisted((): ScreenState => ({
   accessError: false,
   exports: [],
   listError: false,
+  listEnabled: undefined,
   mutations: {},
   calls: [],
   pending: '',
@@ -61,16 +63,17 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();
   return {
     ...actual,
-    useQuery: (options: { kind: string }) => {
+    useQuery: (options: { kind: string; enabled?: boolean }) => {
       if (options.kind === 'access') {
         return {
-          data: state.access,
+          data: state.accessPending ? undefined : state.access,
           isPending: state.accessPending,
           isError: state.accessError,
           isFetching: false,
           refetch: vi.fn(),
         };
       }
+      state.listEnabled = options.enabled;
       return {
         data: { exports: state.exports },
         isPending: false,
@@ -182,6 +185,7 @@ beforeEach(() => {
   state.accessError = false;
   state.exports = [];
   state.listError = false;
+  state.listEnabled = undefined;
   state.mutations = {};
   state.calls = [];
   state.pending = '';
@@ -289,6 +293,29 @@ describe('DataExportScreen', () => {
     expect(root.findAll(node => Object.is(node.type, 'EmptyState'))).toHaveLength(0);
     expect(root.findAll(node => Object.is(node.type, BUTTON))).toHaveLength(0);
     expect(root.findAll(node => Object.is(node.type, 'Skeleton')).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('starts fetching the export list while the release check is still pending', async () => {
+    state.accessPending = true;
+    const root = await mount();
+
+    expect(state.listEnabled).toBe(true);
+    expect(root.findAll(node => Object.is(node.type, 'CenteredState'))).toHaveLength(1);
+    expect(root.findAll(node => Object.is(node.type, BUTTON))).toHaveLength(0);
+  });
+
+  it('disables the export list when the feature is not released', async () => {
+    state.access = { enabled: false };
+    await mount();
+
+    expect(state.listEnabled).toBe(false);
+  });
+
+  it('enables the export list when the feature is released', async () => {
+    state.access = { enabled: true };
+    await mount();
+
+    expect(state.listEnabled).toBe(true);
   });
 
   it('explains when the feature is not released to this account', async () => {

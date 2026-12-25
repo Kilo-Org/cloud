@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { SECRET_CRUD_REFUSAL_REASONS } from '@kilocode/sts-contracts';
 import {
   APPROVAL_CONFIRMATION_EXPIRED_ERROR,
   STEP_UP_REQUIRED_ERROR,
@@ -10,6 +11,8 @@ import {
   LIVE_TOKENLESS_PATHS,
   analyzeNewSecretKey,
   formatSecretCrudRefusal,
+  isKeepActiveDeleteRefusal,
+  isNonRetryableValidateRefusal,
   isPreClaimBlindWriteRefusal,
   isPublicBrowserKey,
 } from './creation-guidance';
@@ -355,5 +358,47 @@ describe('formatSecretCrudRefusal', () => {
     expect(isPreClaimBlindWriteRefusal('decision_binding_mismatch')).toBe(true);
     expect(isPreClaimBlindWriteRefusal('operation_mismatch')).toBe(true);
     expect(isPreClaimBlindWriteRefusal('request_already_claimed')).toBe(false);
+  });
+
+  it('maps every canonical contract refusal reason to plain-English guidance', () => {
+    for (const reason of SECRET_CRUD_REFUSAL_REASONS) {
+      const guidance = formatSecretCrudRefusal(reason, '');
+      expect(guidance).not.toBe(reason);
+      expect(guidance.length).toBeGreaterThan(reason.length);
+    }
+  });
+
+  it('keeps unknown reasons and unavailable unchanged', () => {
+    expect(formatSecretCrudRefusal('some_new_failure', '/workloads/web')).toBe('some_new_failure');
+    expect(formatSecretCrudRefusal('unavailable', '/workloads/web')).toBe('unavailable');
+  });
+
+  it('keeps the delete approval active for the shared delete refusals', () => {
+    for (const reason of [
+      STEP_UP_REQUIRED_ERROR,
+      'not_requester',
+      'identity_rejected',
+      'invalid_request',
+      'approver_revoked',
+      'operation_mismatch',
+      'incomplete_visibility',
+      'axiom_unavailable',
+      'historical_index_warming_up',
+      'still_referenced_in_policy',
+      'imported_by_folder',
+    ]) {
+      expect(isKeepActiveDeleteRefusal(reason)).toBe(true);
+    }
+    expect(isKeepActiveDeleteRefusal('slot_expired')).toBe(false);
+    expect(isKeepActiveDeleteRefusal('request_already_claimed')).toBe(false);
+  });
+
+  it('matches non-retryable validate refusals by exact code or substring', () => {
+    expect(isNonRetryableValidateRefusal('undeclared_in_production_policy')).toBe(true);
+    expect(isNonRetryableValidateRefusal('folder_not_canonical_owner')).toBe(true);
+    expect(isNonRetryableValidateRefusal('minting_folder_blocked')).toBe(true);
+    expect(isNonRetryableValidateRefusal('STS: undeclared_in_production_policy')).toBe(true);
+    expect(isNonRetryableValidateRefusal('axiom_unavailable')).toBe(false);
+    expect(isNonRetryableValidateRefusal('some_new_failure')).toBe(false);
   });
 });

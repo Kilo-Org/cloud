@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { googleEmailIsAuthoritative, UTS_WORKOS_ISSUER } from '@kilocode/uts-contracts';
+import { WEB_OAUTH_AND_WORKOS_PROVIDERS } from '../auth/constants';
 export { googleEmailIsAuthoritative };
 
 export const MAILBOX_OBSERVATION_WINDOW_MS = 10_000;
@@ -20,18 +21,7 @@ const receiptOrder = z
 
 export const utsAuthMethodProofSchema = z
   .strictObject({
-    provider: z.enum([
-      'google',
-      'github',
-      'gitlab',
-      'discord',
-      'apple',
-      'openai',
-      'claude',
-      'anaconda',
-      'linkedin',
-      'workos',
-    ]),
+    provider: z.enum(WEB_OAUTH_AND_WORKOS_PROVIDERS),
     providerAccountId: z.string().min(1).max(1024),
     subject: nonempty,
     issuer: z.url({ protocol: /^https$/ }).max(512),

@@ -1277,6 +1277,7 @@
       "replied": "Odpověď odeslána",
       "empty": "Napište odpověď a poté ji odešlete.",
       "failed": "Odpovědět se nepodařilo. Klepnutím to zkuste znovu.",
+      "locked": "Otevři Kilo pro odemknutí a odpověď.",
       "unavailable": "Tato žádost už nečeká."
     }
   },
@@ -3152,7 +3153,12 @@
       "discardReviewTitle": "Zahodit tuto revizi?",
       "discardReviewMessage": "Vaše komentáře budou ztraceny.",
       "readOnlyReason": "Tato relace nemá Cloud Agent, takže komentáře k revizi jsou vypnuté.",
-      "noAgentModelReason": "Tato relace nemá agenta ani model, který by revizi přijal."
+      "noAgentModelReason": "Tato relace nemá agenta ani model, který by revizi přijal.",
+      "commentVerifying": "Kontroluje se tento komentář oproti nejnovějšímu diffu…",
+      "commentUnapplied": "Tento komentář už neodpovídá nejnovějšímu diffu. Před odesláním ho odstraňte nebo aktualizujte.",
+      "commentUnverified": "Tento komentář se nepodařilo zkontrolovat oproti nejnovějšímu diffu.",
+      "commentsNotApplied": "Před odesláním odstraňte nebo aktualizujte komentáře, které už neodpovídají nejnovějšímu diffu.",
+      "commentsUnverified": "Nepodařilo se zkontrolovat všechny komentáře oproti nejnovějšímu diffu. Před odesláním to zkuste znovu."
     },
     "autoApprove": {
       "title": "Automatické schvalování",
@@ -3419,7 +3425,8 @@
     "couldNotConnectToPlay": "Nelze se připojit k Google Play. Zkontrolujte připojení a zkuste to znovu.",
     "productsUnavailablePlay": "Produkty Google Play nejsou k dispozici",
     "purchaseDifferentAccountPlay": "Tento nákup na Google Play není propojen s vaším účtem Kilo. Přihlaste se k účtu Google použitému k nákupu a zkuste to znovu.",
-    "purchaseMissingPurchaseToken": "Nákup na Google Play neobsahoval token nákupu."
+    "purchaseMissingPurchaseToken": "Nákup na Google Play neobsahoval token nákupu.",
+    "shareReferral": "Sdílet doporučení"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5542,6 +5549,7 @@
       "outputLimit": "Příkaz vygeneroval více výstupu, než se vejde do paměti aplikace. Přesměrujte výstup do souboru nebo omezte rozsah příkazu",
       "bindTaken": "Tuto adresu už přesměrovává jiné přesměrování na tomto hostiteli.",
       "invalidPort": "Použijte port od 1 do 65535",
+      "invalidCharacters": "Toto pole obsahuje znaky, které nelze použít.",
       "jumpCycle": "Tento hostitel už přes tento přeskakuje."
     },
     "import": {
@@ -5767,6 +5775,7 @@
       "upload": "Nahrát",
       "fromFiles": "Vybrat soubory",
       "fromPhotos": "Vybrat fotky",
+      "invalidFileName": "Neplatný název souboru.",
       "pickFailed": "Výběr se nepodařilo otevřít.",
       "share": "Sdílet soubor",
       "shareFailed": "Soubor se nepodařilo sdílet.",

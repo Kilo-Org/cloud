@@ -80,6 +80,7 @@ const cacheIdFromName = vi.fn(() => 'cache-do-id');
 const modeConfigIdFromName = vi.fn((name: string) => name);
 const modeConfigGet = vi.fn();
 const benchmarkFetch = vi.fn();
+let regionalClassifierKey: string | undefined;
 const originalFetch = globalThis.fetch;
 const mockedFetch = vi.fn<typeof globalThis.fetch>();
 
@@ -144,6 +145,14 @@ const env = {
             ...(analyticsToken === undefined
               ? {}
               : { O11Y_CF_AE_API_TOKEN: { value: analyticsToken, version: 1 } }),
+            ...(regionalClassifierKey === undefined
+              ? {}
+              : {
+                  AI_GATEWAY_PROVIDER_API_KEY: {
+                    value: regionalClassifierKey,
+                    version: 1,
+                  },
+                }),
           },
           missing: analyticsToken === undefined ? ['O11Y_CF_AE_API_TOKEN'] : [],
         };
@@ -399,6 +408,7 @@ describe('auto routing worker', () => {
     // (packages/worker-utils/src/internal-auth-observation.test.ts).
     process.env.INTERNAL_AUTH_OBSERVATION_ENABLED = 'false';
     testGlobals[OBSERVATION_SEAM] = false;
+    regionalClassifierKey = undefined;
     clearClassifierConfigCache();
     clearRoutingTableCache();
     clearModelCapabilitiesCache();
@@ -508,7 +518,7 @@ describe('auto routing worker', () => {
         expect.any(String),
         executionCtx,
         classifierProvider,
-        undefined
+        expect.any(Number)
       );
     });
 
@@ -2586,6 +2596,188 @@ describe('auto routing worker', () => {
     );
   });
 
+  describe('with an inference region', () => {
+    const MODEL = 'google/gemini-decision-2';
+    const regionalPolicy = {
+      classifierProvider: { data_collection: 'deny' },
+      allowedClassifiers: {},
+      regionalClassifiers: {
+        region: 'eu',
+        models: { [MODEL]: { model: MODEL, only: ['vertex'] } },
+      },
+    };
+    const choice = (value: string) => ({
+      type: 'choice',
+      choice: value,
+      confidence: 0.9,
+      probabilities: { [value]: 1 },
+    });
+    const vercelAnswer = () =>
+      Response.json({
+        answers: {
+          routeKey: choice('implementation/feature_development'),
+          contextComplexity: choice('medium'),
+          reasoningComplexity: choice('medium'),
+          riskLevel: choice('low'),
+          executionMode: choice('code_change'),
+          requiresTools: { type: 'noul', noul: 1 },
+        },
+        provider_metadata: {
+          gateway: { cost: '0', marketCost: '0.00004', routing: { finalProvider: 'vertex' } },
+        },
+      });
+
+    beforeEach(() => {
+      configGet.mockImplementation(async key =>
+        key === 'regional_classifier_model' ? MODEL : null
+      );
+    });
+
+    const paths = [
+      { path: 'sync', messageCount: 3 },
+      { path: 'speculative', messageCount: 1 },
+      { path: 'background', messageCount: 3 },
+    ];
+
+    function storeSticky(path: string) {
+      const store = mockStoredConversation();
+      if (path === 'background') {
+        store.set('sticky', {
+          model: 'google/gemini-2.5-flash-lite',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        });
+      }
+    }
+
+    it.each(paths)(
+      'classifies the $path call in the region only',
+      async ({ path, messageCount }) => {
+        storeSticky(path);
+        regionalClassifierKey = 'vck-test';
+        cacheRecordClassifierUsage.mockResolvedValue(undefined);
+        globalThis.fetch = mockedFetch.mockReset().mockImplementation(async () => vercelAnswer());
+
+        const response = await decideRequest(
+          mirrorPayload({ input: { ...normalizedInput, messageCount }, ...regionalPolicy })
+        );
+        await expect(response.json()).resolves.toMatchObject({
+          decision: { model: 'google/gemini-2.5-flash-lite' },
+        });
+        await drainBackgroundTasks();
+
+        expect(classifyNormalizedInput).not.toHaveBeenCalled();
+        expect(mockedFetch).toHaveBeenCalledTimes(1);
+        const [url, init] = mockedFetch.mock.calls[0];
+        expect(url).toBe('https://ai-gateway.vercel.sh/typesafe/v1/systemone');
+        expect(JSON.parse(init?.body as string).providerOptions.gateway).toEqual({
+          only: ['vertex'],
+          inferenceRegion: { scope: 'zone', geoRegion: 'eu' },
+          disallowPromptTraining: true,
+        });
+        expect(cacheRecordClassifierUsage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            core: expect.objectContaining({ provider: 'vercel', cost: 40 }),
+            metadata: expect.objectContaining({ inference_region: 'eu' }),
+          })
+        );
+        // The cache key names the classifier that ran, so another organization cannot share it.
+        expect(cachePutConversationState).toHaveBeenCalledWith(
+          expect.stringContaining(`:${MODEL}:`),
+          expect.anything(),
+          expect.anything(),
+          expect.anything()
+        );
+      }
+    );
+
+    it.each(paths)('behaves like a denied classifier without the key ($path)', async run => {
+      storeSticky(run.path);
+      globalThis.fetch = mockedFetch.mockReset();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const response = await decideRequest(
+        mirrorPayload({
+          input: { ...normalizedInput, messageCount: run.messageCount },
+          ...regionalPolicy,
+        })
+      );
+      await expect(response.json()).resolves.toMatchObject({
+        decision: run.path === 'background' ? { model: 'google/gemini-2.5-flash-lite' } : null,
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+      expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blobs: expect.arrayContaining(['policy_denied']) })
+      );
+    });
+
+    it('previews in the region with the key and refuses without it', async () => {
+      const { classifierProvider, ...classifiers } = regionalPolicy;
+      const payload = { ...previewPayload('efficient'), classifierProvider, ...classifiers };
+      globalThis.fetch = mockedFetch.mockReset().mockImplementation(async () => vercelAnswer());
+
+      const refused = await previewRequest(payload);
+      expect(refused.status).toBe(403);
+      expect(mockedFetch).not.toHaveBeenCalled();
+
+      regionalClassifierKey = 'vck-test';
+      const served = await previewRequest(payload);
+      expect(served.status).toBe(200);
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('classifies nothing until an admin sets the regional classifier', async () => {
+      configGet.mockResolvedValue(null);
+      regionalClassifierKey = 'vck-test';
+      globalThis.fetch = mockedFetch.mockReset();
+      const response = await decideRequest(mirrorPayload(regionalPolicy));
+      await expect(response.json()).resolves.toMatchObject({ decision: null });
+      await drainBackgroundTasks();
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('sets, reports and clears the regional classifier without touching the override', async () => {
+      const stored = new Map<string, string>();
+      configGet.mockImplementation(async key => stored.get(key) ?? null);
+      configPut.mockImplementation(async (key, value) => void stored.set(key, value));
+      configDelete.mockImplementation(async key => void stored.delete(key));
+      const put = async (regionalModel: string | null) => {
+        const response = await request('/admin/classifier-model', {
+          method: 'PUT',
+          headers: {
+            authorization: 'Bearer classifier-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ regionalModel }),
+        });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+
+      regionalClassifierKey = 'vck-test';
+      await expect(put(MODEL)).resolves.toMatchObject({
+        override: null,
+        regional: { model: MODEL, keyConfigured: true },
+      });
+      expect([...stored]).toEqual([['regional_classifier_model', MODEL]]);
+      configGet.mockResolvedValue(null);
+      await expect(put(MODEL)).resolves.toMatchObject({ regional: { model: MODEL } });
+      regionalClassifierKey = undefined;
+      await expect(put(null)).resolves.toMatchObject({
+        regional: { model: null, keyConfigured: false },
+      });
+      expect(stored.size).toBe(0);
+    });
+  });
+
   it('refuses a data policy it does not understand instead of classifying without it', async () => {
     const response = await decideRequest(
       mirrorPayload({ classifierProvider: { data_collection: 'deny', region: 'eu' } })
@@ -2863,7 +3055,12 @@ describe('auto routing worker', () => {
       },
     };
     const cacheDO = new AutoRoutingDecisionCacheDO(
-      { storage } as unknown as DurableObjectState,
+      {
+        storage,
+        waitUntil: (promise: Promise<unknown>) => {
+          backgroundTasks.push(promise);
+        },
+      } as unknown as DurableObjectState,
       env as unknown as Env
     );
     cacheReadConversationState.mockImplementation((key: string) =>
@@ -3391,6 +3588,10 @@ describe('auto routing worker', () => {
       override: 'google/gemini-2.5-flash-lite',
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
     expect(configGet).toHaveBeenCalledWith('classifier_model');
   });
@@ -3420,6 +3621,10 @@ describe('auto routing worker', () => {
       override: null,
       benchmarkWinner: 'cloudflare/clef',
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
   });
 
@@ -3446,6 +3651,10 @@ describe('auto routing worker', () => {
       override: 'google/gemini-2.5-flash-lite:free',
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
     expect(configPut).toHaveBeenCalledWith('classifier_model', 'google/gemini-2.5-flash-lite:free');
   });
@@ -3466,8 +3675,26 @@ describe('auto routing worker', () => {
       override: null,
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
+      regional: {
+        model: null,
+        keyConfigured: false,
+      },
     });
     expect(configDelete).toHaveBeenCalledWith('classifier_model');
+  });
+
+  it('rejects an update that names both classifiers without changing either', async () => {
+    const response = await request('/admin/classifier-model', {
+      method: 'PUT',
+      headers: {
+        authorization: 'Bearer classifier-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ model: null, regionalModel: 'lab/regional' }),
+    });
+    expect(response.status).toBe(400);
+    expect(configPut).not.toHaveBeenCalled();
+    expect(configDelete).not.toHaveBeenCalled();
   });
 
   it('rejects blank classifier model updates', async () => {

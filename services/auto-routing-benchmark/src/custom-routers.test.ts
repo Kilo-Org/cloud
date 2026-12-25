@@ -1517,6 +1517,245 @@ describe('custom router tables and statuses (real SQLite)', () => {
   });
 });
 
+describe('embedded paused benchmark status (real SQLite)', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+  const ROUTER_A = '00000000-0000-4000-8000-000000000011';
+  const ROUTER_B = '00000000-0000-4000-8000-000000000012';
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+  });
+
+  function insertRequest(row: {
+    id: string;
+    routerId: string;
+    status: 'preparing' | 'active' | 'paused' | 'completed' | 'failed';
+    createdAt: string;
+    ownerId?: string;
+    pauseReason?: 'no_funds' | 'owner' | null;
+  }) {
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests (id, owner_type, owner_id, router, router_id,
+          pool_version, engine_identity, status, quote_id, estimate_microdollars,
+          maximum_microdollars, actor_user_id, context, created_at, updated_at, pause_reason)
+         VALUES (?, 'user', ?, 'efficient', ?, 'v1', ?, ?, 'quote', 0, 0, 'actor', '{}', ?, ?, ?)`
+      )
+      .run(
+        row.id,
+        row.ownerId ?? 'user-1',
+        row.routerId,
+        ENGINE,
+        row.status,
+        row.createdAt,
+        row.createdAt,
+        row.pauseReason ?? null
+      );
+  }
+
+  function insertPausedCase(requestId: string, model: string) {
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases (request_id, engine_identity, model, variant,
+          rep, case_id, status, updated_at)
+         VALUES (?, ?, ?, '', 0, ?, 'paused', '2026-10-10T00:00:00.000Z')`
+      )
+      .run(requestId, ENGINE, model, `case-${model}`);
+  }
+
+  it('embeds the latest paused request summary only when routerId is provided', async () => {
+    insertRequest({
+      id: 'request-a',
+      routerId: ROUTER_A,
+      status: 'paused',
+      createdAt: '2026-10-10T00:00:00.000Z',
+      pauseReason: 'no_funds',
+    });
+    insertPausedCase('request-a', 'vendored/model');
+    insertPausedCase('request-a', 'vendored/other');
+
+    const withId = await lookupCustomRouterStatuses(
+      db,
+      CONFIG,
+      { ...clientOnly, routerId: ROUTER_A },
+      source
+    );
+    expect(withId.pausedBenchmark).toEqual({
+      reason: 'insufficient funds',
+      pausedModels: ['vendored/model', 'vendored/other'],
+    });
+    const withoutId = await lookupCustomRouterStatuses(db, CONFIG, clientOnly, source);
+    expect(withoutId).not.toHaveProperty('pausedBenchmark');
+  });
+
+  it('reports an owner pause without a reason and ignores superseded paused requests', async () => {
+    insertRequest({
+      id: 'older-pause',
+      routerId: ROUTER_A,
+      status: 'paused',
+      createdAt: '2026-10-09T00:00:00.000Z',
+      pauseReason: 'owner',
+    });
+    insertPausedCase('older-pause', 'vendored/model');
+    insertRequest({
+      id: 'newer-failed',
+      routerId: ROUTER_A,
+      status: 'failed',
+      createdAt: '2026-10-10T00:00:00.000Z',
+    });
+    insertRequest({
+      id: 'owner-pause',
+      routerId: ROUTER_B,
+      status: 'paused',
+      createdAt: '2026-10-10T00:00:00.000Z',
+      pauseReason: 'owner',
+    });
+    insertPausedCase('owner-pause', 'vendored/other');
+
+    const superseded = await lookupCustomRouterStatuses(
+      db,
+      CONFIG,
+      { ...clientOnly, routerId: ROUTER_A },
+      source
+    );
+    expect(superseded.pausedBenchmark).toBeNull();
+    const ownerPaused = await lookupCustomRouterStatuses(
+      db,
+      CONFIG,
+      { ...clientOnly, routerId: ROUTER_B },
+      source
+    );
+    expect(ownerPaused.pausedBenchmark).toEqual({
+      reason: null,
+      pausedModels: ['vendored/other'],
+    });
+  });
+
+  it('batches paused summaries per owner and reads cases only when a latest request is paused', async () => {
+    insertRequest({
+      id: 'request-a',
+      routerId: ROUTER_A,
+      status: 'paused',
+      createdAt: '2026-10-10T00:00:00.000Z',
+      pauseReason: 'no_funds',
+    });
+    insertPausedCase('request-a', 'vendored/model');
+    insertRequest({
+      id: 'request-b',
+      routerId: ROUTER_B,
+      status: 'completed',
+      createdAt: '2026-10-10T00:00:00.000Z',
+    });
+    const queries: string[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(
+      capture,
+      [
+        { ...clientOnly, routerId: ROUTER_A },
+        { ...clientOnly, routerId: ROUTER_B },
+      ],
+      configs,
+      source
+    );
+
+    expect(results).toMatchObject([
+      {
+        ok: true,
+        pausedBenchmark: { reason: 'insufficient funds', pausedModels: ['vendored/model'] },
+      },
+      { ok: true, pausedBenchmark: null },
+    ]);
+    expect(queries.filter(sql => sql.includes('FROM json_each(?) AS requested'))).toHaveLength(1);
+    expect(queries.filter(sql => sql.includes("AND status = 'paused'"))).toHaveLength(1);
+    expect(queries.filter(sql => /SELECT DISTINCT request_id, model/.test(sql))).toHaveLength(1);
+
+    queries.length = 0;
+    const notPaused = await lookupCustomRouterStatusesBatch(
+      capture,
+      [{ ...clientOnly, routerId: ROUTER_B }],
+      configs,
+      source
+    );
+    expect(notPaused).toMatchObject([{ ok: true, pausedBenchmark: null }]);
+    expect(queries.filter(sql => /SELECT DISTINCT request_id, model/.test(sql))).toHaveLength(0);
+  });
+
+  it('isolates a failed paused lookup to that owner in a batch', async () => {
+    insertRequest({
+      id: 'request-a',
+      routerId: ROUTER_A,
+      status: 'paused',
+      createdAt: '2026-10-10T00:00:00.000Z',
+    });
+    insertPausedCase('request-a', 'vendored/model');
+    insertRequest({
+      id: 'request-b',
+      routerId: ROUTER_B,
+      status: 'paused',
+      createdAt: '2026-10-10T00:00:00.000Z',
+      ownerId: 'user-2',
+    });
+    insertPausedCase('request-b', 'vendored/model');
+    const failing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (!sql.includes('FROM json_each(?) AS requested')) return statement;
+            return new Proxy(statement, {
+              get(statementTarget, statementProperty) {
+                if (statementProperty === 'bind') {
+                  return (...values: unknown[]) => {
+                    if (values.includes('user-2')) throw new Error('owner read failed');
+                    return statementTarget.bind(...values);
+                  };
+                }
+                const value = Reflect.get(statementTarget, statementProperty);
+                return typeof value === 'function' ? value.bind(statementTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(
+      failing,
+      [
+        { ...clientOnly, routerId: ROUTER_A },
+        { ...clientOnly, ownerId: 'user-2', routerId: ROUTER_B },
+      ],
+      configs,
+      source
+    );
+
+    expect(results[0]).toMatchObject({
+      ok: true,
+      pausedBenchmark: { reason: null, pausedModels: ['vendored/model'] },
+    });
+    expect(results[1]).toEqual(expect.objectContaining({ ok: false, error: 'owner read failed' }));
+  });
+});
+
 describe('observed serving pin (real SQLite)', () => {
   const ALIAS = '~vendor/latest';
   const OLD_TARGET = 'vendor/old';

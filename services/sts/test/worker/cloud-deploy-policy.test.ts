@@ -1025,7 +1025,18 @@ describe('deploy-workers.yml caller pins', () => {
     expect(problems.join('\n')).toContain('kilo-sts.dev) is reserved for ci-deploy-sts');
   });
 
-  it('fails the reserved kilo-sts.dev zone check closed when the named zone binding is absent', () => {
+  it('refuses the plan-only pinchbench.com zone on a deploy workload', () => {
+    const uts = policyIndex.get('production', 'ci-deploy-uts');
+    if (uts?.dynamic[0]?.grant !== 'cloudflare-deploy') throw new Error('ci-deploy-uts grant');
+    const grant = uts.dynamic[0];
+    const problems = policyFileProblems({
+      ...uts,
+      dynamic: [{ ...grant, zones: [...grant.zones, '8db00ed640f6e40ff82a16a44fe664e6'] }],
+    });
+    expect(problems.join('\n')).toContain('pinchbench.com) is reserved for infrastructure plans');
+  });
+
+  it('fails the reserved zone checks closed when the named zone bindings are absent', () => {
     const uts = policyIndex.get('production', 'ci-deploy-uts');
     if (uts?.dynamic[0]?.grant !== 'cloudflare-deploy') throw new Error('ci-deploy-uts grant');
     const grant = uts.dynamic[0];
@@ -1045,8 +1056,10 @@ describe('deploy-workers.yml caller pins', () => {
         namedZones: {},
       }
     );
-    expect(problems.join('\n')).toContain(
-      'CLOUDFLARE_DEPLOY_PINS pins no kilo-sts.dev zone; cannot enforce its reservation'
-    );
+    for (const zone of ['kilo-sts.dev', 'pinchbench.com']) {
+      expect(problems.join('\n')).toContain(
+        `CLOUDFLARE_DEPLOY_PINS pins no ${zone} zone; cannot enforce its reservation`
+      );
+    }
   });
 });

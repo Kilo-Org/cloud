@@ -21,6 +21,24 @@ const mockLogBranchExclusionSkip = jest.fn();
 const mockReadAutomatedReviewEntitlement = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 const mockRetryFailedCodeReview = jest.fn();
+const mockCaptureException = jest.fn();
+const afterTasks: Array<Promise<void>> = [];
+const mockRunAfterResponse = jest.fn(
+  (work: () => Promise<void>, onFailure?: (error: unknown) => void) => {
+    afterTasks.push(onFailure ? work().catch(onFailure) : work());
+    return Promise.resolve();
+  }
+);
+
+jest.mock('@/lib/after-response', () => ({
+  runAfterResponse: (work: () => Promise<void>, onFailure?: (error: unknown) => void) =>
+    mockRunAfterResponse(work, onFailure),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual('@sentry/nextjs'),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
   logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
@@ -90,6 +108,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 
 import {
   getGitHubPullRequestCheckoutRef,
+  isGitHubForkPullRequest,
   resolvePullRequestCheckoutRef,
 } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { handlePullRequest } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-handler';
@@ -134,6 +153,7 @@ function platformIntegration(overrides: Partial<PlatformIntegration> = {}): Plat
 
 beforeEach(() => {
   jest.clearAllMocks();
+  afterTasks.length = 0;
   mockGetBotUserId.mockResolvedValue(null);
   mockGetAgentConfigForOwner.mockResolvedValue(null);
   mockCreateCheckRun.mockResolvedValue(98765);
@@ -230,6 +250,34 @@ describe('resolvePullRequestCheckoutRef', () => {
       isForkPr: true,
       headRepoFullName: null,
     });
+  });
+
+  it('treats repository names case-insensitively for same-repo PRs', () => {
+    const result = resolvePullRequestCheckoutRef({
+      pull_request: {
+        number: 790,
+        head: {
+          ref: 'feature/case',
+          repo: { full_name: 'Acme/Widgets' },
+        },
+      },
+      repository: {
+        full_name: 'acme/widgets',
+      },
+    });
+
+    expect(result).toEqual({
+      checkoutRef: 'refs/pull/790/head',
+      isForkPr: false,
+      headRepoFullName: 'Acme/Widgets',
+    });
+  });
+
+  it('classifies missing repository names as a fork', () => {
+    expect(isGitHubForkPullRequest('acme/widgets', '')).toBe(true);
+    expect(isGitHubForkPullRequest('', 'acme/widgets')).toBe(true);
+    expect(isGitHubForkPullRequest(null, 'acme/widgets')).toBe(true);
+    expect(isGitHubForkPullRequest('acme/widgets', null)).toBe(true);
   });
 });
 
@@ -542,6 +590,60 @@ describe('handlePullRequest', () => {
 
     expect(response.status).toBe(202);
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 202 without waiting for pending review dispatch', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    const dispatch = Promise.withResolvers<{
+      dispatched: number;
+      notDispatched: number;
+      activeCount: number;
+    }>();
+    let dispatchSettled = false;
+    void dispatch.promise.then(() => {
+      dispatchSettled = true;
+    });
+    mockTryDispatchPendingReviews.mockReturnValueOnce(dispatch.promise);
+
+    const response = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+
+    expect(response.status).toBe(202);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockRunAfterResponse).toHaveBeenCalledTimes(1);
+    expect(afterTasks).toHaveLength(1);
+    expect(dispatchSettled).toBe(false);
+
+    dispatch.resolve({ dispatched: 0, notDispatched: 1, activeCount: 0 });
+    await Promise.all(afterTasks);
+    expect(dispatchSettled).toBe(true);
+  });
+
+  it('captures a deferred dispatch failure after returning 202', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    const dispatchError = new Error('dispatch failed');
+    mockTryDispatchPendingReviews.mockRejectedValueOnce(dispatchError);
+
+    const response = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+
+    expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
+    expect(mockCaptureException).toHaveBeenCalledWith(dispatchError, {
+      tags: { source: 'pull_request_webhook_dispatch' },
+      extra: {
+        reviewId: 'review-1',
+        repository: 'acme/widgets',
+        prNumber: 42,
+        owner: expect.anything(),
+      },
+    });
   });
 
   it.each([

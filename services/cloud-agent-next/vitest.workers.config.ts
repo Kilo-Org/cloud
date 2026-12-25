@@ -1,8 +1,26 @@
+import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
+
+const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
+function resolveWarmCacheDir(): string | undefined {
+  const isWarmSpot =
+    process.env.KWF_WARM_RUNNER === '1' ||
+    (process.env.RUNNER_NAME?.startsWith('kwf-spot-') ?? false);
+  if (!isWarmSpot || !existsSync(WARM_VITE_CACHE_ROOT)) return undefined;
+  try {
+    accessSync(WARM_VITE_CACHE_ROOT, constants.W_OK);
+    const fsStats = statfsSync(WARM_VITE_CACHE_ROOT);
+    if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
+    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next`;
+  } catch {
+    return undefined;
+  }
+}
+const warmCacheDir = resolveWarmCacheDir();
 
 // `test/test-worker.ts` loads the uts-feed Worker's own `FeedReader` source by
 // relative path so the integration suite binds the real feed entrypoint. That
@@ -62,6 +80,7 @@ const GIT_COMMIT_SIGNER_STUB = `
 // Integration tests - run in Cloudflare Workers runtime via Miniflare
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
+  ...(warmCacheDir ? { cacheDir: warmCacheDir } : {}),
   resolve: {
     alias: utsFeedWorkspaceAliases,
   },
@@ -123,7 +142,32 @@ export default defineConfig({
     deps: {
       optimizer: {
         ssr: {
-          include: ['@cloudflare/containers'],
+          enabled: true,
+          include: [
+            '@cloudflare/containers',
+            'zod',
+            'hono',
+            'hono/factory',
+            'hono/http-exception',
+            'ulid',
+            'drizzle-orm',
+            'drizzle-orm/durable-sqlite',
+            'drizzle-orm/durable-sqlite/migrator',
+            'drizzle-orm/pg-core',
+            'drizzle-orm/sqlite-core',
+            'drizzle-orm/pg-proxy',
+            'drizzle-orm/errors',
+            '@trpc/server',
+            '@trpc/server/rpc',
+            '@trpc/server/http',
+            '@trpc/server/unstable-core-do-not-import',
+            '@trpc/server/adapters/fetch',
+            '@hono/trpc-server',
+            'jose',
+            '@sentry/core',
+            'jsonc-parser',
+            'hono/body-limit',
+          ],
         },
       },
     },

@@ -25,6 +25,9 @@ vi.mock('react-native', () => ({
 
 const expoFileSystemMock = vi.hoisted(() => {
   const files = new Map<string, string>();
+  const writeSync = vi.fn((uri: string, content: string) => {
+    files.set(uri, content);
+  });
   const File = vi.fn(function FileMock(_base: unknown, ...rest: unknown[]) {
     const uri =
       rest.length > 0 ? `${(_base as { uri: string }).uri}/${String(rest[0])}` : String(_base);
@@ -34,7 +37,7 @@ const expoFileSystemMock = vi.hoisted(() => {
         return files.has(uri);
       },
       writeSync(content: string) {
-        files.set(uri, content);
+        writeSync(uri, content);
       },
       textSync() {
         return files.get(uri) ?? '';
@@ -46,6 +49,7 @@ const expoFileSystemMock = vi.hoisted(() => {
   });
   return {
     File,
+    writeSync,
     Paths: { cache: { uri: 'file:///cache' } },
   };
 });
@@ -270,6 +274,28 @@ describe('agent attachment picker', () => {
     expect(await pickWithSheetSelection(1)).toEqual([]);
   });
 
+  it('registers a multi-file library selection with a single registry write', async () => {
+    const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
+      canceled: false,
+      assets: [
+        { uri: 'file:///cache/one.jpg', width: 100, height: 100 },
+        { uri: 'file:///cache/two.jpg', width: 100, height: 100 },
+        { uri: 'file:///cache/three.jpg', width: 100, height: 100 },
+      ],
+    };
+    vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(result);
+    const writesBefore = expoFileSystemMock.writeSync.mock.calls.length;
+
+    const candidates = await pickWithSheetSelection(1);
+
+    expect(candidates.map(candidate => candidate.uri)).toEqual([
+      'file:///cache/one.jpg',
+      'file:///cache/two.jpg',
+      'file:///cache/three.jpg',
+    ]);
+    expect(expoFileSystemMock.writeSync.mock.calls.length - writesBefore).toBe(1);
+  });
+
   it('launches the picker when the launch context write fails', async () => {
     vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('store write failed'));
     const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
@@ -288,6 +314,23 @@ describe('agent attachment picker', () => {
       },
       extra: { source: 'library', surface: 'agent-chat', hasSession: true },
     });
+  });
+
+  it('attempts both launch record writes even when the first one rejects', async () => {
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('store write failed'));
+    const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
+      canceled: false,
+      assets: [{ uri: 'file:///cache/photo.jpg', width: 100, height: 100 }],
+    };
+    vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(result);
+
+    await pickWithSheetSelection(1);
+
+    expect(vi.mocked(SecureStore.setItemAsync).mock.calls.map(([key]) => key)).toEqual([
+      PICKER_LAUNCH_CONTEXT_KEY,
+      PICKER_RESTORE_RECORD_KEY,
+    ]);
   });
 });
 

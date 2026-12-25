@@ -27,6 +27,7 @@ import {
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { AuditDetailColumn } from '@kilocode/app-shared/organizations';
 import {
+  auditActorEmailFilter,
   canCallerReadStaffAuditActors,
   maskKiloAdminActors,
 } from '@/lib/security-agent/services/audit-log-service';
@@ -115,7 +116,15 @@ export const organizationAuditLogRouter = createTRPCRouter({
           whereConditions.push(inArray(organization_audit_logs.action, action));
         }
       }
-      if (actorEmail) whereConditions.push(eq(organization_audit_logs.actor_email, actorEmail));
+      if (actorEmail) {
+        whereConditions.push(
+          auditActorEmailFilter(
+            organization_audit_logs.actor_email,
+            actorEmail,
+            callerReadsStaffActors
+          )
+        );
+      }
       if (fuzzySearch)
         whereConditions.push(ilike(organization_audit_logs.message, `%${fuzzySearch}%`));
       if (startTime) whereConditions.push(gte(organization_audit_logs.created_at, startTime));

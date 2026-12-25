@@ -1,6 +1,6 @@
 // Static guard for Vercel Firewall SDK rate-limit rules:
-// 1. Only the two typed wrapper modules may import `@vercel/firewall` or call
-//    `checkRateLimit(...)` in production code.
+// 1. Only the canonical shared firewall module may import `@vercel/firewall`
+//    or call `checkRateLimit(...)` in production code.
 // 2. The typed TS ID lists (`firewall-rate-limit-manifest.ts`) are generated
 //    from the canonical per-project JSON manifest (`vercel-firewall-rules.json`).
 //
@@ -17,8 +17,7 @@ export const MANIFEST_JSON_PATH = 'packages/web-shared/src/lib/vercel-firewall-r
 export const MANIFEST_TS_PATH = 'packages/web-shared/src/lib/firewall-rate-limit-manifest.ts';
 
 export const ALLOWED_FIREWALL_WRAPPERS = new Set([
-  'apps/web/src/lib/auth/firewall-rate-limit.ts',
-  'packages/web-shared/src/lib/ai-gateway/firewall-rate-limit.ts',
+  'packages/web-shared/src/lib/firewall-rate-limit.ts',
 ]);
 
 const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|mdx)$/;

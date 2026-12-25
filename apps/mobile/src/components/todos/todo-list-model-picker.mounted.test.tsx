@@ -66,6 +66,15 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock('expo-secure-store', () => ({}));
+vi.mock('@/lib/hooks/use-organizations-list', () => ({
+  useOrganizationsList: () => ({
+    data: [{ organizationId: 'test-organization', organizationName: 'Test Organization' }],
+    isError: false,
+    isFetching: false,
+    isFetchedAfterMount: true,
+    refetch: vi.fn(),
+  }),
+}));
 vi.mock('@/lib/hooks/use-available-models', async importOriginal => {
   const actual = await importOriginal<typeof AvailableModels>();
   return {
@@ -238,6 +247,7 @@ describe('To-do list settings model picker return', () => {
         createdAt: '2026-10-01T00:00:00.000Z',
         updatedAt: '2026-10-01T00:00:00.000Z',
         openCount: 1,
+        totalCount: 1,
       };
       state.list = list;
       act(() => {

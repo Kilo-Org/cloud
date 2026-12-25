@@ -2,6 +2,7 @@ import {
   GLANCEABLE_TERMINAL_MS,
   type GlanceableAgentsSnapshot,
   isStartableGlanceableWork,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type AgentNotificationKind,
@@ -32,7 +33,13 @@ import {
 } from './live-update';
 import { cardAction, cardFor } from './notification-card';
 import { isNotificationPermissionGranted } from './permission';
-import { lastWidgetSnapshot, renderWidgetNow, translate, widgetPropsFor } from './widget-render';
+import {
+  invalidateWidgetPropsCache,
+  lastWidgetSnapshot,
+  renderWidgetNow,
+  translate,
+  widgetPropsFor,
+} from './widget-render';
 
 // Re-exported because the approve task and the widget suite import them from the
 // sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
@@ -327,11 +334,7 @@ export const androidSink: GlanceableSink = {
     } else {
       pending = null;
       startEpoch += 1;
-      if (
-        snapshot.status === 'privacy' ||
-        snapshot.status === 'signed_out' ||
-        !notificationActive
-      ) {
+      if (isTerminalGlanceableStatus(snapshot.status) || !notificationActive) {
         // Also dismiss the fixed native id after a JS restart, without starting an empty ongoing.
         endNotification();
         return;
@@ -379,6 +382,7 @@ export function _resetAndroidSinkForTests(): void {
   terminalExpiresAt = null;
   inflightStart = null;
   postedAction = NO_ACTION;
+  invalidateWidgetPropsCache();
   setGlanceableActionNotice(null);
   setGlanceableActionApproving(false);
 }

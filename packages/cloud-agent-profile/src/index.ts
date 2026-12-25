@@ -16,9 +16,12 @@ export type {
   ProfileResponse,
   ProfileResponseWithOwner,
   ProfileMetadata,
+  ProfileMetadataWithOwner,
   ProfileSummary,
   ProfileSummaryWithOwner,
+  ProfileOverview,
   CombinedProfilesResult,
+  CombinedProfileMetadataResult,
 } from './types';
 export { MASKED_SECRET_VALUE } from './types';
 
@@ -62,8 +65,10 @@ export {
   MAX_OWNER_PROFILES,
   profileOwnerTypeSchema,
   profileMetadataSchema,
+  profileMetadataWithOwnerSchema,
   profileSummarySchema,
   profileSummaryWithOwnerSchema,
+  profileOverviewSchema,
   profileVarResponseSchema,
   profileCommandResponseSchema,
   mcpServerLocalConfigSchema,
@@ -77,6 +82,7 @@ export {
   profileResponseSchema,
   profileResponseWithOwnerSchema,
   combinedProfilesResultSchema,
+  combinedProfileMetadataResultSchema,
 } from './contracts/profiles';
 
 // Canonical environment and profile transport contracts
@@ -143,6 +149,8 @@ export {
   MAX_PROFILE_VARS,
   profileVarColumns,
   setVar,
+  setVars,
+  type ProfileVarSetInput,
   deleteVar,
   listVars,
   getVarsForSession,
@@ -427,6 +435,7 @@ export {
   deleteEnvironment,
   getEnvironment,
   getEnvironments,
+  getEnvironmentNames,
   getEnvironmentAllocation,
   listEnvironments,
   listEnvironmentsForOwner,
@@ -500,6 +509,7 @@ export {
   getSetupRun,
   getSetupRunBySession,
   listSetupRunsForEnvironment,
+  listOpenSetupRunsForOwner,
   updateDraftByAgent,
   addSecretRequests,
   resolveSecretRequests,
@@ -530,6 +540,7 @@ export {
   type EnvironmentSetupStatusReason,
   type FailSetupRunInput,
   type LoadSetupRunForSessionInput,
+  type OpenSetupRunSummary,
   type PublishSetupRunInput,
   type PublishSetupRunMode,
   type PublishSetupRunResult,

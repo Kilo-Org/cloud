@@ -1,12 +1,10 @@
 jest.mock('@/lib/auth/pending-link', () => ({
-  claimEmailCodeSend: jest.fn(),
   getPendingLinkBySecret: jest.fn(),
+  issuePendingLinkEmailCode: jest.fn(),
   readPendingLinkSecret: jest.fn(),
   releaseEmailCodeSend: jest.fn(),
-  setPendingLinkEmailChallenge: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens', () => ({
-  createSignInCode: jest.fn(),
   deleteSignInCode: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/email', () => ({
@@ -16,34 +14,49 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
 jest.mock('@/lib/auth/email-signin-eligibility', () => ({
-  checkEmailSignInEligibility: jest.fn(),
+  checkDomainSignInEligibility: jest.fn(),
+  isSendBudgetRefused: jest.fn(),
 }));
+jest.mock('@/lib/user', () => {
+  const actual = jest.requireActual('@/lib/user') as Record<string, unknown>;
+  const actualMailbox = actual.accountMailboxProofStanding as (...args: unknown[]) => unknown;
+  return {
+    ...actual,
+    accountMailboxProofStanding: jest.fn((...args: unknown[]) => actualMailbox(...args)),
+  };
+});
 
 import { eq } from 'drizzle-orm';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { uts_web_authority_versions } from '@kilocode/db/schema';
 import { POST } from './route';
 import {
-  claimEmailCodeSend,
   getPendingLinkBySecret,
+  issuePendingLinkEmailCode,
   readPendingLinkSecret,
   releaseEmailCodeSend,
-  setPendingLinkEmailChallenge,
 } from '@/lib/auth/pending-link';
-import { createSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { deleteSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { sendAccountLinkCodeEmail } from '@kilocode/web-shared/lib/email';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { accountMailboxProofStanding } from '@/lib/user';
+import {
+  checkDomainSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 
 const mockReadSecret = jest.mocked(readPendingLinkSecret);
 const mockGetPending = jest.mocked(getPendingLinkBySecret);
-const mockClaim = jest.mocked(claimEmailCodeSend);
+const mockIssue = jest.mocked(issuePendingLinkEmailCode);
 const mockRelease = jest.mocked(releaseEmailCodeSend);
-const mockSetChallenge = jest.mocked(setPendingLinkEmailChallenge);
-const mockCreateCode = jest.mocked(createSignInCode);
+const mockDeleteCode = jest.mocked(deleteSignInCode);
 const mockSend = jest.mocked(sendAccountLinkCodeEmail);
 const mockFindUser = jest.mocked(findUserById);
-const mockEligibility = jest.mocked(checkEmailSignInEligibility);
+const mockMailbox = jest.mocked(accountMailboxProofStanding);
+const mockDomain = jest.mocked(checkDomainSignInEligibility);
+const mockBudget = jest.mocked(isSendBudgetRefused);
 
 const liveRow = {
   id: 'pending-1',
@@ -73,17 +86,28 @@ describe('POST /api/auth/pending-link/email-code', () => {
       google_user_email: 'user@example.com',
       blocked_reason: null,
     } as never);
-    mockEligibility.mockResolvedValue({ ok: true } as never);
+    mockDomain.mockResolvedValue({ ok: true, existingUser: true } as never);
+    mockBudget.mockResolvedValue(false);
   });
 
   it('answers 429 TOO_MANY_CODES when the per-row send cap is spent', async () => {
-    mockClaim.mockResolvedValue(false);
+    mockIssue.mockResolvedValue({ status: 'too_many_codes' });
 
     const response = await POST(codeRequest());
 
     expect(response.status).toBe(429);
     expect(await response.json()).toMatchObject({ error: 'TOO_MANY_CODES' });
-    expect(mockCreateCode).not.toHaveBeenCalled();
+    expect(mockIssue).toHaveBeenCalledWith('secret-1', 'user@example.com');
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 EXPIRED when issuance finds the pending link no longer live', async () => {
+    mockIssue.mockResolvedValue({ status: 'expired' });
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: PENDING_LINK_FAILURES.expired });
     expect(mockSend).not.toHaveBeenCalled();
   });
 
@@ -106,7 +130,7 @@ describe('POST /api/auth/pending-link/email-code', () => {
 
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
-      expect(mockCreateCode).not.toHaveBeenCalled();
+      expect(mockIssue).not.toHaveBeenCalled();
       expect(mockSend).not.toHaveBeenCalled();
     } finally {
       await db
@@ -127,32 +151,194 @@ describe('POST /api/auth/pending-link/email-code', () => {
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'BLOCKED' });
-    expect(mockCreateCode).not.toHaveBeenCalled();
+    expect(mockIssue).not.toHaveBeenCalled();
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('claims a send, stores the challenge, and sends the code', async () => {
-    mockClaim.mockResolvedValue(true);
-    mockCreateCode.mockResolvedValue({ code: '123456', challengeId: 'challenge-1' });
+  it('issues the code and send in one call, then sends the email', async () => {
+    mockIssue.mockResolvedValue({ status: 'issued', code: '123456', challengeId: 'challenge-1' });
     mockSend.mockResolvedValue({ sent: true });
 
     const response = await POST(codeRequest());
 
     expect(response.status).toBe(200);
-    expect(mockCreateCode).toHaveBeenCalledWith('user@example.com', { purpose: 'account_link' });
-    expect(mockSetChallenge).toHaveBeenCalledWith('secret-1', 'challenge-1');
+    expect(mockIssue).toHaveBeenCalledWith('secret-1', 'user@example.com');
     expect(mockRelease).not.toHaveBeenCalled();
+    expect(mockDeleteCode).not.toHaveBeenCalled();
   });
 
-  it('returns the claimed send when delivery fails', async () => {
-    mockClaim.mockResolvedValue(true);
-    mockCreateCode.mockResolvedValue({ code: '123456', challengeId: 'challenge-1' });
+  it('reads the user once and reuses it for mailbox and domain eligibility', async () => {
+    mockIssue.mockResolvedValue({ status: 'issued', code: '123456', challengeId: 'challenge-1' });
+    mockSend.mockResolvedValue({ sent: true });
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+    const user = expect.objectContaining({
+      id: 'user-1',
+      google_user_email: 'user@example.com',
+    });
+    expect(mockMailbox).toHaveBeenCalledWith(expect.anything(), user);
+    expect(mockDomain).toHaveBeenCalledWith('user@example.com', { knownExistingUser: user });
+  });
+
+  it('starts mailbox proof and domain eligibility together before either resolves', async () => {
+    let resolveMailbox!: (value: { quarantined: boolean; verified: boolean }) => void;
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockMailbox.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveMailbox = resolve;
+        }) as never
+    );
+    mockDomain.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+    mockIssue.mockResolvedValue({ status: 'issued', code: '123456', challengeId: 'challenge-1' });
+    mockSend.mockResolvedValue({ sent: true });
+
+    const pending = POST(codeRequest());
+    for (
+      let attempt = 0;
+      attempt < 50 && (mockMailbox.mock.calls.length === 0 || mockDomain.mock.calls.length === 0);
+      attempt++
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    expect(mockMailbox).toHaveBeenCalledTimes(1);
+    expect(mockDomain).toHaveBeenCalledTimes(1);
+
+    resolveMailbox({ quarantined: false, verified: true });
+    resolveDomain({ ok: true, existingUser: true });
+    const response = await pending;
+
+    expect(response.status).toBe(200);
+  });
+
+  it('refuses EMAIL_CODE_NOT_ALLOWED before spending send budget or evaluating domain refusals', async () => {
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockDomain.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'BLOCKED',
+    } as never);
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    expect(mockBudget).not.toHaveBeenCalled();
+  });
+
+  it('returns a mailbox refusal without waiting for the domain check to settle', async () => {
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockDomain.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    expect(mockBudget).not.toHaveBeenCalled();
+    resolveDomain({ ok: true, existingUser: true });
+  });
+
+  it('refuses a spent send budget before a domain eligibility refusal', async () => {
+    mockDomain.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'BLOCKED',
+    } as never);
+    mockBudget.mockResolvedValueOnce(true);
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: AUTH_REFUSAL_CODES.rateLimited });
+    expect(mockIssue).not.toHaveBeenCalled();
+  });
+
+  it('returns a budget refusal without waiting for a pending domain check', async () => {
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockDomain.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+    mockBudget.mockResolvedValueOnce(true);
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: AUTH_REFUSAL_CODES.rateLimited });
+    expect(mockIssue).not.toHaveBeenCalled();
+    resolveDomain({ ok: true, existingUser: true });
+  });
+
+  it('handles a domain check rejection on a refused path without an unhandled rejection', async () => {
+    let rejectDomain!: (reason: unknown) => void;
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockDomain.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDomain = reject;
+        }) as never
+    );
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(403);
+    rejectDomain(new Error('domain eligibility unavailable'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+
+  it('returns the domain eligibility refusal when the budget allows a send', async () => {
+    mockDomain.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      errorCode: 'SSO_ERROR',
+    } as never);
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'SSO_ERROR' });
+    expect(mockIssue).not.toHaveBeenCalled();
+  });
+
+  it('propagates a domain check rejection on the allowed send path without side effects', async () => {
+    const domainError = new Error('domain eligibility unavailable');
+    mockDomain.mockRejectedValueOnce(domainError);
+    mockIssue.mockResolvedValue({ status: 'issued', code: '123456', challengeId: 'challenge-1' });
+    mockSend.mockResolvedValue({ sent: true });
+
+    await expect(POST(codeRequest())).rejects.toBe(domainError);
+
+    expect(mockIssue).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('releases the claimed send and deletes the code when delivery fails', async () => {
+    mockIssue.mockResolvedValue({ status: 'issued', code: '123456', challengeId: 'challenge-1' });
     mockSend.mockResolvedValue({ sent: false, reason: 'provider_not_configured' });
 
     const response = await POST(codeRequest());
 
     expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: 'EMAIL_DELIVERY_FAILED' });
     expect(mockRelease).toHaveBeenCalledWith('secret-1');
+    expect(mockDeleteCode).toHaveBeenCalledWith('user@example.com', '123456', 'account_link');
   });
 
   it.each<[string, Record<string, string>]>([

@@ -298,6 +298,36 @@ describe('combined and live refresh callers', () => {
     expect(finished).toBe(true);
   });
 
+  it('keeps activeSessionIds identity across heartbeats with unchanged membership', async () => {
+    await render();
+    const before = combined().activeSessionIds;
+    expect(before.has('a1')).toBe(true);
+
+    // A heartbeat re-delivers the same active id with fresh row data. The id
+    // set must keep its identity so list renderers and the departure effect
+    // do not churn.
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'a1', title: 'heartbeat', organizationId: null })],
+      });
+      await flush();
+    });
+    expect(combined().activeSessionIds).toBe(before);
+    expect(state.maintenance).toHaveLength(0);
+
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({ id: 'a1', title: 'heartbeat', organizationId: null }),
+          makeCached({ id: 'a2', title: 'joined', organizationId: null }),
+        ],
+      });
+      await flush();
+    });
+    expect(combined().activeSessionIds).not.toBe(before);
+    expect(combined().activeSessionIds.has('a2')).toBe(true);
+  });
+
   it('queues a departure reconcile behind an in-flight next page', async () => {
     // A session leaving the active set reconciles page one. Through the shared
     // stored operation coordinator it waits for a next-page fetch already in

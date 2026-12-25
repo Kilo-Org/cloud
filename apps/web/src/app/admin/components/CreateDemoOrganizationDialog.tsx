@@ -63,6 +63,8 @@ export function CreateDemoOrganizationDialog({
         }
 
         if (code === 'CONFLICT' && message.startsWith(ALREADY_OWNS_DEMO_PREFIX)) {
+          // Wire format from salesDemoRouter.create: ALREADY_OWNS_DEMO:<organizationId>:<organizationName>.
+          // Split on the first colon because organizationId has no colons while organizationName may.
           const rest = message.slice(ALREADY_OWNS_DEMO_PREFIX.length);
           const firstColon = rest.indexOf(':');
           if (firstColon !== -1) {

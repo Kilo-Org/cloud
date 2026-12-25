@@ -37,7 +37,6 @@ import {
   SESSION_DELETE_RETRY,
   WORKSPACE_IDENTITY_CONFLICT,
   type KiloSdkMessageHistory,
-  type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../env';
@@ -59,6 +58,7 @@ import {
 } from '@kilocode/worker-utils';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
+import type { StoredSessionDiffRead } from '../dos/kilo-sdk-materialization';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { CLI_RELAY_GRANT_HEADER, serializeCliRelayGrantWire } from '../dos/cli-relay-grant';
@@ -1199,10 +1199,14 @@ api.delete('/session/:sessionId', async c => {
     return c.json({ success: false, error: 'worktree_deleting' }, 409);
   }
 
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-  });
+  const accessibleSession = await resolveAccessibleKiloSession(
+    c.env,
+    {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+    },
+    getOptionalExecutionContext(c)
+  );
 
   if (!accessibleSession) {
     const existingRows = await db
@@ -1447,11 +1451,15 @@ api.post('/session/:sessionId/ingest', async c => {
   // which operation failed. A failure the read already reported is not repeated.
   let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
   try {
-    accessibleSession = await resolveAccessibleKiloSession(c.env, {
-      kiloUserId,
-      kiloSessionId: sessionId,
-      ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
-    });
+    accessibleSession = await resolveAccessibleKiloSession(
+      c.env,
+      {
+        kiloUserId,
+        kiloSessionId: sessionId,
+        ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+      },
+      getOptionalExecutionContext(c)
+    );
   } catch (error) {
     // A Drizzle query error is a known database failure even when its cause is not
     // classified, so it keeps the operation label. Any other throwable stays with the
@@ -1522,6 +1530,7 @@ api.get('/session/:sessionId/export', async c => {
     ...(runtime === undefined
       ? { personalOnly: c.get('userBearer') === 'uts' }
       : { expectedOrganizationId: runtime.organizationId }),
+    executionContext: getOptionalExecutionContext(c),
   });
 
   if (result.status !== 'ok') {
@@ -1532,6 +1541,11 @@ api.get('/session/:sessionId/export', async c => {
     'content-type': 'application/json; charset=utf-8',
   });
 });
+
+const storedSessionDiffReadSchema = z.union([
+  sessionDiffReadSchema,
+  z.object({ kind: z.literal('missing') }),
+]);
 
 /**
  * The stored cumulative session diff (`session_diff` item) for one Kilo
@@ -1554,11 +1568,15 @@ api.get('/session/:sessionId/diff', async c => {
   if (managedDiff) c.header('cache-control', 'no-store');
   const session = managedDiff
     ? await isPersonalDiffSession(c.env, kiloUserId, parsed.data)
-    : await resolveAccessibleKiloSession(c.env, {
-        kiloUserId,
-        kiloSessionId: parsed.data,
-        ...(personalOnly && { personalOnly }),
-      });
+    : await resolveAccessibleKiloSession(
+        c.env,
+        {
+          kiloUserId,
+          kiloSessionId: parsed.data,
+          ...(personalOnly && { personalOnly }),
+        },
+        getOptionalExecutionContext(c)
+      );
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
@@ -1577,8 +1595,17 @@ api.get('/session/:sessionId/diff', async c => {
   ) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  const read = sessionDiffReadSchema.safeParse(rawDiff);
-  const diff: SessionDiffRead = read.success ? read.data : { kind: 'invalid_data' };
+  const read = storedSessionDiffReadSchema.safeParse(rawDiff);
+  const diff: StoredSessionDiffRead = read.success ? read.data : { kind: 'invalid_data' };
+  if (diff.kind === 'missing') {
+    console.log({
+      event: 'session_diff_read',
+      sessionId: parsed.data,
+      outcome: 'missing',
+      fileCount: 0,
+    });
+    return c.json({ success: false, error: 'session_diff_missing' }, 404);
+  }
   console.log({
     event: 'session_diff_read',
     sessionId: parsed.data,
@@ -2047,11 +2074,15 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   const personalOnly = c.get('userBearer') === 'uts';
   let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
   try {
-    accessibleSession = await resolveAccessibleKiloSession(c.env, {
-      kiloUserId,
-      kiloSessionId: parsed.data,
-      ...(personalOnly && { personalOnly }),
-    });
+    accessibleSession = await resolveAccessibleKiloSession(
+      c.env,
+      {
+        kiloUserId,
+        kiloSessionId: parsed.data,
+        ...(personalOnly && { personalOnly }),
+      },
+      getOptionalExecutionContext(c)
+    );
   } catch (error) {
     // A canceled request observes its own abort; any other failure is retryable.
     if (isRequestAbort(c.req.raw.signal, error)) throw error;
@@ -2315,11 +2346,15 @@ api.post('/session/:sessionId/unshare', async c => {
   const personalOnly = c.get('userBearer') === 'uts';
   let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
   try {
-    accessibleSession = await resolveAccessibleKiloSession(c.env, {
-      kiloUserId,
-      kiloSessionId: parsed.data,
-      ...(personalOnly && { personalOnly }),
-    });
+    accessibleSession = await resolveAccessibleKiloSession(
+      c.env,
+      {
+        kiloUserId,
+        kiloSessionId: parsed.data,
+        ...(personalOnly && { personalOnly }),
+      },
+      getOptionalExecutionContext(c)
+    );
   } catch (error) {
     // A canceled request observes its own abort; any other failure is retryable.
     if (isRequestAbort(c.req.raw.signal, error)) throw error;
@@ -2524,11 +2559,15 @@ api.post(
       ) {
         return c.json({ success: false, error: 'tenant_changed' }, 409);
       }
-      const accessible = await resolveAccessibleKiloSession(c.env, {
-        kiloUserId,
-        kiloSessionId: parsed.data,
-        expectedOrganizationId: tenant.organizationId,
-      });
+      const accessible = await resolveAccessibleKiloSession(
+        c.env,
+        {
+          kiloUserId,
+          kiloSessionId: parsed.data,
+          expectedOrganizationId: tenant.organizationId,
+        },
+        getOptionalExecutionContext(c)
+      );
       if (!accessible) {
         return c.json({ success: false, error: 'session_not_found' }, 404);
       }
@@ -2559,10 +2598,14 @@ api.post(
       return c.json(result, 200);
     }
 
-    const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-      kiloUserId,
-      kiloSessionId: parsed.data,
-    });
+    const accessibleSession = await resolveAccessibleKiloSession(
+      c.env,
+      {
+        kiloUserId,
+        kiloSessionId: parsed.data,
+      },
+      getOptionalExecutionContext(c)
+    );
     if (!accessibleSession) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
@@ -2645,6 +2688,11 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
 api.get('/sessions/active', async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
+  const sessionId = c.req.query('sessionId');
+  if (sessionId !== undefined) {
+    const session = await stub.getActiveSession(sessionId);
+    return c.json({ sessions: session ? [session] : [] }, 200);
+  }
   const sessions = await stub.getActiveSessions();
   return c.json({ sessions }, 200);
 });

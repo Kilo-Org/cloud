@@ -1312,6 +1312,141 @@ process.stdout.write(JSON.stringify(event));`;
     expect(controlled.properties.$el_text).toBe('Open https://app.kilo.ai/profile?x=1)');
   });
 
+  it('redacts plain and percent-encoded email addresses from autocapture text and attributes', () => {
+    const plainEmail = 'canary.autocapture@example.invalid';
+    const encodedEmail = 'canary.autocapture%40example.invalid';
+    const input = {
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Contact ${plainEmail} or ${encodedEmail} for access`,
+        $elements_chain: `a:attr__title="Owner: ${plainEmail}" span:attr__aria-label="Encoded ${encodedEmail}"`,
+        $elements: [
+          {
+            tag_name: 'a',
+            $el_text: `Mail ${plainEmail}`,
+            attr__title: `Owner: ${encodedEmail}`,
+            attributes: {
+              attr__title: `Owner: ${plainEmail}`,
+              attr__class: 'inline-flex items-center gap-2',
+            },
+          },
+        ],
+      },
+    };
+    const snapshot = JSON.parse(JSON.stringify(input)) as typeof input;
+
+    const sanitized = sanitizePostHogEvent(input);
+    const serialized = JSON.stringify(sanitized);
+
+    expect(serialized).not.toContain('canary.autocapture');
+    expect(sanitized.properties.$el_text).toBe(
+      'Contact [redacted-email] or [redacted-email] for access'
+    );
+    expect(sanitized.properties.$elements_chain).toBe(
+      'a:attr__title="Owner: [redacted-email]" span:attr__aria-label="Encoded [redacted-email]"'
+    );
+    expect(sanitized.properties.$elements).toEqual([
+      {
+        tag_name: 'a',
+        $el_text: 'Mail [redacted-email]',
+        attr__title: 'Owner: [redacted-email]',
+        attributes: {
+          attr__title: 'Owner: [redacted-email]',
+          attr__class: 'inline-flex items-center gap-2',
+        },
+      },
+    ]);
+    expect(input).toEqual(snapshot);
+  });
+
+  it('redacts Unicode and apostrophe email addresses from autocapture text and attributes', () => {
+    const addresses = [
+      'josé@example.invalid',
+      'jean-zo\u0301e@example.invalid',
+      'user@münchen.de',
+      "o'brien@example.invalid",
+    ];
+
+    for (const [index, address] of addresses.entries()) {
+      const sanitized = sanitizePostHogEvent({
+        uuid: `unicode-email-${index}`,
+        event: '$autocapture',
+        properties: {
+          $el_text: `Contact ${address} now`,
+          attr__title: `Owner: ${address}`,
+        },
+      });
+
+      expect(JSON.stringify(sanitized)).not.toContain(address);
+      expect(sanitized.properties.$el_text).toBe('Contact [redacted-email] now');
+      expect(sanitized.properties.attr__title).toBe('Owner: [redacted-email]');
+    }
+  });
+
+  it('redacts email addresses immediately followed by hyphens', () => {
+    const sanitized = sanitizePostHogEvent({
+      uuid: 'trailing-hyphen-email',
+      event: '$autocapture',
+      properties: {
+        $el_text: 'Contact alice@example.invalid- or alice@example.invalid-- please',
+        attr__title: 'Owner: alice@example.invalid-',
+      },
+    });
+
+    expect(JSON.stringify(sanitized)).not.toContain('alice@example.invalid');
+    expect(sanitized.properties.$el_text).toBe(
+      'Contact [redacted-email]- or [redacted-email]-- please'
+    );
+    expect(sanitized.properties.attr__title).toBe('Owner: [redacted-email]-');
+  });
+
+  it('scans long non-email tokens in linear time', () => {
+    const longToken = 'a'.repeat(100_000);
+    const input = {
+      uuid: 'long-token',
+      event: '$autocapture',
+      properties: {
+        $el_text: longToken,
+        attr__title: `${longToken}@`,
+      },
+    };
+
+    const sanitized = sanitizePostHogEvent(input);
+    expect(sanitized.properties.$el_text).toBe(longToken);
+    expect(sanitized.properties.attr__title).toBe(`${longToken}@`);
+  });
+
+  it('scans many separators in linear time', () => {
+    const rawSeparators = '@'.repeat(50_000);
+    const encodedSeparators = '%40'.repeat(50_000);
+    const input = {
+      uuid: 'many-separators',
+      event: '$autocapture',
+      properties: {
+        $el_text: rawSeparators,
+        attr__title: encodedSeparators,
+      },
+    };
+
+    const sanitized = sanitizePostHogEvent(input);
+    expect(sanitized.properties.$el_text).toBe(rawSeparators);
+    expect(sanitized.properties.attr__title).toBe(encodedSeparators);
+  });
+
+  it('preserves text with non-email @ characters', () => {
+    const input = {
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: 'Ping @team at 10:30 (cost @ $5) - mention @user_1',
+        attr__title: 'Style @media (min-width: 1px)',
+      },
+    };
+
+    expect(sanitizePostHogEvent(input)).toBe(input);
+  });
+
   it('returns unchanged events without mutating them', () => {
     const event = {
       uuid: 'test-event',

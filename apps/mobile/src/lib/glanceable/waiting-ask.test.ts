@@ -121,6 +121,27 @@ describe('selectWaitingAsk', () => {
     expect(ask?.statusUpdatedAt).toBeUndefined();
   });
 
+  it('carries a non-empty cloudAgentSessionId from the tray row', () => {
+    const ask = selectWaitingAsk(
+      [{ id: 's9', status: 'permission', cloudAgentSessionId: 'agent_known' }],
+      CTX,
+      NOW
+    );
+    expect(ask?.cloudAgentSessionId).toBe('agent_known');
+  });
+
+  it.each([undefined, null, '', '   '])(
+    'omits cloudAgentSessionId when the row carries %j',
+    cloudAgentSessionId => {
+      const ask = selectWaitingAsk(
+        [{ id: 's9', status: 'permission', cloudAgentSessionId }],
+        CTX,
+        NOW
+      );
+      expect(ask).not.toHaveProperty('cloudAgentSessionId');
+    }
+  );
+
   it('breaks a tie on tray order', () => {
     const ask = selectWaitingAsk(
       [
@@ -354,6 +375,22 @@ describe('waiting ask store', () => {
     await expect(readWaitingAsk()).resolves.toEqual(ask);
   });
 
+  it('keeps the bound cloud-agent session id through a mirror round trip', async () => {
+    setLocalScope(CTX);
+    const ask = askFor({ boundPermissionId: 'perm_1', boundCloudAgentSessionId: 'agent_1' });
+    store.set(ASK_KEY, JSON.stringify(ask));
+
+    await expect(readWaitingAsk()).resolves.toEqual(ask);
+  });
+
+  it('keeps the tray cloud-agent session id through a mirror round trip', async () => {
+    setLocalScope(CTX);
+    const ask = askFor({ cloudAgentSessionId: 'agent_known' });
+    store.set(ASK_KEY, JSON.stringify(ask));
+
+    await expect(readWaitingAsk()).resolves.toEqual(ask);
+  });
+
   it('parses a mirror written before asks named their request', async () => {
     setLocalScope(CTX);
     // A release without bindings wrote neither key. The record still names the
@@ -380,6 +417,8 @@ describe('waiting ask store', () => {
     // No time was written, so the record keeps none: its binding key is the
     // session and status alone.
     expect(ask?.statusUpdatedAt).toBeUndefined();
+    expect(ask?.boundCloudAgentSessionId).toBeUndefined();
+    expect(ask?.cloudAgentSessionId).toBeUndefined();
   });
 
   it('drops a mirrored ask recorded for another scope', async () => {
@@ -550,6 +589,104 @@ describe('waiting ask store', () => {
     const ask = askFor({ kiloSessionId: 'late' });
     recordWaitingAsk(ask);
     await expect(readWaitingAsk()).resolves.toEqual(ask);
+  });
+
+  it('writes synchronously and skips a re-record that changes only recordedAt', async () => {
+    const ask = askFor();
+    recordWaitingAsk(ask);
+    // The first call starts the SecureStore write before recordWaitingAsk returns.
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    await _flushWaitingAskMirrorForTests();
+
+    recordWaitingAsk({ ...ask, recordedAt: NOW + 1000 });
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(ask));
+    expect(getWaitingAsk()).toMatchObject({ recordedAt: NOW });
+  });
+
+  it('writes and replaces the record when a semantic field changes', async () => {
+    const ask = askFor();
+    recordWaitingAsk(ask);
+    await _flushWaitingAskMirrorForTests();
+
+    const changed = { ...ask, boundPermissionId: 'perm_changed' };
+    recordWaitingAsk(changed);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(changed));
+    expect(getWaitingAsk()).toEqual(changed);
+  });
+
+  it('clears a stale mirror once and suppresses repeated null records', async () => {
+    store.set(ASK_KEY, JSON.stringify(askFor({ kiloSessionId: 'stale' })));
+
+    recordWaitingAsk(null);
+    await _flushWaitingAskMirrorForTests();
+    expect(store.has(ASK_KEY)).toBe(false);
+
+    recordWaitingAsk(null);
+    recordWaitingAsk(null);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.has(ASK_KEY)).toBe(false);
+  });
+
+  it('retries an unchanged record after a failed mirror write', async () => {
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error('SecureStore unavailable'));
+    const ask = askFor();
+
+    recordWaitingAsk(ask);
+    await _flushWaitingAskMirrorForTests();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+
+    recordWaitingAsk(ask);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(ask));
+  });
+
+  it('coalesces a burst of records into one pending write of the latest ask', async () => {
+    const first = deferred();
+    secureStoreMock.setItemAsync.mockImplementationOnce(async (key: string, value: string) => {
+      await first.promise;
+      store.set(key, value);
+    });
+
+    recordWaitingAsk(askFor({ kiloSessionId: 's1' }));
+    recordWaitingAsk(askFor({ kiloSessionId: 's2' }));
+    const latest = askFor({ kiloSessionId: 's3', status: 'question' });
+    recordWaitingAsk(latest);
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    first.resolve();
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(latest));
+  });
+
+  it('does not rewrite the running ask when a burst returns to it', async () => {
+    const first = deferred();
+    secureStoreMock.setItemAsync.mockImplementationOnce(async (key: string, value: string) => {
+      await first.promise;
+      store.set(key, value);
+    });
+
+    const ask = askFor({ kiloSessionId: 's1' });
+    recordWaitingAsk(ask);
+    recordWaitingAsk(askFor({ kiloSessionId: 's2' }));
+    recordWaitingAsk(ask);
+
+    first.resolve();
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(ask));
   });
 
   it('does not resurrect an ask this process cleared while its delete is queued', async () => {

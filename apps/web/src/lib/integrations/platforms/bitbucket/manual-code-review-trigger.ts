@@ -1,12 +1,12 @@
 import 'server-only';
 
-import { z } from 'zod';
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
 import {
+  BitbucketWorkspaceSlugSchema,
   CachedBitbucketRepositoryListSchema,
-  normalizeBitbucketUuid,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
@@ -24,13 +24,11 @@ import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-wo
 import { settleCodeReviewLedgerRow } from '@/lib/code-reviews/code-review-ledger';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
 import { getBitbucketCodeReviewerReadiness } from './workspace-access-token-repository-cache';
+import {
+  getBitbucketWorkspaceIdentity,
+  isEligibleBitbucketWorkspaceIntegration,
+} from './workspace-integration-eligibility';
 import { fetchBitbucketPullRequestFromTokenService } from './token-service-client';
-
-const BitbucketSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9_.-]*$/);
 
 type SelectedRepository = {
   uuid: string;
@@ -125,8 +123,8 @@ function parseBitbucketPullRequestUrl(value: string): ParsedBitbucketPullRequest
   const pullRequestId = Number(pullRequestIdSegment);
   if (
     pullRequestsSegment !== 'pull-requests' ||
-    !BitbucketSlugSchema.safeParse(workspaceSlug).success ||
-    !BitbucketSlugSchema.safeParse(repositorySlug).success ||
+    !BitbucketWorkspaceSlugSchema.safeParse(workspaceSlug).success ||
+    !BitbucketWorkspaceSlugSchema.safeParse(repositorySlug).success ||
     !Number.isSafeInteger(pullRequestId) ||
     pullRequestId <= 0
   ) {
@@ -169,7 +167,7 @@ function selectedRepositoryFromConfig(
     repositoryWorkspace !== workspaceSlug ||
     !repositorySlug ||
     extraSegment !== undefined ||
-    !BitbucketSlugSchema.safeParse(repositorySlug).success
+    !BitbucketWorkspaceSlugSchema.safeParse(repositorySlug).success
   ) {
     return null;
   }
@@ -193,21 +191,13 @@ async function selectedRepositoryFromCurrentLifecycleState(
     .from(platform_integrations)
     .where(eq(platform_integrations.id, input.integrationId))
     .limit(1);
-  const currentWorkspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const currentWorkspaceSlug = BitbucketSlugSchema.safeParse(integration?.platform_account_login);
+  const currentWorkspace = getBitbucketWorkspaceIdentity(integration);
   if (
     !integration ||
-    integration.owned_by_organization_id !== input.organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    currentWorkspaceUuid !== input.workspaceUuid ||
-    !currentWorkspaceSlug.success ||
-    currentWorkspaceSlug.data !== input.workspaceSlug
+    !currentWorkspace ||
+    !isEligibleBitbucketWorkspaceIntegration(integration, input.organizationId) ||
+    currentWorkspace.uuid !== input.workspaceUuid ||
+    currentWorkspace.slug !== input.workspaceSlug
   ) {
     return null;
   }
@@ -228,7 +218,7 @@ async function selectedRepositoryFromCurrentLifecycleState(
   const selectedRepository = selectedRepositoryFromConfig(
     integration.repositories,
     config.config,
-    currentWorkspaceSlug.data,
+    currentWorkspace.slug,
     input.repositoryUuid
   );
   return selectedRepository?.fullName === input.repositoryFullName ? selectedRepository : null;
@@ -241,7 +231,7 @@ async function interruptCancelledReviews(cancelledReviews: CancelledReviewRow[])
       .map(review =>
         codeReviewWorkerClient.cancelReview(
           review.id,
-          'Bitbucket pull request state superseded this review',
+          CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketPullRequestChanged,
           review.latestActiveAttemptId ?? undefined,
           'superseded'
         )

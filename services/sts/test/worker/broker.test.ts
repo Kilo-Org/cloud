@@ -446,6 +446,51 @@ describe('SecretsBroker caller proof', () => {
     expect(result).toEqual({ status: 'identity_rejected' });
   });
 
+  it('refuses mint and challenge proofs bound to different RPC arguments', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const brokerCallerEnv = callerKeysEnv({
+      'usage-ingest': O11Y_BROKER_KEY,
+      uts: O11Y_BROKER_KEY,
+    });
+    const mintRequest = { tokens: [{ audience: 'web', scope: 'web:sts.canary' }] };
+    const mintProof = await mintBrokerCallerProof(
+      O11Y_BROKER_KEY,
+      'mintTokens',
+      'development',
+      'usage-ingest',
+      Date.now(),
+      [mintRequest]
+    );
+    await expect(
+      new SecretsBroker(bindingContext('usage-ingest'), brokerCallerEnv).mintTokens(
+        { tokens: [] },
+        mintProof
+      )
+    ).resolves.toEqual({ status: 'identity_rejected' });
+
+    const challenge = {
+      requestId: '00000000-0000-4000-8000-000000000001',
+      nonceHash: 'a'.repeat(64),
+    };
+    const challengeProof = await mintBrokerCallerProof(
+      O11Y_BROKER_KEY,
+      'secretCrudChallenge',
+      'development',
+      'uts',
+      Date.now(),
+      [challenge, { includeContext: true }]
+    );
+    const getByName = vi.spyOn(env.STS_SECRET_CRUD_DO, 'getByName');
+    await expect(
+      new SecretsBroker(bindingContext('uts'), brokerCallerEnv).secretCrudChallenge(
+        challenge,
+        { includeContext: false },
+        challengeProof
+      )
+    ).resolves.toBeNull();
+    expect(getByName).not.toHaveBeenCalled();
+  });
+
   it('answers null for a forged challenge proof without a ledger hop', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getByName = vi.spyOn(env.STS_SECRET_CRUD_DO, 'getByName');

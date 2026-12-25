@@ -13,7 +13,8 @@ import type { NoOrganizationsState as NoOrganizationsStateComponent } from './No
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-const mockGetUserFromAuthOrRedirect = jest.fn<(url: string) => Promise<{ id: string }>>();
+const mockGetServerComponentUserOrRedirect =
+  jest.fn<(url: string) => Promise<{ user: { id: string } }>>();
 const mockGetUserOrganizationsWithSeats = jest.fn<(userId: string) => Promise<unknown>>();
 const mockCaptureException = jest.fn<(error: unknown, context?: unknown) => void>();
 
@@ -64,12 +65,13 @@ jest.mock('next/link', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: (url: string) => mockGetUserFromAuthOrRedirect(url),
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: (url: string) => mockGetServerComponentUserOrRedirect(url),
 }));
 
-jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  getUserOrganizationsWithSeats: (userId: string) => mockGetUserOrganizationsWithSeats(userId),
+jest.mock('@/lib/organizations/server-component-organizations', () => ({
+  getRequestUserOrganizationsWithSeats: (userId: string) =>
+    mockGetUserOrganizationsWithSeats(userId),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -121,7 +123,7 @@ const longNamedOrg: OrganizationCardOrg = {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+  mockGetServerComponentUserOrRedirect.mockResolvedValue({ user: { id: 'user-1' } });
   mockGetUserOrganizationsWithSeats.mockResolvedValue([ownerOrg]);
   mockCaptureException.mockReturnValue(undefined);
 });
@@ -378,10 +380,13 @@ describe('OrganizationsLoading', () => {
     expect(html).toContain('<h1');
     expect(html).toContain('Organizations');
     expect(html).toContain('Manage and access your organizations');
-    expect(html).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
+    expect(html).toContain('<div data-testid="topbar-title">Personal workspace</div>');
+    expect(html).toContain('flex w-full min-w-0 flex-col gap-6');
+    expect(html).not.toContain('mx-auto flex w-full min-w-0 max-w-4xl');
+    expect(html).not.toContain('max-w-4xl');
     expect(html).toContain('bg-surface-raised');
     expect(html).toContain('divide-y divide-border');
-    expect(html).toContain('h-11 w-40 max-w-full');
+    expect(html).toContain('h-11 w-40 max-w-full sm:h-9');
     expect(html).not.toContain('h-11 w-full');
     expect(html).toContain('shrink-0 self-start sm:self-auto');
     expect(html).toContain(
@@ -415,9 +420,11 @@ describe('OrganizationsErrorState', () => {
     expect(html).toContain('Manage and access your organizations');
     expect(html).toContain('Unable to load organizations');
     expect(html).toContain('Try again');
-    expect(html).toContain('min-h-11');
+    expect(html).toContain('min-h-11 w-full sm:min-h-9 sm:w-auto sm:pointer-coarse:min-h-11');
     expect(html).toContain('text-status-destructive');
-    expect(html).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
+    expect(html).toContain('<div data-testid="topbar-title">Personal workspace</div>');
+    expect(html).toContain('flex w-full min-w-0 flex-col gap-6');
+    expect(html).not.toContain('max-w-4xl');
     expect(html).not.toContain('Contact support');
     expect(html).not.toContain('text-red-600');
   });
@@ -440,13 +447,16 @@ describe('OrganizationsPage', () => {
   it('renders the page heading, single primary CTA, and organizations list', async () => {
     const markup = renderToStaticMarkup(await OrganizationsPage());
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith('/users/sign_in');
     expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith('user-1');
     expect(markup).toContain('<h1');
     expect(markup).toContain('type-title');
     expect(markup).toContain('Organizations');
     expect(markup).toContain('Manage and access your organizations');
-    expect(markup).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
+    expect(markup).toContain('<div data-testid="topbar-title">Personal workspace</div>');
+    expect(markup).not.toContain('<div data-testid="topbar-title">Organizations</div>');
+    expect(markup).toContain('flex w-full min-w-0 flex-col gap-6');
+    expect(markup).not.toContain('max-w-4xl');
     expect(markup).toContain('href="/organizations/org-1"');
     expect(markup).toContain('Manage workspace');
     expect(markup).toContain('Create organization');
@@ -471,7 +481,9 @@ describe('OrganizationsPage', () => {
     expect(markup).toContain('<h1');
     expect(markup).toContain('Organizations');
     expect(markup).toContain('Manage and access your organizations');
-    expect(markup).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
+    expect(markup).toContain('<div data-testid="topbar-title">Personal workspace</div>');
+    expect(markup).toContain('flex w-full min-w-0 flex-col gap-6');
+    expect(markup).not.toContain('max-w-4xl');
     expect(markup).toContain('Scale with Kilo Code teams');
     expect(markup).toContain('Create organization');
     expect(markup).toContain('href="/organizations/new"');
@@ -493,6 +505,10 @@ describe('OrganizationsPage', () => {
       markup.indexOf('>', createHrefIndex) + 1
     );
     expect(createLinkTag).toContain('min-h-11');
+    expect(createLinkTag).toContain('sm:min-h-9');
+    expect(createLinkTag).toContain('sm:pointer-coarse:min-h-11');
+    expect(createLinkTag).toContain('h-control-default');
+    expect(createLinkTag).not.toContain('h-10');
     expect(createLinkTag).not.toContain('w-full');
     expect(markup).toContain('lucide-plus');
 

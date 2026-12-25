@@ -1,7 +1,9 @@
+/* oxlint-disable max-lines -- session queries, lifecycle reconciliation, and grouped date sections share one hook module */
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
+import { getLanguageSnapshot } from '@/i18n';
 import { useActiveSessions } from '@/lib/active-sessions-query';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -12,6 +14,7 @@ import {
 
 import { createOperationCoordinator } from '@/components/agents/use-history-backfill';
 import { sortActiveSessionsByCreatedAt } from '@/lib/active-session-order';
+import { stabilizeSessionIdSet } from '@/lib/stable-string-set';
 import {
   filterActiveSessionsByOrganization,
   selectActiveExclusionIds,
@@ -27,12 +30,18 @@ import {
   type UseAgentSessionSearchOptions,
   type UseAgentSessionsOptions,
 } from '@/lib/agent-session-queries';
-import { groupAgentSessionsByDate } from '@/lib/agent-session-groups';
+import {
+  computeInWindowDayIndices,
+  countAgentSessionsInWeekdayWindow,
+  groupPreparedAgentSessionsByDate,
+  prepareAgentSessionsForDateGrouping,
+} from '@/lib/agent-session-groups';
 import {
   type AgentSessionSortBy,
   DEFAULT_AGENT_SESSION_SORT,
   parseAgentSessionSortBy,
 } from '@/lib/agent-session-sort';
+import { calendarDayIndex } from '@/lib/device-calendar-day';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useLiveSessionsHold } from '@/lib/hooks/use-live-sessions-hold';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
@@ -106,6 +115,54 @@ export function useRecentAgentRepositories(options?: UseRecentAgentRepositoriesO
   );
 }
 
+/**
+ * Group sessions for the date sections while memoizing each pure stage
+ * independently. Timestamp parsing/sorting depends only on the rows and sort
+ * field; the 7-day partition and per-row calendar-day indices depend on the
+ * window and zone, so a periodic clock tick that leaves both unchanged keeps
+ * the exact `dateGroups` reference instead of redoing `O(N log N)` work.
+ */
+// eslint-disable-next-line max-params -- rows, sort field, clock tick and device zone are independent inputs
+function useGroupedAgentSessions<T extends { created_at: string; updated_at: string }>(
+  sessions: T[],
+  sortBy: AgentSessionSortBy,
+  now: number,
+  timeZone: string
+) {
+  const prepared = useMemo(
+    () => prepareAgentSessionsForDateGrouping(sessions, sortBy),
+    [sessions, sortBy]
+  );
+  const inWindowCount = useMemo(
+    () => countAgentSessionsInWeekdayWindow(prepared, now),
+    [prepared, now]
+  );
+  const inWindowDayIndices = useMemo(
+    () => computeInWindowDayIndices(prepared, inWindowCount, timeZone),
+    [prepared, inWindowCount, timeZone]
+  );
+  // Only rows inside the window need a reference to today; skipping the probe
+  // when the window is empty keeps idle/old lists free of calendar formatting.
+  const todayIndex = useMemo(
+    () => (inWindowCount > 0 ? calendarDayIndex(new Date(now), timeZone) : Number.NaN),
+    [inWindowCount, now, timeZone]
+  );
+  // Read during render so a language change rebuilds the section headings on
+  // the render that observes it, without waiting for a clock tick.
+  const language = getLanguageSnapshot();
+  return useMemo(
+    () =>
+      groupPreparedAgentSessionsByDate(prepared, {
+        todayIndex,
+        inWindowCount,
+        inWindowDayIndices,
+        timeZone,
+        language,
+      }),
+    [prepared, todayIndex, inWindowCount, inWindowDayIndices, timeZone, language]
+  );
+}
+
 // ── Search ───────────────────────────────────────────────────────────
 
 /**
@@ -136,10 +193,7 @@ export function useAgentSessionSearch(options: UseAgentSessionSearchOptions) {
   // re-probe on every format — already read the new one.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
   const timeZone = useMemo(() => deviceTimeZone(), [now]);
-  const dateGroups = useMemo(
-    () => groupAgentSessionsByDate(sessions, sortBy, { now: new Date(now), timeZone }),
-    [now, sessions, sortBy, timeZone]
-  );
+  const dateGroups = useGroupedAgentSessions(sessions, sortBy, now, timeZone);
 
   return {
     dateGroups,
@@ -248,7 +302,18 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     [active.canRead, active.data, options?.organizationId]
   );
 
-  const activeSessionIds = useMemo(() => new Set(activeSessions.map(s => s.id)), [activeSessions]);
+  // Heartbeats and polls re-deliver the active list even when membership is
+  // unchanged. Keep the Set reference stable across those updates so list
+  // renderers that depend on it (and the departure effect below) do not churn.
+  const stableActiveIdsRef = useRef<ReadonlySet<string> | undefined>(undefined);
+  const activeSessionIds = useMemo(() => {
+    const stable = stabilizeSessionIdSet(
+      stableActiveIdsRef.current,
+      activeSessions.map(session => session.id)
+    );
+    stableActiveIdsRef.current = stable;
+    return stable;
+  }, [activeSessions]);
 
   // Unfiltered cache ids for history exclusion. Differs from
   // `activeSessionIds` (org-filtered, tray-oriented) by also covering live
@@ -269,10 +334,7 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
   // stored list's headings on the next minute tick instead of never.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
   const timeZone = useMemo(() => deviceTimeZone(), [now]);
-  const dateGroups = useMemo(
-    () => groupAgentSessionsByDate(storedSessions, sortBy, { now: new Date(now), timeZone }),
-    [now, sortBy, storedSessions, timeZone]
-  );
+  const dateGroups = useGroupedAgentSessions(storedSessions, sortBy, now, timeZone);
 
   // Departure-triggered stored reset. Only the active poll has a refetch
   // interval (10s); the stored/history list does not. When a session id
@@ -287,7 +349,7 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
   // transition (first poll) is ignored, and the initial mount with a non-empty
   // set is ignored (no "before" to compare against). The reconcile keeps the
   // rows on screen while it refetches page one.
-  const previousActiveIdsRef = useRef<{ ids: Set<string>; epoch: number } | null>(null);
+  const previousActiveIdsRef = useRef<{ ids: ReadonlySet<string>; epoch: number } | null>(null);
   useEffect(() => {
     const epoch = currentAuthEpoch();
     const previous = previousActiveIdsRef.current;

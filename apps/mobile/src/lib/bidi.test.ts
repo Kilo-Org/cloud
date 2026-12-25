@@ -10,7 +10,12 @@ import {
 } from '@/components/pr-review/diff/pr-diff-side-by-side-row';
 import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
 import { type SideBySideRow as SideBySideRowData } from '@/lib/pr-review/diff/side-by-side';
-import { escapeBidiControls, formatCodePointMarker } from './bidi';
+import {
+  escapeBidiControls,
+  formatCodePointMarker,
+  isolateBidiText,
+  isolateLtrBidiText,
+} from './bidi';
 
 vi.mock('react-native', () => ({
   Text: 'RNText',
@@ -28,6 +33,29 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
     mutedForeground: '#777777',
   }),
 }));
+
+const LRI = '\u2066';
+const RLI = '\u2067';
+const FSI = '\u2068';
+const PDI = '\u2069';
+const RLO = '\u202E';
+
+describe.each([
+  ['isolateBidiText', isolateBidiText, FSI],
+  ['isolateLtrBidiText', isolateLtrBidiText, LRI],
+])('%s', (_name, isolate, open) => {
+  it('does not let a close and an override inside the text escape the isolate', () => {
+    expect(isolate(`safe${PDI}${RLO}gnp.exe`)).toBe(`${open}safegnp.exe${PDI}`);
+  });
+
+  it('closes an isolate the text leaves open', () => {
+    expect(isolate(`name${RLI}tail`)).toBe(`${open}name${RLI}tail${PDI}${PDI}`);
+  });
+
+  it('keeps a balanced isolate a caller placed inside', () => {
+    expect(isolate(`by ${FSI}Ada${PDI} now`)).toBe(`${open}by ${FSI}Ada${PDI} now${PDI}`);
+  });
+});
 
 const RAW_BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 

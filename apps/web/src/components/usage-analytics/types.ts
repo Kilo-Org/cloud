@@ -30,7 +30,7 @@ export const VALID_USAGE_VIEWS: readonly UsageView[] = [
   'spend-alerts',
 ];
 
-export type Dimension = Exclude<RouterDimension, 'autoModel' | 'inferenceProvider'>;
+export type Dimension = Exclude<RouterDimension, 'autoModel' | 'provider'>;
 
 export type MetricKey = Metric;
 
@@ -83,9 +83,12 @@ export const DIMENSION_LABELS: Record<Dimension, string> = {
   model: 'Model',
   mode: 'Mode',
   user: 'User',
-  provider: 'Provider',
+  inferenceProvider: 'Provider',
   project: 'Project',
 };
+
+/** UI dimensions in display order, derived from the exhaustive label registry. */
+export const USAGE_DIMENSIONS: readonly Dimension[] = Object.keys(DIMENSION_LABELS) as Dimension[];
 
 export const GRANULARITY_LABELS: Record<Granularity, string> = {
   hour: 'Hour',

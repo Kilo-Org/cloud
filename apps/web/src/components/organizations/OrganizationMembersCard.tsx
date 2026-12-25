@@ -52,6 +52,7 @@ import {
   assignableOrganizationRoles,
   invitableOrganizationRoles,
 } from '@kilocode/app-shared/organizations';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 
 const formatDate = (dateString: string) => {
   return new Date(dateString).toLocaleDateString('en-US', {
@@ -739,7 +740,9 @@ export function OrganizationAdminMembers({
                             </span>
                             <DailyUsageLimitDisplay
                               member={member}
-                              isSalesDemo={organizationData.settings.is_sales_demo === true}
+                              isSalesDemo={isSalesDemoOrganizationSettings(
+                                organizationData.settings
+                              )}
                             />
                           </div>
                           <ChildTeamsControl

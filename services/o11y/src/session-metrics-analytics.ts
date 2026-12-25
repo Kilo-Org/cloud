@@ -6,10 +6,28 @@ import type { SessionMetricsStreamRecord } from './stream-schemas';
 const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_SESSION_PLATFORMS);
 const UNKNOWN_PLATFORM_INDEX = 'unknown';
 
+/** Canonical lowercase model provider prefixes allowed as Analytics Engine labels. */
+export const KNOWN_SESSION_MODEL_PROVIDERS = [
+  'anthropic',
+  'openai',
+  'google',
+  'openrouter',
+  'kilo',
+  'kilocode',
+  'moonshot',
+  'deepseek',
+  'xai',
+  'mistral',
+] as const;
+
+const KNOWN_SESSION_MODEL_PROVIDER_SET: ReadonlySet<string> = new Set(
+  KNOWN_SESSION_MODEL_PROVIDERS
+);
+
 /**
  * Bound the Analytics Engine sampling index to the canonical platform allowlist.
- * Unrecognized client-supplied platforms collapse to a single `unknown` index while the
- * raw value is preserved in blob2 and the exported stream.
+ * Unrecognized client-supplied platforms collapse to a single `unknown` index; the exported
+ * stream keeps the raw value.
  */
 export function normalizeSessionMetricsPlatformIndex(platform: string): string {
   if (KNOWN_SESSION_PLATFORM_SET.has(platform)) {
@@ -17,6 +35,21 @@ export function normalizeSessionMetricsPlatformIndex(platform: string): string {
   }
   const normalized = platform.trim().toLowerCase();
   return KNOWN_SESSION_PLATFORM_SET.has(normalized) ? normalized : UNKNOWN_PLATFORM_INDEX;
+}
+
+/** Bound organization presence to a two-value label so raw organization IDs are never exported. */
+export function normalizeSessionMetricsOrganizationScope(organizationId: string): string {
+  return organizationId.trim().length > 0 ? 'organization' : '';
+}
+
+/** Bound the Analytics Engine model label to a canonical provider bucket or `other`. */
+export function normalizeSessionMetricsModelLabel(model: string): string {
+  const trimmed = model.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const provider = trimmed.toLowerCase().split('/')[0] ?? '';
+  return KNOWN_SESSION_MODEL_PROVIDER_SET.has(provider) ? provider : 'other';
 }
 
 /**
@@ -28,12 +61,12 @@ export function normalizeSessionMetricsPlatformIndex(platform: string): string {
  * become this caller's latency or error. A stalled export can therefore cancel its row.
  *
  * AE Schema:
- *   index1  = platform (for per-platform querying)
+ *   index1  = platform (canonical or `unknown`)
  *   blob1   = terminationReason
- *   blob2   = platform
- *   blob3   = organizationId (or empty string)
- *   blob4   = kiloUserId
- *   blob5   = model (or empty string)
+ *   blob2   = platform (canonical or `unknown`)
+ *   blob3   = organization scope (`organization` or empty string)
+ *   blob4   = empty string (user identifiers are never exported)
+ *   blob5   = model provider bucket (canonical provider, `other`, or empty string)
  *   double1 = sessionDurationMs
  *   double2 = timeToFirstResponseMs (-1 if N/A)
  *   double3 = totalTurns
@@ -64,10 +97,10 @@ export function writeSessionMetricsDataPoint(
     indexes: [normalizeSessionMetricsPlatformIndex(params.platform)],
     blobs: [
       params.terminationReason,
-      params.platform,
-      params.organizationId,
-      params.kiloUserId,
-      params.model,
+      normalizeSessionMetricsPlatformIndex(params.platform),
+      normalizeSessionMetricsOrganizationScope(params.organizationId),
+      '',
+      normalizeSessionMetricsModelLabel(params.model),
     ],
     doubles: [
       params.sessionDurationMs,
@@ -92,7 +125,8 @@ export function writeSessionMetricsDataPoint(
     platform: params.platform,
     termination_reason: params.terminationReason,
     organization_id: params.organizationId,
-    kilo_user_id: params.kiloUserId,
+    // Never export user identifiers to the append-only R2/warehouse sink.
+    kilo_user_id: '',
     model: params.model,
     session_duration_ms: params.sessionDurationMs,
     time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,
@@ -104,6 +138,7 @@ export function writeSessionMetricsDataPoint(
     compaction_count: params.compactionCount,
     stuck_tool_call_count: params.stuckToolCallCount,
     auto_compaction_count: params.autoCompactionCount,
+    metrics_bounded: params.metricsBounded,
     ingest_version: params.ingestVersion,
     created_at: Date.now(),
   };

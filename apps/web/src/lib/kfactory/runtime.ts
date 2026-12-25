@@ -4,14 +4,27 @@ import { attachDatabasePool } from '@vercel/functions';
 import { sql } from 'drizzle-orm';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessKFactory } from '@/lib/admin/admin-permissions';
 import { kfactoryBlobStore } from './blob';
 import * as kfactoryConfigurations from './configurations';
 import * as kfactoryDocuments from './documents';
+import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
+import * as kfactoryTransitions from './transitions';
 import { readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
+import {
+  artifactAcknowledgments,
+  artifactAcceptances,
+  artifactConsumptions,
+  artifactPublications,
+  contextLinks,
+  handoffRevisionOutputs,
+  handoffRevisions,
+  handoffs,
+} from './handoff-schema';
 import { readKFactoryInstructions } from './instructions';
 import { readKFactoryJournalPage } from './journal';
 import {
@@ -32,6 +45,7 @@ import {
   documentRevisions,
   documents,
   kfactoryJournal,
+  kfactoryMessages as kfactoryMessagesTable,
   idempotencyRecords,
   instructionVersions,
   taskRevisionMilestones,
@@ -41,13 +55,13 @@ import {
   taskRevisions,
   tasks,
 } from './schema';
+import { manualAssertions } from './transition-schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 
 export function kfactoryEnabled() {
   return (
     process.env.FACTORY_ENABLED === 'true' &&
-    (process.env.VERCEL !== '1' ||
-      (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'))
+    (process.env.VERCEL !== '1' || isConfirmedVercelProduction(process.env))
   );
 }
 
@@ -65,7 +79,7 @@ function closeRetiredPool(retired: KFactoryDatabasePool) {
     .catch(() => console.warn('Could not close retired KFactory database pool'));
 }
 
-async function withKFactoryDatabase<T>(
+export async function withKFactoryDatabase<T>(
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
   if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
@@ -116,6 +130,16 @@ export async function getKFactoryAccess(
         union all select 1 from ${taskRevisionUnitChecklist} where false
         union all select 1 from ${documents} where false
         union all select 1 from ${documentRevisions} where false
+        union all select 1 from ${kfactoryMessagesTable} where false
+        union all select 1 from ${artifactPublications} where false
+        union all select 1 from ${artifactAcceptances} where false
+        union all select 1 from ${artifactConsumptions} where false
+        union all select 1 from ${artifactAcknowledgments} where false
+        union all select 1 from ${handoffs} where false
+        union all select 1 from ${handoffRevisions} where false
+        union all select 1 from ${handoffRevisionOutputs} where false
+        union all select 1 from ${contextLinks} where false
+        union all select 1 from ${manualAssertions} where false
       `)
     );
     await kfactoryBlobStore();
@@ -440,6 +464,82 @@ export function retireKFactoryDocumentForOwner(
       ownerId,
       taskId,
       documentId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function listKFactoryMessagesForOwner(
+  ownerId: string,
+  taskId: string,
+  input: kfactoryMessagesModule.ListKFactoryMessagesInput
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryMessagesModule.listKFactoryMessages(db, ownerId, taskId, input)
+  );
+}
+
+export function getKFactoryMessageForOwner(ownerId: string, taskId: string, messageId: string) {
+  return withKFactoryDatabase(async db =>
+    kfactoryMessagesModule.getKFactoryMessage(
+      db,
+      await kfactoryBlobStore(),
+      ownerId,
+      taskId,
+      messageId
+    )
+  );
+}
+
+export function createKFactoryMessageForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: kfactoryMessagesModule.CreateKFactoryMessageInput
+) {
+  return withKFactoryDatabase(async db =>
+    kfactoryMessagesModule.createKFactoryMessage(db, await kfactoryBlobStore(), {
+      ownerId,
+      taskId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function getKFactoryTaskTransitionsForOwner(ownerId: string, taskId: string) {
+  return withKFactoryDatabase(db =>
+    kfactoryTransitions.getKFactoryTaskTransitions(db, { ownerId, taskId })
+  );
+}
+
+export function assertKFactoryConditionForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: kfactoryTransitions.KFactoryAssertionInput
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryTransitions.assertKFactoryCondition(db, {
+      ownerId,
+      taskId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function advanceKFactoryTransitionForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: kfactoryTransitions.KFactoryTransitionInput
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryTransitions.advanceKFactoryTransition(db, {
+      ownerId,
+      taskId,
       idempotencyKey,
       input,
     })

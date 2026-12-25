@@ -10,6 +10,7 @@ import {
   UTS_AUTHORITY_SCOPE,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
+import { DEV_AUTHORITY_FIXTURE_PATH, DEV_FEED_STOP_PATH } from '../src/dev-paths';
 import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
@@ -298,7 +299,7 @@ try {
     [mailboxSubject, randomBytes(32), randomBytes(32)]
   );
   for (const feed of [0, 1]) {
-    const paused = await fetch(new URL('/__dev/feed/stop', enabled), {
+    const paused = await fetch(new URL(DEV_FEED_STOP_PATH, enabled), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ feed, seconds: 30 }),
@@ -403,7 +404,7 @@ try {
   assert.equal(
     (
       await post(
-        '/__dev/authority/organizations',
+        DEV_AUTHORITY_FIXTURE_PATH,
         [
           {
             id: randomUUID(),

@@ -10,7 +10,8 @@ import { shareLocalFile } from '@/lib/share-remote-file';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
-import { joinRemotePath, previewKindOf } from './paths';
+import { PREVIEW_TOO_LARGE } from './error-copy';
+import { joinRemotePath, pickerFileName, previewByteLimit, previewKindOf } from './paths';
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
   downloadedFileUri,
@@ -79,36 +80,50 @@ export function useFileActions({
   const [busy, setBusy] = useState(false);
   const [pendingShare, setPendingShare] = useState<string | null>(null);
   const [pendingRetry, setPendingRetry] = useState<string | null>(null);
-  const transfers = useSessionTransfers(sessionId);
 
   const remotePathOf = (entry: Pick<SftpEntry, 'name'>): string =>
     joinRemotePath(path ?? '/', entry.name);
 
   // A share downloads into the tray first: the row shows the progress, and the
-  // system sheet opens once the bytes are on the device.
+  // system sheet opens once the bytes are on the device. Subscribe only while
+  // that download is pending, and settle only on its terminal status.
   useEffect(() => {
     if (pendingShare === null) {
-      return;
+      return undefined;
     }
-    const transfer = transfersForSession(transfers, sessionId).find(
-      candidate => candidate.id === pendingShare
-    );
-    if (transfer === undefined || transfer.status === 'active') {
-      return;
-    }
-    setPendingShare(null);
-    const uri = downloadedFileUri(transfer);
-    if (transfer.status !== 'done' || uri === null) {
-      return;
-    }
-    void (async () => {
-      try {
-        await shareLocalFile(uri);
-      } catch {
-        toast.error(t('ssh.files.shareFailed'));
+    let active = true;
+    const settle = (): void => {
+      if (!active) {
+        return;
       }
-    })();
-  }, [pendingShare, transfers, sessionId, t]);
+      const transfer = transfersSnapshot().find(
+        candidate => candidate.id === pendingShare && candidate.sessionId === sessionId
+      );
+      if (transfer === undefined || transfer.status === 'active') {
+        return;
+      }
+      active = false;
+      unsubscribe();
+      setPendingShare(current => (current === pendingShare ? null : current));
+      const uri = downloadedFileUri(transfer);
+      if (transfer.status !== 'done' || uri === null) {
+        return;
+      }
+      void (async () => {
+        try {
+          await shareLocalFile(uri);
+        } catch {
+          toast.error(t('ssh.files.shareFailed'));
+        }
+      })();
+    };
+    const unsubscribe = subscribeTransfers(settle);
+    settle();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [pendingShare, sessionId, t]);
 
   function openEntry(entry: SftpEntry) {
     if (entry.kind === 'directory') {
@@ -139,6 +154,9 @@ export function useFileActions({
     setPendingRetry(remotePathOf(entry));
     let cache: PreviewCacheFile | null = null;
     let downloaded = false;
+    const limit = previewByteLimit(kind);
+    // The transfer stops as soon as the server sends more than a preview holds.
+    const overLimit = new AbortController();
     try {
       const ssh = await sshPackage();
       if (request !== previewRequest.current) {
@@ -147,7 +165,19 @@ export function useFileActions({
       const allocated = allocatePreviewCache(entry.name);
       cache = allocated;
       previewCache.current = allocated;
-      await ssh.download(sftpId, remotePathOf(entry), allocated.uri);
+      const received = await ssh.download(sftpId, remotePathOf(entry), allocated.uri, {
+        signal: overLimit.signal,
+        onProgress: ({ transferred }) => {
+          if (transferred > limit) {
+            overLimit.abort();
+          }
+        },
+      });
+      // A transfer can finish before its last progress report arrives.
+      if (received > limit) {
+        overLimit.abort();
+        throw new Error('ssh preview: the file is larger than the preview limit');
+      }
       downloaded = true;
       trackSshSftpTransfer('download', 'completed', null);
       if (request !== previewRequest.current) {
@@ -166,9 +196,13 @@ export function useFileActions({
       }
     } catch (error) {
       const nativeCode = nativeErrorCode(error);
-      const code = nativeCode ?? 'Protocol';
+      const code = overLimit.signal.aborted ? PREVIEW_TOO_LARGE : (nativeCode ?? 'Protocol');
       if (!downloaded) {
-        trackSshSftpTransfer('download', 'failed', code);
+        trackSshSftpTransfer(
+          'download',
+          'failed',
+          code === PREVIEW_TOO_LARGE ? 'OutputLimit' : code
+        );
       }
       cache?.release();
       if (request === previewRequest.current) {
@@ -201,14 +235,20 @@ export function useFileActions({
     if (sftpId === null) {
       return;
     }
-    for (const asset of assets) {
-      startUpload({
-        sessionId,
-        sftpId,
-        localUri: asset.uri,
-        remotePath: joinRemotePath(path ?? '/', asset.name),
-        name: asset.name,
-      });
+    const uploads = assets.map(asset => ({ asset, name: pickerFileName(asset.name) }));
+    for (const { asset, name } of uploads) {
+      if (name !== null) {
+        startUpload({
+          sessionId,
+          sftpId,
+          localUri: asset.uri,
+          remotePath: joinRemotePath(path ?? '/', name),
+          name,
+        });
+      }
+    }
+    if (uploads.some(upload => upload.name === null)) {
+      toast.error(t('ssh.files.invalidFileName'));
     }
   }
 

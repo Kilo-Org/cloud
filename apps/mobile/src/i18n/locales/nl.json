@@ -659,6 +659,7 @@
       "replied": "Antwoord verzonden",
       "empty": "Typ een antwoord en verstuur het daarna.",
       "failed": "Kon niet antwoorden. Tik nogmaals om het opnieuw te proberen.",
+      "locked": "Open Kilo om te ontgrendelen en te antwoorden.",
       "unavailable": "Dit verzoek wacht niet langer."
     }
   },
@@ -2470,7 +2471,12 @@
       "discardReviewTitle": "Deze review verwijderen?",
       "discardReviewMessage": "Je opmerkingen gaan verloren.",
       "readOnlyReason": "Deze sessie heeft geen Cloud Agent, dus reviewopmerkingen zijn uitgeschakeld.",
-      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen."
+      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen.",
+      "commentVerifying": "Deze opmerking wordt gecontroleerd aan de hand van de nieuwste diff…",
+      "commentUnapplied": "Deze opmerking komt niet meer overeen met de nieuwste diff. Verwijder deze of werk deze bij voordat je verzendt.",
+      "commentUnverified": "Deze opmerking kon niet worden gecontroleerd aan de hand van de nieuwste diff.",
+      "commentsNotApplied": "Verwijder of werk opmerkingen bij die niet meer overeenkomen met de nieuwste diff voordat je verzendt.",
+      "commentsUnverified": "Niet alle opmerkingen konden worden gecontroleerd aan de hand van de nieuwste diff. Probeer het opnieuw voordat je verzendt."
     },
     "autoApprove": {
       "title": "Automatisch goedkeuren",
@@ -2731,7 +2737,8 @@
     "couldNotConnectToPlay": "Kan geen verbinding maken met Google Play. Controleer je verbinding en probeer het opnieuw.",
     "productsUnavailablePlay": "Google Play-producten niet beschikbaar",
     "purchaseDifferentAccountPlay": "Deze Google Play-aankoop is niet gekoppeld aan je Kilo-account. Meld je aan bij het Google-account dat voor de aankoop is gebruikt en probeer het opnieuw.",
-    "purchaseMissingPurchaseToken": "De Google Play-aankoop bevatte geen aankooptoken."
+    "purchaseMissingPurchaseToken": "De Google Play-aankoop bevatte geen aankooptoken.",
+    "shareReferral": "Referral delen"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "De opdracht heeft meer uitvoer geproduceerd dan de app kan verwerken. Leid de uitvoer om naar een bestand of beperk de opdracht",
       "bindTaken": "Dat adres is al in gebruik door een andere doorschakeling op deze host.",
       "invalidPort": "Gebruik een poort van 1 tot 65535",
+      "invalidCharacters": "Dit veld bevat tekens die niet kunnen worden gebruikt.",
       "jumpCycle": "Die host springt al via deze host."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Uploaden",
       "fromFiles": "Bestanden kiezen",
       "fromPhotos": "Foto's kiezen",
+      "invalidFileName": "Ongeldige bestandsnaam.",
       "pickFailed": "De kiezer kon niet worden geopend.",
       "share": "Bestand delen",
       "shareFailed": "Het bestand kon niet worden gedeeld.",

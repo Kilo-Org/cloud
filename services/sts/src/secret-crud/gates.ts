@@ -4,6 +4,7 @@ import {
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
 import type { ManagerEntry } from '../infisical/client';
+import { hasSecretReferenceSyntax } from '../infisical/reference';
 import { bundleFolder, SHARED_FOLDER_PATH, type Policy } from '../policy/schema';
 
 /**
@@ -132,7 +133,7 @@ export function valueReferencesSecret(params: {
   ) {
     return false;
   }
-  if (!entry.value.includes('${')) return false;
+  if (!hasSecretReferenceSyntax(entry.value)) return false;
   const bareFormsCount = entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder;
   const targetFolderSegments = targetFolder.split(/[./]/).filter(Boolean).join('/');
   // `[^{}]*` never spans a `${`, so an unclosed earlier reference cannot swallow a later

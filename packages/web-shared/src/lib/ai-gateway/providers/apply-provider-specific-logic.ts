@@ -297,7 +297,7 @@ export async function applyProviderSpecificLogic({
   if (isFree || payer === 'user_byok') {
     removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   }
-  applyTrackingIds(requestToMutate, provider, userId, taskId);
+  applyTrackingIds(requestToMutate, provider, userId, sessionId ?? taskId);
 
   sanitizeBinaryToolResults(requestToMutate);
 
@@ -429,6 +429,10 @@ export async function applyProviderSpecificLogic({
       payer === 'user_gateway' ? null : userByok,
       payer === 'kilo' ? dataRegion : null
     );
+    const vercelSessionId = requestToMutate.body.providerOptions?.gateway?.sessionId;
+    if (typeof vercelSessionId === 'string' && /^[\x21-\x7e]+$/.test(vercelSessionId)) {
+      extraHeaders['x-session-affinity'] = vercelSessionId;
+    }
   }
 
   await provider.transformRequest({

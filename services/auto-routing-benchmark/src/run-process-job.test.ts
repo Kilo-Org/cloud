@@ -44,6 +44,7 @@ vi.mock('./subscriptions', () => ({
   ],
   syncSubscriptionSnapshot: vi.fn(),
   servingSubscriptionSnapshot: vi.fn(),
+  readPlatformSubscriptionPublishHold: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('./scheduler', async importOriginal => {

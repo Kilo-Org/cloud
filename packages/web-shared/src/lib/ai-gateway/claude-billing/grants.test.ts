@@ -7,6 +7,7 @@ import {
   claude_billing_connections,
   kilocode_users,
   organization_memberships,
+  organizations,
 } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -19,6 +20,7 @@ import {
   getClaudeBillingConnection,
   getGrantedClaudeBillingConnection,
   insertClaudeBillingProfile,
+  loadClaudeBillingSharingScopes,
   removeClaudeBillingGrant,
   removeUserClaudeBillingGrants,
   shareClaudeBillingConnection,
@@ -776,6 +778,41 @@ describe('Claude billing grants', () => {
     await expect(
       lookupWithStatementCount({ kind: 'personal', kiloUserId: revokedFirstUser.id })
     ).resolves.toEqual({ result: null, statements: 1 });
+  });
+
+  it('loads parent and child sharing scopes in one statement with inherited manage access', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const parent = await createTestOrganization('Sharing Scope Parent', owner.id, 0);
+    const memberOrg = await createTestOrganization('Sharing Scope Member Org', member.id, 0);
+    const child = await createTestOrganization('Sharing Scope Child', member.id, 0);
+    const memberChild = await createTestOrganization('Sharing Scope Member Child', member.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: memberOrg.id,
+      kilo_user_id: owner.id,
+      role: 'member',
+    });
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: memberOrg.id })
+      .where(eq(organizations.id, memberChild.id));
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      const scopes = await loadClaudeBillingSharingScopes(owner.id);
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(new Set(scopes.visibleOrgIds)).toEqual(new Set([parent.id, memberOrg.id, child.id]));
+      expect(new Set(scopes.managedOrgIds)).toEqual(new Set([parent.id, child.id]));
+      expect(scopes.orgNames.get(parent.id)).toBe('Sharing Scope Parent');
+      expect(scopes.orgNames.get(child.id)).toBe('Sharing Scope Child');
+      expect(scopes.orgNames.has(memberChild.id)).toBe(false);
+    } finally {
+      execute.mockRestore();
+    }
   });
 
   it('keeps the connector on the payer row apart from the person who wrote the grant', async () => {

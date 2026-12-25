@@ -1,5 +1,8 @@
 import { AwsClient } from 'aws4fetch';
 import { z } from 'zod';
+import { awsRoleArnAccountId, awsRoleArnSchema } from './aws-role-arn';
+
+export { awsRoleArnAccountId, awsRoleArnSchema };
 
 export const awsCredentialsSchema = z.object({
   accessKeyId: z.string().regex(/^[A-Z0-9]{16,128}$/),
@@ -145,10 +148,7 @@ export async function assumeAwsRole(input: {
   fetch?: AwsFetch;
   signal?: AbortSignal;
 }): Promise<AwsCredentials> {
-  const roleArn = z
-    .string()
-    .regex(/^arn:aws:iam::\d{12}:role\/[A-Za-z0-9+=,.@_/-]+$/)
-    .parse(input.roleArn);
+  const roleArn = awsRoleArnSchema.parse(input.roleArn);
   const client = createAwsClient({ ...input, service: 'sts' });
   const body = new URLSearchParams({
     Action: 'AssumeRole',

@@ -5,20 +5,11 @@ import { twMerge } from 'tailwind-merge';
 
 import { i18n } from '@/i18n';
 import { firstGrapheme } from '@/lib/format';
+import { RELATIVE_TIME_UNITS } from '@/lib/relative-time-units';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
-
-// Ordered largest-first so the first unit whose bucket fits wins; the values
-// mirror the original minute/hour/day/month/year buckets.
-const RELATIVE_TIME_UNITS: readonly { unit: Intl.RelativeTimeFormatUnit; seconds: number }[] = [
-  { unit: 'year', seconds: 365 * 24 * 60 * 60 },
-  { unit: 'month', seconds: 30 * 24 * 60 * 60 },
-  { unit: 'day', seconds: 24 * 60 * 60 },
-  { unit: 'hour', seconds: 60 * 60 },
-  { unit: 'minute', seconds: 60 },
-];
 
 /**
  * Returns a human-readable relative time string like "3 days ago" or "in 2

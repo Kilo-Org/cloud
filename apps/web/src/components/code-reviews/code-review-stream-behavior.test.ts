@@ -1,6 +1,7 @@
 import {
   getCodeReviewDetailPollInterval,
   getCodeReviewDisplayBehavior,
+  getCodeReviewTranscriptPollInterval,
 } from './code-review-stream-behavior';
 
 describe('getCodeReviewDisplayBehavior', () => {
@@ -48,7 +49,7 @@ describe('getCodeReviewDisplayBehavior', () => {
         isTerminal: false,
         shouldLoadMessages: true,
         shouldPollMessages: true,
-        shouldPollStatus: true,
+        shouldPollStatus: false,
       });
     }
   );
@@ -71,6 +72,17 @@ describe('getCodeReviewDisplayBehavior', () => {
       });
     }
   );
+});
+
+describe('getCodeReviewTranscriptPollInterval', () => {
+  it('backs off exponentially from 2000 ms and caps at 16000 ms', () => {
+    expect(getCodeReviewTranscriptPollInterval(0)).toBe(2000);
+    expect(getCodeReviewTranscriptPollInterval(1)).toBe(4000);
+    expect(getCodeReviewTranscriptPollInterval(2)).toBe(8000);
+    expect(getCodeReviewTranscriptPollInterval(3)).toBe(16_000);
+    expect(getCodeReviewTranscriptPollInterval(4)).toBe(16_000);
+    expect(getCodeReviewTranscriptPollInterval(-1)).toBe(2000);
+  });
 });
 
 describe('getCodeReviewDetailPollInterval', () => {

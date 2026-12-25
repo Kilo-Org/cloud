@@ -2,12 +2,15 @@ import type {
   InternalReadProxyPprofFrame,
   InternalReadProxyPprofProfile,
 } from '@kilocode/sts-contracts';
+import { OVERSIZED_STRING_PLACEHOLDER, normalizeRepositoryFile, truncate } from './paths';
 
 /**
- * Minimal, bounded decoder for gzip-compressed pprof profiles returned by Cloudflare's
- * on-demand Workers/DO profiling API. Only the fields required to build a flamegraph are read:
- * sample types, samples, locations, functions, and the string table. Invalid, oversized, or
- * decompression-bomb payloads fail closed (`null`).
+ * Minimal, bounded decoder for pprof profiles returned by Cloudflare's on-demand Workers/DO
+ * profiling API. Accepts both gzip-compressed and raw protobuf payloads. Only the fields required
+ * to build a flamegraph are read: capture time (`time_nanos` -> `capturedAt`), sample types,
+ * samples, locations, functions, and the string table. Returns a structured `PprofDecodeOutcome`:
+ * `{ kind: 'malformed' }` for invalid, oversized, or decompression-bomb input (never `null`), and
+ * `{ kind: 'empty' }` for valid zero-sample captures.
  */
 
 const DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -31,7 +34,6 @@ const MAX_SYMBOL_CHARS = 240;
 const MAX_SERVICE_CHARS = 120;
 const MAX_RAW_STRING_CHARS = 4_096;
 const MAX_LINE = 10_000_000;
-const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 
 class PprofDecodeError extends Error {}
 
@@ -261,37 +263,12 @@ function pickValueIndex(
   return sampleTypes.length > 1 ? sampleTypes.length - 1 : 0;
 }
 
-function truncate(value: string, maxChars: number): string {
-  return value.trim().slice(0, maxChars);
-}
-
-const OVERSIZED_STRING_PLACEHOLDER = '[truncated]';
-
 function normalizeFile(raw: string, redact: (value: string) => string): string | undefined {
-  if (raw.length > MAX_RAW_STRING_CHARS) {
-    return OVERSIZED_STRING_PLACEHOLDER;
-  }
-  let path = raw.trim().replaceAll('\\', '/');
-  path = path.replace(/^file:\/\/\/?/i, '').replace(/^webpack:\/\/\/?/i, '');
-  const query = path.indexOf('?');
-  if (query !== -1) path = path.slice(0, query);
-  const hash = path.indexOf('#');
-  if (hash !== -1) path = path.slice(0, hash);
-  for (const prefix of REPO_PATH_PREFIXES) {
-    if (path.startsWith(prefix)) break;
-    const nested = path.lastIndexOf(`/${prefix}`);
-    if (nested !== -1) {
-      path = path.slice(nested + 1);
-      break;
-    }
-  }
-  if (path.startsWith('./')) path = path.slice(2);
-  const redacted = path
-    .split('/')
-    .map(segment => (segment.length === 0 ? segment : redact(segment)))
-    .join('/');
-  const safe = truncate(redacted, MAX_SYMBOL_CHARS);
-  return safe.length === 0 ? undefined : safe;
+  return normalizeRepositoryFile(raw, redact, {
+    maxChars: MAX_SYMBOL_CHARS,
+    maxRawChars: MAX_RAW_STRING_CHARS,
+    stripQueryAndHash: true,
+  });
 }
 
 async function readAtMost(

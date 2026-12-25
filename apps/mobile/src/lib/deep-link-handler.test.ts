@@ -160,6 +160,19 @@ describe('redirectSystemPath', () => {
     mocks.shouldThrow = false;
   });
 
+  it.each([
+    'kiloapp://agent-chat/ses_0123456789abcdefghijklmnop',
+    'KILOAPP://pr-review/Kilo-Org/cloud/6234',
+  ])('follows the search result %s only while an account is signed in', path => {
+    setCurrentDeepLinkUserId(null);
+    expect(redirectSystemPath({ path, initial: false })).toBeNull();
+    expect(getPendingDeepLinkSnapshot()).toBeNull();
+
+    setCurrentDeepLinkUserId('user-1');
+    const followed = redirectSystemPath({ path, initial: false });
+    expect(followed ?? getPendingDeepLinkSnapshot()).not.toBeNull();
+  });
+
   describe('cold invariant', () => {
     it.each(MAPPED_CASES)('stashes $path and does not navigate', ({ path, href }) => {
       const result = redirectSystemPath({ path, initial: true });
@@ -489,13 +502,29 @@ describe('redirectSystemPath', () => {
   });
 
   describe('try/catch', () => {
-    it('returns path unchanged when resolveIncomingUrl throws', () => {
+    it.each([true, false])('fails closed when resolveIncomingUrl throws on initial=%s', initial => {
       mocks.shouldThrow = true;
       const path = 'https://app.kilo.ai/profile';
-      const result = redirectSystemPath({ path, initial: true });
-      expect(result).toBe(path);
+      const result = redirectSystemPath({ path, initial });
+      expect(result).toBeNull();
       expect(getPendingDeepLink()).toBeNull();
+      expect(getPendingDeepLinkSnapshot()).toBeNull();
       expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for internal app routes in production builds', () => {
+      vi.stubGlobal('__DEV__', false);
+      try {
+        mocks.shouldThrow = true;
+        const path = 'kiloapp:///(app)/agent-chat/new?mode=code';
+        for (const initial of [true, false]) {
+          expect(redirectSystemPath({ path, initial })).toBeNull();
+          expect(getPendingDeepLinkSnapshot()).toBeNull();
+        }
+        expect(mocks.navigate).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   });
 

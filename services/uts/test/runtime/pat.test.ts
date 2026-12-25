@@ -252,12 +252,17 @@ describe('the PAT lookup', () => {
       ...env,
       UTS_ENVIRONMENT: 'production',
       DO_JURISDICTION: 'eu',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io',
       PAT_LOOKUP_CONNECTIONS: undefined,
     };
     expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
     for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
-      expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
+      expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow(
+        /PAT_LOOKUP_CONNECTIONS/
+      );
     }
+    expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: '32' })).not.toThrow();
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
     const config = readConfig(development);
     expect(config.environment).toBe('development');

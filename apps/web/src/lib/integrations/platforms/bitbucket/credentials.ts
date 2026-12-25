@@ -12,6 +12,7 @@ import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants'
 import type { Owner } from '@/lib/integrations/core/types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import { buildBitbucketOwnerCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import {
   kilocode_users,
   organization_memberships,
@@ -206,7 +207,7 @@ export async function storeBitbucketIntegration(
 
   return db.transaction(async tx => {
     await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`bitbucket-oauth-owner:${input.owner.type}:${input.owner.id}`}, 0))`
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${buildBitbucketOwnerCredentialLockKey(input.owner)}, 0))`
     );
 
     // Storing an organization credential is membership-only: a staff or support

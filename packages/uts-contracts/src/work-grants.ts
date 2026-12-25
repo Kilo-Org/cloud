@@ -1,4 +1,5 @@
 import {
+  CLOUD_AGENT_NEXT_AUDIENCE,
   STS_UTS_WORK_GRANT_DERIVE,
   STS_UTS_WORK_GRANT_REVOKE,
   STS_UTS_WORK_GRANT_RUNTIME,
@@ -54,8 +55,10 @@ export type BotRuntimePurpose = z.infer<typeof BotRuntimePurposeSchema>;
 export const BotRuntimePlatformSchema = z.enum(['slack', 'github', 'discord']);
 export type BotRuntimePlatform = z.infer<typeof BotRuntimePlatformSchema>;
 
+/** The audience of the Cloud Agent Next service and its UTS resource server. */
+export { CLOUD_AGENT_NEXT_AUDIENCE };
 /** The bot work-grant scope audience: `<audience>:<application>.<operation>`. */
-export const BOT_WORK_GRANT_AUDIENCE = 'cloud-agent-next';
+export const BOT_WORK_GRANT_AUDIENCE = CLOUD_AGENT_NEXT_AUDIENCE;
 export const BOT_SESSION_OPERATIONS = ['session.launch', 'session.continue'] as const;
 export type BotSessionOperation = (typeof BOT_SESSION_OPERATIONS)[number];
 
@@ -156,7 +159,7 @@ export function isValidBotRuntimeBinding(claims: {
   return (
     claims.bot_provider === BOT_RUNTIME_PROVIDER_BY_PURPOSE[claims.bot_purpose] &&
     claims.scope === 'kilo-gateway:inference' &&
-    claims.req === 'cloud-agent-next' &&
+    claims.req === CLOUD_AGENT_NEXT_AUDIENCE &&
     claims.workflow_root !== undefined &&
     BotRuntimeSessionIdSchema.safeParse(claims.target).success
   );

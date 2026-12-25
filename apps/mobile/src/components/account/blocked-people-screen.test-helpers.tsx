@@ -14,15 +14,40 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { BlockedPeopleScreen } from './blocked-people-screen';
 import type * as ReactQuery from '@tanstack/react-query';
 
+export type HiddenUsers = { blockedLogins: string[]; mutedLogins: string[] };
+type DelayedRead = { snapshot: HiddenUsers; canceled: boolean };
+type RevealInput = { githubLogin: string };
+type QueryCacheEvent = {
+  type: 'updated' | 'removed';
+  query: { queryKey: readonly unknown[] };
+  action?: { type: string };
+};
 type MutationOptions = {
-  onSuccess?: (result: unknown, input: { githubLogin: string }) => void;
-  onError?: (error: Error) => void;
+  mutationFn?: (input: RevealInput, context?: unknown) => Promise<unknown>;
+  onMutate?: (
+    input: RevealInput
+  ) =>
+    | Promise<{ authEpoch: number; stale: boolean } | undefined>
+    | { authEpoch: number; stale: boolean }
+    | undefined;
+  onSuccess?: (
+    result: unknown,
+    input: RevealInput,
+    context?: { authEpoch: number; stale: boolean }
+  ) => Promise<void> | void;
+  onError?: (
+    error: Error,
+    input: RevealInput,
+    context?: { authEpoch: number; stale: boolean }
+  ) => void;
   onSettled?: () => void;
 };
 
 type ScreenState = {
   blockedLogins: string[];
   mutedLogins: string[];
+  queryData: HiddenUsers | undefined;
+  pendingReads: DelayedRead[];
   error: boolean;
   hasData: boolean;
   fetchStatus: 'fetching' | 'paused' | 'idle';
@@ -31,30 +56,64 @@ type ScreenState = {
   connectivity: 'online' | 'offline' | 'unknown';
   errorCode: string | undefined;
   mutations: Record<string, MutationOptions>;
+  dispatch: { unblock: Mock; unmute: Mock };
   pending: string | null;
   pendingVariables: { githubLogin: string } | null;
   calls: { name: string; input: unknown }[];
   toastError: Mock;
+  refetch: Mock;
+  client: {
+    invalidateQueries: Mock;
+    cancelQueries: Mock;
+    setQueryData: Mock;
+    getQueryData: Mock;
+    getQueryState: Mock;
+    getQueryCache: Mock;
+  };
+  queryCacheListeners: Set<(event: QueryCacheEvent) => void>;
   lastRefreshControl: { props: { refreshing: boolean; onRefresh: unknown } } | null;
 };
 
-const state = vi.hoisted((): ScreenState => ({
-  blockedLogins: [],
-  mutedLogins: [],
-  error: false,
-  hasData: true,
-  fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
-  isFetching: false,
-  isRefetching: false,
-  connectivity: 'online' as 'online' | 'offline' | 'unknown',
-  errorCode: undefined as string | undefined,
-  mutations: {},
-  pending: null,
-  pendingVariables: null,
-  calls: [],
-  toastError: vi.fn(),
-  lastRefreshControl: null as { props: { refreshing: boolean; onRefresh: unknown } } | null,
-}));
+const state = vi.hoisted((): ScreenState => {
+  const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
+  return {
+    blockedLogins: [],
+    mutedLogins: [],
+    queryData: undefined,
+    pendingReads: [],
+    error: false,
+    hasData: true,
+    fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
+    isFetching: false,
+    isRefetching: false,
+    connectivity: 'online' as 'online' | 'offline' | 'unknown',
+    errorCode: undefined as string | undefined,
+    mutations: {},
+    dispatch: { unblock: vi.fn(), unmute: vi.fn() },
+    pending: null,
+    pendingVariables: null,
+    calls: [],
+    toastError: vi.fn(),
+    refetch: vi.fn(),
+    queryCacheListeners,
+    client: {
+      invalidateQueries: vi.fn(),
+      cancelQueries: vi.fn(),
+      setQueryData: vi.fn(),
+      getQueryData: vi.fn(),
+      getQueryState: vi.fn(),
+      getQueryCache: vi.fn(() => ({
+        subscribe: (listener: (event: QueryCacheEvent) => void) => {
+          queryCacheListeners.add(listener);
+          return () => {
+            queryCacheListeners.delete(listener);
+          };
+        },
+      })),
+    },
+    lastRefreshControl: null as { props: { refreshing: boolean; onRefresh: unknown } } | null,
+  };
+});
 
 export const screenState = state;
 
@@ -82,7 +141,7 @@ vi.mock('@tanstack/react-query', async importOriginal => {
       error: state.error
         ? Object.assign(new Error('refetch failed'), { data: { code: state.errorCode } })
         : null,
-      refetch: vi.fn(),
+      refetch: state.refetch,
     }),
     useMutation: (options: { kind: string } & MutationOptions) => {
       state.mutations[options.kind] = options;
@@ -95,7 +154,7 @@ vi.mock('@tanstack/react-query', async importOriginal => {
         variables: pending ? state.pendingVariables : undefined,
       };
     },
-    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+    useQueryClient: () => state.client,
   };
 });
 vi.mock('sonner-native', () => ({
@@ -109,10 +168,18 @@ vi.mock('@/lib/trpc', () => ({
     moderation: {
       listHiddenUsers: { queryOptions: () => ({}), queryKey: () => [] },
       unblockUser: {
-        mutationOptions: (options: MutationOptions) => ({ kind: 'unblock', ...options }),
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'unblock',
+          mutationFn: state.dispatch.unblock,
+          ...options,
+        }),
       },
       unmuteUser: {
-        mutationOptions: (options: MutationOptions) => ({ kind: 'unmute', ...options }),
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'unmute',
+          mutationFn: state.dispatch.unmute,
+          ...options,
+        }),
       },
     },
   }),
@@ -179,6 +246,8 @@ export function resetState() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.blockedLogins = ['spammer'];
   state.mutedLogins = ['loudmouth'];
+  state.queryData = undefined;
+  state.pendingReads = [];
   state.error = false;
   state.hasData = true;
   state.fetchStatus = 'idle';
@@ -191,10 +260,75 @@ export function resetState() {
   state.pending = null;
   state.pendingVariables = null;
   state.toastError.mockClear();
+  state.refetch.mockReset();
+  state.queryCacheListeners.clear();
+  // A fresh client isolates per-client reconciliation state between tests.
+  state.client = { ...state.client };
+  state.client.invalidateQueries.mockReset();
+  state.client.invalidateQueries.mockResolvedValue(undefined);
+  state.client.cancelQueries.mockReset();
+  state.client.cancelQueries.mockImplementation(() => {
+    for (const read of state.pendingReads) {
+      read.canceled = true;
+    }
+    state.pendingReads = [];
+    // Cancelling a paused retryer returns it to idle, as the real query does.
+    if (state.fetchStatus !== 'idle') {
+      state.fetchStatus = 'idle';
+    }
+    return Promise.resolve();
+  });
+  state.client.setQueryData.mockReset();
+  state.client.setQueryData.mockImplementation((_key: unknown, updater: unknown) => {
+    // A cache write dispatches a success state and clears the previous error.
+    state.error = false;
+    state.errorCode = undefined;
+    state.queryData =
+      typeof updater === 'function'
+        ? (updater as (data: HiddenUsers | undefined) => HiddenUsers | undefined)(state.queryData)
+        : (updater as HiddenUsers | undefined);
+    return state.queryData;
+  });
+  state.client.getQueryData.mockReset();
+  state.client.getQueryData.mockImplementation(() => state.queryData);
+  state.client.getQueryState.mockReset();
+  state.client.getQueryState.mockImplementation(() => ({
+    status: state.error ? 'error' : 'success',
+    fetchStatus: state.fetchStatus,
+  }));
+  state.dispatch.unblock.mockReset();
+  state.dispatch.unmute.mockReset();
   state.lastRefreshControl = null;
+}
+
+/**
+ * Simulates a list read that started while a mutation was in flight. The
+ * returned delivery applies its old snapshot only if no cancellation reached
+ * the query client first, matching an uncancelled refetch overwriting the
+ * cache after the mutation's local update.
+ */
+export function startDelayedRead(snapshot: HiddenUsers) {
+  const read: DelayedRead = { snapshot, canceled: false };
+  state.pendingReads.push(read);
+  return () => {
+    if (!read.canceled) {
+      state.queryData = read.snapshot;
+    }
+  };
 }
 
 export function unmountBlockedPeople() {
   act(() => renderer?.unmount());
   renderer = undefined;
+}
+
+/** Emits a query-cache action for the list query to the reconciliation listeners. */
+export function emitListQueryAction(actionType: 'success' | 'error' | 'invalidate' | 'fetch') {
+  for (const listener of state.queryCacheListeners) {
+    listener({
+      type: 'updated',
+      query: { queryKey: [] },
+      action: { type: actionType },
+    });
+  }
 }

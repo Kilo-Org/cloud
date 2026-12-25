@@ -2,6 +2,7 @@
 import * as BackgroundTask from 'expo-background-task';
 import expoConstants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
+import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 import { AppState, Platform } from 'react-native';
 import { z } from 'zod';
@@ -33,6 +34,8 @@ import {
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '@/lib/android-notification-channels';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { releaseAndroidSessionToken } from '@/lib/glanceable/session-activity-tokens-android';
 import {
@@ -40,7 +43,12 @@ import {
   isSessionFollowed,
   restoreFollowedSessionsFromStorage,
 } from '@/lib/glanceable/session-follow';
-import { getTerminalBlankEpoch } from '@/lib/glanceable/cleanup';
+import {
+  getTerminalBlankEpoch,
+  writeLostOrgSnapshotAndEnd,
+  writePrivacySnapshotAndEnd,
+  writeSignedOutSnapshotAndEnd,
+} from '@/lib/glanceable/cleanup';
 import {
   rememberHomeWidgetSnapshot,
   setHomeWidgetDetails,
@@ -62,6 +70,7 @@ import {
 import { publishTrayOnce } from '@/lib/glanceable/tray-refresh';
 import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { isAccountBlockedTrpcError, isPermissionDeniedError } from '@/lib/trpc-error';
 import { getDndAccessGranted } from '@/glanceable-android/live-update';
 import { i18n } from '@/i18n';
 import { setPendingDeepLink } from './deep-link-launch';
@@ -80,6 +89,7 @@ import {
   isAppOwnedNeedsInputNotification,
   readNeedsInputPresentation,
 } from './needs-input-presentation';
+import { ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY } from './storage-keys';
 
 const easConfigSchema = z.object({ projectId: z.string().min(1) });
 
@@ -230,8 +240,10 @@ export async function applyGlanceablePushData(
     return false;
   }
 
-  const organizationId = await getSelectedOrganizationId();
-  const userId = await getActiveUserId();
+  const [organizationId, userId] = await Promise.all([
+    getSelectedOrganizationId(),
+    getActiveUserId(),
+  ]);
   if (
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
@@ -548,15 +560,19 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   // Create them before the first post: Android drops a notification addressed
   // to a channel the app never created, and FirebaseMessaging logs the miss on
   // every message. Idempotent and never rejecting.
-  await ensureAndroidNotificationChannels();
+  //
   // A headless start never runs `setupNotificationPermissionGate`, so the Live
   // Activity gate would read "not granted" on an install that granted it. Read
-  // the permission before the sinks see the push.
-  try {
-    await getNotificationPermissionStatus();
-  } catch {
-    // An unknown answer stays "not granted": the next foreground reads again.
-  }
+  // the permission before the sinks see the push, concurrently with the
+  // independent channel setup.
+  const permissionRead = (async () => {
+    try {
+      await getNotificationPermissionStatus();
+    } catch {
+      // An unknown answer stays "not granted": the next foreground reads again.
+    }
+  })();
+  await Promise.all([ensureAndroidNotificationChannels(), permissionRead]);
 }
 
 /**
@@ -568,8 +584,147 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
 export async function runBackgroundNotificationTask(
   body: TaskManager.TaskManagerTaskBody<Notifications.NotificationTaskPayload>
 ): Promise<Notifications.BackgroundNotificationTaskResult> {
+  if (body.error) {
+    return Notifications.BackgroundNotificationTaskResult.Failed;
+  }
+  if (!('actionIdentifier' in body.data)) {
+    const pushData = parseHeadlessPushData(body.data.data);
+    if (pushData?.type !== 'active_agents_glanceable' && pushData?.type !== 'session_live_update') {
+      return Notifications.BackgroundNotificationTaskResult.NoData;
+    }
+  }
   await prepareHeadlessGlanceableRun();
   return handleBackgroundNotificationTask(body);
+}
+
+const MAX_GRANT_CAUSE_DEPTH = 5;
+
+/** The UTS grant refusal in this error's cause chain, if any. */
+function findMobileUtsError(error: unknown): MobileUtsError | null {
+  let current: unknown = error;
+  for (let depth = 0; depth <= MAX_GRANT_CAUSE_DEPTH; depth += 1) {
+    if (current instanceof MobileUtsError) {
+      return current;
+    }
+    if (!(current instanceof Error)) {
+      return null;
+    }
+    current = current.cause;
+  }
+  return null;
+}
+
+const trpcRefusalEnvelopeSchema = z.looseObject({
+  data: z.unknown().optional(),
+  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
+});
+
+const trpcRefusalDataSchema = z.looseObject({
+  code: z.string().optional(),
+  httpStatus: z.number().optional(),
+});
+
+type TrpcRefusalFacts = {
+  code: string | undefined;
+  httpStatus: number | undefined;
+};
+
+/** The tRPC envelope's code and HTTP status, without reading unrelated top-level fields. */
+function readTrpcRefusalFacts(error: unknown): TrpcRefusalFacts {
+  const envelope = trpcRefusalEnvelopeSchema.safeParse(error);
+  if (!envelope.success) {
+    return { code: undefined, httpStatus: undefined };
+  }
+  const direct = trpcRefusalDataSchema.safeParse(envelope.data.data);
+  const shaped = trpcRefusalDataSchema.safeParse(envelope.data.shape?.data);
+  const directData = direct.success ? direct.data : undefined;
+  const shapedData = shaped.success ? shaped.data : undefined;
+  return {
+    code: directData?.code ?? shapedData?.code,
+    httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
+  };
+}
+
+type GlanceableRefreshRefusal = 'signed_out' | 'privacy' | 'lost_org';
+
+/**
+ * The terminal blank a headless refresh failure calls for, or null when the
+ * failure is transient and the last published snapshot must stay in place.
+ */
+async function classifyGlanceableRefreshRefusal(
+  error: unknown,
+  organizationId: string | null
+): Promise<GlanceableRefreshRefusal | null> {
+  const utsError = findMobileUtsError(error);
+  if (utsError !== null) {
+    if (utsError.code === 'invalid_grant' || utsError.code === 'stored_grant_invalid') {
+      return 'signed_out';
+    }
+    if (utsError.code === 'invalid_scope') {
+      return 'privacy';
+    }
+    if (utsError.code === 'resource_not_available') {
+      // A cold headless restore retires a refused grant and then has no active
+      // owner, which surfaces as `resource_not_available`. Only a keychain that
+      // confirms no stored grant makes that an account ending; a present or
+      // unreadable record proves nothing.
+      const { hasStoredMobileGrant } = await import('@/lib/auth/uts-session');
+      return (await hasStoredMobileGrant()) === false ? 'signed_out' : null;
+    }
+    return null;
+  }
+
+  if (isUnauthorizedTrpcError(error)) {
+    return 'signed_out';
+  }
+  if (isAccountBlockedTrpcError(error)) {
+    return 'privacy';
+  }
+  if (isPermissionDeniedError(error)) {
+    return organizationId !== null ? 'lost_org' : 'privacy';
+  }
+  const facts = readTrpcRefusalFacts(error);
+  if (facts.code === 'NOT_FOUND') {
+    // A selected organization that was removed answers NOT_FOUND. That ends
+    // the organization scope instead of leaving its snapshot in place.
+    return organizationId !== null ? 'lost_org' : null;
+  }
+  if (facts.code !== undefined) {
+    return null;
+  }
+  if (facts.httpStatus === 401) {
+    return 'signed_out';
+  }
+  if (facts.httpStatus === 403) {
+    return organizationId !== null ? 'lost_org' : 'privacy';
+  }
+  return null;
+}
+
+async function blankGlanceableAfterRefreshRefusal(
+  refusal: GlanceableRefreshRefusal
+): Promise<BackgroundTask.BackgroundTaskResult> {
+  if (refusal === 'signed_out') {
+    writeSignedOutSnapshotAndEnd();
+  } else if (refusal === 'lost_org') {
+    writeLostOrgSnapshotAndEnd();
+  } else {
+    writePrivacySnapshotAndEnd();
+  }
+  try {
+    const { clearHomeWidgetRefresh } = await import('@/lib/glanceable/home-widget-refresh');
+    const terminalWork = await Promise.allSettled([
+      clearHomeWidgetRefresh(),
+      ...getGlanceableSinks()
+        .map(sink => sink.waitForNativeTerminal?.())
+        .filter((pending): pending is Promise<void> => pending !== undefined),
+    ]);
+    return terminalWork.some(result => result.status === 'rejected')
+      ? BackgroundTask.BackgroundTaskResult.Failed
+      : BackgroundTask.BackgroundTaskResult.Success;
+  } catch {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
 }
 
 /**
@@ -577,8 +732,9 @@ export async function runBackgroundNotificationTask(
  * `glanceable-refresh-task.ts`, which lazy-loads this module like the
  * notification task does. It is the fallback for a data-only push the OS
  * dropped or throttled: it reads the tray once and republishes the surfaces.
- * Signed out, it does nothing. A failed read or native write reports `Failed`
- * and leaves the last published snapshot in place.
+ * Signed out, it does nothing. A transient failed read or native write reports
+ * `Failed` and leaves the last published snapshot in place; an account,
+ * permission, or grant refusal blanks the surfaces before reporting the result.
  */
 export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.BackgroundTaskResult> {
   await prepareHeadlessGlanceableRun();
@@ -586,15 +742,28 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   // seeds the revision, and the sinks read the recorded ask synchronously.
   await restorePersistedGlanceable();
   await readWaitingAsk();
+  const authEpoch = currentAuthEpoch();
+  const blankEpoch = getTerminalBlankEpoch();
   const userId = await getActiveUserId();
   if (userId === null) {
     return BackgroundTask.BackgroundTaskResult.Success;
   }
   const organizationId = await getSelectedOrganizationId();
+  if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
   try {
     await publishTrayOnce({ userId, organizationId });
-  } catch {
-    return BackgroundTask.BackgroundTaskResult.Failed;
+  } catch (error) {
+    const refusal = await classifyGlanceableRefreshRefusal(error, organizationId).catch(() => null);
+    if (
+      refusal === null ||
+      currentAuthEpoch() !== authEpoch ||
+      getTerminalBlankEpoch() !== blankEpoch
+    ) {
+      return BackgroundTask.BackgroundTaskResult.Failed;
+    }
+    return blankGlanceableAfterRefreshRefusal(refusal);
   }
   return BackgroundTask.BackgroundTaskResult.Success;
 }
@@ -791,6 +960,32 @@ async function storedAndroidChannelBypassDnd(
   }
 }
 
+type AndroidChannelWrite = {
+  channel: (typeof MOBILE_ANDROID_NOTIFICATION_CHANNELS)[number];
+  name: string;
+  plan: AndroidChannelWritePlan;
+  stored: boolean | null;
+};
+
+/**
+ * Read the stored override for one channel when the plan asks for it. All
+ * channels' reads run concurrently, then their writes dispatch synchronously in
+ * catalog order so the first failure still belongs to the first channel.
+ */
+async function prepareAndroidChannelWrite(
+  channel: (typeof MOBILE_ANDROID_NOTIFICATION_CHANNELS)[number],
+  name: string,
+  dndAccessGranted: boolean | null
+): Promise<AndroidChannelWrite> {
+  const plan = planAndroidChannelWrite(channel.bypassDnd, dndAccessGranted);
+  return {
+    channel,
+    name,
+    plan,
+    stored: plan.bypassDnd ? await storedAndroidChannelBypassDnd(channel.id) : null,
+  };
+}
+
 /**
  * Write one channel with the override the user's grant allows. A channel whose
  * stored override is still `false` while the plan asks for `true` is deleted
@@ -798,13 +993,8 @@ async function storedAndroidChannelBypassDnd(
  * delete also cancels an ongoing card posted to the channel, so it happens only
  * for the one-time upgrade of a channel created before the user granted access.
  */
-async function writeAndroidNotificationChannel(
-  channel: (typeof ANDROID_NOTIFICATION_CHANNELS)[number],
-  name: string,
-  dndAccessGranted: boolean | null
-): Promise<void> {
-  const plan = planAndroidChannelWrite(channel.bypassDnd, dndAccessGranted);
-  const stored = await storedAndroidChannelBypassDnd(channel.id);
+async function writeAndroidNotificationChannel(write: AndroidChannelWrite): Promise<void> {
+  const { channel, name, plan, stored } = write;
   if (shouldRecreateAndroidChannel(stored, plan.bypassDnd)) {
     await Notifications.deleteNotificationChannelAsync(channel.id);
   }
@@ -812,6 +1002,29 @@ async function writeAndroidNotificationChannel(
     channel.id,
     androidChannelConfiguration(channel, name, plan.bypassDnd)
   );
+}
+
+async function writeAndroidNotificationChannels(
+  dndAccessGranted: boolean | null,
+  reportFailure: (error: unknown, channelId: AndroidNotificationChannelId) => void
+): Promise<boolean> {
+  const writes = await Promise.all(
+    MOBILE_ANDROID_NOTIFICATION_CHANNELS.map(channel =>
+      prepareAndroidChannelWrite(channel, androidChannelName(channel), dndAccessGranted)
+    )
+  );
+  let allChannelsWritten = true;
+  await Promise.all(
+    writes.map(async write => {
+      try {
+        await writeAndroidNotificationChannel(write);
+      } catch (error) {
+        allChannelsWritten = false;
+        reportFailure(error, write.channel.id);
+      }
+    })
+  );
+  return allChannelsWritten;
 }
 
 const CHANNEL_NAME_KEYS = {
@@ -858,37 +1071,120 @@ function androidChannelName(
   return i18n.t(channelNameKeys[channel.id]);
 }
 
+const ANDROID_NOTIFICATION_CHANNELS_MARKER_VERSION = 1;
+
+const androidNotificationChannelsMarkerSchema = z.object({
+  version: z.number(),
+  language: z.string(),
+  dndAccessGranted: z.boolean().nullable(),
+  channelSignature: z.string(),
+  legacyChannels: z.array(z.string()),
+});
+
+type AndroidNotificationChannelsMarker = z.infer<typeof androidNotificationChannelsMarkerSchema>;
+
+function buildAndroidNotificationChannelsMarker(
+  dndAccessGranted: boolean | null
+): AndroidNotificationChannelsMarker {
+  return {
+    version: ANDROID_NOTIFICATION_CHANNELS_MARKER_VERSION,
+    language: i18n.language,
+    dndAccessGranted,
+    channelSignature: JSON.stringify(
+      MOBILE_ANDROID_NOTIFICATION_CHANNELS.map(channel => {
+        const name = androidChannelName(channel);
+        const plan = planAndroidChannelWrite(channel.bypassDnd, dndAccessGranted);
+        return {
+          id: channel.id,
+          configuration: androidChannelConfiguration(channel, name, plan.bypassDnd),
+        };
+      })
+    ),
+    legacyChannels: [...LEGACY_ANDROID_NOTIFICATION_CHANNELS],
+  };
+}
+
+function androidNotificationChannelsMarkerMatches(
+  stored: AndroidNotificationChannelsMarker | null,
+  expected: AndroidNotificationChannelsMarker
+): boolean {
+  if (stored === null) {
+    return false;
+  }
+  return (
+    stored.version === expected.version &&
+    stored.language === expected.language &&
+    stored.dndAccessGranted === expected.dndAccessGranted &&
+    stored.channelSignature === expected.channelSignature &&
+    stored.legacyChannels.length === expected.legacyChannels.length &&
+    stored.legacyChannels.every((channel, index) => channel === expected.legacyChannels[index])
+  );
+}
+
+async function readAndroidNotificationChannelsMarker(): Promise<AndroidNotificationChannelsMarker | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY);
+    if (raw === null) {
+      return null;
+    }
+    const parsed = androidNotificationChannelsMarkerSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeAndroidNotificationChannelsMarker(
+  marker: AndroidNotificationChannelsMarker
+): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(
+      ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY,
+      JSON.stringify(marker)
+    );
+  } catch {
+    // A failed marker write only costs one redundant reconciliation next launch.
+  }
+}
+
 async function createAndroidNotificationChannels(): Promise<boolean> {
   const dndAccessGranted = androidDndAccessGranted();
-  let allChannelsWritten = true;
-  for (const channel of MOBILE_ANDROID_NOTIFICATION_CHANNELS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- channels are created sequentially so a per-channel failure is isolated
-      await writeAndroidNotificationChannel(channel, androidChannelName(channel), dndAccessGranted);
-    } catch (error) {
-      allChannelsWritten = false;
+  const marker = buildAndroidNotificationChannelsMarker(dndAccessGranted);
+  if (
+    androidNotificationChannelsMarkerMatches(await readAndroidNotificationChannelsMarker(), marker)
+  ) {
+    return true;
+  }
+  const [allChannelsWritten, legacyResults] = await Promise.all([
+    writeAndroidNotificationChannels(dndAccessGranted, (error, channelId) => {
       Sentry.captureException(error, {
         tags: {
           'error.subsystem': 'notifications',
           'error.operation': 'create_android_channel',
-          'notification.channel': channel.id,
+          'notification.channel': channelId,
         },
       });
-    }
-  }
-  for (const legacy of LEGACY_ANDROID_NOTIFICATION_CHANNELS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- channels are deleted sequentially so a per-channel failure is isolated
-      await Notifications.deleteNotificationChannelAsync(legacy);
-    } catch (error) {
-      Sentry.captureException(error, {
-        tags: {
-          'error.subsystem': 'notifications',
-          'error.operation': 'delete_android_channel',
-          'notification.channel': legacy,
-        },
-      });
-    }
+    }),
+    Promise.all(
+      LEGACY_ANDROID_NOTIFICATION_CHANNELS.map(async legacy => {
+        try {
+          await Notifications.deleteNotificationChannelAsync(legacy);
+          return true;
+        } catch (error) {
+          Sentry.captureException(error, {
+            tags: {
+              'error.subsystem': 'notifications',
+              'error.operation': 'delete_android_channel',
+              'notification.channel': legacy,
+            },
+          });
+          return false;
+        }
+      })
+    ),
+  ]);
+  if (allChannelsWritten && legacyResults.every(Boolean)) {
+    await writeAndroidNotificationChannelsMarker(marker);
   }
   return allChannelsWritten;
 }
@@ -941,20 +1237,15 @@ export async function renameAndroidNotificationChannels(): Promise<void> {
     return;
   }
   const dndAccessGranted = androidDndAccessGranted();
-  for (const channel of MOBILE_ANDROID_NOTIFICATION_CHANNELS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- channels are renamed sequentially so a per-channel failure is isolated
-      await writeAndroidNotificationChannel(channel, androidChannelName(channel), dndAccessGranted);
-    } catch (error) {
-      Sentry.captureException(error, {
-        tags: {
-          'error.subsystem': 'notifications',
-          'error.operation': 'rename_android_channel',
-          'notification.channel': channel.id,
-        },
-      });
-    }
-  }
+  await writeAndroidNotificationChannels(dndAccessGranted, (error, channelId) => {
+    Sentry.captureException(error, {
+      tags: {
+        'error.subsystem': 'notifications',
+        'error.operation': 'rename_android_channel',
+        'notification.channel': channelId,
+      },
+    });
+  });
 }
 
 export async function registerForPushNotifications(): Promise<string | null> {

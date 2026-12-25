@@ -39,12 +39,14 @@ vi.mock('./subscriptions', () => ({
   ],
   syncSubscriptionSnapshot: vi.fn(),
   servingSubscriptionSnapshot: vi.fn(),
+  readPlatformSubscriptionPublishHold: vi.fn(),
 }));
 vi.mock('./executable-models', () => ({
   fetchExecutableBenchmarkModelCatalog: vi.fn(),
 }));
 import {
   PLATFORM_SUBSCRIPTION_OWNER,
+  readPlatformSubscriptionPublishHold,
   servingSubscriptionSnapshot,
   syncSubscriptionSnapshot,
 } from './subscriptions';
@@ -163,7 +165,7 @@ import {
   getSummariesForRuns,
   getRoutingCaseResultsForEntries,
   insertRun,
-  MAX_RUNNING_RUNS_PER_QUEUE,
+  MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE,
   listLaneFailures,
   listPendingCurrentProfiles,
   countCurrentProfilesByStatus,
@@ -418,6 +420,7 @@ beforeEach(() => {
     });
   vi.mocked(getRunningRun).mockResolvedValue(undefined);
   vi.mocked(getQueueRunOccupancy).mockResolvedValue({ activeRuns: 0, startingRunId: null });
+  vi.mocked(readPlatformSubscriptionPublishHold).mockReset().mockResolvedValue(null);
   vi.mocked(getLiveContainerLanes).mockResolvedValue(0);
   vi.mocked(getLatestSummariesByModel).mockResolvedValue(new Map());
   vi.mocked(insertRun).mockReset().mockResolvedValue({ admitted: true });
@@ -1975,19 +1978,62 @@ describe('drainQueue', () => {
     expect(queueSendBatch).not.toHaveBeenCalled();
   });
 
-  it('starts another run while initialized runs of the queue are active', async () => {
+  it('skips the drain while an initialized platform run is active', async () => {
     vi.mocked(getQueueRunOccupancy).mockResolvedValue({
-      activeRuns: MAX_RUNNING_RUNS_PER_QUEUE - 1,
+      activeRuns: MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE,
       startingRunId: null,
     });
     vi.mocked(listPendingCurrentProfiles).mockResolvedValue([
       { model: 'm/new', variant: 'a', requested_at: '2026-06-01T00:00:00.000Z' },
     ]);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-    const started = await drainQueue(env, 'platform', 'efficient', { skipPlatformSync: true });
+    await expect(
+      drainQueue(env, 'platform', 'efficient', { skipPlatformSync: true })
+    ).resolves.toBeNull();
+    log.mockRestore();
 
-    expect(started).toMatchObject({ entryCount: 1 });
-    expect(vi.mocked(insertRun).mock.calls.map(call => call[1].purpose)).toEqual(['platform']);
+    expect(insertRun).not.toHaveBeenCalled();
+    expect(markProfilesRunningForRun).not.toHaveBeenCalled();
+  });
+
+  it('skips a drain when a moved alias replacement cannot become publishable from its claimable work', async () => {
+    mockConfig({ router: 'frontier' });
+    vi.mocked(listPendingCurrentProfiles).mockResolvedValue([
+      { model: 'm/new', variant: 'a', requested_at: '2026-06-01T00:00:00.000Z' },
+    ]);
+    const hold = {
+      model: '~vendor/latest',
+      reason: 'replacement_pending' as const,
+      pendingPairs: [{ model: 'm/old', variant: 'a' }],
+    };
+    vi.mocked(readPlatformSubscriptionPublishHold).mockResolvedValueOnce(hold);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const skipped: DrainSkipReason[] = [];
+
+    await expect(
+      drainQueue(env, 'platform', 'frontier', { skipPlatformSync: true, skipped })
+    ).resolves.toBeNull();
+    const events = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+    log.mockRestore();
+
+    expect(skipped).toEqual(['publish_held']);
+    expect(readPlatformSubscriptionPublishHold).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.anything(),
+      [{ model: 'm/new', variant: 'a' }]
+    );
+    expect(insertRun).not.toHaveBeenCalled();
+    expect(markProfilesRunningForRun).not.toHaveBeenCalled();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: 'benchmark_queue_drain_skipped_publish_held',
+        router: 'frontier',
+        model: hold.model,
+        reason: hold.reason,
+        pendingPairs: hold.pendingPairs,
+      })
+    );
   });
 
   it.each([
@@ -1996,7 +2042,7 @@ describe('drainQueue', () => {
       event: 'benchmark_queue_drain_skipped_run_starting',
     },
     {
-      occupancy: { activeRuns: MAX_RUNNING_RUNS_PER_QUEUE, startingRunId: null },
+      occupancy: { activeRuns: MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE, startingRunId: null },
       event: 'benchmark_queue_drain_skipped_queue_full',
     },
   ])('skips only the queue that reports $event', async ({ occupancy, event }) => {

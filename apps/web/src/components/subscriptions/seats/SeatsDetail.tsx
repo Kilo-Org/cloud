@@ -21,7 +21,6 @@ import { useConfirm } from '@/components/ui/confirm';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { capitalize } from '@/lib/utils';
 import { SEAT_PRICING } from '@kilocode/web-shared/lib/organizations/constants';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { DetailPageHeader } from '@/components/subscriptions/DetailPageHeader';
 import { BillingHistoryTable } from '@/components/subscriptions/BillingHistoryTable';
 import { formatDateLabel, isSeatsTerminal } from '@/components/subscriptions/helpers';
@@ -32,7 +31,15 @@ import {
   usePaidCreditPolicyReady,
 } from '@/components/payment/CreditExpiryNotice';
 
-export function SeatsDetail({ organizationId }: { organizationId: string }) {
+export function SeatsDetail({
+  organizationId,
+  organizationName,
+  organizationPlan,
+}: {
+  organizationId: string;
+  organizationName?: string | null;
+  organizationPlan?: 'teams' | 'enterprise' | null;
+}) {
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
@@ -46,9 +53,6 @@ export function SeatsDetail({ organizationId }: { organizationId: string }) {
   const policyReady = usePaidCreditPolicyReady();
   const [isCancelingCycleChange, setIsCancelingCycleChange] = useState(false);
 
-  const organizationQuery = useOrganizationWithMembers(organizationId, {
-    enabled: !!organizationId,
-  });
   const subscriptionQuery = useQuery(
     trpc.organizations.subscription.get.queryOptions(
       { organizationId },
@@ -196,11 +200,8 @@ export function SeatsDetail({ organizationId }: { organizationId: string }) {
         </CardHeader>
         <CardContent className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2">
-            <DetailRow
-              label="Organization"
-              value={organizationQuery.data?.name ?? 'Organization'}
-            />
-            <DetailRow label="Plan" value={capitalize(organizationQuery.data?.plan ?? 'teams')} />
+            <DetailRow label="Organization" value={organizationName || 'Organization'} />
+            <DetailRow label="Plan" value={capitalize(organizationPlan || 'teams')} />
             <DetailRow label="Billing cycle" value={capitalize(currentInterval)} />
             <DetailRow
               label="Price"
@@ -437,7 +438,7 @@ export function SeatsDetail({ organizationId }: { organizationId: string }) {
             currentInterval={currentInterval}
             perSeatCents={paidSeatItem?.price?.unit_amount ?? 0}
             seatCount={subscriptionQuery.data?.totalSeats ?? 0}
-            plan={(organizationQuery.data?.plan as 'teams' | 'enterprise') ?? 'teams'}
+            plan={organizationPlan || 'teams'}
           />
           <DialogFooter>
             <Button variant="outline" onClick={() => setBillingCycleDialogOpen(false)}>

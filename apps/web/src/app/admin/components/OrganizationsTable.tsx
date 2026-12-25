@@ -13,9 +13,8 @@ import { OrganizationMetricCards } from './OrganizationMetricCards';
 import { useOrganizationsList } from '@/app/admin/api/organizations/hooks';
 import type { OrganizationSortableField } from '@/types/admin';
 import {
-  DEFAULT_PAGE_SIZE,
-  MAX_PAGE_NUMBER,
-  PAGE_SIZE_OPTIONS,
+  parsePageNumber,
+  parsePageSize,
   type PageSize,
 } from '@kilocode/web-shared/types/pagination';
 import type { TableVariant } from './OrganizationTableHeader';
@@ -78,15 +77,8 @@ export function OrganizationsTable({
   const searchParams = useSearchParams();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
 
-  const requestedPage = Number(searchParams.get('page'));
-  const currentPage =
-    requestedPage >= 1 && requestedPage <= MAX_PAGE_NUMBER && requestedPage % 1 === 0
-      ? requestedPage
-      : 1;
-  const requestedPageSize = Number(searchParams.get('limit'));
-  const currentPageSize: PageSize = PAGE_SIZE_OPTIONS.includes(requestedPageSize as PageSize)
-    ? (requestedPageSize as PageSize)
-    : DEFAULT_PAGE_SIZE;
+  const currentPage = parsePageNumber(searchParams.get('page'));
+  const currentPageSize = parsePageSize(searchParams.get('limit'));
   const currentSortBy = (searchParams.get('sortBy') || 'name') as OrganizationSortableField;
   const currentSortOrder = searchParams.get('sortOrder') || 'desc';
   const currentSearch = searchParams.get('search') || '';

@@ -2,10 +2,7 @@ import { type Href, useRouter, useSegments } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 
-import {
-  clearPickerRestoreRecord,
-  readPickerRestoreRecord,
-} from '@/lib/agent-attachments/picker-launch-context';
+import { consumePickerRestoreRecord } from '@/lib/agent-attachments/picker-launch-context';
 import {
   isAppLandingSegments,
   resolvePickerLaunchRestorePath,
@@ -54,14 +51,10 @@ export function PickerLaunchRestoreMount(): null {
     };
 
     const decide = async () => {
-      const record = await readPickerRestoreRecord();
-      try {
-        // One decision per start, whatever it is: a clear that fails leaves a
-        // record the TTL retires, and it must not fail the start.
-        await clearPickerRestoreRecord();
-      } catch {
-        // Best effort.
-      }
+      // One decision per start, whatever it is: consuming retires a stored
+      // record in the background so no start waits on a delete, and a delete
+      // that fails leaves a record the TTL retires.
+      const record = await consumePickerRestoreRecord();
       const path = resolvePickerLaunchRestorePath({
         context: record,
         userId,

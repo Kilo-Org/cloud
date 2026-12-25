@@ -56,6 +56,7 @@ jobs:
       web_test_mode: ${{ steps.filters.outputs.web_test_mode }}
       web_test_shards: ${{ steps.filters.outputs.web_test_shards }}
       web_test_files: ${{ steps.filters.outputs.web_test_files }}
+      web_test_from_test_only: ${{ steps.affected.outputs.web_test_from_test_only }}
       workspace_matrix: ${{ steps.workspaces.outputs.matrix }}
       affected: ${{ steps.affected.outputs.affected }}
       typecheck_groups: ${{ steps.affected.outputs.typecheck_groups }}
@@ -63,6 +64,8 @@ jobs:
       lint_groups: ${{ steps.affected.outputs.lint_groups }}
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
       cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
+      cloud_agent_next_targeted_files: ${{ steps.affected.outputs.cloud_agent_next_targeted_files != '' && steps.affected.outputs.cloud_agent_next_targeted_files || steps.filters.outputs.cloud_agent_next_targeted_files }}
+      cloud_agent_next_targeted_from_test_only: ${{ steps.affected.outputs.cloud_agent_next_targeted_from_test_only }}
     steps:
       # Shallow checkout (fetch-depth: 2) already carries HEAD, HEAD^1, and
       # HEAD^2 for pull_request merge commits without paying a 24s+10s promisor
@@ -291,11 +294,13 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
+          CLOUD_AGENT_NEXT_TARGETED_PARTS: ${{ steps.filters.outputs.cloud_agent_next_targeted_parts }}
+          CLOUD_AGENT_NEXT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
           TEST_SCRIPTS_DB: ${{ steps.filters.outputs.test_scripts_db }}
           KWF_VERIFIED_SCOPES: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
         run: |
           if [ "$SKIP_HEAVY" = "true" ]; then
-            empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
+            empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[],"config_test_dirs":[]}'
             {
               echo "affected=$empty"
               echo "full=false"
@@ -304,7 +309,10 @@ jobs:
               echo "lint_groups=[]"
               echo "lint_groups_non_trpc=[]"
               echo "cloud_agent_next_parts=[]"
+              echo "cloud_agent_next_targeted_files=[]"
+              echo "cloud_agent_next_targeted_from_test_only=false"
               echo "test_scripts_db_suites=[]"
+              echo "web_test_from_test_only=false"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -334,14 +342,22 @@ jobs:
               lint_groups_non_trpc='[]'
             fi
           fi
-          cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"] as $all |
-            if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
-            else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
-              | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4" else $all[] end
-            ] | unique end' <<< "$affected")
+          cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" --argjson targeted "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" '
+            ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"] as $all |
+            if ($targeted | length) > 0 then $targeted
+            elif .full == true or $changed == "true" or (.deploy_dirs | index("services/cloud-agent-next")) then $all
+            elif [.test_only_files[] | select(startswith("services/cloud-agent-next/") and (test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") | not))] | length > 0 then $all
+            elif ((.config_test_dirs // []) | index("services/cloud-agent-next")) then ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8"]
+            elif ([.test_only_files[] | select(startswith("services/cloud-agent-next/"))] | length) > 0 then ["unit-targeted"]
+            else [] end' <<< "$affected")
+          cloud_agent_next_targeted_files="$CLOUD_AGENT_NEXT_TARGETED_FILES"
+          cloud_agent_next_targeted_from_test_only=false
+          if [ "$cloud_agent_next_parts" = '["unit-targeted"]' ] && [ "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" = '[]' ]; then
+            cloud_agent_next_targeted_files=$(jq -c '[.test_only_files[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$"))]' <<< "$affected")
+            cloud_agent_next_targeted_from_test_only=true
+          fi
           if [ "$TEST_SCRIPTS_DB" = "true" ]; then
-            test_scripts_db_suites='["container-usage","session-ingest","worker-utils"]'
+            test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'
           else
             test_scripts_db_suites=$(jq -c '
               (if .full == true then [] else (.packages // []) end) as $packages |
@@ -349,10 +365,11 @@ jobs:
               ($packages | contains(["cloudflare-session-ingest"])) as $session |
               [
                 (if $meter then "container-usage" else empty end),
-                (if $session then "session-ingest" else empty end),
+                (if $session then "session-ingest-do", "session-ingest-pg" else empty end),
                 (if ($meter or $session) then "worker-utils" else empty end)
               ]' <<< "$affected")
           fi
+          web_test_from_test_only=$(node scripts/ci/match-path-filters.mjs --web-test-from-test-only <<< "$affected")
           {
             echo "affected=$(jq -c . <<< "$affected")"
             echo "full=$(jq -r .full <<< "$affected")"
@@ -361,7 +378,10 @@ jobs:
             echo "lint_groups=$(jq -c .lint_groups <<< "$groups")"
             echo "lint_groups_non_trpc=$lint_groups_non_trpc"
             echo "cloud_agent_next_parts=$cloud_agent_next_parts"
+            echo "cloud_agent_next_targeted_files=$cloud_agent_next_targeted_files"
+            echo "cloud_agent_next_targeted_from_test_only=$cloud_agent_next_targeted_from_test_only"
             echo "test_scripts_db_suites=$test_scripts_db_suites"
+            echo "web_test_from_test_only=$web_test_from_test_only"
           } >> "$GITHUB_OUTPUT"
 
       - name: Detect changed workspaces with tests
@@ -388,7 +408,6 @@ jobs:
               "cloudflare-usage-ingest",
               "cloudflare-session-sync",
               "kilo-chat",
-              "kilo-extension",
               "kiloclaw",
               "cloudflare-audit-relay",
               "cloudflare-git-token-service",
@@ -415,6 +434,12 @@ jobs:
                 (. + {suite:"rest-4", runner:$med}),
                 (. + {suite:"rest-5", runner:$med}),
                 (. + {suite:"rest-6", runner:$med}),
+                (. + {suite:"rest-7", runner:$med}),
+                (. + {suite:"rest-8", runner:$med}),
+                (. + {suite:"rest-9", runner:$med}),
+                (. + {suite:"rest-10", runner:$med}),
+                (. + {suite:"rest-11", runner:$med}),
+                (. + {suite:"rest-12", runner:$med}),
                 (. + {suite:"node-1", runner:$med}),
                 (. + {suite:"node-2", runner:$med})
               elif $n == "cloudflare-uts" then
@@ -426,6 +451,10 @@ jobs:
                 (. + {suite:"shard-6", runner:$med}),
                 (. + {suite:"shard-7", runner:$med}),
                 (. + {suite:"shard-8", runner:$med}),
+                (. + {suite:"shard-9", runner:$med}),
+                (. + {suite:"shard-10", runner:$med}),
+                (. + {suite:"shard-11", runner:$med}),
+                (. + {suite:"shard-12", runner:$med}),
                 (. + {suite:"repo-script", runner:$med})
               elif $n == "auto-routing-benchmark" then
                 (. + {suite:"vitest-1", runner:$med}),
@@ -438,10 +467,15 @@ jobs:
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
                 (. + {suite:"shard-3", runner:$med})
+              elif $n == "kilo-extension" then
+                (. + {suite:"shard-1", runner:$med}),
+                (. + {suite:"shard-2", runner:$med})
               elif $n == "cloudflare-session-sync" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
                 (. + {suite:"scripts", runner:$med})
+              elif $n == "cloudflare-latency-ingest" then
+                (. + {runner:$default, fast:true})
               elif ($heavy | index($n)) != null then
                 (. + {runner:$med})
               else
@@ -482,7 +516,6 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
-          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -575,6 +608,7 @@ jobs:
           scripts/ci/cancel-destroyed-merge-group.test.mjs
           scripts/ci/run-with-flake-telemetry.test.mjs
           scripts/ci/ci-quarantine.test.mjs
+          scripts/ci/oxfmt-cache.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -591,21 +625,75 @@ jobs:
   # carry an exact exception (scripts/verifier-inventory.test.mjs). All of them
   # read product files rather than the workflows, so a path filter that gates
   # them would have to name those product paths. This job therefore runs
-  # alongside path detection, except on a main push whose tree already passed
-  # the merge queue. It installs nothing, and the required `test` job needs it,
-  # so a drift still blocks the merge.
+  # alongside path detection from the start of the run. It installs nothing,
+  # and the required `test` job needs it, so a drift still blocks the merge.
   # Consolidated dependency-free repository guard checks (plugin contracts,
-  # firewall rule inventory, browser ACL privileges, and PQC crypto guard).
-  # Running all 8-13s no-install guards in one 2 vCPU job avoids paying the
-  # 1-minute per-job billing minimum three separate times on every PR/merge_group.
+  # firewall rule inventory, and PQC crypto guard). Running all 8-13s
+  # no-install guards in one 2 vCPU job avoids paying the 1-minute per-job
+  # billing minimum three separate times on every PR/merge_group.
   repo-guards:
-    needs: changes
-    if: needs.changes.outputs.main_reused != 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
-      # The checks read product files at this commit only.
+      # The checks read product files at this commit only (no pnpm install or store).
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+          else
+            MIRROR=""
+            rm -f "$CACHE/objects/info/alternates"
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
+              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
+              rm -f "$CACHE/shallow"
+              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
+            else
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            fi
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
@@ -615,24 +703,33 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: Plugin shared-schemas sync check
-        run: bash scripts/sync-plugin-shared.sh --check
+      - name: Run plugin and inventory guards
+        run: |
+          set -euo pipefail
+          bash scripts/sync-plugin-shared.sh --check
+          bash scripts/check-plugin-openclaw-pin.sh
+          node --test \
+            scripts/verifier-inventory.test.mjs \
+            scripts/firewall-rule-inventory.test.mjs \
+            scripts/vercel-firewall-rules.test.mjs \
+            scripts/pqc-crypto-guard.test.mjs \
+            scripts/email-literal-guardrail.test.mjs \
+            scripts/spend-writer-audit.test.mjs
 
-      - name: Plugin openclaw peer-dep pin check
-        run: bash scripts/check-plugin-openclaw-pin.sh
-
-      - name: Phase 4 verifier inventory
-        run: node --test scripts/verifier-inventory.test.mjs
-
-      - name: Vercel Firewall rule inventory
-        run: node --test scripts/firewall-rule-inventory.test.mjs scripts/vercel-firewall-rules.test.mjs
+  # Browser ACL privileges use a Docker-driven Postgres proof, so this check
+  # stays on a Blacksmith runner and runs only when the ACL inputs changed.
+  browser-acl:
+    needs: changes
+    if: needs.changes.outputs.main_reused != 'true' && needs.changes.outputs.browser_acl == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Check browser table privileges
-        if: needs.changes.outputs.browser_acl == 'true'
         run: bash services/sts/sql/browser-acl/check-browser-acl.sh
-
-      - name: Run PQC crypto regression guard
-        run: node --test scripts/pqc-crypto-guard.test.mjs
 
   # Live Vercel Firewall check on canonical PRs, merge_group, and main: verifies
   # every manifest rule exists and is active in Vercel Firewall before merge.
@@ -1111,7 +1208,7 @@ jobs:
   typecheck:
     needs: [changes, typecheck-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check typecheck results
@@ -1273,7 +1370,7 @@ jobs:
   lint:
     needs: [changes, lint-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check lint results
@@ -1286,16 +1383,13 @@ jobs:
           fi
 
   # Required check: the repo-wide formatter gate runs on every pull request,
-  # merge-queue entry and main push, unless the main push's exact tree already
-  # passed the merge queue (extension-ci.yml and kilo-app-ci.yml add no
-  # formatter job of their own). It depends only on `main_reused`, so it still
-  # starts with the run on every PR and merge-queue entry.
+  # merge-queue entry and main push (extension-ci.yml and kilo-app-ci.yml add
+  # no formatter job of their own). It reads no selection, so it has no `needs`
+  # and starts with the run at the same time as `changes`. On kwf-spot warm VMs
+  # a host-cached oxfmt binary, keyed by the exact root oxfmt version and
+  # OS/arch, runs the check without mounting the pnpm store or installing.
   format-check:
-    needs: changes
-    if: >-
-      needs.changes.outputs.main_reused != 'true' &&
-      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#format:check'))
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -1359,32 +1453,63 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      # Restrict executable host cache reads/writes to trusted canonical refs (merge_group and main)
+      # so untrusted PR code can never poison or consume an executable cache across jobs.
+      - name: Probe warm oxfmt cache
+        id: oxfmt_cache
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        run: node scripts/ci/oxfmt-cache.mjs probe --cache-root /home/runner/actions-runner/_work/.kwf-jest-cache/oxfmt-bin --workspace . >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
+        uses: ./.github/actions/pnpm-store
+
       # oxfmt is a root dev dependency; the workspace packages are not needed.
       - name: Install dependencies
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      - name: Save warm oxfmt cache
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.oxfmt_cache.outputs.key != '' && steps.oxfmt_cache.outputs.hit != 'true' }}
+        continue-on-error: true
+        env:
+          OXFMT_CACHE_KEY: ${{ steps.oxfmt_cache.outputs.key }}
+        run: node scripts/ci/oxfmt-cache.mjs save --cache-root /home/runner/actions-runner/_work/.kwf-jest-cache/oxfmt-bin --workspace . --key "$OXFMT_CACHE_KEY"
+
       - name: Format check
+        env:
+          OXFMT_CACHE_HIT: ${{ steps.oxfmt_cache.outputs.hit }}
+          OXFMT_BIN: ${{ steps.oxfmt_cache.outputs.bin }}
         run: |
-          pnpm run format:check || {
-            echo "::error::oxfmt formatting check failed. Please run 'pnpm run format' locally and commit the changes before pushing."
-            exit 1
-          }
+          if [ "$OXFMT_CACHE_HIT" = 'true' ] && [ -n "$OXFMT_BIN" ]; then
+            if [ ! -f "$OXFMT_BIN" ]; then
+              echo "::error::Cached oxfmt binary vanished after probe: $OXFMT_BIN"
+              exit 1
+            fi
+            node "$OXFMT_BIN" --list-different . || {
+              echo "::error::oxfmt formatting check failed. Please run 'pnpm run format' locally and commit the changes before pushing."
+              exit 1
+            }
+          else
+            pnpm run format:check || {
+              echo "::error::oxfmt formatting check failed. Please run 'pnpm run format' locally and commit the changes before pushing."
+              exit 1
+            }
+          fi
 
   drizzle-check:
     needs: changes
     if: fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -1468,18 +1593,19 @@ jobs:
           POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
-  # ai-gateway sources, runs one fast `--findRelatedTests` shard; on main push
-  # or shared-input changes, fans out across 24 parallel shards.
+  # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 16
+  # shards plus source-guard suites for shared lib/web-shared edits); on main
+  # push, core hubs, or shared-input changes, fans out across 36 parallel shards.
   web-test:
     needs: changes
     if: >-
       (
         needs.changes.outputs.kilocode_backend == 'true' ||
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web') ||
-        contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
+        needs.changes.outputs.web_test_from_test_only == 'true'
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/16)', matrix.shard) || format('web-test ({0}/36)', matrix.shard)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1635,20 +1761,31 @@ jobs:
               cache_args=(--cacheDirectory /home/runner/actions-runner/_work/.kwf-jest-cache)
             fi
           fi
-          if [ "$WEB_TEST_MODE" = "related" ]; then
+          if [ "$WEB_TEST_MODE" = "related" ] || [ "$WEB_TEST_MODE" = "related-sharded" ]; then
             mapfile -t related_files < <(jq -r --arg root "$GITHUB_WORKSPACE" '.[] | "\($root)/\(.)"' <<< "$WEB_TEST_FILES")
             if [ ${#related_files[@]} -gt 0 ]; then
-              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
+              shard_args=()
+              if [ "$WEB_TEST_MODE" = "related-sharded" ]; then
+                shard_args=(--shard="$SHARD/16")
+              fi
+              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" "${shard_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/24"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/36"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
-  # without pulling or booting Postgres/Redis containers.
+  # without pulling or booting Postgres/Redis containers. The suites split
+  # across two shards, and the install skips lifecycle scripts (the suite reads
+  # source and runs plain Node/tsx, so no workspace build step is needed).
   test-scripts:
     needs: changes
     if: needs.changes.outputs.test_scripts == 'true'
+    name: test-scripts (${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
@@ -1728,10 +1865,12 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Run script tests
-        run: pnpm run test:scripts
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm run test:scripts -- --shard="$SHARD/2"
 
   # Postgres and Durable Object data regressions, split from test-scripts so
   # script-only PRs skip container startup and DB-only PRs skip script suites.
@@ -1743,14 +1882,20 @@ jobs:
       fail-fast: false
       matrix:
         suite: ${{ fromJSON(needs.changes.outputs.test_scripts_db_suites) }}
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 30
 
+    # Warm GCE Spot hosts pre-start ephemeral tmpfs Postgres, Redis, and SRH sidecars
+    # on kwf-job-net (`kwf-warm-postgres:5432`, `kwf-warm-redis-http:8079`); empty image
+    # strings skip launching duplicate GitHub service containers on warm hosts.
     services:
       postgres:
-        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
+        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          # Ephemeral tmpfs database for tests: skip fsync/WAL writes and background vacuuming,
+          # and keep a compact buffer pool that fits beside the suite's workers on an 8-vCPU runner.
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
           --tmpfs /var/lib/postgresql/data
           --health-cmd pg_isready
@@ -1760,7 +1905,7 @@ jobs:
         ports:
           - 5432:5432
       redis:
-        image: redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738 # redis:7
+        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738' || '' }} # redis:7
         options: >-
           --tmpfs /data
           --health-cmd "redis-cli ping"
@@ -1768,7 +1913,7 @@ jobs:
           --health-timeout 5s
           --health-retries 25
       redis-http:
-        image: hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678 # hiett/serverless-redis-http:0.0.10
+        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678' || '' }} # hiett/serverless-redis-http:0.0.10
         env:
           SRH_MODE: env
           SRH_TOKEN: example_token
@@ -1790,7 +1935,64 @@ jobs:
       JEST_MAX_WORKERS: 2
 
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+          else
+            MIRROR=""
+            rm -f "$CACHE/objects/info/alternates"
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
+              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
+              rm -f "$CACHE/shallow"
+              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
+            else
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            fi
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -1805,19 +2007,47 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      # Each suite runs one package, so the install selects that package's
+      # closure plus the database closure and root project the root `drizzle`
+      # script executes from. The DO suite runs no migration, so it omits the
+      # root project. Session-ingest reads the notifications and
+      # security-auto-analysis sources by relative path, so both rows install
+      # those closures. A step that starts reading another workspace widens
+      # the case; it does not restore the full install.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            container-usage)
+              args=(--filter 'container-usage-meter...' --filter '@kilocode/db...' --filter kilocode-monorepo)
+              ;;
+            session-ingest-do)
+              args=(--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...')
+              ;;
+            session-ingest-pg)
+              args=(--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...' --filter '@kilocode/db...' --filter kilocode-monorepo)
+              ;;
+            worker-utils)
+              args=(--filter '@kilocode/worker-utils...' --filter '@kilocode/db...' --filter kilocode-monorepo)
+              ;;
+            *)
+              echo "unknown test-scripts-db suite: $SUITE" >&2
+              exit 1
+              ;;
+          esac
+          pnpm install --frozen-lockfile "${args[@]}"
 
       - name: Run container usage Postgres tests
         if: matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter container-usage-meter test:postgres
 
       - name: Run Session Ingest Durable Object regressions
-        if: matrix.suite == 'session-ingest' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
+        if: matrix.suite == 'session-ingest-do' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
         run: pnpm --filter cloudflare-session-ingest run test:integration
 
       - name: Run Session Ingest Postgres tests
-        if: matrix.suite == 'session-ingest' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
+        if: matrix.suite == 'session-ingest-pg' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres
 
       - name: Run worker-utils membership Postgres tests
@@ -1833,7 +2063,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#web:dependency-cycle-check'))
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -1926,6 +2156,7 @@ jobs:
     needs:
       - changes
       - ci-wiring
+      - browser-acl
       - repo-guards
       - vercel-firewall-rules
       - web-test
@@ -1946,17 +2177,16 @@ jobs:
       - build-ai-gateway
       - build-ai-gateway-secure-proxy
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
-          MAIN_REUSED: ${{ needs.changes.outputs.main_reused }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
         run: |
           echo "$RESULTS"
-          [[ "$REPO_GUARDS_RESULT" == success || ( "$MAIN_REUSED" == true && "$REPO_GUARDS_RESULT" == skipped ) ]] &&
+          [[ "$REPO_GUARDS_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:
@@ -2400,11 +2630,11 @@ jobs:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
-    # Only the `other-pg` part runs the Postgres tests; on warm GCE Spot hosts the
+    # Only the `other-pg-1..3` parts run the Postgres tests; on warm GCE Spot hosts the
     # pre-started loopback tmpfs sidecar (`localhost:5432`) serves it directly.
     services:
       postgres:
-        image: ${{ matrix.part == 'other-pg' && !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
+        image: ${{ startsWith(matrix.part, 'other-pg-') && !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -2489,6 +2719,7 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Setup Bun
+        if: ${{ matrix.part == 'other' || startsWith(matrix.part, 'unit-') || startsWith(matrix.part, 'wrapper-') }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
@@ -2528,21 +2759,47 @@ jobs:
         if: startsWith(matrix.part, 'unit-')
         env:
           PART: ${{ matrix.part }}
+          TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
+          TARGETED_FROM_TEST_ONLY: ${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}
         run: |
+          if [ "$PART" = "unit-targeted" ]; then
+            mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
+            existing=()
+            missing=()
+            for f in "${files[@]}"; do
+              if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); else missing+=("$f"); fi
+            done
+            if [ "${#missing[@]}" -gt 0 ] && [ "$TARGETED_FROM_TEST_ONLY" = "true" ]; then
+              echo "::error::detector-selected cloud-agent-next test files do not exist: ${missing[*]} (EXTRA_TEST_INPUTS or test attribution drift)"
+              exit 1
+            fi
+            if [ "${#existing[@]}" -gt 0 ]; then
+              pnpm --filter cloud-agent-next test "${existing[@]}"
+            fi
+            exit 0
+          fi
           SHARD="${PART#unit-}"
-          pnpm --filter cloud-agent-next test --shard="$SHARD/4"
-
-      - name: Build runtime artifacts for Worker integration tests
-        if: startsWith(matrix.part, 'workers-')
-        run: pnpm --filter cloud-agent-next build:wrapper
+          pnpm --filter cloud-agent-next test --shard="$SHARD/8"
 
       - name: Run cloud-agent-next Workers tests
         if: startsWith(matrix.part, 'workers-')
         env:
           PART: ${{ matrix.part }}
+          TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
         run: |
+          if [ "$PART" = "workers-targeted" ]; then
+            mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/test/integration/[^/]+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
+            existing=()
+            for f in "${files[@]}"; do
+              if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); fi
+            done
+            if [ "${#existing[@]}" -gt 0 ]; then
+              pnpm --filter cloud-agent-next run test:integration "${existing[@]}"
+            fi
+            exit 0
+          fi
           SHARD="${PART#workers-}"
-          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/24"
+          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/48"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'
@@ -2575,6 +2832,22 @@ jobs:
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next check:duplication
 
+      - name: Run targeted wrapper tests
+        if: matrix.part == 'wrapper-targeted'
+        working-directory: services/cloud-agent-next/wrapper
+        env:
+          TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/wrapper/src/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/wrapper/"; "./")' <<< "$TARGETED_FILES")
+          existing=()
+          for f in "${files[@]}"; do
+            if [ -f "$f" ]; then existing+=("$f"); fi
+          done
+          if [ "${#existing[@]}" -gt 0 ]; then
+            bun test "${existing[@]}"
+          fi
+
       - name: Run the wrapper process tests
         if: matrix.part == 'wrapper-process'
         working-directory: services/cloud-agent-next/wrapper
@@ -2598,8 +2871,12 @@ jobs:
           bun test "${files[@]}"
 
       - name: Run Cloud Agent Postgres aggregate tests
-        if: matrix.part == 'other-pg'
-        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloud-agent-next test:postgres
+        if: startsWith(matrix.part, 'other-pg-')
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          SHARD="${PART#other-pg-}"
+          NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloud-agent-next test:postgres --shard="$SHARD/3"
 
   harness-sdk:
     needs: changes
@@ -2765,12 +3042,15 @@ jobs:
   session-sync-postgres:
     needs: changes
     if: needs.changes.outputs.session_sync == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
 
+    # Warm GCE Spot hosts pre-start an ephemeral tmpfs Postgres with pgvector
+    # on `localhost:5432`; an empty image string skips launching a duplicate
+    # GitHub service container on warm hosts.
     services:
       postgres:
-        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
+        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -2786,7 +3066,64 @@ jobs:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+          else
+            MIRROR=""
+            rm -f "$CACHE/objects/info/alternates"
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
+              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
+              rm -f "$CACHE/shallow"
+              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
+            else
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            fi
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -3148,7 +3485,7 @@ jobs:
   sts-db-lease-postgres:
     needs: changes
     if: needs.changes.outputs.sts_db_lease == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
@@ -3308,7 +3645,7 @@ jobs:
       contains(fromJSON(needs.changes.outputs.affected).packages, 'cloud-agent-next') ||
       contains(fromJSON(needs.changes.outputs.affected).packages, 'cloudflare-webhook-agent-ingest') ||
       contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'cloudflare-webhook-agent-ingest')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
       - name: Fast warm checkout
@@ -3402,7 +3739,7 @@ jobs:
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     env:
       BLACKSMITH_TEST_SELECTION: ${{ matrix.workspace.suite != 'python' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
@@ -3607,11 +3944,22 @@ jobs:
           matrix.workspace.name != 'auto-routing-benchmark' &&
           matrix.workspace.name != 'kilo-chat' &&
           matrix.workspace.name != 'cloudflare-session-sync' &&
-          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
+          matrix.workspace.name != 'kilo-extension' &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
           WORKSPACE: ${{ matrix.workspace.name }}
         run: pnpm --filter "$WORKSPACE" test
+
+      - name: Run kilo-extension tests
+        if: >-
+          matrix.workspace.name == 'kilo-extension' &&
+          github.event_name == 'merge_group' &&
+          steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#shard-}"
+          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/2"
 
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'
@@ -3636,7 +3984,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#rest-}"
-          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/6"
+          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/12"
 
       - name: Run STS repo and runtime tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'
@@ -3652,7 +4000,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#shard-}"
-          pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/8"
+          pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/12"
 
       - name: Run UTS repo, script, and unit tests
         if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script' && steps.check_cache.outputs.cache-hit != 'true'

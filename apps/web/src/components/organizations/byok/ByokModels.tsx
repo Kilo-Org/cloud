@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState, type ReactNode } from 'react';
+import React, { memo, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Check, Minus, Table2, X } from 'lucide-react';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
@@ -64,7 +64,7 @@ function ModelIndicator({ value, label }: { value: boolean | null; label: string
   );
 }
 
-export function ByokModelsTable({
+export const ByokModelsTable = memo(function ByokModelsTable({
   models,
   subscription = false,
   compact = false,
@@ -208,7 +208,7 @@ export function ByokModelsTable({
       )}
     </div>
   );
-}
+});
 
 function ModelsDialog({
   title,

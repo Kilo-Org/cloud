@@ -4,15 +4,21 @@
 // the runtime schemas live here and every surface that composes or reads a
 // review shares them.
 //
-// Pure: no React, no platform APIs, no environment reads. The schemas mirror
-// the ones in `@kilocode/worker-utils/cloud-agent-worktree-changes` but are
-// declared here rather than imported from it, because that package depends on
-// this one. They keep that package's limits and refine messages, so a capture
-// or a path this module accepts is exactly what the worker accepts.
+// Pure: no React, no platform APIs, no environment reads. The validation
+// primitives come from the shared worktree-changes contract, so a capture or a
+// path this module accepts is exactly what the worker accepts.
 
 import { z } from 'zod';
 
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '../cloud-agent';
+import {
+  utf8ByteLength,
+  worktreeChangesCapturedAtSchema as worktreeReviewCapturedAtSchema,
+  worktreeChangesComparisonSchema as worktreeReviewComparisonSchema,
+  worktreeChangesPathSchema as worktreeReviewPathSchema,
+  worktreeChangesRevisionSchema as worktreeReviewRevisionSchema,
+  worktreeChangesScopeSchema as worktreeReviewScopeSchema,
+} from '../worktree-changes';
 
 export const WORKTREE_REVIEW_MESSAGE_VERSION = 1;
 export const MAX_WORKTREE_REVIEW_COMMENTS = 50;
@@ -105,35 +111,6 @@ const worktreeReviewIdentitySchema = z
 /** An identity that is not only whitespace: the check the review error messages use. */
 const boundedIdentitySchema = worktreeReviewIdentitySchema.refine(value => value.trim().length > 0);
 
-const worktreeReviewRevisionSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-
-const worktreeReviewCapturedAtSchema = z.string().datetime({ offset: true });
-
-const worktreeReviewCommitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-
-const worktreeReviewBaseRefSchema = z
-  .string()
-  .min(1)
-  .max(1_024)
-  .refine(ref => !ref.startsWith('-') && !ref.includes('\0'), 'Invalid comparison ref');
-
-const worktreeReviewComparisonSchema = z
-  .object({
-    baseRef: worktreeReviewBaseRefSchema,
-    mergeBase: worktreeReviewCommitSchema,
-    head: worktreeReviewCommitSchema,
-    baseRefFallback: z
-      .object({
-        requested: worktreeReviewBaseRefSchema,
-        used: worktreeReviewBaseRefSchema,
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
-
-const worktreeReviewScopeSchema = z.enum(['uncommitted', 'against-base-branch']);
-
 const worktreeReviewCaptureSchema = z.object({
   userId: boundedIdentitySchema,
   organizationId: worktreeReviewIdentitySchema.optional(),
@@ -148,18 +125,6 @@ const worktreeReviewCaptureSchema = z.object({
 // by spreading a session snapshot, which also carries the file list and the
 // truncation flag. The web review accepted those captures before this module
 // was shared, and every field it reads is still validated here.
-
-/** A repository-relative path: no empty, `.` or `..` segment, no NUL. */
-const worktreeReviewPathSchema = z
-  .string()
-  .min(1)
-  .max(4_096)
-  .refine(
-    path =>
-      !path.includes('\0') &&
-      path.split('/').every(part => part !== '' && part !== '.' && part !== '..'),
-    'Expected a repository-relative path'
-  );
 
 const worktreeReviewRangeSchema = z
   .object({
@@ -230,34 +195,6 @@ export const worktreeReviewPayloadSchema = z
     comments: z.array(worktreeReviewPayloadCommentSchema).min(1).max(MAX_WORKTREE_REVIEW_COMMENTS),
   })
   .strict();
-
-/**
- * UTF-8 byte length without `TextEncoder`, which the shared package's lib does
- * not provide: a code unit at or above 0x800 costs three bytes and a surrogate
- * pair (counted here as two such units) is four, matching the encoder.
- */
-function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
-      const next = value.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
 
 export function isValidWorktreeReviewPath(value: string): boolean {
   return worktreeReviewPathSchema.safeParse(value).success;
@@ -648,6 +585,69 @@ function collectPatchRows(patch: string): PatchRow[] {
   return rows;
 }
 
+function getWorktreeReviewAnchorInputError({
+  capture,
+  path,
+  line,
+}: {
+  capture: WorktreeReviewCapture;
+  path: string;
+  line: { lineNumber: number };
+}): string | undefined {
+  const captureError = getWorktreeReviewCaptureError(capture);
+  if (captureError) return captureError;
+  if (!isValidWorktreeReviewPath(path)) {
+    return 'The saved review path is invalid.';
+  }
+  if (!Number.isSafeInteger(line.lineNumber) || line.lineNumber <= 0) {
+    return 'Select a valid line range on one side of the diff.';
+  }
+  return undefined;
+}
+
+/**
+ * A one-line review anchor built from a quote line the caller already resolved
+ * from the saved patch (for example, the mobile diff view reuses its parsed
+ * rows). Validation matches `createWorktreeReviewAnchorFromPatch`, which
+ * delegates here once it has located the tapped row.
+ */
+export function createWorktreeReviewAnchorFromQuoteLine({
+  capture,
+  path,
+  line,
+  quoteLine,
+}: {
+  capture: WorktreeReviewCapture;
+  path: string;
+  line: { side: 'deletions' | 'additions'; lineNumber: number };
+  quoteLine: WorktreeReviewQuoteLine;
+}): WorktreeReviewResult<WorktreeReviewAnchor> {
+  const inputError = getWorktreeReviewAnchorInputError({ capture, path, line });
+  if (inputError) return { ok: false, error: inputError };
+  const kindMatches =
+    line.side === 'deletions'
+      ? quoteLine.kind === 'deletion'
+      : quoteLine.kind === 'addition' || quoteLine.kind === 'context';
+  if (quoteLine.lineNumber !== line.lineNumber || !kindMatches) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const lines: WorktreeReviewQuoteLine[] = [
+    { lineNumber: quoteLine.lineNumber, kind: quoteLine.kind, text: quoteLine.text },
+  ];
+  const range = deriveWorktreeReviewRange(lines);
+  if (range === undefined) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const anchor: WorktreeReviewAnchor = {
+    capture: cloneWorktreeReviewCapture(capture),
+    path,
+    range,
+    quote: { source: 'saved-patch', lines },
+  };
+  const anchorError = getWorktreeReviewAnchorError(anchor);
+  return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+}
+
 /**
  * A one-line review anchor read from a saved patch. The app supplies the line
  * the reader tapped; the anchor's side follows the row's kind, exactly as a
@@ -664,14 +664,8 @@ export function createWorktreeReviewAnchorFromPatch({
   patch: string;
   line: { side: 'deletions' | 'additions'; lineNumber: number };
 }): WorktreeReviewResult<WorktreeReviewAnchor> {
-  const captureError = getWorktreeReviewCaptureError(capture);
-  if (captureError) return { ok: false, error: captureError };
-  if (!isValidWorktreeReviewPath(path)) {
-    return { ok: false, error: 'The saved review path is invalid.' };
-  }
-  if (!Number.isSafeInteger(line.lineNumber) || line.lineNumber <= 0) {
-    return { ok: false, error: 'Select a valid line range on one side of the diff.' };
-  }
+  const inputError = getWorktreeReviewAnchorInputError({ capture, path, line });
+  if (inputError) return { ok: false, error: inputError };
   const rows = collectPatchRows(patch);
   const matchesLine = (candidate: PatchRow): boolean =>
     candidate.lineNumber === line.lineNumber &&
@@ -682,19 +676,10 @@ export function createWorktreeReviewAnchorFromPatch({
   if (row === undefined) {
     return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
   }
-  const lines: WorktreeReviewQuoteLine[] = [
-    { lineNumber: row.lineNumber, kind: row.kind, text: row.text },
-  ];
-  const range = deriveWorktreeReviewRange(lines);
-  if (range === undefined) {
-    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
-  }
-  const anchor: WorktreeReviewAnchor = {
-    capture: cloneWorktreeReviewCapture(capture),
+  return createWorktreeReviewAnchorFromQuoteLine({
+    capture,
     path,
-    range,
-    quote: { source: 'saved-patch', lines },
-  };
-  const anchorError = getWorktreeReviewAnchorError(anchor);
-  return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+    line,
+    quoteLine: { lineNumber: row.lineNumber, kind: row.kind, text: row.text },
+  });
 }

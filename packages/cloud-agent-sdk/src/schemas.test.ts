@@ -235,6 +235,59 @@ describe('cloudSessionMessagesPageSchema', () => {
     expect(parsed?.messages[0]?.info).toMatchObject({ error: expected });
   });
 
+  it('keeps an assistant message whose error is ContentFilterError or an unlisted name', () => {
+    const infoFor = (error: unknown) => ({
+      id: 'msg_001',
+      sessionID: sessionId,
+      role: 'assistant',
+      parentID: 'msg_user',
+      time: { created: 1, completed: 2 },
+      modelID: 'fake-deterministic',
+      providerID: 'kilo',
+      mode: 'code',
+      agent: 'code',
+      path: { cwd: '/workspace/app', root: '/workspace/app' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      error,
+    });
+    const cases = [
+      [
+        { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+        { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+      ],
+      [
+        { name: 'FutureQuotaError', data: { message: 'quota hit' } },
+        {
+          name: 'UnknownError',
+          data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+        },
+      ],
+      [
+        { name: 'FutureQuotaError', data: null },
+        {
+          name: 'UnknownError',
+          data: { message: 'FutureQuotaError', originalName: 'FutureQuotaError' },
+        },
+      ],
+      [
+        JSON.stringify({ name: 'FutureQuotaError', data: { message: 'quota' } }),
+        {
+          name: 'UnknownError',
+          data: { message: 'quota', originalName: 'FutureQuotaError' },
+        },
+      ],
+    ] as const;
+    for (const [error, expected] of cases) {
+      const parsed = cloudSessionMessagesPageSchema.parse({
+        ...page,
+        messages: [{ info: infoFor(error), parts: [] }],
+      });
+      expect(parsed?.omittedItemCount).toBe(0);
+      expect(parsed?.messages[0]?.info).toMatchObject({ error: expected });
+    }
+  });
+
   it.each(['text', 'reasoning', 'patch'])(
     'normalizes a known incomplete native %s part instead of omitting it',
     type => {

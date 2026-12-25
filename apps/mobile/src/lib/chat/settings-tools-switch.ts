@@ -6,9 +6,9 @@ import { SETTINGS_TOOLS_ENABLED_KEY } from '@/lib/storage-keys';
  *
  * It is the single source of truth: the settings row that draws it and the
  * tool list an agent is given both read this store, so a manual change and an
- * agent change write one value and neither can disagree with the other. On by
- * default, matching the Kilo-tools default — the user turns it off, and a
- * missing value is on rather than off.
+ * agent change write one value and neither can disagree with the other. Off by
+ * default so external web or MCP content cannot reach local settings without
+ * an explicit opt-in; only a stored 'true' enables it.
  *
  * The account boundary drops it: `clearSessionScopedState`, which both the
  * sign-out body and a direct account switch call, resets memory and deletes the
@@ -16,8 +16,8 @@ import { SETTINGS_TOOLS_ENABLED_KEY } from '@/lib/storage-keys';
  */
 const store = createSecureStorePreference<boolean>({
   key: SETTINGS_TOOLS_ENABLED_KEY,
-  defaultValue: true,
-  parse: raw => raw !== 'false',
+  defaultValue: false,
+  parse: raw => raw === 'true',
   serialize: value => (value ? 'true' : 'false'),
 });
 

@@ -2,25 +2,49 @@ import {
   UpdateClassifierModelRequestSchema,
   type AutoRoutingClassifierModelResponse,
 } from '@kilocode/auto-routing-contracts';
-import type { Handler } from 'hono';
+import type { Context, Handler } from 'hono';
 import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
-import { getClassifierModelInfo, setClassifierModel } from './classifier-config';
+import {
+  getClassifierModelInfo,
+  getRegionalClassifierModel,
+  setClassifierModel,
+  setRegionalClassifierModel,
+} from './classifier-config';
 import type { ClassifierModelInfo } from './classifier-config';
 import type { HonoEnv } from './hono-env';
+import { readRegionalClassifierKey } from './regional-classifier-key';
 import { requestContext } from './secrets';
 
-function classifierModelResponse(info: ClassifierModelInfo): AutoRoutingClassifierModelResponse {
+const REGIONAL_KEY_WAIT_MS = 2_000;
+
+async function classifierModelResponse(
+  c: Context<HonoEnv>,
+  info: ClassifierModelInfo,
+  savedRegionalModel?: string | null
+): Promise<AutoRoutingClassifierModelResponse> {
+  const [regionalModel, keyConfigured] = await Promise.all([
+    // KV may not serve a value yet that this request just wrote.
+    savedRegionalModel === undefined ? getRegionalClassifierModel(c.env) : savedRegionalModel,
+    readRegionalClassifierKey(c.env, requestContext(c), REGIONAL_KEY_WAIT_MS).then(
+      key => key !== null,
+      () => null
+    ),
+  ]);
   return {
     model: info.model,
     override: info.override,
     benchmarkWinner: info.benchmarkWinner,
     defaultModel: DEFAULT_CLASSIFIER_MODEL,
+    regional: {
+      model: regionalModel,
+      keyConfigured,
+    },
   };
 }
 
 export const getClassifierModelHandler: Handler<HonoEnv> = async c => {
   const info = await getClassifierModelInfo(c.env, requestContext(c));
-  return c.json(classifierModelResponse(info));
+  return c.json(await classifierModelResponse(c, info));
 };
 
 export const putClassifierModelHandler: Handler<HonoEnv> = async c => {
@@ -36,10 +60,17 @@ export const putClassifierModelHandler: Handler<HonoEnv> = async c => {
     return c.json({ error: 'Invalid classifier model' }, 400);
   }
 
+  if ('regionalModel' in parsed.data) {
+    const { regionalModel } = parsed.data;
+    await setRegionalClassifierModel(c.env, regionalModel);
+    const info = await getClassifierModelInfo(c.env, requestContext(c));
+    return c.json(await classifierModelResponse(c, info, regionalModel));
+  }
+
   const info = await setClassifierModel(c.env, parsed.data.model, requestContext(c));
   if (!info) {
     return c.json({ error: 'Invalid classifier model' }, 400);
   }
 
-  return c.json(classifierModelResponse(info));
+  return c.json(await classifierModelResponse(c, info));
 };

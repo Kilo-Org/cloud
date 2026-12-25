@@ -3,8 +3,18 @@ import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-con
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  computeDbWireBudgets,
+  DB_CONNECT_TIMEOUT_MS,
+  DB_MAX_HARD_BUDGET_MS,
+  DB_TEARDOWN_BUDGET_MS,
+  executeReadOnlyExplain,
   executeReadOnlyQuery,
   executeReadOnlyQueryEncoded,
+  INTERNAL_QUERY_COLUMN_COUNT,
+  MAX_EXPLAIN_WIRE_BYTES_IN,
+  MAX_QUERY_WIRE_BUDGET_BYTES,
+  MAX_QUERY_WIRE_BYTES_IN,
+  MAX_WIRE_BEFORE_OVERSIZE_ABORT,
   serializeCell,
 } from '../../src/db/query';
 import type { ProxyConfig } from '../../src/env';
@@ -319,6 +329,62 @@ async function withFakePg<T>(
   }
 }
 
+function forbidPgClientConstruction(): { constructions: () => number; restore: () => void } {
+  const origClient = pg.Client;
+  let constructions = 0;
+  class ForbiddenClient {
+    constructor() {
+      constructions += 1;
+      throw new Error('pg.Client must not be constructed');
+    }
+  }
+  pg.Client = ForbiddenClient as unknown as typeof pg.Client;
+  return {
+    constructions: () => constructions,
+    restore: () => {
+      pg.Client = origClient;
+    },
+  };
+}
+
+describe('shared query and explain request preparation', () => {
+  const connectionString = 'postgres://localhost/db';
+
+  it('returns invalid_request before connecting when SQL is rejected', async () => {
+    const guard = forbidPgClientConstruction();
+    try {
+      const query = await executeReadOnlyQuery(connectionString, {
+        sql: 'SELECT 1; SELECT 2',
+      });
+      const explain = await executeReadOnlyExplain(connectionString, {
+        sql: 'SELECT 1; SELECT 2',
+      });
+      expect(query).toEqual({ status: 'invalid_request', message: expect.any(String) });
+      expect(explain).toEqual({ status: 'invalid_request', message: expect.any(String) });
+      expect(guard.constructions()).toBe(0);
+    } finally {
+      guard.restore();
+    }
+  });
+
+  it('times out before connecting when hardDeadlineMs has expired', async () => {
+    const now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const guard = forbidPgClientConstruction();
+    try {
+      const options = { hardDeadlineMs: now - 1 };
+      const query = await executeReadOnlyQuery(connectionString, { sql: 'SELECT 1' }, options);
+      const explain = await executeReadOnlyExplain(connectionString, { sql: 'SELECT 1' }, options);
+      expect(query).toEqual({ status: 'timeout' });
+      expect(explain).toEqual({ status: 'timeout' });
+      expect(guard.constructions()).toBe(0);
+    } finally {
+      guard.restore();
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => {
   const fields: FakeField[] = [
     { name: 'id', dataTypeID: 23 },
@@ -476,5 +542,58 @@ describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => 
       TextEncoder.prototype.encode = origEncode;
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe('derived DB wire and hard-deadline budgets', () => {
+  const baseLimits = {
+    maxResponseBytes: 2_000_000,
+    maxRows: 1_000,
+    maxColumns: 256,
+    maxSingleRowWireBytes: 262_144,
+    internalColumnCount: INTERNAL_QUERY_COLUMN_COUNT,
+  };
+
+  it('preserves the current runtime wire budgets from contract defaults', () => {
+    const budgets = computeDbWireBudgets(baseLimits);
+    expect(budgets.maxQueryWireBudgetBytes).toBe(4_262_144);
+    expect(budgets.maxWireBeforeOversizeAbortBytes).toBe(327_872);
+    expect(budgets.maxExplainWireBytesIn).toBe(2_262_144);
+    expect(budgets.maxQueryWireBytesIn).toBeGreaterThanOrEqual(5_835_008);
+    expect(MAX_QUERY_WIRE_BUDGET_BYTES).toBe(budgets.maxQueryWireBudgetBytes);
+    expect(MAX_WIRE_BEFORE_OVERSIZE_ABORT).toBe(budgets.maxWireBeforeOversizeAbortBytes);
+    expect(MAX_QUERY_WIRE_BYTES_IN).toBe(budgets.maxQueryWireBytesIn);
+    expect(MAX_EXPLAIN_WIRE_BYTES_IN).toBe(budgets.maxExplainWireBytesIn);
+  });
+
+  it('scales socket, oversize-abort, and wire budgets when contract limits grow', () => {
+    const base = computeDbWireBudgets(baseLimits);
+    const moreRowsAndColumns = computeDbWireBudgets({
+      ...baseLimits,
+      maxRows: 2_000,
+      maxColumns: 512,
+    });
+    expect(moreRowsAndColumns.maxQueryWireBytesIn).toBeGreaterThan(base.maxQueryWireBytesIn);
+    // More columns means more `columnsJson` metadata can consume the response cap, so the
+    // oversize-abort lower bound conservatively drops instead of assuming stale 256-column metadata.
+    expect(moreRowsAndColumns.maxWireBeforeOversizeAbortBytes).toBeLessThan(
+      base.maxWireBeforeOversizeAbortBytes
+    );
+    const largerResponse = computeDbWireBudgets({
+      ...baseLimits,
+      maxResponseBytes: 4_000_000,
+      maxSingleRowWireBytes: 524_288,
+    });
+    expect(largerResponse.maxQueryWireBudgetBytes).toBe(8_524_288);
+    expect(largerResponse.maxQueryWireBytesIn).toBeGreaterThan(base.maxQueryWireBytesIn);
+    expect(largerResponse.maxExplainWireBytesIn).toBe(4_524_288);
+    expect(largerResponse.maxWireBeforeOversizeAbortBytes).toBeGreaterThan(
+      base.maxWireBeforeOversizeAbortBytes
+    );
+  });
+
+  it('derives the maximum hard DB budget from the timeout components', () => {
+    expect(DB_MAX_HARD_BUDGET_MS).toBe(38_000);
+    expect(DB_MAX_HARD_BUDGET_MS).toBe(30_000 + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS);
   });
 });

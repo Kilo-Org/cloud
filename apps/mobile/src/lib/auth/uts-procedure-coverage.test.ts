@@ -272,6 +272,20 @@ describe('mobile UTS procedure coverage', () => {
     expect(uncovered).toEqual([]);
   });
 
+  it('does not report router namespace aliases as called procedures', () => {
+    const namespacePrefixes = new Set<string>();
+    for (const path of ROUTED) {
+      const segments = path.split('.');
+      for (let length = 2; length < segments.length; length += 1) {
+        namespacePrefixes.add(segments.slice(0, length).join('.'));
+      }
+    }
+    const calledNamespaces = [...calledProcedurePaths()]
+      .filter(path => !ROUTED.has(path) && namespacePrefixes.has(path))
+      .sort();
+    expect(calledNamespaces).toEqual([]);
+  });
+
   it('resolves every assignment made from a client handle', () => {
     expect(unresolvedAssignments()).toEqual([]);
   });

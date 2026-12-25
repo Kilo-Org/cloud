@@ -30,6 +30,8 @@ export type UsageMetric = 'cost' | 'requests' | 'tokens';
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
+const EMPTY_SUGGESTION_KEYS: readonly string[] = [];
+
 /**
  * Which usage the screen reads. A personal scope is the caller's own usage with
  * no organization behind it; an organization scope is either the whole
@@ -314,8 +316,13 @@ export function useUsageFilterSuggestions(
     ...SETTLE_WHILE_OFFLINE,
     enabled,
   });
+  const breakdown = query.data?.breakdown;
+  const keys = useMemo(
+    () => breakdown?.filter(row => row.key.length > 0).map(row => row.key) ?? EMPTY_SUGGESTION_KEYS,
+    [breakdown]
+  );
   return {
-    keys: query.data?.breakdown.filter(row => row.key.length > 0).map(row => row.key) ?? [],
+    keys,
     isLoading: query.isPending,
     isFetching: query.isFetching,
     error: query.error ?? null,

@@ -65,6 +65,7 @@ import {
   type UsageSelectionBucket,
   type UsageSelectionUserBucket,
 } from '@/routers/auto-routing-analytics-schemas';
+import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from '@/routers/timeseries-limits';
 import {
   UsageAnalyticsFiltersSchema,
   type UsageAnalyticsFilters,
@@ -154,10 +155,31 @@ function summaryFromRows(
   };
 }
 
+const TASK_DIMENSIONS: ReadonlySet<AutoRoutingBreakdownDimension> = new Set([
+  'taskType',
+  'subtaskType',
+]);
+
 /**
- * Reads usage with task labels, narrowed by the task filters. Labels are
- * checked per hour, so the read never uses `usage_daily`. A task-filtered read
- * gets a `_tasks` query label, so timing logs tell those reads apart.
+ * Whether a read uses a task or subtask dimension or filter, and therefore
+ * needs the task-labelled hourly rows. Any other read can use `usage_daily`
+ * for complete UTC days when it does not group by hour.
+ */
+function usesTaskLabels(
+  dimensions: readonly (AutoRoutingBreakdownDimension | undefined)[],
+  filters: AutoRoutingFilters
+): boolean {
+  return (
+    hasTaskFilters(filters) ||
+    dimensions.some(dimension => dimension && TASK_DIMENSIONS.has(dimension))
+  );
+}
+
+/**
+ * Reads usage with task labels, narrowed by the task filters when they are
+ * used. Labels are checked per hour, so a read that uses them never uses
+ * `usage_daily`. A task-filtered read gets a `_tasks` query label, so timing
+ * logs tell those reads apart.
  */
 function queryTaskUsage(
   options: {
@@ -166,25 +188,24 @@ function queryTaskUsage(
     plan: UsagePlan;
     route: string;
     queryLabel: string;
+    dimensions: readonly (AutoRoutingBreakdownDimension | undefined)[];
+    groupsByHour: boolean;
   },
   statement: (source: UsageSource) => SQL
 ) {
-  const { filters, queryLabel } = options;
+  const { filters, queryLabel, dimensions, groupsByHour, ...rest } = options;
+  const taskLabels = usesTaskLabels(dimensions, filters);
   return queryUsage(
     {
-      ...options,
+      ...rest,
+      filters,
       queryLabel: hasTaskFilters(filters) ? `${queryLabel}_tasks` : queryLabel,
-      groupsByHour: true,
-      source: taskRowSource(filters),
+      groupsByHour: taskLabels ? true : groupsByHour,
+      ...(taskLabels ? { source: taskRowSource(filters) } : {}),
     },
     statement
   );
 }
-
-const TASK_DIMENSIONS: ReadonlySet<AutoRoutingBreakdownDimension> = new Set([
-  'taskType',
-  'subtaskType',
-]);
 
 /**
  * `taskLabelsAvailableSince` for a read that uses a task or subtask dimension
@@ -197,10 +218,7 @@ async function taskLabelsAvailability(
   filters: AutoRoutingFilters,
   route: string
 ): Promise<{ taskLabelsAvailableSince?: string | null }> {
-  const usesTaskLabels =
-    hasTaskFilters(filters) ||
-    dimensions.some(dimension => dimension && TASK_DIMENSIONS.has(dimension));
-  if (!usesTaskLabels) return {};
+  if (!usesTaskLabels(dimensions, filters)) return {};
   try {
     return { taskLabelsAvailableSince: await getTaskLabelsAvailableSince(route) };
   } catch (error) {
@@ -274,7 +292,15 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       if (!plan) return summaryFromRows([], input);
 
       const rows = await queryTaskUsage(
-        { ctx, filters: input, plan, route, queryLabel: 'summary' },
+        {
+          ctx,
+          filters: input,
+          plan,
+          route,
+          queryLabel: 'summary',
+          dimensions: [],
+          groupsByHour: false,
+        },
         // Distinct users are counted per grouping set over the whole period, so
         // a user active in several selections counts once in each of them and
         // once in the totals.
@@ -312,6 +338,8 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             plan,
             route,
             queryLabel: `timeseries_${input.granularity}${splitBy ? `_split_${splitBy}` : ''}`,
+            dimensions: [splitBy],
+            groupsByHour: input.granularity === 'hour',
           },
           source =>
             groupedUsageSql({
@@ -322,10 +350,12 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
               registry: AUTO_ROUTING_DIMENSIONS,
               select: sql`${metricSql(input.metric)} AS value`,
               orderBy: splitBy ? sql`1, 2` : sql`1`,
+              limit: TIMESERIES_QUERY_LIMIT,
             })
         ),
         availability,
       ]);
+      assertTimeseriesRowLimit(rows.length);
 
       return {
         timeseries: rows.map(row => {
@@ -361,7 +391,15 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       const keyColumn = dimensionColumn(input.dimension);
       const [rows, labels] = await Promise.all([
         queryTaskUsage(
-          { ctx, filters: input, plan, route, queryLabel: `breakdown_by_${input.dimension}` },
+          {
+            ctx,
+            filters: input,
+            plan,
+            route,
+            queryLabel: `breakdown_by_${input.dimension}`,
+            dimensions: [input.dimension],
+            groupsByHour: false,
+          },
           source =>
             groupedUsageSql({
               source,
@@ -417,6 +455,8 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             plan,
             route,
             queryLabel: `table_${input.granularity}_groupby_${groupBy.join('+') || 'none'}`,
+            dimensions: groupBy,
+            groupsByHour: input.granularity === 'hour',
           },
           source =>
             groupedUsageSql({

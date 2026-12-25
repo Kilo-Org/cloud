@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { type SignedInScope } from '@/lib/glanceable/scope';
+import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { type SessionRestoreScope, type SessionRestoreScopeReader } from './session-follow-restore';
@@ -10,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   sweepStrayActivities: vi.fn(),
   adoptNativeActivity: vi.fn(),
   getLastGlanceableSnapshot: vi.fn<() => GlanceableAgentsSnapshot | null>(),
+  getRestoredSignedInScope: vi.fn<() => SignedInScope | null>(),
   restorePersistedGlanceable: vi.fn().mockResolvedValue(undefined),
   getItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
   hasStoredMobileGrant: vi.fn<() => Promise<boolean | undefined>>(),
@@ -27,6 +30,7 @@ vi.mock('@/lib/auth/uts-session', () => ({ hasStoredMobileGrant: mocks.hasStored
 vi.mock('@/lib/glanceable/persist', () => ({
   getLastGlanceableSnapshot: mocks.getLastGlanceableSnapshot,
   getGlanceableSnapshotForSignedInScope: mocks.getLastGlanceableSnapshot,
+  getRestoredSignedInScope: mocks.getRestoredSignedInScope,
   restorePersistedGlanceable: mocks.restorePersistedGlanceable,
 }));
 vi.mock('./ios-sink', () => ({
@@ -56,9 +60,11 @@ function restoredScope(): Promise<SessionRestoreScope | undefined> {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getLastGlanceableSnapshot.mockReturnValue(null);
+  mocks.getRestoredSignedInScope.mockReturnValue(null);
   mocks.getItemAsync.mockResolvedValue(null);
   mocks.hasStoredMobileGrant.mockResolvedValue(false);
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
+  setProtectedDataAvailable(true);
 });
 
 describe('adoptPushStartedActivity', () => {
@@ -152,8 +158,45 @@ describe('adoptPushStartedActivity', () => {
     expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
   });
 
+  it('issues the stored context reads together before any of them settles', async () => {
+    let resolveUserId: (value: string | null) => void = () => undefined;
+    let resolveOrganization: (value: string | null) => void = () => undefined;
+    let resolveGrant: (value: boolean | undefined) => void = () => undefined;
+    const userIdRead = new Promise<string | null>(resolve => {
+      resolveUserId = resolve;
+    });
+    const organizationRead = new Promise<string | null>(resolve => {
+      resolveOrganization = resolve;
+    });
+    const grantRead = new Promise<boolean | undefined>(resolve => {
+      resolveGrant = resolve;
+    });
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      key === ACTIVE_USER_ID_KEY ? userIdRead : organizationRead
+    );
+    mocks.hasStoredMobileGrant.mockReturnValue(grantRead);
+
+    await restoreStoredSessionCards();
+    const pendingScope = restoredScope();
+
+    expect(mocks.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(mocks.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
+
+    resolveUserId('user-1');
+    resolveOrganization('org-9');
+    resolveGrant(true);
+
+    expect(await pendingScope).toEqual({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: 'org-9' },
+    });
+  });
+
   it('files one report for a keychain read that failed', async () => {
-    mocks.getItemAsync.mockRejectedValue(KEYCHAIN_LOCKED);
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      key === ACTIVE_USER_ID_KEY ? Promise.reject(KEYCHAIN_LOCKED) : Promise.resolve(null)
+    );
 
     await adoptPushStartedActivity();
     // The launch reads the keychain only when the restore asks for the stored
@@ -185,14 +228,136 @@ describe('adoptPushStartedActivity', () => {
     // account: the restore asks for it only when a card is live.
     await adoptPushStartedActivity();
     expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.hasStoredMobileGrant).not.toHaveBeenCalled();
 
     await restoreStoredSessionCards();
     expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.hasStoredMobileGrant).not.toHaveBeenCalled();
     expect(mocks.restoreFollowedSessionCards).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses the restored signed-in scope without re-reading the identity hints', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.getRestoredSignedInScope.mockReturnValue({
+      status: 'known',
+      userId: 'user-1',
+      organizationId: 'org-9',
+    });
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, {
+      userId: 'user-1',
+      organizationId: 'org-9',
+    });
+    expect(await restoredScope()).toEqual({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: 'org-9' },
+    });
+  });
+
+  it('retires a card for a restored scope whose stored grant is gone', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.getRestoredSignedInScope.mockReturnValue({
+      status: 'known',
+      userId: 'user-1',
+      organizationId: null,
+    });
+    mocks.hasStoredMobileGrant.mockResolvedValue(false);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(await restoredScope()).toEqual({ kind: 'signedOut' });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+  });
+
+  it('reuses a restored absent scope and retires cards when the grant is gone', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.getRestoredSignedInScope.mockReturnValue({ status: 'absent' });
+    mocks.hasStoredMobileGrant.mockResolvedValue(false);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(await restoredScope()).toEqual({ kind: 'signedOut' });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+  });
+
+  it('treats an unavailable restored scope as unreadable without another read', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.getRestoredSignedInScope.mockReturnValue({ status: 'unavailable' });
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.hasStoredMobileGrant).not.toHaveBeenCalled();
+    expect(await restoredScope()).toEqual({ kind: 'unreadable' });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+  });
+
+  it('adopts a restored known scope under lock-readable hints while the device is locked', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.getRestoredSignedInScope.mockReturnValue({
+      status: 'known',
+      userId: 'user-1',
+      organizationId: 'org-9',
+    });
+    mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
+    setProtectedDataAvailable(false);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, {
+      userId: 'user-1',
+      organizationId: 'org-9',
+    });
+  });
+
+  it('restores followed session cards from the restored scope when no snapshot is drawable', async () => {
+    mocks.getRestoredSignedInScope.mockReturnValue({
+      status: 'known',
+      userId: 'user-1',
+      organizationId: null,
+    });
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(await restoredScope()).toEqual({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: null },
+    });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+  });
+
+  it('keeps the foreground restore reading a fresh stored context', async () => {
+    mocks.getRestoredSignedInScope.mockReturnValue({
+      status: 'known',
+      userId: 'stale-user',
+      organizationId: null,
+    });
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'fresh-user' : 'fresh-org')
+    );
+
+    await restoreStoredSessionCards();
+
+    expect(await restoredScope()).toEqual({
+      kind: 'account',
+      ctx: { userId: 'fresh-user', organizationId: 'fresh-org' },
+    });
   });
 
   it('reads the stored account once for a launch that can adopt', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.getRestoredSignedInScope.mockReturnValue(null);
     mocks.hasStoredMobileGrant.mockResolvedValue(true);
     mocks.getItemAsync.mockImplementation((key: string) =>
       Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)

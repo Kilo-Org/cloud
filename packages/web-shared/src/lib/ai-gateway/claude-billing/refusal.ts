@@ -1,15 +1,9 @@
 import * as z from 'zod';
+import { UPSTREAM_CLAUDE_BILLING_REFUSAL_CODES } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-codes';
 
 // Compatibility responses can omit billing details. Record their status without
 // treating an unrelated permission failure as proof that the connection ended.
-export const CLAUDE_BILLING_REFUSALS = {
-  spendingLimit: 'linked_organization_spend_limit_reached',
-  billingUnavailable: 'linked_organization_billing_unavailable',
-  notBillable: 'user_profile_not_billable',
-  notAuthorized: 'user_profile_billing_not_authorized',
-  forbiddenWithoutCode: 'permission_error',
-  paymentRequiredWithoutCode: 'billing_error',
-} as const;
+export const CLAUDE_BILLING_REFUSALS = UPSTREAM_CLAUDE_BILLING_REFUSAL_CODES;
 
 export type ClaudeBillingRefusal =
   (typeof CLAUDE_BILLING_REFUSALS)[keyof typeof CLAUDE_BILLING_REFUSALS];

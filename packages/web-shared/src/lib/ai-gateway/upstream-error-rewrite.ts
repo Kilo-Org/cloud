@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { detectContextOverflow } from '@kilocode/web-shared/lib/ai-gateway/context-overflow';
@@ -353,7 +354,7 @@ const NON_BYOK_REJECTED_CREDENTIAL: Record<
   ProviderType,
   { payer: 'caller' | 'provider'; error: string }
 > = {
-  'openai-chatgpt': {
+  [OPENAI_CHATGPT_PROVIDER_ID]: {
     payer: 'caller',
     error: 'OpenAI rejected your ChatGPT connection. Reconnect it, or choose a different model.',
   },

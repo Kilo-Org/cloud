@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { UsageTableColumn, UsageTableRow } from '@/components/usage/UsageTableBase';
+import type { Dimension } from './types';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
 
 const mockEmptyFilters = {
@@ -15,8 +16,8 @@ const mockEmptyFilters = {
   excludedModes: [],
   userIds: [],
   excludedUserIds: [],
-  providers: [],
-  excludedProviders: [],
+  inferenceProviders: [],
+  excludedInferenceProviders: [],
   projects: [],
   excludedProjects: [],
 };
@@ -37,13 +38,16 @@ const mockLoadUsageExport = jest.fn();
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
 let mockDashboardFilters: MockFilters = mockEmptyFilters;
-let mockDashboardGroupBy: 'none' | 'user' = 'none';
+let mockDashboardGroupBy: Dimension | 'none' = 'none';
 let mockDashboardUsageView:
   | 'ai-usage'
   | 'overview'
   | 'feature-adoption'
   | 'compute'
   | 'spend-alerts' = 'ai-usage';
+let mockDashboardOrgScope = 'org-1';
+const mockSetDashboardState = jest.fn();
+let mockScopeQueryResult: { data?: unknown; isLoading?: boolean } = {};
 let mockUserBreakdown: { breakdown: { key: string; value: number }[] } | undefined;
 let mockTableData:
   | {
@@ -61,6 +65,10 @@ let mockTableData:
     }
   | undefined;
 let mockLastTableProps: { columns: UsageTableColumn[]; data: UsageTableRow[] } | undefined;
+let mockLastSeriesLabelFor: ((value: string) => string) | undefined;
+let mockLastToolbarLabelForDimensionValue:
+  | ((dimension: Dimension, value: string) => string)
+  | undefined;
 
 const mockPanelRenders = {
   summary: 0,
@@ -140,7 +148,7 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: () => mockScopeQueryResult,
 }));
 
 jest.mock('./hooks', () => {
@@ -246,10 +254,10 @@ jest.mock('./useUsageDashboardState', () => {
         accountFilter: 'all',
         groupBy: mockDashboardGroupBy,
         personalView: 'personal-only',
-        orgScope: 'org-1',
+        orgScope: mockDashboardOrgScope,
         usageView: mockDashboardUsageView,
       },
-      setState: jest.fn(),
+      setState: mockSetDashboardState,
     }),
   };
 });
@@ -299,7 +307,8 @@ jest.mock('./BreakdownPieChart', () => ({
 jest.mock('./ComputeUsageSection', () => ({ ComputeUsageSection: () => null }));
 jest.mock('./FeatureAdoptionView', () => ({ FeatureAdoptionView: () => null }));
 jest.mock('./PrimaryChart', () => ({
-  PrimaryChart: () => {
+  PrimaryChart: ({ seriesLabelFor }: { seriesLabelFor?: (value: string) => string }) => {
+    mockLastSeriesLabelFor = seriesLabelFor;
     mockPanelRenders.timeseries += 1;
     return null;
   },
@@ -323,7 +332,12 @@ jest.mock('./UsageAnalyticsSidebar', () => ({
 jest.mock('./UsageAnalyticsToolbar', () => {
   const react = jest.requireActual('react');
   return {
-    UsageAnalyticsToolbar: () => {
+    UsageAnalyticsToolbar: ({
+      labelForDimensionValue,
+    }: {
+      labelForDimensionValue?: (dimension: Dimension, value: string) => string;
+    }) => {
+      mockLastToolbarLabelForDimensionValue = labelForDimensionValue;
       mockPanelRenders.toolbar += 1;
       return react.createElement('div', { 'data-usage-toolbar': 'true' });
     },
@@ -415,17 +429,59 @@ beforeEach(() => {
     fn.mockReset();
   }
   mockResolveOrgUsers.mockReturnValue({ data: undefined, isPending: true });
+  mockSetDashboardState.mockReset();
+  mockScopeQueryResult = {};
   mockDashboardFilters = { ...mockEmptyFilters };
   mockDashboardGroupBy = 'none';
   mockDashboardUsageView = 'ai-usage';
+  mockDashboardOrgScope = 'org-1';
   mockUserBreakdown = undefined;
   mockTableData = undefined;
   mockLastTableProps = undefined;
+  mockLastSeriesLabelFor = undefined;
+  mockLastToolbarLabelForDimensionValue = undefined;
   mockSummaryState = {};
   for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
     mockPanelRenders[key] = 0;
   }
 });
+
+async function mountDashboard(
+  props: Parameters<typeof DashboardModule.UsageAnalyticsDashboard>[0]
+): Promise<{ unmount: () => void }> {
+  const { parseHTML } = createRequire(__filename)('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const globals = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(
+    Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  );
+  Object.assign(globalThis, globals);
+  const element = document.getElementById('root');
+  if (!element) throw new Error('Test root missing');
+  const { createRoot } = await import('react-dom/client');
+  const root: Root = createRoot(element);
+  act(() => {
+    root.render(renderDashboard(props));
+  });
+  return {
+    unmount: () => {
+      act(() => root.unmount());
+      for (const [key, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    },
+  };
+}
 
 describe('UsageAnalyticsDashboard error state', () => {
   it('applies a non-admin role-testing override to organization usage gates', () => {
@@ -652,6 +708,87 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(userColumn.render?.('user-1', row)).toBe('alice@example.test');
   });
 
+  it('formats inference provider display labels for table rows, chart series, and filters', () => {
+    mockDashboardGroupBy = 'inferenceProvider';
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { inferenceProvider: 'bedrock' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+        {
+          datetime: '2026-12-02T00:00:00.000Z',
+          dimensions: { inferenceProvider: 'acme-labs' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+        {
+          datetime: '2026-12-03T00:00:00.000Z',
+          dimensions: { inferenceProvider: '' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+        {
+          datetime: '2026-12-04T00:00:00.000Z',
+          dimensions: {},
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const providerColumn = mockLastTableProps?.columns.find(
+      column => column.key === 'dim_inferenceProvider'
+    );
+    const [bedrockRow, fallbackRow, emptyRow, missingRow] = mockLastTableProps?.data ?? [];
+    if (!providerColumn || !bedrockRow || !fallbackRow || !emptyRow || !missingRow) {
+      throw new Error('Inference provider table coverage missing');
+    }
+
+    expect(providerColumn.label).toBe('Provider');
+    expect(providerColumn.render?.('bedrock', bedrockRow)).toBe('Amazon Bedrock');
+    expect(providerColumn.sortAccessor?.(bedrockRow)).toBe('Amazon Bedrock');
+    expect(providerColumn.render?.('acme-labs', fallbackRow)).toBe('Acme Labs');
+    expect(providerColumn.sortAccessor?.(fallbackRow)).toBe('Acme Labs');
+    expect(providerColumn.render?.('', emptyRow)).toBe('—');
+    expect(providerColumn.sortAccessor?.(emptyRow)).toBe('');
+    expect(providerColumn.render?.('', missingRow)).toBe('—');
+    expect(providerColumn.sortAccessor?.(missingRow)).toBe('');
+
+    expect(mockLastSeriesLabelFor?.('bedrock')).toBe('Amazon Bedrock');
+    expect(mockLastSeriesLabelFor?.('acme-labs')).toBe('Acme Labs');
+    expect(mockLastToolbarLabelForDimensionValue?.('inferenceProvider', 'bedrock')).toBe(
+      'Amazon Bedrock'
+    );
+    expect(mockLastToolbarLabelForDimensionValue?.('inferenceProvider', 'acme-labs')).toBe(
+      'Acme Labs'
+    );
+  });
+
   it('does not re-render unaffected panels when one usage query settles', async () => {
     const { parseHTML } = createRequire(__filename)('linkedom') as {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
@@ -751,6 +888,53 @@ describe('UsageAnalyticsDashboard error state', () => {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
         else Reflect.deleteProperty(globalThis, key);
       }
+    }
+  });
+});
+
+describe('UsageAnalyticsDashboard org scope reconciliation', () => {
+  it('reconciles a clamped org scope back to URL-backed state', async () => {
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(mockSetDashboardState).toHaveBeenCalledWith({ orgScope: 'self' });
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('reconciles a support-overridden org scope back to the page organization', async () => {
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard({
+      ...ORG_PROPS,
+      callerRole: 'member',
+      isSupport: true,
+    });
+    try {
+      expect(mockSetDashboardState).toHaveBeenCalledWith({ orgScope: 'org-1' });
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('does not reconcile org scope while the scope list is loading', async () => {
+    mockScopeQueryResult = { isLoading: true };
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(mockSetDashboardState).not.toHaveBeenCalledWith({ orgScope: expect.anything() });
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('does not reconcile org scope in personal context', async () => {
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard({ context: 'personal' });
+    try {
+      expect(mockSetDashboardState).not.toHaveBeenCalledWith({ orgScope: expect.anything() });
+    } finally {
+      mounted.unmount();
     }
   });
 });

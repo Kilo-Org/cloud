@@ -19,8 +19,10 @@ import {
   APP_VERSION_MAX_LENGTH,
   KNOWN_PLATFORMS,
   MOBILE_CLIENT,
+  REQUEST_ID_HEADER,
   isAppVersion,
   isMobileClient,
+  isRequestId,
   type AppHeaderList,
 } from '@kilocode/web-shared/lib/app-headers';
 
@@ -48,8 +50,6 @@ const DEFAULT_SAMPLE_RATE = 0.01;
 const KNOWN_CLIENTS = [MOBILE_CLIENT, 'web', 'extension'] as const;
 const OTHER = 'other';
 
-const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
-
 function readAllowlisted(
   raw: string | null | undefined,
   allowlist: readonly string[]
@@ -61,7 +61,7 @@ function readAllowlisted(
 /** Header names the app already sends on every request. */
 export function readClientDimensions(headersList?: AppHeaderList | null): ClientDimensions {
   const version = headersList?.get(APP_VERSION_HEADER) ?? null;
-  const requestId = headersList?.get('x-kilo-request-id') ?? null;
+  const requestId = headersList?.get(REQUEST_ID_HEADER) ?? null;
   return {
     client: readAllowlisted(headersList?.get(APP_CLIENT_HEADER), KNOWN_CLIENTS),
     platform: readAllowlisted(headersList?.get(APP_PLATFORM_HEADER), KNOWN_PLATFORMS),
@@ -69,7 +69,7 @@ export function readClientDimensions(headersList?: AppHeaderList | null): Client
       version !== null && version.length <= APP_VERSION_MAX_LENGTH && isAppVersion(version)
         ? version
         : null,
-    requestId: requestId !== null && REQUEST_ID_PATTERN.test(requestId) ? requestId : null,
+    requestId: isRequestId(requestId) ? requestId : null,
   };
 }
 

@@ -5,12 +5,22 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationProvidersAndModelsPage as OrganizationProvidersAndModelsPageComponent } from './OrganizationProvidersAndModelsPage';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 const mockUseOrganizationWithMembers = jest.fn();
+const mockGetGatewaySettingsQueryOptions = jest.fn((..._args: unknown[]) => ({}));
+const mockGetKiloByokOnlyProviderRulesQueryOptions = jest.fn((..._args: unknown[]) => ({}));
 let mockIsKiloAdmin = false;
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockActiveTab = 'models';
 let mockCatalog: { id: string; context_length: number }[] | undefined;
+let mockHasUnsavedChanges = false;
+let mockInfoModelIdOverride: string | null | undefined;
+let mockInfoProviderSlug: string | null = null;
+let mockProviders: unknown[] = [];
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({
@@ -32,7 +42,7 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   }),
   useOpenRouterModelsAndProviders: () => ({
     models: mockCatalog ? [{ slug: 'vendor/model', name: 'Model', context_length: 4096 }] : [],
-    providers: [],
+    providers: mockProviders,
     isLoading: false,
     refetch: jest.fn(),
   }),
@@ -50,13 +60,18 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
       initialProviderAllowList: [],
       modelSearch: '',
       modelSelectedOnly: false,
-      infoModelId: mockCatalog ? 'vendor/model' : null,
+      infoModelId:
+        mockInfoModelIdOverride !== undefined
+          ? mockInfoModelIdOverride
+          : mockCatalog
+            ? 'vendor/model'
+            : null,
       providerSearch: '',
       enabledProvidersOnly: false,
       modelFilters: { noTraining: 'all', zdr: 'all', requirement: 'all' },
       providerFilters: { noTraining: 'all', zdr: 'all', requirement: 'all' },
       providerHeadquartersFilter: [],
-      infoProviderSlug: null,
+      infoProviderSlug: mockInfoProviderSlug,
     },
     dispatch: jest.fn(),
     selectors: {
@@ -68,7 +83,7 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
       providerChanges: undefined,
       allModelIds: ['vendor/model'],
       modelProvidersIndex: new Map<string, Set<string>>(),
-      hasUnsavedChanges: false,
+      hasUnsavedChanges: mockHasUnsavedChanges,
     },
     actions: {
       toggleProvider: jest.fn(),
@@ -93,8 +108,13 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       settings: {
-        getGatewaySettings: { queryOptions: () => ({}) },
-        getKiloByokOnlyProviderRules: { queryOptions: () => ({}) },
+        getGatewaySettings: {
+          queryOptions: (...args: unknown[]) => mockGetGatewaySettingsQueryOptions(...args),
+        },
+        getKiloByokOnlyProviderRules: {
+          queryOptions: (...args: unknown[]) =>
+            mockGetKiloByokOnlyProviderRulesQueryOptions(...args),
+        },
       },
     },
   }),
@@ -182,27 +202,51 @@ jest.mock('./ModelDetailsDialog', () => ({
   ModelDetailsDialog: ({
     canEdit,
     infoBaseModel,
+    footer,
   }: {
     canEdit: boolean;
     infoBaseModel: { context_length: number | null } | null;
+    footer: React.ReactNode;
   }) =>
-    createElement('output', {
-      'data-dialog': 'model',
-      'data-canedit': String(canEdit),
-      'data-context': infoBaseModel?.context_length ?? 'unknown',
-    }),
+    createElement(
+      'output',
+      {
+        'data-dialog': 'model',
+        'data-canedit': String(canEdit),
+        'data-context': infoBaseModel?.context_length ?? 'unknown',
+      },
+      footer
+    ),
 }));
 jest.mock('./ProviderDetailsDialog', () => ({
-  ProviderDetailsDialog: ({ canEdit }: { canEdit: boolean }) =>
-    createElement('output', { 'data-dialog': 'provider', 'data-canedit': String(canEdit) }),
+  ProviderDetailsDialog: ({
+    canEdit,
+    infoProviderModels,
+    footer,
+  }: {
+    canEdit: boolean;
+    infoProviderModels: { modelId: string; variantId: string }[];
+    footer: React.ReactNode;
+  }) =>
+    createElement(
+      'output',
+      { 'data-dialog': 'provider', 'data-canedit': String(canEdit) },
+      infoProviderModels.map(({ modelId, variantId }) => `[${variantId} policy=${modelId}]`),
+      footer
+    ),
 }));
 jest.mock('./AdvancedPoliciesTab', () => ({
   AdvancedPoliciesTab: ({ canEdit }: { canEdit: boolean }) =>
     createElement('output', { 'data-tab': 'advanced', 'data-canedit': String(canEdit) }),
 }));
 jest.mock('@/components/models/ModelSelectionStatusBar', () => ({
-  ModelSelectionStatusBar: () => null,
-  ModelSelectionDialogFooter: () => null,
+  ModelSelectionStatusBar: ({ isVisible }: { isVisible: boolean }) =>
+    createElement('output', { 'data-status-bar': String(isVisible) }),
+  ModelSelectionDialogFooter: ({ hasUnsavedChanges }: { hasUnsavedChanges: boolean }) =>
+    createElement('output', {
+      'data-footer': 'dialog',
+      'data-unsaved': String(hasUnsavedChanges),
+    }),
 }));
 jest.mock('@/components/auto-routing/ClassifierBlockNotice', () => ({
   ClassifierBlockNotice: () => createElement('output', { 'data-notice': 'classifier-block' }),
@@ -254,6 +298,10 @@ beforeEach(() => {
   mockAssumedRole = null;
   mockActiveTab = 'models';
   mockCatalog = undefined;
+  mockHasUnsavedChanges = false;
+  mockInfoModelIdOverride = undefined;
+  mockInfoProviderSlug = null;
+  mockProviders = [];
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
 
@@ -287,6 +335,31 @@ describe('model details context window', () => {
   ])('uses catalog limits instead of the first provider for $catalog', ({ catalog, expected }) => {
     mockCatalog = catalog;
     expect(renderPage()).toContain(`data-context="${expected}"`);
+  });
+});
+
+describe('provider details model rows', () => {
+  it('keeps the variant in the listed ID while policy uses the base model', () => {
+    const slug = '~vendor/model-latest';
+    const model = (name: string, variant: string | null) => ({
+      slug,
+      name,
+      output_modalities: ['text'],
+      endpoint: { variant, pricing: { prompt: '0', completion: '0' } },
+    });
+    mockProviders = [
+      {
+        slug: 'example',
+        displayName: 'Example',
+        dataPolicy: {},
+        models: [model('Model Latest', null), model('Model Latest (TEE)', 'tee')],
+      },
+    ];
+    mockInfoProviderSlug = 'example';
+
+    const html = renderPage('owner', { activeTab: 'providers' });
+
+    expect(html).toContain(`[${slug} policy=${slug}][${slug}:tee policy=${slug}]`);
   });
 });
 
@@ -478,5 +551,82 @@ describe('OrganizationProvidersAndModelsPage initial render and tab mounting', (
         else Reflect.deleteProperty(globalThis, name);
       }
     }
+  });
+});
+
+describe('OrganizationProvidersAndModelsPage dialog footer handoff', () => {
+  it.each([
+    { role: 'owner', canEdit: true },
+    { role: 'admin', canEdit: true },
+    { role: 'member', canEdit: false },
+    { role: 'billing_manager', canEdit: false },
+  ] as const)(
+    'passes the dialog footer to both dialogs for $role ($canEdit)',
+    ({ role, canEdit }) => {
+      mockHasUnsavedChanges = true;
+
+      const html = renderPage(role);
+
+      expect(html).toContain(`data-dialog="model" data-canedit="${canEdit}"`);
+      expect(html).toContain(`data-dialog="provider" data-canedit="${canEdit}"`);
+      if (canEdit) {
+        expect(html).toMatch(
+          /<output data-dialog="model"[^>]*><output data-footer="dialog" data-unsaved="true"><\/output><\/output>/
+        );
+        expect(html).toMatch(
+          /<output data-dialog="provider"[^>]*><output data-footer="dialog" data-unsaved="true"><\/output><\/output>/
+        );
+      } else {
+        expect(html).not.toContain('data-footer="dialog"');
+      }
+    }
+  );
+
+  it.each([
+    { open: 'none', infoModelId: null, infoProviderSlug: null, visible: true },
+    { open: 'model', infoModelId: 'vendor/model', infoProviderSlug: null, visible: false },
+    { open: 'provider', infoModelId: null, infoProviderSlug: 'provider-0', visible: false },
+  ] as const)(
+    'shows the status bar only when both dialogs are closed ($open)',
+    ({ infoModelId, infoProviderSlug, visible }) => {
+      mockHasUnsavedChanges = true;
+      mockInfoModelIdOverride = infoModelId;
+      mockInfoProviderSlug = infoProviderSlug;
+
+      const html = renderPage('owner');
+
+      expect(html).toContain(`data-status-bar="${visible}"`);
+    }
+  );
+
+  it('hides the status bar when there are no unsaved changes', () => {
+    mockHasUnsavedChanges = false;
+
+    const html = renderPage('owner');
+
+    expect(html).toContain('data-status-bar="false"');
+    expect(html).toMatch(
+      /<output data-dialog="model"[^>]*><output data-footer="dialog" data-unsaved="false"><\/output><\/output>/
+    );
+  });
+});
+
+describe('OrganizationProvidersAndModelsPage protection query options', () => {
+  it('isolates BYOK rules and gateway queries from shared batches with transient retries', () => {
+    renderPage('owner');
+
+    const queryOptions = {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    };
+    expect(mockGetKiloByokOnlyProviderRulesQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org_123' },
+      queryOptions
+    );
+    expect(mockGetGatewaySettingsQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org_123' },
+      queryOptions
+    );
   });
 });

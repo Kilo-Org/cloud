@@ -1,11 +1,27 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import { shareLocalFile } from '@/lib/share-remote-file';
 import { fakeFs } from './fake-file-system.test-helpers';
+import { MAX_IMAGE_PREVIEW_BYTES } from './paths';
+import { downloadedFileUri, type SshTransfer, startDownload, startUpload } from './transfers';
+import { pickDocuments } from './uploads';
 import { useFileActions } from './use-file-actions';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 
 const native = vi.hoisted(() => ({
-  download: vi.fn<(channel: string, remote: string, local: string) => Promise<void>>(),
+  download: vi.fn<
+    (
+      ...args: [
+        channel: string,
+        remote: string,
+        local: string,
+        options?: {
+          signal?: AbortSignal;
+          onProgress?: (progress: { transferred: number; total: number | null }) => void;
+        },
+      ]
+    ) => Promise<unknown>
+  >(),
 }));
 vi.mock('../native', () => ({
   sshPackage: () => Promise.resolve(native),
@@ -24,16 +40,36 @@ vi.mock('@/lib/share-remote-file', () => ({
   getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) => `${id}-${filename}`,
 }));
 vi.mock('./uploads', () => ({ pickDocuments: vi.fn(), pickPhotos: vi.fn() }));
+const transferStore = vi.hoisted(() => ({
+  snapshot: [] as SshTransfer[],
+  // Resolved lazily in tests through the mocked subscribers.
+  listeners: new Set<() => void>(),
+  subscribe: vi.fn((listener: () => void) => {
+    transferStore.listeners.add(listener);
+    return () => {
+      transferStore.listeners.delete(listener);
+    };
+  }),
+  publish(next: SshTransfer[]): void {
+    transferStore.snapshot = next;
+    for (const listener of transferStore.listeners) {
+      listener();
+    }
+  },
+  reset(): void {
+    transferStore.snapshot = [];
+    transferStore.listeners.clear();
+  },
+}));
 vi.mock('./transfers', () => ({
-  subscribeTransfers: () => vi.fn<() => void>(),
-  transfersSnapshot: () => snapshot,
-  transfersForSession: () => snapshot,
+  subscribeTransfers: transferStore.subscribe,
+  transfersSnapshot: () => transferStore.snapshot,
+  transfersForSession: () => transferStore.snapshot,
   transferLocalUri: (id: string) => `file://${id}`,
   downloadedFileUri: vi.fn(),
   startDownload: vi.fn(),
   startUpload: vi.fn(),
 }));
-const snapshot: never[] = [];
 
 const previewDirectory = 'file:///cache/ssh-file-previews';
 const downloadDirectory = 'file:///cache/ssh-files';
@@ -47,11 +83,13 @@ let actions: {
   openPreview: (entry: typeof image) => Promise<void>;
   closePreview: () => void;
   showPreview: (preview: FilePreview) => void;
+  pick: (source: 'files' | 'photos') => Promise<void>;
 } = {
   preview: null,
   openPreview: () => Promise.resolve(),
   closePreview: vi.fn<() => void>(),
   showPreview: vi.fn<(preview: FilePreview) => void>(),
+  pick: () => Promise.resolve(),
 };
 let mounted: ReactTestRenderer[] = [];
 function Probe() {
@@ -103,6 +141,9 @@ function unmountAll(): void {
 
 beforeEach(() => {
   fakeFs.reset();
+  transferStore.reset();
+  transferStore.subscribe.mockClear();
+  vi.mocked(shareLocalFile).mockReset();
   native.download.mockReset();
   native.download.mockImplementation((_channel, _remote, local) => {
     fakeFs.files.set(local, 'bytes');
@@ -236,6 +277,44 @@ it('drops the copy a failed download left behind', async () => {
   expect(previewFiles()).toEqual([]);
 });
 
+it('stops a download that passes the preview limit, whatever size the listing claims', async () => {
+  let aborted = false;
+  native.download.mockImplementationOnce((...args) => {
+    const local = args[2];
+    const options = args[3];
+    fakeFs.files.set(local, 'partial');
+    options?.onProgress?.({ transferred: MAX_IMAGE_PREVIEW_BYTES + 1, total: 1 });
+    aborted = options?.signal?.aborted ?? false;
+    return Promise.reject(new Error('cancelled'));
+  });
+  await mountProbe();
+
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+
+  expect(aborted).toBe(true);
+  expect(actions.preview?.uri).toBeNull();
+  expect(actions.preview?.code).toBe('TooLarge');
+  expect(previewFiles()).toEqual([]);
+});
+
+it('drops a finished download that is larger than the preview limit', async () => {
+  native.download.mockImplementationOnce((_channel, _remote, local) => {
+    fakeFs.files.set(local, 'bytes');
+    return Promise.resolve(MAX_IMAGE_PREVIEW_BYTES + 1);
+  });
+  await mountProbe();
+
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+
+  expect(actions.preview?.uri).toBeNull();
+  expect(actions.preview?.code).toBe('TooLarge');
+  expect(previewFiles()).toEqual([]);
+});
+
 it('clears previews left by an earlier mount and leaves downloads alone', async () => {
   fakeFs.directories.add(previewDirectory);
   const stale = `${previewDirectory}/preview-old-image.png`;
@@ -270,4 +349,107 @@ it('keeps a preview another mounted screen still shows', async () => {
   await mountProbe();
 
   expect(fakeFs.files.has(uri)).toBe(true);
+});
+
+it('ignores active transfer progress and shares only when the download finishes', async () => {
+  // Share uses the mocked transfer module, so drive only its snapshot and listeners.
+  vi.mocked(startDownload).mockReturnValueOnce('transfer-1');
+  vi.mocked(downloadedFileUri).mockReturnValueOnce('file:///cache/transfer-1-report.pdf');
+  let renders = 0;
+  let shareFile: (name: string) => void = vi.fn<() => void>();
+  function ShareProbe() {
+    renders += 1;
+    shareFile = useFileActions({
+      sessionId: 'session',
+      sftpId: 'channel',
+      path: '/',
+      entries: [],
+      onNavigate: vi.fn<() => void>(),
+      onChanged: vi.fn<() => void>(),
+      confirm: vi.fn<() => void>(),
+    }).shareFile;
+    return null;
+  }
+  let renderer: ReactTestRenderer | undefined = undefined;
+  await act(async () => {
+    renderer = TestRenderer.create(<ShareProbe />);
+    await Promise.resolve();
+  });
+  expect(renders).toBe(1);
+  expect(transferStore.subscribe).not.toHaveBeenCalled();
+
+  act(() => {
+    shareFile('report.pdf');
+  });
+  expect(transferStore.subscribe).toHaveBeenCalledTimes(1);
+  const afterShareRequest = renders;
+
+  act(() => {
+    transferStore.publish([
+      {
+        id: 'transfer-1',
+        sessionId: 'session',
+        kind: 'download',
+        name: 'report.pdf',
+        remotePath: '/report.pdf',
+        bytes: 50,
+        total: 100,
+        status: 'active',
+        code: null,
+      },
+    ]);
+  });
+  expect(renders).toBe(afterShareRequest);
+  expect(shareLocalFile).not.toHaveBeenCalled();
+
+  await act(async () => {
+    transferStore.publish([
+      {
+        id: 'transfer-1',
+        sessionId: 'session',
+        kind: 'download',
+        name: 'report.pdf',
+        remotePath: '/report.pdf',
+        bytes: 100,
+        total: 100,
+        status: 'done',
+        code: null,
+      },
+    ]);
+    await Promise.resolve();
+  });
+  expect(shareLocalFile).toHaveBeenCalledWith('file:///cache/transfer-1-report.pdf');
+  expect(transferStore.listeners.size).toBe(0);
+
+  const settledRenders = renders;
+  act(() => {
+    transferStore.publish([
+      {
+        id: 'transfer-2',
+        sessionId: 'session',
+        kind: 'download',
+        name: 'other.pdf',
+        remotePath: '/other.pdf',
+        bytes: 1,
+        total: 2,
+        status: 'active',
+        code: null,
+      },
+    ]);
+  });
+  expect(renders).toBe(settledRenders);
+  act(() => {
+    renderer?.unmount();
+  });
+});
+
+it('reduces picker names before joining them onto the remote directory', async () => {
+  await mountProbe();
+  vi.mocked(pickDocuments).mockResolvedValue([
+    { uri: 'file:///a', name: '../../archive/notes.txt' },
+  ]);
+  await act(() => actions.pick('files'));
+  expect(startUpload).toHaveBeenCalledWith(
+    expect.objectContaining({ remotePath: '/notes.txt', name: 'notes.txt' })
+  );
 });

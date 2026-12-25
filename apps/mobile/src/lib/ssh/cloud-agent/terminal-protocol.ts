@@ -62,11 +62,6 @@ type TerminalFailure =
 /** What a closed terminal socket means for the screen. */
 type TerminalCloseOutcome = { kind: 'exited' } | { kind: 'disconnected' } | { kind: 'retry' };
 
-const frameSchema = z.union([z.string(), z.instanceof(ArrayBuffer)]);
-
-/** The Worker's cursor update: a JSON object with `cursor` as its one key. */
-const cursorControlSchema = z.object({ cursor: z.union([z.number(), z.string()]) }).strict();
-
 /** A tRPC failure's machine-readable reason, when the call carried one. */
 const errorCodeSchema = z.object({ data: z.object({ code: z.string() }) });
 
@@ -99,14 +94,14 @@ export function resolveTerminalWsUrl(wsUrl: string, baseUrl: string): string {
  * at.
  */
 export function parseTerminalFrame(raw: unknown): TerminalFrame | null {
-  const parsed = frameSchema.safeParse(raw);
-  if (!parsed.success) {
-    return null;
+  if (raw instanceof ArrayBuffer) {
+    return { kind: 'binary', data: raw };
   }
-  if (parsed.data instanceof ArrayBuffer) {
-    return { kind: 'binary', data: parsed.data };
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the WebSocket message payload is untrusted; typeof is the entry-boundary decode
+  if (typeof raw === 'string') {
+    return { kind: 'text', text: raw };
   }
-  return { kind: 'text', text: parsed.data };
+  return null;
 }
 
 /**
@@ -129,10 +124,24 @@ export function isPtyControlFrame(frame: TerminalFrame): boolean {
   }
 
   try {
-    return cursorControlSchema.safeParse(JSON.parse(text)).success;
+    return isCursorControlPayload(JSON.parse(text));
   } catch {
     return false;
   }
+}
+
+function isCursorControlPayload(value: unknown): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON.parse output is untrusted; typeof distinguishes objects from primitives and null
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== 1 || keys[0] !== 'cursor') {
+    return false;
+  }
+  const cursor = (value as { cursor?: unknown }).cursor;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the parsed cursor field is untrusted JSON; typeof validates its primitive kind
+  return typeof cursor === 'number' || typeof cursor === 'string';
 }
 
 /** Backoff for a lost terminal socket: one second, doubling, capped at five. */

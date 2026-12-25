@@ -13,6 +13,7 @@ import {
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema,
+  type CloudAgentMessageResultStatus,
 } from '@kilocode/session-ingest-contracts';
 import { isBuiltinAgentMode, normalizeAlias } from './session-config';
 
@@ -70,7 +71,7 @@ type ReviewTarget = {
 type ReviewMessageResult = {
   cloudAgentSessionId: string;
   messageId: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  status: CloudAgentMessageResultStatus;
   acceptedAt?: number;
 };
 

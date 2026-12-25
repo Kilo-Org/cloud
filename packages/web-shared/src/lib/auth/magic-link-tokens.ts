@@ -295,7 +295,12 @@ export async function verifyAndConsumeMagicLinkToken(
  */
 export async function createSignInCode(
   email: string,
-  options?: { decoy?: boolean; purpose?: EmailCodePurpose }
+  options?: {
+    decoy?: boolean;
+    purpose?: EmailCodePurpose;
+    tx?: DrizzleTransaction;
+    challengeId?: string;
+  }
 ): Promise<{ code: string; challengeId: string }> {
   const purpose = options?.purpose ?? MAGIC_LINK_TOKEN_PURPOSE.signInCode;
   const codeEmail = getDeliveredEmailAddress(email);
@@ -308,10 +313,10 @@ export async function createSignInCode(
   const token_hash = options?.decoy
     ? `decoy:${createHash('sha256').update(randomBytes(32)).digest('hex')}`
     : await hashSignInCode(codeEmail, code, purpose);
-  const challengeId = randomUUID();
+  const challengeId = options?.challengeId ?? randomUUID();
   const expires_at = new Date(Date.now() + SIGN_IN_CODE_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
-  await db.transaction(async tx => {
+  const insert = async (tx: DrizzleTransaction) => {
     await lockSignInCodeEmail(tx, codeEmail, purpose);
     await tx.delete(magic_link_tokens).where(signInCodeRowWhere({ codeEmail, purpose }));
     await tx.insert(magic_link_tokens).values({
@@ -321,7 +326,13 @@ export async function createSignInCode(
       purpose,
       challenge_id: challengeId,
     });
-  });
+  };
+
+  if (options?.tx) {
+    await insert(options.tx);
+  } else {
+    await db.transaction(insert);
+  }
 
   return { code, challengeId };
 }

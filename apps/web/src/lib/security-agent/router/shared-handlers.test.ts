@@ -15,7 +15,10 @@ import {
   type OperationLedgerRow,
 } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
-import { SECURITY_SYNC_PRECONDITION_CODES } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE,
+  SECURITY_SYNC_PRECONDITION_CODES,
+} from '@kilocode/app-shared/security-agent';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import type { SecurityFindingWithRemediation } from '../db/security-remediation';
 import { parseSecurityAgentConfig } from '../core/constants';
@@ -40,6 +43,7 @@ const mockSubmitRemediationCancellation = jest.fn() as jest.MockedFunction<
   typeof manualRemediationClientModule.submitRemediationCancellation
 >;
 const mockGetSecurityFindingById = jest.fn<() => Promise<unknown>>();
+const mockGetSecurityFindingStatuses = jest.fn<(params: unknown) => Promise<unknown>>();
 const mockListSecurityFindings = jest.fn<() => Promise<unknown>>();
 const mockCanStartAnalysis = jest.fn<(owner: unknown) => Promise<unknown>>();
 const mockTryReserveAnalysisStartSlot = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -158,6 +162,7 @@ jest.mock('../db/security-config', () => ({
 jest.mock('../db/security-findings', () => ({
   listSecurityFindings: mockListSecurityFindings,
   getSecurityFindingById: mockGetSecurityFindingById,
+  getSecurityFindingStatuses: mockGetSecurityFindingStatuses,
   getSecurityFindingsSummary: jest.fn(),
   getLastSyncTime: jest.fn(),
   getOrphanedRepositoriesWithFindingCounts: mockGetOrphanedRepositoriesWithFindingCounts,
@@ -276,6 +281,21 @@ function createHandlers() {
         platform_installation_id: 'installation-123',
         repositories: [{ id: 1, full_name: 'kilo/repo', name: 'repo', private: true }],
       }) as never,
+    trackingExtras: () => ({}),
+  });
+}
+
+function createHandlersWithIntegrationFields(integration: Record<string, unknown>) {
+  return createSecurityAgentHandlers({
+    resolveOwner: () => ({
+      type: 'org',
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      userId: 'user-123',
+    }),
+    resolveSecurityOwner: () => ({ organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
+    resolveResourceId: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    verifyFindingOwnership: () => true,
+    getIntegration: async () => integration as never,
     trackingExtras: () => ({}),
   });
 }
@@ -1203,6 +1223,38 @@ describe('foreign findings', () => {
   });
 });
 
+describe('getFindingStatuses', () => {
+  it('delegates the requested ids to the owner-scoped status projection', async () => {
+    const findingIds = [
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    ];
+    const statuses = [
+      {
+        id: findingIds[0],
+        status: 'open',
+        analysisStatus: 'running',
+        remediationStatus: null,
+      },
+      {
+        id: findingIds[1],
+        status: 'fixed',
+        analysisStatus: 'completed',
+        remediationStatus: 'running',
+      },
+    ];
+    mockGetSecurityFindingStatuses.mockResolvedValue(statuses);
+
+    await expect(
+      createHandlers().getFindingStatuses.handler({ ctx: context, input: { findingIds } })
+    ).resolves.toEqual(statuses);
+    expect(mockGetSecurityFindingStatuses).toHaveBeenCalledWith({
+      owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+      findingIds,
+    });
+  });
+});
+
 describe('getAnalysis', () => {
   it('returns current finding state with analysis and remediation data', async () => {
     const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -1462,6 +1514,68 @@ describe('triggerSync precondition markers', () => {
     expect(error).toMatchObject({
       code: 'PRECONDITION_FAILED',
       message: 'GitHub integration not found or inactive',
+    });
+    expect(causeUpstreamCode(error)).toBe(SECURITY_SYNC_PRECONDITION_CODES.integrationInactive);
+  });
+
+  it('marks a missing permission rejection without changing its message', async () => {
+    mockHasSecurityReviewPermissions.mockReturnValue(false);
+
+    const error = await createHandlers()
+      .triggerSync.handler({ ctx: context, input: {} })
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'GitHub App does not have vulnerability_alerts permission',
+    });
+    expect(causeUpstreamCode(error)).toBe(SECURITY_SYNC_PRECONDITION_CODES.missingPermission);
+  });
+
+  it('marks a repository outside the integration as a canonical upstream rejection', async () => {
+    const error = await createHandlers()
+      .triggerSync.handler({ ctx: context, input: { repoFullName: 'kilo/missing' } })
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Repository not found in your GitHub integration',
+    });
+    expect(causeUpstreamCode(error)).toBe(SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE);
+  });
+});
+
+describe('dismissFinding precondition markers', () => {
+  const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+  it('marks a rejection caused by a missing or inactive integration', async () => {
+    mockGetSecurityFindingById.mockResolvedValue({ id: findingId, source: 'dependabot' });
+
+    const error = await createHandlersWithUnhealthyStatusIntegration()
+      .dismissFinding.handler({ ctx: context, input: { findingId, reason: 'not_used' } })
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'GitHub integration not found or inactive',
+    });
+    expect(causeUpstreamCode(error)).toBe(SECURITY_SYNC_PRECONDITION_CODES.integrationInactive);
+  });
+
+  it('marks a rejection caused by a missing installation id', async () => {
+    mockGetSecurityFindingById.mockResolvedValue({ id: findingId, source: 'dependabot' });
+
+    const error = await createHandlersWithIntegrationFields({
+      id: 'integration-123',
+      integration_status: 'active',
+      platform_installation_id: null,
+    })
+      .dismissFinding.handler({ ctx: context, input: { findingId, reason: 'not_used' } })
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'GitHub installation ID not found',
     });
     expect(causeUpstreamCode(error)).toBe(SECURITY_SYNC_PRECONDITION_CODES.integrationInactive);
   });
@@ -3038,6 +3152,27 @@ describe('findings list DTO narrowing', () => {
     // remediationSummary stays fully intact, including latestAttempt.
     expect(row.remediationSummary).toEqual(decoratedFinding.remediationSummary);
     expect(row.remediationSummary?.latestAttempt).toBeDefined();
+  });
+
+  it('returns the active analysis finding ids with the capacity counters', async () => {
+    const decoratedFinding = makeFullDecoratedFinding();
+    mockListSecurityFindings.mockResolvedValue({ findings: [decoratedFinding], totalCount: 1 });
+    mockDecorateFindingsWithRemediation.mockResolvedValue([decoratedFinding]);
+    mockCanStartAnalysis.mockResolvedValue({
+      allowed: true,
+      currentCount: 1,
+      limit: 3,
+      activeAnalysisFindingIds: [decoratedFinding.id],
+    });
+
+    const result = await createHandlers().listFindings.handler({
+      ctx: context,
+      input: { sortBy: 'severity_desc', limit: 10, offset: 0 },
+    });
+
+    expect(result.runningCount).toBe(1);
+    expect(result.concurrencyLimit).toBe(3);
+    expect(result.activeAnalysisFindingIds).toEqual([decoratedFinding.id]);
   });
 
   it('fails closed when the list query returns a finding owned by another organization', async () => {

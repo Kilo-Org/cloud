@@ -15,6 +15,7 @@ import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts
 import { BENCHMARK_BOT } from '@kilocode/uts-contracts';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
+import { LLM_PROXY_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-request';
 import type { BenchmarkCaseContext } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import {
   benchmarkRefusalResponse,
@@ -44,9 +45,9 @@ export function handleBenchmarkCaseInferenceMetadata(): Response {
 }
 
 const API_PATH: Record<BenchmarkInferenceApi, string> = {
-  'chat/completions': '/api/v1/chat/completions',
-  responses: '/api/v1/responses',
-  messages: '/api/v1/messages',
+  'chat/completions': LLM_PROXY_API_PATHS.chat_completions,
+  responses: LLM_PROXY_API_PATHS.responses,
+  messages: LLM_PROXY_API_PATHS.messages,
 };
 
 function invalid(message: string): Response {

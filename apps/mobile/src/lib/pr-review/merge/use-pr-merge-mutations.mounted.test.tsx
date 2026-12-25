@@ -3,11 +3,11 @@
 // does. The domain store is the real one; only the transport is faked.
 
 import { createElement } from 'react';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
-import { createTestQueryClient } from '@/test/render-with-providers';
+import { createTestQueryClient, waitFor } from '@/test/render-with-providers';
 
 import { useMergePullRequestMutation } from './use-pr-merge-mutations';
 import {
@@ -37,15 +37,15 @@ vi.mock('expo-crypto', () => {
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
-      getPullRequest: { queryKey: () => ['githubPrReview', 'getPullRequest'] },
-      listChecks: { pathFilter: () => ['githubPrReview', 'listChecks'] },
-      listFiles: { pathFilter: () => ['githubPrReview', 'listFiles'] },
+      getPullRequest: { queryKey: (input: unknown) => ['githubPrReview', 'getPullRequest', input] },
+      listChecks: { queryKey: (input: unknown) => ['githubPrReview', 'listChecks', input] },
+      listFiles: { infiniteQueryKey: (input: unknown) => ['githubPrReview', 'listFiles', input] },
       updateBranch: { mutationOptions: () => ({}) },
     },
     providerReview: {
-      getPullRequest: { queryKey: () => ['providerReview', 'getPullRequest'] },
-      listChecks: { pathFilter: () => ['providerReview', 'listChecks'] },
-      listFiles: { pathFilter: () => ['providerReview', 'listFiles'] },
+      getPullRequest: { queryKey: (input: unknown) => ['providerReview', 'getPullRequest', input] },
+      listChecks: { queryKey: (input: unknown) => ['providerReview', 'listChecks', input] },
+      listFiles: { infiniteQueryKey: (input: unknown) => ['providerReview', 'listFiles', input] },
     },
   }),
   trpcClient: {
@@ -101,14 +101,21 @@ function MergeScreen({ handle }: { handle: Harness }) {
   return null;
 }
 
-function mountMergeScreen(): { renderer: TestRenderer.ReactTestRenderer; handle: Harness } {
+type MountedMergeScreen = {
+  renderer: TestRenderer.ReactTestRenderer;
+  handle: Harness;
+  queryClient: QueryClient;
+};
+
+function mountMergeScreen(): MountedMergeScreen {
   const handle: Harness = { current: null };
   const held: { renderer?: TestRenderer.ReactTestRenderer } = {};
+  const queryClient = createTestQueryClient();
   act(() => {
     held.renderer = TestRenderer.create(
       createElement(
         QueryClientProvider,
-        { client: createTestQueryClient() },
+        { client: queryClient },
         createElement(MergeScreen, { handle })
       )
     );
@@ -117,7 +124,7 @@ function mountMergeScreen(): { renderer: TestRenderer.ReactTestRenderer; handle:
   if (!renderer || handle.current === null) {
     throw new Error('the merge screen did not mount');
   }
-  return { renderer, handle };
+  return { renderer, handle, queryClient };
 }
 
 /** Submits once and swallows the rejection: the assertions are about the key. */
@@ -240,6 +247,67 @@ describe('merge intent key across a dismissed merge screen', () => {
     await submit(handle);
 
     expect(operationKeyAt(1)).not.toBe(first);
+    renderer.unmount();
+  });
+});
+
+describe('merge cache invalidation scope', () => {
+  it('invalidates only the mutated PR overview, head checks and file pages', async () => {
+    transport.merge.mockResolvedValueOnce({
+      merged: true,
+      sha: 'a'.repeat(40),
+      branchDeleted: true,
+    });
+    const { renderer, handle, queryClient } = mountMergeScreen();
+    const targetOverview = [
+      'githubPrReview',
+      'getPullRequest',
+      { owner: 'octocat', repo: 'hello', number: 1 },
+    ];
+    const otherOverview = [
+      'githubPrReview',
+      'getPullRequest',
+      { owner: 'octocat', repo: 'hello', number: 2 },
+    ];
+    const targetChecks = [
+      'githubPrReview',
+      'listChecks',
+      { owner: 'octocat', repo: 'hello', ref: 'a'.repeat(40) },
+    ];
+    const otherChecks = [
+      'githubPrReview',
+      'listChecks',
+      { owner: 'octocat', repo: 'hello', ref: 'b'.repeat(40) },
+    ];
+    const targetFiles = [
+      'githubPrReview',
+      'listFiles',
+      { owner: 'octocat', repo: 'hello', number: 1 },
+    ];
+    const otherFiles = [
+      'githubPrReview',
+      'listFiles',
+      { owner: 'octocat', repo: 'hello', number: 2 },
+    ];
+    for (const key of [
+      targetOverview,
+      otherOverview,
+      targetChecks,
+      otherChecks,
+      targetFiles,
+      otherFiles,
+    ]) {
+      queryClient.setQueryData(key, {});
+    }
+
+    await submit(handle);
+    await waitFor(() => queryClient.getQueryState(targetOverview)?.isInvalidated === true);
+
+    expect(queryClient.getQueryState(targetChecks)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(targetFiles)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(otherOverview)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(otherChecks)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(otherFiles)?.isInvalidated).toBe(false);
     renderer.unmount();
   });
 });

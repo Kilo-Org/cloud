@@ -39,14 +39,20 @@ export async function writeAccountMetadata(key: string, write: () => Promise<voi
 
 /** Epoch-fenced, per-key serialized write of one string value. A failed write
  *  is reported at warning level with the stable write fingerprint and still
- *  rejects, so a preference write can surface its own recoverable state. */
-export async function setAccountMetadata(key: string, value: string): Promise<void> {
+ *  rejects, so a preference write can surface its own recoverable state. The
+ *  optional callback runs in the same chain slot as the write, after it lands. */
+export async function setAccountMetadata(
+  key: string,
+  value: string,
+  afterWrite?: () => Promise<void>
+): Promise<void> {
   await writeAccountMetadata(key, async () => {
     await writeStoredValue(
       key,
       value,
       lockReadableKeys.has(key) ? widgetStoreOptions() : undefined
     );
+    await afterWrite?.();
   });
 }
 
@@ -67,10 +73,26 @@ export async function deleteAccountMetadata(key: string): Promise<void> {
  * so a transient keychain refusal does not pin the removed value on the device
  * until the next launch. Every attempt runs inside one chain slot, so a write
  * queued after this delete still lands after the last attempt: a retried delete
- * can never remove a value written after it.
+ * can never remove a value written after it. `shouldDelete` runs inside the
+ * chain slot before the attempts start, so a write or clear queued ahead of it
+ * can supersede this deletion.
  */
-export async function deleteAccountMetadataWithRetry(key: string): Promise<void> {
-  await chainSave(key, async () => {
-    await deleteStoredValueWithRetry(key);
+export function deleteAccountMetadataWithRetry(
+  key: string,
+  afterAttempt?: (landed: boolean) => Promise<void>,
+  shouldDelete?: () => boolean
+): Promise<'landed' | 'skipped'> {
+  return chainSave(key, async (): Promise<'landed' | 'skipped'> => {
+    if (shouldDelete !== undefined && !shouldDelete()) {
+      return 'skipped';
+    }
+    try {
+      await deleteStoredValueWithRetry(key);
+    } catch (error) {
+      await afterAttempt?.(false);
+      throw error;
+    }
+    await afterAttempt?.(true);
+    return 'landed';
   });
 }

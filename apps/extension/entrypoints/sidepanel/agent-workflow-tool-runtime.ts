@@ -17,7 +17,10 @@ import {
   loadWorkflowSettings,
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
-import type { WorkflowRunResult } from '@/src/shared/agent-workflow-runner';
+import type {
+  WaitForNavigationOptions,
+  WorkflowRunResult,
+} from '@/src/shared/agent-workflow-runner';
 import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import { sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
@@ -34,6 +37,7 @@ export interface WorkflowToolContext {
     getItem(key: string): MaybePromise<unknown>;
     setItem(key: string, value: unknown): void | Promise<void>;
     removeItem(key: string): void | Promise<void>;
+    watch?(key: string, callback: () => void): () => void;
   };
   readonly signal: AbortSignal;
   readonly requestApproval: (kind: ApprovalKind, draft: ApprovalDraft) => Promise<ApprovalOutcome>;
@@ -51,6 +55,7 @@ export interface WorkflowToolContext {
   readonly disposeBrowserCaller: (caller: BrowserCaller) => Promise<void>;
   readonly navigateTab: (tabId: number, url: string) => Promise<void>;
   readonly getTabUrl: (tabId: number) => Promise<string>;
+  readonly waitForNavigation: (tabId: number, options: WaitForNavigationOptions) => Promise<void>;
 }
 
 const saveWorkflowArgsSchema = agentWorkflowBaseSchema
@@ -510,6 +515,7 @@ const executeRunWorkflow = async (
           ctx.evalInTab(tabId, code, { caller, expectedOrigin }),
         getTabUrl: ctx.getTabUrl,
         navigateTab: ctx.navigateTab,
+        waitForNavigation: ctx.waitForNavigation,
       } as Parameters<typeof runWorkflow>[0],
       {
         dryRun,

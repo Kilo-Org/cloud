@@ -141,6 +141,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `kiloclaw`
 - `linear`
 - `maintenance`
+- `marketplace`
 - `modelPreferences`
 - `models`
 - `moderation`

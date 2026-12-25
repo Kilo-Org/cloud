@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
@@ -148,14 +149,11 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // `currentProps()` re-reads native storage (`register.ts:176-189`). The read
     // must see this write, so the entry point stays a synchronous `Function`: it
     // records the snapshot on the JS thread and hands only the durable body —
-    // the prefs fsync and the `AlarmManager` round-trip — to the module queue.
+    // the prefs fsync and the `AlarmManager` round-trip — to the latest-state
+    // coalescer, which drains a burst of updates on the module queue once.
     Function("setWidgetSnapshot") { snapshot: String, expiresAt: Double ->
       widgetSnapshot = snapshot
-      DurableWrites.queue.execute {
-        DurableWrites.durable {
-          ActiveAgentsDeadlineReceiver.setWidgetSnapshot(context, snapshot, expiresAt.toLong())
-        }
-      }
+      WidgetSnapshotWriteQueue.submit(context, snapshot, expiresAt.toLong())
     }
 
     // This read stays a synchronous `Function` too: its Promise form would change
@@ -260,21 +258,24 @@ class ActiveAgentsLiveUpdateModule : Module() {
   }
 
   /**
-   * Retire the Open record the superseded URL created and remember the URL now
-   * in the shade. Called only after the post lands: the card still on screen
-   * after a failed post carries the previous record, so cancelling it before the
-   * post succeeds would leave that card unservable.
+   * Retire the Open record the superseded URL created and stage the URL now in
+   * the shade into the single post-notify editor. Called only after the post
+   * lands: the card still on screen after a failed post carries the previous
+   * record, so cancelling it before the post succeeds would leave that card
+   * unservable.
    */
-  private fun commitOpenUrl(previousUrl: String?, openUrl: String) {
+  private fun commitOpenUrl(
+    state: SharedPreferences.Editor,
+    previousUrl: String?,
+    openUrl: String
+  ) {
     if (previousUrl == openUrl) {
       return
     }
     if (previousUrl != null) {
       cancelOpenIntent(previousUrl)
     }
-    check(notificationState.edit().putString(OPEN_URL, openUrl).commit()) {
-      "Cannot persist the active agents open URL"
-    }
+    state.putString(OPEN_URL, openUrl)
   }
 
   /**
@@ -418,9 +419,10 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // post leaves the previous card in the shade, so the flag must keep
     // describing it rather than the timeout this call could not arm.
     val previousHasTimeout = notificationState.getBoolean(HAS_TIMEOUT, false)
+    val timeoutFlagWritten = timeoutMs > 0 && !previousHasTimeout
 
     // Commit before arming a timeout so process exit cannot lose cancellation state.
-    if (timeoutMs > 0) {
+    if (timeoutFlagWritten) {
       check(notificationState.edit().putBoolean(HAS_TIMEOUT, true).commit()) {
         "Cannot persist the active agents notification timeout"
       }
@@ -488,14 +490,64 @@ class ActiveAgentsLiveUpdateModule : Module() {
       // Restore the timeout flag with the marker.
       if (previousChannelId != channelId || clearsOnTimeoutChange) {
         notificationState.edit().remove(POSTED_CHANNEL).remove(HAS_TIMEOUT).apply()
-      } else {
+      } else if (timeoutFlagWritten) {
         notificationState.edit().putBoolean(HAS_TIMEOUT, previousHasTimeout).apply()
       }
       throw error
     }
+    val approveBound = offersApprove && approveSessionId != null && approvePermissionId != null
+    val openChanged = previousOpenUrl != openUrl
+    val channelChanged = previousChannelId != channelId
+    val approveSessionChanged = if (approveBound) {
+      previousApproveSessionId != approveSessionId
+    } else {
+      previousApproveSessionId != null
+    }
+    val approvePermissionChanged = if (approveBound) {
+      previousApprovePermissionId != approvePermissionId
+    } else {
+      previousApprovePermissionId != null
+    }
+    val persistedHasTimeout = if (timeoutFlagWritten) true else previousHasTimeout
+    val hasTimeoutChanged = persistedHasTimeout != (timeoutMs > 0)
+    val stateChanged =
+      openChanged ||
+        channelChanged ||
+        approveSessionChanged ||
+        approvePermissionChanged ||
+        hasTimeoutChanged
+
     // The post landed: retire the superseded Open record and remember the new
     // URL, so the card in the shade and `OPEN_URL` describe the same record.
-    commitOpenUrl(previousOpenUrl, openUrl)
+    // Mirror the posted channel and Approve binding so a later post and dismiss
+    // can tell whether the card moves and which record it shows. Every changed
+    // field shares one commit, and an unchanged post performs none at all.
+    if (stateChanged) {
+      val state = notificationState.edit()
+      commitOpenUrl(state, previousOpenUrl, openUrl)
+      if (channelChanged) {
+        state.putString(POSTED_CHANNEL, channelId)
+      }
+      if (approveBound) {
+        if (approveSessionChanged) {
+          state.putString(APPROVE_SESSION_ID, approveSessionId)
+        }
+        if (approvePermissionChanged) {
+          state.putString(APPROVE_PERMISSION_ID, approvePermissionId)
+        }
+      } else {
+        if (approveSessionChanged) {
+          state.remove(APPROVE_SESSION_ID)
+        }
+        if (approvePermissionChanged) {
+          state.remove(APPROVE_PERMISSION_ID)
+        }
+      }
+      if (hasTimeoutChanged) {
+        state.putBoolean(HAS_TIMEOUT, timeoutMs > 0)
+      }
+      check(state.commit()) { "Cannot persist the active agents notification channel" }
+    }
     // Retire a superseded Approve record only now that the new card is in the
     // shade; a failed post above leaves the previous card's record intact.
     if (
@@ -513,21 +565,6 @@ class ActiveAgentsLiveUpdateModule : Module() {
         previousApprovePermissionId
       )
     }
-    // Mirror the posted channel so the next post can tell whether the card moves.
-    // Commit, like the timeout flag: the shade card survives a process exit, so
-    // the mirror that describes it must too. The Approve binding is stored with
-    // it so dismiss can retire the record the card actually shows.
-    val state = notificationState.edit().putString(POSTED_CHANNEL, channelId)
-    if (offersApprove && approveSessionId != null && approvePermissionId != null) {
-      state.putString(APPROVE_SESSION_ID, approveSessionId)
-      state.putString(APPROVE_PERMISSION_ID, approvePermissionId)
-    } else {
-      state.remove(APPROVE_SESSION_ID).remove(APPROVE_PERMISSION_ID)
-    }
-    if (timeoutMs <= 0) {
-      state.putBoolean(HAS_TIMEOUT, false)
-    }
-    check(state.commit()) { "Cannot persist the active agents notification channel" }
   }
 
   private fun dismiss() {
@@ -574,6 +611,60 @@ class ActiveAgentsLiveUpdateModule : Module() {
     const val NEEDS_INPUT_CHANNEL_ID = "needs-input"
     const val APPROVE_REQUEST_CODE = 1003
     const val NEW_AGENT_REQUEST_CODE = 1004
+  }
+}
+
+/**
+ * Process-wide latest-state coalescer for widget snapshot durable writes.
+ *
+ * A burst of `setWidgetSnapshot` calls on the JS thread only keeps the newest
+ * snapshot pending, and at most one drain task is scheduled on the shared
+ * `DurableWrites.queue`. The drain clears the scheduled flag atomically with
+ * observing an empty slot, so an update arriving concurrently with the final
+ * check schedules a new task instead of being lost. The object is top-level
+ * rather than per module instance so a reloaded module shares the same state.
+ */
+internal object WidgetSnapshotWriteQueue {
+  private data class PendingSnapshot(
+    val context: Context,
+    val snapshot: String,
+    val expiresAt: Long
+  )
+
+  private var pending: PendingSnapshot? = null
+  private var scheduled = false
+
+  @Synchronized
+  fun submit(context: Context, snapshot: String, expiresAt: Long) {
+    pending = PendingSnapshot(context, snapshot, expiresAt)
+    if (scheduled) {
+      return
+    }
+    scheduled = true
+    DurableWrites.queue.execute { drain() }
+  }
+
+  @Synchronized
+  private fun takePending(): PendingSnapshot? {
+    val item = pending
+    pending = null
+    if (item == null) {
+      scheduled = false
+    }
+    return item
+  }
+
+  private fun drain() {
+    while (true) {
+      val next = takePending() ?: return
+      DurableWrites.durable {
+        ActiveAgentsDeadlineReceiver.setWidgetSnapshot(
+          next.context,
+          next.snapshot,
+          next.expiresAt
+        )
+      }
+    }
   }
 }
 

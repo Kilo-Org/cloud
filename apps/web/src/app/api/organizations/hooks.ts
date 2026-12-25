@@ -244,10 +244,18 @@ export function useSetChildMemberships() {
 
 export function useUpdateOrganizationName() {
   const trpc = useTRPC();
-  const onSuccess = useInvalidateOrganizationAndMembers();
+  const invalidateOrganizationAndMembers = useInvalidateOrganizationAndMembers();
+  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.update.mutationOptions({
-      onSuccess,
+      onSuccess: (result, variables) => {
+        invalidateOrganizationAndMembers(result, variables);
+        void queryClient.invalidateQueries({
+          queryKey: trpc.githubApps.listOrganizationInstallations.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
+      },
     })
   );
 }
@@ -268,6 +276,7 @@ const useInvalidateOrganizationDataAndDefaults = () => {
   return function (_: unknown, { organizationId }: { organizationId: Organization['id'] }) {
     void queryClient.invalidateQueries({ queryKey: trpc.organizations.pathKey() });
     void queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] });
+    void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
     // Reset, because invalidating keeps a first request that is still reading the old settings.
     void queryClient.resetQueries({
       queryKey: trpc.autoRouting.getClassifierBlock.pathKey(),
@@ -413,9 +422,13 @@ export function useUpdateKiloEncrypt() {
 export function useUpdateGitHubEgressEnabled() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
+  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.admin.updateGitHubEgressEnabled.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_, { organizationId }) => {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.githubApps.listOrganizationInstallations.queryKey({ organizationId }),
+        });
         void invalidate();
       },
     })
@@ -469,8 +482,16 @@ export function useUpdateOrganizationBrowserControl() {
 
   return useMutation(
     trpc.organizations.settings.updateBrowserControl.mutationOptions({
-      onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: trpc.organizations.pathKey() });
+      onSuccess: ({ browserControl, browserAllowedOrigins }, { organizationId }) => {
+        const key = trpc.organizations.withMembers.queryKey({ organizationId });
+        queryClient.setQueryData(key, org =>
+          org
+            ? {
+                ...org,
+                settings: { ...org.settings, browserControl, browserAllowedOrigins },
+              }
+            : org
+        );
       },
     })
   );
@@ -706,7 +727,12 @@ export function useOrganizationProvidersAndModelsSummary(
   return useQuery(
     trpc.organizations.settings.getProvidersAndModelsSummary.queryOptions(
       { organizationId },
-      options
+      {
+        ...options,
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
     )
   );
 }

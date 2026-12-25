@@ -80,6 +80,18 @@ function isRetryableResponse(response: Response, method: string): boolean {
   return false;
 }
 
+/**
+ * Builds the adapter error for a failed provider response, deriving retryability from the same
+ * method-aware policy that `fetchWithRetry` applies.
+ */
+export function remoteApiErrorFromResponse(
+  message: string,
+  response: Response,
+  method: string
+): RemoteApiError {
+  return new RemoteApiError(message, response.status, isRetryableResponse(response, method));
+}
+
 function bodyTooLarge(response: Response): RemoteApiError {
   return new RemoteApiError(
     `Provider response exceeded ${String(MAX_JSON_BODY_BYTES)} bytes`,

@@ -45,6 +45,7 @@
     "./integrations-errors": "./src/integrations-errors.ts",
     "./home-widget": "./src/home-widget.ts",
     "./display-text": "./src/display-text.ts",
+    "./inference-provider-names": "./src/inference-provider-names.ts",
     "./git-url-project": "./src/git-url-project.ts",
     "./percent-encoded-segments": "./src/percent-encoded-segments.ts",
     "./tool-detail": "./src/tool-detail/index.ts",

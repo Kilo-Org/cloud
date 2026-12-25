@@ -1,20 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { GranularitySchema, MetricSchema } from '@/routers/usage-analytics-schemas';
+import { VALID_USAGE_VIEWS, type UsageView } from './types';
 import {
-  parseAccountFilter,
-  parseCostSource,
-  VALID_PERIODS,
-  VALID_USAGE_VIEWS,
-  type PeriodOption,
-  type UsageView,
-} from './types';
-import {
-  deserializeFiltersFromParams,
-  isValidDimension,
   parseDashboardStateFromParams,
   resolveDefaultOrgScope,
-  resolveOrgScopeFromParams,
   serializeFiltersToParams,
   serializeOrgScopeParam,
   type DashboardState,
@@ -35,7 +24,14 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
 } {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const defaultPeriod = defaultState?.period;
+  const defaultGranularity = defaultState?.granularity;
+  const defaultCostSource = defaultState?.costSource;
+  const defaultChartMetric = defaultState?.chartMetric;
+  const defaultGroupBy = defaultState?.groupBy;
+  const defaultPersonalView = defaultState?.personalView;
   const defaultOrgScope = resolveDefaultOrgScope(defaultState);
+  const defaultUsageView = defaultState?.usageView;
   const [state, setStateInternal] = useState<DashboardState>(() =>
     parseDashboardStateFromParams(new URLSearchParams(searchParams.toString()), defaultState)
   );
@@ -75,43 +71,21 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
   // `syncDirection` to avoid bouncing — only apply URL changes that came
   // from genuine navigation, not from our own `router.replace`.
   useEffect(() => {
+    const callerDefaults: Partial<DashboardState> = {
+      period: defaultPeriod,
+      granularity: defaultGranularity,
+      costSource: defaultCostSource,
+      chartMetric: defaultChartMetric,
+      groupBy: defaultGroupBy,
+      personalView: defaultPersonalView,
+      orgScope: defaultOrgScope,
+      usageView: defaultUsageView,
+    };
+
     const onPopState = () => {
       syncDirection.current = 'ignore';
       const params = new URLSearchParams(window.location.search);
-
-      const period = VALID_PERIODS.includes(params.get('period') as PeriodOption)
-        ? (params.get('period') as PeriodOption)
-        : state.period;
-      const parsedGranularity = GranularitySchema.safeParse(params.get('granularity'));
-      const granularity = parsedGranularity.success ? parsedGranularity.data : state.granularity;
-      const costSource = parseCostSource(params.get('costSource'));
-      const parsedMetric = MetricSchema.safeParse(params.get('metric'));
-      const chartMetric = parsedMetric.success ? parsedMetric.data : state.chartMetric;
-      const groupByRaw = params.get('group');
-      const groupBy =
-        groupByRaw === 'none' || isValidDimension(groupByRaw ?? '')
-          ? (groupByRaw as DashboardState['groupBy'])
-          : state.groupBy;
-      const personalView = params.get('personalView') ?? state.personalView;
-      const orgScope = resolveOrgScopeFromParams(params, defaultOrgScope);
-      const usageViewRaw = params.get('view');
-      const usageView = VALID_USAGE_VIEWS.includes(usageViewRaw as UsageView)
-        ? (usageViewRaw as UsageView)
-        : 'overview';
-      const filters = deserializeFiltersFromParams(params);
-
-      const restoredState: DashboardState = {
-        period,
-        granularity,
-        costSource,
-        chartMetric,
-        filters,
-        accountFilter: parseAccountFilter(params.get('accounts')),
-        groupBy,
-        personalView,
-        orgScope,
-        usageView,
-      };
+      const restoredState = parseDashboardStateFromParams(params, callerDefaults);
       // Keep the last-synced snapshot aligned with the URL restored by
       // popstate even though the sync effect returns early under `'ignore'`;
       // otherwise re-selecting the pre-popstate state would look like a no-op.
@@ -128,15 +102,14 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [
+    defaultPeriod,
+    defaultGranularity,
+    defaultCostSource,
+    defaultChartMetric,
+    defaultGroupBy,
+    defaultPersonalView,
     defaultOrgScope,
-    state.period,
-    state.granularity,
-    state.costSource,
-    state.chartMetric,
-    state.groupBy,
-    state.personalView,
-    state.orgScope,
-    state.usageView,
+    defaultUsageView,
   ]);
 
   // Sync state to URL parameters when state changes

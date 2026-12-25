@@ -105,7 +105,7 @@ function actionUrl(finding: {
 }
 
 function manageNotificationsUrl(finding: {
-  kind: 'new_finding' | 'sla_warning' | 'sla_breach';
+  kind: SecurityFindingNotificationKind;
   ownedByOrganizationId: string | null;
   ownedByUserId: string | null;
 }): string {
@@ -207,7 +207,7 @@ function currentConfig(row: {
 
 function isNotificationStillEligible(
   row: {
-    kind: 'new_finding' | 'sla_warning' | 'sla_breach';
+    kind: SecurityFindingNotificationKind;
     findingStatus: string;
     severity: string;
     slaDueAt: string | null;

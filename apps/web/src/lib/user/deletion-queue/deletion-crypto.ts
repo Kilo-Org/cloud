@@ -1,5 +1,6 @@
 import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
 export class DeletionCryptoError extends Error {
   constructor(message: string) {
@@ -19,8 +20,10 @@ async function encryptionKey(): Promise<string> {
 }
 
 export async function encryptDeletionResourceIds(ids: readonly string[]): Promise<string> {
-  if (ids.length === 0 || ids.length > 10) {
-    throw new DeletionCryptoError('Deletion effect checkpoints may encrypt 1-10 resource IDs');
+  if (ids.length === 0 || ids.length > USER_DELETION_RESOURCE_BATCH_SIZE) {
+    throw new DeletionCryptoError(
+      `Deletion effect checkpoints may encrypt 1-${USER_DELETION_RESOURCE_BATCH_SIZE} resource IDs`
+    );
   }
   return encryptWithSymmetricKey(JSON.stringify(ids), await encryptionKey());
 }
@@ -40,7 +43,7 @@ export async function decryptDeletionResourceIds(ciphertext: string): Promise<st
   if (
     !Array.isArray(parsed) ||
     parsed.length === 0 ||
-    parsed.length > 10 ||
+    parsed.length > USER_DELETION_RESOURCE_BATCH_SIZE ||
     parsed.some(value => typeof value !== 'string' || value.length === 0)
   ) {
     throw new DeletionCryptoError('Encrypted deletion resource IDs are malformed');

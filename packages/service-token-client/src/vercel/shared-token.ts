@@ -82,6 +82,7 @@ import {
   isVercelCustomEnvironment,
   isVercelExchangedFunctionToken,
 } from '@kilocode/sts-contracts';
+import { DENIED_RECHECK_MS } from '../client';
 
 /** The part of `getCache()` from `@vercel/functions` this uses. */
 export type SharedCache = {
@@ -100,7 +101,7 @@ export type Exchange = (
 export type ExchangeAttempt =
   | { kind: 'token'; token: string }
   | { kind: 'rate_limited' }
-  | { kind: 'failed'; detail: string };
+  | { kind: 'failed'; detail: string; status?: number };
 
 export type SharedTokenSettings = {
   jitterMs: number;
@@ -124,7 +125,7 @@ export const DEFAULT_SETTINGS: SharedTokenSettings = {
   pollMaxMs: 800,
   exchangeRetryMs: 20_000,
   deadlineMs: 20_000,
-  refusedTtlSeconds: 60,
+  refusedTtlSeconds: DENIED_RECHECK_MS / 1_000,
 };
 
 export type TokenSource = 'memory' | 'cache' | 'cache_after_jitter' | 'exchanged' | 'poll';

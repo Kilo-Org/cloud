@@ -1221,6 +1221,7 @@
       "replied": "Válasz elküldve",
       "empty": "Írj egy választ, majd küldd el.",
       "failed": "Nem sikerült válaszolni. Koppints újra az újrapróbálkozáshoz.",
+      "locked": "Nyisd meg a Kilo alkalmazást a feloldáshoz és a válaszadáshoz.",
       "unavailable": "Ez a kérelem már nem várakozik."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Elveted ezt az áttekintést?",
       "discardReviewMessage": "A megjegyzéseid elvesznek.",
       "readOnlyReason": "Ehhez a munkamenethez nem tartozik Cloud Agent, ezért az áttekintési megjegyzések ki vannak kapcsolva.",
-      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést."
+      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést.",
+      "commentVerifying": "A megjegyzés ellenőrzése a legfrissebb változtatásokkal összevetve…",
+      "commentUnapplied": "Ez a megjegyzés már nem egyezik a legfrissebb változtatásokkal. Távolítsd el vagy frissítsd küldés előtt.",
+      "commentUnverified": "Nem sikerült ellenőrizni ezt a megjegyzést a legfrissebb változtatásokkal összevetve.",
+      "commentsNotApplied": "Küldés előtt távolítsd el vagy frissítsd a legfrissebb változtatásokkal már nem egyező megjegyzéseket.",
+      "commentsUnverified": "Nem sikerült minden megjegyzést ellenőrizni a legfrissebb változtatásokkal összevetve. Próbáld újra küldés előtt."
     },
     "autoApprove": {
       "title": "Automatikus jóváhagyás",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Nem sikerült csatlakozni a Google Play-hez. Ellenőrizd a kapcsolatot, és próbáld újra.",
     "productsUnavailablePlay": "A Google Play termékek nem érhetők el",
     "purchaseDifferentAccountPlay": "Ez a Google Play-vásárlás nincs összekapcsolva a Kilo-fiókoddal. Jelentkezz be a vásárlásra használt Google-fiókba, majd próbáld újra.",
-    "purchaseMissingPurchaseToken": "A Google Play-vásárlás nem tartalmazott vásárlási tokent."
+    "purchaseMissingPurchaseToken": "A Google Play-vásárlás nem tartalmazott vásárlási tokent.",
+    "shareReferral": "Ajánlás megosztása"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "A parancs több kimenetet generált, mint amennyit az alkalmazás memóriája képes tárolni. Irányítsa át a kimenetet egy fájlba, vagy szűkítse a parancs hatókörét",
       "bindTaken": "Ezt a címet már egy másik továbbítás használja ezen a gazdagépen.",
       "invalidPort": "1 és 65535 közötti portot használj",
+      "invalidCharacters": "Ez a mező olyan karaktereket tartalmaz, amelyek nem használhatók.",
       "jumpCycle": "Az a gazdagép már ezen a gazdagépen keresztül ugrik."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Feltöltés",
       "fromFiles": "Fájlok kiválasztása",
       "fromPhotos": "Fotók kiválasztása",
+      "invalidFileName": "Érvénytelen fájlnév.",
       "pickFailed": "A kiválasztót nem sikerült megnyitni.",
       "share": "Fájl megosztása",
       "shareFailed": "A fájlt nem sikerült megosztani.",

@@ -1,6 +1,4 @@
 import { beforeAll, describe, expect, it, jest } from '@jest/globals';
-import { TRPCError } from '@trpc/server';
-import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
   type KiloSdkMessageHistory,
   type KiloSdkMessageHistoryPage,
@@ -303,22 +301,26 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
     expect(fixture.personal).not.toHaveBeenCalled();
   });
 
-  it('keeps the initial page when an older page fails the wire schema', async () => {
+  it('returns the initial page with its nextCursor in a single request', async () => {
     const fixture = client();
     mockCaptureException.mockClear();
     const first = { ...page, nextCursor: 'older' };
-    fixture.personal
-      .mockResolvedValueOnce(first)
-      .mockResolvedValueOnce({ ...page, updateCursor: 'wrong' });
-    await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
-      first
-    );
-    expect(fixture.personal).toHaveBeenCalledTimes(2);
+    fixture.personal.mockResolvedValue(first);
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
+        first
+      );
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it.each(['v1', 'v2'] as const)(
-    'loads through two user messages across %s pages and preserves the initial stream cursor',
+    'returns the first %s page without chaining cursor requests when it has fewer than two user turns',
     async version => {
       const fixture = client();
       const source =
@@ -337,56 +339,46 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
           ? { info: { id, role }, parts: [] }
           : { message: { id, type: role, time: { created: 1 } } };
       const latest = message('msg_latest', 'assistant');
-      const lastUser = message('msg_user_2', 'user');
-      const previousUser = message('msg_user_1', 'user');
-      fixture.personal
-        .mockResolvedValueOnce({ ...page, source, messages: [latest], nextCursor: 'one' })
-        .mockResolvedValueOnce({
-          ...page,
-          source,
-          messages: [lastUser],
-          nextCursor: 'two',
-          updateCursor: 43,
-          omittedItemCount: 1,
-        })
-        .mockResolvedValueOnce({
-          ...page,
-          source,
-          messages: [previousUser],
-          nextCursor: 'three',
-          updateCursor: 44,
-        });
-
-      const result = await fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {});
-      expect(result).toMatchObject({
-        messages: [previousUser, lastUser, latest],
-        nextCursor: 'three',
-        updateCursor: 42,
+      const first = {
+        ...page,
+        source,
+        messages: [latest],
+        nextCursor: 'one',
         omittedItemCount: 1,
-      });
-      expect(fixture.personal).toHaveBeenCalledTimes(3);
-      expect(fixture.personal.mock.calls.slice(1).map(([input]) => input)).toEqual([
-        { sessionId, toolDisplay: 'preview', cursor: 'one', limit: undefined },
-        { sessionId, toolDisplay: 'preview', cursor: 'two', limit: undefined },
+      };
+      fixture.personal.mockResolvedValue(first);
+
+      await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
+        first
+      );
+      expect(fixture.personal.mock.calls).toEqual([
+        [{ sessionId, toolDisplay: 'preview', limit: 100 }, unbatched],
       ]);
     }
   );
 
-  it('preserves organization and child scope on every turn-loading request', async () => {
+  it('preserves organization and child scope on the initial request with a nextCursor', async () => {
     const fixture = client();
     const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
-    fixture.organization
-      .mockResolvedValueOnce({ ...page, info: { id: childId }, nextCursor: 'older' })
-      .mockResolvedValueOnce({ ...page, info: { id: childId } });
-    await fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {
-      organizationId: 'org-1',
-      kiloSessionId: childId,
-    });
-    expect(fixture.organization).toHaveBeenCalledTimes(2);
-    for (const [input, options] of fixture.organization.mock.calls) {
-      expect(input).toMatchObject({ sessionId, kiloSessionId: childId, organizationId: 'org-1' });
-      expect(options).toEqual(unbatched);
-    }
+    const first = { ...page, info: { id: childId }, nextCursor: 'older' };
+    fixture.organization.mockResolvedValue(first);
+    await expect(
+      fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {
+        organizationId: 'org-1',
+        kiloSessionId: childId,
+      })
+    ).resolves.toEqual(first);
+    expect(fixture.organization).toHaveBeenCalledTimes(1);
+    expect(fixture.organization).toHaveBeenCalledWith(
+      {
+        sessionId,
+        kiloSessionId: childId,
+        organizationId: 'org-1',
+        toolDisplay: 'preview',
+        limit: 100,
+      },
+      unbatched
+    );
     expect(fixture.personal).not.toHaveBeenCalled();
   });
 
@@ -444,25 +436,23 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
     expect(fixture.personal).toHaveBeenCalledTimes(1);
   });
 
-  it('counts duplicate user IDs once and still serializes when continuation is needed', async () => {
+  it('returns duplicate user messages in the first page without chaining cursors', async () => {
     const fixture = client();
     const first = {
       ...page,
       messages: [storedMessage({ id: 'msg_user_1' }), storedMessage({ id: 'msg_user_1' })],
       nextCursor: 'older',
     };
-    fixture.personal
-      .mockResolvedValueOnce(first)
-      .mockResolvedValueOnce({ ...page, messages: [storedMessage({ id: 'msg_user_2' })] });
+    fixture.personal.mockResolvedValue(first);
     const stringify = jest.spyOn(JSON, 'stringify');
     try {
       const result = await fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {});
-      expect(stringify).toHaveBeenCalled();
-      expect(result).toMatchObject({ nextCursor: null });
+      expect(stringify).not.toHaveBeenCalled();
+      expect(result).toEqual(first);
     } finally {
       stringify.mockRestore();
     }
-    expect(fixture.personal).toHaveBeenCalledTimes(2);
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
   });
 
   it('does not merge history from another session', async () => {
@@ -476,32 +466,28 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
     );
   });
 
-  it('bounds initial turn loading to five pages even without user messages', async () => {
+  it('returns the initial page once even without user messages', async () => {
     const fixture = client();
-    fixture.personal.mockImplementation(async input => ({
-      ...page,
-      nextCursor: `${input.cursor ?? 'start'}-older`,
-    }));
+    const first = { ...page, nextCursor: 'start-older' };
+    fixture.personal.mockResolvedValue(first);
     const result = await fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {});
-    expect(fixture.personal).toHaveBeenCalledTimes(5);
-    expect(successPage(result).nextCursor).toBe('start-older-older-older-older-older');
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
+    expect(successPage(result).nextCursor).toBe('start-older');
   });
 
-  it('keeps a usable partial page and retry cursor when an additional read fails', async () => {
+  it('keeps a usable partial page and retry cursor without reading again', async () => {
     const fixture = client();
     const first = { ...page, nextCursor: 'retry-here' };
-    const failure = new Error('Unavailable');
     mockCaptureException.mockClear();
-    fixture.personal.mockResolvedValueOnce(first).mockRejectedValueOnce(failure);
+    fixture.personal.mockResolvedValue(first);
     await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
       first
     );
-    expect(fixture.personal).toHaveBeenCalledTimes(2);
-    expect(mockCaptureException).toHaveBeenCalledTimes(1);
-    expect(mockCaptureException).toHaveBeenCalledWith(failure, expect.anything());
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it('keeps the initial page within the SDK retained-message window', async () => {
+  it('returns an initial page of any size without loading additional history', async () => {
     const fixture = client();
     const messages = (prefix: string, count: number) =>
       Array.from({ length: count }, (_, index) => ({
@@ -509,18 +495,14 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
         parts: [],
       }));
     const first = { ...page, messages: messages('newer', 160), nextCursor: 'one' };
-    const second = { ...page, messages: messages('middle', 30), nextCursor: 'two' };
-    fixture.personal
-      .mockResolvedValueOnce(first)
-      .mockResolvedValueOnce(second)
-      .mockResolvedValueOnce({ ...page, messages: messages('older', 11), nextCursor: 'three' });
+    fixture.personal.mockResolvedValue(first);
     const result = successPage(await fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {}));
-    expect(result.messages).toHaveLength(190);
-    expect(result.nextCursor).toBe('two');
-    expect(fixture.personal).toHaveBeenCalledTimes(3);
+    expect(result.messages).toHaveLength(160);
+    expect(result.nextCursor).toBe('one');
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
   });
 
-  it('counts v2 synthetic prompts as user turns', async () => {
+  it('returns a v2 synthetic prompt page with its nextCursor in one request', async () => {
     const fixture = client();
     const source = {
       version: 'v2',
@@ -533,72 +515,58 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
     const message = (id: string, type: 'user' | 'synthetic') => ({
       message: { id, type, time: { created: 1 } },
     });
-    fixture.personal
-      .mockResolvedValueOnce({
-        ...page,
-        source,
-        messages: [message('msg_synthetic', 'synthetic')],
-        nextCursor: 'one',
-      })
-      .mockResolvedValueOnce({
-        ...page,
-        source,
-        messages: [message('msg_user', 'user')],
-        nextCursor: 'two',
-      });
+    const first = {
+      ...page,
+      source,
+      messages: [message('msg_synthetic', 'synthetic')],
+      nextCursor: 'one',
+    };
+    fixture.personal.mockResolvedValue(first);
     const result = successPage(await fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {}));
-    expect(result.nextCursor).toBe('two');
-    expect(fixture.personal).toHaveBeenCalledTimes(2);
+    expect(result).toEqual(first);
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the current cursor when additional history exceeds the byte budget', async () => {
+  it('returns a large initial page without a byte-budget continuation read', async () => {
     const fixture = client();
     const first = { ...page, nextCursor: 'large' };
-    fixture.personal.mockResolvedValueOnce(first).mockResolvedValueOnce({
-      ...page,
-      messages: [{ info: {}, parts: [{ text: 'x'.repeat(4 * 1024 * 1024) }] }],
-    });
+    fixture.personal.mockResolvedValue(first);
     await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
       first
     );
-    expect(fixture.personal).toHaveBeenCalledTimes(2);
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
   });
 
-  it('stops repeated cursors without duplicating the returned messages', async () => {
+  it('returns a repeated-cursor first page without reading again', async () => {
     const fixture = client();
     const first = { ...page, messages: [storedMessage()], nextCursor: 'same' };
     fixture.personal.mockResolvedValue(first);
     await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
       first
     );
-    expect(fixture.personal).toHaveBeenCalledTimes(2);
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('fetchWebSessionSnapshotPage', () => {
-  it.each([
-    { label: 'typed timeout', cause: new ServiceFetchTimeoutError(8_000), capture: false },
-    { label: 'unexpected failure', cause: new Error('Unexpected history error'), capture: true },
-  ])('retains the first page after a continuation $label', async ({ cause, capture }) => {
-    const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE', cause });
+  it('returns the first page with its nextCursor in a single request', async () => {
     const history = historyPage({ messages: [storedMessage()], nextCursor: 'older' });
     const query = jest
       .fn<SessionPageTrpcClient['cliSessionsV2']['getSessionMessagesPage']['query']>()
-      .mockResolvedValueOnce({ kiloSessionId: 'ses_123', history })
-      .mockRejectedValueOnce(error);
+      .mockResolvedValue({ kiloSessionId: 'ses_123', history });
     mockCaptureException.mockClear();
-
-    await expect(
-      fetchWebSessionSnapshotPage(createClient(query), kiloSessionId('ses_123'), {})
-    ).resolves.toEqual({ kind: 'success', info: { id: 'ses_123' }, ...history });
-    expect(query).toHaveBeenCalledTimes(2);
-    expect(query).toHaveBeenLastCalledWith({ session_id: 'ses_123', cursor: 'older' }, unbatched);
-    expect(mockCaptureException).toHaveBeenCalledTimes(capture ? 1 : 0);
-    if (capture) {
-      expect(mockCaptureException).toHaveBeenCalledWith(error, {
-        tags: { source: 'initial-history-continuation' },
-      });
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      await expect(
+        fetchWebSessionSnapshotPage(createClient(query), kiloSessionId('ses_123'), {})
+      ).resolves.toEqual({ kind: 'success', info: { id: 'ses_123' }, ...history });
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
     }
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith({ session_id: 'ses_123', limit: 20 }, unbatched);
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('stops scanning the first page once two distinct user turns are found', async () => {
@@ -629,31 +597,28 @@ describe('fetchWebSessionSnapshotPage', () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
-  it('loads two recent user turns for CLI history without advancing the initial watermark', async () => {
+  it('returns the first CLI history page without advancing the initial watermark', async () => {
     const latest = storedMessage({ id: 'user-2' });
-    const previous = storedMessage({ id: 'user-1' });
-    const query =
-      jest.fn<SessionPageTrpcClient['cliSessionsV2']['getSessionMessagesPage']['query']>();
-    query
-      .mockResolvedValueOnce({
+    const query = jest
+      .fn<SessionPageTrpcClient['cliSessionsV2']['getSessionMessagesPage']['query']>()
+      .mockResolvedValue({
         kiloSessionId: 'ses_123',
-        history: historyPage({ messages: [latest], nextCursor: 'older' }),
+        history: historyPage({
+          messages: [latest],
+          nextCursor: 'older',
+          omittedItemCount: 1,
+        }),
         watermarkEventId: 42,
-      })
-      .mockResolvedValueOnce({
-        kiloSessionId: 'ses_123',
-        history: historyPage({ messages: [previous], nextCursor: 'earlier', omittedItemCount: 1 }),
-        watermarkEventId: 43,
       });
     await expect(
       fetchWebSessionSnapshotPage(createClient(query), kiloSessionId('ses_123'), {})
     ).resolves.toMatchObject({
-      messages: [previous, latest],
-      nextCursor: 'earlier',
+      messages: [latest],
+      nextCursor: 'older',
       omittedItemCount: 1,
       watermarkEventId: 42,
     });
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(1);
   });
 
   it('forwards the abort signal and stops loading continuation pages once aborted', async () => {

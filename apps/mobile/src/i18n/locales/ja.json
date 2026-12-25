@@ -657,6 +657,7 @@
       "replied": "返信を送信しました",
       "empty": "回答を入力してから送信してください。",
       "failed": "回答できませんでした。もう一度タップして再試行してください。",
+      "locked": "Kiloを開いてロックを解除し、回答してください。",
       "unavailable": "このリクエストは待機中ではなくなりました。"
     }
   },
@@ -2438,7 +2439,12 @@
       "discardReviewTitle": "このレビューを破棄しますか？",
       "discardReviewMessage": "コメントは失われます。",
       "readOnlyReason": "このセッションには Cloud Agent がないため、レビューコメントは無効です。",
-      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。"
+      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。",
+      "commentVerifying": "このコメントを最新の差分と照合しています…",
+      "commentUnapplied": "このコメントは最新の差分と一致しなくなりました。送信する前に削除するか更新してください。",
+      "commentUnverified": "このコメントを最新の差分と照合できませんでした。",
+      "commentsNotApplied": "最新の差分と一致しなくなったコメントは、送信する前に削除するか更新してください。",
+      "commentsUnverified": "すべてのコメントを最新の差分と照合できませんでした。送信する前に再試行してください。"
     },
     "autoApprove": {
       "title": "自動承認",
@@ -2696,7 +2702,8 @@
     "couldNotConnectToPlay": "Google Playに接続できませんでした。接続を確認して、もう一度お試しください。",
     "productsUnavailablePlay": "Google Play製品を利用できません",
     "purchaseDifferentAccountPlay": "このGoogle Play購入はKiloアカウントにリンクされていません。購入に使用したGoogle Accountにサインインして、もう一度お試しください。",
-    "purchaseMissingPurchaseToken": "Google Playの購入に購入トークンが含まれていませんでした。"
+    "purchaseMissingPurchaseToken": "Google Playの購入に購入トークンが含まれていませんでした。",
+    "shareReferral": "紹介を共有"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5267,6 +5274,7 @@
       "outputLimit": "コマンドの出力がアプリのメモリ上限を超えました。出力をファイルにリダイレクトするか、コマンドの対象を絞り込んでください",
       "bindTaken": "その待ち受けアドレスはすでにこのホストの別の転送で使用されています。",
       "invalidPort": "1〜65535のポートを指定してください",
+      "invalidCharacters": "このフィールドには使用できない文字が含まれています。",
       "jumpCycle": "そのホストはすでにこのホストを経由しています。"
     },
     "import": {
@@ -5492,6 +5500,7 @@
       "upload": "アップロード",
       "fromFiles": "ファイルを選択",
       "fromPhotos": "写真を選択",
+      "invalidFileName": "ファイル名が無効です。",
       "pickFailed": "選択画面を開けませんでした。",
       "share": "ファイルを共有",
       "shareFailed": "ファイルを共有できませんでした。",

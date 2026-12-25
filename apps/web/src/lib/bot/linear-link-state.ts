@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
+import { OAUTH_STATE_TTL_SECONDS } from '@/lib/integrations/oauth-state';
 
 // Signed `state` parameter for the Linear-bot account-link OAuth flow.
 //
@@ -10,8 +11,6 @@ import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 // the callback distinguish them — `verifyLinearBotLinkState` actively
 // rejects payloads that lack that literal so an install-flow state cannot
 // be misinterpreted as a bot-link state, and vice versa.
-
-const STATE_TTL_SECONDS = 10 * 60;
 
 const KIND = 'linear-bot-link';
 
@@ -49,7 +48,7 @@ export async function verifyLinearBotLinkState(
   state: string | null
 ): Promise<VerifiedLinearBotLinkState | null> {
   return await verifySignedToken(state, {
-    ttlSeconds: STATE_TTL_SECONDS,
+    ttlSeconds: OAUTH_STATE_TTL_SECONDS,
     parse: payload => {
       const result = linearBotLinkStatePayloadSchema.safeParse(payload);
       if (!result.success) return null;

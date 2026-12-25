@@ -19,18 +19,18 @@ secrets: []
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: kilo-bench-deploy
-    permissionGroups: # ids from GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups
+    permissionGroups: # keys from services/sts/src/policy/cloudflare-catalog.json
       # deploy-prod.yml deploys dashboard and ingest with one token; scriptTags + allowAllScripts
       # below scope this group to Individual Workers Editor on those two Workers only.
-      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+      - workersScriptsWrite
       # `pnpm exec wrangler d1 migrations apply kilo-bench-prod --remote` (dashboard/package.json).
-      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+      - d1Write
       # `r2_buckets` binding (`kilo-bench-prod`) in ingest/wrangler.jsonc.
-      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
+      - workersR2StorageWrite
       # routes[].zone_name in both wrangler.jsonc files; Zone Read resolves the name to a zone id.
-      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
-      - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
-    zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
+      - workersRoutesWrite
+      - zoneRead
+    zones: [kiloapps.io]
     intendedScripts: [kilo-bench-dashboard, kilo-bench-ingest]
     scriptTags:
       kilo-bench-dashboard: 'f29106504f8a4673860a1ea6483e33b6'

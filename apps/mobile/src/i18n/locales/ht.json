@@ -1221,6 +1221,7 @@
       "replied": "Repons an voye",
       "empty": "Ekri yon repons epi voye li.",
       "failed": "Pa ka reponn. Touche ankò pou eseye ankò.",
+      "locked": "Louvri Kilo pou debloke epi reponn.",
       "unavailable": "Demann sa a pa tann ankò."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Abandone revizyon sa a?",
       "discardReviewMessage": "Kòmantè ou yo ap pèdi.",
       "readOnlyReason": "Sesyon sa a pa gen Cloud Agent, kidonk kòmantè revizyon yo dezaktive.",
-      "noAgentModelReason": "Sesyon sa a pa gen agent ak modèl pou resevwa yon revizyon."
+      "noAgentModelReason": "Sesyon sa a pa gen agent ak modèl pou resevwa yon revizyon.",
+      "commentVerifying": "N ap verifye kòmantè sa a ak dènye diff la…",
+      "commentUnapplied": "Kòmantè sa a pa koresponn ak dènye diff la ankò. Retire li oswa mete l ajou anvan ou voye l.",
+      "commentUnverified": "Nou pa t ka verifye kòmantè sa a ak dènye diff la.",
+      "commentsNotApplied": "Retire oswa mete ajou kòmantè ki pa koresponn ak dènye diff la anvan ou voye.",
+      "commentsUnverified": "Nou pa t ka verifye tout kòmantè yo ak dènye diff la. Eseye ankò anvan ou voye."
     },
     "autoApprove": {
       "title": "Apwobasyon otomatik",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Pa t ka konekte ak Google Play. Tcheke koneksyon ou epi eseye ankò.",
     "productsUnavailablePlay": "Pwodui Google Play pa disponib",
     "purchaseDifferentAccountPlay": "Acha Google Play sa a pa lye ak kont Kilo ou. Konekte ak kont Google yo te itilize pou acha a, epi eseye ankò.",
-    "purchaseMissingPurchaseToken": "Acha Google Play a pa t enkli yon tokèn acha."
+    "purchaseMissingPurchaseToken": "Acha Google Play a pa t enkli yon tokèn acha.",
+    "shareReferral": "Pataje referans"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Kòmandman an pwodui plis rezilta pase sa aplikasyon an ka kenbe nan memwa. Redirije rezilta yo nan yon fichye oswa limite kòmandman an",
       "bindTaken": "Adrès sa a deja pase atravè yon lòt redireksyon sou menm ot sa a.",
       "invalidPort": "Itilize yon pò soti 1 rive 65535",
+      "invalidCharacters": "Jaden sa a gen karaktè ki pa ka itilize.",
       "jumpCycle": "Ot sa a deja pase atravè ot sa a."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Telechaje",
       "fromFiles": "Chwazi fichye",
       "fromPhotos": "Chwazi foto",
+      "invalidFileName": "Non fichye a pa valid.",
       "pickFailed": "Nou pa t ka louvri seleksyon an.",
       "share": "Pataje fichye",
       "shareFailed": "Nou pa t ka pataje fichye a.",

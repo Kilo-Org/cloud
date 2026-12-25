@@ -8,9 +8,10 @@
  */
 
 import type { OrganizationRole } from '@kilocode/app-shared/organizations';
+import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/privileged-access';
 
 export type SupportActionClass = 'support_read' | 'support_write';
-export type SupportSurface = 'trpc' | 'rest' | 'server-component';
+export type SupportSurface = AdminAccessSurface;
 
 /**
  * Provisional policy values (coordinator decisions, pending product/security
@@ -220,7 +221,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['usageAnalytics.getTable', 'billing'],
   ['usageAnalytics.getBenchmarkCharges', 'billing'],
   ['usageAnalytics.resolveOrgUsers', 'billing'],
-  ['organizations.creditTransactions'],
+  ['organizations.creditTransactions', 'billing'],
   ['organizations.creditTransactionsPage', 'billing'],
   ['organizations.getCreditBlocks'],
   ['organizations.getExpiringCredits'],
@@ -229,6 +230,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.subscription.getLatestSeatPurchaseStatus'],
   ['organizations.subscription.getBillingHistory', 'billing'],
   ['organizations.settings.listAvailableModels'],
+  ['organizations.settings.getProvidersAndModelsSummary'],
   ['organizations.auditLogs.list', 'billing'],
   ['organizations.auditLogs.getActionTypes', 'billing'],
   ['organizations.auditLogs.getSummary', 'billing'],
@@ -255,6 +257,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.securityAgent.getRepositories'],
   ['organizations.securityAgent.listFindings'],
   ['organizations.securityAgent.getFinding'],
+  ['organizations.securityAgent.getFindingStatuses'],
   ['organizations.securityAgent.getStats'],
   ['organizations.securityAgent.getDashboardStats'],
   ['organizations.securityAgent.getLastSyncTime'],

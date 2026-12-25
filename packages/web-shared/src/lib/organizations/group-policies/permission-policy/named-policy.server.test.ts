@@ -27,6 +27,7 @@ import {
   assertNamedPolicyMembersCompatible,
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
+  getNamedOrganizationPolicy,
   getNamedPolicyDiagnostics,
   getNamedPolicyV2MemberSnapshot,
   listNamedOrganizationPolicies,
@@ -266,14 +267,50 @@ describe('named organization policy storage', () => {
       expect.arrayContaining([
         expect.objectContaining({
           id: agent.result.id,
+          compatible: true,
           attachments: expect.arrayContaining([defaultScope, firstGroup, secondGroup]),
         }),
         expect.objectContaining({
           id: config.result.id,
+          compatible: true,
           attachments: expect.arrayContaining([firstGroup, secondGroup]),
         }),
       ])
     );
+    for (const policy of view.policies) {
+      expect(policy).not.toHaveProperty('document');
+    }
+    const agentDetail = await getNamedOrganizationPolicy(access, agent.result.id);
+    expect(agentDetail).toMatchObject({
+      managed: true,
+      writesEnabled: true,
+      policyRevision: view.policyRevision,
+      policy: {
+        id: agent.result.id,
+        kind: 'agent_permissions',
+        schema_version: 2,
+        compatible: true,
+        document: {
+          ...agentPermissions.document,
+          by_os: { windows: { tools: { browser_open: 'deny' } } },
+        },
+      },
+    });
+    const configDetail = await getNamedOrganizationPolicy(
+      { ...access, actor: { ...access.actor, id: billingManager } },
+      config.result.id
+    );
+    expect(configDetail).toMatchObject({
+      writesEnabled: false,
+      policy: {
+        id: config.result.id,
+        kind: 'client_configuration',
+        document: {
+          disable_auto_approve: true,
+          disable_client_byok: true,
+        },
+      },
+    });
     const renamed = await updateNamedOrganizationPolicy(access, agent.result.id, {
       name: 'Agent baseline',
     });
@@ -303,6 +340,9 @@ describe('named organization policy storage', () => {
     await expect(listNamedOrganizationPolicies(access)).resolves.toMatchObject({
       policyRevision: deleted.policyRevision,
       policies: [{ id: config.result.id }, { id: neutral.result.id }],
+    });
+    await expect(getNamedOrganizationPolicy(access, agent.result.id)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
     });
     await expect(
       db
@@ -479,8 +519,16 @@ describe('named organization policy storage', () => {
     const before = await listNamedOrganizationPolicies(access);
     const audit = await namedAudit(organizationId);
     expect(before.policies).toEqual([
-      expect.objectContaining({ id: policy.id, schema_version: 2, compatible: false }),
+      expect.objectContaining({ id: policy.id, schema_version: 2, compatible: true }),
     ]);
+    expect(before.policies[0]).not.toHaveProperty('document');
+    const invalidDetail = await getNamedOrganizationPolicy(access, policy.id);
+    expect(invalidDetail.policy).toMatchObject({
+      id: policy.id,
+      schema_version: 2,
+      compatible: false,
+    });
+    expect(invalidDetail.policy).not.toHaveProperty('document');
 
     await expect(
       updateNamedOrganizationPolicy(access, policy.id, { name: 'Renamed invalid document' })

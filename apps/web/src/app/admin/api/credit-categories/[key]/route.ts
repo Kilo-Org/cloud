@@ -21,16 +21,12 @@ import * as z from 'zod';
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_NUMBER,
-  PAGE_SIZE_OPTIONS,
+  isPageSize,
 } from '@kilocode/web-shared/types/pagination';
 
 const creditCategoryUsersQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
-  limit: z.coerce
-    .number()
-    .int()
-    .refine(limit => PAGE_SIZE_OPTIONS.some(option => option === limit))
-    .default(DEFAULT_PAGE_SIZE),
+  limit: z.coerce.number().int().refine(isPageSize).default(DEFAULT_PAGE_SIZE),
 });
 
 // An absent or empty query parameter keeps the default value.
@@ -61,10 +57,13 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid pagination parameters' }, { status: 400 });
   }
   const { page, limit } = parsedQuery.data;
-  const search = escapeLikePattern(searchParams.get('search') || '');
+  const rawSearch = (searchParams.get('search') ?? '').trim();
+  const search = rawSearch ? escapeLikePattern(rawSearch) : '';
   const sortBy = searchParams.get('sortBy') || 'created_at';
   const sortOrder = searchParams.get('sortOrder') || 'desc';
 
+  // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL): skip promo
+  // lookup, query NULL rows, and return synthetic Paid Credits metadata.
   const creditCategoryConfig =
     key === '<null:paid>' ? undefined : await getPromoCreditCategory(key);
   if (!creditCategoryConfig && key !== '<null:paid>') {
@@ -114,6 +113,7 @@ export async function GET(
       transaction_amount: credit_transactions.amount_microdollars,
       transaction_date: credit_transactions.created_at,
       credit_transaction_id: credit_transactions.id,
+      total_count: sql<number>`COUNT(*) OVER()::int`,
     })
     .from(kilocode_users)
     .innerJoin(credit_transactions, eq(kilocode_users.id, credit_transactions.kilo_user_id))
@@ -122,17 +122,31 @@ export async function GET(
     .limit(limit)
     .offset(offset);
 
-  const totalQuery = db
-    .select({ count: count() })
-    .from(kilocode_users)
-    .innerJoin(credit_transactions, eq(kilocode_users.id, credit_transactions.kilo_user_id))
-    .where(completeFilter);
+  const users = await usersQuery;
 
-  const [users, totalResult] = await Promise.all([usersQuery, totalQuery]);
-  const total = totalResult[0].count;
-  const userIds = users.map(user => user.id);
-  const paymentMethodsByUserId = await getPaymentStatusByUserIds(userIds);
-  const usersWithValidationCredits = await getUsersWithAnyFreeWelcomeCredits(userIds);
+  let total: number;
+  if (users.length > 0) {
+    total = users[0].total_count;
+  } else if (offset === 0) {
+    total = 0;
+  } else {
+    const [totalResult] = await db
+      .select({ count: count() })
+      .from(kilocode_users)
+      .innerJoin(credit_transactions, eq(kilocode_users.id, credit_transactions.kilo_user_id))
+      .where(completeFilter);
+    total = totalResult.count;
+  }
+
+  const userIds = [...new Set(users.map(user => user.id))];
+  let paymentMethodsByUserId: Awaited<ReturnType<typeof getPaymentStatusByUserIds>> = {};
+  let usersWithValidationCredits = new Set<string>();
+  if (userIds.length > 0) {
+    [paymentMethodsByUserId, usersWithValidationCredits] = await Promise.all([
+      getPaymentStatusByUserIds(userIds),
+      getUsersWithAnyFreeWelcomeCredits(userIds),
+    ]);
+  }
 
   const adminUsers: CreditTransactionWithUser[] = users.map(user => ({
     kilo_user_id: user.id,

@@ -102,6 +102,38 @@ describe('resolveCloudAgentSessionIds', () => {
     expect(legacyResult.get(cloudIdV2)).toBe(v2SessionId);
   });
 
+  it('does not let a legacy-only resolution shadow a later v2 row', async () => {
+    const cloudId = crypto.randomUUID();
+
+    const [legacySession] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: testUserId,
+        title: 'v1 before v2',
+        cloud_agent_session_id: cloudId,
+      })
+      .returning({ session_id: cliSessions.session_id });
+    v1SessionIds.push(legacySession.session_id);
+
+    const legacyResult = await resolveCloudAgentSessionIds([cloudId], {
+      includeLegacyV1: true,
+    });
+    expect(legacyResult.get(cloudId)).toBe(legacySession.session_id);
+
+    const v2SessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: v2SessionId,
+      kilo_user_id: testUserId,
+      cloud_agent_session_id: cloudId,
+    });
+    v2SessionIds.push(v2SessionId);
+
+    const refreshed = await resolveCloudAgentSessionIds([cloudId], {
+      includeLegacyV1: true,
+    });
+    expect(refreshed.get(cloudId)).toBe(v2SessionId);
+  });
+
   it('prefers the v2 session_id over the v1 row even with includeLegacyV1', async () => {
     const sharedCloudId = crypto.randomUUID();
 

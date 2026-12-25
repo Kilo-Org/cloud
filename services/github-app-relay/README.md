@@ -45,9 +45,20 @@ and no redirects. Every upstream call goes to the fixed origin `https://api.gith
     never carries `x-kilo-relay-upstream`.
 - Upstream `200` responses are verified against the configured installation matching the App JWT's
   `iss`: its pinned `id`, `app_slug`, and `account.login: Kilo-Org`. Upstream `201` responses are
-  verified for `repository_selection: "selected"`, exact case-insensitive repository match under
-  the pinned owner, exact permission match (plus implicit `metadata: read`), and `<= 1 h` expiry;
-  an unverified token is revoked best-effort and rejected with `502`.
+  verified as follows, with both cases requiring an expiry of at most `1 h` (the code allows a
+  2 min clock tolerance):
+  - When only organization permissions are requested (every requested permission is in
+    `GITHUB_APP_ORGANIZATION_PERMISSION_NAMES`) and the reply's `repositories` is absent or an
+    empty array, `repository_selection` may be `"selected"` or `"all"`, no implicit
+    `metadata: read` is allowed, and the returned permissions must exactly match the request.
+    A `repositories` value that is present but not an array is rejected.
+  - In all other `201` replies — including an organization-only request whose reply returns
+    repositories — `repository_selection` must be `"selected"`, the repositories must exactly
+    match the request case-insensitively under the pinned owner, and the permissions must
+    exactly match the request plus an optional implicit `metadata: read`.
+
+  Requests still require a non-empty `repositories` array. In either case, an unverified token
+  is revoked best-effort and rejected with `502`.
 
 ## Logs
 
@@ -62,12 +73,20 @@ sudo journalctl -u github-app-relay --since -1h
 
 ## Configuration
 
-Non-secret environment variables (`deploy/github-app-relay.service`):
+`deploy/config.json` is the single source of truth for the relay's public origin,
+loopback host, and loopback port. `src/main.ts` imports those defaults at build
+time, and `deploy/deploy.sh` renders concrete `Caddyfile` and
+`github-app-relay.service` artifacts from them. Non-secret environment variables
+(`deploy/github-app-relay.service`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RELAY_PUBLIC_URL` | `https://github-app-relay.kiloapps.io` | Public origin for RFC 9728 challenges |
-| `RELAY_PORT` | `8080` | Loopback port Caddy proxies to |
+| `RELAY_PUBLIC_URL` | `deploy/config.json` `publicOrigin` | Public origin for RFC 9728 challenges |
+| `RELAY_LOOPBACK_HOST` | `deploy/config.json` `loopbackHost` | Loopback interface to bind |
+| `RELAY_PORT` | `deploy/config.json` `loopbackPort` | Loopback port Caddy proxies to |
+
+`deploy/deploy.sh` also accepts `RELAY_PUBLIC_URL`, `RELAY_LOOPBACK_HOST`, and
+`RELAY_PORT` overrides for rendering deployment artifacts.
 
 ## Checks
 
@@ -86,9 +105,9 @@ reserved regional static IP `136.119.16.41` (`migration-proxy-github-relay`, `us
 Premium tier) on the Kilo-Org GitHub IP allow list. Debian 12, no service account, Shielded VM,
 OS Login. Caddy serves TLS 1.3 on 443 with X25519MLKEM768 or P-384 key exchange and two-year
 HSTS including subdomains. It obtains a P-384 certificate via Let's Encrypt TLS-ALPN-01 in a
-separate store, preserving the previous certificate for rollback. The relay listens on
-`127.0.0.1:8080` under systemd `github-app-relay.service` with `DynamicUser`. The host holds no
-secret.
+separate store, preserving the previous certificate for rollback. The relay listens on the
+loopback host and port from `deploy/config.json` under systemd `github-app-relay.service` with
+`DynamicUser`. The host holds no secret.
 
 Set instance metadata `startup-script` to `deploy/startup.sh` on provisioning and whenever the
 pins change. Deploy also installs the SHA-512-verified upstream Caddy binary on existing hosts

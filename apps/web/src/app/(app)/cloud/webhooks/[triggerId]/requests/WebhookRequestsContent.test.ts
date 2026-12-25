@@ -11,6 +11,8 @@ const mockAdminGetOptions = jest.fn(() => ({ queryKey: ['trigger'] }));
 const mockOwnerGetOptions = jest.fn(() => ({ queryKey: ['trigger'] }));
 const mockAdminListOptions = jest.fn(() => ({ queryKey: ['admin-list'] }));
 const mockOwnerListOptions = jest.fn(() => ({ queryKey: ['owner-list'] }));
+const mockOwnerSummariesOptions = jest.fn(() => ({ queryKey: ['owner-summaries'] }));
+const mockOwnerDetailsOptions = jest.fn(() => ({ queryKey: ['owner-details'] }));
 
 jest.mock('react', () => {
   const actual = jest.requireActual<typeof React>('react');
@@ -28,6 +30,8 @@ jest.mock('@/lib/trpc/utils', () => ({
     webhookTriggers: {
       get: { queryOptions: mockOwnerGetOptions },
       listRequests: { queryOptions: mockOwnerListOptions },
+      listRequestSummaries: { queryOptions: mockOwnerSummariesOptions },
+      getRequestDetails: { queryOptions: mockOwnerDetailsOptions },
     },
     admin: {
       webhookTriggers: {
@@ -81,7 +85,7 @@ function render(props: Partial<React.ComponentProps<typeof WebhookRequestsConten
 function getListQueryOptions() {
   const options = mockUseQuery.mock.calls.map(call => call[0] as ListQueryOptions);
   const admin = options.find(option => option.queryKey[0] === 'admin-list');
-  const owner = options.find(option => option.queryKey[0] === 'owner-list');
+  const owner = options.find(option => option.queryKey[0] === 'owner-summaries');
   expect(admin).toBeDefined();
   expect(owner).toBeDefined();
   return [admin!, owner!];
@@ -119,17 +123,12 @@ it('polls both request queries while any request is still active', () => {
   }
 });
 
-it('does not parse or stringify closed request payloads during table render', () => {
-  const request = {
+it('queries owner summaries without loading closed request details', () => {
+  const summary = {
     id: 'request-12345678',
     timestamp: '2026-01-01T12:00:00.000Z',
     method: 'POST',
     path: '/hook',
-    queryString: null,
-    headers: { 'content-type': 'application/json' },
-    body: '{"hello":"world"}',
-    contentType: 'application/json',
-    sourceIp: null,
     startedAt: null,
     completedAt: null,
     processStatus: 'success' as const,
@@ -139,9 +138,18 @@ it('does not parse or stringify closed request payloads during table render', ()
     kiloSessionId: null,
   };
   mockUseQuery.mockImplementation((options: { queryKey: string[] }) => {
-    if (options.queryKey[0] === 'owner-list') {
+    if (options.queryKey[0] === 'owner-summaries') {
       return {
-        data: [request],
+        data: [summary],
+        isLoading: false,
+        isError: false,
+        error: null,
+        refetch: jest.fn(),
+      };
+    }
+    if (options.queryKey[0] === 'owner-details') {
+      return {
+        data: undefined,
         isLoading: false,
         isError: false,
         error: null,
@@ -157,17 +165,27 @@ it('does not parse or stringify closed request payloads during table render', ()
     };
   });
 
-  const parseSpy = jest.spyOn(JSON, 'parse');
-  const stringifySpy = jest.spyOn(JSON, 'stringify');
-  try {
-    const markup = render({ organizationId: 'org' });
-    expect(markup).toContain('request-');
-    expect(parseSpy).not.toHaveBeenCalledWith(request.body);
-    expect(stringifySpy).not.toHaveBeenCalledWith(request.headers, null, 2);
-  } finally {
-    parseSpy.mockRestore();
-    stringifySpy.mockRestore();
-  }
+  const markup = render({ organizationId: 'org' });
+  expect(markup).toContain('request-');
+  expect(mockOwnerListOptions).not.toHaveBeenCalled();
+  expect(mockOwnerSummariesOptions).toHaveBeenCalledWith(
+    {
+      triggerId: 'trigger',
+      organizationId: 'org',
+      limit: 50,
+      includeLegacySessionIds: true,
+    },
+    { enabled: true }
+  );
+  expect(mockOwnerDetailsOptions).toHaveBeenCalledWith(
+    {
+      triggerId: 'trigger',
+      requestId: '00000000-0000-4000-8000-000000000001',
+      organizationId: 'org',
+      includeLegacySessionIds: true,
+    },
+    { enabled: false }
+  );
 });
 
 it('formats JSON, non-JSON, and empty request bodies', () => {
@@ -248,6 +266,47 @@ it('renders expanded details for JSON, admin summaries, and scheduled triggers',
     })
   );
   expect(adminMarkup).toContain('Payload body length: 1234 bytes');
+
+  const summaryRequest = {
+    id: baseRequest.id,
+    timestamp: baseRequest.timestamp,
+    method: baseRequest.method,
+    path: baseRequest.path,
+    startedAt: baseRequest.startedAt,
+    completedAt: baseRequest.completedAt,
+    processStatus: baseRequest.processStatus,
+    cloudAgentSessionId: baseRequest.cloudAgentSessionId,
+    errorMessage: baseRequest.errorMessage,
+    triggerSource: 'webhook' as const,
+    kiloSessionId: baseRequest.kiloSessionId,
+  };
+  const summaryLoadingMarkup = renderToStaticMarkup(
+    React.createElement(WebhookRequestDetails, {
+      defaultOpen: true,
+      request: summaryRequest,
+    })
+  );
+  expect(summaryLoadingMarkup).toContain('Loading request details...');
+
+  const summaryLoadedMarkup = renderToStaticMarkup(
+    React.createElement(WebhookRequestDetails, {
+      defaultOpen: true,
+      request: summaryRequest,
+      loadedDetails: {
+        ...baseRequest,
+        triggerSource: 'webhook',
+        queryString: null,
+        headers: { 'x-test': 'value' },
+        body: '{"hello":"world"}',
+        contentType: 'application/json',
+        sourceIp: null,
+      },
+    })
+  )
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'");
+  expect(summaryLoadedMarkup).toContain('"x-test": "value"');
+  expect(summaryLoadedMarkup).toContain('"hello": "world"');
 
   const scheduledMarkup = renderToStaticMarkup(
     React.createElement(WebhookRequestDetails, {

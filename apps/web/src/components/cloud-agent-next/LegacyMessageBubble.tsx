@@ -3,7 +3,7 @@
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { createContext, useContext } from 'react';
+import { createContext, memo, useContext } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { CheckCircle2, Wrench, XCircle } from 'lucide-react';
 import { TimeAgo } from '@/components/shared/TimeAgo';
@@ -122,7 +122,9 @@ function AssistantContent({ message }: { message: CloudMessage }) {
   return <MarkdownContent content={content} />;
 }
 
-export function LegacyMessageBubble({ message }: LegacyMessageBubbleProps) {
+export const LegacyMessageBubble = memo(function LegacyMessageBubble({
+  message,
+}: LegacyMessageBubbleProps) {
   if (message.type === 'user') {
     const content = message.text || message.content || '';
     return (
@@ -147,4 +149,4 @@ export function LegacyMessageBubble({ message }: LegacyMessageBubbleProps) {
       <AssistantContent message={message} />
     </div>
   );
-}
+});

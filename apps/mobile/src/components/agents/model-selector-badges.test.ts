@@ -44,6 +44,17 @@ describe('modelSelectorBadges', () => {
     expect(badges.free).toBe(false);
   });
 
+  it('does not report a free gateway option with BYOK as both Free and BYOK', () => {
+    const badges = modelSelectorBadges(gatewayOption({ isFree: true, hasUserByokAvailable: true }));
+    expect(badges).toEqual({
+      byok: true,
+      free: false,
+      collectsData: false,
+      tools: false,
+      images: false,
+    });
+  });
+
   it('keeps free gating for gateway options without the BYOK flag', () => {
     const badges = modelSelectorBadges(gatewayOption({ isFree: true }));
     expect(badges.free).toBe(true);

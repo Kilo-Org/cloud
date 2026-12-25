@@ -17,12 +17,15 @@ import jwt from 'jsonwebtoken';
 import type {
   createWorkerTrigger as createWorkerTriggerType,
   getWorkerTrigger as getWorkerTriggerType,
+  getOrgWorkerTriggerExecutionUserIds as getOrgWorkerTriggerExecutionUserIdsType,
   updateWorkerTrigger as updateWorkerTriggerType,
   deleteWorkerTrigger as deleteWorkerTriggerType,
   invokeWorkerScheduledTrigger as invokeWorkerScheduledTriggerType,
   listWorkerRequests as listWorkerRequestsType,
+  getWorkerRequestDetails as getWorkerRequestDetailsType,
   TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import type { invalidateCloudAgentSessionIdCache as InvalidateCloudAgentSessionIdCacheType } from '@/lib/webhook-session-resolution';
 import type {
   WebhookTriggerCreateInput as WebhookTriggerCreateInputType,
   WebhookTriggerUpdateInput as WebhookTriggerUpdateInputType,
@@ -70,10 +73,13 @@ jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
 
 const mockCreateWorkerTrigger = jest.fn<typeof createWorkerTriggerType>();
 const mockGetWorkerTrigger = jest.fn<typeof getWorkerTriggerType>();
+const mockGetOrgWorkerTriggerExecutionUserIds =
+  jest.fn<typeof getOrgWorkerTriggerExecutionUserIdsType>();
 const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
 const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
+const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
 const mockDbUpdate = jest.fn();
@@ -155,10 +161,12 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
     new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Webhook triggers are unavailable' }),
   createWorkerTrigger: mockCreateWorkerTrigger,
   getWorkerTrigger: mockGetWorkerTrigger,
+  getOrgWorkerTriggerExecutionUserIds: mockGetOrgWorkerTriggerExecutionUserIds,
   updateWorkerTrigger: mockUpdateWorkerTrigger,
   deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
   listWorkerRequests: mockListWorkerRequests,
+  getWorkerRequestDetails: mockGetWorkerRequestDetails,
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
@@ -180,6 +188,7 @@ let webhookTriggersRouter: typeof webhookTriggersRouterType;
 let createAdminCaller: ReturnType<
   typeof createCallerFactory<typeof AdminWebhookTriggersRouter._def.record>
 >;
+let invalidateCloudAgentSessionIdCache: typeof InvalidateCloudAgentSessionIdCacheType;
 
 const user = { id: 'user-1', is_admin: false } as User;
 const creatorSecret = 'creator-secret-0123456789';
@@ -212,6 +221,7 @@ beforeAll(async () => {
   // hoisted. Loading tRPC init here, after them, makes the staff admission read
   // the current row through the mocked database rather than the real one.
   const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
+  ({ invalidateCloudAgentSessionIdCache } = await import('@/lib/webhook-session-resolution'));
   const router = await import('./webhook-triggers-router');
   webhookTriggersRouter = router.webhookTriggersRouter;
   createCaller = createCallerFactory(router.webhookTriggersRouter);
@@ -406,6 +416,28 @@ describe('webhook trigger variant inputs', () => {
       undefined,
       'trigger-id',
       '00000000-0000-4000-8000-000000000005'
+    );
+  });
+
+  it('forwards the optional request log cursor', async () => {
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: true,
+      nextCursor: 'k1:cursor',
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      cursor: 'k1:cursor',
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { cursor: 'k1:cursor' }
     );
   });
 
@@ -2430,6 +2462,7 @@ describe('webhook trigger deletion authorization', () => {
 describe('webhook trigger request listing', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidateCloudAgentSessionIdCache();
     mockSelectV1Sessions.mockReset();
     mockSelectV1Sessions.mockResolvedValue([]);
     mockSelectV2Sessions.mockReset();
@@ -2453,6 +2486,28 @@ describe('webhook trigger request listing', () => {
     expect(mockListWorkerRequests).toHaveBeenCalledWith('user-1', undefined, 'trigger-id', 50);
     expect(mockDbDelete).not.toHaveBeenCalled();
     expect(mockDbUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refuses an organization member the captured requests of another user's trigger", async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000003';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    await expect(
+      createCaller({ user }).listRequests({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockListWorkerRequests).not.toHaveBeenCalled();
+
+    for (const executionUserId of [user.id, null]) {
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId },
+      });
+      await expect(
+        createCaller({ user }).listRequests({ triggerId: 'trigger-id', organizationId })
+      ).resolves.toEqual([]);
+    }
   });
 
   it('does not delete the PostgreSQL record when the worker reports a missing trigger', async () => {
@@ -2535,6 +2590,100 @@ describe('webhook trigger request listing', () => {
     expect(requests.map(r => r.kiloSessionId)).toEqual([v1SessionIdForBoth, v1SessionIdOnly, null]);
     expect(mockSelectV1Sessions).toHaveBeenCalledTimes(1);
     expect(mockSelectV2Sessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('projects request summaries without raw headers, body, or request metadata', async () => {
+    const cloudAgentSessionId = crypto.randomUUID();
+    const sessionId = 'ses_2f0aa1c1c1c1c1c1c1c1c1c1c1';
+    const request = {
+      ...capturedRequest(cloudAgentSessionId),
+      id: crypto.randomUUID(),
+      queryString: 'signature=query-secret',
+      headers: { authorization: 'header-secret', 'x-github-event': 'push' },
+      body: JSON.stringify({ token: 'body-secret' }),
+      contentType: 'application/json',
+      sourceIp: '198.51.100.7',
+    };
+    mockListWorkerRequests.mockResolvedValueOnce({ success: true, requests: [request] });
+    mockSelectV2Sessions.mockResolvedValueOnce([{ cloudAgentSessionId, sessionId }]);
+
+    const summaries = await createCaller({ user }).listRequestSummaries({
+      triggerId: 'trigger-id',
+    });
+
+    expect(summaries).toEqual([
+      {
+        id: request.id,
+        timestamp: request.timestamp,
+        method: request.method,
+        path: request.path,
+        startedAt: null,
+        completedAt: null,
+        processStatus: 'success',
+        cloudAgentSessionId,
+        kiloSessionId: sessionId,
+        errorMessage: null,
+        triggerSource: 'webhook',
+      },
+    ]);
+    const serialized = JSON.stringify(summaries);
+    expect(serialized).not.toContain('header-secret');
+    expect(serialized).not.toContain('body-secret');
+    expect(serialized).not.toContain('query-secret');
+    expect(serialized).not.toContain('198.51.100.7');
+  });
+
+  it('deduplicates and caches positive session resolutions without caching misses', async () => {
+    const resolvedId = crypto.randomUUID();
+    const pendingId = crypto.randomUUID();
+    const sessionId = 'ses_2f0aa1c1c1c1c1c1c1c1c1c1c1';
+    mockListWorkerRequests.mockResolvedValue({
+      success: true,
+      requests: [
+        capturedRequest(resolvedId),
+        capturedRequest(resolvedId),
+        capturedRequest(pendingId),
+      ],
+    });
+    mockSelectV2Sessions
+      .mockResolvedValueOnce([{ cloudAgentSessionId: resolvedId, sessionId }])
+      .mockResolvedValueOnce([{ cloudAgentSessionId: pendingId, sessionId: 'ses_pending' }]);
+
+    const first = await createCaller({ user }).listRequests({ triggerId: 'trigger-id' });
+    expect(first.map(r => r.kiloSessionId)).toEqual([sessionId, sessionId, null]);
+    expect(mockSelectV2Sessions).toHaveBeenCalledTimes(1);
+
+    const second = await createCaller({ user }).listRequests({ triggerId: 'trigger-id' });
+    expect(second.map(r => r.kiloSessionId)).toEqual([sessionId, sessionId, 'ses_pending']);
+    expect(mockSelectV2Sessions).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads a single request with headers and body on demand', async () => {
+    const requestId = '00000000-0000-4000-8000-000000000009';
+    const workerRequest = {
+      ...capturedRequest(crypto.randomUUID()),
+      id: requestId,
+      headers: { authorization: 'header-secret' },
+      body: '{"token":"body-secret"}',
+    };
+    mockGetWorkerRequestDetails.mockResolvedValueOnce({
+      success: true,
+      data: workerRequest,
+      status: 200,
+    });
+
+    const details = await createCaller({ user }).getRequestDetails({
+      triggerId: 'trigger-id',
+      requestId,
+    });
+
+    expect(details).toEqual({ ...workerRequest, kiloSessionId: null });
+    expect(mockGetWorkerRequestDetails).toHaveBeenCalledWith(
+      'user-1',
+      undefined,
+      'trigger-id',
+      requestId
+    );
   });
 });
 
@@ -2731,7 +2880,90 @@ describe('webhook trigger list editability', () => {
     jest.clearAllMocks();
     mockSelectWhere.mockResolvedValue([listRow]);
     mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', null]]),
+    });
     mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('marks personal rows writable without any worker request', async () => {
+    const rows = await createCaller({ user }).list({ withEditability: true });
+
+    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('performs no worker request for empty organization lists', async () => {
+    mockSelectWhere.mockResolvedValue([]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toEqual([]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('performs no worker request for organization lists of only KiloClaw Chat triggers', async () => {
+    mockSelectWhere.mockResolvedValue([{ ...listRow, targetType: 'kiloclaw_chat' }]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('reads execution identities for multiple rows in one batched worker lookup', async () => {
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-id', null],
+        ['other-trigger', 'another-user'],
+      ]),
+    });
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'trigger-id',
+      'other-trigger',
+    ]);
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it('falls back to per-trigger worker reads for workers without the batch endpoint', async () => {
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({ supported: false });
+    mockGetWorkerTrigger
+      .mockResolvedValueOnce({ found: true, config: { ...triggerConfig, executionUserId: null } })
+      .mockResolvedValueOnce({
+        found: true,
+        config: { ...triggerConfig, executionUserId: 'another-user' },
+      });
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
   });
 
   it('marks a personal row writable without reading the worker', async () => {
@@ -2749,9 +2981,9 @@ describe('webhook trigger list editability', () => {
   });
 
   it("refuses another member's run-as-creator trigger and names the reason", async () => {
-    mockGetWorkerTrigger.mockResolvedValue({
-      found: true,
-      config: { ...triggerConfig, executionUserId: 'another-user' },
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', 'another-user']]),
     });
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
@@ -2762,9 +2994,9 @@ describe('webhook trigger list editability', () => {
   });
 
   it('refuses owners and admins writing another members run-as-creator trigger', async () => {
-    mockGetWorkerTrigger.mockResolvedValue({
-      found: true,
-      config: { ...triggerConfig, executionUserId: 'another-user' },
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', 'another-user']]),
     });
     for (const role of ['owner', 'admin'] as const) {
       mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
@@ -2775,9 +3007,9 @@ describe('webhook trigger list editability', () => {
 
   it('allows the creator to write their run-as-creator trigger', async () => {
     mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
-    mockGetWorkerTrigger.mockResolvedValueOnce({
-      found: true,
-      config: { ...triggerConfig, executionUserId: user.id },
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', user.id]]),
     });
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
@@ -2810,19 +3042,43 @@ describe('webhook trigger list editability', () => {
     ]);
   });
 
-  it('keeps a role-permitted row writable when the worker cannot answer', async () => {
-    mockGetWorkerTrigger.mockResolvedValue({ found: 'error', error: 'Unavailable', status: 503 });
+  it('keeps a role-permitted row writable when the worker batch request fails', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockGetOrgWorkerTriggerExecutionUserIds.mockRejectedValue(new Error('fetch failed'));
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
-  it("keeps the rest of the list when one row's worker read rejects", async () => {
+  it("keeps the rest of the list when one row's worker identity is missing", async () => {
     mockSelectWhere.mockResolvedValue([
       listRow,
       { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
     ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-id', null],
+        ['other-trigger', 'another-user'],
+      ]),
+    });
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it("keeps the rest of the list when a fallback row's worker read rejects", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({ supported: false });
     mockGetWorkerTrigger.mockRejectedValueOnce(new Error('fetch failed')).mockResolvedValueOnce({
       found: true,
       config: { ...triggerConfig, executionUserId: 'another-user' },
@@ -2889,6 +3145,16 @@ describe('webhookTriggersRouter signed organization scope', () => {
       name: 'listRequests',
       input: { triggerId: 'trigger-id' },
       organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'listRequestSummaries',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'getRequestDetails',
+      input: { triggerId: 'trigger-id', requestId },
+      organizationInput: { triggerId: 'trigger-id', requestId, organizationId },
     },
   ];
 

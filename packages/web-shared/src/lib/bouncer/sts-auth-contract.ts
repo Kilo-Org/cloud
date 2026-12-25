@@ -9,6 +9,13 @@ import type {
 } from '@kilocode/sts-contracts';
 
 /**
+ * The production Bouncer origin: the default `BOUNCER_URL` and the only origin the STS token
+ * guard sends a bearer token to. Keeping it here, in the leaf contract module, lets both
+ * `config.server.ts` and `sts-auth.ts` derive from one constant without a cycle.
+ */
+export const BOUNCER_STS_ORIGIN = 'https://bouncer.kiloapps.io';
+
+/**
  * The types, the error and the per-app scope table shared by the Bouncer STS auth (`sts-auth.ts`)
  * and its lazily loaded transport (`sts-token-transport.ts`). A leaf: its imports are type-only, so
  * neither module imports the other statically and the import graph has no cycle.

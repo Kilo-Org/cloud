@@ -1,8 +1,11 @@
 'use client';
 
 import { useTRPC } from '@/lib/trpc/utils';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { PageSize } from '@kilocode/web-shared/types/pagination';
+import type { BotRequestsCursor } from '@/routers/admin-bot-requests-schemas';
+
+export type { BotRequestsCursor } from '@/routers/admin-bot-requests-schemas';
 
 export function useWeeklyActiveUsers(days: number) {
   const trpc = useTRPC();
@@ -19,9 +22,12 @@ export function useDailyUsage(days: number) {
   return useQuery(trpc.admin.botRequests.dailyUsage.queryOptions({ days }));
 }
 
-export function useBotRequestsList(page: number, limit: PageSize) {
+export function useBotRequestsList(cursor: BotRequestsCursor | undefined, limit: PageSize) {
   const trpc = useTRPC();
-  return useQuery(trpc.admin.botRequests.list.queryOptions({ page, limit }));
+  return useQuery({
+    ...trpc.admin.botRequests.list.queryOptions({ cursor, limit }),
+    placeholderData: keepPreviousData,
+  });
 }
 
 export function useBotRequestDetail(id: string) {

@@ -3,7 +3,16 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { discordStreamReference } from '@kilocode/uts-contracts';
 import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
-import { createEventProcessor, type ProcessedMessage } from './processor';
+import {
+  createChatProcessor,
+  createMemoryStorage,
+  createServiceState,
+  isChatEvent,
+  normalize,
+  type ProcessedMessage,
+  type SessionStorage,
+} from '@kilocode/cloud-agent-sdk';
+import { orderMessageIds } from '@kilocode/cloud-agent-sdk/storage/helpers';
 import type { CloudAgentEvent, StreamError } from './event-types';
 import type { CloudAgentNextClient } from './cloud-agent-client';
 import { InsufficientCreditsError } from './cloud-agent-client';
@@ -110,6 +119,25 @@ export function extractTextFromMessage(message: ProcessedMessage): string {
     .map(part => part.text ?? '')
     .join('')
     .trim();
+}
+
+function readRootSessionMessages(
+  storage: SessionStorage,
+  rootSessionId: string
+): ProcessedMessage[] {
+  const ids: string[] = [];
+  const infos = new Map<string, ProcessedMessage['info']>();
+  for (const id of storage.getMessageIds()) {
+    const info = storage.getMessageInfo(id);
+    if (!info || info.sessionID !== rootSessionId) continue;
+    ids.push(id);
+    infos.set(id, info);
+  }
+  return orderMessageIds(ids, infos).flatMap(id => {
+    const info = infos.get(id);
+    if (!info) return [];
+    return [{ info, parts: [...storage.getParts(id)] as ProcessedMessage['parts'] }];
+  });
 }
 
 /**
@@ -297,32 +325,14 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     resolveStream?.();
   };
 
-  const processor = createEventProcessor({
-    callbacks: {
-      onMessageCompleted: (_sid, _mid, message) => {
-        if (message.info.role !== 'assistant') return;
-        const text = extractTextFromMessage(message);
-        if (text) completionResult = text;
-
-        if (message.info.error) {
-          const errData = message.info.error as { data?: { message?: string } };
-          hasError = true;
-          errorMessage = errData?.data?.message ?? 'Assistant message failed.';
-        }
-      },
-      onSessionStatusChanged: status => {
-        if (status.type === 'busy') {
-          hasSeenBusy = true;
-        }
-        if (status.type === 'idle' && hasSeenBusy) {
-          resolveOnce();
-        }
-      },
-      onError: error => {
-        hasError = true;
-        errorMessage = error;
-        resolveOnce();
-      },
+  const sessionStorage = createMemoryStorage();
+  const chatProcessor = createChatProcessor(sessionStorage);
+  const serviceState = createServiceState({
+    rootSessionId: kiloSessionId,
+    onError: error => {
+      hasError = true;
+      errorMessage = error;
+      resolveOnce();
     },
   });
 
@@ -339,7 +349,22 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     url: wsUrl,
     ticket,
     onEvent: (event: CloudAgentEvent) => {
-      processor.processEvent(event);
+      const normalized = normalize(event);
+      if (normalized) {
+        if (isChatEvent(normalized)) {
+          chatProcessor.process(normalized);
+        } else {
+          serviceState.process(normalized);
+          if (normalized.type === 'session.status' && normalized.sessionId === kiloSessionId) {
+            const activity = serviceState.getActivity();
+            if (activity.type === 'busy' || activity.type === 'retrying') {
+              hasSeenBusy = true;
+            } else if (activity.type === 'idle' && hasSeenBusy) {
+              resolveOnce();
+            }
+          }
+        }
+      }
 
       switch (event.streamEventType) {
         case 'complete': {
@@ -424,6 +449,21 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   if (streamTimeoutRef.id) {
     clearTimeout(streamTimeoutRef.id);
     streamTimeoutRef.id = undefined;
+  }
+
+  let assistantErrorMessage: string | undefined;
+  for (const message of readRootSessionMessages(sessionStorage, kiloSessionId)) {
+    if (message.info.role !== 'assistant') continue;
+    const text = extractTextFromMessage(message);
+    if (text) completionResult = text;
+    if (message.info.error) {
+      const errData = message.info.error as { data?: { message?: string } };
+      assistantErrorMessage = errData?.data?.message ?? 'Assistant message failed.';
+    }
+  }
+  if (assistantErrorMessage !== undefined && errorMessage === undefined) {
+    hasError = true;
+    errorMessage = assistantErrorMessage;
   }
 
   console.log(

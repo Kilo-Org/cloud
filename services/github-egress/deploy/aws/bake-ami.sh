@@ -6,6 +6,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/bake-ami.sh"
+TEMPLATE_PATH="${TEMPLATE_PATH:-}"
+STACK_NAME="${STACK_NAME:-github-egress}"
+EGRESS_LOG_GROUP_NAME="${EGRESS_LOG_GROUP_NAME:-}"
 
 AWS_REGION="${AWS_REGION:-us-east-1}"
 BUNDLE_PATH="${BUNDLE_PATH:-services/github-egress/dist/server.mjs}"
@@ -59,9 +62,82 @@ if [[ ! -f "$BUNDLE_PATH" ]]; then
   die "bundle not found at ${BUNDLE_PATH}"
 fi
 
+# CI runs the scripts from a sparse checkout that omits the candidate template, which is checked
+# out at the workspace root. Fall back to the repository-relative candidate path when the sibling
+# template is not present.
+if [[ -z "$TEMPLATE_PATH" ]]; then
+  if [[ -f "${SCRIPT_DIR}/template.egress.json" ]]; then
+    TEMPLATE_PATH="${SCRIPT_DIR}/template.egress.json"
+  elif [[ -f "services/github-egress/deploy/aws/template.egress.json" ]]; then
+    TEMPLATE_PATH="services/github-egress/deploy/aws/template.egress.json"
+  else
+    TEMPLATE_PATH="${SCRIPT_DIR}/template.egress.json"
+  fi
+fi
+if [[ ! -f "$TEMPLATE_PATH" ]]; then
+  die "template not found at ${TEMPLATE_PATH}"
+fi
+
+# The published AMI Purpose tag lives in the template metadata so baking, reuse discovery and
+# pruning cannot drift from the CI bootstrap IAM condition. Legacy templates without the metadata
+# keep the old value.
+IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
+if [[ -z "$IMAGE_PURPOSE" ]]; then
+  IMAGE_PURPOSE="github-egress"
+fi
+if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+fi
+
 ACTUAL_BUNDLE_SHA256="$(sha256_file "$BUNDLE_PATH")"
 if [[ "$ACTUAL_BUNDLE_SHA256" != "$EXPECTED_BUNDLE_SHA256" ]]; then
   die "bundle SHA-256 mismatch: expected ${EXPECTED_BUNDLE_SHA256}, got ${ACTUAL_BUNDLE_SHA256}"
+fi
+
+# deploy.sh preserves existing stack parameter values, so an existing stack's effective
+# EgressLogGroupName wins over the template default. On the first deploy (no stack yet) or when
+# no override is set, fall back to the template default.
+if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
+  if STACK_JSON="$(aws cloudformation describe-stacks \
+    --region "$AWS_REGION" \
+    --stack-name "$STACK_NAME" \
+    --query 'Stacks[0].{Parameters:Parameters,Outputs:Outputs}' \
+    --output json 2>&1)"; then
+    EGRESS_LOG_GROUP_NAME="$(
+      printf '%s' "$STACK_JSON" | jq -r '
+        ([.Parameters[]? | select(.ParameterKey == "EgressLogGroupName") | .ParameterValue][0] // "")
+        as $parameter
+        | if ($parameter | type) == "string" and ($parameter | length) > 0
+          then $parameter
+          else ([.Outputs[]? | select(.OutputKey == "LogGroupName") | .OutputValue][0] // "")
+          end
+      '
+    )"
+    if [[ "$EGRESS_LOG_GROUP_NAME" == "null" ]]; then
+      EGRESS_LOG_GROUP_NAME=""
+    fi
+  elif [[ "$STACK_JSON" == *"does not exist"* ]]; then
+    log "stack ${STACK_NAME} does not exist yet; using template default for EgressLogGroupName"
+  else
+    die "failed to read stack ${STACK_NAME} for EgressLogGroupName: ${STACK_JSON}"
+  fi
+fi
+if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
+  EGRESS_LOG_GROUP_NAME="$(
+    jq -r '
+      if (.Parameters.EgressLogGroupName.Default? | type) == "string"
+        and (.Parameters.EgressLogGroupName.Default | length) > 0
+      then .Parameters.EgressLogGroupName.Default
+      elif (.Resources.EgressLogGroup.Properties.LogGroupName? | type) == "string"
+        and (.Resources.EgressLogGroup.Properties.LogGroupName | length) > 0
+      then .Resources.EgressLogGroup.Properties.LogGroupName
+      else empty
+      end
+    ' "$TEMPLATE_PATH"
+  )"
+fi
+if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
+  die "failed to resolve EgressLogGroupName from stack ${STACK_NAME} or ${TEMPLATE_PATH}"
 fi
 
 BASE_AMI_ID="$(
@@ -76,8 +152,8 @@ if [[ ! "$BASE_AMI_ID" =~ ^ami-[0-9a-f]+$ ]]; then
 fi
 
 SCRIPT_SHA256="$(sha256_file "$SCRIPT_PATH")"
-BUILD_KEY="$(sha256_string "${ACTUAL_BUNDLE_SHA256}|${NODE_VERSION}|${NODE_TARBALL_SHA256}|${BASE_AMI_ID}|${SCRIPT_SHA256}")"
-log "computed BuildKey=${BUILD_KEY} (base=${BASE_AMI_ID}, node=${NODE_VERSION}, git=${GIT_SHA})"
+BUILD_KEY="$(sha256_string "${ACTUAL_BUNDLE_SHA256}|${NODE_VERSION}|${NODE_TARBALL_SHA256}|${BASE_AMI_ID}|${SCRIPT_SHA256}|${EGRESS_LOG_GROUP_NAME}")"
+log "computed BuildKey=${BUILD_KEY} (base=${BASE_AMI_ID}, node=${NODE_VERSION}, logGroup=${EGRESS_LOG_GROUP_NAME}, git=${GIT_SHA})"
 
 if [[ "$FORCE_REBAKE" != "true" ]]; then
   EXISTING_AMI="$(
@@ -86,7 +162,7 @@ if [[ "$FORCE_REBAKE" != "true" ]]; then
       --owners self \
       --filters \
         "Name=state,Values=available" \
-        "Name=tag:Purpose,Values=github-egress" \
+        "Name=tag:Purpose,Values=${IMAGE_PURPOSE}" \
         "Name=tag:BuildKey,Values=${BUILD_KEY}" \
       --query 'sort_by(Images, &CreationDate)[-1].ImageId' \
       --output text
@@ -208,7 +284,7 @@ cat >/opt/aws/amazon-cloudwatch-agent/etc/egress.json <<'CWCFG'
         "collect_list": [
           {
             "units": ["github-egress.service"],
-            "log_group_name": "/kilo/github-egress",
+            "log_group_name": "${EGRESS_LOG_GROUP_NAME}",
             "log_stream_name": "{instance_id}"
           }
         ]
@@ -299,6 +375,37 @@ STATE=""
 REASON_CODE=""
 CONSOLE_OK=0
 LAST_CONSOLE=""
+
+# Shared EC2 serial console poll for both the running wait loop and the post-stop check.
+# Nitro clears --latest output once an instance stops, so callers retain LAST_CONSOLE for diagnostics.
+# Returns 0 when the KILO-BAKE-OK marker is observed, 1 otherwise; dies on KILO-BAKE-FAILED.
+check_builder_console() {
+  local phase="$1"
+  local output
+  output="$(
+    aws ec2 get-console-output \
+      --region "$AWS_REGION" \
+      --instance-id "$BUILDER_INSTANCE_ID" \
+      --latest \
+      --query 'Output' \
+      --output text 2>/dev/null || true
+  )"
+  if [[ -n "$output" && "$output" != "None" ]]; then
+    LAST_CONSOLE="$output"
+  fi
+  if [[ "$output" == *"KILO-BAKE-FAILED:${BUILD_KEY}"* ]]; then
+    printf '%s\n' "$output" | tail -n 80 >&2
+    die "builder ${BUILDER_INSTANCE_ID} reported KILO-BAKE-FAILED"
+  fi
+  if [[ "$output" == *"KILO-BAKE-OK:${BUILD_KEY}"* ]]; then
+    if [[ "$phase" == "running" && "$CONSOLE_OK" -eq 0 ]]; then
+      log "observed KILO-BAKE-OK:${BUILD_KEY} on builder console; waiting for clean poweroff"
+    fi
+    CONSOLE_OK=1
+    return 0
+  fi
+  return 1
+}
 while true; do
   if ! INFO="$(
     aws ec2 describe-instances \
@@ -322,27 +429,7 @@ while true; do
     die "builder ${BUILDER_INSTANCE_ID} unexpectedly entered state ${STATE} (${REASON_CODE})"
   fi
   # Poll live serial console while running: Nitro clears --latest output once an instance stops.
-  RUNNING_CONSOLE="$(
-    aws ec2 get-console-output \
-      --region "$AWS_REGION" \
-      --instance-id "$BUILDER_INSTANCE_ID" \
-      --latest \
-      --query 'Output' \
-      --output text 2>/dev/null || true
-  )"
-  if [[ -n "$RUNNING_CONSOLE" && "$RUNNING_CONSOLE" != "None" ]]; then
-    LAST_CONSOLE="$RUNNING_CONSOLE"
-  fi
-  if [[ "$RUNNING_CONSOLE" == *"KILO-BAKE-FAILED:${BUILD_KEY}"* ]]; then
-    printf '%s\n' "$RUNNING_CONSOLE" | tail -n 80 >&2
-    die "builder ${BUILDER_INSTANCE_ID} reported KILO-BAKE-FAILED"
-  fi
-  if [[ "$RUNNING_CONSOLE" == *"KILO-BAKE-OK:${BUILD_KEY}"* ]]; then
-    if [[ "$CONSOLE_OK" -eq 0 ]]; then
-      log "observed KILO-BAKE-OK:${BUILD_KEY} on builder console; waiting for clean poweroff"
-    fi
-    CONSOLE_OK=1
-  fi
+  check_builder_console running || true
   if (( $(date +%s) >= DEADLINE )); then
     printf '%s\n' "$LAST_CONSOLE" | tail -n 80 >&2
     die "builder ${BUILDER_INSTANCE_ID} did not stop within ${BAKE_TIMEOUT_SECONDS}s (last state=${STATE})"
@@ -358,23 +445,7 @@ if [[ "$CONSOLE_OK" -ne 1 ]]; then
   log "builder stopped cleanly (${REASON_CODE}); checking post-stop console for KILO-BAKE-OK:${BUILD_KEY}"
   CONSOLE_DEADLINE=$(( $(date +%s) + CONSOLE_POLL_SECONDS ))
   while true; do
-    STOPPED_CONSOLE="$(
-      aws ec2 get-console-output \
-        --region "$AWS_REGION" \
-        --instance-id "$BUILDER_INSTANCE_ID" \
-        --latest \
-        --query 'Output' \
-        --output text 2>/dev/null || true
-    )"
-    if [[ -n "$STOPPED_CONSOLE" && "$STOPPED_CONSOLE" != "None" ]]; then
-      LAST_CONSOLE="$STOPPED_CONSOLE"
-    fi
-    if [[ "$STOPPED_CONSOLE" == *"KILO-BAKE-FAILED:${BUILD_KEY}"* ]]; then
-      printf '%s\n' "$STOPPED_CONSOLE" | tail -n 80 >&2
-      die "builder ${BUILDER_INSTANCE_ID} reported KILO-BAKE-FAILED"
-    fi
-    if [[ "$STOPPED_CONSOLE" == *"KILO-BAKE-OK:${BUILD_KEY}"* ]]; then
-      CONSOLE_OK=1
+    if check_builder_console stopped; then
       break
     fi
     if (( $(date +%s) >= CONSOLE_DEADLINE )); then
@@ -399,8 +470,8 @@ AMI_ID="$(
     --name "$AMI_NAME" \
     --description "Kilo GitHub egress arm64 AL2023 (${GIT_SHA}, Node ${NODE_VERSION})" \
     --tag-specifications \
-      "ResourceType=image,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=github-egress},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}},{Key=BundleSha256,Value=${ACTUAL_BUNDLE_SHA256}},{Key=BaseAmi,Value=${BASE_AMI_ID}},{Key=NodeVersion,Value=${NODE_VERSION}}]" \
-      "ResourceType=snapshot,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=github-egress},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}}]" \
+      "ResourceType=image,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=${IMAGE_PURPOSE}},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}},{Key=BundleSha256,Value=${ACTUAL_BUNDLE_SHA256}},{Key=BaseAmi,Value=${BASE_AMI_ID}},{Key=NodeVersion,Value=${NODE_VERSION}}]" \
+      "ResourceType=snapshot,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=${IMAGE_PURPOSE}},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}}]" \
     --query 'ImageId' \
     --output text
 )"

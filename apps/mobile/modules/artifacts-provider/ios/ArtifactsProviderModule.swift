@@ -1,5 +1,7 @@
+import Darwin
 import ExpoModulesCore
 import FileProvider
+import UIKit
 
 /**
  JS bridge that owns the iOS File Provider domain serving the artifact mirror.
@@ -8,7 +10,17 @@ import FileProvider
  app adds one, so this lives in the app process: `ArtifactMirrorSyncMount`
  calls `registerArtifactsProviderDomain()` on a signed-in mount and the mirror
  engine calls `notifyArtifactsChanged()` after each sync. The extension itself
- (`apps/mobile/targets/ArtifactsFileProvider/`) only reads the app-group mirror.
+ (`apps/mobile/targets/ArtifactsFileProvider/`) only reads the app-group mirror
+ and the Biometric App Lock terms persisted here.
+
+  The lock keys mirror `ArtifactLockState` in
+  `targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift`: move the
+  two together. Visibility is shared through the app-group defaults because the
+  extension runs in its own process; it starts hidden on every launch and is
+  cleared on termination. While the app is in the foreground and visible it
+  also holds an exclusive file lock in the shared app-group container, released
+  as soon as the app backgrounds so suspension never keeps it, so a foreground
+  process that ends without a termination callback still reads as hidden.
  */
 public final class ArtifactsProviderModule: Module {
   /**
@@ -19,6 +31,68 @@ public final class ArtifactsProviderModule: Module {
 
   /** The location's name in the Files app. */
   private static let domainDisplayName = "Kilo"
+
+  /** App group shared with the File Provider extension. */
+  private static let appGroupIdentifier = "group.com.kilocode.kiloapp"
+
+  // Keys read by `ArtifactLockState.isWithheld()` in the extension.
+  private static let lockEnabledKey = "artifactsLockEnabled"
+  private static let lockIntervalMsKey = "artifactsLockIntervalMs"
+  private static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
+  private static let visibleKey = "artifactsVisible"
+  private static let visibleLockFileName = "artifacts-provider-visible.lock"
+
+  private let stateLock = NSLock()
+  private var foreground = true
+  private var observers: [NSObjectProtocol] = []
+  /** Open descriptor holding the shared visibility lock, or -1 when none. */
+  private var visibleLockDescriptor: Int32 = -1
+
+  private static var sharedDefaults: UserDefaults? {
+    UserDefaults(suiteName: appGroupIdentifier)
+  }
+
+  private static var visibleLockURL: URL? {
+    FileManager.default.containerURL(
+      forSecurityApplicationGroupIdentifier: appGroupIdentifier
+    )?.appendingPathComponent(visibleLockFileName, isDirectory: false)
+  }
+
+  /**
+   Takes the exclusive descriptor the extension probes while the app is in the
+   foreground and showing unlocked content.
+   */
+  private func holdVisibleLockLocked() {
+    guard visibleLockDescriptor < 0, let url = Self.visibleLockURL else {
+      return
+    }
+    let descriptor = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else {
+      return
+    }
+    // The extension probes with a short shared lock; retry briefly so a
+    // concurrent probe cannot leave the foreground state unpublishable.
+    for _ in 0..<5 {
+      if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+        visibleLockDescriptor = descriptor
+        return
+      }
+      if errno != EWOULDBLOCK {
+        break
+      }
+      usleep(2_000)
+    }
+    close(descriptor)
+  }
+
+  private func releaseVisibleLockLocked() {
+    guard visibleLockDescriptor >= 0 else {
+      return
+    }
+    _ = flock(visibleLockDescriptor, LOCK_UN)
+    close(visibleLockDescriptor)
+    visibleLockDescriptor = -1
+  }
 
   public func definition() -> ModuleDefinition {
     Name("ArtifactsProvider")
@@ -33,6 +107,165 @@ public final class ArtifactsProviderModule: Module {
     Function("notifyArtifactsChanged") {
       self.notifyArtifactsChanged()
     }
+
+    Function("setArtifactsProviderLock") { (enabled: Bool, intervalMs: Double) in
+      self.setLock(enabled: enabled, intervalMs: intervalMs)
+    }
+
+    Function("setArtifactsProviderVisible") { (visible: Bool) in
+      self.setVisible(visible)
+    }
+
+    OnCreate {
+      self.stateLock.lock()
+      self.foreground = true
+      self.writeVisibleLocked(false)
+      self.releaseVisibleLockLocked()
+      self.stateLock.unlock()
+      let center = NotificationCenter.default
+      self.observers = [
+        center.addObserver(
+          forName: UIApplication.didEnterBackgroundNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in self?.recordBackgrounded() },
+        center.addObserver(
+          forName: UIApplication.didBecomeActiveNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in self?.onForeground() },
+        center.addObserver(
+          forName: UIApplication.willTerminateNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in self?.resetVisible() },
+      ]
+    }
+
+    OnDestroy {
+      self.observers.forEach { NotificationCenter.default.removeObserver($0) }
+      self.observers.removeAll()
+      self.resetVisible()
+    }
+  }
+
+  // MARK: - Biometric App Lock terms
+
+  private static func nowMs() -> Double {
+    Date().timeIntervalSince1970 * 1000
+  }
+
+  /**
+   Persists the lock's switch, background interval and the running background
+   window started while the app is away, then has the Files app re-query the
+   root. An expired window is never cleared here: only visibility or foreground
+   return decides whether the mirror opens.
+   */
+  private func setLock(enabled: Bool, intervalMs: Double) {
+    let normalized = max(0, intervalMs)
+    stateLock.lock()
+    if let defaults = Self.sharedDefaults {
+      defaults.set(enabled, forKey: Self.lockEnabledKey)
+      defaults.set(normalized, forKey: Self.lockIntervalMsKey)
+      if !enabled {
+        defaults.removeObject(forKey: Self.backgroundedAtMsKey)
+      } else if !foreground && defaults.object(forKey: Self.backgroundedAtMsKey) == nil {
+        // The app left the foreground while the lock was off or unsettled.
+        // Enabling it now still closes the window once the interval passes.
+        defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)
+      }
+    }
+    stateLock.unlock()
+    notifyArtifactsChanged()
+  }
+
+  /**
+   Persists whether this launch is showing unlocked content. A foreground
+   `true` closes a leftover background window; a late update after the app
+   backgrounded must not erase the running window.
+   */
+  private func setVisible(_ visible: Bool) {
+    stateLock.lock()
+    // Only a foreground process holds the lock: a backgrounded app must not
+    // keep a shared-container lock across suspension.
+    if visible && foreground {
+      holdVisibleLockLocked()
+    }
+    if let defaults = Self.sharedDefaults {
+      defaults.set(visible, forKey: Self.visibleKey)
+      if visible && foreground && defaults.object(forKey: Self.backgroundedAtMsKey) != nil {
+        defaults.removeObject(forKey: Self.backgroundedAtMsKey)
+      }
+    }
+    if !visible {
+      releaseVisibleLockLocked()
+    }
+    stateLock.unlock()
+    notifyArtifactsChanged()
+  }
+
+  private func writeVisibleLocked(_ visible: Bool) {
+    Self.sharedDefaults?.set(visible, forKey: Self.visibleKey)
+  }
+
+  /** Fresh processes and terminated apps never start serving unlocked content. */
+  private func resetVisible() {
+    stateLock.lock()
+    writeVisibleLocked(false)
+    releaseVisibleLockLocked()
+    stateLock.unlock()
+  }
+
+  private func recordBackgrounded() {
+    stateLock.lock()
+    foreground = false
+    if let defaults = Self.sharedDefaults,
+      defaults.object(forKey: Self.backgroundedAtMsKey) == nil
+    {
+      defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)
+    }
+    // The background window now governs the mirror; release the foreground
+    // lock before the system suspends the process.
+    releaseVisibleLockLocked()
+    stateLock.unlock()
+  }
+
+  /**
+   Marks the foreground return without reopening an expired lock window: a
+   window that has already expired stays until the app reports unlocked
+   visibility, while an unexpired or disabled window closes.
+   */
+  private func onForeground() {
+    stateLock.lock()
+    foreground = true
+    if let defaults = Self.sharedDefaults,
+      let number = defaults.object(forKey: Self.backgroundedAtMsKey) as? NSNumber
+    {
+      let enabled =
+        defaults.object(forKey: Self.lockEnabledKey) != nil
+        && defaults.bool(forKey: Self.lockEnabledKey)
+      let intervalMs = max(0, defaults.double(forKey: Self.lockIntervalMsKey))
+      let elapsed = Self.nowMs() - number.doubleValue
+      if !enabled || (elapsed >= 0 && elapsed < intervalMs) {
+        // The foreground lock was released when the app backgrounded; take it
+        // again before clearing the window so foreground visibility stays
+        // observable.
+        if defaults.bool(forKey: Self.visibleKey) {
+          holdVisibleLockLocked()
+        }
+        defaults.removeObject(forKey: Self.backgroundedAtMsKey)
+      } else {
+        // Keep the expired window and close visibility so returning to the
+        // foreground cannot reopen the mirror without an unlock.
+        defaults.set(false, forKey: Self.visibleKey)
+        releaseVisibleLockLocked()
+      }
+    } else if let defaults = Self.sharedDefaults,
+      defaults.bool(forKey: Self.visibleKey)
+    {
+      holdVisibleLockLocked()
+    }
+    stateLock.unlock()
   }
 
   // MARK: - File Provider domain

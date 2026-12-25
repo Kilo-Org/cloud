@@ -2,6 +2,7 @@ import { type TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
 import { convertHtmlToMarkdown } from './markdown-html-convert';
+import { scanMarkdownCode } from './markdown-html-scan';
 import { findMarkdownImages, gateMarkdownImages } from './markdown-image-gate';
 import { countMarkdownWork } from './markdown-work-counter.test-helpers';
 
@@ -22,13 +23,23 @@ const HEAD = '<b>head</b> x< ';
 const TAIL = '<b>tail</b>';
 
 describe('convertHtmlToMarkdown generated fixtures', () => {
-  it('completes the large fixture within its processing budget', () => {
-    const value = `${HEAD}${'`a`b'.repeat(32_000)}${TAIL}`;
-    const start = performance.now();
-    const converted = convertHtmlToMarkdown(value);
-    const elapsed = performance.now() - start;
-    expect(elapsed).toBeLessThan(750);
-    expect(converted).toBe(`**head** x< ${'`a`b'.repeat(32_000)}${TAIL}`);
+  // This case also bounds deterministic work rather than wall clock; it is
+  // omitted from the four-case measurements below. Both fixtures stay below
+  // `MAX_CODE_SPANS` (4096) so the whole input is scanned rather than capped.
+  it('converts the large fixture in work linear in the input', () => {
+    const spans = 4_000;
+    const small = `${HEAD}${'`a`b'.repeat(spans / 4)}${TAIL}`;
+    const value = `${HEAD}${'`a`b'.repeat(spans)}${TAIL}`;
+    expect(scanMarkdownCode(value).some(range => range.unclosed)).toBe(false);
+    convertHtmlToMarkdown(`${HEAD}\`a\`b${TAIL}`);
+    const smallWork = countMarkdownWork(() => void convertHtmlToMarkdown(small));
+    let converted = '';
+    const largeWork = countMarkdownWork(() => {
+      converted = convertHtmlToMarkdown(value);
+    });
+    expect(largeWork.copiedUnits).toBeLessThan(smallWork.copiedUnits * 6 + value.length * 4);
+    expect(largeWork.readUnits).toBeLessThan(smallWork.readUnits * 6 + value.length * 4);
+    expect(converted).toBe(`**head** x< ${'`a`b'.repeat(spans)}**tail**`);
   });
 
   it('converts the short fixture exactly', () => {
@@ -43,13 +54,15 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
   });
 
   // The four cases below bound deterministic work, not wall clock: a shared
-  // runner cannot separate the old shape from a busy machine. Measured on one
-  // VM, the earlier implementation ran the emphasis, root-break, root-sibling
-  // and image fixtures in 1259 ms, 3217 ms, 1537 ms and 1088 ms against 138 ms,
-  // 42 ms, 255 ms and 176 ms here. This branch's slowest case was therefore only
-  // 4.3x under the earlier implementation's fastest, and a suite-wide run on a
-  // loaded machine already pushed two of these fixtures past the clock twice, so
-  // no clock value both failed the old shape and passed this one.
+  // runner cannot separate the old shape from a busy machine. The large fixture
+  // case above uses the same approach but was not part of these measurements.
+  // Measured on one VM, the earlier implementation ran the emphasis, root-break,
+  // root-sibling and image fixtures in 1259 ms, 3217 ms, 1537 ms and 1088 ms
+  // against 138 ms, 42 ms, 255 ms and 176 ms here. This branch's slowest case
+  // was therefore only 4.3x under the earlier implementation's fastest, and a
+  // suite-wide run on a loaded machine already pushed two of these fixtures
+  // past the clock twice, so no clock value both failed the old shape and passed
+  // this one.
   //
   // Each case measures the same pass on a quarter of the value and on all of
   // it. A per-construct tail walk grows about 16x at 4x input, while one pass
@@ -62,8 +75,7 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
   // measurement.
   //
   // For the three convert cases the counter proves the conversion pass, not the
-  // tokenizer: the shared `scanMarkdownCode` is quadratic on every revision, so
-  // these cases compare copied work rather than characters read.
+  // tokenizer: these cases compare copied work rather than characters read.
   it('joins many sibling emphasis tags in work linear in the input', () => {
     const siblings = 24_000;
     const small = `<p>${'<b>t</b>'.repeat(siblings / 4)}</p>`;
@@ -133,5 +145,40 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
     expect(largeWork).toBeLessThan(smallWork * 6 + value.length * 4);
     expect(gated).not.toContain('![');
     expect(gated.match(/kilo-image-load:/g)).toHaveLength(count);
+  });
+});
+
+describe('scanMarkdownCode', () => {
+  it('scans each inline-run backtick run at most once', () => {
+    const build = (runs: number): string => {
+      const gap = 'g'.repeat(runs);
+      let value = '';
+      for (let length = 1; length <= runs; length += 1) {
+        value += `${'`'.repeat(length)}${gap}`;
+      }
+      return `${value}\n\n<b>tail</b>`;
+    };
+    const small = build(120);
+    const value = build(240);
+    scanMarkdownCode('`x``y');
+    const smallWork = countMarkdownWork(() => void scanMarkdownCode(small)).readUnits;
+    let ranges: ReturnType<typeof scanMarkdownCode> = [];
+    const largeWork = countMarkdownWork(() => {
+      ranges = scanMarkdownCode(value);
+    }).readUnits;
+    expect(largeWork).toBeLessThan(smallWork * 6 + value.length * 4);
+    expect(ranges).toEqual([]);
+  });
+
+  it('preserves mid-run escapes and comment-skipped backticks', () => {
+    expect(scanMarkdownCode('\\``x`<b>')).toEqual([{ start: 2, end: 5 }]);
+    expect(scanMarkdownCode('<!-- `x` -->`a`')).toEqual([
+      { start: 0, end: 12 },
+      { start: 12, end: 15 },
+    ]);
+    expect(scanMarkdownCode('`a\\`<b>`')).toEqual([
+      { start: 0, end: 4 },
+      { start: 7, end: 8, unclosed: true },
+    ]);
   });
 });

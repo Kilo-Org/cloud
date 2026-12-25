@@ -18,7 +18,7 @@ import type * as toolSummaryTranslationClient from './tool-summary-translation-c
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type CachedToolSummaryTranslation } from '@/lib/persist/tool-summary-translation-cache';
 
-import { persistTranslation, readStoredTranslations } from './tool-summary-translation-store';
+import { persistTranslations, readStoredTranslations } from './tool-summary-translation-store';
 
 /** The default translation model: matches the web `kilo-auto/small` entry. */
 export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = KILO_AUTO_MODEL_TIERS.small;
@@ -114,6 +114,10 @@ const CACHE_CAP = 500;
 export const BATCH_WINDOW_MS = 40;
 /** One request carries at most this many distinct texts. */
 const MAX_BATCH_TEXTS = 20;
+/** Longest single summary text the translator will queue; longer rows stay in the source language. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
+/** Total source characters one request may carry; overflow texts wait for the next batch. */
+const MAX_BATCH_CHARS = 4000;
 /** At most this many requests are in flight; the rest wait in the queue. */
 const MAX_IN_FLIGHT_BATCHES = 2;
 /**
@@ -185,6 +189,33 @@ let clientPromise: Promise<typeof toolSummaryTranslationClient> | null = null;
  * session.
  */
 const pendingPersists = new Map<Promise<void>, number>();
+
+/**
+ * Barrier shared by account-switch cleanup and cold-start ownership
+ * resolution. While armed, disk hydration waits before reading or seeding the
+ * shared translation cache, and newly remembered translations stay in memory
+ * immediately while deferring disk writes until the last barrier token
+ * releases (dropping writes if an account reset or auth-epoch bump landed
+ * meanwhile).
+ */
+type CleanupBarrierState =
+  | { kind: 'idle' }
+  | { kind: 'armed'; depth: number; promise: Promise<void>; resolve: () => void };
+
+let cleanupBarrier: CleanupBarrierState = { kind: 'idle' };
+type DeferredPersist = {
+  entry: CachedToolSummaryTranslation;
+  accountResetEpoch: number;
+  authEpoch: number;
+};
+const deferredPersists: DeferredPersist[] = [];
+
+async function waitForCleanupBarrier(): Promise<void> {
+  while (cleanupBarrier.kind === 'armed') {
+    // eslint-disable-next-line no-await-in-loop -- a second barrier may arm before the previous release resumes this waiter
+    await cleanupBarrier.promise;
+  }
+}
 
 /** Tracks one fire-and-forget store write until it settles or ages out. */
 function trackPersist(write: Promise<void>): void {
@@ -303,6 +334,11 @@ function removeSurfaceInterest(key: string): void {
   } else {
     surfaceInterest.set(key, count - 1);
   }
+}
+
+/** True when a key has spent its retry budget and must not be dispatched again. */
+function isExhausted(key: string): boolean {
+  return (failureCounts.get(key) ?? 0) >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES;
 }
 
 /**
@@ -425,7 +461,16 @@ function startHydration(): void {
   const epochAtStart = accountResetEpoch;
   void (async () => {
     try {
+      if (cleanupBarrier.kind === 'armed') {
+        await waitForCleanupBarrier();
+        if (epochAtStart !== accountResetEpoch) {
+          return;
+        }
+      }
       const entries = await readStoredTranslationsWithinTimeout();
+      if (cleanupBarrier.kind === 'armed') {
+        await waitForCleanupBarrier();
+      }
       if (epochAtStart !== accountResetEpoch) {
         return;
       }
@@ -571,8 +616,13 @@ function remember(resolved: ResolvedTranslation[]): void {
   }
   version += 1;
   emit();
-  for (const entry of resolved) {
-    trackPersist(persistTranslation(entry));
+  if (cleanupBarrier.kind === 'armed') {
+    const authEpoch = currentAuthEpoch();
+    for (const entry of resolved) {
+      deferredPersists.push({ entry, accountResetEpoch, authEpoch });
+    }
+  } else {
+    trackPersist(persistTranslations(resolved));
   }
 }
 
@@ -600,7 +650,10 @@ function takeBatch(): FlushBatch | null {
   const eligible: QueueItem[] = [];
   const owned: QueueItem[] = [];
   for (const item of current) {
-    if (isFreshCacheEntry(item.key, item.text, now)) {
+    if (isExhausted(item.key)) {
+      // A key whose failure budget is spent stays parked until its surface
+      // releases it; a stale queued copy must not dispatch or linger in memory.
+    } else if (isFreshCacheEntry(item.key, item.text, now)) {
       retryable.delete(item.key);
     } else if (inFlight.has(item.key)) {
       // A retry re-queued this row while the attempt it races is still
@@ -632,16 +685,21 @@ function takeBatch(): FlushBatch | null {
   const items: QueueItem[] = [];
   const remaining: QueueItem[] = [...owned];
   const seenTexts = new Set<string>();
+  let batchChars = 0;
 
   for (const item of eligible) {
     const isForeign = item.language !== language || item.model.id !== modelId;
-    const isOverflow = !seenTexts.has(item.text) && texts.length >= MAX_BATCH_TEXTS;
+    const isNewText = !seenTexts.has(item.text);
+    const isOverflow =
+      isNewText &&
+      (texts.length >= MAX_BATCH_TEXTS || batchChars + item.text.length > MAX_BATCH_CHARS);
     if (isForeign || isOverflow) {
       remaining.push(item);
     } else {
-      if (!seenTexts.has(item.text)) {
+      if (isNewText) {
         seenTexts.add(item.text);
         texts.push(item.text);
+        batchChars += item.text.length;
       }
       items.push(item);
     }
@@ -800,7 +858,7 @@ export function ensureTranslation(input: {
   model: { id: string; name: string };
 }): void {
   const { itemId, text, language, model } = input;
-  if (text.trim() === '') {
+  if (text.trim() === '' || text.length > TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
     return;
   }
   // Start the disk read now, before the batch window closes, so a hydrated
@@ -817,6 +875,12 @@ export function ensureTranslation(input: {
   // in-flight and queued guards return.
   forgetSupersededEntries(language, model.id, itemId, key);
   if (isFreshCacheEntry(key, text, Date.now())) {
+    return;
+  }
+  // Exhausted keys stay parked until the surface releases the summary,
+  // the configuration changes, or account memory is cleared: a mounted row
+  // re-asking on its own retry tick must not spend more gateway requests.
+  if (isExhausted(key)) {
     return;
   }
   const item: QueueItem = {
@@ -919,7 +983,7 @@ export function retryUnresolvedTranslations(): void {
     return;
   }
   for (const item of retryable.values()) {
-    if (!queued.has(item.key)) {
+    if (!isExhausted(item.key) && !queued.has(item.key)) {
       queue.push(item);
       queued.add(item.key);
     }
@@ -945,6 +1009,12 @@ export function clearToolSummaryTranslationMemory(): void {
   generation += 1;
   abortActiveBatches();
   accountResetEpoch += 1;
+  // Hydration is settled synchronously so the next account can never start a
+  // disk read that seeds the previous account's on-disk tool summaries before
+  // its scope clear finishes.
+  hydrationStarted = true;
+  hydrated = true;
+  deferredPersists.length = 0;
   queue.length = 0;
   queued.clear();
   inFlight.clear();
@@ -972,6 +1042,9 @@ async function drainPendingPersists(): Promise<void> {
   if (pendingPersists.size === 0) {
     return;
   }
+  // Snapshot the pre-reset writes this drain covers: a newer account's write
+  // dispatched while the drain runs must stay tracked if this drain times out.
+  const drainedPersists = [...pendingPersists.keys()];
   let resolveTimeout: () => void = noopVoidResolution;
   const timeout = new Promise<'timeout'>(resolve => {
     resolveTimeout = () => {
@@ -982,14 +1055,16 @@ async function drainPendingPersists(): Promise<void> {
   try {
     const outcome = await Promise.race([
       // `allSettled` never rejects, so no write outcome can abort sign-out.
-      Promise.allSettled(pendingPersists.keys()).then(() => 'settled' as const),
+      Promise.allSettled(drainedPersists).then(() => 'settled' as const),
       timeout,
     ]);
     // A write the bound gave up on can hang forever, so drop the abandoned
     // writes here: the next sign-out must not see them as still pending and
     // re-pay the whole bound for work already written off.
     if (outcome === 'timeout') {
-      pendingPersists.clear();
+      for (const write of drainedPersists) {
+        pendingPersists.delete(write);
+      }
     }
   } finally {
     clearTimeout(timeoutId);
@@ -1012,4 +1087,83 @@ async function drainPendingPersists(): Promise<void> {
 export async function clearToolSummaryTranslationMemoryForSignOut(): Promise<void> {
   clearToolSummaryTranslationMemory();
   await drainPendingPersists();
+}
+
+/**
+ * Arms the account-switch cleanup write barrier and returns an idempotent
+ * release callback for it. The barrier is reference-counted so overlapping
+ * cleanups (a direct switch and a sign-out, or two rapid switches) keep it
+ * armed until every cleanup has settled. Translations remembered while it is
+ * armed stay in memory immediately but persist only once the last cleanup
+ * releases its token, and only if no account reset or auth-epoch bump landed
+ * in the meantime.
+ */
+export function beginToolSummaryTranslationCleanupBarrier(): () => void {
+  if (cleanupBarrier.kind === 'idle') {
+    let resolveBarrier: () => void = noopVoidResolution;
+    const promise = new Promise<void>(resolve => {
+      resolveBarrier = resolve;
+    });
+    cleanupBarrier = { kind: 'armed', depth: 1, promise, resolve: resolveBarrier };
+  } else {
+    cleanupBarrier.depth += 1;
+  }
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (cleanupBarrier.kind !== 'armed') {
+      return;
+    }
+    cleanupBarrier.depth -= 1;
+    if (cleanupBarrier.depth > 0) {
+      return;
+    }
+    const { resolve } = cleanupBarrier;
+    cleanupBarrier = { kind: 'idle' };
+    resolve();
+    const deferred = deferredPersists.splice(0);
+    const resetEpoch = accountResetEpoch;
+    const authEpoch = currentAuthEpoch();
+    const eligible = deferred
+      .filter(item => item.accountResetEpoch === resetEpoch && item.authEpoch === authEpoch)
+      .map(item => item.entry);
+    if (eligible.length > 0) {
+      trackPersist(persistTranslations(eligible));
+    }
+  };
+}
+
+// Test-only: resets the module-scoped hydration, cache, and barrier state so
+// cross-module lifecycle tests can drive each cold start from a clean runtime.
+export function resetToolSummaryTranslationRuntimeForTests(): void {
+  abortActiveBatches();
+  activeBatches = 0;
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (cleanupBarrier.kind === 'armed') {
+    const { resolve } = cleanupBarrier;
+    cleanupBarrier = { kind: 'idle' };
+    resolve();
+  }
+  config = { enabled: false, model: DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL };
+  cache.clear();
+  inFlight.clear();
+  queue.length = 0;
+  queued.clear();
+  retryable.clear();
+  failureCounts.clear();
+  pendingPersists.clear();
+  deferredPersists.length = 0;
+  surfaceInterest.clear();
+  listeners.clear();
+  version = 0;
+  generation = 0;
+  hydrationStarted = false;
+  hydrated = false;
+  accountResetEpoch = 0;
 }

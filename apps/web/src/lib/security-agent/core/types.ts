@@ -44,6 +44,13 @@ export const SecurityFindingAnalysisStatus = {
 export type SecurityFindingAnalysisStatus =
   (typeof SecurityFindingAnalysisStatus)[keyof typeof SecurityFindingAnalysisStatus];
 
+export const SECURITY_FINDING_ANALYSIS_STATUSES = [
+  SecurityFindingAnalysisStatus.PENDING,
+  SecurityFindingAnalysisStatus.RUNNING,
+  SecurityFindingAnalysisStatus.COMPLETED,
+  SecurityFindingAnalysisStatus.FAILED,
+] as const;
+
 export type DependabotAlertsAvailability = 'enabled' | 'disabled' | 'unknown';
 
 export function calculateSlaDueAt(firstDetectedAt: Date | string, slaDays: number): Date {

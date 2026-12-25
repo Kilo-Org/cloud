@@ -164,7 +164,7 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
   // unresolved failure must not clear the retry card until the user re-submits.
   const persistOnType = (nextReason: DismissReason | null, nextComment: string) => {
     const existing = dismissDraft.draft;
-    dismissDraft.persist({
+    dismissDraft.save({
       reason: nextReason ?? '',
       comment: nextComment,
       lastError: existing?.lastError ?? null,

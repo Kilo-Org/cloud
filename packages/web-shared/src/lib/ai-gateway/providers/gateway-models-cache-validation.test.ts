@@ -50,64 +50,76 @@ afterEach(async () => {
   await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
 });
 
+const REMOVED_LEGACY_ALIASES = [
+  'claude-sonnet-5',
+  'deepseek-v4-flash',
+  'deepseek-v4-pro',
+  'gpt-4o-mini',
+  'gpt-5.6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'inclusionai/ling-3.0-flash-fin',
+  'minimax-m3',
+  'nvidia/nemotron-3.5-lightning-free',
+  'qwen/qwen3.8-max',
+  'anthropic/claude-haiku-4-5',
+  'anthropic/claude-sonnet-4-5',
+  'anthropic/claude-sonnet-4-6',
+  'anthropic/claude-sonnet-5-20260630',
+  'arcee-ai/trinity-large-thinking',
+  'claude-sonnet-4',
+  'claude-sonnet-4.5',
+  'deepseek-v4-flash-0731',
+  'gemini-2.5-flash-lite',
+  'glm-5.1',
+  'glm-5.2',
+  'gpt-4.1-mini',
+  'gpt-4o',
+  'gpt-5.2',
+  'gpt-5.2-codex',
+  'gpt-5.4',
+  'gpt-5.4-mini',
+  'gpt-5.5',
+  'kimi-k3',
+  'mimo-v2.5',
+  'minimax-m2.5',
+  'minimax/minimax-m2.5-20260211',
+  'minimax/minimax-m2.7-highspeed',
+  'openai/o1',
+  'openai/o3-mini',
+  'openai/o4-mini',
+  'poolside/laguna-s-2.1',
+  'qwen/qwen3-next-80b-a3b-thinking',
+  'step-3.5-flash',
+  'zai/glm-5.3',
+  'zai/glm-5.3-flash',
+] as const;
+
+const REMOVED_TRANSCRIPTION_ALIASES = [
+  'openai/gpt-4o-mini-transcribe',
+  'openai/gpt-4o-transcribe',
+] as const;
+
 describe('isValidOpenRouterModelId', () => {
-  it.each([
-    'claude-sonnet-5',
-    'deepseek-v4-flash',
-    'deepseek-v4-pro',
-    'gpt-4o-mini',
-    'gpt-5.6-luna',
-    'gpt-5.6-sol',
-    'gpt-5.6-terra',
-    'inclusionai/ling-3.0-flash-fin',
-    'minimax-m3',
-    'nvidia/nemotron-3.5-lightning-free',
-    'qwen/qwen3.8-max',
-    'anthropic/claude-haiku-4-5',
-    'anthropic/claude-sonnet-4-5',
-    'anthropic/claude-sonnet-4-6',
-    'anthropic/claude-sonnet-5-20260630',
-    'arcee-ai/trinity-large-thinking',
-    'claude-sonnet-4',
-    'claude-sonnet-4.5',
-    'deepseek-v4-flash-0731',
-    'gemini-2.5-flash-lite',
-    'glm-5.1',
-    'glm-5.2',
-    'gpt-4.1-mini',
-    'gpt-4o',
-    'gpt-5.2',
-    'gpt-5.2-codex',
-    'gpt-5.4',
-    'gpt-5.4-mini',
-    'gpt-5.5',
-    'kimi-k3',
-    'mimo-v2.5',
-    'minimax-m2.5',
-    'minimax/minimax-m2.5-20260211',
-    'minimax/minimax-m2.7-highspeed',
-    'openai/o1',
-    'openai/o3-mini',
-    'openai/o4-mini',
-    'poolside/laguna-s-2.1',
-    'qwen/qwen3-next-80b-a3b-thinking',
-    'step-3.5-flash',
-    'zai/glm-5.3',
-    'zai/glm-5.3-flash',
-  ])('rejects removed legacy alias %s when absent from the catalog', async modelId => {
+  it('rejects all removed legacy aliases when absent from the catalog', async () => {
     await storeOpenRouterModels([textModel('openai/gpt-4o')]);
 
-    await expect(isValidOpenRouterModelId(modelId)).resolves.toBe(false);
+    const accepted: string[] = [];
+    for (const modelId of REMOVED_LEGACY_ALIASES) {
+      if (await isValidOpenRouterModelId(modelId)) accepted.push(modelId);
+    }
+    expect(accepted).toEqual([]);
   });
 
-  it.each(['openai/gpt-4o-mini-transcribe', 'openai/gpt-4o-transcribe'])(
-    'rejects removed transcription alias %s',
-    async modelId => {
-      await storeOpenRouterModels([textModel('openai/gpt-4o')]);
+  it('rejects removed transcription aliases', async () => {
+    await storeOpenRouterModels([textModel('openai/gpt-4o')]);
 
-      await expect(isValidOpenRouterModelId(modelId)).resolves.toBe(false);
+    const accepted: string[] = [];
+    for (const modelId of REMOVED_TRANSCRIPTION_ALIASES) {
+      if (await isValidOpenRouterModelId(modelId)) accepted.push(modelId);
     }
-  );
+    expect(accepted).toEqual([]);
+  });
 
   it('rejects other legacy aliases that are not retained', async () => {
     await storeOpenRouterModels([textModel('openai/gpt-4o')]);

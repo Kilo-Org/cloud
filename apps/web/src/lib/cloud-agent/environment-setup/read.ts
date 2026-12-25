@@ -1,5 +1,6 @@
 import type { CloudAgentEnvironmentSetupRun } from '@kilocode/db/schema';
 import {
+  getEnvironmentNames,
   getEnvironments,
   isOpenSetupRunStatus,
   type EnvironmentOwner,
@@ -7,7 +8,12 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { toSetupRunResponse, type SetupRunAgentState } from './response';
+import {
+  toSetupRunListResponse,
+  toSetupRunResponse,
+  type SetupRunAgentState,
+  type SetupRunResponse,
+} from './response';
 import {
   readEnvironmentSetupUtsSession,
   usesEnvironmentSetupUtsRead,
@@ -65,6 +71,49 @@ export async function setupRunResponse(
 ) {
   const [response] = await setupRunResponses([run], owner, ctx, organizationId);
   return response;
+}
+
+function environmentNameOf(
+  run: CloudAgentEnvironmentSetupRun,
+  names: ReadonlyMap<string, string>
+): string | null {
+  const draftId = environmentIdOf(run, 'draft');
+  if (draftId) {
+    const draftName = names.get(draftId);
+    if (draftName !== undefined) return draftName;
+  }
+  const targetId = environmentIdOf(run, 'target');
+  if (targetId) {
+    const targetName = names.get(targetId);
+    if (targetName !== undefined) return targetName;
+  }
+  return null;
+}
+
+/**
+ * List responses only need environment names and never expose diffs or agent
+ * state, so they read names without loading variables or computing diffs.
+ */
+export async function setupRunListResponses(
+  runs: CloudAgentEnvironmentSetupRun[],
+  owner: EnvironmentOwner
+): Promise<SetupRunResponse[]> {
+  if (runs.length === 0) return [];
+
+  const environmentIds = new Set<string>();
+  for (const run of runs) {
+    for (const slot of ['draft', 'target'] as const) {
+      const id = environmentIdOf(run, slot);
+      if (id) environmentIds.add(id);
+    }
+  }
+
+  if (environmentIds.size === 0) {
+    return runs.map(run => toSetupRunListResponse(run, null));
+  }
+
+  const names = await getEnvironmentNames(db, [...environmentIds], owner);
+  return runs.map(run => toSetupRunListResponse(run, environmentNameOf(run, names)));
 }
 
 async function setupRunResponseWithEnvironments(

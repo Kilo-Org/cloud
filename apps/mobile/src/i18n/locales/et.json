@@ -1221,6 +1221,7 @@
       "replied": "Vastus on saadetud",
       "empty": "Kirjuta vastus, seejärel saada see.",
       "failed": "Vastamine ei õnnestunud. Uuesti proovimiseks puuduta uuesti.",
+      "locked": "Ava Kilo, et avada lukk ja vastata.",
       "unavailable": "See taotlus ei ole enam ootel."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Kas loobuda sellest ülevaatusest?",
       "discardReviewMessage": "Sinu kommentaarid lähevad kaotsi.",
       "readOnlyReason": "Sellel seansil pole Cloud Agenti, seega on ülevaatuse kommentaarid välja lülitatud.",
-      "noAgentModelReason": "Sellel seansil pole agenti ega mudelit, mis ülevaatuse vastu võtaks."
+      "noAgentModelReason": "Sellel seansil pole agenti ega mudelit, mis ülevaatuse vastu võtaks.",
+      "commentVerifying": "Kontrollin seda kommentaari uusima diffi vastu…",
+      "commentUnapplied": "See kommentaar ei ühti enam uusima diffiga. Enne saatmist eemalda see või uuenda seda.",
+      "commentUnverified": "Seda kommentaari ei õnnestunud uusima diffi vastu kontrollida.",
+      "commentsNotApplied": "Enne saatmist eemalda või uuenda kommentaarid, mis ei ühti enam uusima diffiga.",
+      "commentsUnverified": "Kõiki kommentaare ei õnnestunud uusima diffi vastu kontrollida. Enne saatmist proovi uuesti."
     },
     "autoApprove": {
       "title": "Automaatne kinnitamine",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Google Playga ühendamine ebaõnnestus. Kontrolli ühendust ja proovi uuesti.",
     "productsUnavailablePlay": "Google Play tooted pole saadaval",
     "purchaseDifferentAccountPlay": "See Google Play ost pole sinu Kilo kontoga seotud. Logi sisse ostuks kasutatud Google kontoga ja proovi uuesti.",
-    "purchaseMissingPurchaseToken": "Google Play ost ei sisaldanud ostu tokenit."
+    "purchaseMissingPurchaseToken": "Google Play ost ei sisaldanud ostu tokenit.",
+    "shareReferral": "Jaga soovitust"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Käsk väljastas rohkem andmeid, kui rakendus mahutab. Suuna väljund faili või piira käsu ulatust",
       "bindTaken": "Seda aadressi suunab juba teine suunamine sellel hostil.",
       "invalidPort": "Kasuta porti vahemikus 1–65535",
+      "invalidCharacters": "See väli sisaldab märke, mida ei saa kasutada.",
       "jumpCycle": "See host hüppab juba selle hosti kaudu."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Laadi üles",
       "fromFiles": "Vali failid",
       "fromPhotos": "Vali fotod",
+      "invalidFileName": "Vigane failinimi.",
       "pickFailed": "Valijat ei õnnestunud avada.",
       "share": "Jaga faili",
       "shareFailed": "Faili ei õnnestunud jagada.",

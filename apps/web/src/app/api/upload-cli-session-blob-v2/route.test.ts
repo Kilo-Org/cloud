@@ -90,6 +90,56 @@ function fakeUtsBearer(payload: Record<string, unknown>): string {
   return `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode(payload)}.signature`;
 }
 
+function interceptUpdateBeforeExecution(runBeforeUpdate: () => Promise<void>) {
+  // oxlint-disable-next-line drizzle/enforce-update-with-where -- test spy on db.update
+  const originalUpdate = db.update.bind(db);
+  const updateSpy = jest.spyOn(db, 'update').mockImplementation(((table: unknown) => {
+    const query = (originalUpdate as unknown as (table: unknown) => unknown)(table) as {
+      set: (...args: unknown[]) => unknown;
+    };
+    return new Proxy(query, {
+      get(target, property) {
+        if (property === 'set') {
+          return (...args: unknown[]) => {
+            const setQuery = target.set(...args) as { where: (...wargs: unknown[]) => unknown };
+            return new Proxy(setQuery, {
+              get(setTarget, setProperty) {
+                if (setProperty === 'where') {
+                  return (...wargs: unknown[]) => {
+                    const whereQuery = setTarget.where(...wargs) as {
+                      [key: string]: unknown;
+                    };
+                    return new Proxy(whereQuery, {
+                      get(whereTarget, whereProperty) {
+                        if (whereProperty === 'returning') {
+                          return async (...rargs: unknown[]) => {
+                            await runBeforeUpdate();
+                            const returning = whereTarget.returning as (
+                              ...args: unknown[]
+                            ) => unknown;
+                            return returning.apply(whereTarget, rargs);
+                          };
+                        }
+                        const value = Reflect.get(whereTarget, whereProperty, whereTarget);
+                        return typeof value === 'function' ? value.bind(whereTarget) : value;
+                      },
+                    });
+                  };
+                }
+                const value = Reflect.get(setTarget, setProperty, setTarget);
+                return typeof value === 'function' ? value.bind(setTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }) as unknown as typeof db.update);
+  return { originalUpdate, updateSpy };
+}
+
 describe('POST /api/upload-cli-session-blob-v2', () => {
   beforeEach(() => {
     mockedGetUserFromAuth.mockReset();
@@ -412,7 +462,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(unchangedSession.task_metadata_blob_url).toBeNull();
   });
 
-  test('returns 404 without opening a transaction and runs one conditional update for an owned session', async () => {
+  test('runs one conditional update for an owned session without opening a transaction', async () => {
     const user = await insertTestUser();
     mockedGetUserFromAuth.mockResolvedValue({
       user,
@@ -467,7 +517,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
         updated_at: expect.any(String),
       });
       expect(selectSpy).toHaveBeenCalledTimes(2);
-      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      expect(transactionSpy).not.toHaveBeenCalled();
       expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
     } finally {
       selectSpy.mockRestore();
@@ -942,7 +992,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
   });
 
-  test('returns 200 for bot and delegated workload credentials on an organization session', async () => {
+  test('returns 200 for a bot credential and refuses a derived delegated workload on an SSO organization session', async () => {
     const organizationOwner = await insertTestUser();
     const organization = await createTestOrganization('Workload org', organizationOwner.id, 0);
     await db.insert(organization_sso_domains).values({
@@ -1003,7 +1053,8 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       })
     );
 
-    expect(workloadResponse.status).toBe(200);
+    expect(workloadResponse.status).toBe(403);
+    expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
   });
 
   test('rejects an organization-bound credential targeting a personal session with 403', async () => {
@@ -1139,15 +1190,55 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     });
   });
 
-  test('returns 404 without signing when the member is offboarded before the update', async () => {
+  test('signs the upload URL before the update and outside any transaction', async () => {
+    const user = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+    const session = await insertSession(user.id);
+    const events: string[] = [];
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    mockedGenerateSignedUploadUrl.mockImplementation(async () => {
+      events.push('sign');
+      expect(transactionSpy).not.toHaveBeenCalled();
+      return {
+        signedUrl: 'https://r2.example.com/signed-upload-url',
+        key: `sessions/${session.session_id}/task_metadata.json`,
+      };
+    });
+    // oxlint-disable-next-line drizzle/enforce-update-with-where -- test spy on db.update
+    const originalUpdate = db.update.bind(db);
+    const updateSpy = jest.spyOn(db, 'update').mockImplementation(((table: unknown) => {
+      events.push('update');
+      return (originalUpdate as unknown as (table: unknown) => unknown)(table);
+    }) as unknown as typeof db.update);
+
+    try {
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(events).toEqual(['sign', 'update']);
+      expect(transactionSpy).not.toHaveBeenCalled();
+    } finally {
+      updateSpy.mockRestore();
+      transactionSpy.mockRestore();
+    }
+  });
+
+  test('returns 404 without returning a signed URL when the member is offboarded before the update', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization('Offboard race org', user.id, 0);
     const session = await insertSession(user.id, organization.id);
     mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
-    const originalTransaction = db.transaction.bind(db);
-    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation((async (
-      ...args: unknown[]
-    ) => {
+    mockedGenerateSignedUploadUrl.mockResolvedValue({
+      signedUrl: 'https://r2.example.com/signed-upload-url',
+      key: `sessions/${session.session_id}/task_metadata.json`,
+    });
+    const { updateSpy } = interceptUpdateBeforeExecution(async () => {
       await db
         .delete(organization_memberships)
         .where(
@@ -1156,8 +1247,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
             eq(organization_memberships.kilo_user_id, user.id)
           )
         );
-      return (originalTransaction as (...input: unknown[]) => unknown)(...args);
-    }) as unknown as typeof db.transaction);
+    });
 
     try {
       const response = await POST(
@@ -1169,9 +1259,10 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       );
 
       expect(response.status).toBe(404);
-      expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+      expect(await response.json()).toEqual({ error: 'Session not found' });
+      expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
     } finally {
-      transactionSpy.mockRestore();
+      updateSpy.mockRestore();
     }
 
     const [unchanged] = await db
@@ -1181,22 +1272,21 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(unchanged.task_metadata_blob_url).toBeNull();
   });
 
-  test('returns 404 without signing when the session moves to another organization before the update', async () => {
+  test('returns 404 without returning a signed URL when the session moves to another organization before the update', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization('Original org', user.id, 0);
     const otherOrganization = await createTestOrganization('Moved org', user.id, 0);
     const session = await insertSession(user.id, organization.id);
     mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
-    const originalTransaction = db.transaction.bind(db);
-    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation((async (
-      ...args: unknown[]
-    ) => {
-      await db
-        .update(cliSessions)
+    mockedGenerateSignedUploadUrl.mockResolvedValue({
+      signedUrl: 'https://r2.example.com/signed-upload-url',
+      key: `sessions/${session.session_id}/task_metadata.json`,
+    });
+    const { originalUpdate, updateSpy } = interceptUpdateBeforeExecution(async () => {
+      await originalUpdate(cliSessions)
         .set({ organization_id: otherOrganization.id })
         .where(eq(cliSessions.session_id, session.session_id));
-      return (originalTransaction as (...input: unknown[]) => unknown)(...args);
-    }) as unknown as typeof db.transaction);
+    });
 
     try {
       const response = await POST(
@@ -1208,16 +1298,56 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       );
 
       expect(response.status).toBe(404);
-      expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+      expect(await response.json()).toEqual({ error: 'Session not found' });
+      expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
     } finally {
-      transactionSpy.mockRestore();
+      updateSpy.mockRestore();
     }
 
     const [unchanged] = await db
-      .select({ task_metadata_blob_url: cliSessions.task_metadata_blob_url })
+      .select({
+        task_metadata_blob_url: cliSessions.task_metadata_blob_url,
+        organization_id: cliSessions.organization_id,
+      })
       .from(cliSessions)
       .where(eq(cliSessions.session_id, session.session_id));
     expect(unchanged.task_metadata_blob_url).toBeNull();
+    expect(unchanged.organization_id).toBe(otherOrganization.id);
+  });
+
+  test('returns 404 without returning a signed URL when the session is deleted before the update', async () => {
+    const user = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+    const session = await insertSession(user.id);
+    mockedGenerateSignedUploadUrl.mockResolvedValue({
+      signedUrl: 'https://r2.example.com/signed-upload-url',
+      key: `sessions/${session.session_id}/task_metadata.json`,
+    });
+    const { updateSpy } = interceptUpdateBeforeExecution(async () => {
+      await db.delete(cliSessions).where(eq(cliSessions.session_id, session.session_id));
+    });
+
+    try {
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Session not found' });
+      expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const rows = await db
+      .select({ session_id: cliSessions.session_id })
+      .from(cliSessions)
+      .where(eq(cliSessions.session_id, session.session_id));
+    expect(rows).toHaveLength(0);
   });
 
   test('preserves a StaffRequestRefusal response for staff without membership', async () => {

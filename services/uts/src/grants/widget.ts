@@ -91,8 +91,10 @@ export async function exchangeWidget(
   }
   // The organization check runs only after the grant proved live and the proof's key matched it:
   // a leaked or revoked refresh token without its key must never learn an org's membership or SSO.
-  const requestedOrg = input.orgId;
-  const targetOrg = parent.orgId ?? requestedOrg;
+  // PostgreSQL uuid values round-trip in lowercase, so compare and emit canonical lowercase ids.
+  const requestedOrg = input.orgId?.toLowerCase() ?? null;
+  const parentOrg = parent.orgId?.toLowerCase() ?? null;
+  const targetOrg = parentOrg ?? requestedOrg;
   authorityForBoundRow(targetOrg, authority);
   if (
     targetOrg !== null &&
@@ -101,7 +103,7 @@ export async function exchangeWidget(
       organization: parent.selectedSsoOrganization,
     })
   )
-    return { outcome: parent.orgId === null ? 'org_denied' : 'invalid_grant' };
+    return { outcome: parentOrg === null ? 'org_denied' : 'invalid_grant' };
   // A prepared hold that began on an active account masks it as blocked while the removal is in
   // flight. The hold clears on its own, so the exchange answers a retryable 503 instead of the
   // terminal refusal that would make the app latch a widget-grant refusal. A hold that began
@@ -116,7 +118,7 @@ export async function exchangeWidget(
   // terminal; a domain-SSO refusal naming an organization answers `org_denied` (the same
   // non-terminal refusal an SSO-required requested organization gets above). Same rule as the
   // first-party silent-org refresh (which maps it to `interaction_required`).
-  if (parent.orgId === null) {
+  if (parentOrg === null) {
     const proof = {
       connection: parent.selectedSsoConnection,
       organization: parent.selectedSsoOrganization,
@@ -161,8 +163,8 @@ export async function exchangeWidget(
   if (quota.count >= UTS_HOME_WIDGET_GRANTS_PER_HOUR)
     return { outcome: 'rate_limited', retryAfterSeconds: quota.retryAfterSeconds };
 
-  const orgId = parent.orgId ?? requestedOrg;
-  if (parent.orgId !== null && requestedOrg !== null && requestedOrg !== parent.orgId)
+  const orgId = parentOrg ?? requestedOrg;
+  if (parentOrg !== null && requestedOrg !== null && requestedOrg !== parentOrg)
     return { outcome: 'org_denied' };
   const role = orgAuthorityRole(authority);
   const scopes = [scope];

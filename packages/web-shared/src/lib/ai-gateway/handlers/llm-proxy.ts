@@ -611,7 +611,7 @@ export async function handleLlmProxyRequest(
     organizationId,
     botId,
     countryCode,
-    taskId: headers.taskId,
+    taskId: headers.sessionId,
     boundedSpending: requestCostLimit !== null,
     providerMetadataCapture,
     effectivePrivacy,

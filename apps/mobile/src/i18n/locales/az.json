@@ -1221,6 +1221,7 @@
       "replied": "Cavab göndərildi",
       "empty": "Cavab yazın, sonra göndərin.",
       "failed": "Cavab vermək olmadı. Yenidən cəhd etmək üçün yenidən toxunun.",
+      "locked": "Kilidi açmaq və cavab vermək üçün Kilo-nu aç.",
       "unavailable": "Bu sorğu artıq gözləmir."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Bu rəy ləğv edilsin?",
       "discardReviewMessage": "Şərhləriniz itəcək.",
       "readOnlyReason": "Bu sessiyada Cloud Agent yoxdur, ona görə rəy şərhləri deaktivdir.",
-      "noAgentModelReason": "Bu sessiyada rəyi qəbul edəcək agent və model yoxdur."
+      "noAgentModelReason": "Bu sessiyada rəyi qəbul edəcək agent və model yoxdur.",
+      "commentVerifying": "Bu şərh ən son diff ilə yoxlanılır…",
+      "commentUnapplied": "Bu şərh artıq ən son diff-ə uyğun gəlmir. Göndərməzdən əvvəl onu sil və ya yenilə.",
+      "commentUnverified": "Bu şərh ən son diff ilə yoxlana bilmədi.",
+      "commentsNotApplied": "Göndərməzdən əvvəl artıq ən son diff-ə uyğun gəlməyən şərhləri sil və ya yenilə.",
+      "commentsUnverified": "Bütün şərhləri ən son diff ilə yoxlamaq mümkün olmadı. Göndərməzdən əvvəl yenidən cəhd et."
     },
     "autoApprove": {
       "title": "Avtomatik təsdiq",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Google Play-ə qoşulmaq mümkün olmadı. Bağlantınızı yoxlayın və yenidən cəhd edin.",
     "productsUnavailablePlay": "Google Play məhsulları mövcud deyil",
     "purchaseDifferentAccountPlay": "Bu Google Play alışı Kilo hesabınızla əlaqələndirilməyib. Alış üçün istifadə olunan Google hesabına daxil olun və yenidən cəhd edin.",
-    "purchaseMissingPurchaseToken": "Google Play alışına alış tokeni daxil edilməyib."
+    "purchaseMissingPurchaseToken": "Google Play alışına alış tokeni daxil edilməyib.",
+    "shareReferral": "Referalı paylaş"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Əmr tətbiqin yaddaşında saxlaya biləcəyindən çox çıxış yaratdı. Çıxışı fayla yönləndirin və ya əmrin əhatəsini daraldın",
       "bindTaken": "Həmin ünvan bu hostdakı digər yönləndirmə tərəfindən artıq yönləndirilib.",
       "invalidPort": "1–65535 aralığında port istifadə edin",
+      "invalidCharacters": "Bu sahədə istifadə edilə bilməyən simvollar var.",
       "jumpCycle": "Həmin host artıq bunun vasitəsilə keçid edir."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Yüklə",
       "fromFiles": "Fayl seç",
       "fromPhotos": "Foto seç",
+      "invalidFileName": "Etibarsız fayl adı.",
       "pickFailed": "Seçici açıla bilmədi.",
       "share": "Faylı paylaş",
       "shareFailed": "Fayl paylaşıla bilmədi.",

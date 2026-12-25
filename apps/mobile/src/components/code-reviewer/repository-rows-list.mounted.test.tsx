@@ -129,6 +129,36 @@ describe('RepositoryRowsList search', () => {
   });
 });
 
+describe('RepositoryRowsList selection', () => {
+  it('reads selection from a set without scanning the selected ids array', async () => {
+    const includes = vi.fn((id: number) => id === 1);
+    const selectedIds = [1];
+    Object.defineProperty(selectedIds, 'includes', { value: includes });
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(RepositoryRowsList, {
+        repositories: ROWS,
+        selectedIds,
+        disabled: false,
+        onToggle: () => undefined,
+        searchable: false,
+        header: null,
+        headerGapClass: 'pb-2',
+        style: {},
+        onLayout: () => undefined,
+      })
+    );
+
+    const rows = renderer.root.findAll(node => String(node.type) === 'RepoToggleRow');
+    expect(rows.map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(includes).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
 describe('RepositoryRowsList footer', () => {
   it('keeps a full-bleed footer at the page gutter', async () => {
     const { renderer, unmount } = await renderWithProviders(

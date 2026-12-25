@@ -5,6 +5,9 @@ import { test } from 'node:test';
 const bootstrap = JSON.parse(
   readFileSync(new URL('template.ci-bootstrap.json', import.meta.url), 'utf8')
 );
+const egressTemplate = JSON.parse(
+  readFileSync(new URL('template.egress.json', import.meta.url), 'utf8')
+);
 const stackPolicy = JSON.parse(readFileSync(new URL('stack-policy.json', import.meta.url), 'utf8'));
 const resources = bootstrap.Resources;
 
@@ -50,6 +53,29 @@ test('staging bucket is private, encrypted, TLS-only, and auto-expires staged bu
   assert.equal(policyStatements.length, 1);
   assert.equal(policyStatements[0].Effect, 'Deny');
   assert.equal(policyStatements[0].Condition.Bool['aws:SecureTransport'], 'false');
+});
+
+test('CI log group parameters default to the egress stack values and scope IAM via Fn::Sub', () => {
+  for (const name of ['EgressLogGroupName', 'FlowLogGroupName']) {
+    assert.equal(bootstrap.Parameters[name].Type, 'String', name);
+    assert.equal(bootstrap.Parameters[name].Default, egressTemplate.Parameters[name].Default, name);
+  }
+  const statements = resources.CiDeployRole.Properties.Policies[0].PolicyDocument.Statement;
+  const bySid = Object.fromEntries(statements.map(statement => [statement.Sid, statement]));
+  assert.deepEqual(bySid.ReadEgressLogs.Resource, {
+    'Fn::Sub':
+      'arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${EgressLogGroupName}:*',
+  });
+  assert.deepEqual(bySid.ReadEgressLogGroupTags.Resource, [
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${EgressLogGroupName}',
+    },
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${FlowLogGroupName}',
+    },
+  ]);
 });
 
 test('builder instance role only reads from the staging prefix', () => {
@@ -146,8 +172,10 @@ test('CI deploy role restricts writes to tagged builders, change sets, and expli
     'autoscaling:SuspendProcesses',
     'autoscaling:ResumeProcesses',
   ]);
+  const imagePurpose = egressTemplate.Metadata.KiloImagePurpose;
+  assert.equal(imagePurpose, 'github-egress');
   assert.deepEqual(bySid.PruneOldEgressAmis.Condition, {
-    StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress' },
+    StringEquals: { 'ec2:ResourceTag/Purpose': imagePurpose },
   });
 
   // EC2 image and snapshot ARNs omit the account segment (arn:aws:ec2:region::snapshot/*).

@@ -13,6 +13,10 @@ const recentPrsMock = vi.hoisted(() => ({
   clearRecentPrs: vi.fn<() => Promise<void>>(),
 }));
 
+const systemSearchCollectMock = vi.hoisted(() => ({
+  clearRecentPrsCollectionCache: vi.fn(),
+}));
+
 const notificationsMock = vi.hoisted(() => ({
   dismissAllNotificationsAsync: vi.fn<() => Promise<void>>(),
   dismissNotificationAsync: vi.fn<(identifier: string) => Promise<void>>(),
@@ -86,6 +90,10 @@ vi.mock('@/lib/ssh/native', () => ({
   nativeErrorCode: () => null,
 }));
 
+// The transfer module imports safe cache naming, which reaches the
+// expo-sharing native module; this suite only exercises transfer retry metadata.
+vi.mock('@/lib/share-remote-file', () => ({ getSafeCacheFilename: () => 'file' }));
+
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
 
 // The staged share deliveries are the account-bound store this clear owns; its
@@ -106,6 +114,7 @@ vi.mock('@/lib/telemetry/error-sink', () => telemetryMock);
 // The stored PR recents are the other account-bound store this clear owns; the
 // recents module reaches SecureStore on import, so it is mocked here.
 vi.mock('@/lib/pr-review/recent-prs', () => recentPrsMock);
+vi.mock('@/lib/system-search-collect', () => systemSearchCollectMock);
 
 // The draft map has no reader outside a mounted form, so the boundary's call is
 // spied here; the store's own behavior is pinned in `lib/form-draft.mounted.test.tsx`.
@@ -123,6 +132,11 @@ import {
   setSessionGoalCollapsed,
 } from '@/components/agents/session-goal-collapse';
 import {
+  getSessionPreviewSnapshot,
+  openSessionPreviewStore,
+} from '@/components/agents/session-preview-state';
+import { getViewedFiles, toggleViewedFile } from '@/lib/pr-review/viewed-files';
+import {
   getCodeReviewerAnalyticsSelection,
   setCodeReviewerAnalyticsPeriod,
   setCodeReviewerAnalyticsPlatform,
@@ -138,11 +152,13 @@ import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
   clearAllTransfers,
+  calls,
   jobs,
   publishTransfers,
   transfers,
   transfersSnapshot,
 } from '@/lib/ssh/files/transfers-state';
+import { retryTransfer } from '@/lib/ssh/files/transfers';
 import {
   adoptForwards,
   clearAllSessionForwards,
@@ -167,7 +183,6 @@ import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import {
   clearSystemSearchIndexOnSignedOutLaunch,
   clearSessionScopedState,
-  waitForSessionScopedStateClears,
 } from './session-scoped-state';
 import {
   markNeedsInputPosted,
@@ -185,7 +200,23 @@ import {
   highlightCacheStatsForTests,
   highlightLine,
 } from '@/lib/pr-review/diff/highlight';
+import {
+  clearDiffFileSliceCache,
+  diffFileSliceCacheStatsForTests,
+  getOrBuildDiffFileSlice,
+} from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
+import {
+  buildSideBySideRows,
+  clearSideBySideRowCache,
+  sideBySideRowCacheStatsForTests,
+} from '@/lib/pr-review/diff/side-by-side';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
+import {
+  captureUgcTermsAcceptanceFence,
+  clearUgcTermsAcceptanceCache,
+  hasAcceptedUgcTermsCached,
+  markUgcTermsAcceptanceCached,
+} from '@/lib/pr-review/ugc-terms-cache';
 import {
   clearAllMergePartialSuccess,
   consumeMergePartialSuccess,
@@ -247,9 +278,11 @@ const fakeFs = vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
+  clearLiveSessionFilterCache: vi.fn(),
   clearChatBackends: vi.fn(),
   waitForChatBackendsClear: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
+  clearCondenseTranscriptCache: vi.fn(),
   clearMarkdownImageConfirmMemory: vi.fn(),
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
@@ -264,6 +297,8 @@ const mocks = vi.hoisted(() => ({
   clearTrustedImageHosts: vi.fn(),
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
+  clearCouncilSaveSenders: vi.fn(),
+  clearReviewConfigSaveSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
   waitForLastOpenedSessionClear: vi.fn<() => Promise<void>>(),
@@ -286,11 +321,19 @@ vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 vi.mock('@/components/agents/file-part-cache', () => ({
   clearFilePartCache: mocks.clearFilePartCache,
 }));
+// The derived live-session search cache is account-scoped memory; the boundary's
+// call is observed through this spy, and the filter suite pins what it caches.
+vi.mock('@/components/agents/live-session-filters', () => ({
+  clearLiveSessionFilterCache: mocks.clearLiveSessionFilterCache,
+}));
 vi.mock('@/components/agents/markdown-image-confirm', () => ({
   clearMarkdownImageConfirmMemory: mocks.clearMarkdownImageConfirmMemory,
 }));
 vi.mock('@/components/agents/session-auto-approve', () => ({
   clearSessionAutoApprove: mocks.clearSessionAutoApprove,
+}));
+vi.mock('@/components/agents/session-transcript', () => ({
+  clearCondenseTranscriptCache: mocks.clearCondenseTranscriptCache,
 }));
 // The per-session rename titles are account-scoped memory; the boundary's call is
 // observed through this spy, and the store's own suite pins what it clears.
@@ -338,6 +381,12 @@ vi.mock('@/lib/chat/settings-tools-switch', () => ({
 vi.mock('@/lib/hooks/repo-selection-senders', () => ({
   clearRepoSelectionSenders: mocks.clearRepoSelectionSenders,
 }));
+vi.mock('@/lib/hooks/council-save-senders', () => ({
+  clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
+}));
+vi.mock('@/lib/hooks/review-config-save-senders', () => ({
+  clearReviewConfigSaveSenders: mocks.clearReviewConfigSaveSenders,
+}));
 // The OS launcher surfaces and the two durable records are device-wide and their
 // modules reach the native launcher bridge and SecureStore on import, so the
 // boundary suite observes their clears through these spies. Their own suites
@@ -367,8 +416,10 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
+  mocks.clearLiveSessionFilterCache,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
+  mocks.clearCondenseTranscriptCache,
   mocks.clearClipboardImages,
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,
@@ -377,6 +428,8 @@ const SESSION_MEMBERS = [
   mocks.clearChatBackends,
   mocks.clearSettingsToolsEnabled,
   mocks.clearRepoSelectionSenders,
+  mocks.clearCouncilSaveSenders,
+  mocks.clearReviewConfigSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,
   mocks.clearLauncherSurfaces,
@@ -397,7 +450,10 @@ async function flushMicrotasks(turns: number): Promise<void> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  clearDiffFileSliceCache();
+  clearSideBySideRowCache();
   clearHighlightCacheForTests();
+  clearUgcTermsAcceptanceCache();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
   clearAllMergePartialSuccess();
@@ -445,10 +501,10 @@ beforeEach(async () => {
 
 describe('clearSessionScopedState', () => {
   it('clears the OS search index exactly once per call', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
   });
 
@@ -456,7 +512,7 @@ describe('clearSessionScopedState', () => {
     markNeedsInputPosted('ses_a');
     markNeedsInputReplyResult('ses_a', 'fcm-remote-a');
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(notificationsMock.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
     expect(await readNeedsInputPresentation('ses_a')).toBe('absent');
@@ -471,7 +527,7 @@ describe('clearSessionScopedState', () => {
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     await vi.waitFor(() => {
@@ -506,7 +562,7 @@ describe('clearSessionScopedState', () => {
       { reason: 'branch delete failed' }
     );
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(highlightCacheStatsForTests()).toEqual({ entries: 0, characters: 0 });
     expect(peekNeedsInputReplyDraft('ses_a')).toBeNull();
@@ -516,15 +572,86 @@ describe('clearSessionScopedState', () => {
     expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
   });
 
+  it('drops cached accepted UGC Terms status at the account boundary', () => {
+    const fence = captureUgcTermsAcceptanceFence();
+    markUgcTermsAcceptanceCached({
+      userId: 'acct-a',
+      termsVersion: 'v1',
+      fence,
+    });
+    expect(hasAcceptedUgcTermsCached('acct-a', 'v1')).toBe(true);
+
+    void clearSessionScopedState();
+
+    expect(hasAcceptedUgcTermsCached('acct-a', 'v1')).toBe(false);
+  });
+
+  it('clears cached diff file slices', () => {
+    const file = {
+      path: 'a.ts',
+      previousPath: null,
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      patch: null,
+      patchMissing: true,
+    };
+    getOrBuildDiffFileSlice({
+      file,
+      expanded: false,
+      viewMode: 'unified',
+      source: { kind: 'session' },
+      now: Date.now(),
+      build: () => [
+        {
+          kind: 'file-header',
+          key: 'file-header:a.ts',
+          file,
+          expanded: false,
+          hasDiff: false,
+        },
+      ],
+    });
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+
+    void clearSessionScopedState();
+
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 0, items: 0 });
+  });
+
+  it('clears cached side-by-side diff rows', () => {
+    const hunk = {
+      header: '@@ -1,1 +1,1 @@',
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [
+        {
+          type: 'context' as const,
+          oldLine: 1,
+          newLine: 1,
+          text: 'private diff line',
+          noNewlineAtEndOfFile: false,
+        },
+      ],
+    };
+    const first = buildSideBySideRows(hunk);
+    expect(sideBySideRowCacheStatsForTests().entries).toBe(1);
+
+    void clearSessionScopedState();
+
+    expect(sideBySideRowCacheStatsForTests()).toEqual({ entries: 0, rows: 0, characters: 0 });
+    expect(buildSideBySideRows(hunk)).not.toBe(first);
+  });
+
   it('awaits every durable SecureStore clear scheduled at the boundary', async () => {
     const gate = Promise.withResolvers<undefined>();
     mocks.waitForTrustedHostsClear.mockImplementationOnce(() => gate.promise);
     let settled = false;
 
-    clearSessionScopedState();
-    const waiting = waitForSessionScopedStateClears();
     const observe = (async () => {
-      await waiting;
+      await clearSessionScopedState();
       settled = true;
     })();
     await waitForSshClear();
@@ -548,18 +675,68 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drops the stored PR recents the index folds into every document set', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(systemSearchCollectMock.clearRecentPrsCollectionCache).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the open preview, the typed PR link and the merge results', () => {
+    const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+    openSessionPreviewStore({
+      sessionId: 'ses_1',
+      title: 'Private title',
+      initialRenameValue: '',
+      live: false,
+      statusKind: null,
+      needsInput: false,
+      totalCostMicrodollars: null,
+      onOpen: () => undefined,
+    });
+    prLinkDraft.text = 'https://github.com/octocat/hello/pull/1';
+    setMergePartialSuccess(ref, { reason: 'branch protected' });
+
+    void clearSessionScopedState();
+
+    expect(getSessionPreviewSnapshot().target).toBeNull();
+    expect(prLinkDraft.text).toBe('');
+    expect(consumeMergePartialSuccess(ref)).toBeNull();
+  });
+
+  it('drops the viewed files of the previous account from memory and disk', async () => {
+    const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+    await toggleViewedFile({ ...ref, headSha: 'sha', path: 'secret.ts' });
+    await expect(getViewedFiles(ref, 'sha')).resolves.toEqual(['secret.ts']);
+
+    await clearSessionScopedState();
+
+    await expect(getViewedFiles(ref, 'sha')).resolves.toEqual([]);
+    expect([...secureStoreMock.items.values()].join('')).not.toContain('secret.ts');
+  });
+
+  it('settles only after the device-wide clears settle', async () => {
+    const index = Promise.withResolvers<undefined>();
+    nativeSearchMock.clearSystemSearchIndex.mockReturnValueOnce(index.promise);
+    let settled = false;
+    const clearing = (async () => {
+      await clearSessionScopedState();
+      settled = true;
+    })();
+    await flushMicrotasks(200);
+    expect(settled).toBe(false);
+
+    index.resolve(undefined);
+    await clearing;
+    expect(settled).toBe(true);
   });
 
   it('drops the staged share deliveries at the account boundary', () => {
     // Both boundaries (sign-out and a direct account switch) run this clear,
     // so staged share state belongs to one account session.
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(shareMock.clearAccountStagedSharePayloads).toHaveBeenCalledTimes(1);
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(shareMock.clearAccountStagedSharePayloads).toHaveBeenCalledTimes(2);
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(2);
   });
@@ -570,7 +747,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(1);
@@ -578,10 +755,10 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drops the App Intents catalog that names the previous account’s sessions', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(2);
   });
 
@@ -590,7 +767,7 @@ describe('clearSessionScopedState', () => {
     sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     await vi.waitFor(() => {
@@ -607,13 +784,13 @@ describe('clearSessionScopedState', () => {
     // The shortcuts/tile labels and the two records belong to the account that
     // wrote them, and both boundaries drop them with the other account-scoped
     // members.
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.clearLauncherSurfaces).toHaveBeenCalledTimes(1);
     expect(mocks.clearLastOpenedSession).toHaveBeenCalledTimes(1);
     expect(mocks.clearLastRoute).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.clearLauncherSurfaces).toHaveBeenCalledTimes(2);
     expect(mocks.clearLastOpenedSession).toHaveBeenCalledTimes(2);
@@ -638,7 +815,7 @@ describe('clearSessionScopedState', () => {
     publisher.apply(launcherTargets, translate);
     expect(publish).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     publisher.apply(launcherTargets, translate);
     expect(publish).toHaveBeenCalledTimes(2);
@@ -661,7 +838,7 @@ describe('clearSessionScopedState', () => {
       )
     ).toEqual({ comments: [comment], truncated: true });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual({
       comments: [],
@@ -674,7 +851,7 @@ describe('clearSessionScopedState', () => {
     recentPrsMock.clearRecentPrs.mockRejectedValue(failure);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     await vi.waitFor(() => {
@@ -691,7 +868,7 @@ describe('clearSessionScopedState', () => {
     nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(failure);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
 
@@ -897,7 +1074,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
 // The mirror and goal-disclosure stores stay real, so the wiring is under test.
 describe('clearSessionScopedState', () => {
   it('deletes the browsable mirror root', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
     expect(fakeFs.state.rootExists).toBe(false);
@@ -909,14 +1086,14 @@ describe('clearSessionScopedState', () => {
       mirrorWasGone = !fakeFs.state.rootExists;
     });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.notifyArtifactsChanged).toHaveBeenCalledTimes(1);
     expect(mirrorWasGone).toBe(true);
   });
 
   it('resets the sync engine, clears every member, and reaps all temp copies', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
     expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
@@ -931,7 +1108,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
@@ -946,7 +1123,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
@@ -961,7 +1138,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
@@ -974,7 +1151,7 @@ describe('clearSessionScopedState', () => {
     setSessionGoalCollapsed('session-scoped-goal', true);
     expect(isSessionGoalCollapsed('session-scoped-goal')).toBe(true);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(isSessionGoalCollapsed('session-scoped-goal')).toBe(false);
   });
@@ -989,7 +1166,7 @@ describe('clearSessionScopedState', () => {
       period: 90,
     });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(getCodeReviewerAnalyticsSelection('session-scoped-analytics-org')).toEqual({
       platform: 'github',
@@ -998,15 +1175,47 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drops the typed profile form drafts, including their secrets', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(formDraftMock.clearFormDrafts).toHaveBeenCalled();
   });
 
   it('drops the retained merge intent keys, so no merge replays across accounts', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
+  });
+
+  it('clears failed SFTP transfer retry metadata synchronously at sign-out', async () => {
+    transfers.set('transfer-failed', {
+      id: 'transfer-failed',
+      sessionId: 'ssh-app-1',
+      kind: 'upload',
+      name: 'file',
+      remotePath: '/tmp/file',
+      bytes: 0,
+      total: null,
+      status: 'failed',
+      code: null,
+    });
+    calls.set('transfer-failed', {
+      sessionId: 'ssh-app-1',
+      kind: 'upload',
+      name: 'file',
+      remotePath: '/tmp/file',
+      sftpId: 'sftp-old',
+      localUri: 'file://upload',
+    });
+    publishTransfers();
+
+    void clearSessionScopedState();
+
+    expect(transfersSnapshot()).toEqual([]);
+    retryTransfer('transfer-failed', 'sftp-new');
+    retryTransfer('transfer-failed');
+    await Promise.resolve();
+    expect(sshNativeMock.upload).not.toHaveBeenCalled();
+    expect(transfersSnapshot()).toEqual([]);
   });
 
   it('disconnects active native SSH sessions and clears all JS SSH session state', async () => {
@@ -1126,7 +1335,7 @@ describe('clearSessionScopedState', () => {
         },
       ]);
 
-      clearSessionScopedState();
+      void clearSessionScopedState();
 
       // Synchronous JS teardown completes before returning.
       expect(live.size).toBe(0);
@@ -1265,7 +1474,7 @@ describe('clearSessionScopedState', () => {
     ]);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     await waitForSshClear();
@@ -1287,7 +1496,7 @@ describe('clearSessionScopedState', () => {
     openingNativeSessionIds.set('opening-hop-1', { appSessionId: 'app-1', authEpoch: priorEpoch });
     openingNativeSessionIds.set('opening-hop-2', { appSessionId: 'app-1', authEpoch: priorEpoch });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(openingNativeSessionIds.size).toBe(0);
     await waitForSshClear();
@@ -1304,7 +1513,7 @@ describe('clearSessionScopedState', () => {
       return Promise.resolve([]);
     });
     try {
-      clearSessionScopedState();
+      void clearSessionScopedState();
       await flushMicrotasks(50);
       expect(vi.getTimerCount()).toBe(1);
       expect(sweepStarted).toBe(false);

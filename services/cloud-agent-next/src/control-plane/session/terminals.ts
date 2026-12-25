@@ -21,7 +21,9 @@ import {
   sessionTerminalResizePayloadSchema,
   sessionTerminalResizeResultSchema,
   terminalPtyIdSchema,
+  terminalSizeSchema,
   type SessionTerminalConnectPayload,
+  type TerminalPty,
 } from '../../shared/sandbox-control-protocol.js';
 import type {
   ControlPlaneControlResult,
@@ -64,14 +66,12 @@ const completedCreationSchema = z
     operationId: z.string().uuid(),
     record: terminalRecordSchema,
     result: sessionTerminalCreateResultSchema,
-    cols: z.number().int().min(2).max(500).optional(),
-    rows: z.number().int().min(2).max(200).optional(),
   })
+  .extend(terminalSizeSchema.partial().shape)
   .strict();
 
 type CompletedCreation = z.infer<typeof completedCreationSchema>;
 
-type TerminalPty = z.infer<typeof sessionTerminalCreateResultSchema>['pty'];
 type TerminalCreateResult = OperationResult<{ pty: TerminalPty }>;
 
 type ReadyTerminalContext = {
@@ -359,7 +359,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     operationId: string;
     cols?: number;
     rows?: number;
-  }): Promise<OperationResult<{ pty: z.infer<typeof sessionTerminalCreateResultSchema>['pty'] }>> {
+  }): Promise<OperationResult<{ pty: TerminalPty }>> {
     const parsed = sessionTerminalCreatePayloadSchema.safeParse(input);
     if (!parsed.success) return denied('invalid terminal creation request');
     const ready = await readyContext();
@@ -406,7 +406,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
   async function performCreation(
     context: ReadyTerminalContext,
     payload: { operationId: string; cols?: number; rows?: number }
-  ): Promise<OperationResult<{ pty: z.infer<typeof sessionTerminalCreateResultSchema>['pty'] }>> {
+  ): Promise<OperationResult<{ pty: TerminalPty }>> {
     let response: ControlPlaneControlResult;
     try {
       response = await deps.request(context.sandboxId, {
@@ -474,7 +474,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     ptyId: string;
     cols: number;
     rows: number;
-  }): Promise<OperationResult<{ pty: z.infer<typeof sessionTerminalResizeResultSchema>['pty'] }>> {
+  }): Promise<OperationResult<{ pty: TerminalPty }>> {
     const parsed = sessionTerminalResizePayloadSchema.safeParse(input);
     if (!parsed.success) return denied('invalid terminal resize request');
     const ownership = await requiredRecord(parsed.data);

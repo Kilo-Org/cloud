@@ -2,7 +2,11 @@
 // `pr-diff-list-items.ts` so each file stays under the max-lines limit.
 
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
-import { parsePatch } from '@/lib/pr-review/diff/parse-patch';
+import { type ParsedHunk, type ParsedPatch } from '@/lib/pr-review/diff/parse-patch';
+import {
+  getOrBuildDiffFileSlice,
+  parsedPatchFor,
+} from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
 import { pushGapItems } from '@/lib/pr-review/diff/pr-diff-gap-builder';
 import {
   buildGithubFileUrl,
@@ -11,33 +15,13 @@ import {
   type DiffFileSource,
   type DiffViewMode,
   type ListItem,
-  type PaginationRowItem,
-  PR_REVIEW_MAX_LISTED_FILES,
   shouldShowTruncationBanner,
   truncationBannerCopy,
 } from '@/lib/pr-review/diff/pr-diff-list-items';
+import { buildPaginationItem } from '@/lib/pr-review/diff/pr-diff-pagination-items';
 import { buildSideBySideRows } from '@/lib/pr-review/diff/side-by-side';
 
-type ParsedFile = ReturnType<typeof parsePatch>;
-type ParsedHunk = ParsedFile['hunks'][number];
-
-// Parsed patches keyed by file-object identity. `buildFileItems` re-runs on
-// every `viewed` / `expanded` change, and the file DTOs come straight from the
-// query pages and are immutable for their lifetime, so a WeakMap cannot go
-// stale and is released with the pages when a refetch replaces them. Returning
-// the same `ParsedFile` object across rebuilds also keeps `item.parsed` /
-// `item.line` reference-stable so `DiffLine`'s memo comparator can hit.
-const parsedPatchCache = new WeakMap<object, ParsedFile>();
-
-function parsedPatchFor(file: DiffFileItemsArgs['files'][number]): ParsedFile {
-  const cached = parsedPatchCache.get(file);
-  if (cached) {
-    return cached;
-  }
-  const parsed: ParsedFile = file.patch ? parsePatch(file.patch) : { isRename: false, hunks: [] };
-  parsedPatchCache.set(file, parsed);
-  return parsed;
-}
+type ParsedFile = ParsedPatch;
 
 function pushSideBySideHunk(args: {
   items: ListItem[];
@@ -119,7 +103,6 @@ function pushPatchMissingItems(
     kind: 'file-patch-missing',
     key: `file-pm:${file.path}`,
     file,
-    viewed: pr ? pr.viewed(file.path) : null,
     githubUrl: pr
       ? buildGithubFileUrl({ owner: pr.owner, repo: pr.repo, number: pr.number, path: file.path })
       : null,
@@ -221,74 +204,78 @@ function pushExpandedFileItems(
   }
 }
 
-function buildPaginationStateItem(
-  state: PaginationRowItem['state'],
-  args: BuildItemsArgs
-): PaginationRowItem {
-  return {
-    kind: 'pagination-row',
-    key: 'pagination-row',
-    state,
-    loadedFiles: args.isLoading ? 0 : args.fetchToCompletionLoaded,
-    totalFiles: args.totalFiles,
-  };
-}
-
-function buildPaginationItem(args: BuildItemsArgs): PaginationRowItem {
-  if (args.isLoading) {
-    return buildPaginationStateItem('loading', args);
-  }
-  if (args.hasNextPage) {
-    if (args.laterPageError && !args.isFetchingNextPage && !args.fetchToCompletionRunning) {
-      return buildPaginationStateItem('error', args);
-    }
-    if (args.fetchToCompletionLoaded >= PR_REVIEW_MAX_LISTED_FILES) {
-      return buildPaginationStateItem('all-loaded', args);
-    }
-    if (args.fetchToCompletionRunning) {
-      return buildPaginationStateItem('fetch-to-completion', args);
-    }
-    if (args.isFetchingNextPage) {
-      return buildPaginationStateItem('loading', args);
-    }
-    return buildPaginationStateItem('no-pages', args);
-  }
-  if (args.isFetchingNextPage) {
-    return buildPaginationStateItem('loading', args);
-  }
-  return buildPaginationStateItem('all-loaded', args);
-}
-
-export function buildFileItems(args: DiffFileItemsArgs): ListItem[] {
-  const items: ListItem[] = [];
-
-  if (shouldShowTruncationBanner(args.changedFiles)) {
-    items.push({
-      kind: 'truncation-banner',
-      key: 'truncation-banner',
-      text: truncationBannerCopy(args.changedFiles),
-    });
-  }
-
-  for (const file of args.files) {
-    const isExpanded = args.expanded[file.path] ?? false;
-    items.push({
+function buildFileSlice(input: {
+  file: DiffFileItemsArgs['files'][number];
+  expanded: boolean;
+  args: DiffFileItemsArgs;
+}): ListItem[] {
+  const { file, expanded, args } = input;
+  const items: ListItem[] = [
+    {
       kind: 'file-header',
       key: `file-header:${file.path}`,
       file,
-      expanded: isExpanded,
+      expanded,
       hasDiff: !file.patchMissing,
-      viewed: args.source.kind === 'pr' ? args.source.viewed(file.path) : null,
+    },
+  ];
+  if (expanded) {
+    pushExpandedFileItems(items, file, args);
+  }
+  return items;
+}
+
+export function buildFileItems(args: DiffFileItemsArgs): ListItem[] {
+  const now = Date.now();
+  const viewMode = args.viewMode ?? 'unified';
+  const showTruncation = shouldShowTruncationBanner(args.changedFiles);
+  const slices: (readonly ListItem[])[] = [];
+  let totalLength = showTruncation ? 1 : 0;
+
+  for (const file of args.files) {
+    const expanded = args.expanded[file.path] ?? false;
+    const slice = getOrBuildDiffFileSlice({
+      file,
+      expanded,
+      viewMode,
+      source: args.source,
+      now,
+      build: () => buildFileSlice({ file, expanded, args }),
     });
-    if (isExpanded) {
-      pushExpandedFileItems(items, file, args);
+    slices.push(slice);
+    totalLength += slice.length;
+  }
+
+  const items: ListItem[] = [];
+  items.length = totalLength;
+  let index = 0;
+  if (showTruncation) {
+    items[index] = {
+      kind: 'truncation-banner',
+      key: 'truncation-banner',
+      text: truncationBannerCopy(args.changedFiles),
+    };
+    index += 1;
+  }
+  let sliceIndex = 0;
+  while (sliceIndex < slices.length) {
+    const slice = slices[sliceIndex];
+    if (slice) {
+      let itemIndex = 0;
+      while (itemIndex < slice.length) {
+        const item = slice[itemIndex];
+        if (item) {
+          items[index] = item;
+          index += 1;
+        }
+        itemIndex += 1;
+      }
     }
+    sliceIndex += 1;
   }
 
   return items;
 }
-
-export { buildPaginationItem };
 
 /** The file-row args of a PR review list. */
 function prFileItemsArgs(args: BuildItemsArgs): DiffFileItemsArgs {
@@ -304,7 +291,6 @@ function prFileItemsArgs(args: BuildItemsArgs): DiffFileItemsArgs {
       number: args.number,
       headSha: args.headSha,
       expandedContext: args.expandedContext,
-      viewed: args.viewed,
     },
   };
 }
@@ -314,3 +300,5 @@ export function buildItems(args: BuildItemsArgs): ListItem[] {
   items.push(buildPaginationItem(args));
   return items;
 }
+
+export { buildPaginationItem };

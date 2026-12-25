@@ -5,7 +5,7 @@ import {
 import { FlashList } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
 import { UserPlus, Users } from '@/components/ui/icons';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 
@@ -27,6 +27,7 @@ import { useTabBarBottomPadding } from '@/components/tab-screen';
 import { i18n } from '@/i18n';
 import { collator } from '@/lib/intl-cache';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { useOrganizationMutations } from '@/lib/hooks/use-organization-mutations';
 import {
   type ActiveOrgMember,
   type InvitedOrgMember,
@@ -41,6 +42,7 @@ import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { firstNonEmpty, parseTimestamp } from '@/lib/utils';
 
+import { useResendInvite } from './invited-member-row-state';
 import { buildMembersListItems, type MembersListItem } from './members-list-items';
 import { selectOrgListErrorView } from './org-list-error-view';
 
@@ -92,6 +94,23 @@ export function OrganizationMembersScreen() {
   const { userId: currentUserId } = useCurrentUserId();
   const paddingBottom = useTabBarBottomPadding();
   const removals = useMemberRemovalFeedback();
+  // Shared organization-wide mutations and their role/billing reads are owned
+  // here once per screen rather than once per invitation row in the list.
+  const { deleteInvite } = useOrganizationMutations(organizationId ?? '');
+  const { mutate: resendInvite } = useResendInvite(organizationId ?? '');
+  const { mutate: revokeInvite } = deleteInvite;
+  const handleResendInvite = useCallback(
+    (inviteId: string) => {
+      resendInvite({ inviteId });
+    },
+    [resendInvite]
+  );
+  const handleRevokeInvite = useCallback(
+    (inviteId: string) => {
+      revokeInvite({ inviteId });
+    },
+    [revokeInvite]
+  );
 
   const members = orgWithMembers.data?.members ?? [];
   const activeMembers = sortActiveMembers(members.filter(m => isActiveOrgMember(m)));
@@ -215,7 +234,8 @@ export function OrganizationMembersScreen() {
             <InvitedMemberRow
               invite={item.invite}
               canManage={canManageMembers && (item.invite.role !== 'owner' || canManageOwners)}
-              organizationId={organizationId}
+              onResendInvite={handleResendInvite}
+              onRevokeInvite={handleRevokeInvite}
             />
           </RowGroupItem>
         );

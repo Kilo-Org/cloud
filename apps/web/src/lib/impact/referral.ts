@@ -31,7 +31,9 @@ import {
   ImpactAdvocateRegistrationState,
   ImpactAttributionTouchProvider,
   ImpactAttributionTouchType,
-  ImpactReferralProduct,
+  type ImpactReferralProduct,
+  resolveImpactAdvocateProgramKey,
+  resolveImpactReferralProduct,
 } from '@kilocode/db/schema-types';
 import { and, eq, sql } from 'drizzle-orm';
 
@@ -55,30 +57,6 @@ const IMPACT_ADVOCATE_REFERRAL_CODE_UNIQUE_CONSTRAINT =
 
 function getDatabaseClient(database?: DatabaseClient): DatabaseClient {
   return database ?? db;
-}
-
-function productForProgramKey(programKey: ImpactAdvocateProgramKey): ImpactReferralProduct {
-  return programKey === ImpactAdvocateProgramKey.KiloPass
-    ? ImpactReferralProduct.KiloPass
-    : ImpactReferralProduct.KiloClaw;
-}
-
-// Kilo Pass is the only live Advocate program, so it is the fallback when a
-// caller supplies neither a product nor a program key.
-function resolveReferralProgramKey(params: {
-  product?: ImpactReferralProduct | null;
-  programKey?: ImpactAdvocateProgramKey | null;
-}): ImpactAdvocateProgramKey {
-  if (params.programKey) return params.programKey;
-  if (params.product === ImpactReferralProduct.KiloClaw) return ImpactAdvocateProgramKey.KiloClaw;
-  return ImpactAdvocateProgramKey.KiloPass;
-}
-
-function resolveReferralProduct(params: {
-  product?: ImpactReferralProduct | null;
-  programKey?: ImpactAdvocateProgramKey | null;
-}): ImpactReferralProduct {
-  return params.product ?? productForProgramKey(resolveReferralProgramKey(params));
 }
 
 function buildHashedDedupeKey(parts: Array<string | null | undefined>): string {
@@ -128,7 +106,7 @@ export async function recordImpactAffiliateTouch(params: {
   touch: ParsedImpactAffiliateTouch;
 }): Promise<void> {
   const database = getDatabaseClient(params.database);
-  const product = resolveReferralProduct({ product: params.product ?? params.touch.product });
+  const product = resolveImpactReferralProduct({ product: params.product ?? params.touch.product });
   const dedupeKey = buildHashedDedupeKey([
     product,
     touchIdentity(params),
@@ -189,11 +167,11 @@ export async function recordImpactReferralTouch(params: {
   touch: ParsedImpactReferralTouch;
 }): Promise<void> {
   const database = getDatabaseClient(params.database);
-  const programKey = resolveReferralProgramKey({
+  const programKey = resolveImpactAdvocateProgramKey({
     product: params.product ?? params.touch.product ?? null,
     programKey: params.programKey ?? params.touch.programKey ?? null,
   });
-  const product = resolveReferralProduct({
+  const product = resolveImpactReferralProduct({
     product: params.product ?? params.touch.product ?? null,
     programKey,
   });
@@ -335,8 +313,18 @@ export async function ensureImpactAdvocateParticipantProfile(params: {
             IS DISTINCT FROM EXCLUDED.opaque_referral_identifier
         )
       RETURNING id, registration_state, opaque_referral_identifier
+    ),
+    existing AS (
+      SELECT id, registration_state, opaque_referral_identifier
+      FROM impact_advocate_participants
+      WHERE program_key = ${programKey}
+        AND user_id = ${params.user.id}
+        AND NOT EXISTS (SELECT 1 FROM upserted)
+      FOR SHARE
     )
     SELECT id, registration_state, opaque_referral_identifier FROM upserted
+    UNION ALL
+    SELECT id, registration_state, opaque_referral_identifier FROM existing
   `);
 
   const participant = rows[0];
@@ -344,10 +332,13 @@ export async function ensureImpactAdvocateParticipantProfile(params: {
     return participant;
   }
 
-  // The upsert returns no row when the profile is unchanged, and only the
-  // data-modifying CTE's RETURNING observes concurrent commits; a plain SELECT
-  // in the same statement would still read the pre-commit snapshot. Re-read in
-  // a separate statement so lifecycle fields reflect the latest committed row.
+  // The statement returns no row only when the participant did not exist in
+  // the statement snapshot (a concurrent initial-insert race): the unchanged
+  // profile case is served by the `existing` CTE, which uses `FOR SHARE` so
+  // PostgreSQL Read Committed EvalPlanQual observes concurrently committed
+  // lifecycle fields (including non-key columns such as registration_state)
+  // instead of returning the pre-commit snapshot row. Re-read only for that
+  // rare insert race.
   const fallback = await database.query.impact_advocate_participants.findFirst({
     where: and(
       eq(impact_advocate_participants.program_key, programKey),
@@ -463,7 +454,7 @@ export async function queueImpactAdvocateParticipantRegistration(params: {
   }
 
   const database = getDatabaseClient(params.database);
-  const programKey = resolveReferralProgramKey({
+  const programKey = resolveImpactAdvocateProgramKey({
     product: params.product ?? params.referralTouch.product ?? null,
     programKey: params.programKey ?? params.referralTouch.programKey ?? null,
   });
@@ -534,7 +525,7 @@ export async function queueImpactAdvocateSelfRegistration(params: {
   countryCode?: string | null;
 }): Promise<void> {
   const database = getDatabaseClient(params.database);
-  const programKey = resolveReferralProgramKey({
+  const programKey = resolveImpactAdvocateProgramKey({
     product: params.product ?? null,
     programKey: params.programKey ?? null,
   });

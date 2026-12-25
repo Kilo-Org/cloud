@@ -1221,6 +1221,7 @@
       "replied": "Resposta enviada",
       "empty": "Escribe unha resposta e despois envíaa.",
       "failed": "Non se puido responder. Toca de novo para tentalo de novo.",
+      "locked": "Abre Kilo para desbloquear e responder.",
       "unavailable": "Esta solicitude xa non está á espera."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Descartar esta revisión?",
       "discardReviewMessage": "Perderanse os teus comentarios.",
       "readOnlyReason": "Esta sesión non ten Cloud Agent, así que os comentarios de revisión están desactivados.",
-      "noAgentModelReason": "Esta sesión non ten axente nin modelo que reciban unha revisión."
+      "noAgentModelReason": "Esta sesión non ten axente nin modelo que reciban unha revisión.",
+      "commentVerifying": "Comprobando este comentario co último diff…",
+      "commentUnapplied": "Este comentario xa non coincide co último diff. Elimínao ou actualízao antes de envialo.",
+      "commentUnverified": "Non se puido comprobar este comentario co último diff.",
+      "commentsNotApplied": "Elimina ou actualiza os comentarios que xa non coincidan co último diff antes de enviar.",
+      "commentsUnverified": "Non se puideron comprobar todos os comentarios co último diff. Téntao de novo antes de enviar."
     },
     "autoApprove": {
       "title": "Aprobación automática",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Non se puido conectar con Google Play. Comproba a túa conexión e tenta de novo.",
     "productsUnavailablePlay": "Produtos de Google Play non dispoñibles",
     "purchaseDifferentAccountPlay": "Esta compra de Google Play non está ligada á túa conta de Kilo. Inicia sesión na conta de Google usada para a compra e tenta de novo.",
-    "purchaseMissingPurchaseToken": "A compra de Google Play non incluíu un token de compra."
+    "purchaseMissingPurchaseToken": "A compra de Google Play non incluíu un token de compra.",
+    "shareReferral": "Compartir referido"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "A orde produciu máis saída da que a aplicación pode conter na memoria. Redirixe a saída a un ficheiro ou limita o alcance da orde",
       "bindTaken": "Ese enderezo xa está reenviado por outro reenvío neste host.",
       "invalidPort": "Usa un porto do 1 ao 65535",
+      "invalidCharacters": "Este campo contén caracteres que non se poden usar.",
       "jumpCycle": "Ese host xa salta a través deste."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Enviar",
       "fromFiles": "Escoller ficheiros",
       "fromPhotos": "Escoller fotos",
+      "invalidFileName": "Nome de ficheiro non válido.",
       "pickFailed": "Non se puido abrir o selector.",
       "share": "Compartir ficheiro",
       "shareFailed": "Non se puido compartir o ficheiro.",

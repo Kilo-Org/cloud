@@ -12,6 +12,7 @@ import type {
   PolicySettingOverrides,
   ProductionTokenProfile,
   RoutingTable,
+  CustomRouterPausedBenchmark,
 } from '@kilocode/auto-routing-contracts';
 import {
   benchmarkPairKey,
@@ -377,8 +378,21 @@ export async function getLiveContainerLanes(db: D1Database): Promise<number> {
   return row?.lanes ?? 0;
 }
 
-/** Active decider runs one (router, queue) may hold at once. */
-export const MAX_RUNNING_RUNS_PER_QUEUE = 4;
+/**
+ * Active decider runs one (router, queue) may hold at once. Platform work is
+ * single-flight: a new drain waits for the active platform run to settle instead
+ * of launching overlapping runs for the same router. Paid requests keep their
+ * separate owner-run cap.
+ */
+export const MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE = 1;
+export const MAX_RUNNING_RUNS_PER_USER_QUEUE = 4;
+
+/** The active-run cap of one decider queue purpose. */
+export function maxRunningRunsForQueue(purpose: BenchmarkRunPurpose): number {
+  return purpose === 'platform'
+    ? MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE
+    : MAX_RUNNING_RUNS_PER_USER_QUEUE;
+}
 
 const QueueRunOccupancySchema = z.object({
   activeRuns: z.number().int(),
@@ -427,8 +441,13 @@ const QUEUE_RUN_OCCUPANCY_SQL = `
 `;
 
 /** Whether the shared admission rule refuses a new run for this queue occupancy. */
-export function queueRunAdmissionBlocked(occupancy: QueueRunOccupancy): boolean {
-  return occupancy.startingRunId !== null || occupancy.activeRuns >= MAX_RUNNING_RUNS_PER_QUEUE;
+export function queueRunAdmissionBlocked(
+  occupancy: QueueRunOccupancy,
+  purpose: BenchmarkRunPurpose = 'platform'
+): boolean {
+  return (
+    occupancy.startingRunId !== null || occupancy.activeRuns >= maxRunningRunsForQueue(purpose)
+  );
 }
 
 /**
@@ -531,9 +550,10 @@ export async function getQueueRunOccupancy(
 /**
  * Writes a run with its model rows and carried summaries in one batch. A decider
  * run is admitted by the same statement that inserts it: only while no run of its
- * (router, queue) is still starting and fewer than MAX_RUNNING_RUNS_PER_QUEUE are
- * active, so overlapping drains cannot both start one. A classifier run is admitted
- * by its own insert only while no operator pause holds the dispatch lock. A refused
+ * (router, queue) is still starting and fewer than its purpose's active-run cap
+ * (platform single-flight, user four) are active, so overlapping drains cannot
+ * both start one. A classifier run is admitted by its own insert only while no
+ * operator pause holds the dispatch lock. A refused
  * run leaves no rows. Both kinds stamp the post-cutover admission marker, so no run
  * this function writes can be mistaken for legacy work.
  */
@@ -709,7 +729,7 @@ export async function insertRun(
       row.engine_identity,
       row.purpose,
       row.measurement_revision,
-      MAX_RUNNING_RUNS_PER_QUEUE,
+      maxRunningRunsForQueue(row.purpose),
       // The same post-cutover admission marker the classifier insert stamps.
       row.admission_marker,
       // The admission instant the operator-hold predicate compares the lease against.
@@ -1251,6 +1271,68 @@ export async function listPaidRequestedPairs(
     )
     .all<{ model: string; variant: string }>();
   return new Set(rows.results.map(row => exactPairKey(row.model, row.variant)));
+}
+
+/**
+ * The latest paid benchmark request's paused summary for each requested saved pool of one owner.
+ * Only a router whose latest request is `paused` has an entry: a newer preparing, active,
+ * completed or failed request supersedes an older paused one. Batches every router into one
+ * covering-index lookup on IX_paid_benchmark_requests_owner, then reads the affected models in
+ * one IX_paid_benchmark_request_cases_status query only when at least one request is paused.
+ */
+export async function listPausedBenchmarksForRouters(
+  db: D1Database,
+  input: {
+    ownerType: 'user' | 'org';
+    ownerId: string;
+    routerIds: readonly string[];
+  }
+): Promise<Map<string, CustomRouterPausedBenchmark>> {
+  const routerIds = [...new Set(input.routerIds)];
+  const pausedByRouter = new Map<string, CustomRouterPausedBenchmark>();
+  if (routerIds.length === 0) return pausedByRouter;
+  const latest = await db
+    .prepare(
+      `SELECT latest.router_id, latest.id, latest.status, latest.pause_reason
+      FROM json_each(?) AS requested
+      JOIN paid_benchmark_requests AS latest
+        ON latest.rowid = (
+          SELECT req.rowid
+          FROM paid_benchmark_requests AS req
+          WHERE req.owner_type = ? AND req.owner_id = ? AND req.router_id = requested.value
+          ORDER BY req.created_at DESC LIMIT 1
+        )`
+    )
+    .bind(
+      JSON.stringify(routerIds),
+      input.ownerType === 'org' ? 'organization' : 'user',
+      input.ownerId
+    )
+    .all<{ router_id: string; id: string; status: string; pause_reason: string | null }>();
+  const paused = latest.results.filter(row => row.status === 'paused');
+  if (paused.length === 0) return pausedByRouter;
+  const cases = await db
+    .prepare(
+      `SELECT DISTINCT request_id, model
+      FROM paid_benchmark_request_cases INDEXED BY IX_paid_benchmark_request_cases_status
+      WHERE request_id IN (SELECT value FROM json_each(?)) AND status = 'paused'
+      ORDER BY request_id, model`
+    )
+    .bind(JSON.stringify(paused.map(row => row.id)))
+    .all<{ request_id: string; model: string }>();
+  const modelsByRequest = new Map<string, string[]>();
+  for (const row of cases.results) {
+    const models = modelsByRequest.get(row.request_id);
+    if (models) models.push(row.model);
+    else modelsByRequest.set(row.request_id, [row.model]);
+  }
+  for (const row of paused) {
+    pausedByRouter.set(row.router_id, {
+      reason: row.pause_reason === 'no_funds' ? 'insufficient funds' : null,
+      pausedModels: modelsByRequest.get(row.id) ?? [],
+    });
+  }
+  return pausedByRouter;
 }
 
 /** True while the exact pair is a member of the automatic platform pool. */

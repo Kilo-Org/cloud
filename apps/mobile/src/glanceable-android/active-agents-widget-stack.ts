@@ -40,31 +40,45 @@ type Edges = { top: number; bottom: number };
  */
 export function stack(spec: { blocks: Block[]; design: Edges; edges: Edges; tailShrink?: number }) {
   const { blocks, design, edges } = spec;
-  const gaps = blocks.map((block, index) => block.top - (blocks[index - 1]?.bottom ?? design.top));
-  const tail = design.bottom - (blocks.at(-1)?.bottom ?? design.top);
-  const present = blocks.flatMap((block, index) =>
-    block.draw === undefined ? [] : [{ block, gap: gaps[index] ?? 0 }]
-  );
-  const natural =
-    present.reduce(
-      (sum, { block, gap }) => sum + gap + (block.height ?? block.bottom - block.top),
-      0
-    ) + tail;
+  let previousBottom = design.top;
+  let natural = 0;
+  let presentCount = 0;
+  let shrinkable = 0;
+  for (const block of blocks) {
+    const gap = block.top - previousBottom;
+    previousBottom = block.bottom;
+    if (block.draw !== undefined) {
+      presentCount += 1;
+      natural += gap + (block.height ?? block.bottom - block.top);
+      shrinkable += block.shrink ?? 0;
+    }
+  }
+  natural += design.bottom - previousBottom;
+  shrinkable += spec.tailShrink ?? 0;
   // Tenths absorb float noise, so an exact fit is not read as a shortfall.
   const slack = tenth(edges.bottom - edges.top - natural);
-  const shrinks = [...present.map(({ block }) => block.shrink ?? 0), spec.tailShrink ?? 0];
-  const shrinkable = shrinks.reduce((sum, value) => sum + value, 0);
-  const deltas = shrinks.map(value =>
-    slack >= 0 || shrinkable === 0 ? slack / shrinks.length : (slack * value) / shrinkable
-  );
-  let y = edges.top;
-  const nodes = present.flatMap(({ block, gap }, index) => {
-    y += gap + (deltas[index] ?? 0);
-    const drawn = block.draw?.(y - block.top) ?? [];
-    y += block.height ?? block.bottom - block.top;
-    return drawn;
-  });
-  return { slack, nodes };
+  const gapCount = presentCount + 1;
+  const even = slack >= 0 || shrinkable === 0;
+  const draw = () => {
+    let y = edges.top;
+    let previous = design.top;
+    const nodes: ReactNode[] = [];
+    for (const block of blocks) {
+      const gap = block.top - previous;
+      previous = block.bottom;
+      if (block.draw !== undefined) {
+        const delta = even ? slack / gapCount : (slack * (block.shrink ?? 0)) / shrinkable;
+        y += gap + delta;
+        const drawn = block.draw(y - block.top);
+        for (const node of drawn) {
+          nodes.push(node);
+        }
+        y += block.height ?? block.bottom - block.top;
+      }
+    }
+    return nodes;
+  };
+  return { slack, draw };
 }
 
 /** The most rows (from `most` down to one) whose layout still fits without shrinking. */

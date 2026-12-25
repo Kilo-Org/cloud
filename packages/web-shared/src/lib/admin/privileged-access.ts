@@ -41,9 +41,16 @@ export type PrivilegedTarget = {
   id: string | null;
 };
 
-export const STEP_UP_SURFACES = ['rest', 'trpc', 'server-component'] as const;
+export const ADMIN_ACCESS_SURFACES = ['rest', 'trpc', 'server-component'] as const;
 
-export type StepUpSurface = (typeof STEP_UP_SURFACES)[number];
+export type AdminAccessSurface = (typeof ADMIN_ACCESS_SURFACES)[number];
+
+/** Surfaces that authenticate from their own request headers, never a tRPC hop. */
+export type AdminRequestSurface = Exclude<AdminAccessSurface, 'trpc'>;
+
+export const STEP_UP_SURFACES = ADMIN_ACCESS_SURFACES;
+
+export type StepUpSurface = AdminAccessSurface;
 
 /**
  * What an operation-class step-up proof is bound to: one action class, one
@@ -250,6 +257,12 @@ export class StepUpRequiredError extends Error {
   readonly maxAgeSeconds: number;
   /** Set for an operation-class refusal; null for a session-class one. */
   readonly binding: StepUpOperationBinding | null;
+  /**
+   * The measured step-up state when the refusal came from a guard evaluation.
+   * Server-internal: the tRPC formatter and REST payload expose only the
+   * client-visible fields above, never this state.
+   */
+  readonly state: AdminStepUpState | null;
 
   constructor(params: {
     code: StepUpErrorCode;
@@ -257,6 +270,7 @@ export class StepUpRequiredError extends Error {
     purpose: StepUpProofPurpose;
     maxAgeSeconds: number;
     binding?: StepUpOperationBinding | null;
+    state?: AdminStepUpState | null;
   }) {
     super(params.code);
     this.name = 'StepUpRequiredError';
@@ -265,5 +279,6 @@ export class StepUpRequiredError extends Error {
     this.purpose = params.purpose;
     this.maxAgeSeconds = params.maxAgeSeconds;
     this.binding = params.binding ?? null;
+    this.state = params.state ?? null;
   }
 }

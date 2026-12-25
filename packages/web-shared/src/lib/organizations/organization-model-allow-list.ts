@@ -13,6 +13,14 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
  * Public custom LLMs are covered like any other catalog model, even when they pin providers.
  */
 
+/** The one plan whose organizations enforce model restrictions. */
+export const MODEL_RESTRICTIONS_PLAN: Organization['plan'] = 'enterprise';
+
+/** Shared plan gate for organization model-restriction enforcement. */
+export function hasEnforcedModelRestrictions(organization: Pick<Organization, 'plan'>): boolean {
+  return organization.plan === MODEL_RESTRICTIONS_PLAN;
+}
+
 /** An empty array is initialized and admits no models on the organization baseline. */
 export function readModelAllowList(settings: OrganizationSettings): readonly string[] | undefined {
   return Array.isArray(settings.model_allow_list) ? settings.model_allow_list : undefined;
@@ -25,7 +33,7 @@ export function readModelAllowList(settings: OrganizationSettings): readonly str
 export function getEnforcedModelAllowList(
   organization: Pick<Organization, 'plan' | 'settings'>
 ): ReadonlySet<string> | undefined {
-  if (organization.plan !== 'enterprise') return undefined;
+  if (!hasEnforcedModelRestrictions(organization)) return undefined;
   const modelAllowList = readModelAllowList(organization.settings ?? {});
   return modelAllowList === undefined ? undefined : new Set(modelAllowList.map(normalizeModelId));
 }

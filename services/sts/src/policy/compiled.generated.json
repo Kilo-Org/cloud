@@ -114,6 +114,7 @@
       "kind": "worker-binding"
     },
     "secrets": [
+      "AI_GATEWAY_PROVIDER_API_KEY",
       "AUTO_ROUTING_DECISION_SECRET",
       "NEXTAUTH_SECRET",
       "O11Y_CF_AE_API_TOKEN",
@@ -316,7 +317,6 @@
       "directWorkflow": true
     },
     "secrets": [
-      "COMMUNITY_CONTRIBUTIONS_APP_KEY",
       "COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY",
       "COMMUNITY_CONTRIBUTIONS_CRON_SECRET"
     ],
@@ -1723,7 +1723,11 @@
         "workflow_dispatch"
       ]
     },
-    "secrets": [],
+    "localOnlySecrets": [
+      "BOUNCER_INFRA_AXIOM_TOKEN",
+      "BOUNCER_INFRA_STRIPE_KEY",
+      "BOUNCER_INFRA_SUPABASE_TOKEN"
+    ],
     "dynamic": [
       {
         "grant": "cloudflare-deploy",
@@ -1733,15 +1737,107 @@
             "id": "7ea222f6d5064cfa89ea366d7c1fee89",
             "name": "Access: Apps and Policies Read",
             "scope": "account"
+          },
+          {
+            "id": "9c35051ed89842839a637f81448d8c7c",
+            "name": "Access: Identity Providers Read",
+            "scope": "account"
+          },
+          {
+            "id": "c8fed203ed3043cba015a93ad1616f1f",
+            "name": "Zone Read",
+            "scope": "zone"
+          },
+          {
+            "id": "82e64a83756745bbbb1c9c2701bf816b",
+            "name": "DNS Read",
+            "scope": "zone"
+          },
+          {
+            "id": "517b21aee92c4d89936c976ba6e4be55",
+            "name": "Zone Settings Read",
+            "scope": "zone"
+          },
+          {
+            "id": "dbc512b354774852af2b5a5f4ba3d470",
+            "name": "Zone WAF Read",
+            "scope": "zone"
+          },
+          {
+            "id": "d8e12db741544d1586ec1d6f5d3c7786",
+            "name": "Dynamic URL Redirects Read",
+            "scope": "zone"
           }
         ],
-        "zones": [],
+        "zones": [
+          "9f7103cbcadbe93a052c120f231e8507",
+          "1417bcc629d528e478b1da6615ea3799",
+          "3edc43fcb932d0f7678af035a2dc1faf",
+          "947a49e543b03ac79e48ac4d37159165",
+          "c37507f74abf24160449831e998a03cc",
+          "9015982a6cbafaed20fc9ed84b5fdaca",
+          "8db00ed640f6e40ff82a16a44fe664e6"
+        ],
         "intendedScripts": [],
         "intendedRoutes": [],
         "ttlSeconds": 900,
         "maxActive": 1,
         "maxPerHour": 6
       }
+    ]
+  },
+  "ci-infra-bouncer-drift.yaml": {
+    "workload": "ci-infra-bouncer-drift",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/bouncer",
+      "repositoryId": "1395255492",
+      "repositoryOwnerId": "201822503",
+      "environment": "infra-drift",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "directWorkflow": true,
+      "events": [
+        "schedule"
+      ]
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ]
+  },
+  "ci-infra-byok-apply.yaml": {
+    "workload": "ci-infra-byok-apply",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/byok_lambda",
+      "repositoryId": "1437566158",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml@refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "directWorkflow": true,
+      "events": [
+        "schedule"
+      ]
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
     ]
   },
   "ci-infra-cloud-apply.yaml": {
@@ -1764,6 +1860,7 @@
       "requireRefProtected": true,
       "directWorkflow": true,
       "events": [
+        "schedule",
         "workflow_dispatch"
       ]
     },
@@ -3078,9 +3175,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "WORKOS_API_KEY"
-    ],
+    "secrets": [],
     "localOnlySecrets": [
       "WORKOS_API_KEY"
     ],
@@ -3116,6 +3211,13 @@
       "CALLBACK_TOKEN_SECRET",
       "NEXTAUTH_SECRET"
     ],
+    "environmentGrants": {
+      "production": {
+        "secrets": [
+          "CODE_REVIEW_CALLBACK_TOKEN_SECRET"
+        ]
+      }
+    },
     "scopes": [
       "cloud-agent-next:session.prepare",
       "cloud-agent-next:balance.bypass",
@@ -3141,9 +3243,6 @@
     },
     "secrets": [
       "SUPABASE_SECRET_KEY",
-      "TRIAGE_PASSWORD",
-      "AGENT_API_TOKEN",
-      "SYNC_SECRET",
       "COMMUNITY_CONTRIBUTIONS_CRON_SECRET"
     ],
     "localOnlySecrets": [
@@ -3209,6 +3308,9 @@
     },
     "secrets": [
       "FACTORY_CSRF_KEY"
+    ],
+    "localOnlySecrets": [
+      "FACTORY_GITHUB_APP_PRIVATE_KEY"
     ],
     "scopes": [
       "github-egress-rest:factory"
@@ -3404,9 +3506,7 @@
       ]
     },
     "secrets": [
-      "ENTERPRISE_WEBHOOK_URL",
       "IMPACT_AUTH_TOKEN",
-      "LAUNCH_PARTNER_WEBHOOK_URL",
       "PYLON_API_TOKEN"
     ],
     "localOnlySecrets": [
@@ -3424,11 +3524,7 @@
       "serviceAccountEmail": "kwf-e2e-runner@kilocode.iam.gserviceaccount.com",
       "subject": "109949975672859945241"
     },
-    "secrets": [
-      "KWF_E2E_WEB_PASSKEY_JSON",
-      "KWF_E2E_EXT_PASSKEY_JSON",
-      "KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM"
-    ],
+    "secrets": [],
     "localOnlySecrets": [
       "KWF_E2E_WEB_PASSKEY_JSON",
       "KWF_E2E_EXT_PASSKEY_JSON",
@@ -3899,6 +3995,13 @@
       "CALLBACK_TOKEN_SECRET",
       "NEXTAUTH_SECRET"
     ],
+    "environmentGrants": {
+      "production": {
+        "secrets": [
+          "CODE_REVIEW_CALLBACK_TOKEN_SECRET"
+        ]
+      }
+    },
     "scopes": [
       "web:security-notifications.lifecycle",
       "session-ingest:security-analysis.result.read",
@@ -3986,9 +4089,7 @@
     "secrets": [
       "NEXTAUTH_SECRET",
       "USER_DATA_EXPORT_DISPATCH_SECRET",
-      "CLIENT_GEO_HASH_KEY",
-      "R2_ACCESS_KEY_ID",
-      "R2_SECRET_ACCESS_KEY"
+      "CLIENT_GEO_HASH_KEY"
     ],
     "localOnlySecrets": [
       "R2_ACCESS_KEY_ID",
@@ -3996,6 +4097,7 @@
     ],
     "scopes": [
       "web:user-data-exports.ready",
+      "session-ingest:user-data-export.read",
       "uts-feed:revocation.read"
     ]
   },

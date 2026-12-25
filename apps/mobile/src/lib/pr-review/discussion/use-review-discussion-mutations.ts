@@ -72,7 +72,7 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import {
   type ProviderPrScope,
   providerPrTriple,
@@ -297,6 +297,9 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
   });
 }
 
+/** The reply write surface shared by the discussion thread and its composer. */
+export type ReplyMutation = Pick<ReturnType<typeof useReplyToCommentMutation>, 'mutateAsync'>;
+
 // ── Regular PR conversation (issue) comment (not optimistic) ─────────
 
 export type AddPrCommentInput = {
@@ -399,7 +402,7 @@ function useResolveToggleMutation(
     mutationFn: (vars: { threadId: string }) =>
       // The GitHub arm keeps the pre-s6 chainSave key so its serialization is
       // unchanged; provider keys fold the platform to stay disjoint.
-      chainSave(
+      chainAccountSave(
         scope.ref.platform === 'github'
           ? `pr-thread:${vars.threadId}`
           : `pr-thread:${scope.ref.platform}:${vars.threadId}`,
@@ -450,7 +453,9 @@ function useResolveToggleMutation(
           queryClient.setQueryData(key, data);
         }
       }
-      toast.error(error.message);
+      if (!(error instanceof AccountChangedError)) {
+        toast.error(error.message);
+      }
     },
     onSettled: () => {
       invalidateDiscussionCaches(queryClient, keys);

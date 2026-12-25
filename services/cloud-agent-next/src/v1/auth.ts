@@ -59,7 +59,7 @@ export type V1Auth = {
    * Re-proves the credential against the live revocation state; used by long-lived streams.
    * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
    */
-  revalidate: () => Promise<boolean>;
+  revalidate: (signal?: AbortSignal) => Promise<boolean>;
 } & (
   | { credential: 'access_token' | 'pat'; previewCredential: PreviewCredential; factory?: never }
   | {

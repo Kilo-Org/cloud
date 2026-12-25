@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { confirmAndOpenMarkdownLink, formatLinkHost } from './markdown-link-confirm';
+import {
+  confirmAndOpenMarkdownLink,
+  confirmAndOpenViewLink,
+  formatLinkHost,
+} from './markdown-link-confirm';
 
 const { alert } = vi.hoisted(() => ({ alert: vi.fn() }));
 vi.mock('react-native', () => ({ Alert: { alert } }));
@@ -63,6 +67,20 @@ describe('formatLinkHost', () => {
   it('returns null for an unparseable value', () => {
     expect(formatLinkHost('not a url')).toBeNull();
     expect(formatLinkHost('https://')).toBeNull();
+  });
+
+  it.each([
+    String.raw`https://trusted.com\@evil.com/path`,
+    String.raw`https://\evil.com/path`,
+    String.raw`https:\\evil.com/path`,
+    String.raw`https:/\evil.com/path`,
+    String.raw`https:///trusted.com\@evil.com/path`,
+  ])('returns null for a backslash or malformed authority in %s', href => {
+    expect(formatLinkHost(href)).toBeNull();
+  });
+
+  it('allows backslashes after the authority ends', () => {
+    expect(formatLinkHost(String.raw`https://example.com/a\b?q=c\d#e\f`)).toBe('example.com');
   });
 });
 
@@ -144,10 +162,88 @@ describe('confirmAndOpenMarkdownLink', () => {
     expect(alert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    String.raw`https://trusted.com\@evil.com/path`,
+    String.raw`https:///trusted.com\@evil.com/path`,
+  ])('rejects the ambiguous authority in %s even when the parsed host is trusted', href => {
+    trusted.add('trusted.com');
+    trusted.add('example.com');
+
+    confirmAndOpenMarkdownLink(href, { label: 'link' });
+
+    expect(toastError).toHaveBeenCalledWith("This link can't be opened.");
+    expect(alert).not.toHaveBeenCalled();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('opens the canonicalized href whose host was confirmed', () => {
+    confirmAndOpenMarkdownLink('https://Example.COM:443/path#section', { label: 'link' });
+    const buttons = (alert.mock.calls[0] as AlertCall)[2];
+    expect(alert.mock.calls[0]?.[1]).toBe('This link opens example.com in your browser.');
+
+    buttons[1]?.onPress?.();
+
+    expect(openExternalUrl).toHaveBeenCalledWith('https://example.com/path#section', {
+      label: 'link',
+      retryOnError: true,
+    });
+  });
+
   it('opens a non-HTTP(S) scheme without showing the Alert', () => {
     confirmAndOpenMarkdownLink('mailto:hello@kilo.ai', { label: 'link' });
 
     expect(openExternalUrl).toHaveBeenCalledWith('mailto:hello@kilo.ai', { label: 'link' });
     expect(alert).not.toHaveBeenCalled();
+  });
+});
+
+describe('confirmAndOpenViewLink', () => {
+  it('asks before it opens, even for a trusted host, and asks once at a time', () => {
+    trusted.add('example.com');
+
+    confirmAndOpenViewLink('https://example.com/path');
+    confirmAndOpenViewLink('https://example.com/other');
+
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    const [, message, buttons] = alert.mock.calls[0] as AlertCall;
+    expect(message).toBe('This link opens example.com in your browser.');
+
+    buttons[1]?.onPress?.();
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/path', {
+      retryOnError: true,
+    });
+  });
+
+  it('asks again after the person cancels', () => {
+    confirmAndOpenViewLink('https://example.com/path');
+    (alert.mock.calls[0] as AlertCall)[2][0]?.onPress?.();
+    confirmAndOpenViewLink('https://example.com/path');
+
+    expect(alert).toHaveBeenCalledTimes(2);
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    (alert.mock.calls[1] as AlertCall)[2][0]?.onPress?.();
+  });
+
+  it.each(['http://example.com', 'tel:+15550100', 'kiloapp://settings', 'https://'])(
+    'refuses %s without asking',
+    href => {
+      confirmAndOpenViewLink(href);
+
+      expect(alert).not.toHaveBeenCalled();
+      expect(openExternalUrl).not.toHaveBeenCalled();
+      expect(toastError).toHaveBeenCalledOnce();
+    }
+  );
+
+  it.each([
+    String.raw`https://trusted.com\@evil.com/path`,
+    String.raw`https:///trusted.com\@evil.com/path`,
+  ])('refuses the ambiguous authority in %s without asking', href => {
+    confirmAndOpenViewLink(href);
+
+    expect(alert).not.toHaveBeenCalled();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledOnce();
   });
 });

@@ -569,6 +569,15 @@ describe('fetchEfficientAutoDecision', () => {
       },
     ],
     [{ allowedClassifiers: {} }],
+    [
+      {
+        allowedClassifiers: {},
+        regionalClassifiers: {
+          region: 'eu' as const,
+          models: { 'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] } },
+        },
+      },
+    ],
     [{ classifierProvider: {} }, {}],
   ])('sends the classifier policy %j', async (policy: ClassifierPolicy, expected = policy) => {
     mockedFetch.mockImplementation(async () => Response.json(validResponse));
@@ -582,9 +591,10 @@ describe('fetchEfficientAutoDecision', () => {
 
     const sent = mockedFetch.mock.calls.map(([, init]) => JSON.parse(init?.body as string));
     expect(
-      sent.map(({ classifierProvider, allowedClassifiers }) => ({
+      sent.map(({ classifierProvider, allowedClassifiers, regionalClassifiers }) => ({
         classifierProvider,
         allowedClassifiers,
+        regionalClassifiers,
       }))
     ).toEqual([expected, expected]);
   });

@@ -168,6 +168,30 @@ describe('assert-expo-config', () => {
     expect(output).toContain('ITSAppUsesNonExemptEncryption');
   });
 
+  it.each(['UIFileSharingEnabled', 'LSSupportsOpeningDocumentsInPlace'])(
+    'rejects an enabled %s key',
+    key => {
+      for (const value of [true, 'true', 1]) {
+        const path = writeVariant(config => {
+          config.ios.infoPlist[key] = value;
+        });
+        for (const profile of ['production', 'development']) {
+          const { status, output } = run(['--config', path, '--profile', profile]);
+          expect(status).toBe(1);
+          expect(output).toContain(key);
+        }
+      }
+    }
+  );
+
+  it('allows both Documents sharing keys explicitly set to false', () => {
+    const path = writeVariant(config => {
+      config.ios.infoPlist.UIFileSharingEnabled = false;
+      config.ios.infoPlist.LSSupportsOpeningDocumentsInPlace = false;
+    });
+    expect(run(['--config', path, '--profile', 'production']).status).toBe(0);
+  });
+
   it('fails a renamed File Provider extension target under production', () => {
     const path = writeVariant(config => {
       fileProviderExtension(config).targetName = 'ArtifactsFileProviderRenamed';

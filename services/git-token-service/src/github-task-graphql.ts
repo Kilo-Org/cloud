@@ -11,6 +11,16 @@ import {
 } from 'graphql';
 import { z } from 'zod';
 import {
+  graphqlCommentSchema,
+  graphqlCreateIssueSchema,
+  graphqlCreatePullRequestSchema,
+  graphqlIssueActionSchema,
+  graphqlPullActionSchema,
+  graphqlReviewSchema,
+  graphqlUpdateIssueSchema,
+  graphqlUpdatePullRequestSchema,
+} from './github-task-mutations.js';
+import {
   allowGitHubTaskRequest as allow,
   allowGitHubTaskRead,
   denyGitHubTaskRequest as deny,
@@ -27,136 +37,51 @@ const requestSchema = z
   })
   .strict();
 
-const createSchema = z
-  .object({
-    repositoryId: z.string(),
-    headRefName: z.string(),
-    baseRefName: z.string().min(1),
-    title: z.string().min(1).max(1024),
-    body: z.string().max(65_536).optional(),
-    draft: z.boolean().optional(),
-    maintainerCanModify: z.boolean().optional(),
-    clientMutationId: z.string().max(256).optional(),
-  })
-  .strict();
-const updateSchema = z
-  .object({
-    pullRequestId: z.string().min(1),
-    title: z.string().min(1).max(1024).optional(),
-    body: z.string().max(65_536).optional(),
-    baseRefName: z.string().min(1).optional(),
-    state: z.enum(['OPEN', 'CLOSED']).optional(),
-    maintainerCanModify: z.boolean().optional(),
-    clientMutationId: z.string().max(256).optional(),
-  })
-  .strict();
-const pullActionSchema = z
-  .object({ pullRequestId: z.string().min(1), clientMutationId: z.string().max(256).optional() })
-  .strict();
-const commentSchema = z
-  .object({
-    subjectId: z.string().min(1),
-    body: z.string().min(1).max(65_536),
-    clientMutationId: z.string().max(256).optional(),
-  })
-  .strict();
-const reviewSchema = z
-  .object({
-    pullRequestId: z.string().min(1),
-    event: z.enum(['COMMENT', 'REQUEST_CHANGES', 'APPROVE']),
-    body: z.string().max(65_536).optional(),
-    commitOID: z
-      .string()
-      .regex(/^[a-f0-9]{40}$/)
-      .optional(),
-    threads: z
-      .array(
-        z
-          .object({
-            path: z.string().min(1).max(4096),
-            body: z.string().min(1).max(65_536),
-            line: z.number().int().positive().optional(),
-            side: z.enum(['LEFT', 'RIGHT']).optional(),
-            startLine: z.number().int().positive().optional(),
-            startSide: z.enum(['LEFT', 'RIGHT']).optional(),
-            subjectType: z.enum(['LINE', 'FILE']).optional(),
-          })
-          .strict()
-      )
-      .max(100)
-      .optional(),
-    clientMutationId: z.string().max(256).optional(),
-  })
-  .strict();
-
-const issueFields = {
-  title: z.string().min(1).max(1024),
-  body: z.string().max(65_536).optional(),
-  assigneeIds: z.array(z.string().min(1)).max(100).optional(),
-  labelIds: z.array(z.string().min(1)).max(100).optional(),
-  milestoneId: z.string().min(1).nullable().optional(),
-  clientMutationId: z.string().max(256).optional(),
-};
-const createIssueSchema = z.object({ repositoryId: z.string().min(1), ...issueFields }).strict();
-const updateIssueSchema = z
-  .object({
-    id: z.string().min(1),
-    ...issueFields,
-    title: issueFields.title.optional(),
-    state: z.enum(['OPEN', 'CLOSED']).optional(),
-  })
-  .strict();
-const issueActionSchema = z
-  .object({
-    issueId: z.string().min(1),
-    stateReason: z.enum(['COMPLETED', 'NOT_PLANNED']).optional(),
-    clientMutationId: z.string().max(256).optional(),
-  })
-  .strict();
-
 function authorizeMutation(
   name: string,
   input: unknown,
   grant: GitHubTaskGrant
 ): GitHubTaskDecision {
   if (name === 'createPullRequest') {
-    const parsed = createSchema.safeParse(input);
+    const parsed = graphqlCreatePullRequestSchema.safeParse(input);
     if (!parsed.success) return deny('invalid_upstream_request');
     if (parsed.data.repositoryId !== grant.repository.nodeId) return deny('repository_mismatch');
     return allow();
   }
   if (name === 'createIssue') {
-    const parsed = createIssueSchema.safeParse(input);
+    const parsed = graphqlCreateIssueSchema.safeParse(input);
     if (!parsed.success) return deny('invalid_upstream_request');
     return parsed.data.repositoryId === grant.repository.nodeId
       ? allow()
       : deny('repository_mismatch');
   }
   if (name === 'updateIssue') {
-    const parsed = updateIssueSchema.safeParse(input);
+    const parsed = graphqlUpdateIssueSchema.safeParse(input);
     return parsed.success
       ? allow([{ kind: 'repository-issue-node', nodeId: parsed.data.id }])
       : deny('invalid_upstream_request');
   }
   if (name === 'closeIssue' || name === 'reopenIssue') {
-    const parsed = issueActionSchema.safeParse(input);
+    const parsed = graphqlIssueActionSchema.safeParse(input);
     return parsed.success
       ? allow([{ kind: 'repository-issue-node', nodeId: parsed.data.issueId }])
       : deny('invalid_upstream_request');
   }
   if (name === 'addComment') {
-    const parsed = commentSchema.safeParse(input);
+    const parsed = graphqlCommentSchema.safeParse(input);
     return parsed.success
       ? allow([{ kind: 'repository-subject-node', nodeId: parsed.data.subjectId }])
       : deny('invalid_upstream_request');
   }
   if (name === 'addPullRequestReview') {
-    const parsed = reviewSchema.safeParse(input);
+    const parsed = graphqlReviewSchema.safeParse(input);
     return parsed.success
       ? allow([{ kind: 'repository-pull-request-node', nodeId: parsed.data.pullRequestId }])
       : deny('invalid_upstream_request');
   }
-  const parsed = (name === 'updatePullRequest' ? updateSchema : pullActionSchema).safeParse(input);
+  const parsed = (
+    name === 'updatePullRequest' ? graphqlUpdatePullRequestSchema : graphqlPullActionSchema
+  ).safeParse(input);
   return parsed.success
     ? allow([{ kind: 'repository-pull-request-node', nodeId: parsed.data.pullRequestId }])
     : deny('invalid_upstream_request');

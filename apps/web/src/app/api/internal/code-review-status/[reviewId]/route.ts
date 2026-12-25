@@ -16,6 +16,7 @@
  * STS callbacks also need the persisted review-attempt capability.
  */
 
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import type { NextRequest } from 'next/server';
 import { NextResponse, after } from 'next/server';
 import * as z from 'zod';
@@ -1495,6 +1496,7 @@ export async function POST(
       }
     );
     if (admission instanceof NextResponse) return admission;
+    let proofAttempt: CloudAgentCodeReviewAttempt | null = null;
     if (admission.credential === 'sts') {
       const token = req.headers.get(CODE_REVIEW_ATTEMPT_PROOF_HEADER);
       if (
@@ -1508,15 +1510,17 @@ export async function POST(
       if (!secret) {
         return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
       }
-      if (
-        !(await verifyCallbackToken({
-          token,
-          secret,
-          scope: CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
-          resourceParts: [reviewId, callbackAttemptId],
-        })) ||
-        !(await getCodeReviewAttemptForReview(reviewId, callbackAttemptId))
-      ) {
+      const validProof = await verifyCallbackToken({
+        token,
+        secret,
+        scope: CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
+        resourceParts: [reviewId, callbackAttemptId],
+      });
+      if (!validProof) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      proofAttempt = await getCodeReviewAttemptForReview(reviewId, callbackAttemptId);
+      if (!proofAttempt) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
     }
@@ -1567,6 +1571,11 @@ export async function POST(
       logExceptInTest('[code-review-status] Review not found', { reviewId });
       return NextResponse.json({ error: 'Review not found' }, { status: 404 });
     }
+
+    // The first GitHub `running` callback carries no session; the session
+    // callback that follows owns the single in-progress check-run update.
+    const gateCheckOwnedBySessionCallback =
+      status === 'running' && !sessionId && review.platform === PLATFORM.GITHUB;
 
     const manualConfig = getManualCodeReviewConfig(review);
     const isManualReview = manualConfig !== null;
@@ -1964,19 +1973,27 @@ export async function POST(
       attempt = latestAttempt;
       analyticsCompletionApplied = true;
       committedUsage = completionResult.committedUsage ?? null;
-      // The completion claim committed, so settle the ledger row. Best-effort:
-      // a settle failure must not fail the callback, and a missing admit row
-      // skips with a log.
-      await settleCodeReviewLedgerRow({
-        reviewId,
-        status: 'completed',
-        terminalReason: null,
-        triggerSource: review.trigger_source,
-      });
+      // The completion claim committed, so settle the ledger row while the
+      // memoized integration lookup the gate check and completion effects use
+      // overlaps it. Best-effort: a missing admit row skips with a log.
+      const [ledgerSettlement] = await Promise.allSettled([
+        settleCodeReviewLedgerRow({
+          reviewId,
+          status: 'completed',
+          terminalReason: null,
+          triggerSource: review.trigger_source,
+        }),
+        getOwnerScopedIntegrationResolution(),
+      ]);
+      if (ledgerSettlement.status === 'rejected') throw ledgerSettlement.reason;
     } else {
       attempt = await updateCodeReviewAttemptForCallback({
         codeReviewId: reviewId,
         attemptId: attemptId ?? undefined,
+        verifiedAttempt:
+          initialLatestAttempt && initialLatestAttempt.id === attemptId
+            ? initialLatestAttempt
+            : (proofAttempt ?? undefined),
         status,
         sessionId,
         cliSessionId,
@@ -2282,7 +2299,7 @@ export async function POST(
                   codeReviewId: reviewId,
                   attemptId: retryAttempt.id,
                   status: 'cancelled',
-                  errorMessage: 'Superseded by new push',
+                  errorMessage: CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush,
                   terminalReason: 'superseded',
                   completedAt: new Date(),
                 });
@@ -2574,7 +2591,7 @@ export async function POST(
           failureOwnerResolutionNeeded || status === 'completed'
             ? getTerminalOwnerResolution()
             : Promise.resolve(undefined),
-          getOwnerScopedIntegration(),
+          gateCheckOwnedBySessionCallback ? Promise.resolve(null) : getOwnerScopedIntegration(),
         ]
       );
       if (ledgerSettlement.status === 'rejected') throw ledgerSettlement.reason;
@@ -2586,7 +2603,7 @@ export async function POST(
       ownerResolutionForFailure = failureOwnerResolutionNeeded
         ? await getTerminalOwnerResolution()
         : undefined;
-      integration = await getOwnerScopedIntegration();
+      integration = gateCheckOwnedBySessionCallback ? null : await getOwnerScopedIntegration();
     }
 
     if (actionRequiredReason && !isManualReview) {

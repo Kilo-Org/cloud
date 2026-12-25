@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ADMIN_ONLY_TRPC_PROCEDURES,
   isMcpDelegatedReadPath,
   isGuardedMcpTarget,
   mcpInvokeRequiredOrganizationMatches,
@@ -89,6 +90,11 @@ describe('MCP invoke tenant binding', () => {
     'publicReports.getLeaderboardModelUsage',
     'publicReports.getLeaderboardProviderRace',
     'publicReports.listOssSponsors',
+    'marketplace.listAgents',
+    'marketplace.listMcps',
+    'marketplace.listModes',
+    'marketplace.listPlugins',
+    'marketplace.listSkills',
   ])('binds a signed organization to the global public report %s', path => {
     const resource = mcpInvokeTenantForTarget(path, [
       { type: 'object', properties: { limit: { type: 'integer' } } },
@@ -202,6 +208,30 @@ describe('MCP invoke tenant binding', () => {
 
     it.each(['user.getMe', 'codeReviews.get'])('leaves %s unguarded', path => {
       expect(isGuardedMcpTarget(path)).toBe(false);
+    });
+
+    it.each(ADMIN_ONLY_TRPC_PROCEDURES)('guards canonical admin-only procedure %s', path => {
+      expect(isGuardedMcpTarget(path)).toBe(true);
+    });
+
+    it('keeps the canonical admin-only procedure registry complete', () => {
+      expect(ADMIN_ONLY_TRPC_PROCEDURES).toEqual([
+        'organizations.reviewAgent.triggerBitbucketCodeReview',
+        'organizations.seatPurchases',
+        'organizations.sso.addSsoDomain',
+        'organizations.sso.createConfig',
+        'organizations.sso.deleteConfig',
+        'organizations.sso.generateAdminPortalLink',
+        'organizations.sso.removeSsoDomain',
+        'organizations.updatePlan',
+        'organizations.updateSeatsRequired',
+        'test.adminHello',
+      ]);
+    });
+
+    it('guards step-up status without listing it as an admin-only procedure', () => {
+      expect(isGuardedMcpTarget('stepUp.getStatus')).toBe(true);
+      expect(ADMIN_ONLY_TRPC_PROCEDURES).not.toContain('stepUp.getStatus');
     });
 
     it('binds targetOrganizationId to the signed tenant', () => {

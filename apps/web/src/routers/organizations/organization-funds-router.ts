@@ -174,7 +174,7 @@ export const organizationFundsRouter = createTRPCRouter({
       const childCount = await db.transaction(async tx => {
         // Validate before reconciling any recipient's credits; re-check once the rows are locked.
         await requireDirectChildren(tx, organizationId, childIds);
-        await lockCreditOwners(tx, [
+        const lockedOwnerStates = await lockCreditOwners(tx, [
           { type: 'organization', id: organizationId },
           ...childIds.map(id => ({ type: 'organization' as const, id })),
         ]);
@@ -229,6 +229,7 @@ export const organizationFundsRouter = createTRPCRouter({
           from: { type: 'organization', id: organizationId },
           actorId: user.id,
           transfers: transfers.map(entry => entry.transfer),
+          lockedOwnerStates,
         });
 
         await createAuditLogs(

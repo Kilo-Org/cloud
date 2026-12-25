@@ -23,17 +23,17 @@
  * `/api/organizations/:id/user-tokens`, `/api/uploads`) still run the proxy.
  */
 export const PROXY_MATCHER = [
-  '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$|profile(?:/balance)?/?$|marketplace/(?:agents|mcps|modes|plugins|skills)/?$|defaults/?$|user/?$|kilo-chat/(?:event-)?token/?$|upload-cli-session-blob-v2/?$|models/stats/?$|users/notifications/?$|cloud-agent-next/balance/?$|trpc/kiloPass\\.getState/?$|trpc/activeSessions\\.list/?$|trpc/cliSessionsV2\\.getSessionMessagesPage/?$|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$).*)',
+  '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$|profile(?:/balance)?/?$|marketplace/(?:agents|mcps|modes|plugins|skills)/?$|defaults/?$|user/?$|kilo-chat/(?:event-)?token/?$|upload-cli-session-blob-v2/?$|models/stats/?$|users/notifications/?$|cloud-agent-next/balance/?$|trpc/kiloPass\\.getState/?$|trpc/activeSessions\\.list/?$|trpc/cliSessionsV2\\.getSessionMessagesPage/?$|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts)/?$).*)',
   '/admin/:path*',
   // A path carrying a `%` never takes the static-asset exclusion: an encoded
   // spelling of an admin path named with an image extension must still run
   // the proxy (and its admin edge guard) instead of skipping it as an asset.
   // The AI Gateway / M2M / S2S exclusions are repeated here so the catch-all
   // cannot re-include a path the `/api` entry above excludes.
-  '/((?!_next/(?:static|image)(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$|api/profile(?:/balance)?/?$|api/marketplace/(?:agents|mcps|modes|plugins|skills)/?$|api/defaults/?$|api/user/?$|api/kilo-chat/(?:event-)?token/?$|api/upload-cli-session-blob-v2/?$|api/models/stats/?$|api/users/notifications/?$|api/cloud-agent-next/balance/?$|api/trpc/kiloPass\\.getState/?$|api/trpc/activeSessions\\.list/?$|api/trpc/cliSessionsV2\\.getSessionMessagesPage/?$|api/trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$|site\\.webmanifest$).*)',
+  '/((?!_next/(?:static|image)(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/organizations/[^/%]+/(?:models(?:/validate)?|policy/permission)/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$|api/profile(?:/balance)?/?$|api/marketplace/(?:agents|mcps|modes|plugins|skills)/?$|api/defaults/?$|api/user/?$|api/kilo-chat/(?:event-)?token/?$|api/upload-cli-session-blob-v2/?$|api/models/stats/?$|api/users/notifications/?$|api/cloud-agent-next/balance/?$|api/trpc/kiloPass\\.getState/?$|api/trpc/activeSessions\\.list/?$|api/trpc/cliSessionsV2\\.getSessionMessagesPage/?$|api/trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$|api/trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts)/?$|site\\.webmanifest$).*)',
   {
     source:
-      '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard))/?|site\\.webmanifest)$)',
+      '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts))/?|site\\.webmanifest)$)',
     has: [{ type: 'query', key: 'source' }],
   },
 ] as const;
@@ -97,6 +97,39 @@ export const HOT_NON_BROWSER_API_EXCLUSIONS = new Set([
   '/api/trpc/organizations.cloudAgentNext.getWorktreeChanges',
   '/api/trpc/organizations.cloudAgentNext.getBackgroundActivity',
   '/api/trpc/organizations.cloudAgentNext.getAgentBoard',
+  '/api/trpc/codingPlans.listSubscriptions',
+  '/api/trpc/usageAnalytics.getSummary',
+  '/api/trpc/usageAnalytics.getTable',
+  '/api/trpc/activeSessions.createWebTicket',
+  '/api/trpc/kiloclaw.getStatus',
+  '/api/trpc/cliSessionsV2.getSessionDiff',
+  '/api/trpc/cliSessionsV2.list',
+  '/api/trpc/organizations.list',
+  '/api/trpc/user.getMe',
+  '/api/trpc/workspaceFolders.grantStatus',
+  '/api/trpc/byok.list',
+  '/api/trpc/cliSessionsV2.workspaceSummaries',
+  '/api/trpc/cliSessionsV2.get',
+  '/api/trpc/cliSessionsV2.getWithRuntimeState',
+  '/api/trpc/modelPreferences.get',
+  '/api/trpc/agentBriefing.preferences',
+  '/api/trpc/agentBriefing.list',
+  '/api/trpc/maintenance.active',
+  '/api/trpc/agentProfiles.list',
+  '/api/trpc/user.getMyPushTokens',
+  '/api/trpc/cloudAgentNext.getSessionMessagesPage',
+  '/api/trpc/cloudAgentNext.getSession',
+  '/api/trpc/todos.items.forSession',
+  '/api/trpc/userExports.uiAccess',
+  '/api/trpc/activeSessions.widgetCredential',
+  '/api/trpc/activeSessions.listInstances',
+  '/api/trpc/computeBilling.sessionCharges',
+  '/api/trpc/openAiChatGpt.status',
+  '/api/trpc/credits.getMobileStoreProducts',
+  '/api/trpc/usageAnalytics.getBenchmarkCharges',
+  '/api/trpc/usageAnalytics.getTimeseries',
+  '/api/trpc/usageAnalytics.getBreakdown',
+  '/api/trpc/usageAnalytics.getCoverage',
 ]);
 
 /** Whether `pathname` is a newly excluded non-browser route (`?source=` re-enables it). */

@@ -12,6 +12,48 @@ export type WorktreeChangesViewMode = 'flat' | 'tree';
 
 export type WorktreeChangesFile = WorktreeChangesSnapshot['files'][number];
 
+export const WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS = 30_000;
+
+export type WorktreeChangesRefreshSignal = {
+  cloudSessionId: string;
+  revision?: number;
+};
+
+/**
+ * Whether opening the Changes panel must request a fresh capture instead of
+ * reusing the saved snapshot. Fresh snapshots avoid a sandbox capture and a
+ * Durable Object snapshot rewrite on every panel open, while a failed read,
+ * stale capture, or newer announced revision still refreshes automatically.
+ */
+export function shouldRefreshWorktreeChangesOnOpen({
+  snapshot,
+  savedReadFailed,
+  refreshSignal,
+  cloudAgentSessionId,
+  now = Date.now(),
+  maxAgeMs = WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
+}: {
+  snapshot: WorktreeChangesSnapshot | null | undefined;
+  savedReadFailed: boolean;
+  refreshSignal?: WorktreeChangesRefreshSignal | null;
+  cloudAgentSessionId: string;
+  now?: number;
+  maxAgeMs?: number;
+}): boolean {
+  if (savedReadFailed) return true;
+  if (!snapshot) return true;
+  if (
+    refreshSignal?.cloudSessionId === cloudAgentSessionId &&
+    refreshSignal.revision !== undefined &&
+    refreshSignal.revision > snapshot.revision
+  ) {
+    return true;
+  }
+  const capturedAt = Date.parse(snapshot.capturedAt);
+  if (!Number.isFinite(capturedAt)) return true;
+  return Math.abs(now - capturedAt) >= maxAgeMs;
+}
+
 type WorktreeChangesScope = {
   /** The signed-in user: another account's snapshot is never served from here. */
   userId: string;

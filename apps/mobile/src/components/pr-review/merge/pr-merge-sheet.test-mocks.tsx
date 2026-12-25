@@ -36,6 +36,8 @@ const state = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   backgroundListeners: new Set<(next: string) => void>(),
   getItem: vi.fn<(scope: string, key: string) => Promise<string | null>>(),
+  windowHeight: 800,
+  useWindowDimensions: vi.fn(() => ({ height: 800, width: 400 })),
 }));
 
 export { state };
@@ -59,7 +61,7 @@ vi.mock('react-native', () => ({
       return { remove: () => state.backgroundListeners.delete(listener) };
     },
   },
-  useWindowDimensions: () => ({ height: 800, width: 400 }),
+  useWindowDimensions: () => state.useWindowDimensions(),
 }));
 // The merge body clears the window's side insets itself; a sheet on Android
 // reports none, and the suite asserts the landscape padding from this state.
@@ -89,7 +91,25 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     state.rows.delete(`${scope}\u0000${key}`);
     return Promise.resolve();
   },
+  removeItems: (scope: string, keys: readonly string[]) => {
+    for (const key of keys) {
+      state.rows.delete(`${scope}\u0000${key}`);
+    }
+    return Promise.resolve();
+  },
   listEntries: () => Promise.resolve([]),
+  countEntries: (scope: string) => {
+    const prefix = `${scope}\u0000`;
+    let count = 0;
+    for (const key of state.rows.keys()) {
+      if (key.startsWith(prefix)) {
+        count += 1;
+      }
+    }
+    return Promise.resolve(count);
+  },
+  listOldestKeys: () => Promise.resolve([]),
+  listBlankStringCandidates: () => Promise.resolve([]),
 }));
 vi.mock('@/lib/pr-review/merge/use-pr-merge-mutations', () => ({
   useMergePullRequestMutation: () => state.merge,

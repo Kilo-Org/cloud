@@ -19,6 +19,9 @@ const nonOkResponse = {
 };
 const mockFetchWithinBudget = jest.fn<Promise<unknown>, []>(async () => nonOkResponse);
 const mockBoundedToken = jest.fn<Promise<string>, []>(async () => 'test-token');
+const mockDbSelect = jest.fn<unknown, unknown[]>(() => {
+  throw new Error('the failure branch must not fall through to a database read');
+});
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test',
@@ -49,9 +52,7 @@ jest.mock('@/lib/bounded-service-fetch', () => ({
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
-    select: () => {
-      throw new Error('the failure branch must not fall through to a database read');
-    },
+    select: (...args: unknown[]) => mockDbSelect(...args),
   },
 }));
 
@@ -79,6 +80,7 @@ beforeEach(() => {
   mockFetchWithinBudget.mockImplementation(async () => nonOkResponse);
   mockBoundedToken.mockClear();
   mockBoundedToken.mockImplementation(async () => 'test-token');
+  mockDbSelect.mockClear();
 });
 
 describe('listActiveSessions upstream failure', () => {
@@ -272,6 +274,58 @@ describe('listActiveSessions upstream failure', () => {
     expect(bodyText).not.toHaveBeenCalled();
     expect(cancelBody).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+
+  it('keeps a filtered read retryable when only an unrelated cloud row survived a failed worker', async () => {
+    const cloudRow = {
+      session_id: 'unrelated-cloud-session',
+      cloud_agent_worktree_id: null,
+      created_on_platform: 'cloud',
+      created_at: '2026-12-25T00:00:00.000Z',
+      updated_at: '2026-12-25T00:00:00.000Z',
+      status: 'busy',
+      title: 'Unrelated cloud session',
+      organization_id: null,
+      git_url: null,
+      git_branch: null,
+      last_activity_at: null,
+      status_updated_at: null,
+      total_cost_microdollars: null,
+      cloud_agent_session_id: 'workspace-unrelated',
+      run_open: true,
+      session_pr_platform: null,
+      session_pr_url: null,
+      session_pr_number: null,
+      session_pr_verified_at: null,
+      pr_url: null,
+      pr_number: null,
+      pr_state: null,
+      pr_title: null,
+      pr_head_sha: null,
+      pr_last_synced_at: null,
+      pr_review_decision: null,
+      review_decision_pending: null,
+      pr_from_workspace: null,
+    };
+    const chain = {
+      from: jest.fn((): unknown => chain),
+      leftJoinLateral: jest.fn((): unknown => chain),
+      where: jest.fn((): unknown => chain),
+      orderBy: jest.fn((): unknown => chain),
+      limit: jest.fn(async () => [cloudRow]),
+    };
+    mockDbSelect.mockReturnValueOnce(chain);
+
+    await expect(
+      listActiveSessions({
+        userId: 'user-1',
+        organizationId: undefined,
+        includeCloudAgentSessions: true,
+        sessionId: 'requested-session',
+      })
+    ).rejects.toMatchObject(unavailable);
+
+    expect(mockDbSelect).toHaveBeenCalledTimes(1);
   });
 
   it('reports a transport failure as unavailable', async () => {

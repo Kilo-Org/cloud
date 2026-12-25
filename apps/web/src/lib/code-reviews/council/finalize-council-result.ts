@@ -14,7 +14,9 @@ import {
   enabledSpecialists,
   highestSeverityOf,
   parseCouncilResultManifest,
+  resolveCouncilSpecialistSelection,
 } from '@kilocode/worker-utils/code-review-council';
+import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
 import { getManualCodeReviewConfig } from '../manual-config';
 import { setCodeReviewCouncilResult } from '../db/code-reviews';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -74,22 +76,27 @@ export function buildCouncilResult(params: {
         )
       : new Map();
 
+  const resolvedBaseModel = baseModel || DEFAULT_CODE_REVIEW_MODEL;
   const specialists: CouncilResultSpecialist[] = members.map(member => {
     const reported = reportedById.get(member.id);
+    const selection = resolveCouncilSpecialistSelection({
+      specialist: member,
+      baseModel: resolvedBaseModel,
+      baseThinkingEffort,
+    });
     return {
       id: member.id,
       role: member.role,
       name: member.name,
       // The model that actually ran this specialist, for display. Prefer the concrete model
       // the specialist REPORTED (resolves an "auto" slug to what really ran); fall back to
-      // the model we configured for it, then the review's base model. The configured value
-      // is what we hand cloud-agent-next in `buildCouncilRuntimeAgents`, so the fallback
-      // still reflects the request even when the specialist doesn't self-report.
-      model: reported?.model ?? member.model_slug ?? baseModel,
-      // Mirror `buildCouncilRuntimeAgents`: only inherit the base effort when the specialist
-      // also inherited the base model (variants are model-specific). A specialist on its own
-      // model shows no effort unless it set one.
-      thinkingEffort: member.thinking_effort ?? (member.model_slug ? null : baseThinkingEffort),
+      // the model resolved for dispatch. The resolved value is what we hand cloud-agent-next
+      // in `buildCouncilRuntimeAgents`, so the fallback still reflects the request even when
+      // the specialist doesn't self-report.
+      model: reported?.model ?? selection.model,
+      // Same canonical fallback as `buildCouncilRuntimeAgents`: only inherit the base effort
+      // when the specialist also inherits the base model (variants are model-specific).
+      thinkingEffort: selection.thinkingEffort,
       // v2: vote + highest severity are DERIVED from the reported findings, never model-authored.
       // A specialist that did NOT report shows `vote: null` ("no result") — distinct from a
       // `block` vote (which means it reported a critical). The aggregate decision below still
@@ -140,7 +147,7 @@ export function computeCouncilResultForReview(params: {
 
   return buildCouncilResult({
     council,
-    baseModel: agentConfig.model_slug ?? null,
+    baseModel: agentConfig.model_slug || DEFAULT_CODE_REVIEW_MODEL,
     baseThinkingEffort: agentConfig.thinking_effort ?? null,
     lastAssistantMessageText,
     expectedNonce,

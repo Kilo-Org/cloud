@@ -33,8 +33,8 @@ import {
   createOrganization,
   getOrganizationById,
   getOrganizationMembers,
-  getUserOrganizationsWithSeats,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { toClientOrganization } from '@/lib/organizations/client-organization';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -46,6 +46,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
+  organizationAccessRole,
   ensureOrganizationAccess,
   getOrganizationsAccessRoles,
   assertOrganizationSso,
@@ -69,13 +70,17 @@ import {
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import {
+  excludeOrganizationConsumptionTransactionsSql,
   getCreditTransactionsForOrganization,
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
 import { getCreditBlocks, computeExpiringCreditGroups } from '@/lib/getCreditBlocks';
 import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
 import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
-import { processOrganizationExpirations } from '@kilocode/web-shared/lib/creditExpiration';
+import {
+  processOrganizationExpirations,
+  type CreditTransactionForBlocks,
+} from '@kilocode/web-shared/lib/creditExpiration';
 import { credit_transactions } from '@kilocode/db/schema';
 import { getOrganizationSeatUsage } from '@/lib/organizations/organization-seats';
 import {
@@ -105,11 +110,12 @@ import { organizationSubOrganizationsRouter } from '@/routers/organizations/orga
 import { organizationSalesDemoRouter } from '@/routers/organizations/organization-sales-demo-router';
 import { organizationMcpGuardrailsRouter } from './organization-mcp-guardrails-router';
 import { organizationGuardrailsRouter } from '@/routers/organizations/organization-guardrails-router';
+import { organizationEffectivePoliciesRouter } from '@/routers/organizations/organization-effective-policies-router';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
-import { getOrganizationTrialEndDate } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { buildOrganizationTrialStatus } from '@/lib/organizations/organization-trial-status';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   isGitForgeAutoEnrollCandidate,
@@ -138,6 +144,9 @@ const OrganizationOnboardingSummarySchema = z.object({
 const OrganizationInvoicesInputSchema = OrganizationIdInputSchema.extend({
   period: TimePeriodSchema.optional().default('month'),
 });
+
+/** Most recent deductions one credit-blocks answer lists; the paged ledger holds the rest. */
+const MAX_CREDIT_BLOCK_DEDUCTIONS = 100;
 
 const OrganizationTransactionsPageInputSchema = OrganizationIdInputSchema.extend({
   cursor: z.string().optional(),
@@ -205,23 +214,12 @@ function organizationTrialStatusProcedure({
       }
     }
 
-    return {
-      status: entitlement.displayStatus,
-      daysRemaining: entitlement.daysRemaining,
-      trialEndsAt: getOrganizationTrialEndDate(
-        billingOrganization.free_trial_end_at,
-        billingOrganization.created_at
-      ).toISOString(),
-      plan: billingOrganization.plan,
-      isParentManaged,
-      checkoutOrganization: canCheckout
-        ? {
-            id: billingOrganization.id,
-            name: billingOrganization.name,
-            plan: billingOrganization.plan,
-          }
-        : null,
-    };
+    return buildOrganizationTrialStatus({
+      organizationId: input.organizationId,
+      billingOrganization,
+      classification: entitlement,
+      canCheckout,
+    });
   });
 }
 
@@ -257,13 +255,14 @@ export const organizationsRouter = createTRPCRouter({
   salesDemo: organizationSalesDemoRouter,
   guardrails: organizationGuardrailsRouter,
   mcpGuardrails: organizationMcpGuardrailsRouter,
+  effectivePolicies: organizationEffectivePoliciesRouter,
 
   list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.organizationsRead }).query(async opts => {
     if (opts.ctx.utsPersonalScopeOnly || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization listing is not delegated' });
     }
     const { user } = opts.ctx;
-    const directOrganizations = await getUserOrganizationsWithSeats(user.id);
+    const directOrganizations = await getRequestUserOrganizationsWithSeats(user.id);
     const eligibleParents = directOrganizations.filter(
       org => org.role === 'owner' || org.role === 'billing_manager'
     );
@@ -727,7 +726,7 @@ export const organizationsRouter = createTRPCRouter({
       )
     ),
 
-  creditTransactions: organizationMemberProcedure.query(async opts => {
+  creditTransactions: organizationBillingProcedure.query(async opts => {
     return await getCreditTransactionsForOrganization(opts.input.organizationId);
   }),
 
@@ -751,10 +750,30 @@ export const organizationsRouter = createTRPCRouter({
       if (!org) throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
 
       const transactions = await db.query.credit_transactions.findMany({
-        where: eq(credit_transactions.organization_id, organizationId),
+        columns: {
+          id: true,
+          amount_microdollars: true,
+          expiration_baseline_microdollars_used: true,
+          consumed_microdollars: true,
+          retired_microdollars: true,
+          paid_credit_policy: true,
+          credit_source: true,
+          source_transaction_id: true,
+          expiry_date: true,
+          description: true,
+          is_free: true,
+          credit_category: true,
+          original_transaction_id: true,
+          created_at: true,
+        } satisfies Record<keyof CreditTransactionForBlocks, true>,
+        // One consumption row is written per billed request, and none of them holds a credit lot.
+        where: and(
+          eq(credit_transactions.organization_id, organizationId),
+          excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
+        ),
       });
 
-      return getCreditBlocks(
+      const blocks = await getCreditBlocks(
         transactions,
         now,
         {
@@ -764,6 +783,14 @@ export const organizationsRouter = createTRPCRouter({
         },
         ORGANIZATION_CREDIT_ACTOR
       );
+      // Every member sees the balance; the ledger itself is a billing surface.
+      const readsLedger = canManageOrganizationBilling(
+        organizationAccessRole(opts.ctx, opts.ctx.organizationAccess)
+      );
+      return {
+        ...blocks,
+        deductions: readsLedger ? blocks.deductions.slice(0, MAX_CREDIT_BLOCK_DEDUCTIONS) : [],
+      };
     }),
 
   getExpiringCredits: organizationMemberProcedure

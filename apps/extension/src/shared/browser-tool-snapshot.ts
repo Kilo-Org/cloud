@@ -192,36 +192,6 @@ const decodeFullAxTreeNodes = (value: unknown): readonly BrowserAriaNode[] | und
   return value.nodes ?? [];
 };
 
-const domSnapshotRectangleSchema = z.union([
-  z.array(z.number()),
-  z.object({
-    height: z.number(),
-    width: z.number(),
-    // eslint-disable-next-line eslint/id-length -- keys mirror the CDP DOM.Rect shape.
-    x: z.number(),
-    // eslint-disable-next-line eslint/id-length -- keys mirror the CDP DOM.Rect shape.
-    y: z.number(),
-  }),
-]);
-const domSnapshotResultSchema = z.object({
-  documents: z
-    .array(
-      z.object({
-        layout: z
-          .object({
-            bounds: z.array(domSnapshotRectangleSchema),
-            nodeIndex: z.array(z.number()),
-          })
-          .optional(),
-        nodes: z
-          .object({
-            backendNodeId: z.array(z.number()).optional(),
-          })
-          .optional(),
-      })
-    )
-    .optional(),
-});
 const domDescribeNodeResultSchema = z.object({
   node: z.object({ backendDOMNodeId: z.number().optional() }).optional(),
 });
@@ -451,23 +421,17 @@ export const renderBrowserAriaSnapshotLine = renderSnapshotLine;
 export const renderBrowserAriaSnapshot = (snapshot: BrowserAriaSnapshot): string =>
   snapshot.lines.map(line => renderSnapshotLine(line)).join('\n');
 
-/**
- * Render an `Accessibility.getFullAXTree` payload as a Playwright-shaped aria
- * snapshot. A node that prints no line (ignored, unnamed, or role-less) adds
- * no level: its children render at its depth, so a line nests only under the
- * printed lines above it, and `depth` counts printed levels as Playwright's
- * does. Interactive nodes get `[ref=eN]` where N is the backend node id, so a
- * ref resolves to the same element on every snapshot until navigation clears
- * the session registry.
- */
-export const buildBrowserAriaSnapshot = (
+interface BrowserAriaBuildOptions {
+  readonly depth?: number;
+  readonly rootBackendNodeId?: number;
+  /** Lines rendered before the walk stops; a snapshot prints `MAX_BROWSER_TOOL_SNAPSHOT_LINES`, a search reads `MAX_BROWSER_TOOL_FIND_LINES`. */
+  readonly maxLines?: number;
+}
+
+const buildBrowserAriaSnapshotWithCheck = (
   nodes: readonly BrowserAriaNode[],
-  options: {
-    readonly depth?: number;
-    readonly rootBackendNodeId?: number;
-    /** Lines rendered before the walk stops; a snapshot prints `MAX_BROWSER_TOOL_SNAPSHOT_LINES`, a search reads `MAX_BROWSER_TOOL_FIND_LINES`. */
-    readonly maxLines?: number;
-  } = {}
+  options: BrowserAriaBuildOptions = {},
+  onUnresolvedChild?: (childId: string) => void
 ): BrowserAriaSnapshot => {
   const byId = new Map<string, BrowserAriaNode>();
 
@@ -576,7 +540,11 @@ export const buildBrowserAriaSnapshot = (
     for (const childId of childIds) {
       const child = byId.get(childId);
 
-      if (child !== undefined) {
+      if (child === undefined) {
+        if (onUnresolvedChild !== undefined && !truncated) {
+          onUnresolvedChild(childId);
+        }
+      } else {
         visit(child, childDepth);
       }
     }
@@ -588,6 +556,20 @@ export const buildBrowserAriaSnapshot = (
 
   return { lines, refs, truncated };
 };
+
+/**
+ * Render an `Accessibility.getFullAXTree` payload as a Playwright-shaped aria
+ * snapshot. A node that prints no line (ignored, unnamed, or role-less) adds
+ * no level: its children render at its depth, so a line nests only under the
+ * printed lines above it, and `depth` counts printed levels as Playwright's
+ * does. Interactive nodes get `[ref=eN]` where N is the backend node id, so a
+ * ref resolves to the same element on every snapshot until navigation clears
+ * the session registry.
+ */
+export const buildBrowserAriaSnapshot = (
+  nodes: readonly BrowserAriaNode[],
+  options: BrowserAriaBuildOptions = {}
+): BrowserAriaSnapshot => buildBrowserAriaSnapshotWithCheck(nodes, options);
 
 interface BoxTarget {
   readonly backendNodeId: number;
@@ -605,13 +587,44 @@ interface SnapshotRectangle {
   readonly left: number;
 }
 
+type SnapshotRectangleInput =
+  | number[]
+  | {
+      readonly height: number;
+      readonly width: number;
+      // eslint-disable-next-line id-length -- keys mirror the CDP DOM.Rect shape.
+      readonly x: number;
+      // eslint-disable-next-line id-length -- keys mirror the CDP DOM.Rect shape.
+      readonly y: number;
+    };
+
+const isSnapshotRectangle = (value: unknown): value is SnapshotRectangleInput => {
+  if (Array.isArray(value)) {
+    return value.every(item => isNumberValue(item));
+  }
+
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  return (
+    isNumberValue(value['height']) &&
+    isNumberValue(value['width']) &&
+    isNumberValue(value['x']) &&
+    isNumberValue(value['y'])
+  );
+};
+
 const resolveSnapshotRectangle = (
-  rectangle: z.infer<typeof domSnapshotRectangleSchema>
+  rectangle: SnapshotRectangleInput
 ): SnapshotRectangle | undefined => {
   if (!Array.isArray(rectangle)) {
-    const { height, width, x: left, y: top } = rectangle;
-
-    return { height, left, top, width };
+    return {
+      height: rectangle.height,
+      left: rectangle.x,
+      top: rectangle.y,
+      width: rectangle.width,
+    };
   }
 
   const [left, top, width, height] = rectangle;
@@ -621,30 +634,25 @@ const resolveSnapshotRectangle = (
     : { height, left, top, width };
 };
 
-interface SnapshotBoxContext {
-  readonly backendNodeIds: readonly number[];
-  readonly boxesByBackend: Map<number, string>;
-}
-
 const recordSnapshotBox = (
-  context: SnapshotBoxContext,
-  nodeIndex: number | undefined,
-  rectangle: z.infer<typeof domSnapshotRectangleSchema> | undefined
-): void => {
-  if (nodeIndex === undefined || rectangle === undefined) {
-    return;
+  backendNodeId: number,
+  rectangle: unknown,
+  boxesByBackend: Map<number, string>
+): boolean => {
+  if (!isSnapshotRectangle(rectangle)) {
+    return false;
   }
 
-  const { backendNodeIds, boxesByBackend } = context;
-  const backendNodeId = backendNodeIds[nodeIndex];
-  const bounds = resolveSnapshotRectangle(rectangle);
+  const resolved = resolveSnapshotRectangle(rectangle);
 
-  if (backendNodeId !== undefined && bounds !== undefined) {
+  if (resolved !== undefined) {
     boxesByBackend.set(
       backendNodeId,
-      formatBox(bounds.left, bounds.top, bounds.width, bounds.height)
+      formatBox(resolved.left, resolved.top, resolved.width, resolved.height)
     );
   }
+
+  return true;
 };
 
 interface DomSnapshotBoxes {
@@ -668,37 +676,82 @@ const readDomSnapshotBoxes = async (
   targets: readonly BoxTarget[]
 ): Promise<DomSnapshotBoxes | undefined> => {
   try {
-    const parsed = domSnapshotResultSchema.safeParse(
-      await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] })
-    );
-    const documents = parsed.success ? parsed.data.documents : undefined;
+    const raw = await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
 
-    if (documents === undefined || documents.length === 0) {
+    if (!isLooseObject(raw)) {
       return undefined;
     }
 
-    const [mainDocument] = documents;
+    const { documents } = raw;
 
-    if (mainDocument === undefined) {
+    if (!Array.isArray(documents) || documents.length === 0) {
+      return undefined;
+    }
+
+    const mainDocument: unknown = documents[0];
+
+    if (!isLooseObject(mainDocument)) {
       return undefined;
     }
 
     const { layout, nodes } = mainDocument;
-    const backendNodeIds = nodes?.backendNodeId;
 
-    if (layout === undefined || backendNodeIds === undefined) {
+    if (!isLooseObject(layout) || !isLooseObject(nodes)) {
       return undefined;
     }
 
-    const boxesByBackend = new Map<number, string>();
-    const context: SnapshotBoxContext = { backendNodeIds, boxesByBackend };
-    const count = Math.min(layout.bounds.length, layout.nodeIndex.length);
+    const { bounds, nodeIndex } = layout;
+    const backendNodeIds = nodes['backendNodeId'];
 
-    for (let index = 0; index < count; index += 1) {
-      recordSnapshotBox(context, layout.nodeIndex[index], layout.bounds[index]);
+    if (!Array.isArray(bounds) || !Array.isArray(nodeIndex) || !Array.isArray(backendNodeIds)) {
+      return undefined;
     }
 
-    const mainDocumentBackendNodeIds = new Set(backendNodeIds);
+    const targetIds = new Set(targets.map(target => target.backendNodeId));
+
+    if (targetIds.size === 0) {
+      return { boxes: new Map<string, string>(), fallbackTargets: [] };
+    }
+
+    const boxesByBackend = new Map<number, string>();
+    const count = Math.min(bounds.length, nodeIndex.length);
+
+    for (let index = 0; index < count; index += 1) {
+      const node: unknown = nodeIndex[index];
+
+      if (!isNumberValue(node)) {
+        return undefined;
+      }
+
+      const backendNodeId: unknown = backendNodeIds[node];
+
+      if (backendNodeId !== undefined && !isNumberValue(backendNodeId)) {
+        return undefined;
+      }
+
+      if (
+        isNumberValue(backendNodeId) &&
+        targetIds.has(backendNodeId) &&
+        !recordSnapshotBox(backendNodeId, bounds[index], boxesByBackend)
+      ) {
+        return undefined;
+      }
+    }
+
+    const presentTargetIds = new Set<number>();
+
+    for (const candidate of backendNodeIds) {
+      const backendNodeId: unknown = candidate;
+
+      if (!isNumberValue(backendNodeId)) {
+        return undefined;
+      }
+
+      if (targetIds.has(backendNodeId)) {
+        presentTargetIds.add(backendNodeId);
+      }
+    }
+
     const boxes = new Map<string, string>();
     const fallbackTargets: BoxTarget[] = [];
 
@@ -707,7 +760,7 @@ const readDomSnapshotBoxes = async (
 
       if (box !== undefined) {
         boxes.set(target.ref, box);
-      } else if (!mainDocumentBackendNodeIds.has(target.backendNodeId)) {
+      } else if (!presentTargetIds.has(target.backendNodeId)) {
         fallbackTargets.push(target);
       }
     }
@@ -882,7 +935,59 @@ export const buildDomAriaSnapshotFunction = ({
     }
     return ownRole(ROLE_BY_TAG, tag);
   };
-  var textOf = function (element) { return collapse(element.textContent); };
+  var textSegments = new Map();
+  var segmentOf = function (node) {
+    var cached = textSegments.get(node);
+    if (cached !== undefined) { return cached; }
+    var segment;
+    if (node.nodeType === 3 || node.nodeType === 4) {
+      var raw = node.nodeValue || '';
+      var trimmed = collapse(raw);
+      segment = {
+        hasText: trimmed !== '',
+        hasWhitespace: raw.length > 0,
+        text: trimmed.slice(0, maxNameLength),
+        leading: raw.length > 0 && /\\s/u.test(raw.charAt(0)),
+        trailing: raw.length > 0 && /\\s/u.test(raw.charAt(raw.length - 1))
+      };
+    } else {
+      var children = node.childNodes || [];
+      var hasText = false;
+      var hasWhitespace = false;
+      var text = '';
+      var leading = false;
+      var pendingSpace = false;
+      for (var index = 0; index < children.length; index++) {
+        var child = segmentOf(children[index]);
+        if (child.hasWhitespace) { hasWhitespace = true; }
+        if (!child.hasText) {
+          if (child.hasWhitespace) { pendingSpace = true; }
+          continue;
+        }
+        if (!hasText) {
+          if (pendingSpace || child.leading) { leading = true; }
+          if (text.length < maxNameLength) { text += child.text.slice(0, maxNameLength - text.length); }
+          hasText = true;
+        } else {
+          if (pendingSpace || child.leading) {
+            if (text.length < maxNameLength) { text += ' '; }
+          }
+          if (text.length < maxNameLength) { text += child.text.slice(0, maxNameLength - text.length); }
+        }
+        pendingSpace = child.trailing;
+      }
+      segment = {
+        hasText: hasText,
+        hasWhitespace: hasWhitespace,
+        text: text,
+        leading: hasText ? leading : false,
+        trailing: hasText ? pendingSpace : false
+      };
+    }
+    textSegments.set(node, segment);
+    return segment;
+  };
+  var textOf = function (node) { return segmentOf(node).text; };
   var labelOf = function (element) {
     var labelledBy = element.getAttribute('aria-labelledby');
     if (labelledBy !== null && labelledBy.trim() !== '') {
@@ -956,21 +1061,27 @@ export const buildDomAriaSnapshotFunction = ({
     if (maxDepth !== null && depth > maxDepth) { return; }
     if (!visible(element)) { return; }
     ${iframeBranch}var role = roleOf(element);
-    var name = accessibleNameOf(element);
-    var interactive = INTERACTIVE_ROLES.indexOf(role) !== -1;
-    var ref = interactive ? refFor(element) : undefined;
-    var attributes = attributesOf(element);
+    var name = '';
     var children = element.children;
     var linesBefore = lines.length;
-    if (role !== '' && (name !== '' || interactive)) {
-      var box = '';
-      if (withBoxes) {
-        var rect = element.getBoundingClientRect();
-        box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
+    if (role !== '') {
+      name = accessibleNameOf(element);
+      var interactive = INTERACTIVE_ROLES.indexOf(role) !== -1;
+      if (name !== '' || interactive) {
+        var ref = interactive ? refFor(element) : undefined;
+        var attributes = attributesOf(element);
+        var box = '';
+        if (withBoxes) {
+          var rect = element.getBoundingClientRect();
+          box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
+        }
+        ${printedLine}
       }
-      ${printedLine}
-    } else if (role === '' && name !== '' && children.length === 0) {
-      ${textLeafLine}
+    } else if (children.length === 0) {
+      name = accessibleNameOf(element);
+      if (name !== '') {
+        ${textLeafLine}
+      }
     }
     var childDepth = lines.length > linesBefore ? depth + 1 : depth;
     for (var index = 0; index < children.length; index++) { walk(children[index], childDepth); }
@@ -1116,18 +1227,51 @@ const captureAxTreeSnapshot = async (
   rootBackendNodeId: number | undefined
 ): Promise<BrowserAriaSnapshot | undefined> => {
   try {
-    const nodes = decodeFullAxTreeNodes(await session.send('Accessibility.getFullAXTree'));
-
-    if (nodes === undefined || nodes.length === 0) {
-      return undefined;
-    }
-
     const treeOptions = {
       ...(options.depth === undefined ? {} : { depth: options.depth }),
       ...(rootBackendNodeId === undefined ? {} : { rootBackendNodeId }),
       ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
     };
-    const initial = buildBrowserAriaSnapshot(nodes, treeOptions);
+    let initial: BrowserAriaSnapshot | undefined = undefined;
+
+    if (rootBackendNodeId !== undefined) {
+      let partialNodes: readonly BrowserAriaNode[] | undefined = undefined;
+
+      try {
+        partialNodes = decodeFullAxTreeNodes(
+          await session.send('Accessibility.getPartialAXTree', {
+            backendNodeId: rootBackendNodeId,
+            fetchRelatives: true,
+          })
+        );
+      } catch {
+        partialNodes = undefined;
+      }
+
+      if (
+        partialNodes !== undefined &&
+        partialNodes.some(node => node.backendDOMNodeId === rootBackendNodeId)
+      ) {
+        let incomplete = false;
+        const partialInitial = buildBrowserAriaSnapshotWithCheck(partialNodes, treeOptions, () => {
+          incomplete = true;
+        });
+
+        if (!incomplete) {
+          initial = partialInitial;
+        }
+      }
+    }
+
+    if (initial === undefined) {
+      const nodes = decodeFullAxTreeNodes(await session.send('Accessibility.getFullAXTree'));
+
+      if (nodes === undefined || nodes.length === 0) {
+        return undefined;
+      }
+
+      initial = buildBrowserAriaSnapshotWithCheck(nodes, treeOptions);
+    }
 
     if (rootBackendNodeId !== undefined && initial.lines.length === 0) {
       throw new Error(

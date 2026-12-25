@@ -5,29 +5,12 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { eq } from 'drizzle-orm';
 import migrations from '../../drizzle/migrations';
 import { alertConfig, ttfbAlertConfig } from '../db/sqlite-schema';
-import type { AlertingConfig } from './config-store';
-import type { TtfbAlertingConfig } from './ttfb-config-store';
-
-function rowToConfig(row: typeof alertConfig.$inferSelect): AlertingConfig {
-  return {
-    model: row.model,
-    enabled: row.enabled,
-    errorRateSlo: row.error_rate_slo,
-    minRequestsPerWindow: row.min_requests_per_window,
-    updatedAt: row.updated_at,
-  };
-}
-
-function rowToTtfbConfig(row: typeof ttfbAlertConfig.$inferSelect): TtfbAlertingConfig {
-  return {
-    model: row.model,
-    enabled: row.enabled,
-    ttfbThresholdMs: row.ttfb_threshold_ms,
-    ttfbSlo: row.ttfb_slo,
-    minRequestsPerWindow: row.min_requests_per_window,
-    updatedAt: row.updated_at,
-  };
-}
+import {
+  AlertingConfigSchema,
+  TtfbAlertingConfigSchema,
+  type AlertingConfig,
+  type TtfbAlertingConfig,
+} from '@kilocode/app-shared/observability';
 
 export class AlertConfigDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -51,32 +34,25 @@ export class AlertConfigDO extends DurableObject<Env> {
   }
 
   list(): AlertingConfig[] {
-    return this.db.select().from(alertConfig).orderBy(alertConfig.model).all().map(rowToConfig);
+    return this.db.select().from(alertConfig).orderBy(alertConfig.model).all();
   }
 
   get(model: string): AlertingConfig | null {
-    const row = this.db.select().from(alertConfig).where(eq(alertConfig.model, model)).get();
-    if (!row) return null;
-    return rowToConfig(row);
+    return this.db.select().from(alertConfig).where(eq(alertConfig.model, model)).get() ?? null;
   }
 
   upsert(config: AlertingConfig): void {
+    const validated = AlertingConfigSchema.parse(config);
     this.db
       .insert(alertConfig)
-      .values({
-        model: config.model,
-        enabled: config.enabled,
-        error_rate_slo: config.errorRateSlo,
-        min_requests_per_window: config.minRequestsPerWindow,
-        updated_at: config.updatedAt,
-      })
+      .values(validated)
       .onConflictDoUpdate({
         target: alertConfig.model,
         set: {
-          enabled: config.enabled,
-          error_rate_slo: config.errorRateSlo,
-          min_requests_per_window: config.minRequestsPerWindow,
-          updated_at: config.updatedAt,
+          enabled: validated.enabled,
+          errorRateSlo: validated.errorRateSlo,
+          minRequestsPerWindow: validated.minRequestsPerWindow,
+          updatedAt: validated.updatedAt,
         },
       })
       .run();
@@ -87,43 +63,28 @@ export class AlertConfigDO extends DurableObject<Env> {
   }
 
   listTtfb(): TtfbAlertingConfig[] {
-    return this.db
-      .select()
-      .from(ttfbAlertConfig)
-      .orderBy(ttfbAlertConfig.model)
-      .all()
-      .map(rowToTtfbConfig);
+    return this.db.select().from(ttfbAlertConfig).orderBy(ttfbAlertConfig.model).all();
   }
 
   getTtfb(model: string): TtfbAlertingConfig | null {
-    const row = this.db
-      .select()
-      .from(ttfbAlertConfig)
-      .where(eq(ttfbAlertConfig.model, model))
-      .get();
-    if (!row) return null;
-    return rowToTtfbConfig(row);
+    return (
+      this.db.select().from(ttfbAlertConfig).where(eq(ttfbAlertConfig.model, model)).get() ?? null
+    );
   }
 
   upsertTtfb(config: TtfbAlertingConfig): void {
+    const validated = TtfbAlertingConfigSchema.parse(config);
     this.db
       .insert(ttfbAlertConfig)
-      .values({
-        model: config.model,
-        enabled: config.enabled,
-        ttfb_threshold_ms: config.ttfbThresholdMs,
-        ttfb_slo: config.ttfbSlo,
-        min_requests_per_window: config.minRequestsPerWindow,
-        updated_at: config.updatedAt,
-      })
+      .values(validated)
       .onConflictDoUpdate({
         target: ttfbAlertConfig.model,
         set: {
-          enabled: config.enabled,
-          ttfb_threshold_ms: config.ttfbThresholdMs,
-          ttfb_slo: config.ttfbSlo,
-          min_requests_per_window: config.minRequestsPerWindow,
-          updated_at: config.updatedAt,
+          enabled: validated.enabled,
+          ttfbThresholdMs: validated.ttfbThresholdMs,
+          ttfbSlo: validated.ttfbSlo,
+          minRequestsPerWindow: validated.minRequestsPerWindow,
+          updatedAt: validated.updatedAt,
         },
       })
       .run();

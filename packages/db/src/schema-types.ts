@@ -3,6 +3,7 @@ import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_ROLES,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -767,6 +768,68 @@ export const ImpactAdvocateProgramKey = {
 export type ImpactAdvocateProgramKey =
   (typeof ImpactAdvocateProgramKey)[keyof typeof ImpactAdvocateProgramKey];
 
+export type ImpactAdvocateScope = {
+  product?: ImpactReferralProduct | null;
+  programKey?: ImpactAdvocateProgramKey | null;
+};
+
+/**
+ * Exhaustive product-to-program translation. The Record annotation makes adding
+ * a new product without its program key a compile-time error.
+ */
+export const IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT: Record<
+  ImpactReferralProduct,
+  ImpactAdvocateProgramKey
+> = {
+  [ImpactReferralProduct.KiloClaw]: ImpactAdvocateProgramKey.KiloClaw,
+  [ImpactReferralProduct.KiloPass]: ImpactAdvocateProgramKey.KiloPass,
+};
+
+/** Exhaustive program-key-to-product translation, the inverse of the map above. */
+export const IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY: Record<
+  ImpactAdvocateProgramKey,
+  ImpactReferralProduct
+> = {
+  [ImpactAdvocateProgramKey.KiloClaw]: ImpactReferralProduct.KiloClaw,
+  [ImpactAdvocateProgramKey.KiloPass]: ImpactReferralProduct.KiloPass,
+};
+
+export function getImpactAdvocateProgramKeyForProduct(
+  product: ImpactReferralProduct
+): ImpactAdvocateProgramKey {
+  return IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT[product];
+}
+
+export function getImpactReferralProductForProgramKey(
+  programKey: ImpactAdvocateProgramKey
+): ImpactReferralProduct {
+  return IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY[programKey];
+}
+
+/**
+ * Resolves the advocate program for a scope: an explicit program key wins,
+ * then an explicit product's mapping, and Kilo Pass is the default because it
+ * is the only live Advocate program.
+ */
+export function resolveImpactAdvocateProgramKey(
+  scope?: ImpactAdvocateScope | null
+): ImpactAdvocateProgramKey {
+  if (scope?.programKey) return scope.programKey;
+  if (scope?.product) return getImpactAdvocateProgramKeyForProduct(scope.product);
+  return ImpactAdvocateProgramKey.KiloPass;
+}
+
+/**
+ * Resolves the referral product for a scope: an explicit product wins, then
+ * the product mapped from the resolved program key (defaulting to Kilo Pass).
+ */
+export function resolveImpactReferralProduct(
+  scope?: ImpactAdvocateScope | null
+): ImpactReferralProduct {
+  if (scope?.product) return scope.product;
+  return getImpactReferralProductForProgramKey(resolveImpactAdvocateProgramKey(scope));
+}
+
 export const ImpactAttributionTouchType = {
   Affiliate: 'affiliate',
   Referral: 'referral',
@@ -1283,6 +1346,9 @@ export const AdminActionAuditAction = z.enum([
   'internal_read_proxy.token.minted',
   'internal_read_proxy.token.revoked',
   'internal_read_proxy.subject.revoked',
+  'bot_requests.list.view',
+  'bot_requests.detail.view',
+  'slack_bot.stats.view',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;
@@ -2793,6 +2859,7 @@ export type CodeReviewTriggerSource = z.infer<typeof CodeReviewTriggerSourceSche
 export {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   type CouncilAggregationStrategy,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -2883,7 +2950,7 @@ export const CodeReviewCouncilConfigSchema = z.object({
   // more than once, or vote aggregation could be skewed by a duplicate.
   specialists: z
     .array(CouncilSpecialistSchema)
-    .max(8)
+    .max(COUNCIL_MAX_SPECIALISTS)
     .superRefine((specialists, ctx) => {
       const seen = new Set<string>();
       for (const specialist of specialists) {
@@ -2954,7 +3021,7 @@ export const CodeReviewCouncilResultSchema = z.object({
   // there is no aggregate verdict, only the per-specialist votes/findings.
   decision: CouncilVoteSchema.nullable(),
   aggregationStrategy: CouncilAggregationStrategySchema,
-  specialists: z.array(CouncilResultSpecialistSchema).max(8),
+  specialists: z.array(CouncilResultSpecialistSchema).max(COUNCIL_MAX_SPECIALISTS),
 });
 export type CodeReviewCouncilResult = z.infer<typeof CodeReviewCouncilResultSchema>;
 
@@ -3226,14 +3293,11 @@ export function isLocalKiloManualCodeReview(
 
 export { DependabotAlertState, SecuritySeverity };
 
-export const SecurityFindingNotificationKind = {
-  NewFinding: 'new_finding',
-  SlaWarning: 'sla_warning',
-  SlaBreach: 'sla_breach',
-} as const;
-
-export type SecurityFindingNotificationKind =
-  (typeof SecurityFindingNotificationKind)[keyof typeof SecurityFindingNotificationKind];
+export {
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
+} from '@kilocode/app-shared/security-agent';
 
 export const SecurityFindingNotificationStatus = {
   Staged: 'staged',
@@ -3558,7 +3622,8 @@ export const OpenRouterEndpoint = z.object({
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
-  /** Only OpenRouter serves this model at this provider. Older snapshots omit the flag. */
+  /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
+   * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
   openrouter_required: z.literal(true).optional().catch(undefined),
 });
 
@@ -3580,6 +3645,8 @@ export const OpenRouterProvider = z.object({
   displayName: z.string(),
   slug: z.string(),
   dataPolicy: CatalogProviderDataPolicy.transform(fromCatalogProviderDataPolicy),
+  /** OpenRouter has not reviewed the provider, so its `dataPolicy` guarantees nothing. */
+  isProvisional: z.boolean().optional().catch(undefined),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
@@ -3625,6 +3692,8 @@ export const NormalizedOpenRouterResponse = z.object({
   providers: z.array(NormalizedProvider),
   /** Exact model variants whose OpenRouter listing depends on enforcing data_collection: deny. */
   openRouterDenyDataCollection: OpenRouterTrainingRestrictions.optional(),
+  /** Slugs OpenRouter requests must ignore when they deny data collection or require ZDR. */
+  openRouterProvisionalProviders: z.array(z.string()).optional(),
   total_providers: z.number(),
   total_models: z.number(),
   generated_at: z.string(),
@@ -4139,7 +4208,22 @@ export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
 
 export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
 
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
+function expandCharacterClass(characterClass: string): string {
+  return characterClass.replace(/(.)-(.)/g, (_match, start: string, end: string) => {
+    let expanded = '';
+    for (let code = start.charCodeAt(0); code <= end.charCodeAt(0); code++) {
+      expanded += String.fromCharCode(code);
+    }
+    return expanded;
+  });
+}
+
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS = 'a-z0-9';
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH = 10;
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET = expandCharacterClass(
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS
+);
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = `[${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS}]{${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH}}`;
 const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
   `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
 );
@@ -4739,7 +4823,8 @@ export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(
 
 export const CustomLlmInferenceProviderSlugSchema = z
   .string()
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"');
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"')
+  .refine(slug => slug !== 'virtual', 'virtual is reserved for models without a provider');
 
 /**
  * Makes a custom LLM available to every user, including anonymous ones when it
@@ -4773,7 +4858,9 @@ export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
  * outside them, after `reasoning_effort_map` applies, skips the partner up front.
  */
 export const CustomLlmPartnerSchema = z.object({
-  /** The provider slug the partner serves the model as. Organization provider allow
+  /** The provider slug the partner serves the model as. When some provider already lists the
+   * model, the models-by-provider snapshot also lists it under this one, synthesizing the provider
+   * when it does not exist. Organization provider allow
    * lists and request provider settings decide whether the partner may serve. */
   inference_provider: CustomLlmInferenceProviderSlugSchema,
 });

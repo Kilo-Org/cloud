@@ -21,9 +21,10 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { accountTypeOf } from './usage-query-inputs';
+import { accountTypeOf, filterKeyForDimension } from './usage-query-inputs';
 import {
   DIMENSION_LABELS,
+  USAGE_DIMENSIONS,
   type AccountFilter,
   type CostSource,
   type Dimension,
@@ -65,8 +66,8 @@ type FilterGeneratorPopoverProps = {
   granularity?: Granularity;
 };
 
-const DIMENSIONS_PERSONAL: Dimension[] = ['feature', 'model', 'mode', 'provider', 'project'];
-const DIMENSIONS_ORG: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
+const DIMENSIONS_PERSONAL = USAGE_DIMENSIONS.filter(dimension => dimension !== 'user');
+const DIMENSIONS_ORG = USAGE_DIMENSIONS;
 
 export function FilterGeneratorPopover({
   organizationId,
@@ -151,23 +152,8 @@ export function FilterGeneratorPopover({
   );
 
   const activeSet = useMemo(() => {
-    const keyFor = (d: Dimension, dir: FilterDirection): keyof UsageFilters => {
-      switch (d) {
-        case 'feature':
-          return dir === 'include' ? 'features' : 'excludedFeatures';
-        case 'model':
-          return dir === 'include' ? 'models' : 'excludedModels';
-        case 'mode':
-          return dir === 'include' ? 'modes' : 'excludedModes';
-        case 'user':
-          return dir === 'include' ? 'userIds' : 'excludedUserIds';
-        case 'provider':
-          return dir === 'include' ? 'providers' : 'excludedProviders';
-        case 'project':
-          return dir === 'include' ? 'projects' : 'excludedProjects';
-      }
-    };
-    return new Set((activeFilters[keyFor(dimension, direction)] as string[]) ?? []);
+    const key = filterKeyForDimension(dimension, direction);
+    return new Set(activeFilters[key] ?? []);
   }, [activeFilters, dimension, direction]);
 
   const handleSelect = (value: string): void => {

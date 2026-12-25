@@ -130,11 +130,17 @@ export const createWebSearchExecutor = (
         ok: false,
       };
     }
-    const result = await executeWebSearchToolCall(toolCall, context);
+
+    const query = toolCall.query?.trim();
+
     // A rejected argument never reaches the network and bills nothing, so it must not spend the budget.
-    if (result.ok || result.error !== QUERY_REQUIRED_ERROR) {
-      searchCount += 1;
+    if (query === undefined || query === '') {
+      return { error: QUERY_REQUIRED_ERROR, ok: false };
     }
+
+    // Reserve synchronously before awaiting network I/O so concurrent searches cannot overspend the turn budget.
+    searchCount += 1;
+    const result = await executeWebSearchToolCall(toolCall, context);
     return result;
   };
 };

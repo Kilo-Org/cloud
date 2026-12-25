@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { PageTitleProvider, usePageTitle } from '@/contexts/PageTitleContext';
 import type { SecurityAgentLayout as SecurityAgentLayoutComponent } from './SecurityAgentLayout';
+import type { selectSecurityAgentSetupState as SelectSecurityAgentSetupState } from './security-agent-setup-state';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -15,7 +16,7 @@ const mockElement = (tag: string, props: Record<string, unknown>, children?: Rea
 let mockPathname = '/security-agent/config';
 
 type MockSecurityAgentState = {
-  organizationId?: string;
+  organizationId: string | undefined;
   isOrg: boolean;
   canViewAuditReport: boolean;
   hasIntegration: boolean;
@@ -31,6 +32,7 @@ type MockSecurityAgentState = {
 };
 
 let mockSecurityAgentState: MockSecurityAgentState = {
+  organizationId: undefined,
   isOrg: false,
   canViewAuditReport: true,
   hasIntegration: true,
@@ -47,6 +49,7 @@ let mockSecurityAgentState: MockSecurityAgentState = {
 
 function configuredState(overrides: Partial<MockSecurityAgentState> = {}): MockSecurityAgentState {
   return {
+    organizationId: undefined,
     isOrg: false,
     canViewAuditReport: true,
     hasIntegration: true,
@@ -96,9 +99,15 @@ jest.mock('@/lib/trpc/utils', () => ({
     },
   }),
 }));
-jest.mock('@/components/security-agent/SecurityAgentContext', () => ({
-  useSecurityAgent: () => mockSecurityAgentState,
-}));
+jest.mock('@/components/security-agent/SecurityAgentContext', () => {
+  const { selectSecurityAgentSetupState } = jest.requireActual<{
+    selectSecurityAgentSetupState: typeof SelectSecurityAgentSetupState;
+  }>('./security-agent-setup-state');
+  return {
+    useSecurityAgent: () => mockSecurityAgentState,
+    useSecurityAgentSetupState: () => selectSecurityAgentSetupState(mockSecurityAgentState),
+  };
+});
 jest.mock('@/components/ui/sidebar', () => ({
   SidebarTrigger: (props: MockElementProps) =>
     mockElement(

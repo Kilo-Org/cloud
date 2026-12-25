@@ -2,7 +2,6 @@ import {
   PERF_PROFILE_DEFAULT_TIMEOUT_MS,
   PERF_PROFILE_MAX_TRACE_RECORDS,
   PERF_PROFILE_WINDOW_MS,
-  InternalReadProxyPprofFlamegraphSchema,
   InternalReadProxyPprofResultSchema,
   InternalReadProxyTraceWaterfallResultSchema,
   isAllowedSentryProjectSlug,
@@ -123,6 +122,79 @@ function isSkippableWorkerError(error: InternalReadProxyServiceError): boolean {
   );
 }
 
+type UpstreamFetchResult =
+  | { ok: true; bytes: Uint8Array; response: Response; value?: unknown }
+  | {
+      error: InternalReadProxyServiceError;
+      ok: false;
+      reason: 'status' | 'read' | 'transport' | 'decode';
+      responseStatus?: number;
+    };
+
+async function fetchUpstream(args: {
+  body?: string;
+  decodeJson?: boolean;
+  deadlineMs: number | (() => number);
+  fetchImpl: typeof fetch;
+  headers: Record<string, string>;
+  maxBytes: number;
+  method: 'GET' | 'POST';
+  signal: AbortSignal;
+  url: URL;
+}): Promise<UpstreamFetchResult> {
+  try {
+    const fetchImpl = args.fetchImpl;
+    const response = await fetchImpl(args.url, {
+      method: args.method,
+      redirect: 'manual',
+      headers: args.headers,
+      ...(args.body === undefined ? {} : { body: args.body }),
+      signal: args.signal,
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      return {
+        error: mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
+        ok: false,
+        reason: 'status',
+        responseStatus: response.status,
+      };
+    }
+    const deadlineMs = typeof args.deadlineMs === 'function' ? args.deadlineMs() : args.deadlineMs;
+    const read = await readBoundedResponse(response, args.maxBytes, deadlineMs);
+    if (!read.ok) {
+      return {
+        error:
+          args.signal.aborted || read.kind === 'timeout'
+            ? { status: 'timeout' }
+            : read.kind === 'unavailable'
+              ? UPSTREAM_UNAVAILABLE
+              : { status: 'response_too_large' },
+        ok: false,
+        reason: 'read',
+      };
+    }
+    if (args.signal.aborted) {
+      return { error: { status: 'timeout' }, ok: false, reason: 'read' };
+    }
+    if (args.decodeJson) {
+      try {
+        const value = JSON.parse(DECODER.decode(read.bytes)) as unknown;
+        return { ok: true, bytes: read.bytes, response, value };
+      } catch {
+        return { error: UPSTREAM_UNAVAILABLE, ok: false, reason: 'decode' };
+      }
+    }
+    return { ok: true, bytes: read.bytes, response };
+  } catch {
+    return {
+      error: args.signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+      ok: false,
+      reason: 'transport',
+    };
+  }
+}
+
 async function capturePprofProfile(args: {
   actorId?: string;
   deadlineMs: number;
@@ -139,60 +211,42 @@ async function capturePprofProfile(args: {
   return await withTimeoutSignal(
     timeoutMs,
     async signal => {
-      const fetchFn = args.fetchImpl;
+      const result = await fetchUpstream({
+        fetchImpl: args.fetchImpl,
+        url: pprofUrl(args.job.service),
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${args.token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/octet-stream',
+          'User-Agent': 'kilo-internal-read-proxy/1.0',
+        },
+        body: JSON.stringify({
+          duration_ms: PROFILE_CAPTURE_DURATION_MS,
+          profile_type: args.job.kind,
+          ...(args.namespaceId === undefined || args.actorId === undefined
+            ? {}
+            : { namespace_id: args.namespaceId, actor_id: args.actorId }),
+        }),
+        maxBytes: MAX_PPROF_UPSTREAM_BYTES,
+        deadlineMs: args.deadlineMs,
+        signal,
+      });
+      if (!result.ok) {
+        return {
+          error: result.error,
+          ok: false,
+          skippable: result.reason === 'status' && isSkippableWorkerError(result.error),
+        };
+      }
+      let decoded: Awaited<ReturnType<typeof decodePprofProfile>>;
       try {
-        const response = await fetchFn(pprofUrl(args.job.service), {
-          method: 'POST',
-          redirect: 'manual',
-          headers: {
-            Authorization: `Bearer ${args.token}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/octet-stream',
-            'User-Agent': 'kilo-internal-read-proxy/1.0',
-          },
-          body: JSON.stringify({
-            duration_ms: PROFILE_CAPTURE_DURATION_MS,
-            profile_type: args.job.kind,
-            ...(args.namespaceId === undefined || args.actorId === undefined
-              ? {}
-              : { namespace_id: args.namespaceId, actor_id: args.actorId }),
-          }),
-          signal,
-        });
-        if (!response.ok) {
-          void response.body?.cancel().catch(() => undefined);
-          const error = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
-          return { error, ok: false, skippable: isSkippableWorkerError(error) };
-        }
-        const read = await readBoundedResponse(response, MAX_PPROF_UPSTREAM_BYTES, args.deadlineMs);
-        if (!read.ok) {
-          const error: InternalReadProxyServiceError =
-            signal.aborted || read.kind === 'timeout'
-              ? { status: 'timeout' }
-              : read.kind === 'unavailable'
-                ? UPSTREAM_UNAVAILABLE
-                : { status: 'response_too_large' };
-          return { error, ok: false, skippable: false };
-        }
-        if (signal.aborted) {
-          return { error: { status: 'timeout' }, ok: false, skippable: false };
-        }
-        const decoded = await decodePprofProfile(
-          read.bytes,
+        decoded = await decodePprofProfile(
+          result.bytes,
           args.job.kind,
           args.job.service,
           redactSensitive
         );
-        if (signal.aborted) {
-          return { error: { status: 'timeout' }, ok: false, skippable: false };
-        }
-        if (decoded.kind === 'empty') {
-          return { error: UPSTREAM_UNAVAILABLE, ok: false, skippable: true };
-        }
-        if (decoded.kind === 'malformed') {
-          return { error: UPSTREAM_UNAVAILABLE, ok: false, skippable: false };
-        }
-        return { ok: true, profile: decoded.profile };
       } catch {
         return {
           error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
@@ -200,27 +254,25 @@ async function capturePprofProfile(args: {
           skippable: false,
         };
       }
+      if (signal.aborted) {
+        return { error: { status: 'timeout' }, ok: false, skippable: false };
+      }
+      if (decoded.kind === 'empty') {
+        return { error: UPSTREAM_UNAVAILABLE, ok: false, skippable: true };
+      }
+      if (decoded.kind === 'malformed') {
+        return { error: UPSTREAM_UNAVAILABLE, ok: false, skippable: false };
+      }
+      return { ok: true, profile: decoded.profile };
     },
     args.outerSignal
   );
 }
 
-function encodePprofOk(
-  startedAt: number,
-  profiles: readonly InternalReadProxyPprofProfile[]
-): RouteExecutionOutput {
-  const flamegraph = InternalReadProxyPprofFlamegraphSchema.safeParse({ profiles });
-  if (!flamegraph.success) {
-    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-  }
-  const durationMs = Math.max(0, Date.now() - startedAt);
-  const result: InternalReadProxyPprofResult = {
-    status: 'ok',
-    durationMs,
-    rowCount: flamegraph.data.profiles.length,
-    profiles: flamegraph.data.profiles,
-  };
-  const parsed = InternalReadProxyPprofResultSchema.safeParse(result);
+function encodeOkResponse<
+  TResult extends InternalReadProxyPprofResult | InternalReadProxyTraceWaterfallResult,
+>(result: TResult, schema: z.ZodType<TResult>): RouteExecutionOutput {
+  const parsed = schema.safeParse(result);
   if (!parsed.success || parsed.data.status !== 'ok') {
     return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
   }
@@ -232,6 +284,19 @@ function encodePprofOk(
     { status: 'ok', durationMs: parsed.data.durationMs, rowCount: parsed.data.rowCount },
     encodedBody
   );
+}
+
+function encodePprofOk(
+  startedAt: number,
+  profiles: readonly InternalReadProxyPprofProfile[]
+): RouteExecutionOutput {
+  const result: InternalReadProxyPprofResult = {
+    status: 'ok',
+    durationMs: Math.max(0, Date.now() - startedAt),
+    rowCount: profiles.length,
+    profiles,
+  };
+  return encodeOkResponse(result, InternalReadProxyPprofResultSchema);
 }
 
 export async function connectCloudflarePprof(
@@ -378,70 +443,38 @@ async function fetchSentryProjectIds(args: {
   let truncated = false;
   for (let page = 0; page < SENTRY_PROJECT_MAX_PAGES; page += 1) {
     if (signal.aborted) return { error: { status: 'timeout' }, ok: false };
-    try {
-      const response = await fetchFn(sentryProjectsUrl(cursor), {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          Authorization: `Bearer ${args.token}`,
-          'User-Agent': 'kilo-internal-read-proxy/1.0',
-          Accept: 'application/json',
-        },
-        signal,
-      });
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => undefined);
-        return {
-          error: mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-          ok: false,
-        };
+    const result = await fetchUpstream({
+      fetchImpl: fetchFn,
+      url: sentryProjectsUrl(cursor),
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${args.token}`,
+        'User-Agent': 'kilo-internal-read-proxy/1.0',
+        Accept: 'application/json',
+      },
+      maxBytes: MAX_SENTRY_UPSTREAM_BYTES,
+      deadlineMs: args.deadlineMs,
+      signal,
+      decodeJson: true,
+    });
+    if (!result.ok) return { error: result.error, ok: false };
+    const parsed = z.array(SentryProjectLookupSchema).safeParse(result.value);
+    if (!parsed.success) return { error: UPSTREAM_UNAVAILABLE, ok: false };
+    for (const project of parsed.data) {
+      if (args.allowedProjects.has(project.slug)) {
+        idsBySlug.set(project.slug, project.id);
       }
-      const read = await readBoundedResponse(
-        response,
-        MAX_SENTRY_UPSTREAM_BYTES,
-        args.deadlineMs()
-      );
-      if (!read.ok) {
-        return {
-          error:
-            signal.aborted || read.kind === 'timeout'
-              ? { status: 'timeout' }
-              : read.kind === 'unavailable'
-                ? UPSTREAM_UNAVAILABLE
-                : { status: 'response_too_large' },
-          ok: false,
-        };
-      }
-      if (signal.aborted) return { error: { status: 'timeout' }, ok: false };
-      let value: unknown;
-      try {
-        value = JSON.parse(DECODER.decode(read.bytes)) as unknown;
-      } catch {
-        return { error: UPSTREAM_UNAVAILABLE, ok: false };
-      }
-      const parsed = z.array(SentryProjectLookupSchema).safeParse(value);
-      if (!parsed.success) return { error: UPSTREAM_UNAVAILABLE, ok: false };
-      for (const project of parsed.data) {
-        if (args.allowedProjects.has(project.slug)) {
-          idsBySlug.set(project.slug, project.id);
-        }
-      }
-      if (idsBySlug.size === args.allowedProjects.size) {
-        return { idsBySlug, ok: true, truncated: false };
-      }
-      const next = nextSentryCursor(response.headers.get('Link'));
-      if (next === null) break;
-      if (next === cursor || page === SENTRY_PROJECT_MAX_PAGES - 1) {
-        truncated = true;
-        break;
-      }
-      cursor = next;
-    } catch {
-      return {
-        error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-        ok: false,
-      };
     }
+    if (idsBySlug.size === args.allowedProjects.size) {
+      return { idsBySlug, ok: true, truncated: false };
+    }
+    const next = nextSentryCursor(result.response.headers.get('Link'));
+    if (next === null) break;
+    if (next === cursor || page === SENTRY_PROJECT_MAX_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    cursor = next;
   }
   return { idsBySlug, ok: true, truncated };
 }
@@ -706,66 +739,35 @@ async function fetchSentrySpans(args: {
   if (timeoutMs <= 0) {
     return { error: { status: 'timeout' }, invalidateMapping: false, ok: false };
   }
-  const fetchFn = args.fetchImpl;
   return await withTimeoutSignal(
     timeoutMs,
     async signal => {
-      try {
-        const response = await fetchFn(
-          sentrySpansUrl({ end: args.end, projectId: args.projectId, start: args.start }),
-          {
-            method: 'GET',
-            redirect: 'manual',
-            headers: {
-              Authorization: `Bearer ${args.token}`,
-              'User-Agent': 'kilo-internal-read-proxy/1.0',
-              Accept: 'application/json',
-            },
-            signal,
-          }
-        );
-        if (!response.ok) {
-          void response.body?.cancel().catch(() => undefined);
-          return {
-            error: mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-            invalidateMapping:
-              response.status === 400 || response.status === 404 || response.status === 410,
-            ok: false,
-          };
-        }
-        const read = await readBoundedResponse(
-          response,
-          MAX_SENTRY_UPSTREAM_BYTES,
-          args.deadlineMs
-        );
-        if (!read.ok) {
-          return {
-            error:
-              signal.aborted || read.kind === 'timeout'
-                ? { status: 'timeout' }
-                : read.kind === 'unavailable'
-                  ? UPSTREAM_UNAVAILABLE
-                  : { status: 'response_too_large' },
-            invalidateMapping: false,
-            ok: false,
-          };
-        }
-        if (signal.aborted) {
-          return { error: { status: 'timeout' }, invalidateMapping: false, ok: false };
-        }
-        try {
-          const value = JSON.parse(DECODER.decode(read.bytes)) as unknown;
-          return { ok: true, value };
-        } catch {
-          return { error: UPSTREAM_UNAVAILABLE, invalidateMapping: true, ok: false };
-        }
-      } catch {
+      const result = await fetchUpstream({
+        fetchImpl: args.fetchImpl,
+        url: sentrySpansUrl({ end: args.end, projectId: args.projectId, start: args.start }),
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${args.token}`,
+          'User-Agent': 'kilo-internal-read-proxy/1.0',
+          Accept: 'application/json',
+        },
+        maxBytes: MAX_SENTRY_UPSTREAM_BYTES,
+        deadlineMs: args.deadlineMs,
+        signal,
+        decodeJson: true,
+      });
+      if (!result.ok) {
+        const { responseStatus } = result;
         return {
-          error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-          invalidateMapping: false,
+          error: result.error,
+          invalidateMapping:
+            result.reason === 'decode' ||
+            (result.reason === 'status' &&
+              (responseStatus === 400 || responseStatus === 404 || responseStatus === 410)),
           ok: false,
         };
       }
+      return { ok: true, value: result.value };
     },
     args.outerSignal
   );
@@ -775,25 +777,13 @@ function encodeTraceWaterfallOk(
   startedAt: number,
   waterfall: InternalReadProxyTraceWaterfall
 ): RouteExecutionOutput {
-  const durationMs = Math.max(0, Date.now() - startedAt);
   const result: InternalReadProxyTraceWaterfallResult = {
     status: 'ok',
-    durationMs,
+    durationMs: Math.max(0, Date.now() - startedAt),
     rowCount: Math.min(waterfall.traces.length, PERF_PROFILE_MAX_TRACE_RECORDS),
     traces: waterfall.traces,
   };
-  const parsed = InternalReadProxyTraceWaterfallResultSchema.safeParse(result);
-  if (!parsed.success || parsed.data.status !== 'ok') {
-    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-  }
-  const encodedBody = ENCODER.encode(JSON.stringify(parsed.data));
-  if (encodedBody.byteLength > MAX_RESPONSE_BYTES) {
-    return encodeRouteOutput({ status: 'response_too_large' }, MAX_RESPONSE_BYTES);
-  }
-  return compactRouteOutput(
-    { status: 'ok', durationMs: parsed.data.durationMs, rowCount: parsed.data.rowCount },
-    encodedBody
-  );
+  return encodeOkResponse(result, InternalReadProxyTraceWaterfallResultSchema);
 }
 
 export async function connectTraceWaterfall(

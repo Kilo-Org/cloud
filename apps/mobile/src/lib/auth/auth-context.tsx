@@ -21,7 +21,7 @@ import { clearChatsForSignOut, releaseChatsForAccountSwitch } from '@/lib/chat/s
 import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
 import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
 import { clearPendingConsentOutcome } from '@/lib/consent';
-import { resetAppsFlyerState, trackEvent } from '@/lib/appsflyer';
+import { resetAppsFlyerState } from '@/lib/appsflyer';
 import {
   clearAccountBoundPendingDeepLink,
   getPendingDeepLinkSnapshot,
@@ -60,7 +60,6 @@ import { clearHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-prefe
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
-  waitForSessionScopedStateClears,
 } from '@/lib/auth/session-scoped-state';
 import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces';
 import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
@@ -72,11 +71,20 @@ import {
 import { setBlockedAccountExplanation } from '@/lib/auth/blocked-account-state';
 import { clearCacheScopeForSignOut, readCachedUserId } from '@/lib/persist/read-cache';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
-import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import {
+  beginToolSummaryTranslationCleanupBarrier,
+  clearToolSummaryTranslationMemoryForSignOut,
+} from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
+import { clearGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
+import { clearVoiceNetworkConsentCache } from '@/lib/voice-input/voice-network-consent';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
-import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
-import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
-import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import {
+  claimLegacySshRowsForAccount,
+  clearSshRowsForSignOut,
+  purgeLegacySshRowsForAccount,
+} from '@/lib/ssh/store';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
 import {
   ACTIVE_USER_ID_KEY,
@@ -90,10 +98,123 @@ import {
   SESSION_FILTERS_KEY,
 } from '@/lib/storage-keys';
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { deferEventUntilConsentDecision } from '@/lib/telemetry/deferred-event';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { Platform } from 'react-native';
 import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/context-scope';
+
+/** The leaving account's stored choices, which no other account may read. */
+const ACCOUNT_BOUND_METADATA_KEYS = [
+  CHAT_BACKENDS_KEY,
+  SESSION_FILTERS_KEY,
+  LIVE_SESSION_FILTERS_KEY,
+  NOTIFICATION_PROMPT_SEEN_KEY,
+  PICKER_LAUNCH_CONTEXT_KEY,
+  PICKER_RESTORE_RECORD_KEY,
+] as const;
+
+/** Attempts every account-bound delete, then rethrows the first failure. */
+async function deleteAccountBoundMetadata(): Promise<void> {
+  const results = await Promise.allSettled([
+    ...ACCOUNT_BOUND_METADATA_KEYS.map(key => deleteAccountMetadata(key)),
+    clearOrganizationSelection(),
+  ]);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed?.status === 'rejected') {
+    throw failed.reason;
+  }
+}
+
+/** Resets every preference one account chose, at a sign-out and at a direct account switch. */
+function clearAccountPreferences(): void {
+  clearAgentModelPreference();
+  clearRunOnDestinationPreference();
+  clearEnvironmentChoices();
+  clearReasoningPreference();
+  clearHideThinkingPreference();
+  clearKeepScreenOnPreference();
+  clearLiveActivityPreference();
+  clearTrackingPromptDismissed();
+  clearPrReviewFooterPreference();
+  clearCondenseToolCallsPreference();
+  clearCollapsedConnectCtasPreference();
+  clearToolSummaryTranslationPreference();
+  clearGatewayTranscriptionPreference();
+  clearVoiceNetworkConsentCache();
+}
+
+/**
+ * Clears the leaving account's telemetry identity, consent gate, and
+ * best-effort analytics clients at every account boundary.
+ */
+async function clearAccountTelemetry(): Promise<void> {
+  clearTelemetryDecision();
+  clearPendingConsentOutcome();
+  clearSentryUser();
+  resetAppsFlyerState();
+  try {
+    await discardPostHog();
+  } catch {
+    // Optional analytics teardown is best effort.
+  }
+  try {
+    await purgePostHogPersistence();
+  } catch {
+    // Optional telemetry storage purge is best effort.
+  }
+}
+
+/** The longest an account boundary waits for the device-wide clears it started. */
+const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
+
+/**
+ * Clears the session-scoped state and waits for its device-wide and durable
+ * deletes, so the next account is published over an empty device. The wait is
+ * bounded: a native clear that never answers must not hold the sign-in screen.
+ */
+async function clearSessionScopedStateBounded(): Promise<void> {
+  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    resolve(undefined);
+  }, BOUNDARY_CLEAR_TIMEOUT_MS);
+  try {
+    await Promise.race([clearSessionScopedState(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Runs an optional account-boundary teardown step within the clear budget. */
+async function boundAccountBoundary<T>(action: () => Promise<T>): Promise<T | undefined> {
+  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    resolve(undefined);
+  }, BOUNDARY_CLEAR_TIMEOUT_MS);
+  try {
+    return await Promise.race([action(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Drops the translated tool summaries, which hold the leaving account's tool
+ * text. The memory goes first, so no pending write lands after the stored scope
+ * is cleared. Both parts are time-bounded.
+ */
+async function clearToolSummaryTranslations(): Promise<void> {
+  const releaseBarrier = beginToolSummaryTranslationCleanupBarrier();
+  try {
+    await clearToolSummaryTranslationMemoryForSignOut();
+  } finally {
+    try {
+      await clearToolSummaryTranslationsForSignOut();
+    } finally {
+      releaseBarrier();
+    }
+  }
+}
 
 type AuthContextValue = {
   token: string | undefined;
@@ -139,6 +260,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const isSigningOut = useSyncExternalStore(subscribeSignOutActive, isSignOutActive);
   const isSignedOutReference = useRef(false);
   const restoreSequence = useRef(0);
+  /** The Quick Action a sign-in took from the native slot and has not opened yet. */
+  const parkedLaunchUrl = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     restoreSequence.current += 1;
@@ -200,6 +323,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         restore.store.publishMobileGrant(session, restore.epoch);
       } else {
         clearSystemSearchIndexOnSignedOutLaunch();
+        // A process killed during sign-out can leave the previous account on the
+        // Home widget and its activity tokens registered: blank them again.
+        writeSignedOutSnapshotAndEnd();
         // A legacy-only install that upgraded to this build starts signed
         // out with its previous account's Expo push row still live. Tombstone
         // it (and retire the legacy credential) so the next sign-in of that
@@ -218,8 +344,26 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setActiveSshAccountUserId(session?.subject.userId ?? null);
       setUtsUserId(session?.subject.userId);
       if (session) {
-        // Offline identity: a cold start with no network names the restored account.
-        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
+        // Already-signed-in users upgrading to account-scoped SSH tables keep
+        // their legacy rows by claiming them for the restored session before
+        // rehydration reads the account's hosts.
+        await claimLegacySshRowsForAccount(session.subject.userId).catch(() => undefined);
+        // A sign-in or sign-out may have superseded the restore while the SSH
+        // cleanup was pending; leave the newer auth state untouched.
+        if (!isRestoreCurrent()) {
+          return;
+        }
+        // Offline identity: a cold start with no network names the restored account. The
+        // write captures the epoch synchronously, so it stays fenced without blocking loading.
+        // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget best-effort hint
+        void setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
+      } else {
+        // A positively signed-out launch converges an interrupted sign-out by
+        // removing every persisted SSH row.
+        if (!isRestoreCurrent()) {
+          return;
+        }
+        await clearSshRowsForSignOut(null).catch(() => undefined);
       }
     } catch (error) {
       if (sequence !== restoreSequence.current) {
@@ -274,24 +418,61 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         };
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
+          // Blank the prior account's glanceable surface before any credential
+          // persist, so a direct account switch never shows the previous account,
+          // and before the active user id goes: the token cleanup this starts
+          // reads it to name the account whose registrations it retires.
+          writeSignedOutSnapshotAndEnd();
+          // Revoke the leaving account's ownership and clear its account-bound
+          // deep link before any credential persist or clear can observe it.
+          beginAuthenticatedOwner();
+          clearAccountBoundPendingDeepLink();
+          setCurrentDeepLinkUserId(null);
+          const leavingSshAccountId = getActiveSshAccountUserId();
+          setActiveSshAccountUserId(null);
+          // Fence the leaving account's queued writes before any account-metadata
+          // or session-scoped clears, so none of them can put a cleared value back.
+          bumpAuthEpoch();
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
-          await clearOrganizationSelection();
-          await deleteAccountMetadata(CHAT_BACKENDS_KEY);
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
-          // Clear the previous account's session-scoped state and wait for its
-          // durable deletes to settle before the new grant is written, so a
-          // process killed around the account switch cannot restore the new
-          // session over the previous account's stored state.
-          clearSessionScopedState();
-          await waitForSessionScopedStateClears();
+          await deleteAccountBoundMetadata();
+          // A fresh sign-in never claims legacy rows: clear the leaving
+          // account's rows, or purge legacy rows when no account was active or
+          // the same account is signing in again (its rows stay). Its failure
+          // must block persisting the new grant, or a later cold start could
+          // claim the still-stored legacy rows for this account.
+          const sshRowsCleanup = await Promise.allSettled([
+            releaseChatsForAccountSwitch(),
+            clearSshSessions(),
+            leavingSshAccountId === null || leavingSshAccountId === session.subject.userId
+              ? purgeLegacySshRowsForAccount()
+              : clearSshRowsForSignOut(leavingSshAccountId),
+          ]);
+          const failedSshRowsCleanup = sshRowsCleanup[2];
+          if (failedSshRowsCleanup.status === 'rejected') {
+            throw failedSshRowsCleanup.reason;
+          }
+          // A Quick Action tapped while the app was signed out parks its launch
+          // URL natively. The clear below drops that slot, so it is read first.
+          // It waits here until a sign-in succeeds, so a failed one does not lose it.
+          parkedLaunchUrl.current = takeAccountIndependentLaunchUrl() ?? parkedLaunchUrl.current;
+          // Clear the previous account's local state and wait for its durable
+          // deletes to settle before the new grant is written, so a process
+          // killed around the account switch cannot restore the new session over
+          // the previous account's stored state.
+          clearAccountPreferences();
+          await Promise.allSettled([
+            clearToolSummaryTranslations(),
+            clearSessionAttentionForSignOut(),
+            clearCacheScopeForSignOut(readCachedUserId(queryClient)),
+            clearAccountTelemetry(),
+            clearSessionScopedStateBounded(),
+          ]);
         });
-        // Close admission before publishing the pending generation.
+        // Close admission before publishing the pending generation. The second bump
+        // fences what was scheduled while the clears and the grant write ran.
         setSignOutActive(true);
         bumpAuthEpoch();
         beginAuthenticatedOwner();
-        // Blank the prior account's glanceable surface before any credential
-        // persist, so a direct account switch never shows the previous account.
-        writeSignedOutSnapshotAndEnd();
         setAuthEpoch(currentAuthEpoch());
         setToken(undefined);
         const epoch = currentAuthEpoch();
@@ -302,26 +483,30 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         isSignedOutReference.current = false;
         setSessionEnded(false);
-        trackEvent('login');
+        // The incoming account's consent decision has not loaded yet; the
+        // consent gate emits this once that decision allows optional analytics.
+        deferEventUntilConsentDecision('login');
         resetPurchaseErrorToastDedup();
         queryClient.clear();
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
         setActiveSshAccountUserId(session.subject.userId);
         setUtsUserId(session.subject.userId);
-        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
+        // Capture the epoch synchronously without holding the sign-in reveal on SecureStore.
+        // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget best-effort hint
+        void setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
         setBlockedAccountExplanation(null);
         setSignOutActive(false);
         restoreUtsFences = undefined;
-        // A Quick Action tapped while the app was signed out parks its launch
-        // URL natively, and the signed-in launcher mount is its only reader.
-        const parkedLaunchUrl = takeAccountIndependentLaunchUrl();
-        const parkedLaunchHref =
-          parkedLaunchUrl === null ? null : resolveIncomingUrl(parkedLaunchUrl);
+        const launchUrl = parkedLaunchUrl.current;
+        parkedLaunchUrl.current = null;
+        const parkedLaunchHref = launchUrl === null ? null : resolveIncomingUrl(launchUrl);
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }
       } catch (error) {
+        // The clears can have moved the epoch; the tree must not keep the old one.
+        setAuthEpoch(currentAuthEpoch());
         // A grant that could not be published must not keep minting: revoke it and
         // delete its signing key, so the next attempt starts from nothing.
         const { discardMobileSession } = await import('@/lib/auth/uts-login');
@@ -382,95 +567,98 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setSignOutActive(true);
         try {
           const { retireMobileGrant } = await import('@/lib/auth/uts-session');
-          await retireMobileGrant();
+          await retireMobileGrant(() => {
+            // Blank the glanceable surface as soon as this device cannot use the
+            // grant: the remote revocation that follows can take a network timeout,
+            // and widgets, activities and links must not outlive the account.
+            beginAuthenticatedOwner();
+            writeSignedOutSnapshotAndEnd();
+            clearAccountBoundPendingDeepLink();
+          });
         } catch {
           isSignedOutReference.current = false;
           setSignOutActive(false);
           setRestoreFailed(true);
           return;
         }
-        beginAuthenticatedOwner();
-        // Blank the glanceable surface synchronously, before the first await, so
-        // widgets/activities and live SSH sessions never outlive grant retirement.
-        writeSignedOutSnapshotAndEnd();
-        clearAccountBoundPendingDeepLink();
-        let sshTeardown: Promise<void> = Promise.resolve();
+        const leavingUserId = readCachedUserId(queryClient);
+        const leavingSshAccountId = getActiveSshAccountUserId();
         try {
-          setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
           reportAuthBranch({ cause });
+        } catch {
+          // Optional sign-out telemetry is best effort.
+        }
+        try {
           captureEvent(LOGOUT_EVENT);
-          await flushLastPostHogEvent();
-          clearTelemetryDecision();
-          clearPendingConsentOutcome();
-          clearSentryUser();
-          resetAppsFlyerState();
+        } catch {
+          // Optional sign-out telemetry is best effort.
+        }
+        // Clear every in-memory trace of the account immediately after its
+        // credential retires; durable cleanup and analytics flush run below.
+        bumpAuthEpoch();
+        beginAuthenticatedOwner();
+        setAuthEpoch(currentAuthEpoch());
+        setCurrentDeepLinkUserId(null);
+        setActiveSshAccountUserId(null);
+        queryClient.clear();
+        setSessionEnded(ended);
+        setToken(undefined);
+        setUtsUserId(undefined);
+        clearAccountPreferences();
+        forgetRemoteMcp();
+        clearRemoteMcpServers();
+
+        const analyticsTeardown = (async () => {
           try {
-            await discardPostHog();
+            await boundAccountBoundary(flushLastPostHogEvent);
+          } catch {
+            // Optional analytics flush is best effort.
+          }
+          try {
+            await boundAccountBoundary(clearAccountTelemetry);
           } catch {
             // Optional analytics teardown is best effort.
           }
-          try {
-            purgePostHogPersistence();
-          } catch {
-            // Optional telemetry storage purge is best effort.
-          }
-        } finally {
-          bumpAuthEpoch();
-          beginAuthenticatedOwner();
-          setAuthEpoch(currentAuthEpoch());
-          setCurrentDeepLinkUserId(null);
-          try {
-            await Promise.allSettled([
-              // The next sign-in can belong to a different account.
-              cause === 'user' && Platform.OS === 'ios'
-                ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
-                : undefined,
-              deleteAccountMetadata(ACTIVE_USER_ID_KEY),
-              deleteAccountMetadata(CHAT_BACKENDS_KEY),
-              clearOrganizationSelection(),
-              deleteAccountMetadata(SESSION_FILTERS_KEY),
-              deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
-              deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),
-              deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-              deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY),
-              deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
-              clearCacheScopeForSignOut(readCachedUserId(queryClient)),
-              clearChatsForSignOut(readCachedUserId(queryClient)),
-              sshTeardown,
-              clearRecentPrs(),
-              clearViewedFiles(),
-              clearSessionAttentionForSignOut(),
-              (async () => {
-                try {
-                  await clearToolSummaryTranslationMemoryForSignOut();
-                } finally {
-                  await clearToolSummaryTranslationsForSignOut();
-                }
-              })(),
-            ]);
-            clearAgentModelPreference();
-            clearRunOnDestinationPreference();
-            clearEnvironmentChoices();
-            clearReasoningPreference();
-            clearHideThinkingPreference();
-            clearKeepScreenOnPreference();
-            clearLiveActivityPreference();
-            clearTrackingPromptDismissed();
-            clearSessionScopedState();
-            await waitForSessionScopedStateClears();
-            forgetRemoteMcp();
-            clearRemoteMcpServers();
-            clearPrReviewFooterPreference();
-            clearCondenseToolCallsPreference();
-            clearCollapsedConnectCtasPreference();
-          } finally {
-            queryClient.clear();
-            setSessionEnded(ended);
-            setToken(undefined);
-            setUtsUserId(undefined);
-          }
-        }
+        })();
+
+        // Start the session-scoped clear now: its in-memory clears must not
+        // wait behind a durable native clear that may never answer.
+        const sessionScopedTeardown = clearSessionScopedStateBounded();
+
+        // Chat close and wipe have no teardown deadline: they stay on the
+        // auth-transition queue until they settle, so a late wipe cannot delete
+        // rows the next sign-in already wrote.
+        const chatTeardown = clearChatsForSignOut(leavingUserId).catch(() => undefined);
+
+        // Bound the device-wide clears so one unanswered native clear cannot
+        // hold the auth-transition queue and block the next sign-in forever.
+        const durableTeardown = boundAccountBoundary(async () => {
+          const sshTeardown = clearSshSessions();
+          const sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(
+            () => undefined
+          );
+          await Promise.allSettled([
+            // The next sign-in can belong to a different account.
+            cause === 'user' && Platform.OS === 'ios'
+              ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
+              : undefined,
+            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+            deleteAccountBoundMetadata(),
+            deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+            clearCacheScopeForSignOut(leavingUserId),
+            sshTeardown,
+            sshRowsTeardown,
+            clearSessionAttentionForSignOut(),
+            clearToolSummaryTranslations(),
+          ]);
+        });
+
+        await Promise.allSettled([
+          analyticsTeardown,
+          durableTeardown,
+          sessionScopedTeardown,
+          chatTeardown,
+        ]);
       });
     },
     []

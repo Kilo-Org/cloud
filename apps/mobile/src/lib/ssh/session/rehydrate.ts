@@ -1,10 +1,11 @@
+/* eslint-disable max-lines -- one module owns rehydration ownership fences, forward adoption, and cleanup ordering. */
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { adoptForwards } from '../forwards-runtime';
-import { listForwardsForHost } from '../forwards';
+import { listForwards, type SshForward } from '../forwards';
 import { listHosts } from '../hosts';
 import { sshPackage } from '../native';
 import { sshDatabase } from '../store';
@@ -12,7 +13,9 @@ import { live, openingNativeSessionIds } from './live';
 import { ensureSshEvents } from './manager';
 import { disconnectNativeSessions, enqueueSshClear, waitForSshClear } from './native-teardown';
 import {
+  captureSshSessionOwnerClearGeneration,
   clearSshSessionOwner,
+  isSshSessionOwnerClearCurrent,
   markPreRuntimeSshOwnerVerified,
   readPreRuntimeSshSessionOwner,
   recordSshSessionOwner,
@@ -140,22 +143,27 @@ async function adoptRegistrySessions(
   ownerUserId: string | null,
   authEpoch: number
 ): Promise<Rehydration | null> {
+  const ownerClearGeneration = captureSshSessionOwnerClearGeneration();
+  const isCurrent = () =>
+    isRehydrationCurrent(authEpoch) && isSshSessionOwnerClearCurrent(ownerClearGeneration);
+  const markOwnerVerified = () => markPreRuntimeSshOwnerVerified(ownerClearGeneration);
+  const clearOwner = () => clearSshSessionOwner(ownerClearGeneration);
   await waitForSshClear();
-  if (!isRehydrationCurrent(authEpoch)) {
+  if (!isCurrent()) {
     return null;
   }
 
   const preReadNativeIds = snapshotPreReadNativeIds();
   const registry = await readRegistry();
-  if (registry === null || !isRehydrationCurrent(authEpoch)) {
+  if (registry === null || !isCurrent()) {
     return null;
   }
 
   if (registry.sessions.length === 0 && registry.forwards.length === 0) {
     const closed = closePreReadStale(preReadNativeIds);
     const hasCurrentEpochLive = [...live.values()].some(entry => entry.authEpoch === authEpoch);
-    await (hasCurrentEpochLive ? markPreRuntimeSshOwnerVerified() : clearSshSessionOwner());
-    if (!isRehydrationCurrent(authEpoch)) {
+    await (hasCurrentEpochLive ? markOwnerVerified() : clearOwner());
+    if (!isCurrent()) {
       return null;
     }
     return { adopted: 0, closed, orphans: 0, unmatched: 0 };
@@ -188,7 +196,7 @@ async function adoptRegistrySessions(
 
   if (untrackedSessions.length > 0 || untrackedForwards.length > 0) {
     const storedOwner = await readPreRuntimeSshSessionOwner();
-    if (!isRehydrationCurrent(authEpoch)) {
+    if (!isCurrent()) {
       return null;
     }
     if (ownerUserId === null || storedOwner !== ownerUserId) {
@@ -209,15 +217,15 @@ async function adoptRegistrySessions(
           // Build without native SSH module: nothing native exists to disconnect.
           foreignTeardown.succeeded = false;
         }
-        if (!foreignTeardown.succeeded || !isRehydrationCurrent(authEpoch)) {
+        if (!foreignTeardown.succeeded || !isCurrent()) {
           return;
         }
         // Recompute after awaits so a session opened by the incoming account
         // while checking/disconnecting foreign sessions keeps its owner mirror.
         const hasCurrentEpochLive = [...live.values()].some(entry => entry.authEpoch === authEpoch);
-        await (hasCurrentEpochLive ? markPreRuntimeSshOwnerVerified() : clearSshSessionOwner());
+        await (hasCurrentEpochLive ? markOwnerVerified() : clearOwner());
       });
-      if (!foreignTeardown.succeeded || !isRehydrationCurrent(authEpoch)) {
+      if (!foreignTeardown.succeeded || !isCurrent()) {
         return null;
       }
       for (const entry of live.values()) {
@@ -241,7 +249,7 @@ async function adoptRegistrySessions(
   const closed = closePreReadStale(preReadNativeIds, alive);
 
   const db = await sshDatabase();
-  if (!isRehydrationCurrent(authEpoch)) {
+  if (!isCurrent()) {
     return null;
   }
   const hosts = listHosts(db);
@@ -300,17 +308,33 @@ async function adoptRegistrySessions(
   if (plan.adopt.length > 0 && ownerUserId !== null) {
     await recordSshSessionOwner(ownerUserId);
   }
-  await markPreRuntimeSshOwnerVerified();
-  if (!isRehydrationCurrent(authEpoch)) {
+  if (!isCurrent()) {
+    return null;
+  }
+  await markOwnerVerified();
+  if (!isCurrent()) {
     return null;
   }
 
-  for (const entry of live.values()) {
-    if (entry.nativeSessionId !== null) {
-      adoptedTargets.set(entry.nativeSessionId, {
-        sessionId: entry.id,
-        forwards: listForwardsForHost(db, entry.host.id),
-      });
+  const adoptedEntries = [...live.values()].filter(entry => entry.nativeSessionId !== null);
+  if (adoptedEntries.length > 0 && registry.forwards.length > 0) {
+    const storedByHost = new Map<string, SshForward[]>();
+    for (const stored of listForwards(db)) {
+      const rows = storedByHost.get(stored.hostId);
+      if (rows === undefined) {
+        storedByHost.set(stored.hostId, [stored]);
+      } else {
+        rows.push(stored);
+      }
+    }
+    for (const entry of adoptedEntries) {
+      const nativeSessionId = entry.nativeSessionId;
+      if (nativeSessionId !== null) {
+        adoptedTargets.set(nativeSessionId, {
+          sessionId: entry.id,
+          forwards: storedByHost.get(entry.host.id) ?? [],
+        });
+      }
     }
   }
 
@@ -319,6 +343,9 @@ async function adoptRegistrySessions(
     adoptForwards(group.sessionId, group.nativeSessionId, group.forwards);
   }
   await stopOrphans(forwards.orphans);
+  if (!isCurrent()) {
+    return null;
+  }
 
   return {
     adopted: plan.adopt.length,

@@ -8,6 +8,7 @@ import {
 import { i18n } from '@/i18n';
 
 import { humanTextParts } from './part-types';
+import { toolPartInput } from './tool-part-input';
 
 type CopyableMessage = {
   parts: readonly Part[];
@@ -29,7 +30,7 @@ function isSnapshotProgressText(part: TextPart): boolean {
   return part.synthetic === true && part.text.includes('Initializing snapshot');
 }
 
-function formatToolInput(input: Record<string, unknown>): string {
+function formatToolInput(input: Readonly<Record<string, unknown>>): string {
   const keys = Object.keys(input);
   if (keys.length === 0) {
     return '';
@@ -43,7 +44,7 @@ function formatToolInput(input: Record<string, unknown>): string {
 
 function collectToolPartText(part: ToolPart): string {
   const payload: string[] = [];
-  const inputText = formatToolInput(part.state.input);
+  const inputText = formatToolInput(toolPartInput(part));
   if (inputText) {
     payload.push(inputText);
   }
@@ -114,7 +115,7 @@ export function hasCopyableText(message: CopyableMessage): boolean {
     }
     if (isToolPart(part)) {
       return (
-        Object.keys(part.state.input).length > 0 ||
+        Object.keys(toolPartInput(part)).length > 0 ||
         (part.state.status === 'completed' && Boolean(part.state.output)) ||
         (part.state.status === 'error' && Boolean(part.state.error))
       );

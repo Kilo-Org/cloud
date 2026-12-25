@@ -156,7 +156,7 @@ export async function holdQueue(
   instance: SandboxControlV2,
   adapter: ProviderAdapter
 ): Promise<() => Promise<void>> {
-  const original = adapter.getBillingProjection;
+  const original = adapter.getBillingProjection?.bind(adapter);
   const held = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<'entered'>();
   adapter.getBillingProjection = async () => {
@@ -368,9 +368,11 @@ export async function deliverFrame(
   return runInDurableObject(stub, async (instance, state) => {
     const socket = socketOf(state, role);
     const sent: unknown[] = [];
+    const decoder = new TextDecoder();
     const send = socket.send.bind(socket);
     socket.send = data => {
-      sent.push(JSON.parse(String(data)));
+      if (data instanceof Blob) throw new Error('JSON socket frames must be text');
+      sent.push(JSON.parse(typeof data === 'string' ? data : decoder.decode(data)));
       send(data);
     };
     const watch = watchBackground(state);
@@ -549,11 +551,11 @@ export function observeAlarmWrites(
   observe: (at: number | Date) => void
 ): void {
   const storage = state.storage;
-  const setAlarm = storage.setAlarm;
+  const setAlarm = storage.setAlarm.bind(storage);
   Object.assign(storage, {
     setAlarm: (...args: Parameters<DurableObjectStorage['setAlarm']>) => {
       observe(args[0]);
-      return Reflect.apply(setAlarm, storage, args) as Promise<void>;
+      return setAlarm(...args);
     },
   });
   onTestFinished(() => {
@@ -566,7 +568,7 @@ export function observeAlarmWrites(
  * that closes wrapper candidates past their hello deadline.
  */
 export function failFirstSocketSweep(state: DurableObjectState): void {
-  const getWebSockets = state.getWebSockets;
+  const getWebSockets = state.getWebSockets.bind(state);
   let failed = false;
   Object.assign(state, {
     getWebSockets: (tag?: string) => {
@@ -574,7 +576,7 @@ export function failFirstSocketSweep(state: DurableObjectState): void {
         failed = true;
         throw new Error('socket sweep unavailable');
       }
-      return Reflect.apply(getWebSockets, state, [tag]) as WebSocket[];
+      return getWebSockets(tag);
     },
   });
   onTestFinished(() => {

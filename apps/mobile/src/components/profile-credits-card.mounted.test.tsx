@@ -129,13 +129,18 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
 // list that still names it.
 const listState = vi.hoisted(() => ({
   payload: [] as { organizationId: string; organizationName: string; role: string }[],
+  isFetched: true,
+  isFetchedAfterMount: true,
+  isFetching: false,
+  isError: false,
 }));
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => ({
     data: listState.payload,
-    isFetched: true,
-    isFetching: false,
-    isError: false,
+    isFetched: listState.isFetched,
+    isFetchedAfterMount: listState.isFetchedAfterMount,
+    isFetching: listState.isFetching,
+    isError: listState.isError,
     refetch: vi.fn(),
   }),
 }));
@@ -259,6 +264,10 @@ const savedMetadata = new Map<string, string>();
 let saveCompletion: Promise<undefined> | undefined = undefined;
 
 const organizationSwitch: { set: (id: string | null) => void } = { set: () => undefined };
+/** The provider's latest published contract, so tests can await a selection phase. */
+const organizationScope: {
+  current: { selection: { status: string }; isLoaded: boolean } | undefined;
+} = { current: undefined };
 
 /**
  * The card plus the provider's own switch, which the header's account control
@@ -268,6 +277,7 @@ const organizationSwitch: { set: (id: string | null) => void } = { set: () => un
 function CardHarness({ orgList }: Readonly<{ orgList: CreditsCardOrgList }>) {
   const organization = useOrganization();
   organizationSwitch.set = organization.setOrganizationId;
+  organizationScope.current = organization;
   return createElement(CreditsCard, { enabled: true, orgList });
 }
 
@@ -413,6 +423,11 @@ beforeEach(() => {
   // The shared memberships the provider reads default to none; tests that
   // stage a stored selection set their own payload.
   listState.payload = [];
+  listState.isFetched = true;
+  listState.isFetchedAfterMount = true;
+  listState.isFetching = false;
+  listState.isError = false;
+  organizationScope.current = undefined;
   routerPush.mockReset();
   storage.read.mockReset().mockImplementation(async (key: string) => {
     await Promise.resolve();
@@ -813,8 +828,8 @@ describe('CreditsCard balance state', () => {
 
     const a = await mountCard(queryClient);
 
-    // User A renders from cache.
-    await waitFor(() => a.texts().includes('$10.00'));
+    // User A renders from cache once the organization selection and note read settle.
+    await waitFor(() => a.texts().includes('$10.00') && !a.texts().includes('SKELETON'));
     expect(a.texts()).toContain('$10.00');
     expect(a.texts()).not.toContain('SKELETON');
 
@@ -863,7 +878,9 @@ describe('CreditsCard balance state', () => {
     });
 
     expect(refetchUserId).toHaveBeenCalledTimes(1);
-    expect(getContextBalanceQueryFn).toHaveBeenCalledTimes(1);
+    // The balance read already started alongside the identity read, and the
+    // retry asks for it again with the identity.
+    expect(getContextBalanceQueryFn).toHaveBeenCalledTimes(2);
 
     unmount();
   });
@@ -1057,6 +1074,68 @@ describe('CreditsCard organization balance source', () => {
     }
   );
 
+  it.each(['owner', 'admin', 'billing_manager'])(
+    'skips the unused member balance read for a %s while loading organization credits',
+    async role => {
+      currentUser.userId = 'user-1';
+      savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+      const moneyRoleOrgs = [{ ...billingManagerOrgs[0], role }] as OrgListEntry[];
+      getContextBalanceQueryFn.mockResolvedValue({ balance: 0 });
+      listState.payload = moneyRoleOrgs;
+
+      const { texts, unmount } = await mountCard(createTestQueryClient(), undefined, {
+        status: 'ready',
+        orgs: moneyRoleOrgs,
+      });
+      try {
+        await waitFor(
+          () => texts().includes('$36.12') && orgCreditBlocksQueryFn.mock.calls.length === 1
+        );
+        expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
+        expect(orgCreditBlocksQueryFn).toHaveBeenCalledTimes(1);
+      } finally {
+        unmount();
+      }
+    }
+  );
+
+  it('waits for the organization role before starting the member balance read', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    listState.payload = billingManagerOrgs;
+
+    const { texts, unmount } = await mountCard(createTestQueryClient());
+    try {
+      await waitFor(
+        () => texts().includes('SKELETON') && orgCreditBlocksQueryFn.mock.calls.length === 1
+      );
+      expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
+      expect(orgCreditBlocksQueryFn).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('starts personal balance and credit block reads before the identity resolves', async () => {
+    currentUser.userId = undefined;
+    const pendingBalance = Promise.withResolvers<{ balance: number }>();
+    getContextBalanceQueryFn.mockReturnValue(pendingBalance.promise);
+
+    const { texts, unmount } = await mountCard();
+    try {
+      await waitFor(
+        () =>
+          getContextBalanceQueryFn.mock.calls.length === 1 &&
+          personalCreditBlocksQueryFn.mock.calls.length === 1
+      );
+      expect(texts()).toContain('SKELETON');
+      expect(texts()).not.toContain('$0.00');
+    } finally {
+      unmount();
+      pendingBalance.resolve({ balance: 0 });
+    }
+  });
+
   it("paints a plain member's spend balance with its scope caption", async () => {
     currentUser.userId = 'user-1';
     savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
@@ -1152,7 +1231,6 @@ describe('CreditsCard organization balance source', () => {
       expect(texts()).toContain("Couldn't load balance");
       expect(texts()).not.toContain('$36.12');
 
-      const reads = getContextBalanceQueryFn.mock.calls.length;
       const retry = renderer.root.find(
         node =>
           node.type === Pressable &&
@@ -1166,9 +1244,9 @@ describe('CreditsCard organization balance source', () => {
 
       expect(retryOrganizations).toHaveBeenCalledTimes(1);
       expect(refetchUserId).toHaveBeenCalledTimes(1);
-      // The balance read runs again too: the retry re-fetches every source the
-      // failure surface stands for.
-      await waitFor(() => getContextBalanceQueryFn.mock.calls.length > reads);
+      // The role is still unknown until the list answers, so the member balance
+      // read is neither started nor manually fetched past that gate.
+      expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
     } finally {
       unmount();
     }
@@ -1357,9 +1435,9 @@ describe('CreditsCard organization balance source', () => {
   });
 
   it('keeps the organization amount and offers a retry when the identity read fails', async () => {
-    // The credit reads are gated on the resolved owner, so they can never answer
-    // here. The amount still paints from the membership row, and the note slot
-    // carries the exit instead of an unreachable skeleton.
+    // The credit reads run alongside the identity read, but their result is
+    // blocked here. The amount still paints from the membership row, and the
+    // note slot carries the exit instead of an unreachable skeleton.
     currentUser.userId = undefined;
     currentUser.isError = true;
     savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
@@ -1405,6 +1483,73 @@ describe('CreditsCard organization balance source', () => {
       unmount();
     }
   });
+});
+
+describe('CreditsCard organization selection gate', () => {
+  const orgs = [
+    {
+      organizationId: 'org-a',
+      organizationName: 'Acme',
+      role: 'member',
+      balance: 1_000_000,
+    },
+  ] as OrgListEntry[];
+
+  const cases = [
+    {
+      name: 'reading',
+      expected: 'reading',
+      arrange: () => {
+        storage.read.mockReturnValue(new Promise(() => undefined));
+      },
+    },
+    {
+      name: 'awaiting-default',
+      expected: 'awaiting-default',
+      arrange: () => {
+        listState.isFetched = false;
+        listState.isFetching = true;
+      },
+    },
+    {
+      name: 'restored',
+      expected: 'restored',
+      arrange: () => {
+        savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+        listState.payload = orgs;
+        listState.isFetched = true;
+        listState.isFetchedAfterMount = false;
+        listState.isFetching = true;
+      },
+    },
+  ] as const;
+
+  it.each(cases)(
+    'waits for the $name phase before loading balance or credit blocks',
+    async ({ expected, arrange }) => {
+      currentUser.userId = 'user-1';
+      getContextBalanceQueryFn.mockResolvedValue({ balance: 5 });
+      personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+      orgCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+      arrange();
+
+      const { renderer, unmount } = await mountCard(createTestQueryClient(), orgs);
+      try {
+        await waitFor(() => {
+          const scope = organizationScope.current;
+          return scope?.selection.status === expected && !scope.isLoaded;
+        });
+
+        expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
+        expect(personalCreditBlocksQueryFn).not.toHaveBeenCalled();
+        expect(orgCreditBlocksQueryFn).not.toHaveBeenCalled();
+        expect(renders(balanceBlock(renderer), 'SKELETON')).toBe(true);
+        expect(renders(noteSlot(renderer), 'SKELETON')).toBe(true);
+      } finally {
+        unmount();
+      }
+    }
+  );
 });
 
 describe('CreditsCard add-credits entry point', () => {

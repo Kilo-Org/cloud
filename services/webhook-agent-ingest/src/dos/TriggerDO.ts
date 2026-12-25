@@ -208,6 +208,7 @@ export class TriggerDO extends DurableObject<Env> {
       this.prototype.exists,
       this.prototype.getConfig,
       this.prototype.getConfigForResponse,
+      this.prototype.getExecutionUserId,
       this.prototype.getAuthConfig,
       this.prototype.listRequests,
       this.prototype.getRequest,
@@ -497,6 +498,23 @@ export class TriggerDO extends DurableObject<Env> {
   async getConfigForResponse(): Promise<TriggerConfigResponse | null> {
     const config = await this.getConfig();
     return this.sanitizeConfigForResponse(config);
+  }
+
+  /**
+   * Read only the execution identity, without deserializing the full trigger
+   * config or creating schema on an uninitialized/deleted object. Missing
+   * triggers and triggers without a creator identity both answer `null`.
+   */
+  async getExecutionUserId(): Promise<string | null> {
+    // No schema means no trigger. Reading must not create one.
+    if (this.schemaDropped) return null;
+    const rows = this.db
+      .select({ executionUserId: triggerConfigTable.execution_user_id })
+      .from(triggerConfigTable)
+      .limit(1)
+      .all();
+
+    return rows[0]?.executionUserId ?? null;
   }
 
   /**

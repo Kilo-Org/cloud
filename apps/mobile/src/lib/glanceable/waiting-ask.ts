@@ -55,7 +55,44 @@ export type WaitingAsk = {
    * offered only with one, and an answer is sent only for it.
    */
   boundPermissionId: string | null;
+  /**
+   * The cloud-agent session id resolved when the binding landed, so an
+   * aggregate Approve does not re-read `cliSessionsV2.get` serially before
+   * answering. Absent on legacy mirrors and while the ask is unbound; the
+   * answer path falls back to resolving it from `kiloSessionId` when absent.
+   */
+  boundCloudAgentSessionId?: string | null;
+  /**
+   * The cloud-agent session id carried by the selected tray row, when the row
+   * already knew it. Ask binding reads pending permissions with it directly,
+   * avoiding a control-plane lookup; absent on unenriched rows and legacy
+   * mirrors, where binding falls back to resolving it from `kiloSessionId`.
+   */
+  cloudAgentSessionId?: string | null;
 };
+
+/**
+ * Whether two asks name the same durable state. `recordedAt` moves on every
+ * heartbeat and is the only field ignored: a re-record that changes nothing
+ * else needs neither a SecureStore write nor a new record.
+ */
+function isSameWaitingAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  return (
+    a.kiloSessionId === b.kiloSessionId &&
+    a.status === b.status &&
+    (a.statusUpdatedAt ?? null) === (b.statusUpdatedAt ?? null) &&
+    a.isCloudAgent === b.isCloudAgent &&
+    a.scopeKey === b.scopeKey &&
+    a.organizationId === b.organizationId &&
+    a.userId === b.userId &&
+    (a.boundPermissionId ?? null) === (b.boundPermissionId ?? null) &&
+    (a.boundCloudAgentSessionId ?? null) === (b.boundCloudAgentSessionId ?? null) &&
+    (a.cloudAgentSessionId ?? null) === (b.cloudAgentSessionId ?? null)
+  );
+}
 
 /**
  * One tray row as the publisher reads it. `id` is optional so the publisher
@@ -65,6 +102,7 @@ export type WaitingAsk = {
 export type WaitingAskRow = GlanceableSessionRow & {
   id?: string;
   connectionId?: string | null;
+  cloudAgentSessionId?: string | null;
 };
 
 export type WaitingAskContext = {
@@ -91,6 +129,12 @@ const waitingAskSchema = z.object({
   // stays hidden until a live select binds it.
   statusUpdatedAt: z.string().nullable().optional(),
   boundPermissionId: z.string().nullable().default(null),
+  // A mirror written before the binding carried the cloud-agent session id
+  // still parses; the answer path resolves it from `kiloSessionId` on use.
+  boundCloudAgentSessionId: z.string().nullable().optional(),
+  // A mirror written before the row carried the cloud-agent session id still
+  // parses; ask binding resolves it from `kiloSessionId` when absent.
+  cloudAgentSessionId: z.string().nullable().optional(),
 });
 
 /**
@@ -108,6 +152,13 @@ function readStatusTime(statusUpdatedAt: string | null | undefined): number {
 
 function isAskingRow(row: WaitingAskRow): row is WaitingAskRow & { id: string } {
   return row.id !== undefined && ASKING_STATUSES.has(row.status);
+}
+
+function readKnownCloudAgentSessionId(value: string | null | undefined): string | undefined {
+  if (value === undefined || value === null || value.trim().length === 0) {
+    return undefined;
+  }
+  return value;
 }
 
 /**
@@ -150,6 +201,7 @@ export function selectWaitingAsk(
   if (chosen === null) {
     return null;
   }
+  const cloudAgentSessionId = readKnownCloudAgentSessionId(chosen.cloudAgentSessionId);
   return {
     kiloSessionId: chosen.id,
     status: chosen.status,
@@ -164,6 +216,8 @@ export function selectWaitingAsk(
     // Selection is pure: the answer path's binding comes from the control-plane
     // read the recording step runs, never from the trace.
     boundPermissionId: null,
+    boundCloudAgentSessionId: null,
+    ...(cloudAgentSessionId === undefined ? {} : { cloudAgentSessionId }),
   };
 }
 
@@ -201,33 +255,104 @@ let waitingAskEpoch = 0;
 // record this run made (or cleared) is authoritative, mirror or not.
 let recordedInProcess = false;
 
-// The mirror writes, chained one after the other. A later record's write is
-// issued only once the previous one has settled, so two rapid records can never
-// land out of order on disk, and no rejection escapes: the in-memory value is
-// authoritative and the next record repopulates a failed mirror.
-let mirrorWrite: Promise<void> | null = null;
+// What the disk mirror is known to hold. Until a SecureStore operation succeeds
+// (or after one fails) the disk may hold an older or stale record, so the next
+// record must write; once a write succeeds an unchanged record is skipped.
+type MirrorState = { status: 'unknown' } | { status: 'synced'; value: WaitingAsk | null };
 
-async function mirrorAskAfter(
-  previous: Promise<void> | null,
-  ask: WaitingAsk | null
+let mirrorState: MirrorState = { status: 'unknown' };
+
+// One in-flight SecureStore operation with a single-slot queue holding only the
+// latest record made while it runs. Bursts therefore coalesce in O(1) memory:
+// the running operation finishes, then at most one write of the latest state
+// lands, and two rapid records can never reach the disk out of order.
+type MirrorWriter =
+  | { status: 'idle' }
+  | {
+      status: 'running';
+      runningAsk: WaitingAsk | null;
+      queued: { value: WaitingAsk | null } | null;
+      promise: Promise<void>;
+    };
+
+let mirrorWriter: MirrorWriter = { status: 'idle' };
+
+// Bumped whenever the module resets, so a drain from an earlier test that
+// settles later cannot mutate state owned by the current one.
+let mirrorGeneration = 0;
+
+async function drainMirror(
+  running: Extract<MirrorWriter, { status: 'running' }>,
+  generation: number
 ): Promise<void> {
-  if (previous !== null) {
-    await previous;
-  }
-  try {
-    const store = getSecureStore();
-    await (ask === null
-      ? store.deleteItemAsync(WAITING_ASK_KEY)
-      : store.setItemAsync(WAITING_ASK_KEY, JSON.stringify(ask)));
-  } catch (error) {
-    // A missing mirror keeps the in-memory value authoritative. Reported at
-    // warning level so a locked-keychain failure is visible.
-    reportSecureStoreFailure(ask === null ? 'delete' : 'write', error);
+  for (;;) {
+    let ask = running.runningAsk;
+    let succeeded = true;
+    try {
+      const store = getSecureStore();
+      // eslint-disable-next-line no-await-in-loop -- writes are serialized one at a time
+      await (ask === null
+        ? store.deleteItemAsync(WAITING_ASK_KEY)
+        : store.setItemAsync(WAITING_ASK_KEY, JSON.stringify(ask)));
+    } catch (error) {
+      succeeded = false;
+      // A missing mirror keeps the in-memory value authoritative. Reported at
+      // warning level so a locked-keychain failure is visible.
+      reportSecureStoreFailure(ask === null ? 'delete' : 'write', error);
+    }
+    if (generation !== mirrorGeneration) {
+      return;
+    }
+    mirrorState = succeeded ? { status: 'synced', value: ask } : { status: 'unknown' };
+    if (running.queued === null) {
+      if (mirrorWriter === running) {
+        mirrorWriter = { status: 'idle' };
+      }
+      return;
+    }
+    // A burst that returns to the value just settled (A -> B -> A) needs no
+    // second write: the disk already holds the latest semantic state.
+    if (succeeded && isSameWaitingAsk(ask, running.queued.value)) {
+      running.queued = null;
+      if (mirrorWriter === running) {
+        mirrorWriter = { status: 'idle' };
+      }
+      return;
+    }
+    ask = running.queued.value;
+    running.runningAsk = ask;
+    running.queued = null;
   }
 }
 
+function startMirror(ask: WaitingAsk | null): void {
+  const generation = mirrorGeneration;
+  const running: Extract<MirrorWriter, { status: 'running' }> = {
+    status: 'running',
+    runningAsk: ask,
+    queued: null,
+    promise: Promise.resolve(),
+  };
+  mirrorWriter = running;
+  // The SecureStore call is evaluated synchronously before the first await, so
+  // the first write of a burst starts before recordWaitingAsk returns.
+  running.promise = drainMirror(running, generation);
+}
+
 function mirrorAsk(ask: WaitingAsk | null): void {
-  mirrorWrite = mirrorAskAfter(mirrorWrite, ask);
+  if (mirrorWriter.status === 'running') {
+    const target =
+      mirrorWriter.queued !== null ? mirrorWriter.queued.value : mirrorWriter.runningAsk;
+    if (isSameWaitingAsk(target, ask)) {
+      return;
+    }
+    mirrorWriter.queued = { value: ask };
+    return;
+  }
+  if (mirrorState.status === 'synced' && isSameWaitingAsk(mirrorState.value, ask)) {
+    return;
+  }
+  startMirror(ask);
 }
 
 function parseStoredAsk(raw: string): WaitingAsk | null {
@@ -248,8 +373,14 @@ function parseStoredAsk(raw: string): WaitingAsk | null {
  * failing native module must never break the publisher that calls this.
  */
 export function recordWaitingAsk(ask: WaitingAsk | null): void {
-  waitingAskEpoch += 1;
-  currentAsk = ask;
+  // An unchanged record keeps the one already in memory (its `recordedAt`
+  // included): only a semantic change replaces the record or bumps the epoch.
+  // The first authoritative record in-process always bumps the epoch, even for
+  // an initial clear, so an in-flight hydration cannot resurrect a stale ask.
+  if (!recordedInProcess || !isSameWaitingAsk(currentAsk, ask)) {
+    waitingAskEpoch += 1;
+    currentAsk = ask;
+  }
   recordedInProcess = true;
   if (ask !== null) {
     // A live record carries the context the publisher draws for, and the
@@ -258,7 +389,7 @@ export function recordWaitingAsk(ask: WaitingAsk | null): void {
     // for, not by the one still in memory.
     adoptGlanceableScopeKey(ask.scopeKey);
   }
-  mirrorAsk(ask);
+  mirrorAsk(currentAsk);
 }
 
 /**
@@ -351,9 +482,11 @@ export function _setSecureStoreForTests(store: SecureStoreLike | null): void {
   secureStoreForTests = store;
 }
 
-/** Settle the mirror chain so a case can assert what landed on disk. */
+/** Settle the active mirror drain so a case can assert what landed on disk. */
 export async function _flushWaitingAskMirrorForTests(): Promise<void> {
-  await mirrorWrite;
+  if (mirrorWriter.status === 'running') {
+    await mirrorWriter.promise;
+  }
 }
 
 export function _resetWaitingAskForTests(): void {
@@ -361,6 +494,8 @@ export function _resetWaitingAskForTests(): void {
   waitingAskEpoch = 0;
   recordedInProcess = false;
   hydrationPromise = null;
-  mirrorWrite = null;
+  mirrorGeneration += 1;
+  mirrorWriter = { status: 'idle' };
+  mirrorState = { status: 'unknown' };
   secureStoreForTests = null;
 }

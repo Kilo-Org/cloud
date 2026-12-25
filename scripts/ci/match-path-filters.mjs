@@ -17,11 +17,16 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/tsconfig*.json',
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
-  // High-fanout shared web roots: --findRelatedTests can match 150-200 suites
-  // and run them all on a single shard (>550s); fan out across all 24 shards.
-  'apps/web/src/lib/**',
+  // Runtime-invisible DB migrations, partition provisioners, email templates, and
+  // ultra-high-fanout core hubs (>1,000 related suites) must run all 36 shards.
+  'apps/web/src/lib/kfactory/migrations/**',
+  'apps/web/src/lib/usage-partitions.ts',
+  'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
   'packages/web-shared/package.json',
-  'packages/web-shared/src/**',
+  'packages/web-shared/src/emails/**',
+  'packages/web-shared/src/lib/drizzle.ts',
+  'packages/web-shared/src/lib/config.server.ts',
+  'packages/web-shared/src/lib/redis.ts',
   'packages/db/**',
   'packages/encryption/**',
   'packages/worker-utils/**',
@@ -36,8 +41,145 @@ const RELATED_WEB_ROOTS = [
   /^apps\/ai-gateway\/src\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/,
 ];
 
+// Shared web roots where --findRelatedTests typically matches 50-400 suites:
+// 16 shards keeps per-shard work fast while cutting jobs/slot-seconds 2.25x vs 36 full shards.
+const SHARDED_RELATED_WEB_PATTERNS = ['apps/web/src/lib/**', 'packages/web-shared/src/**'];
+const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+// Source-scanning guardrail tests read repository files via readdirSync/readFileSync
+// rather than static imports, so Jest --findRelatedTests cannot discover them from a
+// changed source file. Appending them explicitly guarantees they run in related-sharded mode.
+export const WEB_SOURCE_GUARD_TESTS = [
+  'apps/ai-gateway/src/app/api/openapi.json/route.test.ts',
+  'apps/ai-gateway/src/app/api/v1/openapi.json/route.test.ts',
+  'apps/web/src/runtime-secrets.test.ts',
+  'apps/web/src/app/(app-shell)/app-shell/shell-boundary.test.ts',
+  'apps/web/src/app/(app-shell)/app-shell/shell-procedures.test.ts',
+  'apps/web/src/app/api/organizations/[id]/route.test.ts',
+  'apps/web/src/lib/cloud-agent-next/websocket-manager.test.ts',
+  'apps/web/src/lib/cron-auth.test.ts',
+  'apps/web/src/lib/email-literal-guardrail.test.ts',
+  'apps/web/src/lib/kfactory/route-layout.test.ts',
+  'apps/web/src/lib/spend-writer-audit.test.ts',
+  'apps/web/src/lib/auth/kilo-token-signing-boundary.test.ts',
+  'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
+  'apps/web/src/routers/auto-routing-analytics-savings.test.ts',
+  'apps/web/src/routers/privileged-inventory.test.ts',
+  'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+  'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
+  'apps/web/src/routers/admin/support-access-router.test.ts',
+  'apps/web/src/routers/trpc-parity-manifest.test.ts',
+  'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',
+  'packages/web-shared/src/lib/auth/openai/config.test.ts',
+];
 const MAX_RELATED_FILES = 30;
-const FULL_WEB_SHARDS = Array.from({ length: 24 }, (_, index) => index + 1);
+const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
+
+const CAN_UNIT_TEST_RE = /^services\/cloud-agent-next\/(?:src|scripts|test\/unit)\/.+\.test\.ts$/;
+const CAN_WORKERS_TEST_RE = /^services\/cloud-agent-next\/test\/integration\/[^/]+\.test\.ts$/;
+const CAN_WRAPPER_TEST_RE = /^services\/cloud-agent-next\/wrapper\/src\/.+\.test\.ts$/;
+const CAN_POSTGRES_TEST_RE = /^services\/cloud-agent-next\/test\/postgres\/.+\.test\.ts$/;
+const CAN_TARGETED_TEST_PATTERNS = [
+  CAN_UNIT_TEST_RE,
+  CAN_WORKERS_TEST_RE,
+  CAN_WRAPPER_TEST_RE,
+  CAN_POSTGRES_TEST_RE,
+];
+
+// Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
+// apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
+// by scripts/ci/match-path-filters.test.mjs so any new cross-workspace import fails CI.
+export const WEB_DISJOINT_PREFIXES = [
+  'apps/mobile/',
+  'apps/extension/',
+  'apps/storybook/',
+  'apps/ai-gateway-secure-proxy/',
+  'services/audit-relay/',
+  'services/auto-routing/',
+  'services/auto-routing-benchmark/',
+  'services/code-review-infra/',
+  'services/container-usage-meter/',
+  'services/event-service/',
+  'services/github-app-relay/',
+  'services/github-egress/',
+  'services/gmail-push/',
+  'services/internal-read-proxy/',
+  'services/kilo-chat/',
+  // Exclude services/kilo-mcp/catalog.json, which 4 web Jest suites read at runtime.
+  'services/kilo-mcp/src/',
+  'services/kiloclaw/src/',
+  'services/kiloclaw/plugins/',
+  'services/kiloclaw-inbound-email/',
+  'services/latency-ingest/',
+  'services/model-eval-ingest/',
+  'services/models-health-check/',
+  'services/notifications/',
+  'services/o11y/',
+  'services/pages/',
+  'services/pages-output/',
+  'services/pages-prod/',
+  'services/sandbox-egress/',
+  'services/scim-sync/',
+  'services/security-auto-analysis/',
+  'services/security-sync/',
+  'services/session-ingest/',
+  'services/session-sync/',
+  'services/sts/',
+  'services/user-data-export/',
+  'services/uts/',
+  'services/web-health-check/',
+  'services/webhook-agent-ingest/',
+];
+
+// Workspaces proven disjoint from services/cloud-agent-next tests (excludes apps/web,
+// services/uts-feed, and all packages/*). Enforced by match-path-filters.test.mjs.
+export const CAN_DISJOINT_PREFIXES = [
+  'apps/mobile/',
+  'apps/extension/',
+  'apps/storybook/',
+  'apps/ai-gateway/',
+  'apps/ai-gateway-secure-proxy/',
+  'services/audit-relay/',
+  'services/auto-routing/',
+  'services/auto-routing-benchmark/',
+  'services/code-review-infra/',
+  'services/container-usage-meter/',
+  'services/event-service/',
+  'services/github-app-relay/',
+  'services/github-egress/',
+  'services/gmail-push/',
+  'services/internal-read-proxy/',
+  'services/kilo-chat/',
+  'services/kilo-mcp/',
+  'services/kiloclaw/',
+  'services/kiloclaw-billing/',
+  'services/kiloclaw-inbound-email/',
+  'services/latency-ingest/',
+  'services/model-eval-ingest/',
+  'services/models-health-check/',
+  'services/o11y/',
+  'services/pages/',
+  'services/pages-output/',
+  'services/pages-prod/',
+  'services/scim-sync/',
+  'services/security-auto-analysis/',
+  'services/security-sync/',
+  'services/session-sync/',
+  'services/sts/',
+  'services/usage-ingest/',
+  'services/user-data-export/',
+  'services/uts/',
+  'services/web-health-check/',
+  'services/webhook-agent-ingest/',
+];
+
+const NESTED_MANIFEST_RE =
+  /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|wrangler(?:\.[^/]+)?\.jsonc?)$/;
+
+const isDisjointFor = (file, prefixes) =>
+  !isDependencyInput(file) &&
+  !NESTED_MANIFEST_RE.test(file) &&
+  prefixes.some(prefix => file.startsWith(prefix));
 
 // dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
 // has no dot option, so rewrite leading dots on both sides before matching.
@@ -56,6 +198,27 @@ export function loadFilters() {
   return JSON.parse(readFileSync(new URL('./ci-path-filters.json', import.meta.url), 'utf8'));
 }
 
+// Jest test files apps/web/jest.config.ts can run: `**/src/**/*.test.ts(x)` under
+// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog and
+// script-outcome tests excepted). Playwright specs under apps/web/tests never
+// run in Jest.
+const WEB_JEST_TEST_RE =
+  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|lib\/script-outcome\.test\.ts$)).+\.test\.tsx?$/;
+
+// Whether a Jest `web-test` file is among the test-only files the affected
+// detector attributed to the web workspace. A change outside apps/web (for
+// example a mobile change) that a Playwright spec under apps/web/tests reads as
+// data selects `web` in test_only_packages with no Jest file, so the package
+// name alone must not fan out all 36 web-test shards. When the detector names
+// web with no apps/web test file at all, fail closed so a new attribution rule
+// cannot silently skip web-test.
+export function webTestFromTestOnly(affected) {
+  if (!(affected.test_only_packages ?? []).includes('web')) return 'false';
+  const webFiles = (affected.test_only_files ?? []).filter(file => file.startsWith('apps/web/'));
+  if (webFiles.length === 0) return 'true';
+  return webFiles.some(file => WEB_JEST_TEST_RE.test(file)) ? 'true' : 'false';
+}
+
 export function evaluateFilters({
   changedFiles,
   baseValid,
@@ -70,6 +233,8 @@ export function evaluateFilters({
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
     outputs.web_test_files = '[]';
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
     return outputs;
   }
 
@@ -79,6 +244,8 @@ export function evaluateFilters({
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
     outputs.web_test_files = '[]';
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
     return outputs;
   }
 
@@ -91,42 +258,86 @@ export function evaluateFilters({
   outputs.manifests = changedFiles.some(isDependencyInput) ? 'true' : 'false';
 
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
-  // non-neutral change is a web/web-shared/ai-gateway source file and no shared input changed.
-  // Every other event and condition fails closed to all 24 full shards.
+  // web-relevant changed file is a web/web-shared/ai-gateway source file and no shared input
+  // changed. Files in graph-verified disjoint workspaces (e.g. apps/mobile in a multi-PR
+  // merge_group batch) do not force a 36-shard full web-test fallback.
   const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
+  const webSourceFiles = changedFiles.filter(file =>
+    RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
+  );
   const forceFullWeb =
     !canRunRelated ||
     changedFiles.length === 0 ||
-    changedFiles.length > MAX_RELATED_FILES ||
+    webSourceFiles.length > MAX_RELATED_FILES ||
     changedFiles.some(file =>
       FULL_WEB_TEST_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
     );
 
-  const webSourceFiles = changedFiles.filter(file =>
-    RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
-  );
-  // Only narrow web-test to --findRelatedTests when every non-neutral changed
-  // file is a web/web-shared/ai-gateway source file (prevents skipping tests
+  // Only narrow web-test to --findRelatedTests when every non-neutral, non-disjoint
+  // changed file is a web/web-shared/ai-gateway source file (prevents skipping tests
   // that read @cloud-agent-shared/*, other workspace packages, or data files).
   const onlyWebSourcesChanged =
     webSourceFiles.length > 0 &&
     changedFiles.every(
-      file => RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) || isNeutral(file)
+      file =>
+        RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) ||
+        isNeutral(file) ||
+        isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
-    outputs.web_test_mode = 'related';
-    outputs.web_test_shards = '[1]';
-    outputs.web_test_files = JSON.stringify(webSourceFiles);
+    const needsShardedRelated = webSourceFiles.some(file =>
+      SHARDED_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
+    );
+    outputs.web_test_mode = needsShardedRelated ? 'related-sharded' : 'related';
+    outputs.web_test_shards = needsShardedRelated
+      ? JSON.stringify(SHARDED_RELATED_WEB_SHARDS)
+      : '[1]';
+    outputs.web_test_files = JSON.stringify([
+      ...new Set([...webSourceFiles, ...WEB_SOURCE_GUARD_TESTS]),
+    ]);
   } else {
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
     outputs.web_test_files = '[]';
   }
+
+  // On PRs and merge-queue entries where every cloud-agent-next-relevant changed
+  // file is a leaf cloud-agent-next test file (with any sibling files strictly in
+  // graph-verified disjoint workspaces), run only those exact test files instead
+  // of fanning out all parts. push: main, dependency inputs, and any other
+  // file (including workflow/dev/script/apps/web/packages files) fail closed to all parts.
+  const canTestFiles = changedFiles.filter(file =>
+    CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(file))
+  );
+  const onlyCanTestFiles =
+    canRunRelated &&
+    canTestFiles.length > 0 &&
+    canTestFiles.length <= MAX_RELATED_FILES &&
+    changedFiles.every(
+      file =>
+        CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(file)) ||
+        isDisjointFor(file, CAN_DISJOINT_PREFIXES)
+    );
+  if (onlyCanTestFiles) {
+    const parts = [];
+    if (canTestFiles.some(file => CAN_UNIT_TEST_RE.test(file))) parts.push('unit-targeted');
+    if (canTestFiles.some(file => CAN_WORKERS_TEST_RE.test(file))) parts.push('workers-targeted');
+    if (canTestFiles.some(file => CAN_WRAPPER_TEST_RE.test(file))) parts.push('wrapper-targeted');
+    if (canTestFiles.some(file => CAN_POSTGRES_TEST_RE.test(file)))
+      parts.push('other-pg-1', 'other-pg-2', 'other-pg-3');
+    outputs.cloud_agent_next_targeted_parts = JSON.stringify(parts);
+    outputs.cloud_agent_next_targeted_files = JSON.stringify(canTestFiles);
+  } else {
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
+  }
   return outputs;
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
+  process.stdout.write(webTestFromTestOnly(JSON.parse(readFileSync(0, 'utf8'))));
+} else if (import.meta.main) {
   const baseSha = process.env.BASE_SHA ?? '';
   const mainReused = process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true';
   const eventName = process.env.GITHUB_EVENT_NAME ?? '';

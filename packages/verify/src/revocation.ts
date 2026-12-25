@@ -3,7 +3,8 @@ import {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
-  FEED_SHARD_COUNT,
+  FeedHeadPayloadShape,
+  RevocationListWireShape,
   UTS_FEED_KID_PREFIX,
 } from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
@@ -72,34 +73,16 @@ export const FEED_MAX_RETRY_MS = 30_000;
 const FEED_WHOLE_LIST_FALLBACK_RESERVE_MS = 1_500;
 
 /**
- * The payload of a signed feed head (design 5.6): when a feed object signed it, as a JWT
- * NumericDate in seconds, and the base64url SHA-256 of the list bytes it covers. `shards`, when
- * the producer serves them, names the same list per shard; `list_hash` stays required, so a
- * head from a producer that signals no shards (or a rollback build) is read exactly as before.
+ * The payload of a signed feed head (design 5.6), derived from the canonical field shape shared
+ * with the producer. Loose so a reader tolerates keys a later producer adds.
  */
-export const FeedHeadPayloadSchema = z.looseObject({
-  iat: z.number().int().nonnegative(),
-  list_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  shards: z
-    .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
-    .length(FEED_SHARD_COUNT)
-    .optional(),
-});
+export const FeedHeadPayloadSchema = z.looseObject(FeedHeadPayloadShape);
 
-/** The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds. */
-export const RevocationListWireSchema = z.looseObject({
-  /** Per subject: tokens issued at or before this time are revoked. */
-  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
-  /** Revoked grant and session ids, as carried in a token's `sid`. */
-  revoked_sids: z.array(z.string().min(1)),
-  /** Signing key ids removed in an emergency rotation. */
-  revoked_kids: z.array(z.string().min(1)),
-  /** Revoked PAT ids; an entry overrides every PAT cache layer. */
-  revoked_pat_ids: z.array(z.string().min(1)),
-  /** Blocked accounts, by subject. */
-  blocked_accounts: z.array(z.string().min(1)),
-});
+/**
+ * The list as UTS serves it: UTF-8 JSON, derived from the canonical field shape shared with the
+ * producer. Loose so a reader tolerates keys a later producer adds.
+ */
+export const RevocationListWireSchema = z.looseObject(RevocationListWireShape);
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
 /**

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -78,14 +78,22 @@ function SessionTodoCandidatesSheet({
   const queryClient = useQueryClient();
   const bottomClearance = useDetailScreenBottomPadding();
   const candidates = useTodoCandidates(sessionId, visible);
+  // Keyed by item so a second attempt cannot overwrite the list the first
+  // attempt needs when its response is lost.
+  const selectedListIds = useRef(new Map<string, string>());
   const linkSession = useMutation(
     trpc.todos.items.linkSession.mutationOptions({
       onError: error => {
         const message = error.message;
         toast.error(message.length > 0 ? message : t('todos.item.linkFailed'));
       },
-      onSettled: async () => {
-        await invalidateTodoQueries(queryClient, trpc);
+      onSettled: async (data, _error, input) => {
+        await invalidateTodoQueries(queryClient, trpc, {
+          kind: 'items.linkSession',
+          listId: data?.listId ?? selectedListIds.current.get(input.id),
+          itemId: input.id,
+          sessionId: input.sessionId,
+        });
       },
     })
   );
@@ -128,6 +136,7 @@ function SessionTodoCandidatesSheet({
             key={item.id}
             onPress={() => {
               onClose();
+              selectedListIds.current.set(item.id, group.listId);
               linkSession.mutate({ id: item.id, sessionId, origin: 'linked' });
             }}
             accessibilityRole="button"

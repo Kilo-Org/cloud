@@ -13,9 +13,12 @@ public class TerminalEmulatorSecurityTest {
 
     private static final class StubOutput extends TerminalOutput {
         int colorsChangedCount;
+        final ByteArrayOutputStream written = new ByteArrayOutputStream();
 
         @Override
-        public void write(byte[] data, int offset, int count) {}
+        public void write(byte[] data, int offset, int count) {
+            written.write(data, offset, count);
+        }
 
         @Override
         public void titleChanged(String oldTitle, String newTitle) {}
@@ -36,6 +39,8 @@ public class TerminalEmulatorSecurityTest {
     }
 
     private static final class StubClient implements TerminalSessionClient {
+        int errorCount;
+
         @Override public void onTextChanged(TerminalSession changedSession) {}
         @Override public void onTitleChanged(TerminalSession changedSession) {}
         @Override public void onSessionFinished(TerminalSession finishedSession) {}
@@ -45,7 +50,9 @@ public class TerminalEmulatorSecurityTest {
         @Override public void onColorsChanged(TerminalSession session) {}
         @Override public void onTerminalCursorStateChange(boolean state) {}
         @Override public Integer getTerminalCursorStyle() { return TerminalEmulator.DEFAULT_TERMINAL_CURSOR_STYLE; }
-        @Override public void logError(String tag, String message) {}
+        @Override public void logError(String tag, String message) {
+            errorCount++;
+        }
         @Override public void logWarn(String tag, String message) {}
         @Override public void logInfo(String tag, String message) {}
         @Override public void logDebug(String tag, String message) {}
@@ -185,6 +192,58 @@ public class TerminalEmulatorSecurityTest {
         // Valid index resets cleanly.
         feed(emulator, "\u001b]104;2\u0007");
         assertEquals(defaultColor2, emulator.mColors.mCurrentColors[2]);
+    }
+
+    @Test
+    public void dcsQueryTermcapRejectsMalformedHexAndKeepsValidResponses() {
+        StubOutput output = new StubOutput();
+        StubClient client = new StubClient();
+        TerminalEmulator emulator = new TerminalEmulator(output, 80, 24, 100, client);
+
+        // Malformed, signed, control, and non-ASCII inputs must neither throw nor be echoed back.
+        String[] malformed = {
+            "\u001bP+qZZ\u001b\\",
+            "\u001bP+q+1\u001b\\",
+            "\u001bP+q-1\u001b\\",
+            "\u001bP+q\u0001\u0002\u001b\\",
+            "\u001bP+q\u00e9\u00e9\u001b\\",
+            "\u001bP+q0g\u001b\\",
+            "\u001bP+q5\u001b\\",
+        };
+        for (String sequence : malformed) {
+            feed(emulator, sequence);
+        }
+        assertEquals("", new String(output.written.toByteArray(), StandardCharsets.UTF_8));
+        assertEquals(malformed.length, client.errorCount);
+
+        // Malformed input must leave the emulator outside of the DCS sequence.
+        feed(emulator, "A");
+        assertEquals("", new String(output.written.toByteArray(), StandardCharsets.UTF_8));
+        assertTrue(emulator.getScreen().getTranscriptText().contains("A"));
+        output.written.reset();
+
+        // A malformed part must not prevent later valid parts from being answered.
+        feed(emulator, "\u001bP+qZZ;544e\u001b\\");
+        assertEquals(
+            "\u001bP1+r544e=787465726D\u001b\\",
+            new String(output.written.toByteArray(), StandardCharsets.UTF_8)
+        );
+        assertEquals(malformed.length + 1, client.errorCount);
+        output.written.reset();
+
+        // Valid uppercase and lowercase hex queries keep the existing responses.
+        feed(emulator, "\u001bP+q544E\u001b\\");
+        assertEquals(
+            "\u001bP1+r544E=787465726D\u001b\\",
+            new String(output.written.toByteArray(), StandardCharsets.UTF_8)
+        );
+        output.written.reset();
+        feed(emulator, "\u001bP+q436f;7879\u001b\\");
+        assertEquals(
+            "\u001bP1+r436f=323536\u001b\\\u001bP0+r7879\u001b\\",
+            new String(output.written.toByteArray(), StandardCharsets.UTF_8)
+        );
+        assertEquals(malformed.length + 1, client.errorCount);
     }
 
     @Test

@@ -174,6 +174,100 @@
       precondition(plain["nonce"] == nil)
       precondition(plain.count == 4)
     }
+
+    // Persisted DPoP nonces are bounded and only accepted for validated UTS issuers.
+    let production = "https://uts.kiloapps.io"
+    let staging = "https://staging.example.test"
+    let allowed: Set<String> = [staging]
+    let nonceNow = 1_000_000.0
+    precondition(HomeWidgetUtsPolicy.dpopNonceTTL == 10 * 60 * 1000)
+    precondition(HomeWidgetUtsPolicy.maxDpopNonceIssuers > 0)
+    precondition(HomeWidgetUtsPolicy.maxDpopNonceLength > 0)
+    precondition(HomeWidgetUtsPolicy.isValidDpopIssuer(production))
+    precondition(HomeWidgetUtsPolicy.isValidDpopIssuer(staging, allowed: allowed))
+    precondition(!HomeWidgetUtsPolicy.isValidDpopIssuer(staging))
+    precondition(!HomeWidgetUtsPolicy.isValidDpopIssuer("https://evil.example", allowed: allowed))
+    precondition(!HomeWidgetUtsPolicy.isValidDpopIssuer("https://uts.kiloapps.io/"))
+    precondition(HomeWidgetUtsPolicy.validDpopNonce("nonce-1") == "nonce-1")
+    precondition(HomeWidgetUtsPolicy.validDpopNonce(nil) == nil)
+    precondition(HomeWidgetUtsPolicy.validDpopNonce("") == nil)
+    precondition(HomeWidgetUtsPolicy.validDpopNonce(" \t") == nil)
+    precondition(HomeWidgetUtsPolicy.validDpopNonce(String(repeating: "a", count: HomeWidgetUtsPolicy.maxDpopNonceLength + 1)) == nil)
+
+    let fresh: [String: Any] = [production: ["nonce": "nonce-1", "at": nonceNow - 1_000] as [String: Any]]
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(fresh, issuer: production, now: nonceNow) == "nonce-1")
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      fresh, issuer: staging, now: nonceNow
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [staging: ["nonce": "stage-1", "at": nonceNow] as [String: Any]],
+      issuer: staging, now: nonceNow, allowed: allowed
+    ) == "stage-1")
+    // Another issuer cannot be read even if a map carries it.
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      ["https://evil.example": ["nonce": "nonce-1", "at": nonceNow] as [String: Any]],
+      issuer: "https://evil.example", now: nonceNow
+    ) == nil)
+    // A nonce at the TTL boundary is still usable; past it or from the future it is not.
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [production: ["nonce": "nonce-1", "at": nonceNow - HomeWidgetUtsPolicy.dpopNonceTTL] as [String: Any]],
+      issuer: production, now: nonceNow
+    ) == "nonce-1")
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [production: ["nonce": "nonce-1", "at": nonceNow - HomeWidgetUtsPolicy.dpopNonceTTL - 1] as [String: Any]],
+      issuer: production, now: nonceNow
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [production: ["nonce": "nonce-1", "at": nonceNow + 1] as [String: Any]],
+      issuer: production, now: nonceNow
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [production: ["nonce": " ", "at": nonceNow] as [String: Any]],
+      issuer: production, now: nonceNow
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [production: ["nonce": String(repeating: "a", count: HomeWidgetUtsPolicy.maxDpopNonceLength + 1), "at": nonceNow] as [String: Any]],
+      issuer: production, now: nonceNow
+    ) == nil)
+
+    // Writes prune expired, future and unknown issuers, and remove on invalidation.
+    let mixed: [String: Any] = [
+      production: ["nonce": "prod", "at": nonceNow - 1_000] as [String: Any],
+      staging: ["nonce": "stage", "at": nonceNow - 2_000] as [String: Any],
+      "https://evil.example": ["nonce": "evil", "at": nonceNow] as [String: Any],
+      "https://stale.example": ["nonce": "stale", "at": nonceNow - HomeWidgetUtsPolicy.dpopNonceTTL - 1] as [String: Any],
+      "https://future.example": ["nonce": "future", "at": nonceNow + 1] as [String: Any],
+    ]
+    let pruned = HomeWidgetUtsPolicy.prunedDpopNonces(mixed, now: nonceNow, allowed: allowed)
+    precondition(pruned.count == 2)
+    precondition((pruned[production] as? [String: Any])?["nonce"] as? String == "prod")
+    precondition((pruned[staging] as? [String: Any])?["nonce"] as? String == "stage")
+
+    let updated = HomeWidgetUtsPolicy.updatedDpopNonces(
+      mixed, issuer: production, nonce: "prod-2", now: nonceNow, allowed: allowed)
+    precondition(updated.count <= HomeWidgetUtsPolicy.maxDpopNonceIssuers)
+    precondition((updated[production] as? [String: Any])?["nonce"] as? String == "prod-2")
+    precondition((updated[production] as? [String: Any])?["at"] as? Double == nonceNow)
+    precondition(updated["https://evil.example"] == nil)
+
+    let cleared = HomeWidgetUtsPolicy.updatedDpopNonces(
+      updated, issuer: production, nonce: nil, now: nonceNow, allowed: allowed)
+    precondition(cleared[production] == nil)
+    precondition((cleared[staging] as? [String: Any])?["nonce"] as? String == "stage")
+
+    let rejected = HomeWidgetUtsPolicy.updatedDpopNonces(
+      updated, issuer: "https://evil.example", nonce: "evil", now: nonceNow, allowed: allowed)
+    precondition(rejected["https://evil.example"] == nil)
+    precondition(rejected.count <= HomeWidgetUtsPolicy.maxDpopNonceIssuers)
+
+    let overflowed = HomeWidgetUtsPolicy.updatedDpopNonces(
+      [production: ["nonce": "prod", "at": nonceNow - 2_000] as [String: Any],
+       staging: ["nonce": "stage", "at": nonceNow - 1_000] as [String: Any]],
+      issuer: production, nonce: "prod-2", now: nonceNow, allowed: allowed
+    )
+    precondition(overflowed.count == HomeWidgetUtsPolicy.maxDpopNonceIssuers)
+    precondition((overflowed[production] as? [String: Any])?["nonce"] as? String == "prod-2")
+
     print("HomeWidgetUtsPolicy: all checks passed")
   }
 }

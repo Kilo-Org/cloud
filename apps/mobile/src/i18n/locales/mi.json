@@ -1221,6 +1221,7 @@
       "replied": "Kua tukuna te whakautu",
       "empty": "Tuhia he whakautu, kātahi ka tuku.",
       "failed": "Kāore i tutuki te whakautu. Pātia anō hei ngana anō.",
+      "locked": "Whakatuwheratia a Kilo hei wetekina te raka me te whakautu.",
       "unavailable": "Kāore te tono nei e tatari anō."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Whakakorea tēnei arotake?",
       "discardReviewMessage": "Ka ngaro ō tākupu.",
       "readOnlyReason": "Kāore he Cloud Agent i tēnei wātū, nō reira kua whakawetohia ngā tākupu arotake.",
-      "noAgentModelReason": "Kāore he agent, he tauira rānei i tēnei wātū hei whiwhi i tētahi arotake."
+      "noAgentModelReason": "Kāore he agent, he tauira rānei i tēnei wātū hei whiwhi i tētahi arotake.",
+      "commentVerifying": "Kei te whakataurite i tēnei tākupu ki te rerekētanga hou rawa…",
+      "commentUnapplied": "Kua kore tēnei tākupu e hāngai ana ki te rerekētanga hou rawa. Tangohia, whakahoutia rānei i mua i te tuku.",
+      "commentUnverified": "Kāore i taea te whakataurite i tēnei tākupu ki te rerekētanga hou rawa.",
+      "commentsNotApplied": "Tangohia, whakahoutia rānei ngā tākupu kua kore e hāngai ana ki te rerekētanga hou rawa i mua i te tuku.",
+      "commentsUnverified": "Kāore i taea te whakataurite i ngā tākupu katoa ki te rerekētanga hou rawa. Whakamātau anō i mua i te tuku."
     },
     "autoApprove": {
       "title": "Whakaae aunoa",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Kāore i taea te hono ki Google Play. Tirohia tō hononga, whakamātau anō.",
     "productsUnavailablePlay": "Kāore e wātea ana ngā hua Google Play",
     "purchaseDifferentAccountPlay": "Kāore tēnei hokonga Google Play i hono ki tō pūkete Kilo. Takiuru ki te pūkete Google i whakamahia mō te hokonga, kātahi ka whakamātau anō.",
-    "purchaseMissingPurchaseToken": "Kāore i whakauruhia he tohu hokonga ki te hokonga Google Play."
+    "purchaseMissingPurchaseToken": "Kāore i whakauruhia he tohu hokonga ki te hokonga Google Play.",
+    "shareReferral": "Tohaina te tohutoro"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "He nui ake te putanga o te whakahau i tā te taupānga e āhei ana ki te pupuri. Whakaangahia te putanga ki tētahi kōnae, whakawhāitihia rānei te whakahau",
       "bindTaken": "Kua whakamuatia kē tērā wāhitau whakarongo e tētahi atu whakamua i tēnei pou.",
       "invalidPort": "Whakamahia he tauranga mai i 1 ki 65535",
+      "invalidCharacters": "Kei roto i tēnei āpure ētahi tohu kāore e taea te whakamahi.",
       "jumpCycle": "Kua peke kē tērā pou mā tēnei."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Tukuake",
       "fromFiles": "Kōwhiri kōnae",
       "fromPhotos": "Kōwhiri whakaahua",
+      "invalidFileName": "He ingoa kōnae muhu.",
       "pickFailed": "Kāore i taea te whakatuwhera i te kaikōwhiri.",
       "share": "Tohatoha kōnae",
       "shareFailed": "Kāore i taea te tohatoha i te kōnae.",

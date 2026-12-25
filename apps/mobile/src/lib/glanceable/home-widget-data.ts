@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Home record fences, restore windows, and the coalescing SecureStore mirror share one persistence contract */
 import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   type GlanceableAgentsSnapshot,
@@ -24,14 +25,97 @@ let lastData: HomeWidgetData | null = null;
 let details: HomeWidgetDetails = emptyHomeWidgetDetails();
 let confirmedAt: number | null = null;
 let epoch = 0;
+let version = 0;
 // True once this process wrote or cleared the record itself, so a stale
 // persisted mirror cannot resurrect private details afterwards.
 let writtenInProcess = false;
-let writes: Promise<void> | null = null;
+// What the disk mirror is known to hold. Until a SecureStore write succeeds
+// (or after one fails) the disk may hold an older record, so the next record
+// must write; once a write succeeds an identical serialized record is skipped.
+type MirrorState = { status: 'unknown' } | { status: 'synced'; value: string };
+
+let mirrorState: MirrorState = { status: 'unknown' };
+
+// One in-flight SecureStore write with a single-slot queue holding only the
+// latest serialized record made while it runs. Bursts therefore coalesce in
+// O(1) memory: the running write finishes, then at most one write of the
+// latest record lands, and two rapid updates can never reach the disk out of
+// order.
+type MirrorWriter =
+  | { status: 'idle' }
+  | {
+      status: 'running';
+      runningRaw: string;
+      queued: { value: string } | null;
+      promise: Promise<void>;
+    };
+
+let mirrorWriter: MirrorWriter = { status: 'idle' };
+
+// Bumped whenever the module resets, so a drain from an earlier test that
+// settles later cannot mutate state owned by the current one.
+let mirrorGeneration = 0;
+
 const listeners = new Set<() => void>();
 
 function store(): GatedSecureStore {
   return storeForTests ?? widgetSecureStore();
+}
+
+function normalizeDetails(next: HomeWidgetDetails): HomeWidgetDetails {
+  return {
+    approvalKey: next.approvalKey ?? null,
+    primaryKind: next.primaryKind ?? null,
+    primaryTitle: next.primaryTitle,
+    waitingAgents: next.waitingAgents,
+    scheduledAgents: next.scheduledAgents,
+  };
+}
+
+function sameDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
+  return (
+    (a.approvalKey ?? null) === (b.approvalKey ?? null) &&
+    (a.primaryKind ?? null) === (b.primaryKind ?? null) &&
+    a.primaryTitle === b.primaryTitle &&
+    a.waitingAgents.length === b.waitingAgents.length &&
+    a.waitingAgents.every((row, index) => {
+      const other = b.waitingAgents[index];
+      return row.title === other?.title && row.kind === other.kind;
+    }) &&
+    a.scheduledAgents.length === b.scheduledAgents.length &&
+    a.scheduledAgents.every((row, index) => {
+      const other = b.scheduledAgents[index];
+      return row.title === other?.title && row.scheduledAt === other.scheduledAt;
+    })
+  );
+}
+
+function sameSnapshot(a: GlanceableAgentsSnapshot, b: GlanceableAgentsSnapshot): boolean {
+  return (
+    // Widen the literal schema version so a future bump is compared instead of
+    // being elided as an unnecessary literal-to-literal check.
+    (a.schemaVersion as number) === (b.schemaVersion as number) &&
+    a.revision === b.revision &&
+    a.updatedAt === b.updatedAt &&
+    a.expiresAt === b.expiresAt &&
+    a.scopeKey === b.scopeKey &&
+    a.accountEpoch === b.accountEpoch &&
+    a.organizationBound === b.organizationBound &&
+    a.status === b.status &&
+    a.running === b.running &&
+    a.needsInput === b.needsInput &&
+    a.needsApproval === b.needsApproval &&
+    a.idle === b.idle &&
+    a.scheduled === b.scheduled &&
+    a.needsInputSince === b.needsInputSince &&
+    (a.scheduledAt ?? null) === (b.scheduledAt ?? null) &&
+    (a.newestResultKind ?? null) === (b.newestResultKind ?? null) &&
+    (a.newestResultAt ?? null) === (b.newestResultAt ?? null)
+  );
+}
+
+function sameData(a: HomeWidgetData, b: HomeWidgetData): boolean {
+  return sameSnapshot(a.snapshot, b.snapshot) && sameDetails(a.details, b.details);
 }
 
 function changed(): void {
@@ -41,18 +125,71 @@ function changed(): void {
 }
 
 /**
- * Each write waits for the previous one so the mirror never lands out of order.
- * A write the keychain refuses — only before the device's first unlock since
- * boot, for an item written `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` — leaves the
- * in-memory record authoritative, and the next publish mirrors it again.
+ * One mirror write at a time. A write the keychain refuses — only before the
+ * device's first unlock since boot, for an item written
+ * `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` — leaves the in-memory record
+ * authoritative, and the next publish mirrors it again.
  */
-async function writeAfter(previous: Promise<void> | null, raw: string): Promise<void> {
-  await previous;
-  await writeGatedValue(store, HOME_WIDGET_DATA_KEY, raw);
+async function drainMirror(
+  running: Extract<MirrorWriter, { status: 'running' }>,
+  generation: number
+): Promise<void> {
+  for (;;) {
+    let raw = running.runningRaw;
+    // eslint-disable-next-line no-await-in-loop -- writes are serialized one at a time
+    const succeeded = await writeGatedValue(store, HOME_WIDGET_DATA_KEY, raw);
+    if (generation !== mirrorGeneration) {
+      return;
+    }
+    mirrorState = succeeded ? { status: 'synced', value: raw } : { status: 'unknown' };
+    if (running.queued === null) {
+      if (mirrorWriter === running) {
+        mirrorWriter = { status: 'idle' };
+      }
+      return;
+    }
+    // A burst that returns to the value just settled (A -> B -> A) needs no
+    // second write: the disk already holds the latest serialized record.
+    if (succeeded && running.queued.value === raw) {
+      running.queued = null;
+      if (mirrorWriter === running) {
+        mirrorWriter = { status: 'idle' };
+      }
+      return;
+    }
+    raw = running.queued.value;
+    running.runningRaw = raw;
+    running.queued = null;
+  }
+}
+
+function startMirror(raw: string): void {
+  const generation = mirrorGeneration;
+  const running: Extract<MirrorWriter, { status: 'running' }> = {
+    status: 'running',
+    runningRaw: raw,
+    queued: null,
+    promise: Promise.resolve(),
+  };
+  mirrorWriter = running;
+  running.promise = drainMirror(running, generation);
 }
 
 function mirror(data: HomeWidgetData | null): void {
-  writes = writeAfter(writes, JSON.stringify(data));
+  const raw = JSON.stringify(data);
+  if (mirrorWriter.status === 'running') {
+    // Keep the latest record in the single slot, including one equal to the
+    // running write: a matching clear or update still needs to retry if that
+    // write fails, and drainMirror discards the duplicate only once it succeeds.
+    if (mirrorWriter.queued?.value !== raw) {
+      mirrorWriter.queued = { value: raw };
+    }
+    return;
+  }
+  if (mirrorState.status === 'synced' && mirrorState.value === raw) {
+    return;
+  }
+  startMirror(raw);
 }
 
 /** Home-only private details never enter the generic glanceable snapshot. */
@@ -60,8 +197,18 @@ export function setHomeWidgetDetails(
   next: HomeWidgetDetails,
   checkedAt: number | null = null
 ): void {
-  details = next;
+  const normalized = normalizeDetails(next);
+  if (confirmedAt === checkedAt && sameDetails(details, normalized)) {
+    return;
+  }
+  details = normalized;
   confirmedAt = checkedAt;
+  version += 1;
+}
+
+/** Monotonic counter over every in-memory Home widget data mutation. */
+export function getHomeWidgetDataVersion(): number {
+  return version;
 }
 
 export function getLastHomeWidgetData(): HomeWidgetData | null {
@@ -76,11 +223,26 @@ export function subscribeHomeWidgetData(listener: () => void): () => void {
 }
 
 export function clearHomeWidgetData(): void {
-  writtenInProcess = true;
-  epoch += 1;
-  lastData = null;
-  details = emptyHomeWidgetDetails();
-  confirmedAt = null;
+  const alreadyEmpty =
+    lastData === null && confirmedAt === null && sameDetails(details, emptyHomeWidgetDetails());
+  if (!writtenInProcess) {
+    // The first in-process clear arms the restore fence and clears any stale
+    // disk record even when nothing is in memory yet.
+    writtenInProcess = true;
+    epoch += 1;
+  } else if (!alreadyEmpty) {
+    epoch += 1;
+  }
+  if (!alreadyEmpty) {
+    version += 1;
+    lastData = null;
+    details = emptyHomeWidgetDetails();
+    confirmedAt = null;
+  }
+  // Mirroring is a no-op when the clear already landed, and retries a clear
+  // that failed instead of leaving a stale record behind. Subscribers are
+  // notified even for an already-empty record: a cold signed-out, lost-org,
+  // or org-switch clear must still drop the native refresh grant and wakes.
   mirror(null);
   changed();
 }
@@ -89,13 +251,7 @@ export function clearHomeWidgetData(): void {
 export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   const snapshot = data.snapshot;
   if (isTerminalGlanceableStatus(snapshot.status)) {
-    writtenInProcess = true;
-    epoch += 1;
-    details = emptyHomeWidgetDetails();
-    lastData = { snapshot, details };
-    mirror(lastData);
-    changed();
-    return true;
+    return acceptHomeWidgetData({ snapshot, details: emptyHomeWidgetDetails() });
   }
   if (snapshot.status !== 'happy' && snapshot.status !== 'empty') {
     return false;
@@ -106,11 +262,25 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   ) {
     return false;
   }
-  writtenInProcess = true;
-  epoch += 1;
-  lastData = data;
-  details = data.details;
-  mirror(data);
+  return acceptHomeWidgetData({ snapshot, details: normalizeDetails(data.details) });
+}
+
+function acceptHomeWidgetData(next: HomeWidgetData): true {
+  const unchanged =
+    lastData !== null && sameData(lastData, next) && sameDetails(details, next.details);
+  if (!writtenInProcess || !unchanged) {
+    writtenInProcess = true;
+    epoch += 1;
+  }
+  if (unchanged) {
+    // Still mirror the held record so a previous failed write retries.
+    mirror(lastData);
+    return true;
+  }
+  version += 1;
+  lastData = next;
+  details = next.details;
+  mirror(next);
   changed();
   return true;
 }
@@ -172,22 +342,45 @@ function parseStoredHomeWidgetData(raw: string): HomeWidgetData | null {
   }
 }
 
-/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
-export async function restoreHomeWidgetData(scopeKey: string | null): Promise<void> {
-  if (
+function canRestoreHomeWidgetData(scopeKey: string | null): boolean {
+  return !(
     writtenInProcess ||
     scopeKey === null ||
     scopeKey.startsWith('terminal:') ||
     lastData !== null
-  ) {
+  );
+}
+
+export type HomeWidgetDataRestore = {
+  readonly startedAtEpoch: number;
+  readonly read: ReturnType<typeof readGatedValueForUpdate>;
+};
+
+/**
+ * Start the persisted Home-widget read, capturing the live-write epoch first.
+ * Callers that run other reads at the same time pass the result to
+ * `applyHomeWidgetDataRestore` once the scope and snapshot fences are known.
+ */
+export function readHomeWidgetDataForRestore(): HomeWidgetDataRestore {
+  return {
+    startedAtEpoch: epoch,
+    // A device that has not been unlocked since boot, and a read that failed,
+    // both read as unreadable rather than as no record: the Home surface draws
+    // from memory until a confirmed fetch mirrors a new one.
+    read: readGatedValueForUpdate(store, HOME_WIDGET_DATA_KEY),
+  };
+}
+
+/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
+export async function applyHomeWidgetDataRestore(
+  scopeKey: string | null,
+  restore: HomeWidgetDataRestore
+): Promise<void> {
+  if (!canRestoreHomeWidgetData(scopeKey)) {
     return;
   }
-  const startedAtEpoch = epoch;
-  // A device that has not been unlocked since boot, and a read that failed, both
-  // read as unreadable rather than as no record: the Home surface draws from
-  // memory until a confirmed fetch mirrors a new one.
-  const read = await readGatedValueForUpdate(store, HOME_WIDGET_DATA_KEY);
-  if (read.status === 'unreadable' || read.value === null || epoch !== startedAtEpoch) {
+  const read = await restore.read;
+  if (read.status === 'unreadable' || read.value === null || epoch !== restore.startedAtEpoch) {
     return;
   }
   const stored = parseStoredHomeWidgetData(read.value);
@@ -202,7 +395,16 @@ export async function restoreHomeWidgetData(scopeKey: string | null): Promise<vo
   }
   lastData = stored;
   details = stored.details;
+  version += 1;
   changed();
+}
+
+/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
+export async function restoreHomeWidgetData(scopeKey: string | null): Promise<void> {
+  if (!canRestoreHomeWidgetData(scopeKey)) {
+    return;
+  }
+  await applyHomeWidgetDataRestore(scopeKey, readHomeWidgetDataForRestore());
 }
 
 export function hasSameHomeWidgetDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
@@ -227,12 +429,18 @@ export function _setHomeWidgetStoreForTests(next: GatedSecureStore | null): void
 
 /** Settle the mirror chain so a case can assert what landed on disk. */
 export async function _flushHomeWidgetMirrorForTests(): Promise<void> {
-  await writes;
+  if (mirrorWriter.status === 'running') {
+    await mirrorWriter.promise;
+  }
 }
 
 export function _resetHomeWidgetDataForTests(): void {
   epoch += 1;
+  version += 1;
   writtenInProcess = false;
+  mirrorGeneration += 1;
+  mirrorWriter = { status: 'idle' };
+  mirrorState = { status: 'unknown' };
   lastData = null;
   details = emptyHomeWidgetDetails();
   confirmedAt = null;

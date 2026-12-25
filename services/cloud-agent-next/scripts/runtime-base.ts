@@ -334,6 +334,71 @@ function parseSafeOption(
   return resolved;
 }
 
+const registryCredentialsResponseSchema = z.object({
+  success: z.literal(true),
+  result: z.object({
+    username: z.string().min(1),
+    password: z.string().min(1),
+  }),
+});
+
+type RegistryCredentialsResult =
+  | { ok: true; username: string; password: string }
+  | { ok: false; message: string };
+
+async function fetchRuntimeRegistryCredentials(
+  accountId: string,
+  apiToken: string,
+  timeoutMs: number,
+  signal: AbortSignal
+): Promise<RegistryCredentialsResult> {
+  const url =
+    'https://api.cloudflare.com/client/v4/accounts/' +
+    encodeURIComponent(accountId) +
+    '/containers/registries/registry.cloudflare.com/credentials';
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ expiration_minutes: 15, permissions: ['pull'] }),
+      signal: requestSignal,
+    });
+  } catch {
+    if (signal.aborted)
+      throw signal.reason instanceof Error ? signal.reason : new Error('Interrupted');
+    return { ok: false, message: 'Runtime registry credentials request failed' };
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      message: `Runtime registry credentials request failed (status=${response.status})`,
+    };
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    if (signal.aborted)
+      throw signal.reason instanceof Error ? signal.reason : new Error('Interrupted');
+    return { ok: false, message: 'Runtime registry credentials response was invalid' };
+  }
+  const parsed = registryCredentialsResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    return { ok: false, message: 'Runtime registry credentials response was invalid' };
+  }
+  return {
+    ok: true,
+    username: parsed.data.result.username,
+    password: parsed.data.result.password,
+  };
+}
+
 export async function withRuntimeRegistry<T>(
   packageRoot: string,
   run: () => Promise<T>,
@@ -360,6 +425,13 @@ export async function withRuntimeRegistry<T>(
     1,
     300_000
   );
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  if (!accountId || !apiToken) {
+    throw new Error(
+      'Runtime registry credentials require CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN'
+    );
+  }
   const deadline = Date.now() + authDeadlineMs;
   const previous = process.env.DOCKER_CONFIG;
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-runtime-registry-'));
@@ -386,24 +458,16 @@ export async function withRuntimeRegistry<T>(
         }
         const credTimeoutMs = Math.min(commandTimeoutMs, remainingMs);
         let credentials: { username: string; password: string } | undefined;
-        const credResult = await runBoundedTool(
-          'pnpm',
-          ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
-          packageRoot,
+        const credResult = await fetchRuntimeRegistryCredentials(
+          accountId,
+          apiToken,
           credTimeoutMs,
           cancel.signal
         );
         if (!credResult.ok) {
-          lastError = new Error('pnpm runtime publication command failed');
+          lastError = new Error(credResult.message);
         } else {
-          try {
-            credentials = z
-              .object({ username: z.string().min(1), password: z.string().min(1) })
-              .parse(JSON.parse(credResult.stdout));
-          } catch {
-            // Never forward JSON/Zod parse errors: raw stdout may contain the registry password.
-            lastError = new Error('Runtime registry credentials response was invalid');
-          }
+          credentials = { username: credResult.username, password: credResult.password };
         }
         if (credentials !== undefined) {
           const loginRemainingMs = deadline - Date.now();

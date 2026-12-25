@@ -1221,6 +1221,7 @@
       "replied": "መልስ ተልኳል",
       "empty": "መልስ ይጻፉ፣ ከዚያ ይላኩ።",
       "failed": "መልስ መስጠት አልተቻለም። እንደገና ለመሞከር እንደገና ይንኩ።",
+      "locked": "መቆለፊያውን ለመክፈት እና ለመመለስ Kiloን ይክፈቱ።",
       "unavailable": "ይህ ጥያቄ ከእንግዲህ አይጠብቅም።"
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "ይህ ግምገማ ይሰረዝ?",
       "discardReviewMessage": "አስተያየቶችዎ ይጠፋሉ።",
       "readOnlyReason": "ይህ ክፍለ ጊዜ Cloud Agent የለውም፣ ስለዚህ የግምገማ አስተያየቶች ጠፍተዋል።",
-      "noAgentModelReason": "ይህ ክፍለ ጊዜ ግምገማ የሚቀበል ወኪል እና ሞዴል የለውም።"
+      "noAgentModelReason": "ይህ ክፍለ ጊዜ ግምገማ የሚቀበል ወኪል እና ሞዴል የለውም።",
+      "commentVerifying": "ይህን አስተያየት ከቅርብ ጊዜው ልዩነት ጋር በመፈተሽ ላይ…",
+      "commentUnapplied": "ይህ አስተያየት ከአሁኑ የቅርብ ጊዜ ልዩነት ጋር አይዛመድም። ከመላክ በፊት ያስወግዱት ወይም ያዘምኑት።",
+      "commentUnverified": "ይህን አስተያየት ከቅርብ ጊዜው ልዩነት ጋር መፈተሽ አልተቻለም።",
+      "commentsNotApplied": "ከቅርብ ጊዜው ልዩነት ጋር የማይዛመዱ አስተያየቶችን ከመላክ በፊት ያስወግዱ ወይም ያዘምኑ።",
+      "commentsUnverified": "ሁሉንም አስተያየቶች ከቅርብ ጊዜው ልዩነት ጋር መፈተሽ አልተቻለም። ከመላክ በፊት እንደገና ይሞክሩ።"
     },
     "autoApprove": {
       "title": "ራስ-ሰር ማጽደቅ",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "ከGoogle Play ጋር መገናኘት አልተቻለም። ግንኙነትዎን ያረጋግጡ እና እንደገና ይሞክሩ።",
     "productsUnavailablePlay": "የGoogle Play ምርቶች የማይገኙ ናቸው",
     "purchaseDifferentAccountPlay": "ይህ የGoogle Play ግዢ ከKilo መለያዎ ጋር የተገናኘ አይደለም። ለግዢው ጥቅም ላይ የዋለውን የGoogle መለያ ይግቡ፣ ከዚያ እንደገና ይሞክሩ።",
-    "purchaseMissingPurchaseToken": "የGoogle Play ግዢ የግዢ ቶከን አላካተተም።"
+    "purchaseMissingPurchaseToken": "የGoogle Play ግዢ የግዢ ቶከን አላካተተም።",
+    "shareReferral": "ሪፈራልን አጋራ"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "ትዕዛዙ መተግበሪያው ሊይዘው ከሚችለው በላይ ውጤት አመነጨ። ውጤቱን ወደ ፋይል ያዙሩ ወይም የትዕዛዙን ወሰን ያጥብቡ",
       "bindTaken": "ያ የማዳመጫ አድራሻ በዚህ አስተናጋጅ ላይ ባለ ሌላ ማስተላለፊያ አስቀድሞ ይዘላለፋል።",
       "invalidPort": "ከ 1 እስከ 65535 ያለ ወደብ ይጠቀሙ",
+      "invalidCharacters": "ይህ መስክ መጠቀም የማይችሉ ቁምፊዎችን ይይዛል።",
       "jumpCycle": "ያ አስተናጋጅ አስቀድሞ በዚህ በኩል ይዘላል።"
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "ስቀል",
       "fromFiles": "ፋይሎችን ምረጥ",
       "fromPhotos": "ፎቶዎችን ምረጥ",
+      "invalidFileName": "ልክ ያልሆነ የፋይል ስም።",
       "pickFailed": "መራጩ አልተከፈተም።",
       "share": "ፋይል አጋራ",
       "shareFailed": "ፋይሉ ሊጋራ አልቻለም።",

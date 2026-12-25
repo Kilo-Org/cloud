@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the window, coverage and dimension-filter contracts share one mounted hook suite */
 import { createElement } from 'react';
-import { onlineManager, type QueryClient } from '@tanstack/react-query';
+import { onlineManager, type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -52,6 +52,7 @@ const state = vi.hoisted(() => {
       table: [] as Record<string, unknown>[],
     },
     tableRows: [] as unknown[],
+    breakdownRows: [] as { key: string }[],
   };
 });
 
@@ -79,7 +80,7 @@ vi.mock('@/lib/trpc', () => {
       costPerRequest: 0,
     }),
     timeseries: () => ({ timeseries: [] }),
-    breakdown: () => ({ breakdown: [] }),
+    breakdown: () => ({ breakdown: state.breakdownRows }),
     table: () => ({ rows: state.tableRows, effectiveGranularity: 'day' }),
   };
 
@@ -168,11 +169,16 @@ function TableProbe({
 function SuggestionProbe({
   dimension,
   enabled,
+  holder,
 }: {
   dimension: 'feature' | 'model';
   enabled: boolean;
+  holder?: { current: ReturnType<typeof useUsageFilterSuggestions> | undefined };
 }) {
-  useUsageFilterSuggestions(probeScope.current, '7d', dimension, enabled);
+  const result = useUsageFilterSuggestions(probeScope.current, '7d', dimension, enabled);
+  if (holder) {
+    holder.current = result;
+  }
   return null;
 }
 
@@ -240,6 +246,7 @@ beforeEach(() => {
   state.inputs.features = [];
   state.inputs.table = [];
   state.tableRows = [];
+  state.breakdownRows = [];
 });
 
 afterEach(() => {
@@ -481,9 +488,71 @@ describe('useUsageTable', () => {
     await settle();
     expect(holder.current).toMatchObject({ truncated: true });
   });
+
+  it('does not flag a table below the server row cap as truncated', async () => {
+    state.tableRows = Array.from({ length: 9_999 }, (_, index) => ({ index }));
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '90d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({ truncated: false });
+  });
+
+  it('maps an organization scope without org-wide access to self view', async () => {
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: false },
+        range: '7d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.inputs.table).toHaveLength(1);
+    expect(state.inputs.table[0]).toMatchObject({
+      organizationId: 'org-1',
+      viewAs: 'self',
+    });
+    expect(state.coverage.inputs).toEqual([{ organizationId: 'org-1' }]);
+  });
 });
 
 describe('useUsageFilterSuggestions', () => {
+  it('keeps keys referentially stable when breakdown data is unchanged', async () => {
+    state.breakdownRows = [{ key: 'beta' }, { key: '' }, { key: 'alpha' }];
+    const holder = {
+      current: undefined as ReturnType<typeof useUsageFilterSuggestions> | undefined,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(SuggestionProbe, { dimension: 'model', enabled: true, holder })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    const first = holder.current?.keys;
+    expect(first).toEqual(['beta', 'alpha']);
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(SuggestionProbe, { dimension: 'model', enabled: true, holder })
+        )
+      );
+    });
+    expect(holder.current?.keys).toBe(first);
+  });
+
   it('does not fetch breakdown suggestions while the sheet is closed', async () => {
     const { unmount } = await renderWithProviders(
       createElement(SuggestionProbe, { dimension: 'model', enabled: false })

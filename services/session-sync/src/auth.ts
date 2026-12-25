@@ -2,6 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -15,6 +16,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
@@ -112,15 +114,6 @@ const MAX_EXCHANGE_BODY_BYTES = 1024;
 const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
 /** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
 export const AUTH_CLOCK_SKEW_SECONDS = 5;
-
-// A device-bound legacy credential carries the one-hour access lifetime, the
-// 30-day long-term lifetime, or the five-year lifetime minted before the 30-day
-// cap; all require a live device session.
-const LEGACY_DEVICE_LIFETIMES_SECONDS: readonly number[] = [
-  60 * 60,
-  30 * 24 * 60 * 60,
-  157_680_000,
-];
 
 const LEGACY_CLAIMS: Record<string, true> = {
   version: true,
@@ -354,7 +347,9 @@ async function verifyCredential(
     const eligible =
       claims.deviceSessionId === undefined
         ? isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })
-        : LEGACY_DEVICE_LIFETIMES_SECONDS.includes(claims.exp - claims.iat);
+        : LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.some(
+            lifetime => lifetime === claims.exp - claims.iat
+          );
     if (!eligible) return unsupportedCredential('Unsupported legacy credential context');
   }
 
@@ -454,7 +449,7 @@ async function checkAccount(
   if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
     return { denied: invalidCredential() };
   }
-  if (user.blockedReason !== null || user.blockedAt !== null) {
+  if (isBlockedAccount(user)) {
     if (denial !== undefined) denial.code = 'account_blocked';
     return { denied: failure(403, 'account_blocked', 'The account is blocked') };
   }

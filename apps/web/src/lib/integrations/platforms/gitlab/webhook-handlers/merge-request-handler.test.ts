@@ -23,6 +23,24 @@ const mockResolveGitLabCommitStatusRef = jest.fn();
 const mockReadAutomatedReviewAdmission = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 const mockRetryFailedCodeReview = jest.fn();
+const mockCaptureException = jest.fn();
+const afterTasks: Array<Promise<void>> = [];
+const mockRunAfterResponse = jest.fn(
+  (work: () => Promise<void>, onFailure?: (error: unknown) => void) => {
+    afterTasks.push(onFailure ? work().catch(onFailure) : work());
+    return Promise.resolve();
+  }
+);
+
+jest.mock('@/lib/after-response', () => ({
+  runAfterResponse: (work: () => Promise<void>, onFailure?: (error: unknown) => void) =>
+    mockRunAfterResponse(work, onFailure),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual('@sentry/nextjs'),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 
 jest.mock('@/lib/code-reviews/retry-review', () => ({
   retryFailedCodeReview: (...args: unknown[]) => mockRetryFailedCodeReview(...args),
@@ -170,6 +188,7 @@ function platformIntegration(
 
 beforeEach(() => {
   jest.clearAllMocks();
+  afterTasks.length = 0;
   mockGetBotUserId.mockResolvedValue(null);
   mockGetAgentConfigForOwner.mockResolvedValue(null);
   mockCancelActiveCodeReviewsById.mockResolvedValue([]);
@@ -251,8 +270,7 @@ describe('project-bound GitLab webhook reviews', () => {
     target_branch: 'main',
     sha: HEAD_SHA,
   };
-  const claimDelivery = jest.fn().mockResolvedValue(true);
-  const binding = { projectId: 123, integration, instanceUrl, claimDelivery };
+  const binding = { projectId: 123, integration, instanceUrl };
 
   beforeEach(() => {
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
@@ -271,6 +289,52 @@ describe('project-bound GitLab webhook reviews', () => {
         headRef: 'refs/merge-requests/42/head',
       })
     );
+  });
+
+  it('returns 202 without waiting for pending review dispatch', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+    const dispatch = Promise.withResolvers<{
+      dispatched: number;
+      notDispatched: number;
+      activeCount: number;
+    }>();
+    let dispatchSettled = false;
+    void dispatch.promise.then(() => {
+      dispatchSettled = true;
+    });
+    mockTryDispatchPendingReviews.mockReturnValueOnce(dispatch.promise);
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(202);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockRunAfterResponse).toHaveBeenCalledTimes(1);
+    expect(afterTasks).toHaveLength(1);
+    expect(dispatchSettled).toBe(false);
+
+    dispatch.resolve({ dispatched: 0, notDispatched: 1, activeCount: 0 });
+    await Promise.all(afterTasks);
+    expect(dispatchSettled).toBe(true);
+  });
+
+  it('captures a deferred dispatch failure after returning 202', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+    const dispatchError = new Error('dispatch failed');
+    mockTryDispatchPendingReviews.mockRejectedValueOnce(dispatchError);
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
+    expect(mockCaptureException).toHaveBeenCalledWith(dispatchError, {
+      tags: { source: 'merge_request_webhook_dispatch' },
+      extra: {
+        reviewId: 'review-1',
+        project: 'acme/widgets',
+        mrIid: 42,
+        owner: expect.anything(),
+      },
+    });
   });
 
   it.each(['retried', 'already_in_flight'] as const)(
@@ -586,7 +650,6 @@ describe('project-bound GitLab webhook reviews', () => {
 
     await handleMergeRequestCodeReview(payload, row, binding);
 
-    expect(claimDelivery).not.toHaveBeenCalled();
     expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
   });

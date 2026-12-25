@@ -23,29 +23,48 @@ import { getWaitingAsk, recordWaitingAsk, type WaitingAsk } from './waiting-ask'
 /** Wait before a failed bind may be read again, keyed by the ask identity. */
 export const ASK_BIND_RETRY_MS = 30_000;
 
-type AskBindingInput = { kiloSessionId: string; organizationId: string | null };
+type AskBindingInput = {
+  kiloSessionId: string;
+  organizationId: string | null;
+  cloudAgentSessionId?: string | null;
+};
 
-type ReadPermissionId = (input: AskBindingInput) => Promise<string | null>;
+type PermissionBinding = {
+  permissionId: string;
+  cloudAgentSessionId: string;
+};
+
+type ReadPermissionId = (input: AskBindingInput) => Promise<PermissionBinding | null>;
 
 /**
- * The pending permission id for one session, as the control plane projects it.
- * A null answer means nothing is pending: the ask is no longer answerable and
- * is treated like a failed read, because neither can bind.
+ * The pending permission id for one session, as the control plane projects it,
+ * together with the cloud-agent session id it was read for. A null answer means
+ * nothing is pending: the ask is no longer answerable and is treated like a
+ * failed read, because neither can bind.
  *
  * Both modules are required lazily: the trpc client and the native connection
  * lifecycle belong to the app and the headless action process, not to the pure
  * suites that wire this publisher.
  */
-async function readPermissionId(input: AskBindingInput): Promise<string | null> {
+async function readPermissionId(input: AskBindingInput): Promise<PermissionBinding | null> {
+  let session = testModules.session;
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-  const session = require('./cloud-agent-session') as typeof CloudAgentSession;
+  session ??= require('./cloud-agent-session') as typeof CloudAgentSession;
+  let pending = testModules.pending;
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-  const pending = require('./pending-permission') as typeof PendingPermission;
-  const cloudAgentSessionId = await session.resolveCloudAgentSessionId(input.kiloSessionId);
-  return pending.resolveLeadingPendingPermissionId({
+  pending ??= require('./pending-permission') as typeof PendingPermission;
+  const knownCloudAgentSessionId = input.cloudAgentSessionId;
+  const cloudAgentSessionId =
+    knownCloudAgentSessionId !== undefined &&
+    knownCloudAgentSessionId !== null &&
+    knownCloudAgentSessionId.trim().length > 0
+      ? knownCloudAgentSessionId
+      : await session.resolveCloudAgentSessionId(input.kiloSessionId);
+  const permissionId = await pending.resolveLeadingPendingPermissionId({
     cloudAgentSessionId,
     organizationId: input.organizationId,
   });
+  return permissionId === null ? null : { permissionId, cloudAgentSessionId };
 }
 
 /**
@@ -104,7 +123,13 @@ function isCoolingDown(identity: string, now: number): boolean {
 
 const boundListeners = new Set<() => void>();
 
+type AskBindingModules = {
+  session?: Pick<typeof CloudAgentSession, 'resolveCloudAgentSessionId'>;
+  pending?: Pick<typeof PendingPermission, 'resolveLeadingPendingPermissionId'>;
+};
+
 let readForTests: ReadPermissionId | null = null;
+let testModules: AskBindingModules = {};
 let clock: () => number = () => Date.now();
 
 /**
@@ -131,16 +156,17 @@ export function subscribeAskBound(listener: () => void): () => void {
 }
 
 async function bind(ask: WaitingAsk, identity: string): Promise<void> {
-  let permissionId: string | null = null;
+  let binding: PermissionBinding | null = null;
   try {
-    permissionId = await (readForTests ?? readPermissionId)({
+    binding = await (readForTests ?? readPermissionId)({
       kiloSessionId: ask.kiloSessionId,
       organizationId: ask.organizationId,
+      cloudAgentSessionId: ask.cloudAgentSessionId,
     });
   } catch {
-    permissionId = null;
+    binding = null;
   }
-  if (permissionId === null) {
+  if (binding === null) {
     // Unbound, not cleared: the ask still waits, and the next select after the
     // cooldown reads again.
     noteFailedBind(identity, clock());
@@ -151,7 +177,11 @@ async function bind(ask: WaitingAsk, identity: string): Promise<void> {
     // The ask moved on while the read ran: its binding is the older surface's.
     return;
   }
-  recordWaitingAsk({ ...current, boundPermissionId: permissionId });
+  recordWaitingAsk({
+    ...current,
+    boundPermissionId: binding.permissionId,
+    boundCloudAgentSessionId: binding.cloudAgentSessionId,
+  });
   failedBinds.delete(identity);
   notifyBound();
 }
@@ -187,7 +217,16 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
   const current = getWaitingAsk();
   const approvable = ask.status === 'permission' && ask.isCloudAgent;
   if (current !== null && askIdentity(current) === askIdentity(ask)) {
-    recordWaitingAsk({ ...ask, boundPermissionId: current.boundPermissionId });
+    // A heartbeat re-selects the same ask with only `recordedAt` moved. The
+    // store keeps the in-memory record for an unchanged ask and, once the disk
+    // mirror is confirmed in sync, skips the SecureStore write; a failed mirror
+    // stays unknown and is retried here on the next heartbeat. Always calling
+    // it also marks the record as in-process and adopts its live scope context.
+    recordWaitingAsk({
+      ...ask,
+      boundPermissionId: current.boundPermissionId,
+      boundCloudAgentSessionId: current.boundCloudAgentSessionId,
+    });
     // Carrying a binding forward is the whole point of the identity; carrying
     // an absent one forward would leave the ask unbound forever, so the select
     // retries the read, and the cooldown keeps that to one read per window.
@@ -196,7 +235,9 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
     }
     return;
   }
-  recordWaitingAsk(ask);
+  // A different ask identity cannot inherit the previous binding's ids: they
+  // name a request and session the surface no longer shows.
+  recordWaitingAsk({ ...ask, boundPermissionId: null, boundCloudAgentSessionId: null });
   if (approvable) {
     kickBind(ask);
   }
@@ -222,6 +263,11 @@ export async function whenAskBindingSettled(): Promise<void> {
 
 // ── Test-only helpers ──────────────────────────────────────────────────────
 
+/** How many draw listeners are currently subscribed. */
+export function _askBoundListenerCountForTests(): number {
+  return boundListeners.size;
+}
+
 /** Settle every bind still reading, whatever the record names by now. */
 export async function _whenAskBindsSettledForTests(): Promise<void> {
   while (inFlight.size > 0) {
@@ -232,9 +278,12 @@ export async function _whenAskBindsSettledForTests(): Promise<void> {
 
 export function _setAskBindingForTests(deps: {
   read?: ReadPermissionId | null;
+  session?: AskBindingModules['session'];
+  pending?: AskBindingModules['pending'];
   now?: () => number;
 }): void {
   readForTests = deps.read ?? null;
+  testModules = { session: deps.session, pending: deps.pending };
   clock = deps.now ?? (() => Date.now());
 }
 
@@ -243,5 +292,6 @@ export function _resetAskBindingForTests(): void {
   failedBinds.clear();
   boundListeners.clear();
   readForTests = null;
+  testModules = {};
   clock = () => Date.now();
 }

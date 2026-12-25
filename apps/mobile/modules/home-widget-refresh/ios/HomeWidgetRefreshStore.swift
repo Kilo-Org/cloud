@@ -8,6 +8,7 @@ import Darwin
 enum HomeWidgetRefreshStore {
   static let widgetName = "ActiveAgentsWidget"
   static let service = "com.kilocode.home-widget-refresh"
+  static let dpopNoncesKey = "homeWidgetUtsDpopNonces"
   static let group = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String ?? "group.com.kilocode.kiloapp"
   /// Nil when the app group is unusable; `locked` then skips the work instead of trapping.
   static let defaults = UserDefaults(suiteName: group)
@@ -94,30 +95,88 @@ enum HomeWidgetRefreshStore {
     guard status == errSecSuccess else { throw KeychainError(status: status) }
   }
 
-  private static func queueRevocationLocked(_ grant: [String: Any]?) throws {
+  /// Bound on how long a cleared grant's revocation waits for its push-token
+  /// unregister, so a process death mid-sign-out cannot strand the revocation.
+  static let unregisterHoldTTL: Double = 30_000
+
+  private static func queueRevocationLocked(_ grant: [String: Any]?, holdUnregister: Bool = false) throws {
     guard let grant, let id = grant["grantId"] as? String,
           let key = grant["key"] as? String, let token = grant["refreshToken"] as? String else { return }
     var queue = try protectedJSON(revocationQuery) ?? [:]
-    queue[id] = ["key": key, "refreshToken": token]
+    var entry: [String: Any] = ["key": key, "refreshToken": token]
+    if holdUnregister { entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL }
+    queue[id] = entry
     try writeProtected(revocationQuery, queue)
   }
 
-  static func revokeRetired(limit: Int = Int.max) async {
-    guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
-    for (id, grant) in queue.prefix(limit) {
-      guard await HomeWidgetUts.revoke(grant) else { continue }
-      try? locked { _ in
-        guard var remaining = try protectedJSON(revocationQuery) else { return }
-        remaining.removeValue(forKey: id)
-        if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
-        else { try writeProtected(revocationQuery, remaining) }
-      }
+  /// Releases the hold that keeps a cleared grant from being revoked before its
+  /// push-token unregister has completed.
+  static func releaseRevocationHold(_ config: [String: Any]?) {
+    guard let id = HomeWidgetUts.grant(config)?["grantId"] as? String else { return }
+    try? locked { _ in
+      guard var queue = try protectedJSON(revocationQuery),
+            var entry = queue[id] as? [String: Any],
+            entry["heldUntil"] != nil else { return }
+      entry.removeValue(forKey: "heldUntil")
+      queue[id] = entry
+      try writeProtected(revocationQuery, queue)
     }
   }
 
-  /** Whether an undrained revocation is queued; the timeline keeps a retry wake while it is. */
-  static func hasPendingRevocations() -> Bool {
-    let queue = (try? locked { _ in try protectedJSON(revocationQuery) ?? [:] }) ?? nil ?? [:]
+  static let revocationConcurrency = 4
+
+  static func revokeRetired(limit: Int = Int.max) async {
+    guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
+    let now = HomeWidgetUts.now
+    var attempted = 0
+    var batch: [(id: String, grant: [String: Any])] = []
+    for (id, grant) in queue {
+      if attempted >= limit { break }
+      if let heldUntil = grant["heldUntil"] as? Double, heldUntil > now { continue }
+      attempted += 1
+      batch.append((id, grant))
+    }
+    guard !batch.isEmpty else { return }
+    let revoked: [(id: String, token: String)] = await withTaskGroup(of: (id: String, token: String)?.self) { group in
+      var next = 0
+      var active = 0
+      var results: [(id: String, token: String)] = []
+      while next < batch.count || active > 0 {
+        while active < revocationConcurrency && next < batch.count {
+          let (id, grant) = batch[next]
+          next += 1
+          active += 1
+          group.addTask {
+            guard await HomeWidgetUts.revoke(grant) else { return nil }
+            return (id, grant["refreshToken"] as? String ?? "")
+          }
+        }
+        if let result = await group.next() {
+          active -= 1
+          if let result { results.append(result) }
+        }
+      }
+      return results
+    }
+    guard !revoked.isEmpty else { return }
+    try? locked { _ in
+      guard var remaining = try protectedJSON(revocationQuery) else { return }
+      var changed = false
+      for (id, token) in revoked {
+        guard let stored = remaining[id] as? [String: Any],
+              stored["refreshToken"] as? String == token else { continue }
+        remaining.removeValue(forKey: id)
+        changed = true
+      }
+      guard changed else { return }
+      if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
+      else { try writeProtected(revocationQuery, remaining) }
+    }
+  }
+
+  /** Whether an undrained revocation is queued; callers hold the cross-process lock. */
+  private static func hasPendingRevocationsLocked() -> Bool {
+    let queue = (try? protectedJSON(revocationQuery)) ?? nil ?? [:]
     return !queue.isEmpty
   }
 
@@ -247,9 +306,9 @@ enum HomeWidgetRefreshStore {
   }
 
 
-  static func retireLocked(_ defaults: UserDefaults, _ config: [String: Any]?) throws {
+  static func retireLocked(_ defaults: UserDefaults, _ config: [String: Any]?, holdUnregister: Bool = false) throws {
     clearWidgetDataLocked(defaults)
-    try queueRevocationLocked(HomeWidgetUts.grant(config))
+    try queueRevocationLocked(HomeWidgetUts.grant(config), holdUnregister: holdUnregister)
     let status = SecItemDelete(keyQuery as CFDictionary)
     if status != errSecSuccess && status != errSecItemNotFound { throw KeychainError(status: status) }
   }
@@ -263,6 +322,7 @@ enum HomeWidgetRefreshStore {
     for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey] {
       defaults.removeObject(forKey: key)
     }
+    HomeWidgetUts.clearServerNoncesLocked(defaults)
     defaults.synchronize()
   }
   /// Drops the credential and stops background refresh while keeping the
@@ -274,6 +334,7 @@ enum HomeWidgetRefreshStore {
       defaults.removeObject(forKey: "homeWidgetRefreshDelay")
       defaults.removeObject(forKey: "homeWidgetGeneration")
       defaults.removeObject(forKey: "homeWidgetUtsPending")
+      HomeWidgetUts.clearServerNoncesLocked(defaults)
       defaults.synchronize()
     }
     if done == nil { SecItemDelete(keyQuery as CFDictionary) }
@@ -350,74 +411,62 @@ enum HomeWidgetRefreshStore {
   }
 
 
-  /// What the widget's stored credential says about waking, decided under the lock.
-  private enum RefreshCredential {
-    case noConfig
-    case legacy
-    case retiredStaging(String)
-    case child([String: Any])
+  enum TimelinePolicy {
+    case never
+    case after(Date)
   }
 
-  /// The stored child grant can still refresh. When neither its cached access
-  /// token nor its refresh token is usable, the widget keeps the last snapshot
-  /// and stops waking until the app installs a replacement.
-  static func refreshable() -> Bool {
-    // Read, decide and delete run under the cross-process lock: the app writes this credential
-    // from its own process, and a config it installs between an unlocked read and the delete
-    // would be destroyed together with the legacy state it replaced.
-    guard
-      let credential = locked({ _ -> RefreshCredential in
-        guard let config = context() else { return .noConfig }
-        guard let grant = HomeWidgetUts.grant(config) else { return .legacy }
-        if let key = grant["key"] as? String, HomeWidgetUts.isRetiredStagingKey(key) {
-          return .retiredStaging(key)
-        }
-        return .child(grant)
-      })
-    else { return true }
-    switch credential {
-    case .noConfig:
-      return true
-    case .legacy:
-      // A pre-UTS config carries no child grant this build can renew: drop the credential and
-      // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
-      _ = locked { defaults in
-        // Re-checked inside the lock: the app may have installed a config since the decision.
-        if let config = context(), HomeWidgetUts.grant(config) != nil { return }
+  /// Decides the WidgetKit reload policy from one cross-process locked snapshot of
+  /// defaults and Keychain so a timeline evaluation opens the lock and reads the
+  /// credential at most once.
+  static func timelinePolicy(now: Date = Date()) -> TimelinePolicy {
+    var retiredStagingKey: String? = nil
+    let policy = locked { defaults -> TimelinePolicy in
+      // The pending revocation check only runs on branches that would stop waking:
+      // an active grant keeps its wake on the fast path without an extra Keychain read.
+      func deferred() -> TimelinePolicy {
+        hasPendingRevocationsLocked() ? .after(now.addingTimeInterval(900)) : .never
+      }
+      guard let config = context() else { return deferred() }
+      guard let grant = HomeWidgetUts.grant(config) else {
+        // A pre-UTS config carries no child grant this build can renew: drop the credential and
+        // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
         SecItemDelete(keyQuery as CFDictionary)
         defaults.removeObject(forKey: "homeWidgetRefreshAt")
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
         defaults.removeObject(forKey: "homeWidgetGeneration")
         defaults.removeObject(forKey: "homeWidgetUtsPending")
+        HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
+        return deferred()
       }
-      return false
-    case .retiredStaging(let retiredKey):
-      // Retired staging grants cannot dial the removed staging issuer: detach the config and
-      // delete the retired device key so the timeline stops waking on the first wake.
-      var detached = false
-      _ = locked { defaults in
-        guard let config = context(),
-              let grant = HomeWidgetUts.grant(config),
-              grant["key"] as? String == retiredKey else { return }
+      if let key = grant["key"] as? String, HomeWidgetUts.isRetiredStagingKey(key) {
+        // Retired staging grants cannot dial the removed staging issuer: detach the config and
+        // delete the retired device key once the lock is released.
         SecItemDelete(keyQuery as CFDictionary)
         defaults.removeObject(forKey: "homeWidgetRefreshAt")
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
         defaults.removeObject(forKey: "homeWidgetGeneration")
         defaults.removeObject(forKey: "homeWidgetUtsPending")
+        HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
-        detached = true
+        retiredStagingKey = key
+        return deferred()
       }
-      if detached { try? HomeWidgetUts.deleteKey(retiredKey) }
-      return false
-    case .child(let grant):
-      return HomeWidgetUtsPolicy.canRefresh(
+      guard HomeWidgetUtsPolicy.canRefresh(
         accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
         refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
         now: HomeWidgetUts.now,
         renewalMargin: HomeWidgetUts.renewalMargin
-      )
+      ), !defaults.bool(forKey: "homeWidgetFixture") else { return deferred() }
+      let next = defaults.double(forKey: "homeWidgetRefreshAt")
+      let retryDelay = defaults.double(forKey: "homeWidgetRefreshDelay")
+      let timestamp = now.timeIntervalSince1970
+      let wake = Date(timeIntervalSince1970: next / 1000 > timestamp ? max(timestamp + 900, next / 1000) : timestamp + max(900, retryDelay))
+      return .after(wake)
     }
+    if let retiredStagingKey { try? HomeWidgetUts.deleteKey(retiredStagingKey) }
+    return policy ?? .never
   }
 
   static func widgetToken(_ config: [String: Any], _ generation: String) async throws -> String? {
@@ -524,6 +573,7 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
         defaults.removeObject(forKey: "homeWidgetGeneration")
         defaults.removeObject(forKey: "homeWidgetUtsPending")
+        HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         retiredStagingKey = key
         return nil

@@ -18,6 +18,12 @@ const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<{ sessions: ActiveSes
 const attentionKv = vi.hoisted(() => ({
   getItem: vi.fn<() => Promise<string | null>>().mockResolvedValue(null),
   setItem: vi.fn().mockResolvedValue(undefined),
+  listEntryValues: vi
+    .fn<() => Promise<{ k: string; v: string; updatedAt: number }[]>>()
+    .mockResolvedValue([]),
+  setItems: vi.fn().mockResolvedValue(undefined),
+  removeItems: vi.fn().mockResolvedValue(undefined),
+  clearScope: vi.fn().mockResolvedValue(undefined),
 }));
 const routerNavigate = vi.hoisted(() => vi.fn());
 // Mutable so a test can present a different route: the tabs layout reads these
@@ -29,6 +35,10 @@ const segments = vi.hoisted(() => ({
 export { attentionKv, fetchSessions, organization, routerNavigate, segments };
 
 vi.mock('@/lib/persist/encrypted-kv', () => attentionKv);
+vi.mock('@/lib/hooks/use-session-mutations', () => {
+  const renameSession = vi.fn();
+  return { useSessionMutations: () => ({ renameSession }) };
+});
 vi.mock('@/lib/trpc', () => {
   const trpc = {
     activeSessions: {

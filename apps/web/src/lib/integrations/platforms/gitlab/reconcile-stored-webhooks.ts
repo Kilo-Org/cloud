@@ -12,7 +12,12 @@ import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import type { Owner } from '@/lib/integrations/core/types';
 import { deleteProjectWebhook } from './adapter';
 import { mutateGitLabMetadata } from './metadata-mutation';
-import { syncWebhooksForRepositories, type ConfiguredWebhook } from './webhook-sync';
+import {
+  parseConfiguredGitLabWebhooks,
+  parseGitLabWebhookMetadata,
+  syncWebhooksForRepositories,
+  type ConfiguredWebhook,
+} from './webhook-sync';
 
 export type GitLabWebhookSyncSummary = {
   created: number;
@@ -24,17 +29,6 @@ export type GitLabWebhookSyncSummary = {
     operation: 'create' | 'update' | 'delete' | 'sync';
   }>;
 };
-
-function readConfiguredGitLabWebhooks(
-  metadata: Record<string, unknown>
-): Record<string, ConfiguredWebhook> {
-  const configuredWebhooks = metadata.configured_webhooks;
-  return configuredWebhooks !== null &&
-    typeof configuredWebhooks === 'object' &&
-    !Array.isArray(configuredWebhooks)
-    ? (configuredWebhooks as Record<string, ConfiguredWebhook>)
-    : {};
-}
 
 type ReconcileStoredGitLabWebhooksInput = {
   integration: { id: string; metadata: unknown };
@@ -59,23 +53,15 @@ export async function reconcileStoredGitLabWebhooks(
     (repositoryId): repositoryId is number => typeof repositoryId === 'number'
   );
 
-  const metadata =
-    input.integration.metadata !== null && typeof input.integration.metadata === 'object'
-      ? (input.integration.metadata as Record<string, unknown>)
-      : {};
-  const webhookSecret = metadata.webhook_secret;
-  if (typeof webhookSecret !== 'string' || webhookSecret.length === 0) {
+  const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
+    input.integration.metadata
+  );
+  if (!webhookSecret) {
     logExceptInTest('[reconcileStoredGitLabWebhooks] Setup skipped', {
       reason: 'missing_webhook_secret',
     });
     return null;
   }
-
-  const instanceUrl =
-    typeof metadata.gitlab_instance_url === 'string'
-      ? metadata.gitlab_instance_url
-      : 'https://gitlab.com';
-  const configuredWebhooks = readConfiguredGitLabWebhooks(metadata);
 
   try {
     const accessToken = await getValidGitLabToken(input.integration, {
@@ -163,11 +149,9 @@ export async function removeManagedGitLabWebhooks(
     return { deletedProjectIds: [], failedProjectIds: [] };
   }
 
-  const metadata =
-    input.integration.metadata !== null && typeof input.integration.metadata === 'object'
-      ? (input.integration.metadata as Record<string, unknown>)
-      : {};
-  const configuredWebhooks = readConfiguredGitLabWebhooks(metadata);
+  const { configuredWebhooks, instanceUrl } = parseGitLabWebhookMetadata(
+    input.integration.metadata
+  );
 
   const targets: Array<{ projectId: number; hookId: number }> = [];
   for (const projectId of new Set(input.projectIds)) {
@@ -197,11 +181,6 @@ export async function removeManagedGitLabWebhooks(
       };
     }
   }
-
-  const instanceUrl =
-    typeof metadata.gitlab_instance_url === 'string'
-      ? metadata.gitlab_instance_url
-      : 'https://gitlab.com';
 
   let accessToken: string;
   try {
@@ -283,18 +262,12 @@ async function restoreDeletedGitLabWebhooks(input: {
   const uniqueProjectIds = [...new Set(input.projectIds)];
   if (uniqueProjectIds.length === 0) return;
 
-  const metadata =
-    input.integration.metadata !== null && typeof input.integration.metadata === 'object'
-      ? (input.integration.metadata as Record<string, unknown>)
-      : {};
-  const webhookSecret = metadata.webhook_secret;
-  if (typeof webhookSecret !== 'string' || webhookSecret.length === 0) return;
-
-  const instanceUrl =
-    typeof metadata.gitlab_instance_url === 'string'
-      ? metadata.gitlab_instance_url
-      : 'https://gitlab.com';
-  const existingWebhooks = readConfiguredGitLabWebhooks(metadata);
+  const {
+    webhookSecret,
+    instanceUrl,
+    configuredWebhooks: existingWebhooks,
+  } = parseGitLabWebhookMetadata(input.integration.metadata);
+  if (!webhookSecret) return;
 
   // Pass only the affected project IDs as both current and previous selection and scoped
   // existing map: syncWebhooksForRepositories can then ONLY create/update these hooks and can
@@ -328,7 +301,7 @@ async function restoreDeletedGitLabWebhooks(input: {
   // Merge only the restored project keys under the integration metadata lock so unrelated
   // hooks recorded concurrently are never overwritten or dropped.
   await mutateGitLabMetadata(input.integration.id, currentMetadata => {
-    const currentWebhooks = readConfiguredGitLabWebhooks(currentMetadata);
+    const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
     return {
       set: {
         configured_webhooks: {

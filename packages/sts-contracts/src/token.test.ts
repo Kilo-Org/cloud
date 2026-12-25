@@ -30,6 +30,7 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_ROUTES,
   STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
   STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
@@ -52,6 +53,7 @@ import {
   STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  STS_SESSION_INGEST_USER_DATA_EXPORT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
@@ -89,6 +91,7 @@ import {
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
   USAGE_INGEST_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
@@ -449,6 +452,7 @@ describe('STS scope registry', () => {
           'session-ingest:session-rename.notify',
           'session-ingest:workspace-updates.notify',
           'session-ingest:security-analysis.result.read',
+          'session-ingest:user-data-export.read',
           'session-ingest:rpc.cloud-agent',
         ],
       },
@@ -702,6 +706,11 @@ describe('STS scope registry', () => {
       'session-ingest:security-analysis.result.read',
       'session-ingest',
       STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+    ],
+    [
+      'session-ingest:user-data-export.read',
+      'session-ingest',
+      STS_SESSION_INGEST_USER_DATA_EXPORT_READ,
     ],
     [
       'security-auto-analysis:internal.call',
@@ -1062,5 +1071,19 @@ describe('production origins', () => {
     expect(origin.protocol).toBe('https:');
     expect(origin.origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
     expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe('https://usage-ingest.engineering-e11.workers.dev');
+  });
+
+  it('names the session-sync production origin', () => {
+    const origin = new URL(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+  });
+
+  it('names the git-token-service production origin', () => {
+    const origin = new URL(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
   });
 });

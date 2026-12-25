@@ -464,7 +464,10 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
   }
 
   function start(trigger: CaptureTrigger): Promise<RefreshWorktreeChangesOutput> {
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      pending = trigger;
+      return inFlight;
+    }
     inFlight = Promise.resolve().then(async () => {
       try {
         let next = trigger;
@@ -484,9 +487,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
 
   function schedule(context: WorktreeChangesContext): void {
     if (suppressed || preparing) return;
-    const trigger = { generation, context };
-    if (inFlight) pending = trigger;
-    deps.waitUntil(start(trigger));
+    deps.waitUntil(start({ generation, context }));
   }
 
   function invalidate(): void {

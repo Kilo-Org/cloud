@@ -56,7 +56,19 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
+  listOldestKeys: vi.fn(
+    async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
+  ),
+  listBlankStringCandidates: vi.fn(
+    async (
+      _scope: string,
+      _after: { k: string; updatedAt: number } | null,
+      _limit: number
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  ),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -143,11 +155,42 @@ function armDraftStorage(): void {
   kvMock.removeItem.mockImplementation(async (scope, k) => {
     kvStore.delete(storageKey(scope, k));
   });
-  kvMock.listEntries.mockImplementation(async scope =>
+  kvMock.removeItems.mockImplementation(async (scope, keys) => {
+    for (const key of keys) {
+      kvStore.delete(storageKey(scope, key));
+    }
+  });
+  const rowsForScope = (scope: string) =>
     [...kvStore.values()]
       .filter(entry => entry.scope === scope)
-      .toSorted((a, b) => a.updatedAt - b.updatedAt)
+      .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
+  kvMock.listEntries.mockImplementation(async scope =>
+    rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
+  kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
+    rowsForScope(scope)
+      .slice(0, limit)
       .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
+    rowsForScope(scope)
+      .filter(entry => {
+        try {
+          const parsed: unknown = JSON.parse(entry.v);
+          return typeof parsed === 'string' && !/[!-~]/.test(parsed);
+        } catch {
+          return false;
+        }
+      })
+      .filter(
+        entry =>
+          after === null ||
+          entry.updatedAt > after.updatedAt ||
+          (entry.updatedAt === after.updatedAt && entry.k > after.k)
+      )
+      .slice(0, limit)
+      .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
   );
 }
 
@@ -459,6 +502,35 @@ describe('share payload durable persistence', () => {
     __resetSharePayloadStoreForTests();
     vi.clearAllMocks();
     armDraftStorage();
+  });
+
+  it('put persists a single draft write and scope count', async () => {
+    setSharePersistUserId('u1');
+    putSharePayload({ text: 'once', files: [], failedFiles: [] });
+    await drainAsync();
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.countEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('put with eviction persists a single draft write and scope count', async () => {
+    for (let i = 0; i < SHARE_PAYLOAD_MAX_ENTRIES; i += 1) {
+      putSharePayload({ text: `seed-${i}`, files: [], failedFiles: [] });
+    }
+    await drainAsync();
+    vi.clearAllMocks();
+    setSharePersistUserId('u1');
+    putSharePayload({ text: 'overflow', files: [], failedFiles: [] });
+    await drainAsync();
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.countEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('restore persists a single draft write and scope count', async () => {
+    setSharePersistUserId('u1');
+    restoreSharePayload('restored-id', { text: 'restored', files: [], failedFiles: [] }, 'u1');
+    await drainAsync();
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.countEntries).toHaveBeenCalledTimes(1);
   });
 
   it('put then restore fills peek', async () => {
@@ -962,6 +1034,25 @@ describe('share payload account boundary', () => {
     }
   });
 
+  it('stops filling the store when an account boundary crosses during the read', async () => {
+    setSharePersistUserId('userA');
+    saveDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, {
+      order: ['a-id'],
+      entries: { 'a-id': { text: 'draft-a', files: [], failedFiles: [] } },
+    });
+    await flushDraft('userA', SHARE_PAYLOADS_DRAFT_KEY);
+    __resetSharePayloadStoreForTests();
+    setSharePersistUserId('userA');
+
+    // The restore suspends on the draft read; the boundary runs before the
+    // hook's account prop changes, so the persist scope still names userA.
+    const restore = restoreSharePayloads('userA');
+    clearAccountStagedSharePayloads();
+    await restore;
+
+    expect(peekSharePayload('a-id')).toBeNull();
+  });
+
   it('stops filling the store when the account changes during the read', async () => {
     setSharePersistUserId('userA');
     saveDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, {
@@ -1099,11 +1190,42 @@ describe('pending share id draft helpers', () => {
     kvMock.removeItem.mockImplementation(async (scope, k) => {
       kvStore.delete(storageKey(scope, k));
     });
-    kvMock.listEntries.mockImplementation(async scope =>
+    kvMock.removeItems.mockImplementation(async (scope, keys) => {
+      for (const key of keys) {
+        kvStore.delete(storageKey(scope, key));
+      }
+    });
+    const rowsForScope = (scope: string) =>
       [...kvStore.values()]
         .filter(entry => entry.scope === scope)
-        .toSorted((a, b) => a.updatedAt - b.updatedAt)
+        .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
+    kvMock.listEntries.mockImplementation(async scope =>
+      rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+    );
+    kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
+    kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
+      rowsForScope(scope)
+        .slice(0, limit)
         .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+    );
+    kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
+      rowsForScope(scope)
+        .filter(entry => {
+          try {
+            const parsed: unknown = JSON.parse(entry.v);
+            return typeof parsed === 'string' && !/[!-~]/.test(parsed);
+          } catch {
+            return false;
+          }
+        })
+        .filter(
+          entry =>
+            after === null ||
+            entry.updatedAt > after.updatedAt ||
+            (entry.updatedAt === after.updatedAt && entry.k > after.k)
+        )
+        .slice(0, limit)
+        .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
     );
   });
 

@@ -25,7 +25,7 @@ import { SurveyCredits } from '@/components/SurveyCredits';
 import { RedeemPromoCode } from '@/components/profile/RedeemPromoCode';
 import { AutoTopUpToggle } from '@/components/payment/AutoTopUpToggle';
 import { SupportCard } from '@/components/support/SupportCard';
-import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
+import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { PageLayout } from '@/components/PageLayout';
 import { ProfileOrganizationsSection } from '@/components/profile/ProfileOrganizationsSection';
 import { ProfileKiloPassSection } from '@/components/profile/ProfileKiloPassSection';
@@ -49,6 +49,7 @@ import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { rootRouter } from '@/routers/root-router';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
@@ -107,6 +108,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const devicesQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const prefetchDeadlineAt = Date.now() + KILO_PASS_PREFETCH_TIMEOUT_MS;
   let prefetchTimedOut = false;
   let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,26 +121,36 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
       }, KILO_PASS_PREFETCH_TIMEOUT_MS);
     }),
   ]).finally(() => clearTimeout(prefetchTimer));
+  const sessionRefPromise = getCredentialCardReference(user.id, auth);
+  const devicesPrefetch = sessionRefPromise.then(sessionRef =>
+    prefetchSignedInDevices(devicesQueryClient, {
+      userId: user.id,
+      auth,
+      sessionRef,
+      cookieHeader: requestHeaders.get('cookie'),
+    })
+  );
 
   const [
-    sessionRef,
     sandboxAccess,
     legacyKiloToken,
     paymentsSummary,
     oauthDisplayNames,
     orgs,
     contributorChampionBadge,
+    sessionRef,
   ] = await Promise.all([
-    getCredentialCardReference(user.id, auth),
     getSandboxCredentialAccess(user.id),
     // D54: released clients still read the legacy profile key, and a user needs self-service reset
     // to invalidate one that leaked. It stays available beside the UTS credential card.
     generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     summarizeUserPayments(user.id),
     getOAuthDisplayNames(user.id),
-    getUserOrganizationsWithSeats(user.id),
+    getRequestUserOrganizationsWithSeats(user.id),
     getContributorChampionProfileBadgeForUser({ userId: user.id }),
+    sessionRefPromise,
     kiloPassPrefetch,
+    devicesPrefetch,
   ]);
   const githubOAuthDisplayName = oauthDisplayNames.get('github') ?? null;
   const hasPaid = paymentsSummary.payments_count > 0;
@@ -241,15 +253,17 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         sandboxAccess={sandboxAccess}
       />
 
-      <SignedInDevicesCard
-        key={`devices-${sessionRef ?? 'sign-in'}`}
-        sessionRef={sessionRef}
-        canSignIn={servesUtsBrowserSignIn()}
-        organizations={orgs.map(org => ({
-          id: org.organizationId,
-          name: org.organizationName,
-        }))}
-      />
+      <HydrationBoundary state={dehydrate(devicesQueryClient)}>
+        <SignedInDevicesCard
+          key={`devices-${sessionRef ?? 'sign-in'}`}
+          sessionRef={sessionRef}
+          canSignIn={servesUtsBrowserSignIn()}
+          organizations={orgs.map(org => ({
+            id: org.organizationId,
+            name: org.organizationName,
+          }))}
+        />
+      </HydrationBoundary>
 
       {!user.personal_account_disabled && (
         <Card id="delete-account" className="w-full rounded-xl border-destructive/40 shadow">

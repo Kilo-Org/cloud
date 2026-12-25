@@ -1,4 +1,5 @@
 import {
+  TOKEN_CLOCK_SKEW_SECONDS,
   isVercelCustomEnvironment,
   isVercelExchangedFunctionToken,
   type CallerDeniedReason,
@@ -270,7 +271,6 @@ export type VerifyOutcome =
 const ALGORITHMS = ['RS256', 'ES256', 'EdDSA'];
 /** Maximum lifetime of a cached OIDC discovery document before re-discovering `jwks_uri`. */
 const DISCOVERY_JWKS_CACHE_MS = 60 * 60 * 1000;
-const CLOCK_TOLERANCE_SECONDS = 60;
 
 /** Google requires `exp > now`; the other providers keep the verifier's clock tolerance. */
 export function attestationExpired(
@@ -278,7 +278,7 @@ export function attestationExpired(
   attestationExp: number,
   nowSeconds: number
 ): boolean {
-  return nowSeconds >= attestationExp + (provider === 'gcp' ? 0 : CLOCK_TOLERANCE_SECONDS);
+  return nowSeconds >= attestationExp + (provider === 'gcp' ? 0 : TOKEN_CLOCK_SKEW_SECONDS);
 }
 // Leave room for the 5 s signer hop inside the HTTP client's 10 s request timeout.
 const VERCEL_JWKS_BUDGET_MS = 4_000;
@@ -1133,7 +1133,7 @@ export class IdentityVerifier {
       issuer,
       ...(provider === 'gcp' ? {} : { audience: this.options.audience }),
       algorithms: ALGORITHMS,
-      clockTolerance: CLOCK_TOLERANCE_SECONDS,
+      clockTolerance: TOKEN_CLOCK_SKEW_SECONDS,
     };
     try {
       return (await jwtVerify(token, entry.resolver, options)).payload;
@@ -1222,7 +1222,7 @@ export class IdentityVerifier {
       return { status: 'denied', reason: 'identity_rejected' };
     }
     const now = Math.floor(Date.now() / 1000);
-    if (iat > now + CLOCK_TOLERANCE_SECONDS) {
+    if (iat > now + TOKEN_CLOCK_SKEW_SECONDS) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
     // RFC 8725 §3.9 / RFC 10070: every workload provider binds to this STS issuer as a single

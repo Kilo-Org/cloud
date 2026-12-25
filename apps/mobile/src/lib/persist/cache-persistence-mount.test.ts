@@ -17,14 +17,26 @@ import { readCacheScope } from './cache-scope';
 import { queryClient } from '@/lib/query-client';
 import {
   clearCacheScopeForSignOut,
+  COLD_START_HINT_TIMEOUT_MS,
   createReadCachePersister,
   resetReadCacheForTests,
   restorePersistedCacheOnColdStart,
   shouldPersistReadCacheQuery,
+  takeOverColdStartHint,
   takeOverColdStartRestore,
 } from './read-cache';
+import { type CachedToolSummaryTranslation } from './tool-summary-translation-cache';
 import { GET_ME_QUERY_KEY, makePersistedClient } from './test-fixtures';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
+import {
+  clearToolSummaryTranslationMemory,
+  ensureTranslation,
+  getTranslation,
+  resetToolSummaryTranslationRuntimeForTests,
+  setConfig,
+} from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+
+const TRANSLATION_MODEL = { id: 'kilo-auto/small', name: 'Auto Small' };
 
 type Identity = {
   userId: string | undefined;
@@ -43,13 +55,19 @@ const authMock = vi.hoisted<{ value: { authEpoch: number; isSigningOut: boolean 
 const persistQueryClientSubscribeMock = vi.hoisted(() =>
   vi.fn<(options: PersistedQueryClientSaveOptions) => () => void>()
 );
-const persistQueryClientRestoreMock = vi.hoisted(() => vi.fn(async () => undefined));
+const persistQueryClientRestoreMock = vi.hoisted(() =>
+  vi.fn(async (_options: { persister: { restoreClient: () => Promise<unknown> } }) => undefined)
+);
 const unsubscribeMock = vi.hoisted(() => vi.fn<() => void>());
 
 const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (): Promise<string | null> => null),
   setItem: vi.fn(async (): Promise<void> => undefined),
   removeItem: vi.fn(async (): Promise<void> => undefined),
+  getItems: vi.fn(async (): Promise<Map<string, string>> => new Map()),
+  setItems: vi.fn(async (): Promise<void> => undefined),
+  removeItems: vi.fn(async (): Promise<void> => undefined),
+  listEntries: vi.fn(async (): Promise<{ k: string; updatedAt: number }[]> => []),
   clearScope: vi.fn(async (): Promise<void> => undefined),
   clearScopePrefix: vi.fn(async (): Promise<void> => undefined),
 }));
@@ -60,20 +78,33 @@ const secureStoreMock = vi.hoisted(() => ({
   deleteItemAsync: vi.fn(async (): Promise<void> => undefined),
 }));
 
-// Hoisted so the account-switch test can assert the offline translation cache
-// is dropped beside the read-cache scope without loading the native KV chain.
+// Hoisted so the account-switch tests can assert the offline translation cache
+// reads, writes, and clears without loading the native KV chain.
 const toolSummaryTranslationCacheMock = vi.hoisted(() => ({
   clearToolSummaryTranslationsForSignOut: vi.fn(async (): Promise<void> => undefined),
+  readToolSummaryTranslations: vi.fn(async (): Promise<CachedToolSummaryTranslation[]> => []),
+  writeToolSummaryTranslations: vi.fn(async (): Promise<void> => undefined),
 }));
 
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   clearToolSummaryTranslationsForSignOut:
     toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut,
+  readToolSummaryTranslations: toolSummaryTranslationCacheMock.readToolSummaryTranslations,
+  writeToolSummaryTranslations: toolSummaryTranslationCacheMock.writeToolSummaryTranslations,
 }));
 
-// Hoisted so the account-switch test can assert the runtime reset settles the
-// writes it dispatched before the disk scope clear, without loading the
-// transcript graph.
+const requestToolSummaryTranslationsMock = vi.hoisted(() =>
+  vi.fn(async ({ texts, targetLanguage }: { texts: readonly string[]; targetLanguage: string }) =>
+    texts.map(text => `${targetLanguage}:${text}`)
+  )
+);
+
+vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
+  requestToolSummaryTranslations: requestToolSummaryTranslationsMock,
+}));
+
+// Hoisted so the account-switch tests can gate the runtime reset while
+// exercising the real cleanup barrier, hydration, and persistence runtime.
 const toolSummaryTranslationRuntimeMock = vi.hoisted(() => ({
   clearToolSummaryTranslationMemoryForSignOut: vi.fn(async (): Promise<void> => undefined),
 }));
@@ -99,6 +130,10 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: kvMock.getItem,
   setItem: kvMock.setItem,
   removeItem: kvMock.removeItem,
+  getItems: kvMock.getItems,
+  setItems: kvMock.setItems,
+  removeItems: kvMock.removeItems,
+  listEntries: kvMock.listEntries,
   clearScope: kvMock.clearScope,
   clearScopePrefix: kvMock.clearScopePrefix,
 }));
@@ -113,11 +148,16 @@ vi.mock('expo-secure-store', () => secureStoreMock);
 beforeEach(() => {
   vi.clearAllMocks();
   resetReadCacheForTests();
+  resetToolSummaryTranslationRuntimeForTests();
   identityMock.value = { userId: undefined, isLoading: true, isError: false };
   authMock.value = { authEpoch: 0, isSigningOut: false };
   kvMock.getItem.mockResolvedValue(null);
   kvMock.setItem.mockResolvedValue(undefined);
   kvMock.removeItem.mockResolvedValue(undefined);
+  kvMock.getItems.mockResolvedValue(new Map());
+  kvMock.setItems.mockResolvedValue(undefined);
+  kvMock.removeItems.mockResolvedValue(undefined);
+  kvMock.listEntries.mockResolvedValue([]);
   kvMock.clearScope.mockResolvedValue(undefined);
   kvMock.clearScopePrefix.mockResolvedValue(undefined);
   secureStoreMock.getItemAsync.mockResolvedValue(null);
@@ -125,6 +165,15 @@ beforeEach(() => {
   secureStoreMock.deleteItemAsync.mockResolvedValue(undefined);
   toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockResolvedValue(
     undefined
+  );
+  toolSummaryTranslationCacheMock.readToolSummaryTranslations.mockResolvedValue([]);
+  toolSummaryTranslationCacheMock.writeToolSummaryTranslations.mockResolvedValue(undefined);
+  toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockResolvedValue(
+    undefined
+  );
+  requestToolSummaryTranslationsMock.mockImplementation(
+    async ({ texts, targetLanguage }: { texts: readonly string[]; targetLanguage: string }) =>
+      texts.map(text => `${targetLanguage}:${text}`)
   );
   persistQueryClientSubscribeMock.mockReturnValue(unsubscribeMock);
   persistQueryClientRestoreMock.mockResolvedValue(undefined);
@@ -403,6 +452,710 @@ describe('CachePersistenceMount', () => {
     ).toHaveBeenCalledTimes(1);
   });
 
+  it('regression: waits for queued direct-switch cleanup and drops a cancelled account', async () => {
+    identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+    const renderer = mount();
+    await flushMicrotasks();
+    secureStoreMock.setItemAsync.mockClear();
+    persistQueryClientSubscribeMock.mockClear();
+
+    const firstMemoryGate = Promise.withResolvers<undefined>();
+    const firstDiskClearGate = Promise.withResolvers<undefined>();
+    const secondDiskClearGate = Promise.withResolvers<undefined>();
+    toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockReturnValueOnce(
+      firstMemoryGate.promise
+    );
+    toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+      .mockReturnValueOnce(firstDiskClearGate.promise)
+      .mockReturnValueOnce(secondDiskClearGate.promise);
+
+    // First direct switch: cleanup for u1 is held open on its memory drain, so
+    // u2 must not write its identity hint or subscribe its persister yet.
+    identityMock.value = { userId: 'u2', isLoading: false, isError: false };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    // Switch again before cleanup settles: u2 is cancelled and must never
+    // publish its hint or persister, while the active u1 waits for both queued
+    // cleanups. The second switch resets translation memory synchronously even
+    // though its disk cleanup queues behind the held first cleanup.
+    identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).toHaveBeenCalledTimes(2);
+
+    // Releasing the first memory drain starts the first disk clear; publication
+    // must remain blocked while the first disk clear is still in flight.
+    firstMemoryGate.resolve(undefined);
+    await flushMicrotasks();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    // Releasing the first disk clear starts the second queued disk clear;
+    // publication must stay blocked until the second queued disk clear settles.
+    firstDiskClearGate.resolve(undefined);
+    await flushMicrotasks();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(2);
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    secondDiskClearGate.resolve(undefined);
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u1');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).toHaveBeenCalledTimes(2);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('regression: blocks publication and defers new translations through the mount barrier while disk cleanup is in flight', async () => {
+    identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+    const renderer = mount();
+    await flushMicrotasks();
+    secureStoreMock.setItemAsync.mockClear();
+    persistQueryClientSubscribeMock.mockClear();
+
+    const memoryGate = Promise.withResolvers<undefined>();
+    const diskClearGate = Promise.withResolvers<undefined>();
+    toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockImplementationOnce(
+      async () => {
+        clearToolSummaryTranslationMemory();
+        await memoryGate.promise;
+      }
+    );
+    toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockReturnValueOnce(
+      diskClearGate.promise
+    );
+
+    identityMock.value = { userId: 'u2', isLoading: false, isError: false };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).not.toHaveBeenCalled();
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    // Release the memory drain, keeping the disk clear gated independently.
+    memoryGate.resolve(undefined);
+    await flushMicrotasks();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    // A translation remembered for u2 while the disk clear is still open must
+    // serve immediately from memory yet defer persisting until the mount-owned
+    // barrier releases after the disk clear settles.
+    ensureTranslation({
+      itemId: 'part-u2',
+      text: 'Ran unit tests',
+      language: 'de',
+      model: TRANSLATION_MODEL,
+    });
+    await vi.waitFor(() => {
+      expect(getTranslation('part-u2', 'Ran unit tests', 'de', TRANSLATION_MODEL.id)).toBe(
+        'de:Ran unit tests'
+      );
+    });
+    expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslations).not.toHaveBeenCalled();
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    diskClearGate.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslations).toHaveBeenCalledTimes(1);
+    });
+    await flushMicrotasks();
+
+    expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslations).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          itemId: 'part-u2',
+          text: 'Ran unit tests',
+          translation: 'de:Ran unit tests',
+        }),
+      ],
+      expect.any(Number)
+    );
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('regression: a held metadata write does not block persister subscription on mount or after cleanup', async () => {
+    const firstWriteGate = Promise.withResolvers<undefined>();
+    const cleanupGate = Promise.withResolvers<undefined>();
+    const secondWriteGate = Promise.withResolvers<undefined>();
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      secureStoreMock.setItemAsync.mockReturnValueOnce(firstWriteGate.promise);
+
+      // Ordinary mount: a slow or hung SecureStore hint write must not delay
+      // subscribing the read-cache persister.
+      identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+      renderer = mount();
+      await flushMicrotasks();
+
+      expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u1');
+      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+
+      // Release the first write so the per-key metadata save chain is ready for
+      // the next account's write.
+      firstWriteGate.resolve(undefined);
+      await flushMicrotasks();
+
+      // Direct switch: subscription still waits for cleanup, then subscribes
+      // immediately once cleanup settles even when the new hint write is held
+      // open.
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockReturnValueOnce(
+        cleanupGate.promise
+      );
+      secureStoreMock.setItemAsync.mockReturnValueOnce(secondWriteGate.promise);
+
+      identityMock.value = { userId: 'u2', isLoading: false, isError: false };
+      act(() => {
+        renderer?.update(createElement(CachePersistenceMount));
+      });
+      await flushMicrotasks();
+      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+
+      cleanupGate.resolve(undefined);
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(2);
+    } finally {
+      firstWriteGate.resolve(undefined);
+      cleanupGate.resolve(undefined);
+      secondWriteGate.resolve(undefined);
+      await flushMicrotasks();
+      if (renderer) {
+        const mounted = renderer;
+        act(() => {
+          mounted.unmount();
+        });
+      }
+    }
+  });
+
+  it('regression: remounting as another user clears the previous account scope and translations', async () => {
+    identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+    const first = mount();
+    await flushMicrotasks();
+    act(() => {
+      first.unmount();
+    });
+
+    identityMock.value = { userId: 'u2', isLoading: false, isError: false };
+    const second = mount();
+    await flushMicrotasks();
+
+    expect(kvMock.clearScopePrefix).toHaveBeenCalledWith('cache:u1:');
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(2);
+    act(() => {
+      second.unmount();
+    });
+  });
+
+  it('regression: sign-out cleanup prevents a redundant late clear for the next account', async () => {
+    identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+    const renderer = mount();
+    await flushMicrotasks();
+
+    authMock.value = { authEpoch: 1, isSigningOut: true };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+    await clearCacheScopeForSignOut('u1');
+
+    kvMock.clearScopePrefix.mockClear();
+    toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockClear();
+    toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockClear();
+
+    identityMock.value = { userId: 'u2', isLoading: false, isError: false };
+    authMock.value = { authEpoch: 2, isSigningOut: false };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+
+    expect(kvMock.clearScopePrefix).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(2);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('regression: sign-out cleanup drops a completed cold-start restore so the next account is not re-cleared', async () => {
+    secureStoreMock.getItemAsync.mockResolvedValue('user-a');
+    await restorePersistedCacheOnColdStart(queryClient);
+
+    await clearCacheScopeForSignOut('user-a');
+    secureStoreMock.setItemAsync.mockClear();
+    persistQueryClientSubscribeMock.mockClear();
+    kvMock.clearScopePrefix.mockClear();
+    kvMock.clearScope.mockClear();
+    toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockClear();
+    toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockClear();
+
+    const clearSpy = vi.spyOn(queryClient, 'clear');
+    identityMock.value = { userId: 'user-b', isLoading: false, isError: false };
+    authMock.value = { authEpoch: 2, isSigningOut: false };
+    const renderer = mount();
+    await flushMicrotasks();
+
+    // The departing account's completed restore was already cleaned up by
+    // sign-out: mounting the incoming account must not treat that stale scope
+    // as a mismatch, clear its live query cache, or wipe its fresh translations.
+    expect(takeOverColdStartRestore()).toBeNull();
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(kvMock.clearScopePrefix).not.toHaveBeenCalled();
+    expect(kvMock.clearScope).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).not.toHaveBeenCalled();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+
+    clearSpy.mockRestore();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('regression: revisiting an account does not lose its tracking to a stale cleanup', async () => {
+    identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+    const renderer = mount();
+    await flushMicrotasks();
+
+    const clearGate = Promise.withResolvers<undefined>();
+    kvMock.clearScopePrefix.mockImplementationOnce(async () => {
+      await clearGate.promise;
+    });
+
+    identityMock.value = { userId: 'u2', isLoading: false, isError: false };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+
+    identityMock.value = { userId: 'u1', isLoading: false, isError: false };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+
+    clearGate.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(2);
+    });
+
+    kvMock.clearScopePrefix.mockClear();
+    toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockClear();
+
+    identityMock.value = { userId: 'u3', isLoading: false, isError: false };
+    act(() => {
+      renderer.update(createElement(CachePersistenceMount));
+    });
+    await flushMicrotasks();
+
+    expect(kvMock.clearScopePrefix).toHaveBeenCalledWith('cache:u1:');
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('regression: cold-start mismatch clears translations before publishing the authoritative account', async () => {
+    secureStoreMock.getItemAsync.mockResolvedValue('user-a');
+    await restorePersistedCacheOnColdStart(queryClient);
+    secureStoreMock.setItemAsync.mockClear();
+    persistQueryClientSubscribeMock.mockClear();
+
+    const gate = Promise.withResolvers<undefined>();
+    toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockReturnValueOnce(
+      gate.promise
+    );
+
+    identityMock.value = { userId: 'user-b', isLoading: false, isError: false };
+    const renderer = mount();
+    await flushMicrotasks();
+
+    expect(kvMock.clearScopePrefix).toHaveBeenCalledWith('cache:user-a:');
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).not.toHaveBeenCalled();
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    gate.resolve(undefined);
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+    queryClient.clear();
+  });
+
+  it('regression: cold-start restore taken over mid-read still clears the hint account', async () => {
+    secureStoreMock.getItemAsync.mockResolvedValue('user-a');
+    // Drive the restore into its persisted-blob read, then hold that read open
+    // while the authoritative identity takes over the mount.
+    persistQueryClientRestoreMock.mockImplementationOnce(async ({ persister }) => {
+      await persister.restoreClient();
+    });
+    const kvRead = Promise.withResolvers<string | null>();
+    kvMock.getItem.mockImplementationOnce(() => kvRead.promise);
+    const restore = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(kvMock.getItem).toHaveBeenCalled();
+    });
+
+    const gate = Promise.withResolvers<undefined>();
+    toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockReturnValueOnce(
+      gate.promise
+    );
+
+    identityMock.value = { userId: 'user-b', isLoading: false, isError: false };
+    const renderer = mount();
+    await flushMicrotasks();
+
+    expect(kvMock.clearScopePrefix).toHaveBeenCalledWith('cache:user-a:');
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    gate.resolve(undefined);
+    kvRead.resolve(null);
+    await restore;
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('regression: cold-start takeover while getItemAsync is pending resolves ownership before hydration or publication', async () => {
+    const accountA = '00000000-0000-4000-8000-000000000001';
+    const accountB = '00000000-0000-4000-8000-000000000002';
+    toolSummaryTranslationCacheMock.readToolSummaryTranslations.mockResolvedValue([
+      {
+        itemId: 'part-a',
+        language: 'de',
+        modelId: TRANSLATION_MODEL.id,
+        text: 'Account A summary',
+        translation: 'Konto A',
+        storedAt: Date.now(),
+      },
+    ]);
+
+    const hintReadGate = Promise.withResolvers<string | null>();
+    secureStoreMock.getItemAsync.mockReturnValueOnce(hintReadGate.promise);
+    const restore = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(secureStoreMock.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    });
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+
+    const diskClearGate = Promise.withResolvers<undefined>();
+    toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockImplementationOnce(
+      async () => {
+        clearToolSummaryTranslationMemory();
+      }
+    );
+    toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockReturnValueOnce(
+      diskClearGate.promise
+    );
+
+    identityMock.value = { userId: accountB, isLoading: false, isError: false };
+    const renderer = mount();
+    // Attempt to hydrate the shared translation cache while getItemAsync is
+    // still pending: ownership is unresolved, so hydration and publication must
+    // both stay blocked.
+    setConfig({ enabled: true, model: TRANSLATION_MODEL });
+    await flushMicrotasks();
+
+    expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).not.toHaveBeenCalled();
+    expect(
+      getTranslation('part-a', 'Account A summary', 'de', TRANSLATION_MODEL.id)
+    ).toBeUndefined();
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    // Resolving getItemAsync to Account A discovers the mismatch and starts
+    // cleanup while still holding hydration and publication behind the clear.
+    hintReadGate.resolve(accountA);
+    await restore;
+    await flushMicrotasks();
+
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(kvMock.clearScopePrefix).toHaveBeenCalledWith(`cache:${accountA}:`);
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).toHaveBeenCalledTimes(1);
+    expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).not.toHaveBeenCalled();
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    diskClearGate.resolve(undefined);
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).not.toHaveBeenCalled();
+    expect(
+      getTranslation('part-a', 'Account A summary', 'de', TRANSLATION_MODEL.id)
+    ).toBeUndefined();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, accountB);
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('allows hydration and publication once a pending getItemAsync hint matches the active account', async () => {
+    const accountB = '00000000-0000-4000-8000-000000000002';
+    toolSummaryTranslationCacheMock.readToolSummaryTranslations.mockResolvedValue([
+      {
+        itemId: 'part-b',
+        language: 'de',
+        modelId: TRANSLATION_MODEL.id,
+        text: 'Account B summary',
+        translation: 'Konto B',
+        storedAt: Date.now(),
+      },
+    ]);
+
+    const hintReadGate = Promise.withResolvers<string | null>();
+    secureStoreMock.getItemAsync.mockReturnValueOnce(hintReadGate.promise);
+    const restore = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(secureStoreMock.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    });
+
+    identityMock.value = { userId: accountB, isLoading: false, isError: false };
+    const renderer = mount();
+    setConfig({ enabled: true, model: TRANSLATION_MODEL });
+    await flushMicrotasks();
+
+    expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+
+    hintReadGate.resolve(accountB);
+    await restore;
+    await vi.waitFor(() => {
+      expect(getTranslation('part-b', 'Account B summary', 'de', TRANSLATION_MODEL.id)).toBe(
+        'Konto B'
+      );
+    });
+    await flushMicrotasks();
+
+    expect(kvMock.clearScopePrefix).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).not.toHaveBeenCalled();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, accountB);
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('regression: a hung cold-start hint read clears shared and per-account caches before releasing the cleanup barrier', async () => {
+    vi.useFakeTimers();
+    const hintRead = Promise.withResolvers<string | null>();
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      secureStoreMock.getItemAsync.mockReturnValueOnce(hintRead.promise);
+      const restore = restorePersistedCacheOnColdStart(queryClient);
+      expect(secureStoreMock.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+
+      identityMock.value = { userId: 'user-b', isLoading: false, isError: false };
+      renderer = mount();
+      setConfig({ enabled: true, model: TRANSLATION_MODEL });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      // Ownership is still unresolved: the cleanup chain holds publication and
+      // the barrier holds translation hydration.
+      expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
+      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+      expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COLD_START_HINT_TIMEOUT_MS + 1);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      // Unresolved ownership clears every cache scope and the shared
+      // translation cache before hydration or publication resumes.
+      expect(kvMock.clearScopePrefix).toHaveBeenCalledWith('cache:');
+      expect(
+        toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+      ).toHaveBeenCalledTimes(1);
+      expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).toHaveBeenCalledTimes(1);
+      expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+      await restore;
+
+      hintRead.resolve('user-a');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    } finally {
+      hintRead.resolve(null);
+      if (renderer) {
+        const mounted = renderer;
+        act(() => {
+          mounted.unmount();
+        });
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it('regression: a hint lookup that times out before takeover clears shared and per-account caches on mount', async () => {
+    vi.useFakeTimers();
+    const hintRead = Promise.withResolvers<string | null>();
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      secureStoreMock.getItemAsync.mockReturnValueOnce(hintRead.promise);
+      const restore = restorePersistedCacheOnColdStart(queryClient);
+      expect(secureStoreMock.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COLD_START_HINT_TIMEOUT_MS + 1);
+      });
+      await restore;
+
+      identityMock.value = { userId: 'user-b', isLoading: false, isError: false };
+      renderer = mount();
+      setConfig({ enabled: true, model: TRANSLATION_MODEL });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+      expect(kvMock.clearScopePrefix).toHaveBeenCalledWith('cache:');
+      expect(
+        toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+      ).toHaveBeenCalledTimes(1);
+      expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).toHaveBeenCalledTimes(1);
+      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    } finally {
+      hintRead.resolve(null);
+      if (renderer) {
+        const mounted = renderer;
+        act(() => {
+          mounted.unmount();
+        });
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it('regression: an abandoned cold-start restore does not leave a resolved hint for the next mount', async () => {
+    secureStoreMock.getItemAsync.mockResolvedValue('user-a');
+    persistQueryClientRestoreMock.mockRejectedValueOnce(new Error('restore failed'));
+    await restorePersistedCacheOnColdStart(queryClient);
+    expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+
+    identityMock.value = { userId: 'user-b', isLoading: false, isError: false };
+    const renderer = mount();
+    await flushMicrotasks();
+
+    expect(kvMock.clearScopePrefix).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
+    ).not.toHaveBeenCalled();
+    expect(
+      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
+    ).not.toHaveBeenCalled();
+    expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('unsubscribes the persister on unmount', async () => {
     identityMock.value = { userId: 'u1', isLoading: false, isError: false };
     const renderer = mount();
@@ -499,7 +1252,7 @@ describe('CachePersistenceMount', () => {
     // A query update fires a throttled save from the torn-down subscription
     // while cleanup is still in flight: no cache blob may be written.
     await stalePersister?.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     cleanupGate.release?.();
     await cleanupPromise;
@@ -514,7 +1267,7 @@ describe('CachePersistenceMount', () => {
       epoch: currentAuthEpoch(),
     });
     await freshPersister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     act(() => {
       renderer.unmount();
@@ -553,7 +1306,7 @@ describe('CachePersistenceMount', () => {
 
     // The write path reads the same flag and refuses the KV write.
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     // Clearing the one flag opens both consumers again.
     act(() => {
@@ -561,7 +1314,7 @@ describe('CachePersistenceMount', () => {
     });
     expect(observed.at(-1)).toBe(false);
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
 
     act(() => {
       rendererRef.current?.unmount();

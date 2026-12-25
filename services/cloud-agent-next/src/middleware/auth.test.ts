@@ -13,6 +13,7 @@ import {
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
 } from '@kilocode/uts-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
@@ -1013,6 +1014,29 @@ describe('UTS session-reader admission', () => {
         'cloud-agent-next:hosted-workspace-sessions.delete-personal',
       ].sort()
     );
+  });
+
+  it('advertises the exact dispatched scopes from the single cloud-agent gate', async () => {
+    const { body } = await metadata();
+    expect(body.scopes_supported).toEqual([
+      'cloud-agent-next:sessions.read',
+      'cloud-agent-next:sessions.delete',
+      'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+      'cloud-agent-next:environment-build.read',
+      ...Object.values(PERSONAL_RUNTIME_CONTROL_SCOPES),
+      'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:preview-options.read',
+      'cloud-agent-next:message-result.read',
+      'cloud-agent-next:org-message-result.read',
+      'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:session-history.hydrate',
+      'cloud-agent-next:org-session-history.hydrate',
+      'cloud-agent-next:worktrees.delete-sole-session',
+      WORKTREE_CHAT_SCOPE,
+    ]);
+    expect(body.scopes_supported).not.toContain('cloud-agent-next:sessions.write');
+    expect(body.scopes_supported).not.toContain('cloud-agent-next:sessions.terminal');
+    expect(body.scopes_supported).not.toContain('cloud-agent-next:sessions.preview');
   });
 
   it('takes the organization route for a named organization and carries it into the read', async () => {

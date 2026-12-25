@@ -21,6 +21,7 @@ import {
   getEnvironment,
   getSetupRun,
   getSetupRunBySession,
+  listOpenSetupRunsForOwner,
   listSetupRunsForEnvironment,
   attachSetupSession,
   cancelUnstartedSetupRun,
@@ -42,7 +43,7 @@ import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-bu
 import { requireManageOwner, requireReadOwner } from '@/lib/cloud-agent/environment-setup/access';
 import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
-import { setupRunResponse, setupRunResponses } from '@/lib/cloud-agent/environment-setup/read';
+import { setupRunListResponses, setupRunResponse } from '@/lib/cloud-agent/environment-setup/read';
 import { buildSetupPrompt } from '@/lib/cloud-agent/environment-setup/prompt';
 import { ENVIRONMENT_SETUP_SKILL } from '@/lib/cloud-agent/environment-setup/skill';
 import {
@@ -99,18 +100,21 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
-      const entries = await toEnvironmentRepositoryEntries(
-        input.repositories,
-        ctx.user.id,
-        input.organizationId
-      );
-      const first = entries[0];
-      if (!first || first.platform !== 'github')
+      if (input.repositories[0]?.platform !== 'github')
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'The first repository must be a GitHub repository.',
         });
-      const capabilities = await loadSandboxCapabilities(ctx, input.organizationId, 'github');
+      const [entries, capabilities] = await Promise.all([
+        toEnvironmentRepositoryEntries(input.repositories, ctx.user.id, input.organizationId),
+        loadSandboxCapabilities(ctx, input.organizationId, 'github'),
+      ]);
+      const first = entries[0];
+      if (!first)
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'The first repository must be a GitHub repository.',
+        });
       const sandboxOptions = capabilities.options
         .flatMap(option => {
           const allocation = getSandboxAllocation(option.allocation);
@@ -132,9 +136,6 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           message:
             'Environment setup needs a sandbox with network auditing, and none is available for this account.',
         });
-      const target = input.targetEnvironmentId
-        ? await getEnvironment(db, input.targetEnvironmentId, owner)
-        : null;
       const setupAllocation = 'cloudflare-containers-standard-4';
       if (
         !sandboxOptions.includes(setupAllocation) ||
@@ -163,12 +164,14 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       );
       let createdSessionId: string | undefined;
       try {
-        const client = await userCloudAgentClient(ctx, input.organizationId, input.model);
-        const github = await resolveGitHubPrepareParams({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          githubRepo: first.repoFullName,
-        });
+        const [client, github] = await Promise.all([
+          userCloudAgentClient(ctx, input.organizationId, input.model),
+          resolveGitHubPrepareParams({
+            userId: ctx.user.id,
+            organizationId: input.organizationId,
+            githubRepo: first.repoFullName,
+          }),
+        ]);
         const paths = setupRepositoryPaths(entries);
         const result = await client.prepareSession({
           ...github,
@@ -179,7 +182,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
               path: paths[index],
             })),
             workingDirectory: setupWorkingDirectory(entries),
-            isRefinement: !!target,
+            isRefinement: Boolean(input.targetEnvironmentId),
           }),
           mode: 'code',
           model: input.model,
@@ -253,9 +256,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await requireReadOwner(ctx, input.organizationId);
       const runs = await listSetupRunsForEnvironment(db, input.environmentId, owner);
-      const responses = await setupRunResponses(runs, owner);
-      return responses.map(response => ({ ...response, diff: null }));
+      return setupRunListResponses(runs, owner);
     }),
+  listOpen: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
+    const owner = await requireReadOwner(ctx, input.organizationId);
+    return listOpenSetupRunsForOwner(db, owner);
+  }),
   resolveSecretRequests: baseProcedure
     .input(runInput.extend({ skipped: z.array(keySchema).max(20) }))
     .mutation(async ({ ctx, input }) => {

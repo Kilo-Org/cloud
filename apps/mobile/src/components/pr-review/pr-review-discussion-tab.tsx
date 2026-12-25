@@ -65,11 +65,12 @@
 import { type FlashListRef } from '@shopify/flash-list';
 import { FolderOpen, MessageSquarePlus } from '@/components/ui/icons';
 import { type Href, useIsFocused, useRouter } from 'expo-router';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, View } from 'react-native';
 
 import { CommentModerationProvider } from '@/components/pr-review/discussion/comment-moderation';
+import { DiscussionMutationsProvider } from '@/components/pr-review/discussion/discussion-mutations';
 import { PrReviewDiscussionList } from '@/components/pr-review/discussion/pr-review-discussion-list';
 import { ProviderViewAction } from '@/components/pr-review/discussion/provider-view-action';
 import { PrCommentCta } from '@/components/pr-review/discussion/pr-comment-cta';
@@ -187,12 +188,12 @@ export function PrReviewDiscussionTab({
   const { ref } = useProviderPrScope({ owner, repo, number });
   const isMergeRequest = ref.platform === 'gitlab';
   const connectivity = useCommittedConnectivityStatus();
-  const router = useRouter();
+  const { push: pushRoute } = useRouter();
 
   // s4: the tab is the only place that owns the own-comment writes. Edit pushes
   // the `comment-edit` formSheet (which reads the body and saves the update);
   // delete asks exactly one confirmation, then runs the optimistic mutation.
-  const deleteComment = useDeletePrCommentMutation();
+  const { mutate: deleteComment } = useDeletePrCommentMutation();
 
   const [expansion, setExpansion] = useState<Record<string, boolean>>({});
   const [suppressContentPosition, setSuppressContentPosition] = useState(false);
@@ -363,14 +364,14 @@ export function PrReviewDiscussionTab({
     // layout with the GitHub-shaped triple (a GitLab project path has no
     // `owner`/`repo` split).
     if (ref.platform !== 'github') {
-      router.push(providerPrSheetHref(ref, 'conversation-comment'));
+      pushRoute(providerPrSheetHref(ref, 'conversation-comment'));
       return;
     }
     const href: Href = {
       pathname: CONVERSATION_COMMENT_PATH,
       params: { owner, repo, number },
     };
-    router.push(href);
+    pushRoute(href);
   };
 
   // Own-comment edit / delete are GitHub-only: the two procedures live on
@@ -379,43 +380,49 @@ export function PrReviewDiscussionTab({
   // read-only affordances (s4).
   const canWriteOwnComments = ref.platform === 'github';
 
-  const handleEditComment = (comment: ReviewComment, kind: PrCommentKind) => {
-    const href: Href = {
-      pathname: COMMENT_EDIT_PATH,
-      params: {
-        owner,
-        repo,
-        number,
-        commentId: String(comment.commentId),
-        kind,
-        body: comment.bodyMarkdown,
-      },
-    };
-    router.push(href);
-  };
+  const handleEditComment = useCallback(
+    (comment: ReviewComment, kind: PrCommentKind) => {
+      const href: Href = {
+        pathname: COMMENT_EDIT_PATH,
+        params: {
+          owner,
+          repo,
+          number,
+          commentId: String(comment.commentId),
+          kind,
+          body: comment.bodyMarkdown,
+        },
+      };
+      pushRoute(href);
+    },
+    [owner, repo, number, pushRoute]
+  );
 
-  const handleDeleteComment = (comment: ReviewComment, kind: PrCommentKind) => {
-    confirm({
-      title: t('prReview.discussion.deleteCommentTitle'),
-      message: t('prReview.discussion.deleteCommentMessage'),
-      confirmLabel: t('common.delete'),
-      onConfirm: () => {
-        // Confirmed offline: fail the confirmed destructive action at once
-        // with the retryable copy instead of starting a write React Query
-        // pauses. Without this the row is optimistically removed while the
-        // write is paused (a false success, lost if the app is killed
-        // before reconnect, and the row reappears later), and the user gets
-        // no failure feedback from a confirmed delete (ux2 spot check).
-        // The row stays, nothing is pending, and the same row action
-        // retries once the banner clears.
-        if (connectionRefusesWrites()) {
-          announcingToast.error(t('prReview.discussion.commentDeleteFailed'));
-          return;
-        }
-        deleteComment.mutate({ owner, repo, number, commentId: comment.commentId, kind });
-      },
-    });
-  };
+  const handleDeleteComment = useCallback(
+    (comment: ReviewComment, kind: PrCommentKind) => {
+      confirm({
+        title: t('prReview.discussion.deleteCommentTitle'),
+        message: t('prReview.discussion.deleteCommentMessage'),
+        confirmLabel: t('common.delete'),
+        onConfirm: () => {
+          // Confirmed offline: fail the confirmed destructive action at once
+          // with the retryable copy instead of starting a write React Query
+          // pauses. Without this the row is optimistically removed while the
+          // write is paused (a false success, lost if the app is killed
+          // before reconnect, and the row reappears later), and the user gets
+          // no failure feedback from a confirmed delete (ux2 spot check).
+          // The row stays, nothing is pending, and the same row action
+          // retries once the banner clears.
+          if (connectionRefusesWrites()) {
+            announcingToast.error(t('prReview.discussion.commentDeleteFailed'));
+            return;
+          }
+          deleteComment({ owner, repo, number, commentId: comment.commentId, kind });
+        },
+      });
+    },
+    [confirm, deleteComment, owner, repo, number, t]
+  );
 
   // The bottom CTA bar is static chrome for the two content-bearing views
   // only (happy list + empty). The loading skeleton and the four
@@ -605,39 +612,48 @@ export function PrReviewDiscussionTab({
   // ── Happy / paginated list ─────────────────────────────────────────
   return withCommentCta(
     <CommentModerationProvider>
-      <PrReviewDiscussionList
-        owner={owner}
-        repo={repo}
-        number={number}
-        listItems={listItems}
-        listRef={listRef}
-        emptyState={emptyState}
-        expansion={expansion}
-        suppressContentPosition={suppressContentPosition}
-        onToggleExpand={handleToggleExpand}
-        onScrollBeginDrag={() => {
-          invalidateSettle();
-          // A user drag wins over the keyboard-open reply park: drop the
-          // pending focus scroll (useReplyFocusScroll).
-          replyScroll.invalidate();
-        }}
-        hasNextPage={query.hasNextPage}
-        isFetchingNextPage={query.isFetchingNextPage}
-        laterPageError={laterPageError || retainedContentError}
-        truncatedConversationCount={
-          discussionCut && loadedCommentCount > 0 ? loadedCommentCount : null
-        }
-        onLoadMore={() => {
-          void query.fetchNextPage();
-        }}
-        onRetryLoadMore={() => {
-          void query.refetch();
-        }}
-        onReplyInputFocus={handleReplyInputFocus}
-        onViewportLayout={handleViewportLayout}
-        onEditComment={canWriteOwnComments ? handleEditComment : undefined}
-        onDeleteComment={canWriteOwnComments ? handleDeleteComment : undefined}
-      />
+      <DiscussionMutationsProvider>
+        <PrReviewDiscussionList
+          owner={owner}
+          repo={repo}
+          number={number}
+          listItems={listItems}
+          listRef={listRef}
+          emptyState={emptyState}
+          expansion={expansion}
+          suppressContentPosition={suppressContentPosition}
+          onToggleExpand={handleToggleExpand}
+          onScrollBeginDrag={() => {
+            invalidateSettle();
+            // A user drag wins over the keyboard-open reply park: drop the
+            // pending focus scroll (useReplyFocusScroll).
+            replyScroll.invalidate();
+          }}
+          hasNextPage={query.hasNextPage}
+          isFetchingNextPage={query.isFetchingNextPage}
+          laterPageError={laterPageError || retainedContentError}
+          truncatedConversationCount={
+            discussionCut && loadedCommentCount > 0 ? loadedCommentCount : null
+          }
+          onLoadMore={() => {
+            void query.fetchNextPage();
+          }}
+          onRetryLoadMore={() => {
+            // `laterPageError` also covers a failed refetch of cached pages,
+            // which must re-run `refetch()` rather than append the next page
+            // (or do nothing once the last loaded page has no next cursor).
+            if (!retainedContentError && query.isFetchNextPageError) {
+              void query.fetchNextPage();
+            } else {
+              void query.refetch();
+            }
+          }}
+          onReplyInputFocus={handleReplyInputFocus}
+          onViewportLayout={handleViewportLayout}
+          onEditComment={canWriteOwnComments ? handleEditComment : undefined}
+          onDeleteComment={canWriteOwnComments ? handleDeleteComment : undefined}
+        />
+      </DiscussionMutationsProvider>
     </CommentModerationProvider>
   );
 }

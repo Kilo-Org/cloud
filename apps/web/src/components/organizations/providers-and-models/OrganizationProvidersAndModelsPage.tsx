@@ -63,6 +63,10 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { AdvancedPoliciesTab } from '@/components/organizations/providers-and-models/AdvancedPoliciesTab';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 type Props = {
   organizationId: string;
@@ -135,7 +139,14 @@ function EnterpriseModelAccess({
 
   const trpc = useTRPC();
   const { data: gateway } = useQuery(
-    trpc.organizations.settings.getGatewaySettings.queryOptions({ organizationId })
+    trpc.organizations.settings.getGatewaySettings.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
   );
   const gatewaySettings = gateway?.available ? gateway : undefined;
   const {
@@ -143,7 +154,14 @@ function EnterpriseModelAccess({
     isError: isByokRulesError,
     refetch: refetchByokRules,
   } = useQuery(
-    trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
+    trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
   );
   const hasByokRules = kiloByokOnlyProviderRules !== undefined;
   const isKiloByokOnlyOffering = useMemo(
@@ -514,15 +532,14 @@ function EnterpriseModelAccess({
     for (const model of provider.models) {
       if (!model.endpoint) continue;
       const normalizedModelId = normalizeModelId(model.slug);
+      const variantId = getSnapshotModelVariantId(model);
       rows.push({
         modelId: normalizedModelId,
+        variantId,
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         openRouterRequired: model.endpoint.openrouter_required === true,
-        kiloByokOnly: isKiloByokOnlyOffering(
-          getSnapshotModelVariantId(model),
-          infoProvider.providerSlug
-        ),
+        kiloByokOnly: isKiloByokOnlyOffering(variantId, infoProvider.providerSlug),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         ...getOfferingDataPolicy(provider, model),
@@ -567,12 +584,14 @@ function EnterpriseModelAccess({
       )}
       <Tabs
         defaultValue="models"
+        // Lets the end of the page scroll clear of the fixed status bar.
+        className={hasUnsavedChanges ? 'max-xl:pb-32' : undefined}
         onValueChange={value => {
           setActiveTab(value);
           if (value === 'auto-routing') setAutoRoutingTabMounted(true);
         }}
       >
-        <TabsList className="w-fit">
+        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:min-h-11">
           <TabsTrigger value="models">Models</TabsTrigger>
           <TabsTrigger value="providers">Providers</TabsTrigger>
           <TabsTrigger value="auto-routing">Auto routing</TabsTrigger>

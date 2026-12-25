@@ -7,7 +7,14 @@ import {
   MINTING_SECRET_NAMES,
 } from '../../src/constants';
 import { loadPolicies } from '../../src/policy/load';
-import { GITHUB_APP_TOKEN_GRANT, policyFileProblems, PolicySchema } from '../../src/policy/schema';
+import compiledPolicies from '../../src/policy/compiled.generated.json';
+import {
+  CI_META_JANITOR_BUNDLE_EXCEPTION,
+  GITHUB_APP_TOKEN_GRANT,
+  pinnedCiMetaJanitorPolicy,
+  policyFileProblems,
+  PolicySchema,
+} from '../../src/policy/schema';
 import { parse } from 'yaml';
 
 const WORKFLOW = 'acme/maintainer/.github/workflows/publish.yml@refs/heads/main';
@@ -310,6 +317,127 @@ ${extra}`;
       )
     ).toContain(
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+  });
+
+  type RawJanitorDocument = {
+    workload: string;
+    environments: string[];
+    identity: {
+      kind: string;
+      repository: string;
+      repositoryId: string;
+      repositoryOwnerId: string;
+      environment: string;
+      refs?: string[];
+      requireRefProtected?: boolean;
+      jobWorkflowRefs: string[];
+      events: string[];
+    };
+    secrets: string[];
+    dynamic?: Array<{
+      grant: string;
+      installation: string;
+      repositories: string[];
+      permissions: Record<string, string>;
+      maxPerHour: number;
+    }>;
+  };
+
+  const compiledJanitor = () =>
+    structuredClone(
+      compiledPolicies['ci-meta-janitor-approve.yaml'] as unknown as RawJanitorDocument
+    );
+
+  it('pins the compiled ci-meta-janitor-approve declaration to its narrow exception', () => {
+    const document = PolicySchema.parse(compiledPolicies['ci-meta-janitor-approve.yaml']);
+    expect(policyFileProblems(document)).toEqual([]);
+    const pin = CI_META_JANITOR_BUNDLE_EXCEPTION[0];
+    expect(pin).toEqual({
+      workload: 'ci-meta-janitor-approve',
+      repository: 'Kilo-Org/cloud',
+      repositoryId: '1145038391',
+      repositoryOwnerId: '201822503',
+      environment: 'meta-janitor-approve',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: [
+        'Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main',
+      ],
+      events: ['issue_comment'],
+      environments: ['production'],
+      secrets: [],
+      githubAppToken: {
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { pull_requests: 'write' },
+        maxPerHour: 12,
+      },
+    });
+    expect(pin).not.toHaveProperty('requireRefProtected');
+  });
+
+  const widenedJanitorCases: ReadonlyArray<[string, (document: RawJanitorDocument) => void]> = [
+    [
+      'an added secret',
+      document => {
+        document.secrets.push('KILOCODE_MAINTAINER_APP_KEY');
+      },
+    ],
+    [
+      'an added event',
+      document => {
+        document.identity.events.push('workflow_run');
+      },
+    ],
+    [
+      'an added repository',
+      document => {
+        const grant = document.dynamic?.[0];
+        if (grant === undefined) throw new Error('missing dynamic grant');
+        grant.repositories.push('Kilo-Org/kilocode');
+      },
+    ],
+    [
+      'a wider permission',
+      document => {
+        const grant = document.dynamic?.[0];
+        if (grant === undefined) throw new Error('missing dynamic grant');
+        grant.permissions.contents = 'write';
+      },
+    ],
+    [
+      'a higher hourly cap',
+      document => {
+        const grant = document.dynamic?.[0];
+        if (grant === undefined) throw new Error('missing dynamic grant');
+        grant.maxPerHour = 13;
+      },
+    ],
+  ];
+
+  it.each(widenedJanitorCases)(
+    'rejects a compiled declaration widened with %s',
+    (_label, mutate) => {
+      const document = compiledJanitor();
+      mutate(document);
+      expect(() => pinnedCiMetaJanitorPolicy(document)).toThrow(
+        'compiled ci-meta-janitor-approve policy must match its narrow pinned exception'
+      );
+    }
+  );
+
+  it('applies schema defaults when deriving the ci-meta-janitor-approve pin', () => {
+    const document = compiledJanitor();
+    delete document.identity.refs;
+    const pin = pinnedCiMetaJanitorPolicy(document);
+    expect(pin.refs).toEqual(['refs/heads/main']);
+  });
+
+  it('fails clearly when the compiled ci-meta-janitor-approve declaration has no dynamic grant', () => {
+    const document = compiledJanitor();
+    delete document.dynamic;
+    expect(() => pinnedCiMetaJanitorPolicy(document)).toThrow(
+      'compiled ci-meta-janitor-approve policy must declare a github-oidc identity with an environment and one github-app-token grant'
     );
   });
 

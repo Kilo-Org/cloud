@@ -10,6 +10,7 @@ import {
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward } from './forwards';
 import { createHost, listHosts, updateHost } from './hosts';
+import { MAX_IMPORT_ROWS, MAX_JUMP_DEPTH } from './import-limits';
 import { createKey } from './keys';
 import { trustHostKey } from './known-hosts';
 import { createSnippet } from './snippets';
@@ -194,13 +195,20 @@ it.each(['not-json', '{}', '{"format":"kilo-ssh","version":2}'])(
 it('rejects missing references, duplicate IDs, invalid ports, unknown fields and jump cycles before writes', () => {
   const backup = readSshBackup(populatedDatabase());
   const host = backup.hosts[0];
-  if (host === undefined) {
-    throw new Error('Missing fixture host');
+  const snippet = backup.snippets[0];
+  if (host === undefined || snippet === undefined) {
+    throw new Error('Missing fixture rows');
   }
+  const mutateHost = (patch: Partial<(typeof backup.hosts)[number]>) => ({
+    ...backup,
+    hosts: backup.hosts.map(row => (row.id === host.id ? { ...row, ...patch } : row)),
+  });
   for (const invalid of [
-    { ...backup, hosts: [{ ...host, keyId: 'missing' }] },
-    { ...backup, hosts: [{ ...host, port: 65536 }] },
-    { ...backup, hosts: [{ ...host, jumpHostId: host.id }] },
+    { ...backup, snippets: [{ ...snippet, hostId: 'missing' }] },
+    mutateHost({ keyId: 'missing' }),
+    mutateHost({ port: 65536 }),
+    mutateHost({ jumpHostId: host.id }),
+    mutateHost({ tmuxSessionName: 'work\u0003session' }),
     { ...backup, keys: [...backup.keys, ...backup.keys] },
     { ...backup, extra: true },
   ]) {
@@ -259,4 +267,39 @@ it('rejects a jump chain that loops before writing', () => {
   const destination = createSshTestDatabase();
   expect(() => mergeSshBackup(destination, incoming)).toThrow(InvalidSshExportError);
   expect(readSshBackup(destination).hosts).toEqual([]);
+});
+
+/** A backup whose hosts jump one through the next, `length` hosts long. */
+function chainOf(length: number) {
+  const backup = readSshBackup(populatedDatabase());
+  const template = backup.hosts.find(host => host.label === 'jump');
+  if (template === undefined) {
+    throw new Error('Missing fixture host');
+  }
+  return {
+    ...backup,
+    keys: [],
+    knownHosts: [],
+    snippets: [],
+    forwards: [],
+    hosts: Array.from({ length }, (_, index) => ({
+      ...template,
+      id: `h${index}`,
+      label: `h${index}`,
+      jumpHostId: index === length - 1 ? null : `h${index + 1}`,
+    })),
+  };
+}
+
+it('bounds the rows of a backup and the length of its jump chains', () => {
+  const longest = chainOf(MAX_JUMP_DEPTH + 1);
+  expect(parseSshBackup(JSON.stringify(longest)).hosts).toHaveLength(MAX_JUMP_DEPTH + 1);
+  expect(() => parseSshBackup(JSON.stringify(chainOf(MAX_JUMP_DEPTH + 2)))).toThrow(
+    InvalidSshExportError
+  );
+  const crowded = chainOf(MAX_IMPORT_ROWS + 1);
+  for (const host of crowded.hosts) {
+    host.jumpHostId = null;
+  }
+  expect(() => parseSshBackup(JSON.stringify(crowded))).toThrow(InvalidSshExportError);
 });

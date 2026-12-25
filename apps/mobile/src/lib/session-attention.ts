@@ -14,9 +14,10 @@ import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
  * Acks are written only when the user successfully answers, skips, or
  * responds to a permission — never on merely opening the detail screen.
  * Entries are persisted to the encrypted KV store (DEC-01) under one storage
- * key and hydrated at module init, so an ack survives an app restart. No
- * secrets are persisted: entries hold only session ids, raise ids, the
- * attention status, and ack/expiry timestamps.
+ * scope, one row per session (`entry:<sessionId>`), and hydrated at module
+ * init, so an ack survives an app restart. No secrets are persisted: entries
+ * hold only session ids, raise ids, the attention status, and ack/expiry
+ * timestamps.
  *
  * Raise identity is `statusUpdatedAt ?? status` (stored rows carry server
  * `status_updated_at`; remote active-only rows carry none so identity
@@ -49,8 +50,15 @@ import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
 /** Attention acks expire 7 days after the ack. */
 export const SESSION_ATTENTION_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Item key for the single serialized entries blob under the storage key. */
-const SESSION_ATTENTION_ENTRY_KEY = 'entries';
+/** Legacy item key for the single serialized entries blob written by older builds. */
+const SESSION_ATTENTION_LEGACY_KEY = 'entries';
+
+/** Per-session rows live under `entry:<sessionId>` in the storage scope. */
+const SESSION_ATTENTION_ENTRY_PREFIX = 'entry:';
+
+function sessionEntryKey(sessionId: string): string {
+  return `${SESSION_ATTENTION_ENTRY_PREFIX}${sessionId}`;
+}
 
 const persistedEntrySchema = z.object({
   sessionId: z.string(),
@@ -61,6 +69,7 @@ const persistedEntrySchema = z.object({
 });
 
 const persistedEntriesSchema = z.array(persistedEntrySchema);
+const persistedEntryValueSchema = persistedEntrySchema.omit({ sessionId: true });
 
 export function sessionNeedsInput(status: string | null | undefined): boolean {
   return isNeedsInputAttentionKind(status);
@@ -174,8 +183,14 @@ const store: AttentionStore = (globalScope[STORE_KEY] ??= {
 /** The encrypted-KV calls this module uses, kept structural so the lazy
  * import never pulls the native SQLCipher chain into this module's types. */
 type AttentionKv = {
-  getItem: (scope: string, k: string) => Promise<string | null>;
-  setItem: (scope: string, k: string, v: string) => Promise<void>;
+  listEntryValues: (
+    scope: string
+  ) => Promise<readonly { readonly k: string; readonly v: string }[]>;
+  setItems: (
+    scope: string,
+    items: readonly { readonly k: string; readonly value: string }[]
+  ) => Promise<void>;
+  removeItems: (scope: string, keys: readonly string[]) => Promise<void>;
   clearScope: (scope: string) => Promise<void>;
 };
 
@@ -213,24 +228,50 @@ function projectedEntry(entry: AttentionEntry): Omit<PersistedAttentionEntry, 's
   };
 }
 
-function serializeEntries(): string {
-  const entries: PersistedAttentionEntry[] = [];
-  for (const [sessionId, entry] of store.entries) {
-    entries.push({ sessionId, ...projectedEntry(entry) });
+type WriteOutcome = 'written' | 'skipped' | 'failed';
+
+type PendingChanges = {
+  readonly items: { readonly k: string; readonly value: string }[];
+  readonly removeKeys: string[];
+};
+
+function buildChanges(dirty: ReadonlySet<string>, removeLegacy: boolean): PendingChanges {
+  const items: { readonly k: string; readonly value: string }[] = [];
+  const removeKeys: string[] = [];
+  for (const sessionId of dirty) {
+    const entry = store.entries.get(sessionId);
+    if (entry === undefined) {
+      removeKeys.push(sessionEntryKey(sessionId));
+    } else {
+      items.push({ k: sessionEntryKey(sessionId), value: JSON.stringify(projectedEntry(entry)) });
+    }
   }
-  return JSON.stringify(entries);
+  if (removeLegacy) {
+    removeKeys.push(SESSION_ATTENTION_LEGACY_KEY);
+  }
+  return { items, removeKeys };
 }
 
-async function writeEntriesSafely(serialized: string): Promise<void> {
+async function writeChangesSafely(changes: PendingChanges): Promise<WriteOutcome> {
+  if (changes.items.length === 0 && changes.removeKeys.length === 0) {
+    return 'written';
+  }
   const kv = await loadKv();
   if (!kv) {
-    return;
+    return 'skipped';
   }
   try {
-    await kv.setItem(SESSION_ATTENTION_KEY, SESSION_ATTENTION_ENTRY_KEY, serialized);
+    if (changes.items.length > 0) {
+      await kv.setItems(SESSION_ATTENTION_KEY, changes.items);
+    }
+    if (changes.removeKeys.length > 0) {
+      await kv.removeItems(SESSION_ATTENTION_KEY, changes.removeKeys);
+    }
+    return 'written';
   } catch {
-    // Swallow: a failed write keeps the in-memory store authoritative and
-    // retries on the next bump.
+    // Swallow: a failed write keeps the in-memory store authoritative; the
+    // caller requeues the dirty keys and retries once when no follow-up exists.
+    return 'failed';
   }
 }
 
@@ -238,14 +279,91 @@ async function writeEntriesSafely(serialized: string): Promise<void> {
 // each write is fire-and-forget and never rejects.
 let lastWrite: Promise<void> | null = null;
 
+// Token for the queued write that has not begun serializing yet. Mutations
+// arriving before that task takes its snapshot fold into the same flush instead
+// of queueing another write. Sign-out clears the token so a write queued before
+// it cannot land after the clear.
+let pendingPersist: object | null = null;
+
+// Session ids changed since the last write snapshot. Only these rows are
+// serialized or removed on the next flush, so mutating one session never
+// rewrites every tracked session. Hydration adds rows it wants cleaned up
+// (expired or unbound per-session rows, migrated legacy entries) so the first
+// flush removes or migrates them without waiting for an unrelated mutation.
+const dirtySessions = new Set<string>();
+
+// Set when hydration read a legacy single-blob row that still needs its
+// surviving entries migrated to per-session rows and the blob removed.
+let legacyCleanupPending = false;
+
+// Bumped by sign-out and test reset so a failed write cannot requeue keys
+// across a clear that owns the scope.
+let writeGeneration = 0;
+
+function markSessionDirty(sessionId: string): void {
+  dirtySessions.add(sessionId);
+}
+
+function requeueFailedChanges(dirty: ReadonlySet<string>, removeLegacy: boolean): void {
+  for (const sessionId of dirty) {
+    dirtySessions.add(sessionId);
+  }
+  if (removeLegacy) {
+    legacyCleanupPending = true;
+  }
+}
+
+// Read through a function: the write task awaits between clearing the token
+// and checking for a follow-up, so the check must see mutations that queued
+// during that await rather than a narrowed value from before it.
+function hasPendingPersist(): boolean {
+  return pendingPersist !== null;
+}
+
 function persistEntries(): void {
+  if (hasPendingPersist()) {
+    return;
+  }
+  const token = {};
+  pendingPersist = token;
   lastWrite = chainSave(SESSION_ATTENTION_KEY, async () => {
     // Serialize only after hydration settles. A write that lands during the
-    // hydration window must not overwrite the persisted blob before the
+    // hydration window must not overwrite the persisted rows before the
     // hydrated entries are applied, or it erases other sessions' acks.
     await hydrationPromise;
-    const serialized = serializeEntries();
-    await writeEntriesSafely(serialized);
+    if (pendingPersist !== token) {
+      return;
+    }
+    // Claiming the token before serializing lets a mutation that arrives while
+    // the async write is in flight schedule a follow-up write.
+    pendingPersist = null;
+    const generation = writeGeneration;
+    const dirtySnapshot = new Set(dirtySessions);
+    dirtySessions.clear();
+    const removeLegacy = legacyCleanupPending;
+    legacyCleanupPending = false;
+    const changes = buildChanges(dirtySnapshot, removeLegacy);
+    const outcome = await writeChangesSafely(changes);
+    if (outcome !== 'failed' || writeGeneration !== generation) {
+      return;
+    }
+    // A coalesced write covers every mutation committed before it took its
+    // snapshot, so losing it loses all of them. Requeue the dirty keys and
+    // retry once immediately when no newer mutation has already queued a
+    // follow-up write; otherwise the follow-up covers them. A later commit
+    // retries again.
+    requeueFailedChanges(dirtySnapshot, removeLegacy);
+    if (hasPendingPersist()) {
+      return;
+    }
+    const retryDirty = new Set(dirtySessions);
+    dirtySessions.clear();
+    const retryRemoveLegacy = legacyCleanupPending;
+    legacyCleanupPending = false;
+    const retryOutcome = await writeChangesSafely(buildChanges(retryDirty, retryRemoveLegacy));
+    if (retryOutcome === 'failed' && writeGeneration === generation) {
+      requeueFailedChanges(retryDirty, retryRemoveLegacy);
+    }
   });
 }
 
@@ -261,17 +379,35 @@ function parseEntries(raw: string): PersistedAttentionEntry[] | null {
   }
 }
 
-/** What a stored blob did to the in-memory entries. */
+/** What stored rows did to the in-memory entries. */
 type HydrationApply = 'applied' | 'unchanged' | 'invalid';
 
-function applyHydratedEntries(raw: string): HydrationApply {
-  const entries = parseEntries(raw);
-  if (!entries) {
-    return 'invalid';
+function applyHydratedRows(
+  rows: readonly { readonly k: string; readonly v: string }[]
+): HydrationApply {
+  let legacyEntries: PersistedAttentionEntry[] | null = null;
+  const perSessionEntries = new Map<string, PersistedAttentionEntry>();
+  for (const row of rows) {
+    if (row.k === SESSION_ATTENTION_LEGACY_KEY) {
+      const parsed = parseEntries(row.v);
+      if (!parsed) {
+        return 'invalid';
+      }
+      legacyEntries = parsed;
+    } else if (row.k.startsWith(SESSION_ATTENTION_ENTRY_PREFIX)) {
+      const value = parseEntryValue(row.v);
+      if (!value) {
+        return 'invalid';
+      }
+      const sessionId = row.k.slice(SESSION_ATTENTION_ENTRY_PREFIX.length);
+      perSessionEntries.set(sessionId, { ...value, sessionId });
+    }
   }
   const now = Date.now();
-  let applied = false;
-  for (const entry of entries) {
+  let appliedCount = 0;
+  const appliedLegacySessions = new Set<string>();
+  const droppedSessions = new Set<string>();
+  const applyEntry = (entry: PersistedAttentionEntry, fromLegacy: boolean): boolean => {
     const raiseId = entry.raiseId;
     const live = entry.expiresAt === null || entry.expiresAt > now;
     /* A mutation that landed after hydration began must win over the stale
@@ -281,10 +417,39 @@ function applyHydratedEntries(raw: string): HydrationApply {
     const fresh = raiseId !== null && !store.entries.has(entry.sessionId);
     if (fresh && live) {
       store.entries.set(entry.sessionId, hydratedEntry(entry, raiseId));
-      applied = true;
+      appliedCount += 1;
+      return true;
+    }
+    if (!fromLegacy && !store.entries.has(entry.sessionId)) {
+      // An expired or unbound per-session row is dead storage: queue it for
+      // removal on hydration's cleanup flush so stale session ids do not
+      // outlive their expiry in the scope.
+      droppedSessions.add(entry.sessionId);
+    }
+    return false;
+  };
+  if (legacyEntries !== null) {
+    legacyCleanupPending = true;
+    for (const entry of legacyEntries) {
+      // Per-session rows take precedence over the legacy blob.
+      if (!perSessionEntries.has(entry.sessionId) && applyEntry(entry, true)) {
+        appliedLegacySessions.add(entry.sessionId);
+      }
     }
   }
-  return applied ? 'applied' : 'unchanged';
+  for (const entry of perSessionEntries.values()) {
+    applyEntry(entry, false);
+  }
+  // Surviving legacy entries must be written as per-session rows on the first
+  // flush; that flush also removes the legacy row and any per-session row
+  // hydration found dead, without waiting for an unrelated mutation.
+  for (const sessionId of appliedLegacySessions) {
+    markSessionDirty(sessionId);
+  }
+  for (const sessionId of droppedSessions) {
+    markSessionDirty(sessionId);
+  }
+  return appliedCount > 0 ? 'applied' : 'unchanged';
 }
 
 /** The one entry a stored row describes: a cleared raise, or the answer it recorded. */
@@ -334,16 +499,26 @@ function settleHydration(next: SessionAttentionHydration, entriesChanged = false
   bumpRevision();
 }
 
-/** The one persisted read: the stored blob, the absence of one, or a failed read. */
+function parseEntryValue(raw: string): Omit<PersistedAttentionEntry, 'sessionId'> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const result = persistedEntryValueSchema.safeParse(parsed);
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The one persisted read: all rows in the scope, or a failed read. */
 type PersistedRead =
-  | { readonly kind: 'read'; readonly raw: string | null }
+  | { readonly kind: 'read'; readonly rows: readonly { readonly k: string; readonly v: string }[] }
   | { readonly kind: 'error' };
 
 async function readPersistedEntries(kv: AttentionKv): Promise<PersistedRead> {
   try {
     return {
       kind: 'read',
-      raw: await kv.getItem(SESSION_ATTENTION_KEY, SESSION_ATTENTION_ENTRY_KEY),
+      rows: await kv.listEntryValues(SESSION_ATTENTION_KEY),
     };
   } catch {
     return { kind: 'error' };
@@ -355,37 +530,58 @@ async function hydrate(): Promise<void> {
   if (hydrationPromise) {
     return hydrationPromise;
   }
+  // Sign-out (and test reset) bump the generation. A hydration that started
+  // before the bump must not apply its stale snapshot or queue a cleanup flush
+  // behind the clear, or it would re-persist the signed-out account's rows.
+  const generation = writeGeneration;
   hydrationPromise = (async () => {
     if (devHydrationDelayMs > 0) {
       const { promise, resolve } = Promise.withResolvers<undefined>();
       setTimeout(resolve, devHydrationDelayMs);
       await promise;
+      if (writeGeneration !== generation) {
+        return;
+      }
     }
     const kv = await loadKv();
+    if (writeGeneration !== generation) {
+      return;
+    }
     if (!kv) {
       // No encrypted KV on this build: settled and empty, and it never retries.
       settleHydration('failed');
       return;
     }
     const read = await readPersistedEntries(kv);
+    if (writeGeneration !== generation) {
+      return;
+    }
     if (read.kind === 'error') {
       // Unreadable KV: settled, so consumers fail open on the server status.
       settleHydration('failed');
       return;
     }
-    if (read.raw === null) {
-      // No blob is a genuinely empty store, not a failure.
+    if (read.rows.length === 0) {
+      // No rows is a genuinely empty store, not a failure.
       settleHydration('ready');
       return;
     }
-    // The single hydration bump: applying entries and settling to `ready` are
-    // the same transition, so an applied blob still notifies exactly once.
-    const applied = applyHydratedEntries(read.raw);
+    // The single hydration bump: applying rows and settling to `ready` are the
+    // same transition, so applied rows still notify exactly once.
+    const applied = applyHydratedRows(read.rows);
     if (applied === 'invalid') {
       settleHydration('failed');
       return;
     }
     settleHydration('ready', applied === 'applied');
+    // Hydration may have found work to persist on its own: migrated legacy
+    // entries, their now-obsolete legacy blob, or dead per-session rows. A
+    // mutation during the hydration window already queued its own write, which
+    // awaits this same hydration promise, so persistEntries folds the cleanup
+    // into that write instead of queueing another.
+    if (dirtySessions.size > 0 || legacyCleanupPending) {
+      persistEntries();
+    }
   })();
   return hydrationPromise;
 }
@@ -407,9 +603,35 @@ function bumpRevision(): void {
   }
 }
 
+let batchDepth = 0;
+let batchDirty = false;
+
 function commit(): void {
+  if (batchDepth > 0) {
+    batchDirty = true;
+    return;
+  }
   bumpRevision();
   persistEntries();
+}
+
+/**
+ * Coalesce the commits of a multi-session reconciliation pass into one
+ * revision bump, one subscriber sweep, and one persisted write. Nested calls
+ * commit only when the outermost batch exits; a throw still commits mutations
+ * already applied so subscribers and the persisted blob stay consistent.
+ */
+export function batchSessionAttention(run: () => void): void {
+  batchDepth += 1;
+  try {
+    run();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && batchDirty) {
+      batchDirty = false;
+      commit();
+    }
+  }
 }
 
 export function subscribe(listener: () => void): () => void {
@@ -535,6 +757,7 @@ export function ackSessionAttention(
     ackedAt: now,
     expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
   });
+  markSessionDirty(sessionId);
   commit();
 }
 
@@ -560,34 +783,33 @@ export function reconcileSessionAttention(
   status: string | null | undefined,
   statusUpdatedAt: string | null | undefined
 ): void {
-  const existing = store.entries.get(sessionId);
-  if (
-    existing?.kind === 'acked' &&
-    existing.expiresAt !== null &&
-    existing.expiresAt <= Date.now()
-  ) {
+  const entry = store.entries.get(sessionId);
+  if (!entry) {
+    return;
+  }
+
+  if (entry.kind === 'acked' && entry.expiresAt !== null && entry.expiresAt <= Date.now()) {
     store.entries.delete(sessionId);
+    markSessionDirty(sessionId);
     commit();
     return;
   }
 
   if (!sessionNeedsInput(status)) {
     if (store.entries.delete(sessionId)) {
+      markSessionDirty(sessionId);
       commit();
     }
     return;
   }
 
   const raiseId = statusUpdatedAt ?? status ?? null;
-  const entry = store.entries.get(sessionId);
-  if (!entry) {
-    return;
-  }
 
   if (entry.kind === 'cleared') {
     // Cleared ack (re-raise): keep tracking the current raise, still unacked.
     if (!sameRaise(entry.raiseId, raiseId)) {
       store.entries.set(sessionId, { kind: 'cleared', raiseId, status: status ?? null });
+      markSessionDirty(sessionId);
       commit();
     }
     return;
@@ -615,6 +837,7 @@ export function reconcileSessionAttention(
       ackedAt: entry.ackedAt,
       expiresAt: entry.expiresAt,
     });
+    markSessionDirty(sessionId);
     commit();
     return;
   }
@@ -624,6 +847,7 @@ export function reconcileSessionAttention(
   }
 
   store.entries.set(sessionId, { kind: 'cleared', raiseId, status: status ?? null });
+  markSessionDirty(sessionId);
   commit();
 }
 
@@ -634,7 +858,7 @@ export function reconcileSessionAttention(
  * the teardown — the next account hydrating this scope would both read the
  * previous user's ids and let a stale ack suppress its own badge. The delete
  * is chained through the same FIFO as the writes so a queued bump cannot
- * re-persist the blob afterwards, and hydration is re-armed so the next
+ * re-persist the rows afterwards, and hydration is re-armed so the next
  * signed-in account starts from an empty store.
  *
  * The hydration phase settles to `ready`, never back to `loading`: the store is
@@ -645,11 +869,24 @@ export function reconcileSessionAttention(
  * Best effort: a storage failure is swallowed so it can never abort sign-out.
  */
 export async function clearSessionAttentionForSignOut(): Promise<void> {
+  const knownKeys = new Set<string>([SESSION_ATTENTION_LEGACY_KEY]);
+  for (const sessionId of store.entries.keys()) {
+    knownKeys.add(sessionEntryKey(sessionId));
+  }
+  for (const sessionId of dirtySessions) {
+    knownKeys.add(sessionEntryKey(sessionId));
+  }
+  writeGeneration += 1;
   store.entries.clear();
+  dirtySessions.clear();
+  legacyCleanupPending = false;
   // One bump, through the settle helper: the phase moves to `ready` (or, when it
   // already is, the cleared entries are the change). Nothing re-runs hydrate for
   // this run, so the phase must never move back to `loading`.
   settleHydration('ready', true);
+  // Invalidate any coalesced write that has not serialized yet so it cannot
+  // re-persist the signed-out entries ahead of the clear.
+  pendingPersist = null;
   lastWrite = chainSave(SESSION_ATTENTION_KEY, async () => {
     const kv = await loadKv();
     if (!kv) {
@@ -658,11 +895,28 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
     try {
       await kv.clearScope(SESSION_ATTENTION_KEY);
     } catch {
-      // Swallow: sign-out must not abort because a clear failed.
+      // A failed scope clear must not leave the signed-out account's rows
+      // readable. Enumerate the scope's current keys so rows never hydrated
+      // into memory (or dropped on a failed read) are removed too, falling
+      // back to the keys this run already knows if enumeration fails. Any
+      // failure here is still swallowed because sign-out must not abort.
+      try {
+        const rows = await kv.listEntryValues(SESSION_ATTENTION_KEY);
+        for (const row of rows) {
+          knownKeys.add(row.k);
+        }
+      } catch {
+        // Best effort: still remove the keys this run knows about.
+      }
+      try {
+        await kv.removeItems(SESSION_ATTENTION_KEY, [...knownKeys]);
+      } catch {
+        // Best effort: sign-out must never throw.
+      }
     }
   });
   await lastWrite;
-  // Re-arm hydration so the next account does not read the cleared blob
+  // Re-arm hydration so the next account does not read the cleared rows
   // through the settled promise of this run.
   hydrationPromise = null;
 }
@@ -797,11 +1051,17 @@ export function useSessionAttentionHydration(): SessionAttentionHydration {
  * later case. Not for production use.
  */
 export function __resetSessionAttentionForTests(): void {
+  writeGeneration += 1;
   store.entries.clear();
   store.revision = 0;
   store.hydration = 'loading';
   hydrationPromise = null;
   lastWrite = null;
+  pendingPersist = null;
+  dirtySessions.clear();
+  legacyCleanupPending = false;
+  batchDepth = 0;
+  batchDirty = false;
   for (const release of settledWaitReleases) {
     release();
   }
@@ -834,7 +1094,10 @@ export function __peekSessionAttentionForTests(
   return entry === undefined ? undefined : { raiseId: projectedEntry(entry).raiseId };
 }
 
-/** Test-only: peek at the full entry for a session (or undefined), in the blob's flat shape. */
+/**
+ * Test-only: peek at the full entry for a session (or undefined), in the
+ * persisted row's flat shape.
+ */
 export function __peekSessionAttentionEntryForTests(
   sessionId: string
 ): Omit<PersistedAttentionEntry, 'sessionId'> | undefined {

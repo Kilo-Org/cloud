@@ -22,7 +22,7 @@ let db: TestDatabase;
 let writer: pg.Client;
 // The app login writes grants, codes, device sessions and revocations only through the OAuth
 // functions (`oauth-grants.test.ts`), and PATs, bot keys and gate passes only through the account
-// functions (`account.test.ts`); `privileges.test.ts` covers who may write what.
+// functions (`account.test.ts`); `privileges-*.test.ts` covers who may write what.
 let accountId: string;
 
 beforeAll(async () => {

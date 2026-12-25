@@ -1,3 +1,4 @@
+import { isValidWorktreeReviewPath } from '@kilocode/app-shared/worktree-review';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_WORKTREE_CHANGES_BYTES,
@@ -345,6 +346,7 @@ describe('cloud agent worktree changes contracts', () => {
     'file\0suffix',
   ])('rejects unsafe paths %j', path => {
     expect(worktreeChangesFileSchema.safeParse({ ...file, path }).success).toBe(false);
+    expect(isValidWorktreeReviewPath(path)).toBe(false);
   });
 
   it('preserves ordinary unusual filenames exactly', () => {

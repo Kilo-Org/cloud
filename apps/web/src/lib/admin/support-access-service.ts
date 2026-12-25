@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organizations,
+  OPEN_SUPPORT_ACCESS_GRANT_STATUSES,
   support_access_grant_events,
   support_access_grants,
   type SupportAccessActionClass,
@@ -21,8 +22,6 @@ import {
 
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
 import { getPostgresErrorCode } from '@/lib/db-errors';
-
-const OPEN_STATUSES: SupportAccessGrantStatus[] = ['pending', 'active'];
 
 type GrantActorRow = typeof kilocode_users.$inferSelect;
 
@@ -182,7 +181,7 @@ async function expireStaleGrants(
   scope: { actorKiloUserId?: string; organizationId?: string }
 ): Promise<void> {
   const conditions = [
-    inArray(support_access_grants.status, OPEN_STATUSES),
+    inArray(support_access_grants.status, [...OPEN_SUPPORT_ACCESS_GRANT_STATUSES]),
     sql`(
       (${support_access_grants.status} = 'active' AND ${support_access_grants.expires_at} <= now())
       OR (${support_access_grants.status} = 'pending' AND ${support_access_grants.request_expires_at} <= now())
@@ -565,7 +564,7 @@ export async function revokeSupportGrant(params: {
       .where(
         and(
           eq(support_access_grants.id, existing.id),
-          inArray(support_access_grants.status, OPEN_STATUSES)
+          inArray(support_access_grants.status, [...OPEN_SUPPORT_ACCESS_GRANT_STATUSES])
         )
       )
       .returning();
@@ -681,7 +680,7 @@ export async function listMySupportGrants(actorKiloUserId: string): Promise<Supp
     .where(
       and(
         eq(support_access_grants.actor_kilo_user_id, actorKiloUserId),
-        inArray(support_access_grants.status, OPEN_STATUSES)
+        inArray(support_access_grants.status, [...OPEN_SUPPORT_ACCESS_GRANT_STATUSES])
       )
     )
     .orderBy(desc(support_access_grants.requested_at));

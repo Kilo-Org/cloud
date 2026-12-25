@@ -3,6 +3,8 @@ import { randomUUID } from 'crypto';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   security_findings,
+  security_remediation_attempts,
+  security_remediations,
   security_audit_log,
   agent_configs,
   platform_integrations,
@@ -25,6 +27,7 @@ import {
   getLastSyncTime,
   listSecurityFindings,
   getSecurityFindingsSummary,
+  getSecurityFindingStatuses,
   deleteFindingsByRepository,
   DELETE_FINDINGS_CHUNK_SIZE,
 } from './security-findings';
@@ -667,6 +670,56 @@ describe('listSecurityFindings', () => {
     }
   });
 
+  it('rejects unknown status and outcome filters at runtime instead of returning unfiltered rows', async () => {
+    const user = await insertTestUser();
+
+    await expect(
+      listSecurityFindings({
+        owner: { userId: user.id },
+        status: 'unknown' as never,
+      })
+    ).rejects.toThrow('Unknown security finding status filter');
+
+    await expect(
+      listSecurityFindings({
+        owner: { userId: user.id },
+        outcomeFilter: 'unknown' as never,
+      })
+    ).rejects.toThrow('Unknown security finding outcome filter');
+  });
+
+  it('maps the closed status filter to fixed and ignored findings', async () => {
+    const user = await insertTestUser();
+    const repoFullName = `test-org/closed-filter-${randomUUID()}`;
+    const open = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'closed-open', status: 'open' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+    const fixed = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'closed-fixed', status: 'fixed' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+    const ignored = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'closed-ignored', status: 'ignored' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+
+    const result = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      status: 'closed',
+    });
+
+    expect(result.findings.map(finding => finding.id).sort()).toEqual(
+      [fixed.findingId, ignored.findingId].sort()
+    );
+    expect(result.findings.map(finding => finding.id)).not.toContain(open.findingId);
+    expect(result.totalCount).toBe(2);
+  });
+
   it('preserves totalCount, sorting, and null raw_data across edge cases', async () => {
     const user = await insertTestUser();
     const repoFullName = `test-org/list-edge-cases-${randomUUID()}`;
@@ -733,6 +786,104 @@ describe('listSecurityFindings', () => {
     });
     expect(noMatches.findings).toEqual([]);
     expect(noMatches.totalCount).toBe(0);
+  });
+});
+
+describe('getSecurityFindingStatuses', () => {
+  it('projects only owner-scoped analysis and effective remediation statuses', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const owner: SecurityReviewOwner = { userId: user.id };
+    const repoFullName = `test-org/status-projection-${randomUUID()}`;
+
+    const withRemediation = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'status-with-remediation' }),
+      owner,
+      repoFullName,
+    });
+    const withoutRemediation = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'status-without-remediation', status: 'fixed' }),
+      owner,
+      repoFullName,
+    });
+    const foreign = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'status-foreign' }),
+      owner: { userId: otherUser.id },
+      repoFullName,
+    });
+
+    await db
+      .update(security_findings)
+      .set({ analysis_status: 'running' })
+      .where(eq(security_findings.id, withRemediation.findingId));
+    await db
+      .update(security_findings)
+      .set({ analysis_status: 'completed' })
+      .where(eq(security_findings.id, withoutRemediation.findingId));
+
+    const [remediation] = await db
+      .insert(security_remediations)
+      .values({
+        owned_by_user_id: user.id,
+        finding_id: withRemediation.findingId,
+        repo_full_name: repoFullName,
+        status: 'queued',
+      })
+      .returning({ id: security_remediations.id });
+    if (!remediation) throw new Error('Failed to create remediation fixture');
+
+    const [attempt] = await db
+      .insert(security_remediation_attempts)
+      .values({
+        remediation_id: remediation.id,
+        finding_id: withRemediation.findingId,
+        owned_by_user_id: user.id,
+        repo_full_name: repoFullName,
+        origin: 'manual',
+        status: 'running',
+        attempt_number: 1,
+        analysis_fingerprint: 'status-projection-fingerprint',
+        analysis_completed_at: '2026-01-15T00:00:00.000Z',
+        remediation_model_slug: 'test-model',
+        branch_name: 'security/status-projection',
+      })
+      .returning({ id: security_remediation_attempts.id });
+    if (!attempt) throw new Error('Failed to create attempt fixture');
+
+    await db
+      .update(security_remediations)
+      .set({ latest_attempt_id: attempt.id })
+      .where(eq(security_remediations.id, remediation.id));
+
+    const statuses = await getSecurityFindingStatuses({
+      owner,
+      findingIds: [withRemediation.findingId, withoutRemediation.findingId, foreign.findingId],
+    });
+    expect(statuses).toHaveLength(2);
+    expect(statuses).toEqual(
+      expect.arrayContaining([
+        {
+          id: withRemediation.findingId,
+          status: 'open',
+          analysisStatus: 'running',
+          remediationStatus: 'running',
+        },
+        {
+          id: withoutRemediation.findingId,
+          status: 'fixed',
+          analysisStatus: 'completed',
+          remediationStatus: null,
+        },
+      ])
+    );
+
+    await expect(
+      getSecurityFindingStatuses({
+        owner: { userId: otherUser.id },
+        findingIds: [withRemediation.findingId],
+      })
+    ).resolves.toEqual([]);
+    await expect(getSecurityFindingStatuses({ owner, findingIds: [] })).resolves.toEqual([]);
   });
 });
 

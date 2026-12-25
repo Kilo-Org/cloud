@@ -1,10 +1,13 @@
+/* eslint-disable max-lines -- the title-resolution suite keeps every fallback stage beside the pending-question lifecycle it reads */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   askedIn,
   forgetAsked,
+  forgetQuestions,
   keptIn,
   migrateAsked,
+  moveQuestions,
   newKeptId,
   recordAskedFailure,
   rememberAsked,
@@ -15,15 +18,49 @@ import {
 import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
 
 const stored = vi.hoisted(() => new Map<string, string>());
+const kvReads = vi.hoisted(() => ({
+  getItem: 0,
+  getItems: 0,
+  chunkSizes: [] as number[],
+  scopes: [] as string[],
+}));
+const kvWrites = vi.hoisted(() => ({ imageSets: 0 }));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
-  getItem: (scope: string, key: string) => Promise.resolve(stored.get(`${scope}:${key}`) ?? null),
+  getItem: (scope: string, key: string) => {
+    kvReads.getItem += 1;
+    return Promise.resolve(stored.get(`${scope}:${key}`) ?? null);
+  },
+  getItems: (scope: string, keys: readonly string[]) => {
+    kvReads.getItems += 1;
+    kvReads.chunkSizes.push(keys.length);
+    kvReads.scopes.push(scope);
+    const found = new Map<string, string>();
+    for (const key of new Set(keys)) {
+      const value = stored.get(`${scope}:${key}`);
+      if (value !== undefined) {
+        found.set(key, value);
+      }
+    }
+    return Promise.resolve(found);
+  },
   setItem: async (scope: string, key: string, value: string) => {
     await Promise.resolve();
+    if (scope === 'chat-kept-question-images') {
+      kvWrites.imageSets += 1;
+    }
     stored.set(`${scope}:${key}`, value);
   },
   removeItem: async (scope: string, key: string) => {
     await Promise.resolve();
     stored.delete(`${scope}:${key}`);
+  },
+  listEntries: (scope: string) => {
+    const prefix = `${scope}:`;
+    return Promise.resolve(
+      [...stored.keys()]
+        .filter(full => full.startsWith(prefix))
+        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
+    );
   },
   // Only the record this reader saw: a newer question in the gap survives.
   removeItemIfValue: (scope: string, key: string, value: string) =>
@@ -40,6 +77,11 @@ const row = (sessionId: string, title: string) => ({
 
 beforeEach(() => {
   stored.clear();
+  kvReads.getItem = 0;
+  kvReads.getItems = 0;
+  kvReads.chunkSizes.length = 0;
+  kvReads.scopes.length = 0;
+  kvWrites.imageSets = 0;
 });
 
 describe('the reason a question failed', () => {
@@ -133,6 +175,17 @@ describe('a stored question nothing can read', () => {
     expect(await titledByAsked([row('unnamed', '')])).toEqual([row('unnamed', '')]);
   });
 
+  it('drops a corrupt batched fallback once without logging its words', async () => {
+    const words = 'the words nobody may log';
+    stored.set('chat-asked-target:batched-corrupt', JSON.stringify({ text: words, model: 5 }));
+
+    expect(await titledByAsked([row('batched-corrupt', '')])).toEqual([row('batched-corrupt', '')]);
+    expect(stored.has('chat-asked-target:batched-corrupt')).toBe(false);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toContain('could not be read');
+    expect(reported[0]).not.toContain(words);
+  });
+
   it('is dropped without the legacy text that still upgrades the chat', async () => {
     stored.set('chat-asked:legacy', 'a question from before targets');
     stored.set('chat-asked-target:legacy', 'not json');
@@ -161,6 +214,78 @@ describe('a stored question nothing can read', () => {
 });
 
 describe('titledByAsked', () => {
+  it('reads no keys when every chat is already titled', async () => {
+    const chats = [row('first', 'One'), row('second', 'Two')];
+
+    expect(await titledByAsked(chats)).toEqual(chats);
+    expect(kvReads.getItem).toBe(0);
+    expect(kvReads.getItems).toBe(0);
+  });
+
+  it('batches title lookups in stages while preserving fallback precedence', async () => {
+    await rememberFirstQuestion('named', 'the name');
+    await rememberAsked('named', {
+      text: 'asked later',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    await replaceKept('kept', [
+      {
+        id: 'k1',
+        text: 'kept words',
+        images: [],
+        model: 'kilo/one',
+        effort: null,
+        afterTurns: 0,
+        outcome: 'failed',
+      },
+    ]);
+    await rememberAsked('kept', {
+      text: 'asked later',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    await rememberAsked('asked', {
+      text: 'asked words',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    await rememberFirstQuestion('empty-name', '');
+    await rememberAsked('empty-name', {
+      text: 'asked but named empty',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    kvReads.getItem = 0;
+    kvReads.getItems = 0;
+    kvReads.chunkSizes.length = 0;
+
+    const chats = [
+      row('fresh', ''),
+      row('kept', ''),
+      row('named', ''),
+      row('asked', ''),
+      row('empty-name', ''),
+      row('already', 'Existing'),
+    ];
+
+    expect(await titledByAsked(chats)).toEqual([
+      row('fresh', ''),
+      row('kept', 'kept words'),
+      row('named', 'the name'),
+      row('asked', 'asked words'),
+      row('empty-name', ''),
+      row('already', 'Existing'),
+    ]);
+    expect(kvReads.getItem).toBe(0);
+    expect(kvReads.getItems).toBe(3);
+    expect(kvReads.chunkSizes).toEqual([5, 3, 2]);
+  });
+
   it('names a chat whose only question failed with that question', async () => {
     await rememberAsked('failed', {
       text: 'what is a monad',
@@ -360,5 +485,136 @@ describe('titledByAsked', () => {
 
     expect(titled?.title).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
     expect(titled?.title.endsWith('…')).toBe(true);
+  });
+});
+
+describe('kept question images', () => {
+  const image = { media: 'image/png', data: 'QUJDREVG' };
+  const entry = (id: string, images: readonly { media: string; data: string }[] = [image]) => ({
+    id,
+    text: 'what is in this picture',
+    images,
+    model: 'kilo/one',
+    effort: null,
+    afterTurns: 0,
+    outcome: 'failed' as const,
+  });
+  const imageRowKeys = () =>
+    [...stored.keys()].filter(key => key.startsWith('chat-kept-question-images:'));
+
+  it('stores image payloads in their own encrypted rows and resolves them back', async () => {
+    await replaceKept('kept-images', [entry('a')]);
+
+    const metadata = stored.get('chat-kept-questions:kept-images');
+    expect(metadata).not.toContain(image.data);
+    expect(JSON.parse(metadata ?? '[]')).toEqual([
+      expect.objectContaining({
+        images: [{ ref: expect.any(String), media: image.media }],
+      }),
+    ]);
+    expect(imageRowKeys()).toHaveLength(1);
+    const kept = await keptIn('kept-images');
+    expect(kept[0]?.images).toEqual([image]);
+  });
+
+  it('rewrites only the metadata when an unchanged image is kept again', async () => {
+    await replaceKept('stable-images', [entry('a')]);
+    kvWrites.imageSets = 0;
+
+    await replaceKept('stable-images', [entry('a'), entry('b', [])]);
+
+    expect(kvWrites.imageSets).toBe(0);
+    const written = await keptIn('stable-images');
+    expect(written.map(one => one.id)).toEqual(['a', 'b']);
+    expect(written[0]?.images).toEqual([image]);
+  });
+
+  it('removes image rows when their kept entry is dropped or the chat is forgotten', async () => {
+    await replaceKept('dropping-images', [entry('a'), entry('b', [])]);
+    expect(imageRowKeys()).toHaveLength(1);
+
+    await replaceKept('dropping-images', [entry('b', [])]);
+    expect(imageRowKeys()).toEqual([]);
+
+    await replaceKept('forgotten-images', [entry('a')]);
+    await forgetQuestions('forgotten-images');
+    expect(imageRowKeys()).toEqual([]);
+  });
+
+  it('removes orphaned image rows the metadata no longer names when the chat is forgotten', async () => {
+    stored.set(
+      'chat-kept-question-images:forgotten-orphans:orphan-ref',
+      JSON.stringify({ media: image.media, data: image.data })
+    );
+    await replaceKept('forgotten-orphans', [entry('a')]);
+    await replaceKept('other-chat', [entry('b')]);
+    expect(imageRowKeys()).toHaveLength(3);
+
+    await forgetQuestions('forgotten-orphans');
+
+    expect(imageRowKeys()).toEqual([
+      expect.stringContaining('chat-kept-question-images:other-chat:'),
+    ]);
+  });
+
+  it('removes image rows when the last kept entry is cleared', async () => {
+    await replaceKept('cleared-images', [entry('a')]);
+    expect(imageRowKeys()).toHaveLength(1);
+
+    await replaceKept('cleared-images', []);
+
+    expect(await keptIn('cleared-images')).toEqual([]);
+    expect(imageRowKeys()).toEqual([]);
+  });
+
+  it('moves image rows to the destination session and removes the source rows', async () => {
+    await replaceKept('moving-from', [entry('a')]);
+    expect(imageRowKeys()).toEqual([
+      expect.stringContaining('chat-kept-question-images:moving-from:'),
+    ]);
+
+    await moveQuestions('moving-from', 'moving-to');
+
+    expect(imageRowKeys()).toEqual([
+      expect.stringContaining('chat-kept-question-images:moving-to:'),
+    ]);
+    expect(stored.has('chat-kept-questions:moving-from')).toBe(false);
+    const moved = await keptIn('moving-to');
+    expect(moved.map(one => one.id)).toEqual(['a']);
+    expect(moved[0]?.images).toEqual([image]);
+  });
+
+  it('reads legacy inline images and omits missing or unreadable referenced rows', async () => {
+    stored.set(
+      'chat-kept-questions:legacy-images',
+      JSON.stringify([{ ...entry('a'), text: 'legacy' }])
+    );
+    const legacy = await keptIn('legacy-images');
+    expect(legacy[0]?.images).toEqual([image]);
+
+    await replaceKept('broken-images', [entry('a')]);
+    const metadata = JSON.parse(stored.get('chat-kept-questions:broken-images') ?? '[]') as {
+      images?: { ref?: string }[];
+    }[];
+    const ref = metadata[0]?.images?.[0]?.ref ?? '';
+    expect(ref).not.toBe('');
+    const rowKey = `chat-kept-question-images:broken-images:${ref}`;
+    stored.delete(rowKey);
+    const missing = await keptIn('broken-images');
+    expect(missing[0]?.images).toEqual([]);
+
+    stored.set(rowKey, '{not json');
+    const corrupt = await keptIn('broken-images');
+    expect(corrupt[0]?.images).toEqual([]);
+  });
+
+  it('names a chat from the kept metadata without reading image rows', async () => {
+    await replaceKept('named-images', [entry('a')]);
+    kvReads.scopes.length = 0;
+
+    expect(await titledByAsked([row('named-images', '')])).toEqual([
+      row('named-images', 'what is in this picture'),
+    ]);
+    expect(kvReads.scopes).not.toContain('chat-kept-question-images');
   });
 });

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
+import { runAfterResponse } from '@/lib/after-response';
 import type { PullRequestPayload } from '../webhook-schemas';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -31,6 +32,7 @@ import {
   logAutomatedReviewAdmissionSkipped,
   readAutomatedReviewEntitlement,
 } from '@/lib/code-reviews/core/organization-admission';
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
@@ -749,29 +751,29 @@ export async function handlePullRequestCodeReview(
 
     await Promise.all([createCheck, addEyesReaction]);
 
-    // Review is created with status='pending' and dispatch will pick it up if slots available
-    try {
-      const dispatchResult = await tryDispatchPendingReviews(owner);
-
-      logExceptInTest(`Dispatch attempt for ${repository.full_name}#${pull_request.number}`, {
-        reviewId,
-        dispatched: dispatchResult.dispatched,
-        notDispatched: dispatchResult.notDispatched,
-        activeCount: dispatchResult.activeCount,
-      });
-    } catch (dispatchError) {
-      logExceptInTest('Error during dispatch:', dispatchError);
-      captureException(dispatchError, {
-        tags: { source: 'pull_request_webhook_dispatch' },
-        extra: {
+    await runAfterResponse(
+      async () => {
+        const dispatchResult = await tryDispatchPendingReviews(owner);
+        logExceptInTest(`Dispatch attempt for ${repository.full_name}#${pull_request.number}`, {
           reviewId,
-          repository: repository.full_name,
-          prNumber: pull_request.number,
-          owner,
-        },
-      });
-      // Don't throw - review record created as pending, will be picked up later
-    }
+          dispatched: dispatchResult.dispatched,
+          notDispatched: dispatchResult.notDispatched,
+          activeCount: dispatchResult.activeCount,
+        });
+      },
+      dispatchError => {
+        logExceptInTest('Error during dispatch:', dispatchError);
+        captureException(dispatchError, {
+          tags: { source: 'pull_request_webhook_dispatch' },
+          extra: {
+            reviewId,
+            repository: repository.full_name,
+            prNumber: pull_request.number,
+            owner,
+          },
+        });
+      }
+    );
 
     return NextResponse.json(
       {
@@ -901,7 +903,7 @@ async function cancelReviewWorkersAndCheckRuns(args: {
         try {
           const response = await codeReviewWorkerClient.cancelReview(
             review.id,
-            'Superseded by new push',
+            CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush,
             review.latestActiveAttemptId ?? undefined,
             'superseded'
           );

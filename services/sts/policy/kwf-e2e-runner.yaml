@@ -11,10 +11,7 @@ identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-e2e-runner@kilocode.iam.gserviceaccount.com
   subject: '109949975672859945241'
-secrets:
-  - KWF_E2E_WEB_PASSKEY_JSON
-  - KWF_E2E_EXT_PASSKEY_JSON
-  - KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM
+secrets: []
 localOnlySecrets:
   - KWF_E2E_WEB_PASSKEY_JSON
   - KWF_E2E_EXT_PASSKEY_JSON

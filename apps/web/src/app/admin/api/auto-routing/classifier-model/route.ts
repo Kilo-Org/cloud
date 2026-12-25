@@ -39,9 +39,9 @@ export const PUT = auditedAdminRoute(
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid classifier model' }, { status: 400 });
     }
-    addAdminAuditMetadata({ model: parsed.data.model });
+    addAdminAuditMetadata(parsed.data);
 
-    const result = await updateAutoRoutingClassifierModel(parsed.data.model);
+    const result = await updateAutoRoutingClassifierModel(parsed.data);
     return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

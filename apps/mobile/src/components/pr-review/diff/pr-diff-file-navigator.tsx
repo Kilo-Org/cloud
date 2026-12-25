@@ -47,7 +47,10 @@ import {
   usePrReviewViewedFiles,
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
-import { filterNavigatorFiles } from '@/lib/pr-review/diff/navigator-file-filter';
+import {
+  filterPreparedNavigatorFiles,
+  prepareNavigatorFiles,
+} from '@/lib/pr-review/diff/navigator-file-filter';
 import { useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 import { PrReviewUnavailableActions } from '@/components/pr-review/pr-review-unavailable-actions';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -158,13 +161,16 @@ export function PrDiffFileNavigator({
     fetchAll.failure,
   ]);
 
+  // Fold the file paths once per list update; a search keystroke only folds
+  // the query string and scans the already-folded paths.
+  const preparedFiles = useMemo(() => prepareNavigatorFiles(files), [files]);
   const filtered = useMemo(
-    () => filterNavigatorFiles(files, searchRef.current),
+    () => filterPreparedNavigatorFiles(preparedFiles, searchRef.current),
     // `searchVersion` is the only thing that signals "the ref changed",
-    // so it has to be in the dep list even though `files` is the only
+    // so it has to be in the dep list even though `preparedFiles` is the only
     // real data input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [files, searchVersion]
+    [preparedFiles, searchVersion]
   );
 
   const viewedCount = useMemo(() => countViewed(files, viewed.isViewed), [files, viewed]);

@@ -77,6 +77,8 @@ export const prObservationsSchema = z.object({
   mergeability: prMergeabilitySchema.optional(),
   /** GitHub's time of the last close, which orders a late `reopened` delivery against it. */
   closedAt: prObservationTimestampSchema.optional(),
+  /** Observation time of the stack cache columns, which orders stale stack deliveries. */
+  stackObservedAt: prObservationTimestampSchema.optional(),
   summary: prObservationStoredSummarySchema.optional(),
 });
 export type PrObservations = z.infer<typeof prObservationsSchema>;

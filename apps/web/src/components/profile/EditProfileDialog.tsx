@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import Link from 'next/link';
+import { ALLOWED_AVATAR_CONTENT_TYPES } from '@/lib/user/avatar-constraints';
 import { cropAndEncodeAvatar } from './avatar-crop';
 
 type EditProfileDialogProps = {
@@ -275,7 +276,7 @@ export function EditProfileDialog({
                     ref={fileInputRef}
                     id="profile-avatar-input"
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept={ALLOWED_AVATAR_CONTENT_TYPES.join(',')}
                     className="sr-only"
                     tabIndex={-1}
                     aria-hidden="true"

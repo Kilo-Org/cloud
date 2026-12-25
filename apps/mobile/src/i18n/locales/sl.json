@@ -1277,6 +1277,7 @@
       "replied": "Odgovor poslan",
       "empty": "Vnesite odgovor in ga nato pošljite.",
       "failed": "Odgovoriti ni uspelo. Znova se dotaknite, da poskusite znova.",
+      "locked": "Odpri Kilo za odklepanje in odgovor.",
       "unavailable": "Ta zahteva ne čaka več."
     }
   },
@@ -3152,7 +3153,12 @@
       "discardReviewTitle": "Želite zavreči ta pregled?",
       "discardReviewMessage": "Vaši komentarji bodo izgubljeni.",
       "readOnlyReason": "Ta seja nima storitve Cloud Agent, zato so komentarji pregleda izklopljeni.",
-      "noAgentModelReason": "Ta seja nima agenta in modela, ki bi prejela pregled."
+      "noAgentModelReason": "Ta seja nima agenta in modela, ki bi prejela pregled.",
+      "commentVerifying": "Preverjanje tega komentarja z najnovejšimi spremembami…",
+      "commentUnapplied": "Ta komentar se ne ujema več z najnovejšimi spremembami. Odstrani ga ali posodobi, preden ga pošlješ.",
+      "commentUnverified": "Tega komentarja ni bilo mogoče preveriti z najnovejšimi spremembami.",
+      "commentsNotApplied": "Pred pošiljanjem odstrani ali posodobi komentarje, ki se ne ujemajo več z najnovejšimi spremembami.",
+      "commentsUnverified": "Vseh komentarjev ni bilo mogoče preveriti z najnovejšimi spremembami. Pred pošiljanjem poskusi znova."
     },
     "autoApprove": {
       "title": "Samodejna odobritev",
@@ -3419,7 +3425,8 @@
     "couldNotConnectToPlay": "Ni se bilo mogoče povezati z Google Play. Preverite svojo povezavo in poskusite znova.",
     "productsUnavailablePlay": "Izdelki v Google Play niso na voljo",
     "purchaseDifferentAccountPlay": "Ta nakup v Google Play ni povezan z vašim Kilo računom. Prijavite se v Google račun, s katerim je bil nakup opravljen, nato poskusite znova.",
-    "purchaseMissingPurchaseToken": "Nakup v Google Play ni vključeval žetona nakupa."
+    "purchaseMissingPurchaseToken": "Nakup v Google Play ni vključeval žetona nakupa.",
+    "shareReferral": "Deli priporočilo"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5542,6 +5549,7 @@
       "outputLimit": "Ukaz je ustvaril več izhoda, kot ga lahko aplikacija shrani v pomnilnik. Preusmerite izhod v datoteko ali omejite obseg ukaza",
       "bindTaken": "Ta naslov je že preusmerjen z drugo preusmeritvijo na tem gostitelju.",
       "invalidPort": "Uporabite vrata od 1 do 65535",
+      "invalidCharacters": "To polje vsebuje znake, ki jih ni mogoče uporabiti.",
       "jumpCycle": "Ta gostitelj že skače prek tega."
     },
     "import": {
@@ -5767,6 +5775,7 @@
       "upload": "Naloži",
       "fromFiles": "Izberi datoteke",
       "fromPhotos": "Izberi fotografije",
+      "invalidFileName": "Neveljavno ime datoteke.",
       "pickFailed": "Izbirnika ni bilo mogoče odpreti.",
       "share": "Deli datoteko",
       "shareFailed": "Datoteke ni bilo mogoče deliti.",

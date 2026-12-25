@@ -618,6 +618,254 @@ describe('canonical isolate JWKS cache', () => {
     expect(jwksCalls).toBe(1);
   });
 
+  it('retries cold discovery after a joined leader failure once the negative cache expires', async () => {
+    const first = await signingKey('k1');
+    const logicalNow = 1_000;
+    let nowCalls = 0;
+    const now = () => {
+      nowCalls += 1;
+      return nowCalls >= 4 ? logicalNow + 30_001 : logicalNow;
+    };
+    const leaderStarted = Promise.withResolvers<void>();
+    const releaseLeader = Promise.withResolvers<Response>();
+    let discoveryCalls = 0;
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          leaderStarted.resolve();
+          return await releaseLeader.promise;
+        }
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      return jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    const leader = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now });
+    await leaderStarted.promise;
+    const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now });
+    releaseLeader.reject(new Error('discovery unavailable'));
+
+    await expect(leader).rejects.toThrow('discovery unavailable');
+    const followerResult = await follower;
+    expect(followerResult.jwks.keys).toEqual([first.jwk]);
+    expect(discoveryCalls).toBe(2);
+  });
+
+  it('retries expired warm discovery after a joined leader failure once the negative cache expires', async () => {
+    const first = await signingKey('k1');
+    let logicalNow = 1_000;
+    let nowCalls = 0;
+    let advanceAfterLeaderFailure = false;
+    const now = () => {
+      nowCalls += 1;
+      return advanceAfterLeaderFailure && nowCalls >= 4 ? logicalNow + 30_001 : logicalNow;
+    };
+    const leaderStarted = Promise.withResolvers<void>();
+    const releaseLeader = Promise.withResolvers<Response>();
+    let discoveryCalls = 0;
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+        }
+        if (discoveryCalls === 2) {
+          leaderStarted.resolve();
+          return await releaseLeader.promise;
+        }
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      return jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now });
+    expect(discoveryCalls).toBe(1);
+
+    // Expire both discovery metadata and the cached issuer key set.
+    logicalNow += 60 * 60 * 1000 + 1_000;
+    nowCalls = 0;
+    advanceAfterLeaderFailure = true;
+
+    const leader = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now });
+    await leaderStarted.promise;
+    const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now });
+    releaseLeader.reject(new Error('discovery unavailable'));
+
+    await expect(leader).rejects.toThrow('discovery unavailable');
+    const followerResult = await follower;
+    expect(followerResult.jwks.keys).toEqual([first.jwk]);
+    expect(discoveryCalls).toBe(3);
+  });
+
+  it('reports a timed-out joined follower refreshed after hitting leader keys in full discovery', async () => {
+    const first = await signingKey('k1');
+    const logicalNow = 1_000;
+    let wallNow = 100_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const leaderDiscoveryStarted = Promise.withResolvers<void>();
+    const releaseLeaderDiscovery = Promise.withResolvers<void>();
+    const followerDiscoveryStarted = Promise.withResolvers<void>();
+    const releaseFollowerDiscovery = Promise.withResolvers<void>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          leaderDiscoveryStarted.resolve();
+          await releaseLeaderDiscovery.promise;
+        } else {
+          followerDiscoveryStarted.resolve();
+          await releaseFollowerDiscovery.promise;
+        }
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      jwksCalls += 1;
+      return jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    const leader = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => logicalNow });
+    await leaderDiscoveryStarted.promise;
+    const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => logicalNow });
+
+    // Let the follower leave the join wait loop and start its own full discovery fetch.
+    wallNow += 2_001;
+    await followerDiscoveryStarted.promise;
+
+    releaseLeaderDiscovery.resolve();
+    const leaderResult = await leader;
+    expect(leaderResult.refreshed).toBe(true);
+
+    releaseFollowerDiscovery.resolve();
+    const followerResult = await follower;
+    expect(followerResult.jwks.keys).toEqual([first.jwk]);
+    expect(followerResult.refreshed).toBe(true);
+    expect(discoveryCalls).toBe(2);
+    expect(jwksCalls).toBe(1);
+  });
+
+  it('reports a timed-out joined follower refreshed after cooldown-suppressed forced refresh', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    let logicalNow = 1_000;
+    let wallNow = 100_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+
+    let phase: 'seed' | 'race' = 'seed';
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const leaderDiscoveryStarted = Promise.withResolvers<void>();
+    const releaseLeaderDiscovery = Promise.withResolvers<void>();
+    const followerDiscoveryStarted = Promise.withResolvers<void>();
+    const releaseFollowerDiscovery = Promise.withResolvers<void>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        if (phase === 'race') {
+          discoveryCalls += 1;
+          if (discoveryCalls === 1) {
+            leaderDiscoveryStarted.resolve();
+            await releaseLeaderDiscovery.promise;
+          } else {
+            followerDiscoveryStarted.resolve();
+            await releaseFollowerDiscovery.promise;
+          }
+        }
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      if (phase === 'race') jwksCalls += 1;
+      return jsonKeys([phase === 'seed' ? first.jwk : second.jwk]);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => logicalNow });
+    // Expire both discovery metadata and issuer keys.
+    logicalNow += 60 * 60 * 1000 + 1_000;
+    phase = 'race';
+
+    const leader = fetchIssuerJwksWithStatus(ISSUER, {
+      fetcher,
+      forceRefresh: true,
+      now: () => logicalNow,
+    });
+    await leaderDiscoveryStarted.promise;
+    const follower = fetchIssuerJwksWithStatus(ISSUER, {
+      fetcher,
+      forceRefresh: true,
+      now: () => logicalNow,
+    });
+
+    wallNow += 2_001;
+    await followerDiscoveryStarted.promise;
+
+    releaseLeaderDiscovery.resolve();
+    const leaderResult = await leader;
+    expect(leaderResult.jwks.keys).toEqual([second.jwk]);
+    expect(leaderResult.refreshed).toBe(true);
+
+    releaseFollowerDiscovery.resolve();
+    const followerResult = await follower;
+    expect(followerResult.jwks.keys).toEqual([second.jwk]);
+    expect(followerResult.refreshed).toBe(true);
+    expect(discoveryCalls).toBe(2);
+    expect(jwksCalls).toBe(1);
+  });
+
+  it('keeps a timed-out joined follower unrefreshed for keys committed before it joined', async () => {
+    const first = await signingKey('k1');
+    const logicalNow = 1_000;
+    let wallNow = 100_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+    const seeded = await loadIssuerJwks(JWKS_URL, {
+      now: () => logicalNow,
+      ttlMs: 5 * 60 * 1000,
+      fetch: async () => ({ ok: true, keys: [first.jwk as JwkKey] }),
+    });
+    expect(seeded).toMatchObject({ ok: true, refreshed: true });
+
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const leaderDiscoveryStarted = Promise.withResolvers<void>();
+    const releaseLeaderDiscovery = Promise.withResolvers<void>();
+    const followerDiscoveryStarted = Promise.withResolvers<void>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          leaderDiscoveryStarted.resolve();
+          await releaseLeaderDiscovery.promise;
+        } else {
+          followerDiscoveryStarted.resolve();
+        }
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      jwksCalls += 1;
+      return jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    const leader = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => logicalNow });
+    await leaderDiscoveryStarted.promise;
+    const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => logicalNow });
+
+    wallNow += 2_001;
+    await followerDiscoveryStarted.promise;
+    const followerResult = await follower;
+    expect(followerResult.jwks.keys).toEqual([first.jwk]);
+    expect(followerResult.refreshed).toBe(false);
+
+    releaseLeaderDiscovery.resolve();
+    const leaderResult = await leader;
+    expect(leaderResult.jwks.keys).toEqual([first.jwk]);
+    expect(leaderResult.refreshed).toBe(false);
+    expect(discoveryCalls).toBe(2);
+    expect(jwksCalls).toBe(0);
+  });
+
   it('suppresses an issuer forced refresh when another consumer just refreshed the same JWKS', async () => {
     const first = await signingKey('k1');
     const second = await signingKey('k2');

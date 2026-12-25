@@ -376,19 +376,6 @@ async function completePasskeySignIn(
   return { outcome: 'signed_in', session: signedIn.session };
 }
 
-export type PasskeySignInOptions =
-  | { outcome: 'options'; options: PublicKeyCredentialRequestOptionsJSON }
-  | {
-      outcome:
-        | 'no_passkey'
-        | 'limit_reached'
-        | 'account_managed_by_web'
-        | 'no_session'
-        | 'gate_required'
-        | 'session_mismatch'
-        | 'hardware_passkey_required';
-    };
-
 /**
  * The sign-in page's passkey options, for a caller that has no browser page: the server-side
  * challenge is stored by the same statement the page uses, so the assertion verifies identically.
@@ -396,7 +383,7 @@ export type PasskeySignInOptions =
 export async function passkeySignInOptions(
   deps: SignInDeps,
   store: SignInStore
-): Promise<PasskeySignInOptions> {
+): Promise<PublicKeyCredentialRequestOptionsJSON> {
   const challenge = await newChallenge();
   const created = await store.createChallenge({
     ceremony: 'sign_in',
@@ -405,17 +392,16 @@ export async function passkeySignInOptions(
     sessionTokenHash: null,
     newUserHandle: null,
   });
-  if (created.outcome !== 'created') return { outcome: created.outcome };
+  if (created.outcome !== 'created') {
+    throw new Error(`a sign-in challenge returned ${created.outcome}`);
+  }
   // Lazy for the same reason as the client-data helper above.
   const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
-  return {
-    outcome: 'options',
-    options: await generateAuthenticationOptions({
-      rpID: deps.config.relyingParty.rpId,
-      challenge: challenge.value,
-      timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
-      userVerification: 'required',
-      allowCredentials: [],
-    }),
-  };
+  return generateAuthenticationOptions({
+    rpID: deps.config.relyingParty.rpId,
+    challenge: challenge.value,
+    timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
+    userVerification: 'required',
+    allowCredentials: [],
+  });
 }

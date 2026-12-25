@@ -826,6 +826,19 @@ export class GitLabProjectsResponseError extends Error {
   }
 }
 
+function parseNextGitLabPage(value: string | null, currentPage: number): number | null {
+  const nextPage = Number.parseInt(value || '', 10);
+  return Number.isInteger(nextPage) && nextPage > currentPage ? nextPage : null;
+}
+
+function parseTotalGitLabPages(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const totalPages = Number.parseInt(trimmed, 10);
+  return totalPages > 0 ? totalPages : null;
+}
+
 export async function fetchGitLabProjects(
   accessToken: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
@@ -833,10 +846,13 @@ export async function fetchGitLabProjects(
   const budget = new GitLabListingBudget('project listing');
   try {
     const projects: PlatformRepository[] = [];
-    let page = 1;
     const perPage = 100;
+    const pageConcurrency = 5;
+    const authHeaders = {
+      Authorization: `Bearer ${accessToken}`,
+    };
 
-    while (true) {
+    const fetchPage = async (page: number) => {
       const response = await fetchGitLab(
         buildGitLabUrl(instanceUrl, '/api/v4/projects', {
           membership: true,
@@ -844,11 +860,7 @@ export async function fetchGitLabProjects(
           page,
           archived: false,
         }),
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        },
+        { headers: authHeaders },
         budget
       );
 
@@ -869,24 +881,70 @@ export async function fetchGitLabProjects(
         throw new GitLabProjectsResponseError('GitLab projects fetch returned an invalid response');
       }
 
-      projects.push(
-        ...data.filter(isActiveGitLabProject).map(project => ({
+      return {
+        nextPage: parseNextGitLabPage(response.headers.get('x-next-page'), page),
+        totalPages: parseTotalGitLabPages(response.headers.get('x-total-pages')),
+        projects: data.filter(isActiveGitLabProject).map(project => ({
           id: project.id,
           name: project.name,
           full_name: project.path_with_namespace,
           private: project.visibility === 'private',
-        }))
-      );
+        })),
+      };
+    };
 
-      const nextPage = Number.parseInt(response.headers.get('x-next-page') || '', 10);
-      if (Number.isInteger(nextPage) && nextPage > page) {
-        checkGitLabPaginationBounds(nextPage, projects.length, 'project listing');
-        page = nextPage;
-        continue;
+    const firstPage = await fetchPage(1);
+    const firstNextPage = firstPage.nextPage;
+    projects.push(...firstPage.projects);
+
+    if (firstNextPage === null) {
+      checkGitLabPaginationBounds(1, projects.length, 'project listing');
+    } else if (firstPage.totalPages !== null && firstPage.totalPages >= firstNextPage) {
+      const totalPages = firstPage.totalPages;
+      checkGitLabPaginationBounds(totalPages, projects.length, 'project listing');
+
+      const pageCount = totalPages - firstNextPage + 1;
+      const pageProjects: PlatformRepository[][] = new Array(pageCount);
+      let nextToFetch = firstNextPage;
+      let failed = false;
+      let failure: unknown;
+
+      const workers = Array.from({ length: Math.min(pageConcurrency, pageCount) }, async () => {
+        while (!failed) {
+          const page = nextToFetch;
+          if (page > totalPages) return;
+          nextToFetch += 1;
+          try {
+            const result = await fetchPage(page);
+            pageProjects[page - firstNextPage] = result.projects;
+          } catch (error) {
+            if (!failed) {
+              failed = true;
+              failure = error;
+              budget.abort(error);
+            }
+            return;
+          }
+        }
+      });
+      await Promise.all(workers);
+      if (failed) throw failure;
+
+      for (const page of pageProjects) {
+        projects.push(...page);
       }
-
-      checkGitLabPaginationBounds(page, projects.length, 'project listing');
-      break;
+      checkGitLabPaginationBounds(totalPages, projects.length, 'project listing');
+    } else {
+      checkGitLabPaginationBounds(firstNextPage, projects.length, 'project listing');
+      let page = firstNextPage;
+      for (;;) {
+        const result = await fetchPage(page);
+        projects.push(...result.projects);
+        checkGitLabPaginationBounds(page, projects.length, 'project listing');
+        if (result.nextPage === null) break;
+        checkGitLabPaginationBounds(result.nextPage, projects.length, 'project listing');
+        page = result.nextPage;
+      }
     }
 
     logExceptInTest('GitLab projects fetched', { count: projects.length });
@@ -3064,7 +3122,8 @@ export async function getProjectAccessToken(
   accessToken: string,
   projectId: string | number,
   tokenId: number,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken | null> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -3075,6 +3134,7 @@ export async function getProjectAccessToken(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 

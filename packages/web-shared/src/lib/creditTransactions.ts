@@ -1,9 +1,18 @@
-import { eq, desc, and, isNull, gt, exists, inArray, notExists, or, notLike } from 'drizzle-orm';
+import { eq, desc, and, isNull, gt, exists, inArray, notExists, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, readDb, sql } from './drizzle';
 import type { Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilo_pass_issuance_items, kilocode_users } from '@kilocode/db/schema';
 import { isPaidCreditReportingSql, paidCreditPrincipalSql } from './paidCreditReporting';
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../types/pagination';
+import { excludeOrganizationConsumptionTransactionsSql } from '@kilocode/worker-utils/organization-consumption';
+
+export {
+  ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX,
+  ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN,
+  isOrganizationConsumptionCreditCategory,
+  excludeOrganizationConsumptionTransactionsSql,
+} from '@kilocode/worker-utils/organization-consumption';
 
 export type CreditSummary = {
   total_promotional_musd: number;
@@ -53,7 +62,7 @@ export async function getCreditTransactionsSummaryForOrganization(
       count(*) as credit_transaction_count
     from public.credit_transactions
     where organization_id = ${organizationId}
-      and (credit_category is null or credit_category not like 'kpo:consumption:%')
+      and ${excludeOrganizationConsumptionTransactionsSql()}
   `
   );
   const result = rows[0] as {
@@ -135,17 +144,14 @@ export async function getCreditTransactionsForOrganization(organizationId: Organ
     .where(
       and(
         eq(credit_transactions.organization_id, organizationId),
-        or(
-          isNull(credit_transactions.credit_category),
-          notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-        )
+        excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
       )
     )
     .orderBy(desc(credit_transactions.created_at))
     .limit(100);
 }
 
-const CREDIT_TRANSACTIONS_PAGE_SIZE = 25;
+const CREDIT_TRANSACTIONS_PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 type OrganizationCreditTransaction = Awaited<
   ReturnType<typeof getCreditTransactionsForOrganization>
@@ -274,10 +280,7 @@ export async function getCreditTransactionsForOrganizationPage(
           // rows run out, which can be before the organization's total row
           // count. That is intended, not a lost page. The paid-history checks
           // below are outside this rule and read the table unfiltered.
-          or(
-            isNull(credit_transactions.credit_category),
-            notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-          ),
+          excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category),
           // Row-value comparison in the same (created_at desc, id desc) order,
           // so later pages stay disjoint from the ones already shown.
           decoded
@@ -310,8 +313,8 @@ export async function getCreditTransactionsForOrganizationPage(
   };
 }
 
-export const ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE = 25;
-export const ADMIN_CREDIT_TRANSACTIONS_MAX_PAGE_SIZE = 100;
+export const ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE = DEFAULT_PAGE_SIZE;
+export const ADMIN_CREDIT_TRANSACTIONS_MAX_PAGE_SIZE = MAX_PAGE_SIZE;
 
 export type AdminUserCreditTransaction = {
   id: string;
@@ -462,10 +465,7 @@ export async function getAdminCreditTransactionsForOrganization(
     .where(
       and(
         eq(credit_transactions.organization_id, organizationId),
-        or(
-          isNull(credit_transactions.credit_category),
-          notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-        )
+        excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
       )
     )
     .orderBy(desc(credit_transactions.created_at))

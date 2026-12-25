@@ -34,6 +34,7 @@ import {
 } from './audit-outbox';
 import { verifyDoRpcAuth, type DoRpcAuthResult } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
+import { DB_MAX_HARD_BUDGET_MS } from './db/query';
 import * as schema from './token-ledger/sqlite-schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,7 +42,6 @@ const MINUTE_MS = 60 * 1000;
 const TOKEN_RETENTION_MS = 30 * DAY_MS;
 const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
-const SCHEMA_MIGRATION_COUNT_KEY = 'schema-migration-count';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
 const WATERMARK_PRUNE_BATCH_SIZE = 500;
 const HISTORY_SCAN_BATCH_SIZE = 100;
@@ -53,10 +53,18 @@ const MAX_HISTORY_SCAN_ROWS = INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY * 4;
 // (`ledger:<service>`), so a limit set here only ever bounds that service's own executions:
 // Axiom queries are one bounded HTTPS fetch each and never touch the pool, so the Axiom ledger
 // admits more of them at once without exposing any database connection.
-// 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
 const MAX_IN_FLIGHT_PER_SUBJECT = 2;
 const MAX_AXIOM_IN_FLIGHT_PER_SUBJECT = 8;
-const IN_FLIGHT_LEASE_TTL_MS = 45_000;
+// The hard transport deadline fires this long before lease expiry so an in-flight query always
+// has time to tear down and release its concurrency slot while the lease is still live.
+export const LEASE_HARD_DEADLINE_MARGIN_MS = 2_000;
+// Headroom above the worst-case DB hard budget + deadline margin so an active max-timeout query
+// can never outlive its concurrency lease.
+const LEASE_TTL_HEADROOM_MS = 5_000;
+// Derived from max DB connect + statement timeout + driver teardown + deadline margin + headroom
+// (45s under current contract defaults).
+export const IN_FLIGHT_LEASE_TTL_MS =
+  DB_MAX_HARD_BUDGET_MS + LEASE_HARD_DEADLINE_MARGIN_MS + LEASE_TTL_HEADROOM_MS;
 // Strictly below UTS's 70-minute `revoked_before` feed retention window so any unobserved coverage
 // gap fails closed instead of letting an aged-out UTS cutoff resurrect a dormant token.
 export const MAX_FEED_COVERAGE_GAP_MS = 60 * 60 * 1000;
@@ -286,14 +294,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
     this.#config = readConfig(env);
     this.#db = drizzle(ctx.storage, { schema });
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
-    const migrationCount = migrations.journal.entries.length;
-    const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
-    if (!(typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount)) {
-      void ctx.blockConcurrencyWhile(async () => {
-        await migrate(this.#db, migrations);
-        ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
-      });
-    }
+    void ctx.blockConcurrencyWhile(async () => {
+      await migrate(this.#db, migrations);
+    });
   }
 
   async #authorizeRpc(method: string, auth?: string): Promise<DoRpcAuthResult> {
@@ -1105,23 +1108,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       ) {
         return { status: 'unauthorized' };
       }
-      const storedBinding = readStoredR2Binding(row);
-      const allowedBuckets =
-        storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
-      // Fail closed: an R2 token without a parseable binding (hence without grants) is refused.
-      if (row.service === 'r2' && storedBinding === undefined) {
-        return { status: 'unauthorized' };
-      }
-      this.#bindStream(input.service);
-      if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now, true)) {
-        this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
-        needsAlarm = true;
-        return { status: 'revoked_coverage_gap' };
-      }
-      // Persistent per-subject+service window: rotating to a fresh token must not reset the
-      // sustained query quota (the window row lives in the token_id column by design).
-      const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
-      if (rateLimit !== null) return rateLimit;
+      const checked = this.#authorizeLiveRowSync(row, input.service, verifiedAt, now, true);
+      if (checked.status === 'revoked_coverage_gap') needsAlarm = true;
+      if (checked.status !== 'ok') return checked;
 
       const lease = this.#acquireLeaseSync(
         `inflight:${row.subject}`,
@@ -1131,17 +1120,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
 
       this.#touchLastUsedAtSync(row, now);
-      const token: Extract<AuthenticateTokenOutcome, { status: 'ok' }> = {
-        status: 'ok',
-        tokenId: row.tokenId,
-        subject: row.subject,
-        service: input.service,
-        permissionGeneration: row.permissionGeneration,
-        createdAt: row.createdAt,
-        expiresAt: row.expiresAt,
-        ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
-        ...(storedBinding === undefined ? {} : { allowedGrants: storedBinding.grants }),
-      };
+      const token = this.#tokenOutcome(row, input.service, checked.storedBinding);
       if (input.admittedEvent !== undefined) {
         this.#outbox.appendSync(input.admittedEvent);
         needsAlarm = true;
@@ -1173,40 +1152,16 @@ export class TokenLedgerDO extends DurableObject<Env> {
         now
       );
       if (row === undefined) return { status: 'unauthorized' };
-      const storedBinding = readStoredR2Binding(row);
-      const allowedBuckets =
-        storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
-      // Fail closed: an R2 token without a parseable binding (hence without grants) is refused.
-      if (row.service === 'r2' && storedBinding === undefined) {
-        return { status: 'unauthorized' };
-      }
-      // Bind before this transaction writes anything, so a mismatch commits nothing.
-      this.#bindStream(input.service);
-      if (!this.#advanceFeedWatermarkSync(row, now, now, false)) {
-        this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
-        revokedForGap = true;
-        return { status: 'unauthorized' };
-      }
-
-      // Persistent per-subject+service window: rotating to a fresh token must not reset the
-      // sustained query quota (the window row lives in the token_id column by design).
-      const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
-      if (rateLimit !== null) {
-        return { status: 'rate_limited', retryAfterSeconds: rateLimit.retryAfterSeconds };
+      const checked = this.#authorizeLiveRowSync(row, input.service, now, now, false);
+      if (checked.status === 'revoked_coverage_gap') revokedForGap = true;
+      if (checked.status !== 'ok') {
+        return checked.status === 'rate_limited'
+          ? { status: 'rate_limited', retryAfterSeconds: checked.retryAfterSeconds }
+          : { status: 'unauthorized' };
       }
 
       this.#touchLastUsedAtSync(row, now);
-      return {
-        status: 'ok',
-        tokenId: row.tokenId,
-        subject: row.subject,
-        service: input.service,
-        permissionGeneration: row.permissionGeneration,
-        createdAt: row.createdAt,
-        expiresAt: row.expiresAt,
-        ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
-        ...(storedBinding === undefined ? {} : { allowedGrants: storedBinding.grants }),
-      };
+      return this.#tokenOutcome(row, input.service, checked.storedBinding);
     });
     if (revokedForGap) this.#scheduleRelay(now);
     return outcome;
@@ -1492,6 +1447,52 @@ export class TokenLedgerDO extends DurableObject<Env> {
     if (hasRemainingData) {
       await this.#outbox.scheduleAlarm(now + AUDIT_PRUNE_INTERVAL_MS, now);
     }
+  }
+
+  /** Shared tail after resolving a live hash token: R2 fail-closed, stream bind, coverage, rate. */
+  #authorizeLiveRowSync(
+    row: TokenRow,
+    service: InternalReadProxyKnownService,
+    verifiedAt: number,
+    now: number,
+    writeWatermark: boolean
+  ):
+    | { status: 'ok'; storedBinding: StoredR2Binding | undefined }
+    | { status: 'unauthorized' }
+    | { status: 'revoked_coverage_gap' }
+    | { status: 'rate_limited'; retryAfterSeconds: number; windowResetAtMs: number } {
+    const storedBinding = readStoredR2Binding(row);
+    // Fail closed: an R2 token without a parseable binding (hence without grants) is refused.
+    if (row.service === 'r2' && storedBinding === undefined) return { status: 'unauthorized' };
+    // Bind before this transaction writes anything, so a mismatch commits nothing.
+    this.#bindStream(service);
+    if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now, writeWatermark)) {
+      this.#revokeTokenFromFeedSync(row, service, 'coverage_gap', now);
+      return { status: 'revoked_coverage_gap' };
+    }
+    // Persistent per-subject+service window: rotating to a fresh token must not reset the
+    // sustained query quota (the window row lives in the token_id column by design).
+    const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
+    return rateLimit ?? { status: 'ok', storedBinding };
+  }
+
+  #tokenOutcome(
+    row: TokenRow,
+    service: InternalReadProxyKnownService,
+    storedBinding: StoredR2Binding | undefined
+  ): Extract<AuthenticateTokenOutcome, { status: 'ok' }> {
+    const allowedBuckets = readAllowedBuckets(row);
+    return {
+      status: 'ok',
+      tokenId: row.tokenId,
+      subject: row.subject,
+      service,
+      permissionGeneration: row.permissionGeneration,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+      ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
+      ...(storedBinding === undefined ? {} : { allowedGrants: storedBinding.grants }),
+    };
   }
 
   #consumeRateWindowSync(

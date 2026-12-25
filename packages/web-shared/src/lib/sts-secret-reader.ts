@@ -12,6 +12,7 @@ import type {
   StsSecretReader,
   StsSecretSnapshot,
 } from '@kilocode/web-shared/lib/sts-secret-transport';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 
 const EMPTY_NAMES: ReadonlySet<string> = new Set();
 
@@ -155,7 +156,7 @@ export function installStsSecretRead(
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
   const names = new Set<string>();
   const optional = new Set<string>();
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
+  if (isConfirmedVercelProduction(process.env)) {
     for (const name of productionNames) names.add(name);
     for (const name of optionalNames) {
       names.add(name);

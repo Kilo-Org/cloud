@@ -158,7 +158,22 @@ export type DirectByokProvider = DirectByokProviderBase &
   );
 
 /** A provider of `DIRECT_BYOK_PROVIDERS`, which every owner's keys can use. */
-export type StaticDirectByokProvider = DirectByokProvider & StaticDirectByokProviderIdentity;
+export type StaticDirectByokProvider = DirectByokProvider &
+  StaticDirectByokProviderIdentity & {
+    /** The upstream base URL declared by `apiKeyUpstream`. */
+    apiUrl: string;
+  };
+
+/**
+ * How a direct BYOK provider's model list reaches its runtime definition and the database snapshot:
+ * static lists ship with the provider, openai-compatible lists should be fetched from the provider's
+ * own model endpoint, and models-dev lists come from models.dev (optionally filtered by the
+ * provider's own model endpoint).
+ */
+export type DirectByokModelSyncConfig =
+  | { source: 'static' }
+  | { source: 'openai-compatible'; modelsUrl?: string }
+  | { source: 'models-dev'; modelsUrl?: string; fetchAvailableModels?: boolean };
 
 /**
  * The credential as its own header, for an upstream that does not take a bearer token. Providers
@@ -180,8 +195,10 @@ export function apiKeyUpstream(upstream: {
   responseTransforms: ProviderResponseTransforms | null;
 }): Pick<DirectByokProvider, 'resolveUpstream' | 'transformRequest' | 'chatCompletionsHeaders'> & {
   supportedChatApis: ReadonlyArray<GatewayChatApiKind>;
+  apiUrl: string;
 } {
   return {
+    apiUrl: upstream.apiUrl,
     supportedChatApis: upstream.supportedChatApis,
     transformRequest() {},
     chatCompletionsHeaders: credentialHeaders,

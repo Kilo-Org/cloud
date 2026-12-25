@@ -13,13 +13,23 @@ import {
   analyzeNewSecretKey,
 } from '@/lib/admin-secrets/creation-guidance';
 
-export type SecretCreationAttestation = readonly [boolean, boolean, boolean];
+export type SecretCreationAttestation = readonly boolean[];
 
 export const SECRET_CREATION_ATTESTATIONS: readonly string[] = [
   'Secret values only: this is a secret value, not non-secret env config (URLs without embedded credentials, hosts, domains, ports, regions, flags, timeouts, model names, and project or org IDs belong in Vercel env or wrangler.jsonc; keep credential-bearing connection URLs and secret webhook URLs in Infisical)',
   'Tokenless access is not viable: OIDC / WIF, STS service tokens, and Worker bindings do not fit this need',
   'Checked Infisical first: Dynamic Secrets, Automated Rotation, and Secret Syncs do not fit, or I requested super-admin setup',
 ];
+
+export function emptySecretCreationAttestation(): SecretCreationAttestation {
+  return SECRET_CREATION_ATTESTATIONS.map(() => false);
+}
+
+export function allSecretCreationAttestationsConfirmed(
+  attestation: SecretCreationAttestation
+): boolean {
+  return SECRET_CREATION_ATTESTATIONS.every((_, index) => attestation[index] === true);
+}
 
 export function SecretCreationAdvisory() {
   return (

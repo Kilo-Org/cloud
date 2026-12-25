@@ -8,6 +8,7 @@ import {
   resumePostHog,
 } from '@/lib/analytics/posthog';
 import { initAppsFlyer, resetAppsFlyerState } from '@/lib/appsflyer';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   allowsOptional,
   clearTelemetryDecision,
@@ -16,6 +17,7 @@ import {
   currentGeneration,
   setTelemetryDecision,
 } from '@/lib/telemetry/controller';
+import { discardDeferredEvent, flushDeferredEvent } from '@/lib/telemetry/deferred-event';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 
 type AnalyticsConsentGateState = {
@@ -38,7 +40,7 @@ async function discardOptionalTelemetry(epoch: number): Promise<void> {
   if (currentEpoch() !== epoch) {
     return;
   }
-  purgePostHogPersistence();
+  await purgePostHogPersistence();
 }
 
 /**
@@ -74,6 +76,7 @@ async function startTelemetry(epoch: number, email: string | undefined): Promise
     if (email !== undefined && live.identifiedEmail !== email) {
       identifyUser(email);
     }
+    flushDeferredEvent();
     return;
   }
   if (live) {
@@ -93,6 +96,7 @@ async function startTelemetry(epoch: number, email: string | undefined): Promise
   if (email) {
     identifyUser(email);
   }
+  flushDeferredEvent();
 }
 
 export function useAnalyticsConsentGate({
@@ -120,6 +124,12 @@ export function useAnalyticsConsentGate({
       return;
     }
     if (!hasToken || !consentChecked || !accountId) {
+      // Sign-out clears the auth state before its analytics flush finishes;
+      // signOut() owns the flush-then-discard teardown, so the gate must not
+      // discard under that in-flight flush.
+      if (isSignOutActive()) {
+        return;
+      }
       clearTelemetryDecision();
       const epoch = currentEpoch();
       resetAppsFlyerState();
@@ -137,6 +147,7 @@ export function useAnalyticsConsentGate({
     }
     if (!optionalConsent) {
       setTelemetryDecision(accountId, false);
+      discardDeferredEvent();
       const epoch = currentEpoch();
       resetAppsFlyerState();
       void startTelemetry(epoch, email);

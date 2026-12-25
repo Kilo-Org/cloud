@@ -9,12 +9,14 @@ locals {
       id   = "92f2c88a-5ee6-4fd0-b118-75bd141b5cac"
     }
     pages_dev_auth = {
-      name = "pages-dev-auth"
-      id   = "13db1af4-e01e-447d-ae51-cc37625d5f77"
+      name                  = "pages-dev-auth"
+      id                    = "13db1af4-e01e-447d-ae51-cc37625d5f77"
+      read_replication_mode = "auto"
     }
     pages_dev_usage = {
-      name = "pages-dev-usage"
-      id   = "8691d489-5105-49f4-bbec-63ecbca319e9"
+      name                  = "pages-dev-usage"
+      id                    = "8691d489-5105-49f4-bbec-63ecbca319e9"
+      read_replication_mode = "auto"
     }
     factory = {
       name = "factory"
@@ -45,6 +47,10 @@ resource "cloudflare_d1_database" "all" {
   for_each   = local.d1_databases
   account_id = var.cloudflare_account_id
   name       = each.value.name
+
+  read_replication = {
+    mode = lookup(each.value, "read_replication_mode", "disabled")
+  }
 
   lifecycle {
     prevent_destroy = true

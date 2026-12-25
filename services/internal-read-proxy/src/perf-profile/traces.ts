@@ -10,6 +10,7 @@ import {
   type InternalReadProxyTraceWaterfall,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { normalizeRepositoryFile, truncate } from './paths';
 
 /**
  * Projects Sentry Discover span rows (Sentry/OTel trace data) into the bounded trace-waterfall
@@ -24,7 +25,6 @@ const MAX_DURATION_MS = 86_400_000;
 const MAX_LINE = 10_000_000;
 const MEMO_MAX_ENTRIES = 2_048;
 const MEMO_MAX_CHARS = 256;
-const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 const SentrySpansResponseSchema = z.object({
   data: z.array(z.unknown()).max(MAX_UPSTREAM_ROWS),
 });
@@ -55,10 +55,6 @@ function readDurationMs(row: SentrySpanRow): number | undefined {
   return undefined;
 }
 
-function truncate(value: string, maxChars: number): string {
-  return value.trim().slice(0, maxChars);
-}
-
 function normalizeText(value: string, redact: (text: string) => string, maxChars: number): string {
   return truncate(redact(value), maxChars);
 }
@@ -82,23 +78,7 @@ function createBoundedRedactor(redact: (text: string) => string): (text: string)
 }
 
 function normalizeFile(value: string, redact: (text: string) => string): string | undefined {
-  let path = value.trim().replaceAll('\\', '/');
-  path = path.replace(/^file:\/\/\/?/i, '').replace(/^webpack:\/\/\/?/i, '');
-  for (const prefix of REPO_PATH_PREFIXES) {
-    if (path.startsWith(prefix)) break;
-    const nested = path.lastIndexOf(`/${prefix}`);
-    if (nested !== -1) {
-      path = path.slice(nested + 1);
-      break;
-    }
-  }
-  if (path.startsWith('./')) path = path.slice(2);
-  const redacted = path
-    .split('/')
-    .map(segment => (segment.length === 0 ? segment : redact(segment)))
-    .join('/');
-  const safe = truncate(redacted, PERF_PROFILE_MAX_SYMBOL_CHARS);
-  return safe.length === 0 ? undefined : safe;
+  return normalizeRepositoryFile(value, redact, { maxChars: PERF_PROFILE_MAX_SYMBOL_CHARS });
 }
 
 function projectSpan(

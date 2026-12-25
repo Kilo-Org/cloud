@@ -6,7 +6,10 @@ import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
-import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
+import {
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
+} from '@kilocode/sts-contracts';
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   readGitAssertionSigningKey,
@@ -17,14 +20,13 @@ import {
   GIT_TOKEN_USER_ASSERTION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { internalAssertionMaxLifetimeSeconds } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   generateBoundedInternalServiceToken,
   generateInternalServiceToken,
-  TOKEN_EXPIRY,
 } from '@/lib/auth/kilo-token-signing';
 
 const SIGNING_KEY_NAME = 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY';
-const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 
@@ -53,7 +55,7 @@ export async function gitTokenServiceAuth(
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
     legacyHeaders: async () => {
       const options = {
-        expiresIn: TOKEN_EXPIRY.fiveMinutes,
+        expiresIn: internalAssertionMaxLifetimeSeconds(GIT_TOKEN_LEGACY_AUDIENCES[path]),
         organizationId,
       };
       const legacy =

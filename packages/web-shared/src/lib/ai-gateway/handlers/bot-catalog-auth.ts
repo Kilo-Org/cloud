@@ -13,9 +13,8 @@ import {
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
-  UTS_FEED_HTTPS_WORKLOADS,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   matchesInternalBotGrant,
-  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
@@ -26,8 +25,8 @@ import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { matchAuthorizationBearer } from './catalog-bearer-attempt';
 
 type CatalogRoute = { kind: 'gateway' } | { kind: 'organization'; organizationId: string };
@@ -35,15 +34,14 @@ type Audience = typeof KILO_API_AUDIENCE | typeof KILO_GATEWAY_AUDIENCE;
 const verifiers: Partial<Record<Audience, Verifier<false> | null>> = {};
 
 function buildVerifier(audience: Audience): Verifier<false> | null {
-  const config = utsEnvironmentTransport();
-  if (config.status === 'unconfigured') return null;
-  const { environment, issuer, jwks, revocation, bootstrap, scopeRegistry } = config.transport;
-  const origin = resourceOriginOf(environment, audience);
-  if (!origin || !UTS_FEED_HTTPS_WORKLOADS[environment].includes('ai-gateway')) return null;
+  const deployment = gatewayUtsDeployment(audience);
+  if (deployment === null) return null;
+  const { resource, transport } = deployment;
+  const { environment, issuer, jwks, revocation, bootstrap, scopeRegistry } = transport;
   return createVerifier({
     audience,
     environment,
-    resourceMetadataUrl: `${origin}${KILO_API_RESOURCE_METADATA_PATH}`,
+    resourceMetadataUrl: `${resource}${KILO_API_RESOURCE_METADATA_PATH}`,
     uts: { issuer, jwks, revocation, bootstrap, scopeRegistry },
   });
 }
@@ -146,7 +144,7 @@ export async function authorizeBotCatalog(request: Request, route: CatalogRoute)
             kiloUserId: bot.userId,
             organizationId: bot.organizationId,
           }),
-          inArray(organization_memberships.role, ['owner', 'member'])
+          inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES)
         )
       )
       .limit(1);

@@ -7,6 +7,7 @@ import {
   isSettingsToolsEnabled,
   setSettingsToolsEnabled,
   subscribeSettingsToolsEnabled,
+  waitForSettingsToolsClear,
 } from './settings-tools-switch';
 
 // A fake disk behind the expo-secure-store mock. A test waits on the persisted
@@ -54,8 +55,19 @@ beforeEach(() => {
 });
 
 describe('settings tools group switch', () => {
-  it('is on by default', () => {
+  it('is off by default', () => {
+    expect(isSettingsToolsEnabled()).toBe(false);
+  });
+
+  it('only enables when the user opts in', async () => {
+    setSettingsToolsEnabled(true);
+
     expect(isSettingsToolsEnabled()).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(disk.get(SETTINGS_TOOLS_ENABLED_KEY)).toBe('true');
+    });
+    expect(secureStore.setItemAsync).toHaveBeenLastCalledWith(SETTINGS_TOOLS_ENABLED_KEY, 'true');
   });
 
   it('writes a change to the account-scoped key', async () => {
@@ -93,20 +105,41 @@ describe('settings tools group switch', () => {
   });
 
   it('resets to the default on clear', async () => {
-    setSettingsToolsEnabled(false);
+    setSettingsToolsEnabled(true);
     // Wait for this write before the clear. The beforeEach delete runs first in
     // the per-key chain, so the key is present only once this test's write
     // lands, and only the clear that follows can remove it.
     await vi.waitFor(() => {
-      expect(disk.get(SETTINGS_TOOLS_ENABLED_KEY)).toBe('false');
+      expect(disk.get(SETTINGS_TOOLS_ENABLED_KEY)).toBe('true');
     });
 
     clearSettingsToolsEnabled();
 
-    expect(isSettingsToolsEnabled()).toBe(true);
+    expect(isSettingsToolsEnabled()).toBe(false);
 
     await vi.waitFor(() => {
       expect(disk.has(SETTINGS_TOOLS_ENABLED_KEY)).toBe(false);
     });
+  });
+
+  it.each([
+    ['true', true],
+    ['false', false],
+    ['yes', false],
+    [null, false],
+  ])('parses stored value %s as %s', async (stored, expected) => {
+    await waitForSettingsToolsClear();
+    disk.clear();
+    const deferred = Promise.withResolvers<string | null>();
+    secureStore.getItemAsync.mockImplementationOnce(() => deferred.promise);
+    vi.resetModules();
+    const fresh = await import('./settings-tools-switch');
+    const loaded = vi.fn<() => void>();
+    fresh.subscribeSettingsToolsEnabled(loaded);
+    deferred.resolve(stored);
+    await vi.waitFor(() => {
+      expect(loaded).toHaveBeenCalled();
+    });
+    expect(fresh.isSettingsToolsEnabled()).toBe(expected);
   });
 });

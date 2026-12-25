@@ -61,12 +61,10 @@ export function normalizeDeployGrantCoverage(
 }
 
 /**
- * The canonical text whose SHA-256 fingerprints a grant's compiled coverage. Mirrors the
- * deploy-grant portion of `dynamicKey` in `policy/load.ts` (which also carries the non-privilege
- * fields) and must stay byte-stable for stored fingerprints.
+ * The optional suffix both fingerprint paths append after the grant's base lists, shared so the
+ * coverage hash and the policy snapshot hash cannot drift apart. Must stay byte-stable.
  */
-export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string {
-  const coverage = normalizeDeployGrantCoverage(grant);
+export function deployGrantCoverageTail(coverage: NormalizedDeployGrantCoverage): string {
   const tags =
     coverage.scriptTags === undefined ? '' : `:tags:${JSON.stringify(coverage.scriptTags)}`;
   const routesByScript =
@@ -82,7 +80,56 @@ export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string 
       ? ''
       : `:zonesByScript:${JSON.stringify(coverage.zonesByScript)}`;
   const allScripts = coverage.allowAllScripts ? ':allScripts' : '';
-  // JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text, and an
-  // unescaped join would read it back as separate groups.
-  return `${JSON.stringify(coverage.permissionGroups)}:${JSON.stringify(coverage.zones)}:${JSON.stringify(coverage.intendedScripts)}:${JSON.stringify(coverage.intendedRoutes)}${tags}${allScripts}${routesByScript}${groupsByScript}${zonesByScript}`;
+  return `${tags}${allScripts}${routesByScript}${groupsByScript}${zonesByScript}`;
+}
+
+type SerializedDeployGrantCoverage = {
+  /** `id:scope:name` triplets joined by `+`, as the policy snapshot key spells them. */
+  groupsKey: string;
+  zonesKey: string;
+  /** JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text. */
+  groupsJson: string;
+  zonesJson: string;
+  scriptsJson: string;
+  routesJson: string;
+  tail: string;
+};
+
+/**
+ * The one serializer for a grant's coverage fields. Both the minted-token fingerprint and the
+ * policy snapshot key render its output, so adding or removing a coverage field moves both hashes
+ * together. Must stay byte-stable.
+ */
+function serializeDeployGrantCoverage(grant: CloudflareDeployGrant): SerializedDeployGrantCoverage {
+  const coverage = normalizeDeployGrantCoverage(grant);
+  return {
+    groupsKey: coverage.permissionGroups
+      .map(([id, scope, name]) => `${id}:${scope}:${name}`)
+      .join('+'),
+    zonesKey: coverage.zones.join('+'),
+    groupsJson: JSON.stringify(coverage.permissionGroups),
+    zonesJson: JSON.stringify(coverage.zones),
+    scriptsJson: JSON.stringify(coverage.intendedScripts),
+    routesJson: JSON.stringify(coverage.intendedRoutes),
+    tail: deployGrantCoverageTail(coverage),
+  };
+}
+
+/**
+ * The canonical text whose SHA-256 fingerprints a grant's compiled coverage. Must stay
+ * byte-stable for stored fingerprints.
+ */
+export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string {
+  const coverage = serializeDeployGrantCoverage(grant);
+  return `${coverage.groupsJson}:${coverage.zonesJson}:${coverage.scriptsJson}:${coverage.routesJson}${coverage.tail}`;
+}
+
+/**
+ * The deploy-grant entry in a policy snapshot's dynamic keys. Carries the non-privilege fields
+ * alongside the shared coverage serialization, and must stay byte-stable for stored snapshots.
+ */
+export function deployGrantSnapshotKey(grant: CloudflareDeployGrant): string {
+  const coverage = serializeDeployGrantCoverage(grant);
+  const perRun = grant.maxPerRun === undefined ? '' : `:run${grant.maxPerRun}`;
+  return `${grant.grant}:${grant.permissionSet}:${grant.ttlSeconds}:${grant.maxActive}:${grant.maxPerHour}:${coverage.groupsKey}:${coverage.zonesKey}:${coverage.scriptsJson}:${coverage.routesJson}${perRun}${coverage.tail}`;
 }

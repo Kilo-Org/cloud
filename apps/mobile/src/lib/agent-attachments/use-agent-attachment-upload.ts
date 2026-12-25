@@ -71,6 +71,13 @@ export type AgentAttachmentCandidate = {
 const CONCURRENT_LOCAL_READS = 2;
 
 /**
+ * How many selected images are decoded, stripped, and measured at once. Each
+ * strip holds a bounded decoded bitmap, so this matches the local-read budget:
+ * two overlaps multi-photo work without letting peak heap scale with selection.
+ */
+const CONCURRENT_IMAGE_STRIPS = 2;
+
+/**
  * Delete a cache-owned file after its upload is cancelled or its chip is
  * removed. A picker-provided URI is not owned by the app and is never deleted.
  * Best-effort: a failed delete is reported to Sentry and never surfaces as an
@@ -137,6 +144,55 @@ function deleteUncommittedOwnedFiles(chips: readonly AgentAttachment[]): void {
  */
 function storedAttachmentFilename(raw: string, extension: AgentAttachmentExtension): string {
   return sanitizeAttachmentFilename(normalizeFilename(sanitizeAttachmentFilename(raw), extension));
+}
+
+/** Build the chip for a classified candidate after its async strip (if any). */
+function buildAttachmentChip(input: {
+  candidate: AgentAttachmentCandidate;
+  kind: AgentAttachment['kind'];
+  extension: AgentAttachmentExtension;
+  size: number;
+  localUri: string;
+  localFileOwned: boolean;
+  metadataStripFailed: boolean;
+  delivery: 'upload' | 'local';
+}): AgentAttachment {
+  const {
+    candidate,
+    kind,
+    extension,
+    size,
+    localUri,
+    localFileOwned,
+    metadataStripFailed,
+    delivery,
+  } = input;
+  const filename = storedAttachmentFilename(candidate.name, extension);
+  // A strip-failed image is a terminal error chip: it never uploads, hides
+  // Retry, and blocks Send/Start. A local image never uploads either, so its
+  // chip is 'local' rather than 'pending'.
+  let status: AgentAttachment['status'] = 'pending';
+  if (metadataStripFailed) {
+    status = 'error';
+  } else if (delivery === 'local') {
+    status = 'local';
+  }
+  return {
+    id: Crypto.randomUUID(),
+    filename,
+    kind,
+    extension,
+    mimeType: mimeForExtension(extension),
+    size,
+    localUri,
+    localFileOwned,
+    metadataStripFailed: metadataStripFailed || undefined,
+    status,
+    error: metadataStripFailed ? i18n.t('chat.attachment.metadataStripFailed') : undefined,
+    terminal: metadataStripFailed ? true : undefined,
+    // A local image never uploads, so its chip shows no upload progress.
+    progress: metadataStripFailed || delivery === 'local' ? null : 0,
+  };
 }
 
 /** Announce that the composer holds its full complement of attachments. */
@@ -513,79 +569,111 @@ export function useAgentAttachmentUpload(
         return;
       }
 
-      const additions: AgentAttachment[] = [];
-      for (const { candidate, size } of measured) {
+      // Classify and emit rejection toasts synchronously in selection order
+      // before any image strip starts. Documents already have their final
+      // chip; images queue for the bounded strip pool below.
+      const slots: (AgentAttachment | undefined)[] = measured.map(() => undefined);
+      const pendingImages: {
+        index: number;
+        candidate: AgentAttachmentCandidate;
+        extension: AgentAttachmentExtension;
+        size: number;
+      }[] = [];
+      for (const [index, { candidate, size }] of measured.entries()) {
         const classified = classifyAttachment({ name: candidate.name, size });
         if (!classified.ok) {
           toast.error(describeClassificationFailure(classified.reason));
         } else if (delivery === 'local' && classified.kind !== 'image') {
           toast.error(i18n.t('agentChat.composer.imagesOnly'));
+        } else if (classified.kind === 'image') {
+          pendingImages.push({
+            index,
+            candidate,
+            extension: classified.extension,
+            size: classified.size,
+          });
         } else {
-          let ext = classified.extension;
-          let localUri = candidate.uri;
-          let finalSize = classified.size;
-          let localFileOwned = false;
-          let metadataStripFailed = false;
-          if (classified.kind === 'image') {
-            // Strip EXIF/GPS/maker notes before measuring so `size` reflects
-            // the stripped file. A failure marks the chip so the composer can
-            // warn; the original URI is never used as an attachment.
-            // eslint-disable-next-line no-await-in-loop -- each candidate's strip must complete before its size is measured
-            const stripped = await stripImageMetadata(candidate.uri, ext);
-            if (stripped.ok) {
-              ext = stripped.extension;
-              localUri = stripped.uri;
-              localFileOwned = true;
-              // The stripped copy is a new app-owned cache file the picker did
-              // not register. Register it so logout's reapTempFiles({ all:
-              // true }) deletes it; the original candidate.uri stays registered
-              // separately and is also reaped (or left for the picker).
-              registerTempFile(stripped.uri);
-              // eslint-disable-next-line no-await-in-loop -- measure the stripped file before the next candidate
-              const strippedSize = await measureLocalSize(stripped.uri);
-              finalSize = strippedSize !== null && strippedSize > 0 ? strippedSize : finalSize;
-            } else {
-              metadataStripFailed = true;
-            }
-          } else {
-            // Documents come from `copyToCacheDirectory`, so the app owns the file.
-            localFileOwned = true;
-          }
-          const filename = storedAttachmentFilename(candidate.name, ext);
-          // A strip-failed image is a terminal error chip: it never uploads,
-          // hides Retry, and blocks Send/Start. A local image never uploads
-          // either, so its chip is 'local' rather than 'pending': it reports no
-          // progress and no upload affordance.
-          let status: AgentAttachment['status'] = 'pending';
-          if (metadataStripFailed) {
-            status = 'error';
-          } else if (delivery === 'local') {
-            status = 'local';
-          }
-          additions.push({
-            id: Crypto.randomUUID(),
-            filename,
+          // Documents come from `copyToCacheDirectory`, so the app owns the file.
+          slots[index] = buildAttachmentChip({
+            candidate,
             kind: classified.kind,
-            extension: ext,
-            mimeType: mimeForExtension(ext),
-            size: finalSize,
-            localUri,
-            localFileOwned,
-            metadataStripFailed: metadataStripFailed || undefined,
-            status,
-            error: metadataStripFailed ? i18n.t('chat.attachment.metadataStripFailed') : undefined,
-            terminal: metadataStripFailed ? true : undefined,
-            // A local image never uploads, so its chip shows no upload progress.
-            progress: metadataStripFailed || delivery === 'local' ? null : 0,
+            extension: classified.extension,
+            size: classified.size,
+            localUri: candidate.uri,
+            localFileOwned: true,
+            metadataStripFailed: false,
+            delivery,
           });
         }
       }
+
+      const stripImage = async (item: (typeof pendingImages)[number]): Promise<void> => {
+        const { index, candidate, extension, size } = item;
+        // Strip EXIF/GPS/maker notes before measuring so `size` reflects
+        // the stripped file. A failure marks the chip so the composer can
+        // warn; the original URI is never used as an attachment.
+        const stripped = await stripImageMetadata(candidate.uri, extension);
+        let ext = extension;
+        let localUri = candidate.uri;
+        let finalSize = size;
+        let localFileOwned = false;
+        let metadataStripFailed = false;
+        if (stripped.ok) {
+          ext = stripped.extension;
+          localUri = stripped.uri;
+          localFileOwned = true;
+          // The stripped copy is a new app-owned cache file the picker did
+          // not register. Register it so logout's reapTempFiles({ all:
+          // true }) deletes it; the original candidate.uri stays registered
+          // separately and is also reaped (or left for the picker).
+          registerTempFile(stripped.uri);
+          const strippedSize = await measureLocalSize(stripped.uri);
+          finalSize = strippedSize !== null && strippedSize > 0 ? strippedSize : finalSize;
+        } else {
+          metadataStripFailed = true;
+        }
+        slots[index] = buildAttachmentChip({
+          candidate,
+          kind: 'image',
+          extension: ext,
+          size: finalSize,
+          localUri,
+          localFileOwned,
+          metadataStripFailed,
+          delivery,
+        });
+      };
+
+      // Bounded worker pool: at most CONCURRENT_IMAGE_STRIPS strips (and their
+      // stripped-file measures) run at once. A reset bumps the generation or
+      // unmount clears isMountedRef, so workers stop dequeuing remaining queued
+      // images; already in-flight strips still finish and their app-owned
+      // outputs are deleted by the stale-generation check below.
+      let nextImage = 0;
+      const drainImages = async (): Promise<void> => {
+        while (nextImage < pendingImages.length) {
+          if (generationRef.current !== generation || !isMountedRef.current) {
+            return;
+          }
+          const item = pendingImages[nextImage];
+          nextImage += 1;
+          if (item !== undefined) {
+            // eslint-disable-next-line no-await-in-loop -- a worker takes its next image only after this strip ends, which is the bound
+            await stripImage(item);
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENT_IMAGE_STRIPS, pendingImages.length) }, drainImages)
+      );
+
+      const additions = slots.filter((chip): chip is AgentAttachment => chip !== undefined);
       if (additions.length === 0) {
         return;
       }
-      // Re-check the generation after the async strip/measure loop: a reset
-      // during that window must drop the additions — and delete the app-owned
-      // cache copies the loop already created, exactly like a capacity drop.
+      // Re-check the generation after the async strip pool: a reset during
+      // that window must drop the additions — and delete the app-owned cache
+      // copies the pool already created, exactly like a capacity drop.
       // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- isMountedRef flips to false in the unmount cleanup, which can run during the awaited strip/measure work
       if (generationRef.current !== generation || !isMountedRef.current) {
         deleteUncommittedOwnedFiles(additions);

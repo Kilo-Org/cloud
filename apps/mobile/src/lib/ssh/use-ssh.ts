@@ -2,9 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { toast } from 'sonner-native';
 
+import { useAuth } from '@/lib/auth/auth-context';
+
 import { importSshConfig, type SshConfigPlan } from './config-import';
+import { normalizeAccountId } from './database';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
-import { createKey, listKeys, type SshKeyInput } from './keys';
+import { createKey, listKeyMetadata, type SshKeyInput } from './keys';
 import { listKnownHosts, removeKnownHost } from './known-hosts';
 import {
   createSnippet,
@@ -21,6 +24,13 @@ const HOSTS_KEY = [...SSH_KEY, 'hosts'] as const;
 const KNOWN_HOSTS_KEY = [...SSH_KEY, 'known-hosts'] as const;
 const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
 
+/** The account whose stored SSH rows a query belongs to, and whether it may run. */
+export function useSshAccountScope() {
+  const { utsUserId, isLoading, isSigningOut } = useAuth();
+  const accountId = normalizeAccountId(utsUserId) ?? null;
+  return { accountId, enabled: accountId !== null && !isLoading && !isSigningOut };
+}
+
 /**
  * The stored hosts, in the order the store keeps them.
  *
@@ -29,19 +39,23 @@ const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
  * app reports itself offline.
  */
 export function useSshHosts() {
+  const { accountId, enabled } = useSshAccountScope();
   return useQuery({
-    queryKey: HOSTS_KEY,
+    queryKey: [...HOSTS_KEY, accountId],
+    enabled,
     networkMode: 'always',
-    queryFn: async () => listHosts(await sshDatabase()),
+    queryFn: async () => listHosts(await sshDatabase(accountId)),
   });
 }
 
 /** The keys a host can authenticate with, for the editor's picker. */
 export function useSshKnownHosts() {
+  const { accountId, enabled } = useSshAccountScope();
   return useQuery({
-    queryKey: KNOWN_HOSTS_KEY,
+    queryKey: [...KNOWN_HOSTS_KEY, accountId],
+    enabled,
     networkMode: 'always',
-    queryFn: async () => listKnownHosts(await sshDatabase()),
+    queryFn: async () => listKnownHosts(await sshDatabase(accountId)),
   });
 }
 
@@ -50,10 +64,12 @@ export function useSshKnownHosts() {
  * ones plus its host's; the manage screen shows them all.
  */
 export function useSshSnippets() {
+  const { accountId, enabled } = useSshAccountScope();
   return useQuery({
-    queryKey: SNIPPETS_KEY,
+    queryKey: [...SNIPPETS_KEY, accountId],
+    enabled,
     networkMode: 'always',
-    queryFn: async () => listSnippets(await sshDatabase()),
+    queryFn: async () => listSnippets(await sshDatabase(accountId)),
   });
 }
 
@@ -63,15 +79,17 @@ export function useSshSnippets() {
  * key picker can offer.
  */
 export function useSshHostEditor(hostId: string | null) {
+  const { accountId, enabled } = useSshAccountScope();
   return useQuery({
-    queryKey: [...SSH_KEY, 'editor', hostId],
+    queryKey: [...SSH_KEY, 'editor', accountId, hostId],
+    enabled,
     networkMode: 'always',
     queryFn: async () => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(accountId);
       return {
         host: hostId === null ? null : getHost(db, hostId),
         hosts: listHosts(db),
-        keys: listKeys(db),
+        keys: listKeyMetadata(db),
       };
     },
   });
@@ -85,16 +103,17 @@ export function useSshInvalidation() {
 
 export function useSshHostMutations() {
   const invalidate = useSshInvalidation();
+  const { accountId } = useSshAccountScope();
   const save = useMutation({
     mutationFn: async (input: { id: string | null; host: SshHostInput }) => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(accountId);
       return input.id === null ? createHost(db, input.host) : updateHost(db, input.id, input.host);
     },
     onSuccess: () => void invalidate(),
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      deleteHost(await sshDatabase(), id);
+      deleteHost(await sshDatabase(accountId), id);
     },
     onSuccess: () => void invalidate(),
   });
@@ -103,9 +122,10 @@ export function useSshHostMutations() {
 
 export function useSshKnownHostMutations() {
   const invalidate = useSshInvalidation();
+  const { accountId } = useSshAccountScope();
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      removeKnownHost(await sshDatabase(), id);
+      removeKnownHost(await sshDatabase(accountId), id);
     },
     onSuccess: () => void invalidate(),
   });
@@ -114,8 +134,9 @@ export function useSshKnownHostMutations() {
 
 export function useSshKeyMutations() {
   const invalidate = useSshInvalidation();
+  const { accountId } = useSshAccountScope();
   const create = useMutation({
-    mutationFn: async (input: SshKeyInput) => createKey(await sshDatabase(), input),
+    mutationFn: async (input: SshKeyInput) => createKey(await sshDatabase(accountId), input),
     onSuccess: () => void invalidate(),
     onError: error => toast.error(error.message),
   });
@@ -136,9 +157,10 @@ type SaveSnippetInput = Readonly<{
 
 export function useSshSnippetMutations() {
   const invalidate = useSshInvalidation();
+  const { accountId } = useSshAccountScope();
   const save = useMutation({
     mutationFn: async (input: SaveSnippetInput) => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(accountId);
       return input.id === null ? createSnippet(db, input) : updateSnippet(db, input.id, input);
     },
     onSuccess: () => void invalidate(),
@@ -146,14 +168,14 @@ export function useSshSnippetMutations() {
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      deleteSnippet(await sshDatabase(), id);
+      deleteSnippet(await sshDatabase(accountId), id);
     },
     onSuccess: () => void invalidate(),
     onError: error => toast.error(error.message),
   });
   const reorder = useMutation({
     mutationFn: async (orderedIds: readonly string[]) => {
-      reorderSnippets(await sshDatabase(), orderedIds);
+      reorderSnippets(await sshDatabase(accountId), orderedIds);
     },
     onSuccess: () => void invalidate(),
     onError: error => toast.error(error.message),
@@ -163,8 +185,9 @@ export function useSshSnippetMutations() {
 
 export function useSshConfigImport() {
   const invalidate = useSshInvalidation();
+  const { accountId } = useSshAccountScope();
   return useMutation({
-    mutationFn: async (plan: SshConfigPlan) => importSshConfig(await sshDatabase(), plan),
+    mutationFn: async (plan: SshConfigPlan) => importSshConfig(await sshDatabase(accountId), plan),
     onSuccess: () => void invalidate(),
   });
 }

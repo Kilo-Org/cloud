@@ -19,33 +19,37 @@ export type EnvironmentRepositoryChoicesState = {
 
 /** The repositories the owner can put in an environment, with load status. */
 export function useEnvironmentRepositoryChoicesState(
-  organizationId: string | undefined
+  organizationId: string | undefined,
+  options: { enabled?: boolean } = {}
 ): EnvironmentRepositoryChoicesState {
+  const { enabled = true } = options;
   const trpc = useTRPC();
   const {
     data: githubRepoData,
     isLoading: githubLoading,
     isError: githubError,
-  } = useQuery(
-    organizationId
+  } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
-  );
+      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })),
+    enabled,
+  });
   const {
     data: gitlabRepoData,
     isLoading: gitlabLoading,
     isError: gitlabError,
-  } = useQuery(
-    organizationId
+  } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
-      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({ forceRefresh: false })
-  );
+      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({ forceRefresh: false })),
+    enabled,
+  });
   const {
     data: bitbucketRepoData,
     isLoading: bitbucketLoading,
@@ -55,11 +59,15 @@ export function useEnvironmentRepositoryChoicesState(
       organizationId: organizationId ?? '',
       forceRefresh: false,
     }),
-    enabled: !!organizationId,
+    enabled: enabled && !!organizationId,
   });
   const hasBitbucket = !!organizationId;
 
   return useMemo(() => {
+    if (!enabled) {
+      return { choices: [], isLoading: false, isError: false };
+    }
+
     const github = (githubRepoData?.repositories ?? []).map(repo => ({
       platform: 'github' as const,
       label: repo.fullName,
@@ -98,12 +106,14 @@ export function useEnvironmentRepositoryChoicesState(
     gitlabError,
     bitbucketError,
     hasBitbucket,
+    enabled,
   ]);
 }
 
 /** The repositories the owner can put in an environment: every connected platform's list. */
 export function useEnvironmentRepositoryChoices(
-  organizationId: string | undefined
+  organizationId: string | undefined,
+  options: { enabled?: boolean } = {}
 ): EnvironmentRepositoryChoice[] {
-  return useEnvironmentRepositoryChoicesState(organizationId).choices;
+  return useEnvironmentRepositoryChoicesState(organizationId, options).choices;
 }

@@ -138,8 +138,15 @@ function createFakeStorage() {
 
 function createCacheDO(capabilityEnv?: DoCapabilityEnv) {
   const storage = createFakeStorage();
+  const background: Promise<unknown>[] = [];
   const cacheDO = new AutoRoutingDecisionCacheDO(
-    { storage, id: 'efficient:conversation-1' } as unknown as DurableObjectState,
+    {
+      storage,
+      id: 'efficient:conversation-1',
+      waitUntil: (promise: Promise<unknown>) => {
+        background.push(promise);
+      },
+    } as unknown as DurableObjectState,
     // The fixture supplies only the writer bindings this Durable Object uses.
     (capabilityEnv ? { ...writerEnv, ...capabilityEnv } : writerEnv) as unknown as Env
   );
@@ -149,7 +156,12 @@ function createCacheDO(capabilityEnv?: DoCapabilityEnv) {
     storage.clearAlarmForTest();
     await runAlarm();
   };
-  return { cacheDO, storage };
+  async function drainBackground() {
+    while (background.length > 0) {
+      await Promise.all(background.splice(0));
+    }
+  }
+  return { cacheDO, storage, drainBackground };
 }
 
 function createCacheEnv() {
@@ -434,7 +446,7 @@ describe('AutoRoutingDecisionCacheDO caller proof', () => {
   });
 
   it('admits the reads, writes and usage records this Worker makes', async () => {
-    const { cacheDO, storage } = createCacheDO(keyed);
+    const { cacheDO, storage, drainBackground } = createCacheDO(keyed);
     const env = {
       ...keyed,
       AUTO_ROUTING_DECISION_CACHE: { idFromName: (name: string) => name, get: () => cacheDO },
@@ -462,17 +474,90 @@ describe('AutoRoutingDecisionCacheDO caller proof', () => {
       0.000013,
       new Date().toISOString()
     );
+    await drainBackground();
     expect([...storage.entries.keys()].filter(key => key.startsWith('usage:'))).toHaveLength(1);
   });
 });
 
 describe('classifier usage retries', () => {
+  it('resolves while usage delivery is pending and completes delivery via waitUntil', async () => {
+    const { cacheDO, storage, drainBackground } = createCacheDO();
+    const usage = await classifierUsage();
+    const key = `usage:${usage.core.id}`;
+    await warmWriterSecrets();
+    const fetchStarted = Promise.withResolvers<void>();
+    const fetchRelease = Promise.withResolvers<Response>();
+    fetchMock.mockImplementationOnce(() => {
+      fetchStarted.resolve();
+      return fetchRelease.promise;
+    });
+
+    const recording = cacheDO.recordClassifierUsage(usage);
+    const outcome = await Promise.race([
+      recording.then(() => 'recorded'),
+      fetchStarted.promise.then(
+        () => new Promise<string>(resolve => realSetImmediate(() => resolve('pending')))
+      ),
+    ]);
+
+    expect(outcome).toBe('recorded');
+    expect(storage.entries.get(key)).toMatchObject({
+      usage: toUsageRecordWireBody(usage),
+      attempts: 0,
+      nextAttemptAt: Date.now() + 160_000,
+    });
+    await expect(storage.getAlarm()).resolves.toBe(Date.now() + 160_000);
+
+    fetchRelease.resolve(
+      Response.json({
+        status: 'recorded',
+        result: {
+          usageId: usage.core.id,
+          createdAt: usage.core.created_at,
+          newMicrodollarsUsed: usage.core.cost,
+        },
+      })
+    );
+    await drainBackground();
+    expect(storage.entries.has(key)).toBe(false);
+  });
+
+  it('logs background delivery storage failures without rejecting and keeps the alarm armed', async () => {
+    const { cacheDO, storage, drainBackground } = createCacheDO();
+    const usage = await classifierUsage();
+    const key = `usage:${usage.core.id}`;
+    await warmWriterSecrets();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce(Response.json({ status: 'not_recorded', result: null }));
+    const persist = storage.put.getMockImplementation();
+    let puts = 0;
+    storage.put.mockImplementation(async (putKey, putValue) => {
+      puts += 1;
+      if (puts === 2) throw new Error('storage unavailable');
+      await persist?.(putKey, putValue);
+    });
+
+    await cacheDO.recordClassifierUsage(usage);
+    await expect(drainBackground()).resolves.toBeUndefined();
+
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"auto_routing_classifier_usage_delivery_failed"')
+    );
+    expect(storage.entries.get(key)).toMatchObject({
+      usage: toUsageRecordWireBody(usage),
+      attempts: 0,
+      nextAttemptAt: Date.now() + 160_000,
+    });
+    await expect(storage.getAlarm()).resolves.toBe(Date.now() + 160_000);
+  });
+
   it('persists before delivery and retries failures with the same event until recorded', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     const usage = await classifierUsage();
     const key = `usage:${usage.core.id}`;
     fetchMock.mockRejectedValueOnce(new Error('connection lost'));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     expect(storage.put.mock.calls[0]).toEqual([
       key,
       expect.objectContaining({ usage: toUsageRecordWireBody(usage) }),
@@ -516,10 +601,11 @@ describe('classifier usage retries', () => {
   });
 
   it('accepts duplicate acknowledgement after a lost recorded response and stops retries', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     const usage = await classifierUsage();
     fetchMock.mockRejectedValueOnce(new Error('response lost after commit'));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     fetchMock.mockResolvedValueOnce(
       Response.json({
         status: 'duplicate',
@@ -542,12 +628,13 @@ describe('classifier usage retries', () => {
   });
 
   it('multiplexes retries and TTL sweeps without expiring usage events', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     await cacheDO.putEntry('model:hash', classification);
     const sweepAt = Date.now() + 30 * 60 * 1000;
     const usage = await classifierUsage();
     fetchMock.mockResolvedValue(Response.json({ status: 'not_recorded', result: null }));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     await expect(storage.getAlarm()).resolves.toBe(Date.now() + 1000);
 
     const key = `usage:${usage.core.id}`;
@@ -600,7 +687,7 @@ describe('classifier usage retries', () => {
   });
 
   it('reschedules consecutive fired alarms and preserves the later TTL sweep', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     await cacheDO.putEntry('model:hash', classification);
     const sweepAt = Date.now() + 30 * 60 * 1000;
     const usage = await classifierUsage();
@@ -608,6 +695,7 @@ describe('classifier usage retries', () => {
       Response.json({ status: 'not_recorded', result: null })
     );
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
 
     vi.advanceTimersByTime(1000);
     await expect(storage.getAlarm()).resolves.toBe(Date.now());
@@ -640,11 +728,12 @@ describe('classifier usage retries', () => {
   });
 
   it('logs and removes writes still unavailable at the retry horizon', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     const usage = await classifierUsage();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     fetchMock.mockResolvedValue(Response.json({ status: 'not_recorded', result: null }));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     vi.advanceTimersByTime(24 * 60 * 60 * 1000);
     storage.clearAlarmForTest();
     await cacheDO.alarm();
@@ -656,10 +745,11 @@ describe('classifier usage retries', () => {
   });
 
   it('reclaims storage after the last due usage retry succeeds', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     const usage = await classifierUsage();
     fetchMock.mockRejectedValueOnce(new Error('connection lost'));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     fetchMock.mockResolvedValueOnce(
       Response.json({
         status: 'recorded',
@@ -680,11 +770,12 @@ describe('classifier usage retries', () => {
   });
 
   it('reclaims storage after a usage retry reaches the retention horizon', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     const usage = await classifierUsage();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     fetchMock.mockResolvedValue(Response.json({ status: 'not_recorded', result: null }));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     vi.advanceTimersByTime(24 * 60 * 60 * 1000);
     storage.clearAlarmForTest();
     await cacheDO.alarm();
@@ -696,10 +787,11 @@ describe('classifier usage retries', () => {
   });
 
   it('clears a stale alarm before reclaiming after a usage retry finishes', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     const usage = await classifierUsage();
     fetchMock.mockRejectedValueOnce(new Error('connection lost'));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     fetchMock.mockImplementationOnce(async () => {
       await storage.setAlarm(Date.now() + 500);
       return Response.json({
@@ -721,10 +813,11 @@ describe('classifier usage retries', () => {
   });
 
   it('preserves concurrent writes that land while a usage retry awaits I/O', async () => {
-    const { cacheDO, storage } = createCacheDO();
+    const { cacheDO, storage, drainBackground } = createCacheDO();
     const usage = await classifierUsage();
     fetchMock.mockRejectedValueOnce(new Error('connection lost'));
     await cacheDO.recordClassifierUsage(usage);
+    await drainBackground();
     const concurrentAlarm = Date.now() + 500;
     fetchMock.mockImplementationOnce(async () => {
       storage.entries.set('model:concurrent', { value: classification, storedAt: Date.now() });

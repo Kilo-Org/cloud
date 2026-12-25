@@ -16,6 +16,8 @@ import { z } from 'zod';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
+import { toolPartInput } from './tool-part-input';
+
 /** Zod's validation `.catch()` fallback, not a Promise catch. */
 function tolerant<T>(schema: z.ZodType<T>, fallback: T): z.ZodType<T> {
   // oxlint-disable-next-line promise/prefer-await-to-then -- zod schema fallback, not a Promise
@@ -37,6 +39,18 @@ const editToolInputSchema = tolerant(
 const EDIT_CHARACTER_CAP = 10_000;
 const EDIT_LINE_CAP = 500;
 
+/**
+ * Rows `ToolDiffPreview` mounts in its first commit. Matching `EDIT_LINE_CAP`
+ * per side, a model can retain up to 1,000 rows, and every `DiffLine` mounts
+ * native views and highlights its line on mount, so opening a large preview
+ * mounts only a screen-sized front first and appends the rest in bounded
+ * batches (see `ToolDiffPreview`).
+ */
+export const DIFF_FIRST_PAINT_ROWS = 60;
+
+/** Rows appended per bounded batch after the first paint. */
+export const DIFF_MOUNT_BATCH_ROWS = 60;
+
 export type ToolDiffModel = {
   lines: readonly ParsedDiffLine[];
   filePath: string;
@@ -53,7 +67,7 @@ export type ToolDiffModel = {
  */
 export function buildToolDiffModel(part: ToolPart): ToolDiffModel | null {
   const tool = part.tool;
-  const input = part.state.input as Record<string, unknown>;
+  const input = toolPartInput(part);
 
   if (tool === 'edit') {
     const { filePath, oldString, newString } = editToolInputSchema.parse(input);

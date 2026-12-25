@@ -77,7 +77,7 @@ export function createTestSessionSyncDouble(storage: StorageLike): Fetcher {
     connect: () => {
       throw new Error('connect is not implemented on the test SESSION_SYNC double');
     },
-  } as unknown as Fetcher;
+  };
 }
 
 /**
@@ -102,5 +102,5 @@ export function createTestStsDouble(): NonNullable<Env['STS']> {
     async getBundle() {
       throw new Error('getBundle is not modeled by the integration test double');
     },
-  } as NonNullable<Env['STS']>;
+  };
 }

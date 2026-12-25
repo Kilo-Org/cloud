@@ -264,6 +264,9 @@ function thirdPartyGrant(scenario: Scenario) {
     expiresAt: new Date('2026-12-18T00:00:00.000Z'),
     deadline: '2026-12-18T00:00:00.000Z',
     live: true,
+    authTimeMillis: '2026-12-17T00:00:00.000Z',
+    consentActivation: scenario === 'non-sso' ? null : 'activation-1',
+    consentMatchesFamily: true,
   };
 }
 
@@ -363,6 +366,12 @@ function harness(operationName: string, scenario: Scenario) {
       if (sql.includes('pg_try_advisory_xact_lock_shared')) return [{ locked: true }];
       if (sql.includes('"savedStatus"'))
         return [{ savedStatus: null, hasHold: false, versionFenced: false }];
+      if (
+        sql.includes('third_party_rotated_tokens') &&
+        sql.includes('third_party_refresh_tokens') &&
+        sql.includes('audit_events')
+      )
+        return [{ expiresAt: '2026-12-18T00:00:00.000Z' }];
       if (sql.includes('authority_holds')) return [{ fenced: false }];
       if (sql.includes('widget_revision')) return [{ revision: '1' }];
       return [];

@@ -205,6 +205,15 @@ describe('ToolPartDetailBody routing', () => {
     expect(findByType(root, body)).toHaveLength(1);
   });
 
+  it.each(['glob', 'grep', 'list'] as const)('forwards a result model to the %s body', tool => {
+    const resultModel = { caption: undefined, rows: [], truncated: false };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartDetailBody({ part: makeToolPart(tool, completedState), resultModel });
+    const bodies = findByType(root, routingTable.find(([n]) => n === tool)?.[1] as ToolBody);
+    expect(bodies).toHaveLength(1);
+    expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
+  });
+
   it('routes unknown tools to the generic body', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = ToolPartDetailBody({ part: makeToolPart('some-new-tool', completedState) });

@@ -4,7 +4,12 @@ import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { type ShareIntent } from 'expo-share-intent';
 
+import {
+  AGENT_ATTACHMENT_MAX_BYTES,
+  AGENT_ATTACHMENT_MAX_FILES,
+} from '@/lib/agent-attachments/constants';
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { classifyAttachment } from '@/lib/agent-attachments/validate';
 import type * as DraftsModule from '@/lib/persist/drafts';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { registerTempFile } from '@/lib/temp-file-registry';
@@ -36,6 +41,11 @@ export const SHARE_TEXT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
 export const SHARE_PAYLOAD_MAX_ENTRIES = 5;
 
+/** The files one share copies: the attachment limit, and one more to show it was passed. */
+const SHARE_MAX_COPIES = AGENT_ATTACHMENT_MAX_FILES + 1;
+/** The bytes one share copies: every attachment at its own size limit. */
+const SHARE_MAX_COPY_BYTES = AGENT_ATTACHMENT_MAX_FILES * AGENT_ATTACHMENT_MAX_BYTES;
+
 type ShareIntentLike = Pick<ShareIntent, 'text' | 'webUrl' | 'meta' | 'files'>;
 
 type CopyToCache = (args: { from: string; fileName: string }) => Promise<string>;
@@ -66,6 +76,13 @@ const accountStagedClearListeners = new Set<(droppedIds: readonly ShareId[]) => 
 // gate. The pending-share intake hook sets this as the account resolves.
 let sharePersistUserId: string | null = null;
 
+// Advances synchronously at every account boundary, before the boundary's
+// async clears run. Work that started under the previous account (an in-flight
+// share copy or a cold-start restore) compares this after its awaits so it
+// cannot land in the store after the boundary's snapshot was cleared, even
+// while the hook's account prop has not re-rendered yet.
+let shareAccountScopeRevision = 0;
+
 /** Sets the signed-in user id that scopes share persistence (null = signed out). */
 export function setSharePersistUserId(userId: string | null): void {
   sharePersistUserId = userId;
@@ -74,6 +91,11 @@ export function setSharePersistUserId(userId: string | null): void {
 /** Current persist-scoped user id, shared with share-navigation. */
 export function getSharePersistUserId(): string | null {
   return sharePersistUserId;
+}
+
+/** Current account scope revision; see {@link clearAccountStagedSharePayloads}. */
+export function getShareAccountScopeRevision(): number {
+  return shareAccountScopeRevision;
 }
 
 function defaultDeleteCachedFile(uri: string): void {
@@ -211,7 +233,6 @@ function evictOldestIfNeeded(): void {
       }
     }
   }
-  void persistSharePayloadsNow();
 }
 
 /** Adds an entry and returns its id. Evicts oldest beyond SHARE_PAYLOAD_MAX_ENTRIES. */
@@ -277,6 +298,7 @@ export function restoreSharePayload(
   payloads.set(id, { payload, stagedUserId });
   insertionOrder.push(id);
   evictOldestIfNeeded();
+  void persistSharePayloadsNow();
 }
 
 /** Read-only, for the gate's own preview. */
@@ -345,13 +367,14 @@ export async function restoreSharePayloads(
   if (!userId) {
     return;
   }
+  const scopeRevision = shareAccountScopeRevision;
   const { loadDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } = await getDrafts();
   const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
 
   // The identity can change while the draft read is in flight, and a restore
-  // belongs to the account it started for. When the persist scope moved, this
-  // read returns without filling the store.
-  if (sharePersistUserId !== userId) {
+  // belongs to the account it started for. When the persist scope moved or an
+  // account boundary crossed, this read returns without filling the store.
+  if (sharePersistUserId !== userId || shareAccountScopeRevision !== scopeRevision) {
     return;
   }
 
@@ -423,6 +446,9 @@ export async function restoreSharePayloads(
  * holding one pending id can tell whether its slot still names a staged entry.
  */
 export function clearAccountStagedSharePayloads(): void {
+  // Advance the scope revision before any early return: an account boundary
+  // fences in-flight captures and restores even when nothing was staged yet.
+  shareAccountScopeRevision += 1;
   const dropped = [...payloads].filter(([, entry]) => entry.stagedUserId !== null);
   const droppedIds: ShareId[] = [];
   for (const [id, entry] of dropped) {
@@ -516,6 +542,7 @@ export function __resetSharePayloadStoreForTests(): void {
   deleteCachedFile = defaultDeleteCachedFile;
   checkFileExists = defaultFileExists;
   sharePersistUserId = null;
+  shareAccountScopeRevision = 0;
 }
 
 /** Test-only: replace the cache-file delete implementation. */
@@ -543,7 +570,282 @@ export function composeShareText(shareIntent: ShareIntentLike): string {
   return base;
 }
 
+const OWN_CONTENT_AUTHORITY = 'com.kilocode.kiloapp';
+
+/** Subtrees of an Apple app-group container that hold app-private files. */
+const APPLE_SHARED_PRIVATE_SUBPATHS = [
+  'artifacts',
+  'Library',
+  'SystemData',
+  '.com.apple.mobile_container_manager.metadata.plist',
+] as const;
+
+const LINUX_PSEUDO_FILESYSTEMS = ['/proc', '/sys', '/dev'] as const;
+
+/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
+function hasControlOrBackslash(value: string): boolean {
+  if (value.includes('\\')) {
+    return true;
+  }
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+/* oxlint-enable unicorn/number-literal-case */
+
+function decodeSharePath(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+function hasTraversalSegment(value: string): boolean {
+  return value.split('/').some(segment => segment === '..');
+}
+
+/** Collapses slashes and dot segments, and folds the macOS /private aliases. */
+function canonicalPosixPath(path: string): string | null {
+  if (!path.startsWith('/')) {
+    return null;
+  }
+  const segments: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '..') {
+      segments.pop();
+    } else if (segment !== '' && segment !== '.') {
+      segments.push(segment);
+    }
+  }
+  let canonical = `/${segments.join('/')}`;
+  const lower = canonical.toLowerCase();
+  if (lower === '/private/var' || lower.startsWith('/private/var/')) {
+    canonical = canonical.slice('/private'.length);
+  } else if (lower === '/private/tmp' || lower.startsWith('/private/tmp/')) {
+    canonical = canonical.slice('/private'.length);
+  }
+  return canonical;
+}
+
+function canonicalRoot(raw: string | null): string | null {
+  if (raw === null) {
+    return null;
+  }
+  const decoded = decodeSharePath(raw);
+  if (decoded === null) {
+    return null;
+  }
+  if (/^file:\/\//i.test(decoded)) {
+    const rest = decoded.slice(7);
+    const slash = rest.indexOf('/');
+    if (slash === -1) {
+      return null;
+    }
+    const authority = rest.slice(0, slash);
+    if (authority !== '' && authority.toLowerCase() !== 'localhost') {
+      return null;
+    }
+    return canonicalPosixPath(rest.slice(slash));
+  }
+  return decoded.startsWith('/') ? canonicalPosixPath(decoded) : null;
+}
+
+type PathRoot = { uri?: string };
+
+function readOptionalPath(read: () => PathRoot | null | undefined): string | null {
+  try {
+    const uri = read()?.uri;
+    if (uri === undefined || uri === '') {
+      return null;
+    }
+    return uri;
+  } catch {
+    return null;
+  }
+}
+
+function readSharedContainerPaths(): string[] {
+  const containers: string[] = [];
+  try {
+    const shared = Paths.appleSharedContainers as Record<string, PathRoot> | undefined;
+    if (shared) {
+      for (const value of Object.values(shared)) {
+        const path = readOptionalPath(() => value);
+        if (path !== null) {
+          containers.push(path);
+        }
+      }
+    }
+  } catch {
+    // The platform may not expose app-group containers.
+  }
+  return containers;
+}
+
+/** The non-root data container that owns Paths.document / Paths.cache. */
+function parentAppDataContainer(root: string): string | null {
+  const segments = root.split('/').filter(Boolean);
+  const lower = segments.map(segment => segment.toLowerCase());
+  const last = lower.at(-1);
+  if (last === 'caches' && lower.at(-2) === 'library') {
+    const parent = segments.slice(0, -2);
+    return parent.length > 0 ? `/${parent.join('/')}` : null;
+  }
+  if (last === 'documents' || last === 'files' || last === 'cache') {
+    const parent = segments.slice(0, -1);
+    return parent.length > 0 ? `/${parent.join('/')}` : null;
+  }
+  return null;
+}
+
+function androidPackageFromRoot(root: string): string | null {
+  const match = /^\/data\/(?:data|user\/[^/]+|user_de\/[^/]+)\/([^/]+)(?:\/|$)/i.exec(root);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
+function isWithinRoot(target: string, root: string): boolean {
+  const path = target.toLowerCase();
+  const base = root.toLowerCase();
+  return path === base || path.startsWith(`${base}/`);
+}
+
+function isAndroidPrivatePath(target: string, packages: ReadonlySet<string>): boolean {
+  const segments = target.toLowerCase().split('/').filter(Boolean);
+  if (segments[0] !== 'data') {
+    return false;
+  }
+  const kind = segments[1];
+  if (kind === 'data') {
+    return packages.has(segments[2] ?? '');
+  }
+  if (kind === 'user' || kind === 'user_de') {
+    return packages.has(segments[3] ?? '');
+  }
+  return false;
+}
+
+type ForbiddenShareRoots = { roots: string[]; packages: Set<string> };
+
+function forbiddenShareRoots(): ForbiddenShareRoots {
+  const deviceRoots = [
+    canonicalRoot(readOptionalPath(() => Paths.cache)),
+    canonicalRoot(readOptionalPath(() => Paths.document)),
+    canonicalRoot(readOptionalPath(() => Paths.bundle)),
+  ].filter((root): root is string => root !== null);
+  const sharedRoots = readSharedContainerPaths()
+    .map(root => canonicalRoot(root))
+    .filter((root): root is string => root !== null);
+  const roots = [...deviceRoots];
+  for (const root of deviceRoots) {
+    const container = parentAppDataContainer(root);
+    if (container !== null) {
+      roots.push(container);
+    }
+  }
+  for (const root of sharedRoots) {
+    for (const subpath of APPLE_SHARED_PRIVATE_SUBPATHS) {
+      roots.push(`${root}/${subpath}`);
+    }
+  }
+  roots.push(...LINUX_PSEUDO_FILESYSTEMS);
+  const packages = new Set<string>([OWN_CONTENT_AUTHORITY]);
+  for (const root of deviceRoots) {
+    const pkg = androidPackageFromRoot(root);
+    if (pkg !== null) {
+      packages.add(pkg);
+    }
+  }
+  return { roots, packages };
+}
+
+function contentAuthority(rest: string): string {
+  const end = rest.search(/[/?#]/);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+/**
+ * Whether a share source may be probed and copied into cache: local file paths,
+ * local file:// URIs, and third-party content:// URIs outside app-private
+ * storage. Traversal segments and malformed encodings are refused outright.
+ */
+function isAllowedShareSourcePath(source: unknown): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- native share-intent file entries can omit path or carry a non-string value
+  if (typeof source !== 'string' || source === '') {
+    return false;
+  }
+  if (hasControlOrBackslash(source)) {
+    return false;
+  }
+  const decoded = decodeSharePath(source);
+  if (decoded === null || hasControlOrBackslash(decoded)) {
+    return false;
+  }
+  if (hasTraversalSegment(source) || hasTraversalSegment(decoded)) {
+    return false;
+  }
+
+  let canonical: string | null = null;
+  if (source.startsWith('/')) {
+    canonical = canonicalPosixPath(decoded);
+  } else if (/^file:\/\//i.test(source)) {
+    const rawRest = source.slice(7);
+    const decodedRest = decoded.slice(7);
+    if (rawRest.includes('?') || rawRest.includes('#')) {
+      return false;
+    }
+    const rawSlash = rawRest.indexOf('/');
+    const decodedSlash = decodedRest.indexOf('/');
+    if (rawSlash === -1 || decodedSlash === -1) {
+      return false;
+    }
+    const rawAuthority = rawRest.slice(0, rawSlash);
+    const decodedAuthority = decodedRest.slice(0, decodedSlash);
+    for (const authority of [rawAuthority, decodedAuthority]) {
+      if (authority !== '' && authority.toLowerCase() !== 'localhost') {
+        return false;
+      }
+    }
+    const decodedPath = decodedRest.slice(decodedSlash);
+    if (!decodedPath.startsWith('/')) {
+      return false;
+    }
+    canonical = canonicalPosixPath(decodedPath);
+  } else if (/^content:\/\//i.test(source)) {
+    const rawRest = source.slice(10);
+    const decodedRest = decoded.slice(10);
+    for (const authority of [contentAuthority(rawRest), contentAuthority(decodedRest)]) {
+      const host = authority.slice(authority.lastIndexOf('@') + 1).toLowerCase();
+      if (host === '') {
+        return false;
+      }
+      if (host === OWN_CONTENT_AUTHORITY || host.startsWith(`${OWN_CONTENT_AUTHORITY}.`)) {
+        return false;
+      }
+    }
+    return true;
+  } else {
+    return false;
+  }
+
+  if (canonical === null) {
+    return false;
+  }
+  const { roots, packages } = forbiddenShareRoots();
+  if (isAndroidPrivatePath(canonical, packages)) {
+    return false;
+  }
+  return !roots.some(root => isWithinRoot(canonical, root));
+}
+
 async function defaultCopyToCache(args: { from: string; fileName: string }): Promise<string> {
+  if (!isAllowedShareSourcePath(args.from)) {
+    throw new Error('The shared file source is not allowed');
+  }
   const safeName = args.fileName.replaceAll(/[/\\]/g, '_') || 'shared-file';
   const destination = new File(Paths.cache, `share-${Crypto.randomUUID()}-${safeName}`);
   await new File(args.from).copy(destination);
@@ -551,17 +853,82 @@ async function defaultCopyToCache(args: { from: string; fileName: string }): Pro
   return destination.uri;
 }
 
+/**
+ * The file's bytes on disk, or `fallback` when they cannot be measured: the file
+ * system answers zero for that as well as for an empty file.
+ */
+function sizeOnDisk(uri: string, fallback: number | null): number | null {
+  try {
+    const measured = new File(uri).size;
+    return measured > 0 ? measured : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * The shared file's size, or the one the sharing app declares when it cannot be
+ * measured. Null when neither is a size a file can have.
+ */
+function sharedFileSize(file: { path: string; size?: number | null }): number | null {
+  const claimed = file.size ?? -1;
+  return sizeOnDisk(file.path, Number.isFinite(claimed) && claimed >= 0 ? claimed : null);
+}
+
+/** Whether the composer can attach the file, so its copy counts toward the file limit. */
+function isAttachable(name: string, size: number | null): boolean {
+  // A size nobody knows is not a refusal; the gate measures the copy.
+  return classifyAttachment({ name, size: size ?? 1 }).ok;
+}
+
+/**
+ * Turns one share into a payload, copying its files into the cache one at a time.
+ *
+ * Another app picks the files, so the copies are bounded: at most
+ * {@link SHARE_MAX_COPIES} attempts, failed ones included, and
+ * {@link SHARE_MAX_COPY_BYTES} bytes. One copy past the attachment limit lets the
+ * gate say that only the first files attach. A file that is refused here for any
+ * other reason is named in `failedFiles`. The source can hide its size or declare
+ * a wrong one, so each copy is measured too, and one past the budget is deleted.
+ */
 export async function normalizeShareIntent(
   shareIntent: ShareIntentLike,
   copyToCache: CopyToCache = defaultCopyToCache
 ): Promise<SharePayload> {
   const text = composeShareText(shareIntent);
-  const incomingFiles = shareIntent.files ?? [];
-  const outcomes = await Promise.all(
-    incomingFiles.map(async file => {
-      const name = file.fileName || 'shared-file';
+  const files: AgentAttachmentCandidate[] = [];
+  const failedFiles: string[] = [];
+  const pastCopyLimit: string[] = [];
+  let bytesLeft = SHARE_MAX_COPY_BYTES;
+  let attempts = 0;
+  let attachable = 0;
+  for (const file of shareIntent.files ?? []) {
+    const name = file.fileName || 'shared-file';
+    if (!isAllowedShareSourcePath(file.path)) {
+      failedFiles.push(name);
+      // eslint-disable-next-line no-continue -- refused sources must not reach the size probe or copy
+      continue;
+    }
+    const size = sharedFileSize(file);
+    if (attempts >= SHARE_MAX_COPIES) {
+      pastCopyLimit.push(name);
+    } else if (size !== null && size > bytesLeft) {
+      failedFiles.push(name);
+    } else {
+      bytesLeft -= size ?? 0;
+      attempts += 1;
       try {
+        // eslint-disable-next-line no-await-in-loop -- one copy at a time bounds the disk and memory a share takes at once
         const uri = await copyToCache({ from: file.path, fileName: name });
+        const copySize = sizeOnDisk(uri, size);
+        // The size known before the copy is already charged.
+        const uncharged = Math.max((copySize ?? 0) - (size ?? 0), 0);
+        if (uncharged > bytesLeft) {
+          // eslint-disable-next-line no-await-in-loop -- the refused copy leaves the disk before the next one starts
+          await deleteCachedFile(uri);
+          throw new Error('The copy is larger than the share may still use');
+        }
+        bytesLeft -= uncharged;
         const candidate: AgentAttachmentCandidate = { name, uri };
         if (file.mimeType) {
           candidate.mimeType = file.mimeType;
@@ -569,22 +936,21 @@ export async function normalizeShareIntent(
         if (file.size != null) {
           candidate.size = file.size;
         }
-        return { ok: true as const, candidate };
+        files.push(candidate);
+        if (isAttachable(name, copySize)) {
+          attachable += 1;
+        }
       } catch {
         // Drop only this file; text and other successful copies still count.
         // Name is kept so the gate preview can surface the silent loss.
-        return { ok: false as const, name };
+        failedFiles.push(name);
       }
-    })
-  );
-  const files: AgentAttachmentCandidate[] = [];
-  const failedFiles: string[] = [];
-  for (const outcome of outcomes) {
-    if (outcome.ok) {
-      files.push(outcome.candidate);
-    } else {
-      failedFiles.push(outcome.name);
     }
+  }
+  // The gate already says that only the first files attach when enough of the
+  // copies can. Otherwise the rest would disappear without a word.
+  if (attachable <= AGENT_ATTACHMENT_MAX_FILES) {
+    failedFiles.push(...pastCopyLimit);
   }
 
   // A share whose copies all failed is a recoverable outcome, not an error:

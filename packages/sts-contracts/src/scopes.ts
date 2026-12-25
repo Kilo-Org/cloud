@@ -583,6 +583,12 @@ export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = stsScope(
   'security-analysis.result.read'
 );
 
+/** User Data Export reads a session transcript for a data export; only the `user-data-export` workload may send it. */
+export const STS_SESSION_INGEST_USER_DATA_EXPORT_READ = stsScope(
+  'session-ingest',
+  'user-data-export.read'
+);
+
 /** Web alone can close sockets after it commits a device session revocation. */
 export const STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE = stsScope(
   'session-ingest',
@@ -595,7 +601,9 @@ export const STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE = stsScope(
   'device-sessions.close'
 );
 
+export const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
+export const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
 export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
@@ -1124,6 +1132,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  STS_SESSION_INGEST_USER_DATA_EXPORT_READ,
   STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_SESSION_SYNC_INTERNAL_CALL,

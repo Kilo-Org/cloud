@@ -126,7 +126,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // The picker no longer lives here: only a settled read can name an account
   // and carry a role, so this local feeds the balance lookup alone.
   const orgs = orgList.status === 'ready' ? orgList.orgs : undefined;
-  const { organizationId, error, isSaving, retry } = useOrganization();
+  const { organizationId, error, isLoaded, isSaving, retry } = useOrganization();
   const selectedOrgId = organizationId ?? undefined;
 
   const { hideBalance, hasLoaded: hideBalanceLoaded, setHideBalance } = useHideBalancePreference();
@@ -138,6 +138,25 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
     refetch: refetchUserId,
   } = useCurrentUserId({ enabled });
   const hasUserId = userId !== undefined;
+
+  // Where the painted amount comes from. A money role (owner/admin/
+  // billing_manager) manages the organization's money, so the card shows the
+  // organization's own balance from `organizations.list` — the figure the
+  // Organization hub paints. `getContextBalance` is the viewer's member spend
+  // balance instead: for a plain member with a daily limit it is the remaining
+  // allowance, which the server caps at the organization's balance, and for a
+  // billing manager it answers `$0.00`, which is the defect this split fixes.
+  const selectedEntry = orgs?.find(entry => entry.organizationId === selectedOrgId);
+  const paintsOrgListBalance = selectedEntry !== undefined && isMoneyRole(selectedEntry.role);
+  // While an organization context's membership list has not answered, the role
+  // is unknown; wait for it before choosing whether the member read is needed.
+  const orgRolePending = selectedOrgId != null && orgList.status !== 'ready';
+  // The balance and credit reads need no identity read of their own (the query
+  // key stays 2-element and sign-out clears the cache), so they start in
+  // parallel with `getMe`. A money role's amount comes from the membership row,
+  // and an unresolved role cannot choose a source yet, so neither pays for the
+  // unused member read.
+  const balanceQueryEnabled = enabled && isLoaded && !paintsOrgListBalance && !orgRolePending;
 
   const balanceOptions = trpc.user.getContextBalance.queryOptions({
     organizationId: selectedOrgId,
@@ -164,7 +183,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
     refetch: refetchBalance,
   } = useQuery({
     ...balanceOptions,
-    enabled: enabled && hasUserId,
+    enabled: balanceQueryEnabled,
     placeholderData: keepPreviousData,
     // A paused read left the balance skeleton with no exit.
     ...SETTLE_WHILE_OFFLINE,
@@ -172,7 +191,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
 
   const { data: personalCreditData, isError: personalCreditsError } = useQuery({
     ...personalCreditOptions,
-    enabled: enabled && hasUserId && !selectedOrgId,
+    enabled: enabled && isLoaded && !selectedOrgId,
     ...SETTLE_WHILE_OFFLINE,
   });
 
@@ -182,18 +201,21 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
     isPlaceholderData: orgCreditsPlaceholder,
   } = useQuery({
     ...orgCreditOptions,
-    enabled: enabled && hasUserId && Boolean(selectedOrgId),
+    enabled: enabled && isLoaded && Boolean(selectedOrgId),
     placeholderData: keepPreviousData,
     ...SETTLE_WHILE_OFFLINE,
   });
 
   // A failed getMe (no userId) can never render a trusted balance, so it shares
   // the balance error surface. Retry re-resolves the owner and re-fetches.
-  const balanceReadFailed = balanceQueryError || userIdError;
+  // A balance failure belongs to the resolved selection; until the organization
+  // selection settles, only an identity failure can end the loading state.
+  const balanceReadFailed = (isLoaded && balanceQueryError) || userIdError;
 
-  // The credit reads are gated on `hasUserId`, so with a failed identity read
-  // they can never answer. A money role's amount still paints — it comes from
-  // the membership row — so the note slot carries that branch's exit instead.
+  // The credit reads run in parallel with the identity read, but a failed
+  // identity read still blocks presenting their result as trusted. A money
+  // role's amount still paints — it comes from the membership row — so the
+  // note slot carries that branch's exit instead.
   const identityReadBlocked = userIdError && !hasUserId;
 
   // A failed membership list is this surface's own failure for an organization
@@ -205,18 +227,9 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
       orgList.retry();
     }
     refetchUserId();
-    void refetchBalance();
+    const refetch = balanceQueryEnabled ? refetchBalance : undefined;
+    void refetch?.();
   };
-
-  // Where the painted amount comes from. A money role (owner/admin/
-  // billing_manager) manages the organization's money, so the card shows the
-  // organization's own balance from `organizations.list` — the figure the
-  // Organization hub paints. `getContextBalance` is the viewer's member spend
-  // balance instead: for a plain member with a daily limit it is the remaining
-  // allowance, which the server caps at the organization's balance, and for a
-  // billing manager it answers `$0.00`, which is the defect this split fixes.
-  const selectedEntry = orgs?.find(entry => entry.organizationId === selectedOrgId);
-  const paintsOrgListBalance = selectedEntry !== undefined && isMoneyRole(selectedEntry.role);
 
   // The list is this context's own read: while it has not answered there is no
   // role to choose a source by, so the slot stays on its skeleton rather than
@@ -224,14 +237,14 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // owns the failure surface, because without it the card cannot know which
   // balance the context is entitled to.
   const orgListLoading = selectedOrgId != null && orgList.status === 'loading';
-  const orgListError = selectedOrgId != null && orgList.status === 'error';
+  const orgListError = selectedOrgId != null && isLoaded && orgList.status === 'error';
   // The list's own error, so the failure kind below names the list's cause too:
   // a refused or terminal list read is not a transient failure, and offering
   // Retry for one could never succeed. Only an organization context reads its
   // balance from the list, so a Personal context never lets the membership
   // read's error rewrite the personal balance failure's kind.
   const orgListFailure =
-    selectedOrgId != null && orgList.status === 'error' ? orgList.error : undefined;
+    selectedOrgId != null && isLoaded && orgList.status === 'error' ? orgList.error : undefined;
 
   const balanceFailed =
     orgListError || (!orgListLoading && !paintsOrgListBalance && balanceReadFailed);
@@ -255,9 +268,10 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   const balanceRetryable = readFailureKindIsRetryable(balanceFailureKind);
 
   const creditData = selectedOrgId ? orgCreditData : personalCreditData;
-  const creditsFailed = selectedOrgId ? orgCreditsError : personalCreditsError;
-  const creditsPending =
-    creditData === undefined || (Boolean(selectedOrgId) && orgCreditsPlaceholder);
+  const creditsFailed = isLoaded && (selectedOrgId ? orgCreditsError : personalCreditsError);
+  const creditsReady =
+    creditData !== undefined && !(Boolean(selectedOrgId) && orgCreditsPlaceholder);
+  const creditsPending = !hasUserId || !isLoaded || !creditsReady;
 
   // Microdollars for a money role's organization, dollars from the member read
   // everywhere else.
@@ -277,13 +291,12 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // front of the symbol: a balance can be negative, and "-$5.00" is the
   // figure a reader expects, not "$-5.00".
   const amountText = formatPrefixedMoney(balanceDollars, i18n.language);
-  // A read that has not answered yet is pending without fetching while the
-  // owner is still unresolved (the balance query is gated on the identity), so
-  // `balanceLoading` (isLoading) is false while `balance` is still undefined.
-  // Treat "no data yet" as loading so the card shows a skeleton instead of `$0`
-  // on a cold launch. The read itself settles regardless of the online manager,
-  // and an unreachable one lands on `balanceFailed` instead of this branch.
-  const balancePending = balance === undefined && !balanceReadFailed;
+  // A read that has not answered yet, or an owner that is still unresolved
+  // while the balance request runs alongside `getMe`, shows the skeleton
+  // instead of `$0` on a cold launch. The read itself settles regardless of
+  // the online manager, and an unreachable one lands on `balanceFailed` instead
+  // of this branch.
+  const balancePending = (balance === undefined || !hasUserId) && !balanceReadFailed;
   // `keepPreviousData` keeps the last account's amount on screen while the next
   // account's read runs, which would paint the previous account's balance under
   // the newly selected account's name with no cue at all. The skeleton owns that
@@ -295,7 +308,8 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // preference to load.
   const showBalanceSkeleton =
     !balanceFailed &&
-    (orgListLoading ||
+    (!isLoaded ||
+      orgListLoading ||
       (!paintsOrgListBalance && (balanceLoading || balancePending || balancePlaceholder)) ||
       !hideBalanceLoaded);
 

@@ -2,6 +2,7 @@ import { parseSecurityAgentConfig } from './constants';
 import {
   AnalysisModeSchema,
   AnalysisResponseSchema,
+  AnalysisStatusSchema,
   AutoDismissConfidenceThresholdSchema,
   ListFindingsInputSchema,
   RepositorySelectionModeSchema,
@@ -18,6 +19,7 @@ import {
   AutoDismissConfidenceThresholdSchema as CanonicalAutoDismissConfidenceThresholdSchema,
   RepositorySelectionModeSchema as CanonicalRepositorySelectionModeSchema,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { SECURITY_FINDING_ANALYSIS_STATUSES } from './types';
 import {
   SandboxSuggestedActionSchema as CanonicalSandboxSuggestedActionSchema,
   SecurityFindingAnalysisSchema as CanonicalSecurityFindingAnalysisSchema,
@@ -250,5 +252,12 @@ describe('ListFindingsInputSchema page window', () => {
     expect(ListFindingsInputSchema.safeParse({ limit: 0 }).success).toBe(false);
     expect(ListFindingsInputSchema.safeParse({ limit: 101 }).success).toBe(false);
     expect(ListFindingsInputSchema.safeParse({ offset: -1 }).success).toBe(false);
+  });
+});
+
+describe('AnalysisStatusSchema', () => {
+  it('derives its literals from the canonical analysis status list', () => {
+    expect(AnalysisStatusSchema.options).toEqual([...SECURITY_FINDING_ANALYSIS_STATUSES]);
+    expect(AnalysisStatusSchema.safeParse('unknown').success).toBe(false);
   });
 });

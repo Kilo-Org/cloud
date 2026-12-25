@@ -73,10 +73,16 @@ function deps(stub: Stub = {}): InternalDeps & {
   const resets: CredentialResetInput[] = [];
   const relinks: WorkosRelinkInput[] = [];
   const memberships: MembershipRemovalInput[] = [];
+  const applyOperation = async () => {
+    if (stub.operation instanceof Error) throw stub.operation;
+    return stub.operation ?? { outcome: 'applied', feedEntries: [entry] };
+  };
   const store: SubjectStore = {
-    async applyOperation() {
-      if (stub.operation instanceof Error) throw stub.operation;
-      return stub.operation ?? { outcome: 'applied', feedEntries: [entry] };
+    applyOperation,
+    async applyOperations(inputs) {
+      const rows: OperationRow[] = [];
+      for (const _input of inputs) rows.push(await applyOperation());
+      return rows;
     },
     async importAccount() {
       return { outcome: 'imported' };

@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import { hasInviteSeatCapacity, inviteConsumesSeat, seatCountReadout } from './seat-capacity';
+import {
+  ORGANIZATION_SEAT_EXEMPT_ROLES,
+  hasInviteSeatCapacity,
+  inviteConsumesSeat,
+  seatCountReadout,
+} from './seat-capacity';
+
+describe('ORGANIZATION_SEAT_EXEMPT_ROLES', () => {
+  it('exempts billing_manager and no seat-consuming role', () => {
+    expect(ORGANIZATION_SEAT_EXEMPT_ROLES).toEqual(['billing_manager']);
+  });
+});
 
 describe('inviteConsumesSeat', () => {
   it('counts every role but billing_manager', () => {
@@ -69,5 +80,18 @@ describe('seatCountReadout', () => {
 
   it('holds an unenforced organization at the used count with a positive total', () => {
     expect(seatCountReadout({ seatsEnforced: false, used: 2, total: 5, formatNumber })).toBe('2');
+  });
+
+  it('applies formatFraction only to the rendered fraction', () => {
+    const formatFraction = (fraction: string) => `[${fraction}]`;
+    expect(
+      seatCountReadout({ seatsEnforced: true, used: 4, total: 10, formatNumber, formatFraction })
+    ).toBe('[4 / 10]');
+    expect(
+      seatCountReadout({ seatsEnforced: true, used: 1, total: 0, formatNumber, formatFraction })
+    ).toBe('1');
+    expect(
+      seatCountReadout({ seatsEnforced: false, used: 2, total: 5, formatNumber, formatFraction })
+    ).toBe('2');
   });
 });

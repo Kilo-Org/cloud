@@ -319,6 +319,7 @@ function ChatGptSharedServicesCardConnected({
         void queryClient.invalidateQueries({
           queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
         });
+        void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
       },
       onError: () => {
         setHasDisconnectError(true);
@@ -341,6 +342,7 @@ function ChatGptSharedServicesCardConnected({
         void queryClient.invalidateQueries({
           queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
         });
+        void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
       },
     })
   );

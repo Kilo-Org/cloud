@@ -1,5 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -482,6 +482,45 @@ describe('Token Functions', () => {
 
       expect(result.error).toMatch(/^Invalid token( \([a-f0-9-]+\))?$/);
       expect(result.kiloUserId).toBeUndefined();
+    });
+
+    it.each([
+      ['opaque string', 'not-a-jwt'],
+      ['one dot', 'abc.def'],
+      ['three dots', 'a.b.c.d'],
+      ['empty segment', 'a..c'],
+      ['invalid base64url chars', 'a+b.c/d.e=f'],
+      ['inner whitespace', 'a b.c.d'],
+    ])('rejects a non-JWT bearer (%s) without calling jwt.verify', async (_label, token) => {
+      const verify = jest.spyOn(jwt, 'verify');
+      try {
+        const result = await validateAuthorizationHeader(
+          new Headers({ authorization: `Bearer ${token}` })
+        );
+        expect(result).toEqual({
+          error: expect.stringMatching(/^Invalid token \([a-f0-9-]+\)$/),
+          reason: 'invalid_token',
+        });
+        expect(verify).not.toHaveBeenCalled();
+      } finally {
+        verify.mockRestore();
+      }
+    });
+
+    it('still verifies a JWT-shaped bearer with a wrong signature', async () => {
+      const wrongToken = jwt.sign({ kiloUserId: mockUser.id }, 'wrong-secret', {
+        algorithm: 'HS256',
+      });
+      const verify = jest.spyOn(jwt, 'verify');
+      try {
+        const result = await validateAuthorizationHeader(
+          new Headers({ authorization: `Bearer ${wrongToken}` })
+        );
+        expect(result.reason).toBe('invalid_token');
+        expect(verify).toHaveBeenCalledTimes(1);
+      } finally {
+        verify.mockRestore();
+      }
     });
 
     it('should return error for JWT token with wrong signature', async () => {

@@ -1,4 +1,4 @@
-import { WorkloadNameSchema } from '@kilocode/sts-contracts';
+import { TOKEN_CLOCK_SKEW_SECONDS, WorkloadNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { GithubRunSchema } from '../identity/verify';
 
@@ -83,8 +83,7 @@ export type GithubAppTokenCaller = z.infer<typeof GithubAppTokenCallerSchema>;
 const OIDC_JTI_KEY_PREFIX = 'oidc-jti:';
 const OIDC_JTI_EXP_PREFIX = 'oidc-jti-exp:';
 const OIDC_JTI_PRUNE_LIMIT = 64;
-const OIDC_CLOCK_SKEW_SECONDS = 60;
-/** Margin past worker acceptance (`exp + 60s`) so a late-arriving DO RPC cannot outlive its tombstone. */
+/** Margin past worker acceptance (`exp + TOKEN_CLOCK_SKEW_SECONDS`) so a late-arriving DO RPC cannot outlive its tombstone. */
 const OIDC_JTI_TOMBSTONE_MARGIN_SECONDS = 60;
 
 function oidcJtiExpKey(expiresAtMs: number, jti: string): string {
@@ -131,8 +130,8 @@ export function consumeOidcJti(
 }
 
 /**
- * Enforces DO-side GitHub OIDC attestation expiry (`nowMs < (exp + 60s) * 1000`) and consumes
- * `jti` with a tombstone that outlives worker acceptance + DO RPC budget (`exp + 120s`).
+ * Enforces DO-side GitHub OIDC expiry (`nowMs < (exp + TOKEN_CLOCK_SKEW_SECONDS) * 1000`) and
+ * consumes `jti` with a tombstone past worker acceptance + DO RPC budget.
  */
 export function consumeGithubOidcJti(
   storage: DurableObjectStorage,
@@ -140,11 +139,11 @@ export function consumeGithubOidcJti(
   attestationExp: number | undefined,
   nowMs: number
 ): boolean {
-  if (attestationExp !== undefined && nowMs >= (attestationExp + OIDC_CLOCK_SKEW_SECONDS) * 1000) {
+  if (attestationExp !== undefined && nowMs >= (attestationExp + TOKEN_CLOCK_SKEW_SECONDS) * 1000) {
     return false;
   }
   const baseExpSeconds = attestationExp ?? Math.floor(nowMs / 1000) + 600;
   const tombstoneExpiresAtMs =
-    (baseExpSeconds + OIDC_CLOCK_SKEW_SECONDS + OIDC_JTI_TOMBSTONE_MARGIN_SECONDS) * 1000;
+    (baseExpSeconds + TOKEN_CLOCK_SKEW_SECONDS + OIDC_JTI_TOMBSTONE_MARGIN_SECONDS) * 1000;
   return consumeOidcJti(storage, jti, tombstoneExpiresAtMs, nowMs);
 }

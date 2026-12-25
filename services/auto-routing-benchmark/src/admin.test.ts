@@ -201,7 +201,7 @@ import {
   getLiveContainerLanes,
   existsNewerCompletedRun,
   insertRun,
-  MAX_RUNNING_RUNS_PER_QUEUE,
+  MAX_RUNNING_RUNS_PER_USER_QUEUE,
   getRunWithModels,
   listPendingCurrentProfiles,
   markProfilesFailedForRun,
@@ -1842,7 +1842,7 @@ describe('POST /admin/runs', () => {
   it('answers a full user queue with no started run instead of a conflict', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     vi.mocked(getQueueRunOccupancy).mockResolvedValue({
-      activeRuns: MAX_RUNNING_RUNS_PER_QUEUE,
+      activeRuns: MAX_RUNNING_RUNS_PER_USER_QUEUE,
       startingRunId: null,
     });
     vi.mocked(listPendingCurrentProfiles).mockResolvedValue([

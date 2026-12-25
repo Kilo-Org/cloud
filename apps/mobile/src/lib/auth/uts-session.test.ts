@@ -10,6 +10,7 @@ import {
   EXA_SCOPE,
   LATENCY_INGEST_SCOPE,
   MOBILE_STARTUP_SCOPES,
+  mobileUtsConfig,
   ORGANIZATIONS_SCOPE,
   PROFILE_SCOPE,
 } from './uts-config';
@@ -37,6 +38,7 @@ const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
   writeStoredValue: vi.fn<(key: string, value: string) => Promise<void>>(),
   deleteStoredValue: vi.fn<(key: string) => Promise<void>>(),
+  readStoredValueWithRetry: vi.fn<(key: string) => Promise<string | null>>(),
   requestUtsTokens: vi.fn(),
   requestUtsTicket: vi.fn(),
   revokeMobileGrant: vi.fn(),
@@ -53,13 +55,12 @@ vi.mock('./secure-store-value', () => ({
 }));
 vi.mock('./secure-store-read', async () => {
   const { assertProtectedDataAvailable } = await import('@/lib/protected-data');
-  return {
-    readStoredValueWithRetry: vi.fn(async (key: string) => {
-      assertProtectedDataAvailable();
-      await Promise.resolve();
-      return deps.store.get(key) ?? null;
-    }),
-  };
+  deps.readStoredValueWithRetry.mockImplementation(async (key: string) => {
+    assertProtectedDataAvailable();
+    await Promise.resolve();
+    return deps.store.get(key) ?? null;
+  });
+  return { readStoredValueWithRetry: deps.readStoredValueWithRetry };
 });
 vi.mock('./uts-protocol', async importOriginal => ({
   ...(await importOriginal<typeof protocol>()),
@@ -205,6 +206,7 @@ beforeEach(() => {
     await Promise.resolve();
     deps.store.delete(storageKey);
   });
+  deps.readStoredValueWithRetry.mockClear();
   deps.requestUtsTokens.mockReset();
   deps.requestUtsTicket.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
@@ -214,6 +216,23 @@ beforeEach(() => {
 describe('mobile UTS scope configuration', () => {
   it('requests the Event Service subscribe wire scope', () => {
     expect(EVENT_SCOPE).toBe('event-service:events.subscribe');
+  });
+
+  it('memoizes the resolved config and invalidates when the unattested flag changes', () => {
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
+    const first = mobileUtsConfig();
+    expect(first.environment).toBe('development');
+    expect(mobileUtsConfig()).toBe(first);
+
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'true');
+    const unattested = mobileUtsConfig();
+    expect(unattested).not.toBe(first);
+    expect(unattested.unattestedLoopback).toBe(true);
+    expect(mobileUtsConfig()).toBe(unattested);
+
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
+    expect(mobileUtsConfig()).not.toBe(unattested);
+    vi.unstubAllEnvs();
   });
 });
 
@@ -238,6 +257,20 @@ describe('mobile UTS grant ownership', () => {
     form.set('refresh_token', refreshToken);
     expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, form);
     expect([...(restored?.tokens.keys() ?? [])]).toEqual([...MOBILE_STARTUP_SCOPES]);
+  });
+
+  it('restores a stored grant with one grant-record read when its grant id is already current', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
+    deps.readStoredValueWithRetry.mockClear();
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+
+    expect(restored?.subject).toEqual(subject);
+    const grantReads = deps.readStoredValueWithRetry.mock.calls.filter(
+      ([storageKey]) => storageKey === grantKey
+    );
+    expect(grantReads).toHaveLength(1);
   });
 
   it('mints the startup batch in one call and serves it from the cache', async () => {
@@ -435,6 +468,27 @@ describe('mobile UTS grant ownership', () => {
         refresh_token: refreshToken,
       })
     );
+  });
+
+  it('restores a grant with a missing stored grant id using the record it already read', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const stored = JSON.parse(deps.store.get(grantKey) ?? '{}') as Record<string, unknown>;
+    delete stored.grantId;
+    deps.store.set(grantKey, JSON.stringify(stored));
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
+    deps.readStoredValueWithRetry.mockClear();
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+
+    expect(restored?.subject).toEqual(subject);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toMatchObject({
+      kind: 'grant',
+      grantId: subject.grantId,
+    });
+    const grantReads = deps.readStoredValueWithRetry.mock.calls.filter(
+      ([storageKey]) => storageKey === grantKey
+    );
+    expect(grantReads).toHaveLength(1);
   });
 
   it('falls back to the profile token without retiring the grant', async () => {
@@ -690,6 +744,78 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'resource_not_available',
     });
+  });
+
+  it('reports the local retirement once, before it asks the server to revoke', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const order: string[] = [];
+    deps.revokeMobileGrant.mockImplementationOnce(async () => {
+      order.push('revoke');
+      await Promise.resolve();
+      throw new Error('offline');
+    });
+
+    await retireMobileGrant(() => {
+      order.push('retired');
+    });
+
+    expect(order).toEqual(['retired', 'revoke']);
+  });
+
+  it('returns from retirement while the remote revocation is still pending', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const revocation = Promise.withResolvers<undefined>();
+    deps.revokeMobileGrant.mockReturnValueOnce(revocation.promise);
+
+    const outcome = await Promise.race([
+      retireMobileGrant().then(() => 'retired' as const),
+      new Promise<'blocked'>(resolve => {
+        setTimeout(() => {
+          resolve('blocked');
+        }, 1000);
+      }),
+    ]);
+
+    expect(outcome).toBe('retired');
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+
+    revocation.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
+  it('keeps a replacement grant staged while a pending retirement settles', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const revocation = Promise.withResolvers<undefined>();
+    deps.revokeMobileGrant.mockReturnValueOnce(revocation.promise);
+
+    await retireMobileGrant();
+
+    const replacement = {
+      kind: 'grant',
+      key,
+      refreshToken: `kilo_rt_${'B'.repeat(65)}`,
+    };
+    deps.store.set(grantKey, JSON.stringify(replacement));
+    revocation.resolve(undefined);
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    // The background cleanup checks ownership on the auth-transition queue; wait behind it.
+    await chainSave('auth-transition', () => Promise.resolve());
+
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual(replacement);
   });
 
   it('keeps a durable revoking record when the held grant cannot be revoked offline', async () => {
@@ -1055,7 +1181,9 @@ describe('mobile UTS grant ownership', () => {
 
     await retireMobileGrant();
 
-    expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(nativeKey);
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(nativeKey);
+    });
     // The key failure must not skip the revoke: both parts settle before the record clears.
     expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
     // The key is still there, so the durable `revoking` record waits for the next attempt.

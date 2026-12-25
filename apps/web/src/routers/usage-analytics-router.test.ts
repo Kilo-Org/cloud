@@ -37,6 +37,7 @@ import {
   UsageAnalyticsFiltersSchema,
   usageAnalyticsRouter,
 } from './usage-analytics-router';
+import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from './timeseries-limits';
 
 const createCaller = createCallerFactory(usageAnalyticsRouter);
 
@@ -852,6 +853,32 @@ describe('model and provider dimensions', () => {
       provider: 'gateway-provider',
       inferenceProvider: 'serving-provider',
     });
+  });
+});
+
+describe('inference provider dimension', () => {
+  beforeEach(async () => {
+    await usage({ inferenceProvider: 'bedrock', requestCount: 1 });
+    await usage({ inferenceProvider: 'amazon-bedrock', requestCount: 2 });
+    await usage({ inferenceProvider: 'Amazon Bedrock', requestCount: 4 });
+    await usage({ inferenceProvider: ' Acme_Labs ', requestCount: 8 });
+    await usage({ inferenceProvider: 'private-a1b2c3d4e5', requestCount: 6 });
+    await usage({ inferenceProvider: 'private-f6g7h8i9j0', requestCount: 10 });
+    await usage({ inferenceProvider: '', requestCount: 32 });
+  });
+
+  test('merges the spellings of one provider, and private providers', async () => {
+    await expect(breakdownOf('inferenceProvider')).resolves.toEqual({
+      bedrock: 7,
+      'acme-labs': 8,
+      private: 16,
+      unknown: 32,
+    });
+  });
+
+  test.each(['bedrock', 'amazon-bedrock'])('filters every spelling by %s', async provider => {
+    await expect(summaryRequests({ inferenceProviders: [provider] })).resolves.toBe(7);
+    await expect(summaryRequests({ excludedInferenceProviders: [provider] })).resolves.toBe(56);
   });
 });
 
@@ -1821,6 +1848,14 @@ describe('resolveOrgUsers', () => {
 
     await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
 
+    await expect(callerFor().resolveOrgUsers(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Detaching the deleted parent resolves the child's policy; the removed child
+    // membership still does not resolve through the parent.
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(eq(organizations.id, child.id));
     await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({ users: [] });
   });
 
@@ -2147,6 +2182,29 @@ describe('input validation', () => {
         groupBy: ['provider', 'inferenceProvider', 'project', 'feature'],
       }).success
     ).toBe(false);
+  });
+
+  test('bounds the timeseries window per granularity', () => {
+    const accepts = (granularity: string, startDate: string) =>
+      TimeseriesInputSchema.safeParse({
+        ...baseInput,
+        metric: 'cost',
+        granularity,
+        startDate,
+        endDate: '2026-01-01T00:00:00.000Z',
+      }).success;
+
+    expect(accepts('hour', '2025-10-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('hour', '2025-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('day', '2025-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('day', '2020-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('month', '2020-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('month', '2000-01-01T00:00:00.000Z')).toBe(false);
+  });
+
+  test('refuses a timeseries answer past the row cap', () => {
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT - 1)).not.toThrow();
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT)).toThrow('Too many data points');
   });
 
   test('requires an ordered date window on every procedure', async () => {

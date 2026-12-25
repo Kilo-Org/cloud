@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import {
   kilocode_users,
   web_browser_authorities,
@@ -41,35 +41,25 @@ import {
   userEmailDomain,
 } from './user-sso-authority';
 import {
+  BROWSER_BINDING_COOKIE_PREFIX,
+  browserAuthorityCookiePrefixes,
+  formatBrowserAuthorityCookie,
+  hasBrowserBindingCookie,
   hasScopedBrowserAuthorityCookie,
+  matchBrowserAuthorityCookiePair,
   SCOPED_AUTHORITY_COOKIE_PREFIX,
 } from './browser-session-config';
 
 const COOKIE_LIFETIME_SECONDS = UTS_BROWSER_SESSION_ABSOLUTE_SECONDS;
 const PROOF_LIFETIME_SECONDS = UTS_BROWSER_HANDOFF_PROOF_SECONDS;
 const ISSUE_LEASE_SECONDS = 600;
-const BINDING_COOKIE_BASE = 'kilo-web-binding';
-const BINDING_COOKIE_PREFIX = `${BINDING_COOKIE_BASE}-`;
 const LEGACY_BOOTSTRAP_COOKIE_SUFFIX = '-bootstrap';
 const INITIAL_BINDING_LIFETIME_SECONDS = 600 + PROOF_LIFETIME_SECONDS;
 const LEGACY_BINDING_LIFETIME_SECONDS = 15 * 60;
 const BINDING_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
-const SESSION_COOKIE_PREFIX = SCOPED_AUTHORITY_COOKIE_PREFIX;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const BINDING_MARKER = new RegExp(
-  `(?:^|;)\\s*(?:__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`,
-  'i'
-);
-// Exact-case per-pair form for presence detection: the authority parser
-// accepts only the exact `__Host-` prefix and lowercase name, so presence
-// must agree with it or a planted spelling selects a refusal-only branch
-// over a real session (mirrors `SCOPED_AUTHORITY_PAIR` in
-// `browser-session-config.ts`).
-const BINDING_PAIR = new RegExp(`^\\s*(__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`);
-// Per-pair form for the cookie parser; the exported detector matches a whole header.
-const SESSION_MARKER = new RegExp(`(?:^|;)\\s*(?:__Host-)?${SCOPED_AUTHORITY_COOKIE_PREFIX}`, 'i');
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
 const MAX_LIVE_SIGN_OUT_CONTINUATIONS = 4;
@@ -190,12 +180,8 @@ function deadline(seconds: number): string {
   return new Date(Date.now() + seconds * 1000).toISOString();
 }
 
-function browserCookie(secure: boolean, name: string, value: string, lifetime: string): string {
-  return `${secure ? '__Host-' : ''}${name}=${value}; Path=/; ${lifetime}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
-}
-
 function bindingCookieName(bindingHash: string, legacyBootstrap: boolean): string {
-  return `${BINDING_COOKIE_PREFIX}${bindingHash}${legacyBootstrap ? LEGACY_BOOTSTRAP_COOKIE_SUFFIX : ''}`;
+  return `${BROWSER_BINDING_COOKIE_PREFIX}${bindingHash}${legacyBootstrap ? LEGACY_BOOTSTRAP_COOKIE_SUFFIX : ''}`;
 }
 
 function bindingCookie(
@@ -205,7 +191,7 @@ function bindingCookie(
   expiresAt: Date,
   legacyBootstrap = false
 ): string {
-  return browserCookie(
+  return formatBrowserAuthorityCookie(
     secure,
     bindingCookieName(bindingHash, legacyBootstrap),
     binding,
@@ -217,16 +203,7 @@ export function hasBrowserBinding(
   cookieHeader: string | null,
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  if (cookieHeader === null) return false;
-  // A Vercel deployment serves HTTPS, where only a `__Host-` cookie is this
-  // origin's own: a sibling subdomain can plant the bare name, and a
-  // case-variant spelling is a different cookie the parser rejects. Both
-  // count as absent here, exactly as in `hasScopedBrowserAuthorityCookie`.
-  const bareAllowed = runtime.VERCEL === undefined;
-  return cookieHeader.split(';').some(pair => {
-    const match = BINDING_PAIR.exec(pair);
-    return match !== null && (bareAllowed || match[1] !== undefined);
-  });
+  return hasBrowserBindingCookie(cookieHeader, runtime);
 }
 
 export function hasScopedBrowserAuthority(cookieHeader: string | null): boolean {
@@ -468,9 +445,11 @@ export async function createLegacyBrowserBinding(
 }
 
 function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
-  const hostPrefix = secure ? '__Host-' : '';
-  const bindingPrefix = `${hostPrefix}${BINDING_COOKIE_PREFIX}`;
-  const sessionPrefix = `${hostPrefix}${SESSION_COOKIE_PREFIX}`;
+  const {
+    host,
+    binding: bindingPrefix,
+    session: sessionPrefix,
+  } = browserAuthorityCookiePrefixes(secure);
   const bindings = new Map<string, string>();
   let bootstraps: Map<string, string> | undefined;
   const credentials = new Map<string, string>();
@@ -478,18 +457,18 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
   // authority unreadable.
   let recognizedLength = 0;
   for (const pair of cookieHeader.split(';')) {
-    const isBinding = BINDING_MARKER.test(pair);
-    if (!isBinding && !SESSION_MARKER.test(pair)) continue;
+    const parsedPair = matchBrowserAuthorityCookiePair(pair);
+    if (parsedPair === null) continue;
     // On HTTPS only a `__Host-` cookie is this origin's own; a sibling subdomain can plant the
     // bare name, which must neither select nor spoil the authority.
-    if (secure && !pair.trimStart().startsWith(hostPrefix)) continue;
+    if (secure && !pair.trimStart().startsWith(host)) continue;
     const separator = pair.indexOf('=');
     if (separator === -1) return null;
     const name = pair.slice(0, separator).trim();
     recognizedLength += pair.length + 1;
     if (recognizedLength > MAX_COOKIE_HEADER_LENGTH) return null;
     const value = pair.slice(separator + 1).trim();
-    if (isBinding) {
+    if (parsedPair.kind === 'binding') {
       if (!SECRET.test(value)) return null;
       const binding = hash(value);
       const publishedName = `${bindingPrefix}${binding}`;
@@ -1845,8 +1824,8 @@ export async function publishBrowserAuthority(
     return row;
   });
   if (published === undefined) return null;
-  const name = `${SESSION_COOKIE_PREFIX}${generation}`;
-  const sessionCookie = browserCookie(
+  const name = `${SCOPED_AUTHORITY_COOKIE_PREFIX}${generation}`;
+  const sessionCookie = formatBrowserAuthorityCookie(
     secure,
     name,
     publication.credential,
@@ -1869,7 +1848,14 @@ function observedPredecessors(
   const expired: string[] = [];
   for (const generation of credentials.keys()) {
     if (generation !== successor) {
-      expired.push(browserCookie(secure, `${SESSION_COOKIE_PREFIX}${generation}`, '', 'Max-Age=0'));
+      expired.push(
+        formatBrowserAuthorityCookie(
+          secure,
+          `${SCOPED_AUTHORITY_COOKIE_PREFIX}${generation}`,
+          '',
+          'Max-Age=0'
+        )
+      );
     }
   }
   return expired;
@@ -1886,9 +1872,11 @@ export function presentedBrowserAuthorityCookies(
   secure: boolean,
   bindings?: ReadonlySet<string>
 ): string[] {
-  const hostPrefix = secure ? '__Host-' : '';
-  const bindingPrefix = `${hostPrefix}${BINDING_COOKIE_PREFIX}`;
-  const sessionPrefix = `${hostPrefix}${SESSION_COOKIE_PREFIX}`;
+  const {
+    host,
+    binding: bindingPrefix,
+    session: sessionPrefix,
+  } = browserAuthorityCookiePrefixes(secure);
   const expired: string[] = [];
   for (const pair of cookieHeader.split(';')) {
     const separator = pair.indexOf('=');
@@ -1904,7 +1892,7 @@ export function presentedBrowserAuthorityCookies(
         : binding;
       if (!bindings.has(bindingHash)) continue;
     }
-    expired.push(`${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
+    expired.push(formatBrowserAuthorityCookie(secure, name.slice(host.length), '', 'Max-Age=0'));
   }
   return expired;
 }
@@ -2004,26 +1992,42 @@ export async function retireBrowserAuthority(
   return observedPredecessors(parsed.credentials, secure);
 }
 
+/** Rows one expired browser-authority delete statement removes at most. */
+export const BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one expired browser-authority cleanup run issues at most per table. */
+export const BROWSER_AUTHORITY_CLEANUP_MAX_BATCHES = 10;
+
 export async function cleanupExpiredBrowserAuthorityRows(now: Date): Promise<void> {
   const cutoff = now.toISOString();
-  await db.transaction(async tx => {
-    // An expired binding names no browser that could still continue its sign-out, so an expired
-    // reservation of any kind goes with it, a rotated sign-out everywhere included.
-    await tx
-      .delete(web_browser_authorities)
-      .where(
-        and(
-          or(
-            isNull(web_browser_authorities.reservation_hash),
-            lte(web_browser_authorities.reservation_expires_at, sql`now()`)
-          ),
-          lt(web_browser_authorities.binding_expires_at, cutoff)
-        )
-      );
-    await tx
-      .delete(web_browser_continuations)
-      .where(lt(web_browser_continuations.expires_at, cutoff));
-  });
+  // An expired binding names no browser that could still continue its sign-out, so an expired
+  // reservation of any kind goes with it, a rotated sign-out everywhere included.
+  for (let batch = 0; batch < BROWSER_AUTHORITY_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${web_browser_authorities}
+      WHERE binding_hash = ANY (ARRAY(
+        SELECT binding_hash FROM ${web_browser_authorities}
+        WHERE (reservation_hash IS NULL OR reservation_expires_at <= now())
+          AND binding_expires_at < ${cutoff}::timestamptz
+        ORDER BY binding_expires_at ASC
+        LIMIT ${BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    if ((result.rowCount ?? 0) < BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE) break;
+  }
+  for (let batch = 0; batch < BROWSER_AUTHORITY_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${web_browser_continuations}
+      WHERE proof_hash = ANY (ARRAY(
+        SELECT proof_hash FROM ${web_browser_continuations}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    if ((result.rowCount ?? 0) < BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE) break;
+  }
 }
 
 export async function deleteUserBrowserAuthorities(

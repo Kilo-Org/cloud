@@ -8,6 +8,19 @@ import {
   STS_GITHUB_EGRESS_GIT_AUDIENCE,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
 } from '@kilocode/service-token-client';
+import {
+  GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+  GITHUB_EGRESS_REQUEST_EVENT,
+} from './events';
+
+export {
+  GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+  GITHUB_EGRESS_REQUEST_EVENT,
+};
 
 /** Authorizes REST and GraphQL calls to `api.github.com`. */
 export const GITHUB_EGRESS_REST_AUDIENCE = STS_GITHUB_EGRESS_REST_AUDIENCE;
@@ -34,6 +47,12 @@ export function githubEgressAudience(host: string): GitHubEgressAudience | null 
       return null;
   }
 }
+
+/** A lowercase slug: the caller path segment and the scope's permission part. */
+export const GITHUB_EGRESS_CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+/** The organization and request id formats the egress accepts. */
+export const GITHUB_EGRESS_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
@@ -77,10 +96,6 @@ export type GitHubEgressReason = (typeof GITHUB_EGRESS_REASONS)[number];
 export function isGitHubEgressReason(value: string): value is GitHubEgressReason {
   return (GITHUB_EGRESS_REASONS as readonly string[]).includes(value);
 }
-
-export const GITHUB_EGRESS_REQUEST_EVENT = 'github_egress_request';
-export const GITHUB_EGRESS_DENIED_EVENT = 'github_egress_denied';
-export const GITHUB_EGRESS_CLIENT_FAILED_EVENT = 'github_egress_client_failed';
 
 /**
  * A local failure before an egress response exists. The code is stable, and the line carries no

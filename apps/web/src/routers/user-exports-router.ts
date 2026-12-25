@@ -7,6 +7,7 @@ import {
   type UserDataExportStatus,
 } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
+import { waitUntil } from '@vercel/functions';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
@@ -47,14 +48,11 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   resolveEffectiveOrganizationSsoPolicies,
+  resolveOrganizationSsoProof,
   type EffectiveOrganizationSsoPolicy,
+  type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { admitsSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
@@ -215,32 +213,16 @@ async function exportableOrganizations(
 }
 
 async function filterOrganizationsBySsoPolicy(
-  ctx: Pick<
-    TRPCContext,
-    'signedOrganizationId' | 'userBearerFamily' | 'utsInteractiveSso' | 'browserSso'
-  >,
+  ctx: InteractiveOrganizationSsoContext,
   organizations: { id: string; name: string }[]
 ): Promise<{ id: string; name: string }[]> {
   if (organizations.length === 0) return organizations;
 
-  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
-  // proves SSO through its own provenance; a browser session through its browser
-  // provenance; credentials with neither carry no SSO proof and are not filtered here.
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  } else if (ctx.browserSso !== undefined) {
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  } else {
-    return organizations;
-  }
+  // Mirrors assertOrganizationSso / assertOrganizationsSso: only a verified grant-based
+  // workload keeps its admission; every other credential answers to each organization's
+  // live policy.
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return organizations;
 
   const canonicalIds = organizations.map(organization => organization.id.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
@@ -277,7 +259,6 @@ async function requireExportableOrganization(
   organizationId: string
 ): Promise<void> {
   assertSignedOrganizationTarget(ctx, organizationId);
-  await assertOrganizationSso(ctx, organizationId);
   const { rows } = await db.execute<{ allowed: number }>(sql`
     SELECT 1 AS allowed
     WHERE ${organizationExportAccess({
@@ -291,6 +272,8 @@ async function requireExportableOrganization(
       message: 'You do not have permission to export this organization',
     });
   }
+  // After membership, so an outsider never learns whether the organization enforces SSO.
+  await assertOrganizationSso(ctx, organizationId);
 }
 
 /**
@@ -414,17 +397,21 @@ async function createExportRequest(
   if (!row)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Export request failed' });
 
-  // The outbox remains authoritative if the Worker is unavailable after commit.
+  // The outbox remains authoritative if the Worker is unavailable after commit. Dispatch is
+  // best-effort: register it with waitUntil so the serverless runtime keeps the request alive
+  // for it without making the mutation wait on worker credentials or network latency.
   if (row.status === 'queued')
-    await dispatchUserDataExport({
-      exportId: row.id,
-      generation: row.dispatch_generation,
-      kiloUserId: subject.kiloUserId,
-      // Only a personal export dispatched from a UTS browser session names that session, so
-      // the Worker can authenticate the owner from it. An organization export, and every
-      // other cohort, keeps the service assertion the retry paths use.
-      ...(browserSession?.scopedUtsBrowserSession === true ? { browserSession } : {}),
-    });
+    waitUntil(
+      dispatchUserDataExport({
+        exportId: row.id,
+        generation: row.dispatch_generation,
+        kiloUserId: subject.kiloUserId,
+        // Only a personal export dispatched from a UTS browser session names that session, so
+        // the Worker can authenticate the owner from it. An organization export, and every
+        // other cohort, keeps the service assertion the retry paths use.
+        ...(browserSession?.scopedUtsBrowserSession === true ? { browserSession } : {}),
+      }).catch(() => undefined)
+    );
   return row;
 }
 
@@ -462,18 +449,24 @@ async function requireDownloadableExport(
   if (!record.organization_id) throw notFound;
   // The authorization denial is collapsed to the same NOT_FOUND as a miss, deliberately.
   // `requireExportableOrganization` distinguishes "no such organization" from "you lack
-  // the role", which is right where the caller named the organization themselves. Here
-  // they named an export id, and letting UNAUTHORIZED through would confirm that id
-  // exists. That is the enumeration this function's uniform NOT_FOUND exists to prevent.
+  // the role" and "your sign-in is not admitted here", which is right where the caller
+  // named the organization themselves. Here they named an export id, and letting either
+  // denial through would confirm that id exists. That is the enumeration this function's
+  // uniform NOT_FOUND exists to prevent.
   //
-  // Only that denial collapses. A connection drop or statement timeout inside the check
+  // Only those denials collapse. A connection drop or statement timeout inside the check
   // is not a verdict about this caller, and reporting it as NOT_FOUND would tell someone
   // their export had vanished while the failure never reached Sentry. An outage would
   // read as missing data.
   try {
     await requireExportableOrganization(ctx, record.organization_id);
   } catch (error) {
-    if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') throw notFound;
+    if (
+      error instanceof TRPCError &&
+      (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
+    ) {
+      throw notFound;
+    }
     throw error;
   }
   return 'organization';
@@ -557,7 +550,7 @@ export const userExportsRouter = createTRPCRouter({
     .query(async ({ ctx }) => {
       requireSignedInSession(ctx);
       return {
-        enabled: await isCloudDataExportUIEnabled(ctx.user.google_user_email),
+        enabled: await isCloudDataExportUIEnabled(ctx.user.id),
         email: ctx.user.google_user_email,
       };
     }),

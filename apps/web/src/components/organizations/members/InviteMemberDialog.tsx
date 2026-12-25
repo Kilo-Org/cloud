@@ -24,6 +24,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import {
   hasInviteSeatCapacity,
   invitableOrganizationRoles,
+  inviteConsumesSeat,
   ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import { Loader2, ChevronDown } from 'lucide-react';
@@ -145,7 +146,7 @@ export function InviteMemberDialog({
     usedSeats,
     totalSeats,
   });
-  const isSeatConsumingRole = role !== 'billing_manager';
+  const isSeatConsumingRole = inviteConsumesSeat(role);
   const hasSeatsAvailable = seatCapacityAvailable || !isSeatConsumingRole;
 
   const handleInviteMember = () => {
@@ -337,7 +338,7 @@ export function InviteMemberDialog({
             {!seatCapacityAvailable && !isOrgEnterprise && (
               <div className="rounded-md border border-amber-800 bg-amber-950/30 p-3">
                 <p className="text-sm text-amber-300">
-                  {availableRoles.includes('billing_manager')
+                  {availableRoles.some(roleOption => !inviteConsumesSeat(roleOption))
                     ? `All seats are in use (${usedSeats}/${totalSeats}). You can still invite billing managers, who don't consume a seat.`
                     : `All seats are in use (${usedSeats}/${totalSeats}). Ask an organization owner to add seats before inviting more members.`}
                 </p>

@@ -1,7 +1,11 @@
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+  type AuthErrorType,
+} from '@kilocode/app-shared/auth';
 
 /** App errors with specific guidance; `true` marks the ones a fresh attempt can clear. */
-const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
+const APP_ERROR_RETRYABLE: Readonly<Record<Exclude<AuthErrorType, 'BLOCKED'>, boolean>> = {
   'DIFFERENT-OAUTH': false,
   [PENDING_LINK_FAILURES.accountAlreadyLinked]: false,
   [PENDING_LINK_FAILURES.providerAlreadyLinked]: false,
@@ -20,7 +24,7 @@ const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
   ADMISSION_REQUIRED: false,
   SSO_ERROR: false,
   'EMAIL-REQUIRED': false,
-  'SIGN-IN-METHOD-SSO-REQUIRED': false,
+  [SIGN_IN_METHOD_SSO_REQUIRED_ERROR]: false,
 };
 
 /** Provider and UTS refusals that carry no specific guidance but cannot clear on a retry. */
@@ -56,7 +60,11 @@ export function classifyAuthError(rawErrorCode: string): AuthErrorClass {
   const errorCode = canonicalAuthErrorCode(rawErrorCode);
   if (errorCode === 'BLOCKED') return { kind: 'blocked' };
   if (Object.hasOwn(APP_ERROR_RETRYABLE, errorCode)) {
-    return { kind: 'failed', specificGuidance: true, retryable: APP_ERROR_RETRYABLE[errorCode] };
+    return {
+      kind: 'failed',
+      specificGuidance: true,
+      retryable: APP_ERROR_RETRYABLE[errorCode as Exclude<AuthErrorType, 'BLOCKED'>],
+    };
   }
   return {
     kind: 'failed',

@@ -8,6 +8,7 @@ import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
 import {
   briefingAccessDenied,
   canReadBriefingContext,
+  currentBriefingRefetchInterval,
   readableBriefingOrganizationIds,
 } from '@/lib/agent-briefing-state';
 import {
@@ -21,6 +22,7 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { dateTimeFormat } from '@/lib/intl-cache';
+import { useRouteFocused } from '@/lib/navigation/route-focus';
 import { readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { useTRPC } from '@/lib/trpc';
@@ -46,6 +48,7 @@ export function useBriefingAccess() {
 export function useBriefings(organizationId: string | null) {
   const trpc = useTRPC();
   const access = useBriefingAccess();
+  const routeFocused = useRouteFocused();
   const query = useQuery({
     ...trpc.agentBriefing.list.queryOptions({
       scope: organizationId === null ? 'personal' : 'organization',
@@ -55,7 +58,16 @@ export function useBriefings(organizationId: string | null) {
     }),
     enabled: access.canRead(organizationId),
     staleTime: 30_000,
-    refetchInterval: 30_000,
+    refetchInterval: currentQuery => {
+      const reports =
+        briefingAccessDenied(currentQuery.state.error) || !currentQuery.state.data
+          ? undefined
+          : currentQuery.state.data.reports.filter(report =>
+              access.canRead(report.context.organizationId)
+            );
+      return currentBriefingRefetchInterval(reports, routeFocused);
+    },
+    refetchIntervalInBackground: false,
   });
   useBriefingInvalidation(query.error);
   return {

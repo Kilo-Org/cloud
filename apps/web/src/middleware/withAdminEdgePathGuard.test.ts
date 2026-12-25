@@ -1,9 +1,29 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- @swc/jest does not hoist jest.mock above static imports, so mocked modules load after registration. */
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn(), captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/admin/admin-network-policy', () => {
+  const actual = jest.requireActual<typeof AdminNetworkPolicy>(
+    '@kilocode/web-shared/lib/admin/admin-network-policy'
+  );
+  return {
+    ...actual,
+    classifyAdminEdgePath: jest.fn(actual.classifyAdminEdgePath),
+  };
+});
 
 import { NextRequest } from 'next/server';
 import type { NextFetchEvent } from 'next/server';
-import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
-import { withAdminEdgePathGuard } from './withAdminEdgePathGuard';
+import type * as AdminNetworkPolicy from '@kilocode/web-shared/lib/admin/admin-network-policy';
+import type * as AdminNetwork from '@kilocode/web-shared/lib/admin/admin-network';
+import type * as ProxyModule from '@/proxy';
+import type * as AdminEdgePathGuardModule from './withAdminEdgePathGuard';
+
+const { classifyAdminEdgePath } =
+  require('@kilocode/web-shared/lib/admin/admin-network-policy') as typeof AdminNetworkPolicy;
+const { resetAdminNetworkConfigForTest } =
+  require('@kilocode/web-shared/lib/admin/admin-network') as typeof AdminNetwork;
+const { baseProxy, proxy } = require('@/proxy') as typeof ProxyModule;
+const { getAdminEdgePathClassification, withAdminEdgePathGuard } =
+  require('./withAdminEdgePathGuard') as typeof AdminEdgePathGuardModule;
 
 const NEXT_MIDDLEWARE_BODY = 'next-middleware';
 
@@ -43,6 +63,7 @@ function fromAddress(address: string): Record<string, string> {
 beforeEach(() => {
   for (const key of ENV_KEYS) delete env[key];
   env.NODE_ENV = 'test';
+  jest.mocked(classifyAdminEdgePath).mockClear();
   resetAdminNetworkConfigForTest();
 });
 
@@ -160,5 +181,51 @@ describe('withAdminEdgePathGuard', () => {
       status: 403,
       reachedNext: false,
     });
+  });
+
+  test.each(['/users/profile', '/admin/users', '/api/trpc/user.getMe'])(
+    'classifies the path once for the proxied request %s',
+    async path => {
+      const request = Object.assign(new NextRequest(`https://example.test${path}`), {
+        nextauth: { token: null },
+      });
+
+      await proxy(request, nextFetchEvent());
+
+      expect(classifyAdminEdgePath).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test('falls back to classifying when the pathname changes before baseProxy', async () => {
+    const request = new NextRequest('https://example.test/users/profile');
+    const nextMiddleware = jest.fn(async (req: NextRequest) => {
+      req.nextUrl.pathname = '/admin';
+      return baseProxy(req);
+    });
+
+    const result = await withAdminEdgePathGuard(nextMiddleware)(request, nextFetchEvent());
+    if (!(result instanceof Response)) throw new Error('Expected a response');
+
+    expect(classifyAdminEdgePath).toHaveBeenCalledTimes(2);
+    expect(result.headers.get('x-middleware-request-x-pathname')).toBe('/admin');
+  });
+
+  test('removes the cached classification after the middleware completes or throws', async () => {
+    const completed = new NextRequest('https://example.test/users/profile');
+    const nextMiddleware = jest.fn(async (req: NextRequest) => {
+      expect(getAdminEdgePathClassification(req)).toEqual({ kind: 'other' });
+      return new Response(NEXT_MIDDLEWARE_BODY, { status: 200 });
+    });
+    await withAdminEdgePathGuard(nextMiddleware)(completed, nextFetchEvent());
+    expect(getAdminEdgePathClassification(completed)).toBeUndefined();
+
+    const failed = new NextRequest('https://example.test/users/profile');
+    const throwingMiddleware = jest.fn(async () => {
+      throw new Error('middleware failed');
+    });
+    await expect(
+      withAdminEdgePathGuard(throwingMiddleware)(failed, nextFetchEvent())
+    ).rejects.toThrow('middleware failed');
+    expect(getAdminEdgePathClassification(failed)).toBeUndefined();
   });
 });

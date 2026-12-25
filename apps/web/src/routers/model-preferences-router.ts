@@ -5,8 +5,16 @@ import { eq, sql } from 'drizzle-orm';
 import { user_model_preferences } from '@kilocode/db/schema';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { filterAvailableModelIdsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
 
 const lastSelectedInput = z.object({
   model: z.string().min(1),
@@ -28,13 +36,11 @@ const getInput = z
   .optional();
 
 async function getAllowedModelIdsForOrg(
-  organizationId: string | undefined,
-  kiloUserId: string
-): Promise<Set<string> | null> {
-  if (!organizationId) {
-    return null;
-  }
-  const response = await getAvailableModelsForOrganization(
+  organizationId: string,
+  kiloUserId: string,
+  candidateModelIds: readonly string[]
+): Promise<Set<string>> {
+  return filterAvailableModelIdsForOrganization(
     organizationId,
     {
       type: 'member',
@@ -43,10 +49,9 @@ async function getAllowedModelIdsForOrg(
       // admins and parent-organization owners without a membership row.
       allowNonMember: true,
     },
-    'member',
-    { countryCode: null, includeEnkrypt: false, fromDb: readDb }
+    candidateModelIds,
+    { countryCode: null, fromDb: readDb }
   );
-  return new Set(response.data.map(model => model.id));
 }
 
 function isAllowed(id: string, allowed: Set<string> | null): boolean {
@@ -62,6 +67,7 @@ export const modelPreferencesRouter = createTRPCRouter({
     .input(getInput)
     .query(async ({ ctx, input }) => {
       const organizationId = input?.organizationId;
+      assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
@@ -79,7 +85,10 @@ export const modelPreferencesRouter = createTRPCRouter({
         return { favorites, lastSelected: row?.last_selected ?? null };
       }
 
-      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx.user.id);
+      const candidateIds = Array.from(
+        new Set([...favorites, ...(row?.last_selected ? [row.last_selected.model] : [])])
+      );
+      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx.user.id, candidateIds);
       return {
         favorites: favorites.filter(id => isAllowed(id, allowed)),
         lastSelected:
@@ -89,7 +98,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       };
     }),
 
-  setLastSelected: baseProcedure
+  setLastSelected: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(lastSelectedInput)
     .mutation(async ({ ctx, input }) => {
@@ -109,7 +118,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  clearLastSelected: baseProcedure
+  clearLastSelected: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .mutation(async ({ ctx }) => {
       await db
@@ -122,7 +131,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  addFavorite: baseProcedure
+  addFavorite: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(modelIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -140,7 +149,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  removeFavorite: baseProcedure
+  removeFavorite: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(modelIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -157,7 +166,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  setFavorites: baseProcedure
+  setFavorites: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(setFavoritesInput)
     .mutation(async ({ ctx, input }) => {

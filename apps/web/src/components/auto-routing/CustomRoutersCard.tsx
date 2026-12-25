@@ -7,7 +7,7 @@ import type {
 } from '@kilocode/auto-routing-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Workflow } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -22,20 +22,16 @@ import { showErrorToast } from '@/lib/observability/error-toast';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
-import { benchmarkRetryDelay } from './benchmark-display';
 import {
   BASE_ROUTER_OPTIONS,
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
   MODE_OPTIONS,
-  customRouterProgressRefetchInterval,
   customRoutersQueryKey,
   deleteCustomRouter,
   entryLabel,
   entryRoutingStatus,
   fetchCustomRouters,
   hasUnsettledEntries,
-  pausedRequestInfo,
-  type PausedRequestInfo,
 } from './custom-router-display';
 
 type Props = {
@@ -46,6 +42,7 @@ type Props = {
 type EditorState = { router: CustomRouterSummary | undefined } | null;
 
 export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const queryKey = customRoutersQueryKey(organizationId);
   const scope: OwnerType = organizationId ? 'org' : 'user';
@@ -68,6 +65,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
         current ? { routers: current.routers.filter(item => item.id !== router.id) } : current
       );
       toast.success(`Deleted ${router.name}`);
+      void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
     },
     onError: error =>
       showErrorToast('delete_failed', error.message, { flow: 'custom_routers', step: 'delete' }),
@@ -175,6 +173,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
             setEditor(null);
             toast.success(editor.router ? `Saved ${saved.name}` : `Created ${saved.name}`);
             void queryClient.invalidateQueries({ queryKey });
+            void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
           }}
         />
       ) : null}
@@ -202,62 +201,11 @@ function CustomRouterItem({
   const defaultEntry = router.entries.find(entry => entry.key === router.defaultEntryKey);
   const needsEval = router.entries.some(entry => entry.needsClientEval);
 
-  // A row that is not serving can be paused by the pool's latest request. This
-  // read-only progress fetch never quotes, starts, or charges anything.
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const needsProgress = router.entries.some(entry => {
-    const kind = entryRoutingStatus(entry).kind;
-    return kind === 'not-benchmarked' || kind === 'benchmarking' || kind === 'unknown';
-  });
-  const progressQuery = useQuery({
-    ...trpc.customRouterBenchmarks.progress.queryOptions({
-      slug: router.slug,
-      organizationId,
-    }),
-    enabled: needsProgress,
-    // Poll only while the request that was fetched is actually live. A settled, paused or
-    // failed request (or no request at all) has nothing to advance, so a read-only card
-    // must stop reading it every few seconds. A failed read is the exception: it retries
-    // until the data recovers.
-    refetchInterval: current =>
-      needsProgress
-        ? customRouterProgressRefetchInterval(current.state.data, {
-            isError: current.state.status === 'error',
-            error: current.state.error,
-          })
-        : false,
-    retryDelay: benchmarkRetryDelay,
-  });
-  // The list poll is what observes another tab or another viewer starting or finishing a
-  // benchmark. When an entry's routing status moves, this card's own progress read is stale,
-  // so refresh it once; a settled pool does not poll progress at all.
-  const entryStatusesSignature = router.entries
-    .map(entry => `${entry.key}:${entryRoutingStatus(entry).kind}`)
-    .join('|');
-  const previousStatusesRef = useRef(entryStatusesSignature);
-  useEffect(() => {
-    if (previousStatusesRef.current === entryStatusesSignature) return;
-    previousStatusesRef.current = entryStatusesSignature;
-    if (!needsProgress) return;
-    void queryClient.invalidateQueries({
-      queryKey: trpc.customRouterBenchmarks.progress.queryKey({
-        slug: router.slug,
-        organizationId,
-      }),
-    });
-  }, [
-    entryStatusesSignature,
-    needsProgress,
-    organizationId,
-    queryClient,
-    router.slug,
-    trpc.customRouterBenchmarks.progress,
-  ]);
-  const pausedRequest = useMemo<PausedRequestInfo | null>(
-    () => (progressQuery.data === undefined ? null : pausedRequestInfo(progressQuery.data)),
-    [progressQuery.data]
-  );
+  // The list response directly carries the latest request's paused summary, so the card
+  // renders paused entries without a per-router progress query or poll timer.
+  const pausedRequest = router.pausedBenchmark
+    ? { reason: router.pausedBenchmark.reason, models: router.pausedBenchmark.pausedModels }
+    : null;
 
   // The catalog's live alias target is what distinguishes "still serving the
   // benchmarked target" from "must re-benchmark"; concrete pools never load it.

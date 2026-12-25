@@ -229,21 +229,26 @@ export const organizationRequestLogsRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found.' });
       }
 
-      const [request] = await readDb
-        .select({
-          model: microdollar_usage.model,
-          requested_model: microdollar_usage.requested_model,
-          inference_provider: microdollar_usage.inference_provider,
-          cost: microdollar_usage.cost,
-        })
-        .from(microdollar_usage)
-        .where(
-          and(
-            eq(microdollar_usage.id, input.requestId),
-            eq(microdollar_usage.organization_id, input.organizationId)
+      // Only a request with Enkrypt calls can return details, so its inference
+      // row and archived metadata are read in parallel after that check.
+      const [[request], metadata] = await Promise.all([
+        readDb
+          .select({
+            model: microdollar_usage.model,
+            requested_model: microdollar_usage.requested_model,
+            inference_provider: microdollar_usage.inference_provider,
+            cost: microdollar_usage.cost,
+          })
+          .from(microdollar_usage)
+          .where(
+            and(
+              eq(microdollar_usage.id, input.requestId),
+              eq(microdollar_usage.organization_id, input.organizationId)
+            )
           )
-        )
-        .limit(1);
+          .limit(1),
+        readRequestLogMetadata(input.requestId),
+      ]);
 
       return {
         calls: calls.map(toEnkryptCall),
@@ -261,7 +266,7 @@ export const organizationRequestLogsRouter = createTRPCRouter({
               cost_microdollars: request.cost,
             }
           : null,
-        metadata: await readRequestLogMetadata(input.requestId),
+        metadata,
       };
     }),
 

@@ -106,6 +106,10 @@ export const USAGE_BACKFILL_HEALTH_KEY = redisKey('microdollar-usage-backfill:in
 export const kiloPassCheckoutLockRedisKey = (userId: string) =>
   redisKey(`kilo-pass:checkout-lock:v1:${userId}`);
 
+/** Held while organization seat quantities for one Stripe subscription are being updated. */
+export const stripeSeatUpdateLockRedisKey = (subscriptionStripeId: string) =>
+  redisKey(`stripe:seat-update-lock:v1:${subscriptionStripeId}`);
+
 /**
  * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
  * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.
@@ -124,14 +128,28 @@ export const adminSessionViewAuditRedisKey = (input: {
 }) =>
   redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.sessionId}`);
 
+/**
+ * One admin's repeated Slack bot stats view of the same window; see the stats
+ * route's audit coalescing.
+ */
+export const adminSlackBotStatsViewAuditRedisKey = (input: {
+  adminUserId: string;
+  days: number;
+  limit: number;
+}) =>
+  redisKey(`admin:slack-bot-stats-view-audit:v1:${input.adminUserId}:${input.days}:${input.limit}`);
+
 /** Per-user fixed-window counter for self-serve profile avatar uploads. */
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
 
+/** Fixed-window counter for one limited tRPC procedure; `digest` is a hex SHA-256 of the subject. */
+export const procedureRateLimitRedisKey = (operation: string, digest: string, bucket: number) =>
+  redisKey(`procedure-rate-limit:v1:${operation}:${digest}:${bucket}`);
+
 /** One fixed-window counter; `digest` is a hex SHA-256 over the subject. See `fixed-window-rate-limit.ts`. */
 export const fixedWindowRateLimitRedisKey = (name: string, digest: string, bucket: number) =>
   redisKey(`rate-limit:v1:${name}:${digest}:${bucket}`);
-
 /** Per-user fixed-window counter for GitHub signing-key generation (AWS KMS CreateKey). */
 export const githubUserSigningKeyGenerationRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:github-signing-key-generation:v1:${userId}:${bucket}`);
@@ -140,9 +158,24 @@ export const githubUserSigningKeyGenerationRateLimitRedisKey = (userId: string, 
 export const githubUserSigningKeyGenerationLockRedisKey = (userId: string) =>
   redisKey(`user:github-signing-key-generation-lock:v1:${userId}`);
 
+/**
+ * Serializes a paid benchmark start against risky custom-router edits and deletes on one router;
+ * see `withRouterBenchmarkFence` in `auto-routing-custom-routers.ts`.
+ */
+export const autoRoutingCustomRouterBenchmarkLockRedisKey = (routerId: string) =>
+  redisKey(`auto-routing:custom-router-benchmark-lock:v1:${routerId}`);
+
 /** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
 export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
   'leaderboard:provider-race:weeks:v1'
+);
+
+/** The single shared 30-day leaderboard window aggregate; see `leaderboard-window-usage.ts`. */
+export const LEADERBOARD_WINDOW_USAGE_REDIS_KEY = redisKey('leaderboard:window-usage:v1');
+
+/** Invalidation epoch guarding writes to the shared leaderboard window cache. */
+export const LEADERBOARD_WINDOW_USAGE_GENERATION_REDIS_KEY = redisKey(
+  'leaderboard:window-usage:generation:v1'
 );
 
 /**

@@ -9,7 +9,7 @@ import type { AgentConversationEvent } from './agent-conversation';
 import { createTurnErrorEvent } from './agent-turn-error';
 import { runToolCalls } from './agent-tool-results';
 import type { FetchLike } from './kilo-api-url';
-import { buildGatewayMessagesFromEvents } from './agent-llm-harness';
+import { createGatewayMessageBuilder } from './agent-llm-harness';
 import type { KiloGatewayToolCallRequest, KiloGatewayToolDefinition } from './kilo-api-client';
 import {
   fetchKiloGatewayChatCompletionStream,
@@ -34,6 +34,7 @@ interface RunLlmTurnOptions<ToolCall extends ToolCallEvent> {
   readonly conversationEvents: AgentConversationEvent[];
   readonly executeToolCall: (toolCall: ToolCall) => Promise<EvalTabResult>;
   readonly fetch: FetchLike;
+  readonly isReadOnlyToolCall?: ((toolCall: ToolCall) => boolean) | undefined;
   readonly maxToolRounds: number;
   readonly model: string;
   readonly noResponseMessage: string;
@@ -202,6 +203,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
   conversationEvents,
   executeToolCall,
   fetch,
+  isReadOnlyToolCall,
   maxToolRounds,
   model,
   noResponseMessage,
@@ -258,8 +260,9 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       ok: false,
     };
   };
+  const gatewayMessageBuilder = createGatewayMessageBuilder({ supportsImages });
   const getGatewayChatCompletion = async (
-    nextEvents: AgentConversationEvent[],
+    messages: Awaited<ReturnType<typeof gatewayMessageBuilder.getMessages>>,
     onContentDelta: (delta: string) => void,
     onReasoningDelta: (delta: string) => void
   ) => {
@@ -273,7 +276,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       // A high-effort model legitimately streams for minutes; anything else past two minutes is a pathological trickle worth cutting and retrying.
       completionTimeoutMs: isHighEffort(thinkingEffort) ? 300_000 : 120_000,
       fetch,
-      messages: buildGatewayMessagesFromEvents(nextEvents, { supportsImages }),
+      messages,
       model,
       onContentDelta,
       onReasoningDelta,
@@ -306,6 +309,10 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
     let pendingThinkingUpdate = false;
     let flushTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
+    gatewayMessageBuilder.sync(nextEvents, { supportsImages });
+    // Build the round's snapshot once so stream retries replay the same messages without rebuilding history.
+    const gatewayMessages = gatewayMessageBuilder.getMessages();
+
     const flushPendingUpdates = (): void => {
       if (flushTimer !== undefined) {
         clearTimeout(flushTimer);
@@ -335,7 +342,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
     try {
       const streamOnce = (): Promise<Awaited<ReturnType<typeof getGatewayChatCompletion>>> =>
         getGatewayChatCompletion(
-          nextEvents,
+          gatewayMessages,
           delta => {
             if (resetStreamedTextOnNextDelta) {
               resetStreamedTextOnNextDelta = false;
@@ -565,23 +572,24 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       const executedResultEvents = await runToolCalls(
         toolCallEvents,
         guardedExecuteToolCall,
-        signal
+        signal,
+        isReadOnlyToolCall
       );
 
       // Every call needs a result: a stopped turn leaves the rest unanswered, and a provider rejects a replayed call that never got one.
-      const answeredToolCallIds = new Set(executedResultEvents.map(event => event.toolCallId));
-      const toolResultEvents: AgentConversationEvent[] = [
-        ...executedResultEvents,
-        ...toolCallEvents
-          .filter(toolCall => !answeredToolCallIds.has(toolCall.id))
-          .map(toolCall =>
-            createToolResult({
-              error: 'Stopped before this tool ran.',
-              ok: false,
-              toolCallId: toolCall.id,
-            })
-          ),
-      ];
+      // Emit results in the model's call order even when concurrent reads finished out of order or an abort left a gap.
+      const resultsByToolCallId = new Map(
+        executedResultEvents.map(event => [event.toolCallId, event] as const)
+      );
+      const toolResultEvents: AgentConversationEvent[] = toolCallEvents.map(
+        toolCall =>
+          resultsByToolCallId.get(toolCall.id) ??
+          createToolResult({
+            error: 'Stopped before this tool ran.',
+            ok: false,
+            toolCallId: toolCall.id,
+          })
+      );
 
       if (toolResultEvents.length > 0) {
         appendEvents(toolResultEvents);

@@ -7,7 +7,27 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
-const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
+export const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
+export type SecretSource = z.infer<typeof SecretSourceSchema>;
+/** Provenance values that do not prove a workload read its own folder's copy. */
+export const NON_OWN_SECRET_SOURCES = SecretSourceSchema.options.filter(source => source !== 'own');
+export function isNonOwnSecretSource(source: string | undefined): boolean {
+  return source !== undefined && (NON_OWN_SECRET_SOURCES as readonly string[]).includes(source);
+}
+/** Emitted `sources[i]` value when a delivered secret carries no provenance. */
+export const UNKNOWN_SECRET_SOURCE = 'unknown';
+/** Prefix of the emitted `sources[i]` value encoding a shared reference target. */
+export const SHARED_REF_SOURCE_PREFIX = 'ref:/shared/';
+/** Encodes a shared reference target as the emitted `sources[i]` value. */
+export function formatSharedRefSource(key: string): string {
+  return `${SHARED_REF_SOURCE_PREFIX}${key}`;
+}
+/** Parses a shared reference source; returns the suffix (possibly empty) or undefined. */
+export function parseSharedRefSource(source: string | undefined): string | undefined {
+  return source?.startsWith(SHARED_REF_SOURCE_PREFIX)
+    ? source.slice(SHARED_REF_SOURCE_PREFIX.length)
+    : undefined;
+}
 const BundleSecretSchema = SharedBundleSecretSchema.extend({
   id: z.string().min(1),
   sharedTarget: SecretNameSchema.optional(),

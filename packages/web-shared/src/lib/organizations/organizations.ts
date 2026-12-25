@@ -60,7 +60,7 @@ import {
 } from '@kilocode/db/schema';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { auto_deleted_at, db, sql } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, desc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
 import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
 import { randomUUID, createHash } from 'crypto';
 import {
@@ -75,6 +75,8 @@ import {
   OrganizationSsoDomainMismatchError,
   resolveEffectiveOrganizationSsoPolicy,
 } from './organization-sso-policy';
+import { isSeatConsumingRoleSql } from './seat-roles';
+import { defaultOrganizationOrderBy, isSalesDemoSettings } from './sales-demo-settings';
 import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
@@ -91,6 +93,7 @@ import {
   bumpOrganizationGroupPolicyRevision,
   lockOrganizationGroupPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { teardownOrganizationServiceAccounts } from './service-account-teardown';
 import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organizations/organization-creation-limit';
 import {
   billingOrganization,
@@ -206,17 +209,17 @@ export async function getUserOrganizationsWithSeats(
           SELECT 1 FROM ${organization_memberships} om
           INNER JOIN ${kilocode_users} ku ON ku.id = om.kilo_user_id
           WHERE om.organization_id = ${organizations.id}
-            AND om.role != 'billing_manager'
+            AND ${isSeatConsumingRoleSql(sql`om.role`)}
             AND ku.is_bot = false
           UNION ALL
           SELECT 1 FROM ${organization_invitations} oi
           WHERE oi.organization_id = ${organizations.id}
             AND oi.accepted_at IS NULL
             AND oi.expires_at > NOW()
-            AND oi.role != 'billing_manager'
+            AND ${isSeatConsumingRoleSql(sql`oi.role`)}
         ) combined_count
       )`,
-      isSalesDemo: sql<boolean>`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`,
+      isSalesDemo: isSalesDemoSettings(sql`${organizations.settings}`),
     })
     .from(organizations)
     .innerJoin(
@@ -224,7 +227,8 @@ export async function getUserOrganizationsWithSeats(
       eq(organization_memberships.organization_id, organizations.id)
     )
     .leftJoin(billingOrganization, billingOrganizationJoin())
-    .where(userMembershipInLiveOrganization(userId));
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...defaultOrganizationOrderBy());
 
   const now = new Date();
   return results.map(result => {
@@ -375,18 +379,6 @@ export type GetProfileOrganizationsOptions = {
   excludeAccessBlocked?: boolean;
 };
 
-function profileOrganizationOrderBy() {
-  return [
-    // Deterministic order so callers can treat the first element as a stable
-    // default selection (e.g. profile `selectedOrganizationId`). Old form was
-    // created_at, id; sales-demo orgs win so profile selectedOrganizationId is
-    // the demo org.
-    desc(sql`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`),
-    asc(organizations.created_at),
-    asc(organizations.id),
-  ];
-}
-
 function hideParentsWithChildMemberships<T>(
   rows: T[],
   organization: (row: T) => Pick<Organization, 'id' | 'parent_organization_id'>
@@ -424,7 +416,7 @@ export async function getProfileOrganizations(
       eq(organization_memberships.organization_id, organizations.id)
     )
     .where(userMembershipInLiveOrganization(userId))
-    .orderBy(...profileOrganizationOrderBy());
+    .orderBy(...defaultOrganizationOrderBy());
 
   return hideParentsWithChildMemberships(rows, row => row).map(row => ({
     id: row.id,
@@ -484,7 +476,7 @@ export async function readProfileOrganizationRows(
     )
     .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId))
-    .orderBy(...profileOrganizationOrderBy());
+    .orderBy(...defaultOrganizationOrderBy());
 }
 
 export type ClientProfileAttachedPolicy = Pick<
@@ -606,7 +598,7 @@ export async function readClientProfileOrganizationRows(
     )
     .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId))
-    .orderBy(...profileOrganizationOrderBy());
+    .orderBy(...defaultOrganizationOrderBy());
 }
 
 export function isProfileOrganizationAccessBlocked(
@@ -2329,6 +2321,8 @@ export async function markOrganizationAsDeleted(
       .select({ id: organization_memberships.kilo_user_id })
       .from(organization_memberships)
       .where(eq(organization_memberships.organization_id, organizationId));
+
+    await teardownOrganizationServiceAccounts(tx, organizationId);
 
     await tx
       .update(cli_sessions_v2)

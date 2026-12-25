@@ -416,7 +416,7 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/user/server.ts': {
     reason: sharedWeb,
-    signals: { 'helper-call': 6, 'helper-import': 3, 'auth-library-import': 1 },
+    signals: { 'helper-call': 8, 'helper-import': 3, 'auth-library-import': 1 },
   },
   'packages/web-shared/src/lib/user/uts-environment-transport.ts': {
     reason: `${sharedWeb}: supplies environment-pinned UTS key-set and authenticated feed ports`,

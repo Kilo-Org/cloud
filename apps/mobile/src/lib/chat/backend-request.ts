@@ -4,6 +4,8 @@ import { Effect, Schedule, Stream } from 'effect';
 import { fetch as nativeFetch } from 'expo/fetch';
 import { z } from 'zod';
 
+import { utf8ByteLength } from '@/lib/utf8-utils';
+
 import { remoteChatFetch } from './fetch';
 import { assertBackendTransport } from './backend-transport';
 import {
@@ -37,11 +39,20 @@ export function backendHeaders(
   return headers;
 }
 
+/** The most model-list bytes one discovery reads into memory. */
+export const MAX_MODEL_LIST_BYTES = 5 * 1024 * 1024;
+/** The most models one endpoint may list. */
+export const MAX_LISTED_MODELS = 2000;
+
 const modelListSchema = z
   .object({
-    data: z.array(
-      z.object({ id: z.string().trim().min(1), name: z.string().trim().min(1).optional() }).strip()
-    ),
+    data: z
+      .array(
+        z
+          .object({ id: z.string().trim().min(1), name: z.string().trim().min(1).optional() })
+          .strip()
+      )
+      .max(MAX_LISTED_MODELS),
   })
   .strip();
 
@@ -64,7 +75,57 @@ export type BackendDiscoveryFetch = (
     redirect: 'error';
     credentials: 'omit';
   }
-) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  headers?: { get: (name: string) => string | null };
+  body?: ReadableStream<Uint8Array> | null;
+  text: () => Promise<string>;
+}>;
+
+/**
+ * The response body as text, read no further than {@link MAX_MODEL_LIST_BYTES}.
+ * The declared length only refuses early: the received bytes are what counts.
+ */
+async function readModelList(
+  response: Awaited<ReturnType<BackendDiscoveryFetch>>
+): Promise<string> {
+  const { body } = response;
+  const declared = Number(response.headers?.get('content-length') ?? 0);
+  if (declared > MAX_MODEL_LIST_BYTES) {
+    await body?.cancel();
+    throw new BackendRequestError('invalidResponse');
+  }
+  if (!body) {
+    const text = await response.text();
+    if (utf8ByteLength(text) > MAX_MODEL_LIST_BYTES) {
+      throw new BackendRequestError('invalidResponse');
+    }
+    return text;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = '';
+  try {
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one
+      const { done, value } = await reader.read();
+      if (done) {
+        return text + decoder.decode();
+      }
+      received += value.byteLength;
+      if (received > MAX_MODEL_LIST_BYTES) {
+        // eslint-disable-next-line no-await-in-loop -- the loop ends here
+        await reader.cancel();
+        throw new BackendRequestError('invalidResponse');
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 /** The model call rejects with this plain `Error` when the external signal aborts: only interrupts. */
 const callerCancelled = (error: unknown): boolean =>
@@ -158,7 +219,7 @@ export async function discoverBackendModels(
       }
       throw new BackendRequestError(problemOfStatus(response.status));
     }
-    const data: unknown = JSON.parse(await response.text());
+    const data: unknown = JSON.parse(await readModelList(response));
     const parsed = modelListSchema.parse(data);
     const seen = new Set<string>();
     const models: BackendModel[] = [];

@@ -597,6 +597,10 @@ describe('cli-sessions-v2-router', () => {
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
       ],
+      [
+        `/cloud-agent/sessions/${sessionId}/../../private/app.ts`,
+        `/cloud-agent/sessions/${sessionId}`,
+      ],
       [`/cloud-agent/sessions/${sessionId}-other/src/app.ts`, `/cloud-agent/sessions/${sessionId}`],
       ['/unrecognized/private/src/app.ts', `/cloud-agent/sessions/${sessionId}`],
       ['C:\\private\\src\\app.ts', `/cloud-agent/sessions/${sessionId}`],
@@ -2123,17 +2127,36 @@ describe('cli-sessions-v2-router', () => {
       );
     });
 
-    it('surfaces unreadable stored diffs as a retryable server error', async () => {
+    it('maps retryable and invalid stored diff outcomes to typed errors', async () => {
       fetchSessionDiff
         .mockResolvedValueOnce({ kind: 'retryable_failure' })
         .mockResolvedValueOnce({ kind: 'invalid_data' });
       const caller = await createCallerForUser(regularUser.id);
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await expect(
-          caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
-        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
-      }
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session diff temporarily unavailable',
+      });
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Session diff read failed: invalid_data',
+      });
+    });
+
+    it('rejects a permanently missing stored diff as NOT_FOUND', async () => {
+      fetchSessionDiff.mockResolvedValueOnce({ kind: 'missing' });
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Session diff not found',
+      });
     });
 
     it('maps a budget expiry to the retryable SERVICE_UNAVAILABLE', async () => {
@@ -4764,7 +4787,10 @@ describe('cli-sessions-v2-router', () => {
         threadsComplete: true,
       });
       const [persisted] = await readCacheRows();
-      expect(persisted.pr_observations).toEqual(observations);
+      expect(persisted.pr_observations).toEqual({
+        ...observations,
+        stackObservedAt: '2026-01-01T00:00:00.000Z',
+      });
       expect(persisted.pr_head_sha).toBe(head);
     });
 

@@ -1,11 +1,19 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bundleDeliveredEvent } from '../../src/audit/events';
+import {
+  bundleAuditStream,
+  bundleAuditStreamPrefix,
+  bundleDeliveredEvent,
+  encodeBundleDeliveredSecretAttributes,
+  type BundleDeliveredSecretAttributes,
+} from '../../src/audit/events';
 import {
   AuditLog,
+  BUNDLE_DELIVERED_KEY_CHECKPOINT,
   STALE_ALARM_GRACE_MS,
   bundleDeliveredKeyValuesJson,
+  projectBundleDeliveredAttributes,
   projectBundleDeliveredKeys,
   scheduleAlarmAt,
 } from '../../src/audit/log';
@@ -25,10 +33,12 @@ import {
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
 import {
+  AuditEventInvalidError,
   AuditEventSchema,
   BUNDLE_MAX_MISSING,
   BUNDLE_MAX_SECRETS,
   BUNDLE_MAX_SECRET_VALUE_BYTES,
+  type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { BundleDO } from '../fixtures/worker';
 import { BundleDO as StsBundleDO } from '../../src/dos/BundleDO';
@@ -42,6 +52,7 @@ import {
   type BuildBundleRequest,
   type PutBundleResult,
   type RetainedSinceMap,
+  type SecretSource,
   type VersionedFillResult,
   type VersionedWorkloadBundle,
   type WorkloadBundle,
@@ -2601,6 +2612,48 @@ secrets: []
 });
 
 describe('bundle audit relay', () => {
+  it('appends delivery and revalidation audit rows to the canonical bundle stream', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    const streams: string[] = [];
+    const originalAppend = AuditLog.prototype.appendBundleDelivery;
+    const appendSpy = vi
+      .spyOn(AuditLog.prototype, 'appendBundleDelivery')
+      .mockImplementation(function (
+        this: AuditLog,
+        stream: string,
+        event: AuditEvent,
+        options?: Parameters<AuditLog['appendBundleDelivery']>[2]
+      ) {
+        streams.push(stream);
+        return originalAppend.call(this, stream, event, options);
+      });
+    const relaySpy = vi.spyOn(AuditLog.prototype, 'relay');
+    try {
+      expect((await read(stub)).status).toBe('ok');
+      expect(streams).toEqual([bundleAuditStream('development', 'o11y')]);
+      expect(bundleAuditStreamPrefix('development')).toBe('sts:development:bundle:');
+
+      streams.length = 0;
+      await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } }));
+      const first = await putBundle(
+        stub,
+        await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 3 } })
+      );
+      if (first.status !== 'stored') throw new Error('expected stored bundle');
+      expect((await read(stub, first.etag)).status).toBe('not_modified');
+      expect(streams).toEqual([bundleAuditStream('development', 'o11y')]);
+
+      await runDurableObjectAlarm(stub);
+      expect(relaySpy).toHaveBeenCalledWith(bundleAuditStream('development', 'o11y'), {
+        maxBatches: expect.any(Number),
+      });
+    } finally {
+      appendSpy.mockRestore();
+      relaySpy.mockRestore();
+    }
+  });
+
   it('emits one throttled revalidation row for a bundle that only ever 304s', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     const pushed = await putBundle(
@@ -3100,6 +3153,41 @@ describe('bundle delivered key index (B2-M01)', () => {
       data: { attributes: { secrets, sources } },
     });
 
+  const reconstruct = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+  const rawDeliveredEvent = (
+    attributes: Record<string, string | number | boolean | string[]>,
+    id: string
+  ): AuditEvent =>
+    reconstruct(
+      AuditEventSchema.parse({
+        specversion: '1.0',
+        id,
+        source: 'kilo:sts:development',
+        type: 'ai.kilo.sts.bundle.delivered',
+        time: '2026-01-01T00:00:00.000Z',
+        datacontenttype: 'application/json',
+        data: {
+          classUid: 6003,
+          activityId: 2,
+          outcome: 'success',
+          actor: { kind: 'workload', id: 'o11y' },
+          attributes,
+        },
+      })
+    );
+
+  const deliveryAuditCounts = (stub: DurableObjectStub<BundleDO>) =>
+    runInDurableObject(stub, (_instance, state) => ({
+      auditEvents: state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM audit_event')
+        .one().count,
+      indexRows: state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM bundle_delivered_key')
+        .one().count,
+      checkpoint: state.storage.kv.get<number>(CHECKPOINT_KEY) ?? null,
+    }));
+
   function measureReads<T>(state: DurableObjectState, fn: () => T): { value: T; rowsRead: number } {
     const seen: Array<() => number> = [];
     const origExec = state.storage.sql.exec.bind(state.storage.sql);
@@ -3126,7 +3214,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     const secrets: Array<{
       name: string;
       version: number;
-      source?: 'own' | 'shared' | 'group';
+      source?: SecretSource;
       sharedTarget?: string;
     }> = [
       ...names('OWN', 60).map(name => ({ name, version: 1, source: 'own' as const })),
@@ -3159,7 +3247,18 @@ describe('bundle delivered key index (B2-M01)', () => {
         missing,
         run: null,
       });
+      const encodedSecrets = encodeBundleDeliveredSecretAttributes(secrets);
+      const encodedEvent = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'wide-etag',
+        stale: false,
+        encodedSecrets,
+        missing,
+        run: null,
+      });
       const projected = projectBundleDeliveredKeys(event);
+      const projectedFromSecrets = projectBundleDeliveredAttributes(encodedSecrets);
       const valuesJson = bundleDeliveredKeyValuesJson(projected);
       // Native scalar expansion: for an object binding `json_each` exposes each member
       // name as `key` and its 0 | 1 flag as `atom` (no array indexes, no nested arrays).
@@ -3171,15 +3270,22 @@ describe('bundle delivered key index (B2-M01)', () => {
         .exec<{ key: string; atom: number }>('SELECT key, atom FROM json_each(?)', emptyJson)
         .toArray();
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
-        precomputedKeyValuesJson: valuesJson,
-      });
-      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
-        precomputedKeyValuesJson: valuesJson,
-      });
-      return { projected, expanded, emptyJson, emptyExpanded, attributes: event.data.attributes };
+      // One raw-secrets delivery and one pre-encoded delivery of the same attributes.
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event);
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', encodedEvent);
+      return {
+        projected,
+        projectedFromSecrets,
+        expanded,
+        emptyJson,
+        emptyExpanded,
+        attributes: event.data.attributes,
+        encodedAttributes: encodedEvent.data.attributes,
+      };
     });
 
+    expect(live.projectedFromSecrets).toEqual(live.projected);
+    expect(live.encodedAttributes).toEqual(live.attributes);
     const byKey = new Map(live.projected.map(row => [row.key, row.ownFolder]));
     expect(byKey.size).toBe(97);
     expect(byKey.get('OWN_00')).toBe(1);
@@ -3243,6 +3349,22 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
     expect(await indexRows(stub)).toEqual([{ seq: 1, key: 'SHARED_KEY', own_folder: 1 }]);
+  });
+
+  it('projects ref targets in sources past the secret list and rejects an empty target', () => {
+    const delivered = (attributes: Record<string, unknown>) =>
+      ({ type: 'ai.kilo.sts.bundle.delivered', data: { attributes } }) as AuditEvent;
+    expect(
+      projectBundleDeliveredKeys(
+        delivered({ secrets: ['OWN_KEY:1'], sources: ['own', 'ref:/shared/EXTRA_REF'] })
+      )
+    ).toEqual([
+      { key: 'OWN_KEY', ownFolder: 1 },
+      { key: 'EXTRA_REF', ownFolder: 0 },
+    ]);
+    expect(() =>
+      projectBundleDeliveredKeys(delivered({ secrets: [], sources: ['ref:/shared/'] }))
+    ).toThrow('malformed bundle.delivered audit attributes');
   });
 
   it('treats the cutoff strictly: a row exactly at sinceMs does not count', async () => {
@@ -3340,8 +3462,8 @@ describe('bundle delivered key index (B2-M01)', () => {
         return cursor;
       }) as typeof state.storage.sql.exec);
       try {
-        const all = log.deliveryTailIndexed(state.storage.kv, 'HISTORY_KEY', cutoff);
-        const own = log.deliveryTailIndexed(state.storage.kv, 'HISTORY_KEY', cutoff, true);
+        const all = log.deliveryTailIndexed('HISTORY_KEY', cutoff);
+        const own = log.deliveryTailIndexed('HISTORY_KEY', cutoff, true);
         return {
           all,
           own,
@@ -3369,6 +3491,35 @@ describe('bundle delivered key index (B2-M01)', () => {
     for (const rowsRead of results.countCursors) {
       expect(rowsRead).toBeLessThan(50);
     }
+  });
+
+  it('persists the delivered-key checkpoint and serves the indexed tail from the log storage', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const results = await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const event = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'storage-etag',
+        stale: false,
+        secrets: [{ name: 'STORAGE_KEY', version: 1, source: 'own' }],
+        missing: [],
+        run: null,
+      });
+      const seq = await log.appendBundleDelivery('sts:staging:bundle:o11y', event);
+      return {
+        seq,
+        storedCheckpoint: state.storage.kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT),
+        tail: log.deliveryTailIndexed('STORAGE_KEY', Date.now() - 60_000),
+      };
+    });
+    expect(results.seq).toBe(1);
+    expect(results.storedCheckpoint).toBe(1);
+    expect(results.tail).toMatchObject({
+      deliveriesNamingKey: 1,
+      scannedAll: true,
+      producerHighSeq: 1,
+    });
   });
 
   it('adds the created_at index and bounds delivery-tail and lastEventAt reads over retained history', async () => {
@@ -3400,19 +3551,17 @@ describe('bundle delivered key index (B2-M01)', () => {
     });
     const results = await runInDurableObject(stub, (_instance, state) => {
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      expect(log.backfillDeliveredKeys(state.storage.kv, 2_000, 10_000).done).toBe(true);
+      expect(log.backfillDeliveredKeys(2_000, 10_000).done).toBe(true);
       const indexNames = state.storage.sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'audit_event_created_at'"
         )
         .toArray();
-      const indexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff)
-      );
+      const indexed = measureReads(state, () => log.deliveryTailIndexed('TAIL_KEY', cutoff));
       const fallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff));
       const lastEvent = measureReads(state, () => log.lastEventAt());
       const emptyIndexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff + 100)
+        log.deliveryTailIndexed('TAIL_KEY', cutoff + 100)
       );
       const emptyFallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff + 100));
       const emptyLastEvent = measureReads(state, () => log.lastEventAt());
@@ -3463,6 +3612,70 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(results.outOfOrderLastEvent.rowsRead).toBeLessThanOrEqual(4);
   });
 
+  it('reads the watermark and newest sequence once on fallback and cold indexed tails', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const cutoff = Date.now();
+    await seedDeliveries(
+      stub,
+      [cutoff + 10, cutoff + 20, cutoff + 30].map(createdAt => ({
+        attributes: { secrets: ['TAIL_KEY:1'], sources: ['own'] },
+        createdAt,
+      }))
+    );
+    await seedWatermark(stub, 3);
+    const results = await runInDurableObject(stub, (_instance, state) => {
+      const backfilled = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      expect(backfilled.backfillDeliveredKeys(1_000, 10_000).done).toBe(true);
+
+      const countHeadReads = <T>(
+        fn: (log: AuditLog) => T
+      ): { value: T; watermark: number; newest: number } => {
+        const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+        let watermarkReads = 0;
+        let newestReads = 0;
+        const origExec = state.storage.sql.exec.bind(state.storage.sql);
+        const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          if (/audit_watermark/i.test(query)) watermarkReads += 1;
+          if (
+            /audit_event/i.test(query) &&
+            /order by .*seq.*desc/i.test(query) &&
+            /limit/i.test(query)
+          ) {
+            newestReads += 1;
+          }
+          return origExec(query, ...bindings);
+        }) as typeof state.storage.sql.exec);
+        try {
+          return { value: fn(log), watermark: watermarkReads, newest: newestReads };
+        } finally {
+          execSpy.mockRestore();
+        }
+      };
+
+      const indexed = countHeadReads(log => log.deliveryTailIndexed('TAIL_KEY', cutoff));
+      state.storage.kv.put(CHECKPOINT_KEY, 0);
+      const fallback = countHeadReads(log => log.deliveryTailIndexed('TAIL_KEY', cutoff));
+      return { indexed, fallback };
+    });
+    const expected = {
+      deliveriesNamingKey: 3,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 3,
+      scannedFromSeq: 1,
+      scannedMaxSeq: 3,
+    };
+    expect(results.indexed.value).toEqual(expected);
+    expect(results.indexed.watermark).toBe(1);
+    expect(results.indexed.newest).toBe(1);
+    expect(results.fallback.value).toEqual(expected);
+    expect(results.fallback.watermark).toBe(1);
+    expect(results.fallback.newest).toBe(1);
+  });
+
   it('keeps clock-regression holes and unrelayed-only tails bounded to the active window', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     const cutoff = Date.now();
@@ -3492,14 +3705,12 @@ describe('bundle delivered key index (B2-M01)', () => {
     });
     const results = await runInDurableObject(stub, (_instance, state) => {
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      expect(log.backfillDeliveredKeys(state.storage.kv, 1_000, 10_000).done).toBe(true);
-      const holeIndexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff)
-      );
+      expect(log.backfillDeliveredKeys(1_000, 10_000).done).toBe(true);
+      const holeIndexed = measureReads(state, () => log.deliveryTailIndexed('TAIL_KEY', cutoff));
       const holeFallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff));
       state.storage.sql.exec('UPDATE audit_watermark SET relayed_seq = 798 WHERE id = 1');
       const unrelayedIndexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff + 100)
+        log.deliveryTailIndexed('TAIL_KEY', cutoff + 100)
       );
       const unrelayedFallback = measureReads(state, () =>
         log.deliveryTail('TAIL_KEY', cutoff + 100)
@@ -3891,10 +4102,10 @@ describe('bundle delivered key index (B2-M01)', () => {
         run: null,
       });
       for (let i = 0; i < 255; i += 1) {
-        await log.appendBundleDelivery('sts:staging:bundle:o11y', populated, state.storage.kv);
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', populated);
       }
       for (let i = 0; i < 250; i += 1) {
-        await log.appendBundleDelivery('sts:staging:bundle:o11y', empty, state.storage.kv);
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', empty);
       }
       // Verify directly via SQLite's cursor.rowsRead that backfillDeliveredKeys scans only the
       // 1 legacy row (seq 1) rather than walking the 505 live-indexed suffix rows.
@@ -3911,7 +4122,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         return cursor;
       }) as typeof state.storage.sql.exec);
       try {
-        const res = log.backfillDeliveredKeys(state.storage.kv, 500, 1_000);
+        const res = log.backfillDeliveredKeys(500, 1_000);
         expect(res).toEqual({ done: true, checkpoint: 506, indexedKeys: 20 });
         expect(scanCursors).toHaveLength(1);
         // 1 legacy row + 1 B-tree range-termination probe at seq 2 (never walking the 505 live rows).
@@ -3945,7 +4156,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         run: null,
       });
       for (let i = 0; i < 10; i += 1) {
-        await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv);
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', event);
       }
     });
     // Seq 12: simulated rollback writer inserts an unindexed row past suffix.end (11).
@@ -3983,6 +4194,269 @@ describe('bundle delivered key index (B2-M01)', () => {
       } finally {
         backfill.mockRestore();
       }
+    });
+  });
+
+  it('indexes a reconstructed delivery event through the fallback projection path', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const secrets: Array<{
+      name: string;
+      version: number;
+      source?: SecretSource;
+      sharedTarget?: string;
+    }> = [
+      { name: 'OWN_RECONSTRUCTED', version: 1, source: 'own' },
+      { name: 'SHARED_RECONSTRUCTED', version: 1, source: 'shared' },
+      { name: 'GROUP_RECONSTRUCTED', version: 1, source: 'group' },
+      { name: 'ALIAS_RECONSTRUCTED', version: 1, source: 'own', sharedTarget: 'REF_RECONSTRUCTED' },
+      { name: 'OWN_RECONSTRUCTED', version: 2, source: 'shared' },
+      { name: '__proto__', version: 1, source: 'own' },
+      { name: 'constructor', version: 1, source: 'shared' },
+    ];
+    const event = bundleDeliveredEvent({
+      environment: config.environment,
+      workload: 'o11y',
+      etag: 'reconstructed-etag',
+      stale: false,
+      secrets,
+      missing: [],
+      run: null,
+    });
+    const reconstructed = reconstruct(event);
+    const tail = await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const seq = await log.appendBundleDelivery('sts:staging:bundle:o11y', reconstructed);
+      return {
+        seq,
+        checkpoint: state.storage.kv.get<number>(CHECKPOINT_KEY) ?? null,
+        keys: log.deliveryTailIndexed('OWN_RECONSTRUCTED', 0),
+        ownOnlyOwn: log.deliveryTailIndexed('OWN_RECONSTRUCTED', 0, true),
+        shared: log.deliveryTailIndexed('SHARED_RECONSTRUCTED', 0),
+        sharedOwnOnly: log.deliveryTailIndexed('SHARED_RECONSTRUCTED', 0, true),
+        groupOwnOnly: log.deliveryTailIndexed('GROUP_RECONSTRUCTED', 0, true),
+        group: log.deliveryTailIndexed('GROUP_RECONSTRUCTED', 0),
+        ref: log.deliveryTailIndexed('REF_RECONSTRUCTED', 0),
+        refOwnOnly: log.deliveryTailIndexed('REF_RECONSTRUCTED', 0, true),
+        proto: log.deliveryTailIndexed('__proto__', 0, true),
+        ctor: log.deliveryTailIndexed('constructor', 0),
+      };
+    });
+    expect(tail.seq).toBe(1);
+    expect(tail.checkpoint).toBe(1);
+    expect(tail.keys).toMatchObject({ deliveriesNamingKey: 1, scannedAll: true });
+    expect(tail.ownOnlyOwn.deliveriesNamingKey).toBe(1);
+    expect(tail.shared.deliveriesNamingKey).toBe(1);
+    expect(tail.sharedOwnOnly.deliveriesNamingKey).toBe(0);
+    expect(tail.group.deliveriesNamingKey).toBe(1);
+    expect(tail.groupOwnOnly.deliveriesNamingKey).toBe(0);
+    expect(tail.ref.deliveriesNamingKey).toBe(1);
+    expect(tail.refOwnOnly.deliveriesNamingKey).toBe(0);
+    expect(tail.proto.deliveriesNamingKey).toBe(1);
+    expect(tail.ctor.deliveriesNamingKey).toBe(1);
+    expect(await indexRows(stub)).toEqual(
+      [
+        { seq: 1, key: 'OWN_RECONSTRUCTED', own_folder: 1 },
+        { seq: 1, key: 'SHARED_RECONSTRUCTED', own_folder: 0 },
+        { seq: 1, key: 'GROUP_RECONSTRUCTED', own_folder: 0 },
+        { seq: 1, key: 'ALIAS_RECONSTRUCTED', own_folder: 1 },
+        { seq: 1, key: 'REF_RECONSTRUCTED', own_folder: 0 },
+        { seq: 1, key: '__proto__', own_folder: 1 },
+        { seq: 1, key: 'constructor', own_folder: 0 },
+      ].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    );
+    expect((await stub.secretCrudDeliveryTail('OWN_RECONSTRUCTED', 0)).deliveriesNamingKey).toBe(1);
+    expect(
+      (await stub.secretCrudDeliveryTail('OWN_RECONSTRUCTED', 0, true)).deliveriesNamingKey
+    ).toBe(1);
+    expect(
+      (await stub.secretCrudDeliveryTail('GROUP_RECONSTRUCTED', 0, true)).deliveriesNamingKey
+    ).toBe(0);
+    expect(
+      (await stub.secretCrudDeliveryTail('REF_RECONSTRUCTED', 0, true)).deliveriesNamingKey
+    ).toBe(0);
+  });
+
+  it('rejects malformed reconstructed delivery attributes before writing audit or index rows', async () => {
+    const cases: Array<{
+      id: string;
+      attributes: Record<string, string | number | boolean | string[]>;
+    }> = [
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        attributes: { secretCount: 1, secrets: ['NO_VERSION_SEPARATOR'], sources: ['own'] },
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        attributes: { secretCount: 2, secrets: ['MISMATCH_KEY:1'], sources: ['own'] },
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000003',
+        attributes: { secretCount: 0, secrets: [], sources: ['ref:/shared/'] },
+      },
+    ];
+    for (const testCase of cases) {
+      const stub = getBundleStub(env, config, 'o11y');
+      const before = await deliveryAuditCounts(stub);
+      expect(before).toEqual({ auditEvents: 0, indexRows: 0, checkpoint: 0 });
+      const event = rawDeliveredEvent(testCase.attributes, testCase.id);
+      await expect(
+        runInDurableObject(stub, (_instance, state) =>
+          new AuditLog(state.storage, env.AUDIT_QUEUE).appendBundleDelivery(
+            'sts:staging:bundle:o11y',
+            event
+          )
+        )
+      ).rejects.toThrow('malformed bundle.delivered audit attributes');
+      expect(await deliveryAuditCounts(stub)).toEqual(before);
+    }
+  });
+
+  it('rejects a schema-invalid reconstructed event with AuditEventInvalidError and changes no rows', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const before = await deliveryAuditCounts(stub);
+    const event = rawDeliveredEvent(
+      { secretCount: 1, secrets: ['SCHEMA_KEY:1'], sources: ['own'] },
+      '00000000-0000-4000-8000-000000000004'
+    );
+    const invalid = { ...event, datacontenttype: 'text/plain' } as unknown as AuditEvent;
+    await expect(
+      runInDurableObject(stub, (_instance, state) =>
+        new AuditLog(state.storage, env.AUDIT_QUEUE).appendBundleDelivery(
+          'sts:staging:bundle:o11y',
+          invalid
+        )
+      )
+    ).rejects.toBeInstanceOf(AuditEventInvalidError);
+    expect(await deliveryAuditCounts(stub)).toEqual(before);
+  });
+
+  it('rejects malformed pre-encoded delivery attributes without writing rows or caching failures', async () => {
+    const cases: Array<{ label: string; encodedSecrets: BundleDeliveredSecretAttributes }> = [
+      {
+        label: 'missing-version-separator',
+        encodedSecrets: {
+          secretCount: 1,
+          secrets: ['NO_VERSION_SEPARATOR'],
+          sources: ['own'],
+        },
+      },
+      {
+        label: 'empty-secret-name',
+        encodedSecrets: { secretCount: 1, secrets: [':1'], sources: ['own'] },
+      },
+      {
+        label: 'secret-count-mismatch',
+        encodedSecrets: { secretCount: 2, secrets: ['MISMATCH_KEY:1'], sources: ['own'] },
+      },
+      {
+        label: 'empty-ref-target',
+        encodedSecrets: { secretCount: 0, secrets: [], sources: ['ref:/shared/'] },
+      },
+    ];
+    const stub = getBundleStub(env, config, 'o11y');
+    const stream = 'sts:staging:bundle:o11y';
+    await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const onCommit = vi.fn();
+      const validEvent = (etag: string, name: string) =>
+        bundleDeliveredEvent({
+          environment: config.environment,
+          workload: 'o11y',
+          etag,
+          stale: false,
+          secrets: [{ name, version: 1, source: 'own' }],
+          missing: [],
+          run: null,
+        });
+
+      expect(
+        await log.appendBundleDelivery(stream, validEvent('before', 'BEFORE_KEY'), { onCommit })
+      ).toBe(1);
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      onCommit.mockClear();
+
+      for (const testCase of cases) {
+        const malformedEvent = bundleDeliveredEvent({
+          environment: config.environment,
+          workload: 'o11y',
+          etag: testCase.label,
+          stale: false,
+          encodedSecrets: testCase.encodedSecrets,
+          missing: [],
+          run: null,
+        });
+        // Repeat with the same encodedSecrets object: a failed projection must not be cached.
+        await expect(
+          log.appendBundleDelivery(stream, malformedEvent, { onCommit })
+        ).rejects.toThrow('malformed bundle.delivered audit attributes');
+        await expect(
+          log.appendBundleDelivery(stream, malformedEvent, { onCommit })
+        ).rejects.toThrow('malformed bundle.delivered audit attributes');
+      }
+      expect(onCommit).not.toHaveBeenCalled();
+
+      const countRows = (table: string) =>
+        state.storage.sql.exec<{ count: number }>(`SELECT count(*) AS count FROM ${table}`).one()
+          .count;
+      expect(countRows('audit_event')).toBe(1);
+      expect(countRows('bundle_delivered_key')).toBe(1);
+      expect(state.storage.kv.get<number>(CHECKPOINT_KEY)).toBe(1);
+
+      expect(
+        await log.appendBundleDelivery(stream, validEvent('after', 'AFTER_KEY'), { onCommit })
+      ).toBe(2);
+      expect(onCommit).toHaveBeenCalledWith(2, expect.any(Number));
+      expect(state.storage.kv.get<number>(CHECKPOINT_KEY)).toBe(2);
+    });
+    expect(await deliveryAuditCounts(stub)).toEqual({
+      auditEvents: 2,
+      indexRows: 2,
+      checkpoint: 2,
+    });
+    expect(await indexRows(stub)).toEqual([
+      { seq: 1, key: 'BEFORE_KEY', own_folder: 1 },
+      { seq: 2, key: 'AFTER_KEY', own_folder: 1 },
+    ]);
+  });
+
+  it('commits reconstructed zero-key and non-delivery events without writing index rows', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const emptyDelivery = rawDeliveredEvent(
+      { secretCount: 0, secrets: [], sources: [] },
+      '00000000-0000-4000-8000-000000000005'
+    );
+    const nonDelivery = reconstruct(
+      AuditEventSchema.parse({
+        specversion: '1.0',
+        id: '00000000-0000-4000-8000-000000000006',
+        source: 'kilo:sts:development',
+        type: 'ai.kilo.sts.bundle.denied',
+        time: '2026-01-01T00:00:00.000Z',
+        datacontenttype: 'application/json',
+        data: {
+          classUid: 6003,
+          activityId: 2,
+          outcome: 'denied',
+          actor: { kind: 'workload', id: 'o11y' },
+          attributes: { workload: 'o11y' },
+        },
+      })
+    );
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const first = await log.appendBundleDelivery('sts:staging:bundle:o11y', emptyDelivery);
+      const second = await log.appendBundleDelivery('sts:staging:bundle:o11y', nonDelivery);
+      return {
+        first,
+        second,
+        checkpoint: state.storage.kv.get<number>(CHECKPOINT_KEY) ?? null,
+      };
+    });
+    expect(result).toEqual({ first: 1, second: 2, checkpoint: 2 });
+    expect(await deliveryAuditCounts(stub)).toEqual({
+      auditEvents: 2,
+      indexRows: 0,
+      checkpoint: 2,
     });
   });
 

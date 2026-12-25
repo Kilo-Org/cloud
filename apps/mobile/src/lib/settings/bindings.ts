@@ -48,6 +48,8 @@ const booleanSchema = z.boolean();
 const stringSchema = z.string();
 const stringListSchema = z.array(z.string());
 
+const DEFAULT_STRING_MAX_LENGTH = 256;
+
 /** The value as a model reads it back, for a refusal that has to quote it. */
 const shown = (value: unknown): string => (value === undefined ? 'nothing' : JSON.stringify(value));
 
@@ -129,11 +131,25 @@ export function enumSetting(spec: EnumSpec): SettingBinding {
   };
 }
 
-/** A free-form string setting over a synchronous module-store writer. */
+/**
+ * A string setting's bounds. Every write checks the value against the length
+ * cap (and any format predicate) before asking the person or writing, so a
+ * malformed value never reaches a confirmation dialog or the store.
+ */
+export type StringSettingOptions = Readonly<{
+  maxLength?: number;
+  isValid?: (value: string) => boolean;
+  expected?: string;
+  confirmWhen?: (value: string) => string | undefined;
+}>;
+
+/** A string setting over a synchronous module-store writer. */
+// eslint-disable-next-line max-params -- the name, its store's read and write, and the bounds/confirm are the binding's inputs
 export function stringSetting(
   name: string,
   read: () => string,
-  write: (next: string) => void
+  write: (next: string) => void,
+  opts?: StringSettingOptions
 ): SettingBinding {
   return {
     read,
@@ -142,8 +158,28 @@ export function stringSetting(
       if (!parsed.success) {
         return Effect.fail(invalidValue(name, value, 'a string'));
       }
-      write(parsed.data);
-      return Effect.succeed(changed(name, parsed.data));
+      const next = parsed.data;
+      const maxLength = opts?.maxLength ?? DEFAULT_STRING_MAX_LENGTH;
+      if (next.length > maxLength || (opts?.isValid !== undefined && !opts.isValid(next))) {
+        return Effect.fail(
+          invalidValue(name, value, opts?.expected ?? `a string of at most ${maxLength} characters`)
+        );
+      }
+      const summary = opts?.confirmWhen?.(next);
+      if (summary === undefined) {
+        write(next);
+        return Effect.succeed(changed(name, next));
+      }
+      return Effect.flatMap(confirmSettingChange(summary), confirmed =>
+        confirmed
+          ? Effect.sync(() => {
+              write(next);
+              return changed(name, next);
+            })
+          : Effect.fail(
+              failure(`The person did not confirm the change to ${name}. Nothing was changed.`)
+            )
+      );
     },
   };
 }

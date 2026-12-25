@@ -659,6 +659,7 @@
       "replied": "Antwort gesendet",
       "empty": "Antwort eingeben und dann senden.",
       "failed": "Konnte nicht antworten. Zum Wiederholen erneut antippen.",
+      "locked": "Öffne Kilo, um zu entsperren und zu antworten.",
       "unavailable": "Diese Anfrage wartet nicht mehr."
     }
   },
@@ -2470,7 +2471,12 @@
       "discardReviewTitle": "Dieses Review verwerfen?",
       "discardReviewMessage": "Deine Kommentare gehen verloren.",
       "readOnlyReason": "Diese Sitzung hat keinen Cloud Agent, daher sind Review-Kommentare deaktiviert.",
-      "noAgentModelReason": "Diese Sitzung hat keinen Agenten und kein Modell, das ein Review empfangen kann."
+      "noAgentModelReason": "Diese Sitzung hat keinen Agenten und kein Modell, das ein Review empfangen kann.",
+      "commentVerifying": "Dieser Kommentar wird mit dem neuesten Diff abgeglichen…",
+      "commentUnapplied": "Dieser Kommentar passt nicht mehr zum neuesten Diff. Entferne oder aktualisiere ihn, bevor du sendest.",
+      "commentUnverified": "Dieser Kommentar konnte nicht mit dem neuesten Diff abgeglichen werden.",
+      "commentsNotApplied": "Entferne oder aktualisiere Kommentare, die nicht mehr zum neuesten Diff passen, bevor du sendest.",
+      "commentsUnverified": "Nicht alle Kommentare konnten mit dem neuesten Diff abgeglichen werden. Versuche es erneut, bevor du sendest."
     },
     "autoApprove": {
       "title": "Automatisch genehmigen",
@@ -2731,7 +2737,8 @@
     "couldNotConnectToPlay": "Verbindung zu Google Play konnte nicht hergestellt werden. Prüfe deine Verbindung und versuche es erneut.",
     "productsUnavailablePlay": "Google-Play-Produkte nicht verfügbar",
     "purchaseDifferentAccountPlay": "Dieser Google-Play-Kauf ist nicht mit deinem Kilo-Konto verknüpft. Melde dich bei dem Google-Konto an, das für den Kauf verwendet wurde, und versuche es erneut.",
-    "purchaseMissingPurchaseToken": "Der Google-Play-Kauf enthielt keinen Kauftoken."
+    "purchaseMissingPurchaseToken": "Der Google-Play-Kauf enthielt keinen Kauftoken.",
+    "shareReferral": "Empfehlung teilen"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Der Befehl hat mehr Ausgabe erzeugt, als die App speichern kann. Leite die Ausgabe in eine Datei um oder grenze den Befehl ein",
       "bindTaken": "Diese Lauschadresse wird bereits von einer anderen Weiterleitung auf diesem Host verwendet.",
       "invalidPort": "Verwende einen Port von 1 bis 65535",
+      "invalidCharacters": "Dieses Feld enthält Zeichen, die nicht verwendet werden können.",
       "jumpCycle": "Dieser Host springt bereits über diesen."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Hochladen",
       "fromFiles": "Dateien auswählen",
       "fromPhotos": "Fotos auswählen",
+      "invalidFileName": "Ungültiger Dateiname.",
       "pickFailed": "Die Auswahl konnte nicht geöffnet werden.",
       "share": "Datei teilen",
       "shareFailed": "Die Datei konnte nicht geteilt werden.",

@@ -1,11 +1,13 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Jest mocks must be registered before loading the hook. */
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { createRequire } from 'node:module';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SignInFlowProps, SignInFlowReturn } from './useSignInFlow';
 import type { SignInHint } from './useSignInHint';
 import type { SendMagicLinkResult } from '@/lib/auth/send-magic-link';
+import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
 
 const mockSignIn =
   jest.fn<
@@ -32,8 +34,9 @@ jest.mock('@/hooks/useSignInHint', () => ({
 }));
 jest.mock('@/lib/auth/send-magic-link', () => ({ sendMagicLink: mockSendMagicLink }));
 
-const { useSignInFlow } = require('./useSignInFlow') as {
+const { useSignInFlow, callbackAuthErrors } = require('./useSignInFlow') as {
   useSignInFlow: (props: SignInFlowProps) => SignInFlowReturn;
+  callbackAuthErrors: ReadonlySet<string>;
 };
 
 type LinkedomParseHtml = (html: string) => { window: typeof globalThis; document: Document };
@@ -605,6 +608,27 @@ describe('useSignInFlow discovery cancellation', () => {
 
     expect(mounted.container.querySelector('#error')?.textContent).toBe('EMAIL-SIGNUP-DISABLED');
   });
+
+  it('allows every shared auth error code from the callback', () => {
+    for (const code of AUTH_ERROR_CODES) {
+      expect(callbackAuthErrors.has(code)).toBe(true);
+    }
+  });
+
+  it('allows every canonical magic-link email validation code from the callback', () => {
+    for (const code of Object.values(MAGIC_LINK_EMAIL_ERRORS)) {
+      expect(callbackAuthErrors.has(code)).toBe(true);
+    }
+  });
+
+  it.each(Object.values(MAGIC_LINK_EMAIL_ERRORS))(
+    'preserves the magic-link email validation error %s from the callback',
+    error => {
+      mounted = mountFlow({ searchParams: {}, error });
+
+      expect(mounted.container.querySelector('#error')?.textContent).toBe(error);
+    }
+  );
 
   it('does not auto-verify a prefilled explicit sign-up email', async () => {
     mounted = mountFlow({ searchParams: { email: 'new@example.com' }, isSignUp: true });

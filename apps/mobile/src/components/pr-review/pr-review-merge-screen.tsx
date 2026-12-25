@@ -181,9 +181,6 @@ export function PrReviewMergeScreen() {
           },
           isRetrying: mergeStateQuery.isFetching,
         }}
-        onRefetch={async () => {
-          await pr.refetch();
-        }}
         onDismiss={dismiss}
       />
     );

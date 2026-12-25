@@ -36,6 +36,10 @@ export async function credentialedFetches() {
   await fetch(url, { headers: { authorization: `Bearer ${token}` } }); // reported
   await fetch(url, { ...{ redirect: 'follow' }, headers: directHeaders }); // reported
   await fetch(url, { headers: directHeaders, ...{ redirect: 'follow' } }); // reported
+  await fetchWithTimeout(fetch, url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  await fetchWithTimeout(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  new Request(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  new Request(url, { credentials: 'include' }); // reported
 }
 
 export async function parameterCredentialHeaders(authHeaders: Record<string, string>) {

@@ -1,6 +1,9 @@
 import { i18n } from '@/i18n';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { isRunningTrialStage } from '@kilocode/app-shared/organizations';
+import {
+  isRunningTrialStage,
+  seatCountReadout as sharedSeatCountReadout,
+} from '@kilocode/app-shared/organizations';
 import { formatDate, formatNumber, formatPrefixedMoney } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
 
@@ -306,9 +309,13 @@ export type SeatCountReadoutInput = Readonly<{
  * number.
  */
 export function seatCountReadout({ seatsEnforced, used, total }: SeatCountReadoutInput): string {
-  return seatsEnforced && total > 0
-    ? isolateLtrBidiText(formatSeatCount(used, total))
-    : formatNumber(used, i18n.language);
+  return sharedSeatCountReadout({
+    seatsEnforced,
+    used,
+    total,
+    formatNumber: value => formatNumber(value, i18n.language),
+    formatFraction: isolateLtrBidiText,
+  });
 }
 
 /** The auto top-up readout: whether it is on, and the two amounts it uses. */

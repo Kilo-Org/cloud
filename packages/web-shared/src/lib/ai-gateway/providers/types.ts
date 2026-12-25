@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -20,7 +21,7 @@ export const ProviderTypeSchema = z.enum([
   'openrouter',
   'direct-byok',
   'vercel',
-  'openai-chatgpt',
+  OPENAI_CHATGPT_PROVIDER_ID,
   'claude-billing',
   'custom',
   'custom-public',

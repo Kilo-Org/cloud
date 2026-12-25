@@ -353,6 +353,22 @@ export function redirectSystemPath({
     if (usageBreakdownFixture) {
       return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
     }
+    // Dev-only Session Changes review verification states
+    // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
+    const sessionChangesReviewFixture =
+      /(?:^|\/)dev\/session-changes-review-fixture\/(happy|verifying|unapplied|unverified)\/?$/.exec(
+        path
+      );
+    if (sessionChangesReviewFixture) {
+      return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
+    }
+    // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
+    // each link opens one fixed screen state without a backend.
+    const kiloPassFixture =
+      /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
+    if (kiloPassFixture) {
+      return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

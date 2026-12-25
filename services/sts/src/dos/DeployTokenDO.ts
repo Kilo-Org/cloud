@@ -374,15 +374,26 @@ const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
 /** The account's Custom Domains (`[hostname, service]` pairs) at the previous check, and when. */
 const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
 /**
- * Legacy KV sidecar keys: rows minted before the SQLite columns existed read these when their
- * column is NULL, and mint still dual-writes them so a rollback to the previous DO version keeps
- * revoking narrowed grants and checking per-script routes instead of failing open. The grant
- * fingerprint sidecar holds the legacy resource-key order hash the previous version recomputes.
- * Prune/release deletes them with the row.
+ * Legacy KV sidecar keys written by earlier DO versions, one per slot and metadata field. The
+ * alarm and cold start migrate any value for a NULL SQLite column and drain every legacy key;
+ * mint never writes them.
  */
 const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
 const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
 const SLOT_POLICY_IDENTITY_DIGEST_PREFIX = 'slot_identity_digest:';
+const LEGACY_SIDECAR_PREFIXES = [
+  SLOT_ROUTES_BY_SCRIPT_PREFIX,
+  SLOT_GRANT_FINGERPRINT_PREFIX,
+  SLOT_POLICY_IDENTITY_DIGEST_PREFIX,
+] as const;
+/** Page size for draining legacy sidecars; `kv.list` stops at its 1000-entry default otherwise. */
+const LEGACY_SIDECAR_PAGE_SIZE = 1000;
+/**
+ * Written to a metadata column whose legacy KV sidecar held an unusable value, so the row fails
+ * closed (revoked on mismatch, or expecting no route) instead of being grandfathered as a row
+ * minted before the column existed. Neither valid routes JSON nor any fingerprint or digest.
+ */
+const UNUSABLE_LEGACY_SIDECAR = '!unusable-legacy-sidecar';
 
 /**
  * The selected script tags a stored row's intended scripts resolve to under the current grant:
@@ -491,6 +502,19 @@ export function deployGrantFingerprintSource(
 
 const StringListSchema = z.array(z.string());
 const RoutesByScriptSchema = z.record(z.string(), z.array(z.string()));
+
+/** Legacy routes sidecar as canonical `intended_routes_by_script` text, or undefined if invalid. */
+function legacyRoutesColumnValue(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    try {
+      return RoutesByScriptSchema.safeParse(JSON.parse(value)).success ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = RoutesByScriptSchema.safeParse(value);
+  return parsed.success ? JSON.stringify(parsed.data) : undefined;
+}
 const ScriptBaselineSchema = z.object({ names: z.array(z.string()), listedAt: z.number() });
 const SCRIPT_EVIDENCE_CURSOR_KEY = 'window_check_script_evidence_cursor';
 const ROUTE_EVIDENCE_CURSOR_KEY = 'window_check_route_evidence_cursor';
@@ -611,6 +635,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
         migrate(this.#db, migrations)
       );
+      this.#backfillLegacySidecars();
       const hold = this.#db
         .select()
         .from(schema.deployTokenCredentialHold)
@@ -784,18 +809,6 @@ export class DeployTokenDO extends DurableObject<Env> {
       script
     );
     const grantFingerprint = await sha256Base64Url(fingerprintSource);
-    const legacyFingerprintSource = deployGrantFingerprintSource(
-      grant,
-      accountId,
-      pins,
-      selectedTags,
-      script,
-      { legacyResourceKeyOrder: true }
-    );
-    const legacyGrantFingerprint =
-      legacyFingerprintSource === fingerprintSource
-        ? grantFingerprint
-        : await sha256Base64Url(legacyFingerprintSource);
     let lastResult: DeployTokenMintResult = UNAVAILABLE;
     for (let attempt = 0; attempt <= DEPLOY_TOKEN_CREATE_MAX_RETRIES; attempt += 1) {
       const attemptStartedAt = Date.now();
@@ -838,23 +851,6 @@ export class DeployTokenDO extends DurableObject<Env> {
         })
         .returning({ slot: schema.deployToken.slot })
         .get();
-      // Dual-write the legacy KV sidecars while rollback to the previous DO version is possible:
-      // that version reads only these, so a row minted here would otherwise fail open on it.
-      // The previous version recomputes the legacy resource-key order fingerprint with no
-      // canonical fallback, so the sidecar carries that hash while the SQLite column keeps the
-      // canonical one.
-      const routesByScriptKey = `${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`;
-      if (routesByScript === null) {
-        // A slot left over from an earlier row never lends that row's tuples to this one.
-        this.ctx.storage.kv.delete(routesByScriptKey);
-      } else {
-        this.ctx.storage.kv.put(routesByScriptKey, routesByScript);
-      }
-      this.ctx.storage.kv.put(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`, legacyGrantFingerprint);
-      this.ctx.storage.kv.put(
-        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`,
-        computedPolicyIdentityDigest
-      );
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
       try {
@@ -1216,6 +1212,7 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   async #runAlarm(): Promise<void> {
     this.#alarm.clear();
+    this.#backfillLegacySidecars();
     let failed = false;
     try {
       await this.#audit.relay(this.#stream);
@@ -1261,7 +1258,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
     now = Date.now();
     this.#audit.pruneIfDue(now);
-    const pruned = this.#db
+    this.#db
       .delete(schema.deployToken)
       .where(
         and(
@@ -1272,9 +1269,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           )
         )
       )
-      .returning({ slot: schema.deployToken.slot })
       .all();
-    for (const { slot } of pruned) this.#forgetRouteTuples(slot);
     await this.#scheduleAlarm(Date.now(), failed, true);
   }
 
@@ -1347,8 +1342,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         return selectedTags;
       };
       const storedIdentityDigest =
-        row.policyIdentityDigest ??
-        this.ctx.storage.kv.get<string>(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${row.slot}`);
+        row.policyIdentityDigest === null ? undefined : row.policyIdentityDigest;
       // A row minted before identity digests were stored holds none and is grandfathered
       // until natural expiry, like a pre-fingerprint row.
       let identityMatches = true;
@@ -1358,9 +1352,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         }
         identityMatches = storedIdentityDigest === live.identityDigest;
       }
-      const stored =
-        row.grantFingerprint ??
-        this.ctx.storage.kv.get<string>(`${SLOT_GRANT_FINGERPRINT_PREFIX}${row.slot}`);
+      const stored = row.grantFingerprint === null ? undefined : row.grantFingerprint;
       let fingerprintMatches = stored === undefined;
       if (!fingerprintMatches && grant !== undefined) {
         const rowScripts = intendedScriptsOfRow();
@@ -1674,7 +1666,6 @@ export class DeployTokenDO extends DurableObject<Env> {
     retryAfterMs: number | null = null
   ): Promise<DeployTokenMintResult> {
     this.#db.delete(schema.deployToken).where(eq(schema.deployToken.slot, slot)).run();
-    this.#forgetRouteTuples(slot);
     return {
       status: 'unavailable',
       retryAfterSeconds:
@@ -1682,11 +1673,117 @@ export class DeployTokenDO extends DurableObject<Env> {
     };
   }
 
-  /** Removes a slot's route tuples and grant fingerprint with its row, so KV holds none for a row that is gone. */
-  #forgetRouteTuples(slot: number): void {
-    this.ctx.storage.kv.delete(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
-    this.ctx.storage.kv.delete(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`);
-    this.ctx.storage.kv.delete(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`);
+  /**
+   * Migrates legacy per-slot KV sidecars into their canonical `deploy_token` columns and deletes
+   * every legacy sidecar key. A non-NULL column is canonical and is never overwritten. The
+   * listing (paged through every `kv.list` page so no legacy key is left behind), lookups (chunked
+   * to 90 slots per query), updates, and deletes share one synchronous transaction, so a reader
+   * never observes a key whose value is not yet in SQLite. Malformed keys and keys without a row
+   * are drained; malformed values for a row store `UNUSABLE_LEGACY_SIDECAR` so the row fails
+   * closed. Runs on cold start after schema setup and at the start of every alarm, before grant
+   * and window checks.
+   */
+  #backfillLegacySidecars(): void {
+    this.ctx.storage.transactionSync(() => {
+      type Sidecar = { key: string; prefix: string; slot: number | null; value: unknown };
+      const sidecars: Sidecar[] = [];
+      const slots = new Set<number>();
+      for (const prefix of LEGACY_SIDECAR_PREFIXES) {
+        let startAfter: string | undefined;
+        for (;;) {
+          const page = [
+            ...this.ctx.storage.kv.list<unknown>({
+              prefix,
+              limit: LEGACY_SIDECAR_PAGE_SIZE,
+              ...(startAfter === undefined ? {} : { startAfter }),
+            }),
+          ];
+          for (const [key, value] of page) {
+            startAfter = key;
+            const suffix = key.slice(prefix.length);
+            const slot = /^[1-9]\d*$/.test(suffix) ? Number(suffix) : null;
+            const validSlot = slot !== null && Number.isSafeInteger(slot) ? slot : null;
+            sidecars.push({ key, prefix, slot: validSlot, value });
+            if (validSlot !== null) slots.add(validSlot);
+          }
+          if (page.length < LEGACY_SIDECAR_PAGE_SIZE) break;
+        }
+      }
+      if (sidecars.length === 0) return;
+      const rows = new Map<
+        number,
+        {
+          intendedRoutesByScript: string | null;
+          grantFingerprint: string | null;
+          policyIdentityDigest: string | null;
+        }
+      >();
+      const sortedSlots = [...slots].sort((left, right) => left - right);
+      for (let start = 0; start < sortedSlots.length; start += 90) {
+        const chunk = sortedSlots.slice(start, start + 90);
+        const found = this.#db
+          .select({
+            slot: schema.deployToken.slot,
+            intendedRoutesByScript: schema.deployToken.intendedRoutesByScript,
+            grantFingerprint: schema.deployToken.grantFingerprint,
+            policyIdentityDigest: schema.deployToken.policyIdentityDigest,
+          })
+          .from(schema.deployToken)
+          .where(inArray(schema.deployToken.slot, chunk))
+          .all();
+        for (const row of found) rows.set(row.slot, row);
+      }
+      const updates = new Map<
+        number,
+        {
+          intendedRoutesByScript?: string;
+          grantFingerprint?: string;
+          policyIdentityDigest?: string;
+        }
+      >();
+      for (const sidecar of sidecars) {
+        const slot = sidecar.slot;
+        const row = slot === null ? undefined : rows.get(slot);
+        if (row !== undefined && slot !== null) {
+          const update = updates.get(slot) ?? {};
+          if (
+            sidecar.prefix === SLOT_ROUTES_BY_SCRIPT_PREFIX &&
+            row.intendedRoutesByScript === null &&
+            update.intendedRoutesByScript === undefined
+          ) {
+            update.intendedRoutesByScript =
+              legacyRoutesColumnValue(sidecar.value) ?? UNUSABLE_LEGACY_SIDECAR;
+          } else if (
+            sidecar.prefix === SLOT_GRANT_FINGERPRINT_PREFIX &&
+            row.grantFingerprint === null &&
+            update.grantFingerprint === undefined
+          ) {
+            update.grantFingerprint =
+              typeof sidecar.value === 'string' && sidecar.value.length > 0
+                ? sidecar.value
+                : UNUSABLE_LEGACY_SIDECAR;
+          } else if (
+            sidecar.prefix === SLOT_POLICY_IDENTITY_DIGEST_PREFIX &&
+            row.policyIdentityDigest === null &&
+            update.policyIdentityDigest === undefined
+          ) {
+            update.policyIdentityDigest =
+              typeof sidecar.value === 'string' && sidecar.value.length > 0
+                ? sidecar.value
+                : UNUSABLE_LEGACY_SIDECAR;
+          }
+          if (Object.keys(update).length > 0) updates.set(slot, update);
+        }
+        this.ctx.storage.kv.delete(sidecar.key);
+      }
+      for (const [slot, update] of updates) {
+        this.#db
+          .update(schema.deployToken)
+          .set(update)
+          .where(eq(schema.deployToken.slot, slot))
+          .run();
+      }
+    });
   }
 
   /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
@@ -2054,17 +2151,12 @@ export class DeployTokenDO extends DurableObject<Env> {
    * no route of that token.
    */
   #routeTuples(row: DeployTokenRow): ReadonlyMap<string, ReadonlySet<string>> | null {
-    const stored: unknown =
-      row.intendedRoutesByScript ??
-      this.ctx.storage.kv.get(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${row.slot}`);
-    if (stored === null || stored === undefined) return null;
-    let value: unknown = stored;
-    if (typeof stored === 'string') {
-      try {
-        value = JSON.parse(stored);
-      } catch {
-        return new Map();
-      }
+    if (row.intendedRoutesByScript === null) return null;
+    let value: unknown;
+    try {
+      value = JSON.parse(row.intendedRoutesByScript);
+    } catch {
+      return new Map();
     }
     const parsed = RoutesByScriptSchema.safeParse(value);
     return new Map<string, ReadonlySet<string>>(

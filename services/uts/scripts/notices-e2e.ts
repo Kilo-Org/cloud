@@ -30,6 +30,13 @@ import {
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
+import {
+  DEV_ACCOUNT_ID,
+  DEV_NOTICES_CREDENTIAL_PATH,
+  DEV_NOTICES_DISPATCH_PATH,
+  DEV_NOTICES_OUTBOX_PATH,
+  DEV_NOTICES_SWEEP_PATH,
+} from '../src/dev-paths';
 import { NOTICE_CHANNEL_PLAN, type NoticeKind } from '../src/notices/kinds';
 import { isLoopbackHost } from './connection';
 import { type DpopKey, dpopKey } from './dpop';
@@ -40,7 +47,7 @@ if (!isLoopbackHost(new URL(adminUrl)))
   throw new Error('the end-to-end run uses a local database only');
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 /** Anything a mail client or a phone could open as a link, and any email address. */
@@ -151,7 +158,7 @@ const OutboxSchema = z.object({
 });
 
 async function outbox() {
-  const response = await fetch(new URL('__dev/notices/outbox', base));
+  const response = await fetch(new URL(DEV_NOTICES_OUTBOX_PATH, base));
   return OutboxSchema.parse(await response.json()).messages;
 }
 
@@ -221,7 +228,7 @@ async function main() {
 
   // 2. Every kind, push then email, no link.
   const before = (await outbox()).length;
-  const dispatched = await devPost('/__dev/notices/dispatch', { noticeId: fired[0].id });
+  const dispatched = await devPost(DEV_NOTICES_DISPATCH_PATH, { noticeId: fired[0].id });
   check('sign-in notice dispatched', dispatched.status === 200);
 
   const patId = randomUUID();
@@ -229,7 +236,7 @@ async function main() {
     `INSERT INTO uts.notices (account_id, kind, details) VALUES ($1, 'credential_created', $2)`,
     [ACCOUNT, { credential: 'pat', patId, scope: 'gateway:models.read' }]
   );
-  const credential = await devPost('/__dev/notices/credential', {
+  const credential = await devPost(DEV_NOTICES_CREDENTIAL_PATH, {
     kind: 'pat_created',
     accountId: ACCOUNT,
     credentialId: patId,
@@ -260,7 +267,7 @@ async function main() {
         kind === 'primary_email_changed' ? 'previous@example.com' : null,
       ]
     );
-    await devPost('/__dev/notices/dispatch', { noticeId: row.rows[0].id });
+    await devPost(DEV_NOTICES_DISPATCH_PATH, { noticeId: row.rows[0].id });
   }
   const sent = (await outbox()).slice(before);
   const kinds = await admin.query<{ id: string; kind: NoticeKind; delivery: string }>(
@@ -326,7 +333,7 @@ async function main() {
   );
   const retryId = retried.rows[0].id;
   await devPost(
-    '/__dev/notices/dispatch',
+    DEV_NOTICES_DISPATCH_PATH,
     { noticeId: retryId },
     { 'Kilo-Dev-Notice-Answers': 'push=no_target,email=retryable_failure' }
   );
@@ -339,7 +346,7 @@ async function main() {
     pending.rows[0].delivery === 'pending'
   );
   await admin.query('UPDATE uts.notices SET next_attempt_at = now() WHERE id = $1', [retryId]);
-  const sweep = await devPost('/__dev/notices/sweep', {});
+  const sweep = await devPost(DEV_NOTICES_SWEEP_PATH, {});
   console.log('sweep', JSON.stringify(sweep.body));
   check(
     'the background pass retries email only and delivers it',

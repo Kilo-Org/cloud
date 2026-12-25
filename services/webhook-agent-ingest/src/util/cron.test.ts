@@ -33,9 +33,10 @@ describe('validateCronExpression', () => {
 
 describe('computeNextCronTime', () => {
   it('returns a future Date for a valid expression', () => {
+    const before = Date.now();
     const next = computeNextCronTime('* * * * *', 'UTC');
     expect(next).toBeInstanceOf(Date);
-    expect(next!.getTime()).toBeGreaterThan(Date.now());
+    expect(next!.getTime()).toBeGreaterThan(before);
   });
 
   it('returns null for invalid expression', () => {

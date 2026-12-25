@@ -1,4 +1,6 @@
+import { encryptWithSymmetricKey } from '@kilocode/encryption';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   DeletionCryptoError,
   decryptDeletionCredential,
@@ -34,6 +36,24 @@ describe('deletion crypto', () => {
     installKeyRead(KEY);
 
     await expect(decryptDeletionResourceIds('not-a-ciphertext')).rejects.toBeInstanceOf(
+      DeletionCryptoError
+    );
+  });
+
+  it('enforces the shared batch-size bound on encrypted resource ids', async () => {
+    installKeyRead(KEY);
+
+    const atLimit = Array.from(
+      { length: USER_DELETION_RESOURCE_BATCH_SIZE },
+      (_, index) => `person-${index}`
+    );
+    const encrypted = await encryptDeletionResourceIds(atLimit);
+    await expect(decryptDeletionResourceIds(encrypted)).resolves.toEqual(atLimit);
+
+    const overLimit = [...atLimit, 'person-overflow'];
+    await expect(encryptDeletionResourceIds(overLimit)).rejects.toBeInstanceOf(DeletionCryptoError);
+    const encryptedOverLimit = await encryptWithSymmetricKey(JSON.stringify(overLimit), KEY);
+    await expect(decryptDeletionResourceIds(encryptedOverLimit)).rejects.toBeInstanceOf(
       DeletionCryptoError
     );
   });

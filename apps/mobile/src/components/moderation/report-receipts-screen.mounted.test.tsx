@@ -6,7 +6,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { infiniteQueryOptions, QueryClient } from '@tanstack/react-query';
+import { infiniteQueryOptions, onlineManager, QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import '@/i18n';
@@ -348,6 +348,31 @@ async function loadThreePages(queryClient: ReactQuery.QueryClient) {
   unload();
 }
 
+/** A mounted screen holding three retained pages, with its requests cleared. */
+async function mountThreePages() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  const root = await mountWith(queryClient);
+  await waitFor(() => rows(root).length === PAGE_ROWS);
+  await loadPage(root, 2);
+  await loadPage(root, 3);
+  await waitFor(() => queryClient.isFetching() === 0);
+  state.pageRequests = [];
+  return { queryClient, root };
+}
+
+/** Let a zero-delay macrotask pass inside `act`, so scheduled work can land. */
+async function flushMacrotask() {
+  await act(async () => {
+    const tick = Promise.withResolvers<undefined>();
+    setTimeout(() => {
+      tick.resolve(undefined);
+    }, 0);
+    await tick.promise;
+  });
+}
+
 function rows(root: ReactTestRenderer['root']) {
   return root.findAll(node => Object.is(node.type, PRESSABLE));
 }
@@ -434,6 +459,7 @@ async function useRealInfiniteQuery() {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  onlineManager.setOnline(true);
   useInfiniteQueryMock.mockReset();
   useInfiniteQueryMock.mockImplementation(stubInfiniteQuery);
   pageByCursor.clear();
@@ -458,6 +484,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
+  onlineManager.setOnline(true);
 });
 
 describe('ReportReceiptsScreen', () => {
@@ -968,14 +995,145 @@ describe('ReportReceiptsScreen', () => {
     expect(rows(root)).toHaveLength(PAGE_ROWS);
   });
 
-  it('settles the first load offline instead of holding its skeleton', async () => {
+  it('settles the first load offline and leaves reconnect to page-one reconciliation', async () => {
     // The default `networkMode: 'online'` would pause in `pending` while the
-    // online manager reports offline: no rows, no error, no retry.
+    // online manager reports offline: no rows, no error, no retry. Native
+    // reconnect is disabled because the mounted subscription reconciles page one.
     await mount();
 
     expect(state.builtQueryOptions.at(-1)).toMatchObject({
       networkMode: 'always',
-      refetchOnReconnect: true,
+      refetchOnReconnect: false,
     });
+  });
+
+  it('reconciles page one on reconnect instead of refetching every retained page', async () => {
+    await useRealInfiniteQuery();
+    state.answerPage = pageParam => pageOf(pageNumberFor(pageParam));
+    const { queryClient, root } = await mountThreePages();
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    await flushMacrotask();
+    expect(state.pageRequests).toEqual([]);
+
+    const refresh = Promise.withResolvers<Page>();
+    state.answerPage = () => refresh.promise;
+
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => state.pageRequests.length === 1);
+
+    // The retained rows stay on screen while page one is in flight.
+    expect(state.pageRequests).toEqual([FIRST_PAGE_PARAM]);
+    expect(rows(root)).toHaveLength(3 * PAGE_ROWS);
+    expect(root.findAll(node => Object.is(node.type, QUERY_ERROR))).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, EMPTY_STATE))).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, ROW_SKELETON))).toHaveLength(0);
+
+    await act(async () => {
+      refresh.resolve(pageOf(1));
+      await Promise.resolve();
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+    await waitFor(() => rows(root).length === PAGE_ROWS);
+    expect(state.pageRequests).toEqual([FIRST_PAGE_PARAM]);
+  });
+
+  it('keeps the retained rows when a reconnect cannot read page one', async () => {
+    await useRealInfiniteQuery();
+    state.answerPage = pageParam => pageOf(pageNumberFor(pageParam));
+    const { queryClient, root } = await mountThreePages();
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    state.answerPage = () => Promise.reject(new Error('offline'));
+
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => state.pageRequests.length === 1 && queryClient.isFetching() === 0);
+
+    // A failed reconnect is a refresh failure: the retained rows stay and no
+    // full-screen error replaces them.
+    expect(state.pageRequests).toEqual([FIRST_PAGE_PARAM]);
+    expect(rows(root)).toHaveLength(3 * PAGE_ROWS);
+    expect(root.findAll(node => Object.is(node.type, QUERY_ERROR))).toHaveLength(0);
+  });
+
+  it('retries page one when a reconnection follows a failed cold open', async () => {
+    await useRealInfiniteQuery();
+    state.answerPage = () => Promise.reject(new Error('offline'));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    const root = await mountWith(queryClient);
+    await waitFor(() => root.findAll(node => Object.is(node.type, QUERY_ERROR)).length === 1);
+    await waitFor(() => queryClient.isFetching() === 0);
+    state.pageRequests = [];
+
+    state.answerPage = pageParam => pageOf(pageNumberFor(pageParam));
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => state.pageRequests.length === 1);
+    await waitFor(() => rows(root).length === PAGE_ROWS);
+    expect(state.pageRequests).toEqual([FIRST_PAGE_PARAM]);
+    expect(root.findAll(node => Object.is(node.type, QUERY_ERROR))).toHaveLength(0);
+  });
+
+  it('leaves an in-flight cold open alone when connectivity returns', async () => {
+    await useRealInfiniteQuery();
+    const firstPage = Promise.withResolvers<Page>();
+    state.answerPage = () => firstPage.promise;
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    const root = await mountWith(queryClient);
+    await waitFor(() => state.pageRequests.length === 1);
+    expect(state.pageRequests).toEqual([FIRST_PAGE_PARAM]);
+
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await flushMacrotask();
+    expect(state.pageRequests).toEqual([FIRST_PAGE_PARAM]);
+
+    await act(async () => {
+      firstPage.resolve(pageOf(1));
+      await Promise.resolve();
+    });
+    await waitFor(() => rows(root).length === PAGE_ROWS);
+    expect(state.pageRequests).toEqual([FIRST_PAGE_PARAM]);
+  });
+
+  it('stops listening for reconnects after the screen unmounts', async () => {
+    await useRealInfiniteQuery();
+    state.answerPage = pageParam => pageOf(pageNumberFor(pageParam));
+    await mountThreePages();
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    await flushMacrotask();
+    expect(state.pageRequests).toEqual([]);
+
+    unload();
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await flushMacrotask();
+    expect(state.pageRequests).toEqual([]);
   });
 });

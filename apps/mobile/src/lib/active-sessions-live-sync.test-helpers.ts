@@ -261,9 +261,11 @@ export function createQueryProbe(Probe: () => ReactNode, getClient: () => QueryC
 
 export function makeTestQueryClient(): QueryClient {
   const client = createKiloAppQueryClient();
+  const defaults = client.getDefaultOptions();
   client.setDefaultOptions({
-    queries: { retry: false, gcTime: Infinity },
-    mutations: { retry: false, gcTime: Infinity },
+    ...defaults,
+    queries: { ...defaults.queries, retry: false, gcTime: Infinity },
+    mutations: { ...defaults.mutations, retry: false, gcTime: Infinity },
   });
   return client;
 }

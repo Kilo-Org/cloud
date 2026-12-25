@@ -56,6 +56,7 @@ export type WorktreeReviewDestination = {
 
 const WORKTREE_REVIEW_UNVERIFIED_RETRY_DELAYS_MS = [1_000, 3_000];
 const WORKTREE_REVIEW_SESSION_STALE_TIME_MS = 30_000;
+const WORKTREE_REVIEW_SAVED_CAPTURE_STALE_TIME_MS = 5_000;
 const WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES = 6;
 
 type ConcurrencyLimiter = <T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
@@ -235,6 +236,28 @@ export function useWorktreeReview({
       mounted.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const flush = () => {
+      void store.flushPersistence();
+      queueMicrotask(() => {
+        void store.flushPersistence();
+      });
+    };
+    const flushIfHidden = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flushIfHidden);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flushIfHidden);
+      void store.flushPersistence();
+      queueMicrotask(() => {
+        void store.flushPersistence();
+      });
+    };
+  }, [store]);
 
   const sessions = useQuery({
     ...trpc.cliSessionsV2.list.queryOptions(
@@ -250,6 +273,7 @@ export function useWorktreeReview({
     enabled: enabled && Boolean(scope),
     staleTime: WORKTREE_REVIEW_SESSION_STALE_TIME_MS,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
   const authoritativeSessions = sessions.isError ? [] : (sessions.data?.cliSessions ?? []);
@@ -322,10 +346,10 @@ export function useWorktreeReview({
               { requireCapture: false }
             ),
             enabled: true,
-            staleTime: 0,
-            refetchOnMount: 'always' as const,
-            refetchOnWindowFocus: true,
-            refetchOnReconnect: true,
+            staleTime: WORKTREE_REVIEW_SAVED_CAPTURE_STALE_TIME_MS,
+            refetchOnMount: true,
+            refetchOnWindowFocus: isOpen,
+            refetchOnReconnect: isOpen,
             retry: false,
           },
         ]
@@ -926,7 +950,15 @@ export function useWorktreeReview({
     visible: Boolean(scope && (draft?.comments.length ?? 0) > 0),
     open: isOpen,
     setOpen(open: boolean) {
-      if (open && key !== null) void sessions.refetch();
+      if (open && key !== null) {
+        void sessions.refetch();
+        const now = Date.now();
+        for (const query of savedCaptures) {
+          if (now - query.dataUpdatedAt >= WORKTREE_REVIEW_SAVED_CAPTURE_STALE_TIME_MS) {
+            void query.refetch();
+          }
+        }
+      }
       setOpenKey(open ? key : null);
     },
     setDestination(destination: string) {

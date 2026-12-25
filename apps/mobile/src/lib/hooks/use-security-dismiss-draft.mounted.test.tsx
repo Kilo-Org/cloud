@@ -28,7 +28,19 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
+  listOldestKeys: vi.fn(
+    async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
+  ),
+  listBlankStringCandidates: vi.fn(
+    async (
+      _scope: string,
+      _after: { k: string; updatedAt: number } | null,
+      _limit: number
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  ),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -75,11 +87,42 @@ beforeEach(() => {
   kvMock.removeItem.mockImplementation(async (scope, k) => {
     kvStore.delete(storageKey(scope, k));
   });
-  kvMock.listEntries.mockImplementation(async scope =>
+  kvMock.removeItems.mockImplementation(async (scope, keys) => {
+    for (const key of keys) {
+      kvStore.delete(storageKey(scope, key));
+    }
+  });
+  const rowsForScope = (scope: string) =>
     [...kvStore.values()]
       .filter(entry => entry.scope === scope)
-      .toSorted((a, b) => a.updatedAt - b.updatedAt)
+      .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
+  kvMock.listEntries.mockImplementation(async scope =>
+    rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
+  kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
+    rowsForScope(scope)
+      .slice(0, limit)
       .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
+    rowsForScope(scope)
+      .filter(entry => {
+        try {
+          const parsed: unknown = JSON.parse(entry.v);
+          return typeof parsed === 'string' && !/[!-~]/.test(parsed);
+        } catch {
+          return false;
+        }
+      })
+      .filter(
+        entry =>
+          after === null ||
+          entry.updatedAt > after.updatedAt ||
+          (entry.updatedAt === after.updatedAt && entry.k > after.k)
+      )
+      .slice(0, limit)
+      .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
   );
 });
 
@@ -141,8 +184,10 @@ describe('listSecurityDismissFailures', () => {
 type HookResult = ReturnType<typeof useSecurityDismissDraft>;
 
 let latest: HookResult | undefined = undefined;
+let probeRenderCount = 0;
 
 function Probe({ scope, findingId }: Readonly<{ scope: string; findingId: string }>) {
+  probeRenderCount += 1;
   const result = useSecurityDismissDraft(scope, findingId);
   useEffect(() => {
     latest = result;
@@ -295,6 +340,72 @@ describe('useSecurityDismissDraft remount', () => {
     await waitForHydrated();
 
     expect(latest?.draft).toBeNull();
+  });
+});
+
+describe('useSecurityDismissDraft save', () => {
+  it('saves the draft without re-rendering once hydrated', async () => {
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await waitForHydrated();
+
+    probeRenderCount = 0;
+    act(() => {
+      latest?.save({
+        reason: 'not_used',
+        comment: 'typed note',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      });
+    });
+
+    expect(probeRenderCount).toBe(0);
+
+    await flushDraft('u1', 'security-dismiss:personal:f1');
+    act(() => {
+      holder.current?.unmount();
+    });
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await waitForHydrated();
+
+    expect(latest?.draft?.comment).toBe('typed note');
+  });
+
+  it('hydrates and supersedes a pending read when saved before hydration settles', async () => {
+    const pendingRead = deferred<string | null>();
+    kvMock.getItem.mockImplementation(() => pendingRead.promise);
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    expect(latest?.hydrated).toBe(false);
+
+    act(() => {
+      latest?.save({
+        reason: 'not_used',
+        comment: 'typed over pending read',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      });
+    });
+    expect(latest?.draft?.comment).toBe('typed over pending read');
+    expect(latest?.hydrated).toBe(true);
+
+    await settleDeferred(pendingRead, storedDraft('stale stored read'));
+    expect(latest?.draft?.comment).toBe('typed over pending read');
+    expect(latest?.hydrated).toBe(true);
   });
 });
 

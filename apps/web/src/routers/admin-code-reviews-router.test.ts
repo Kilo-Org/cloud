@@ -1,4 +1,4 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -42,6 +42,54 @@ function timestamp(minutesFromDayStart: number): string {
 
 function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60 * 1000).toISOString();
+}
+
+type CapturedQuery = { text: string; params: unknown[] };
+
+function readCapturedQuery(call: unknown[]): CapturedQuery {
+  const first = call[0];
+  let text = '';
+  if (typeof first === 'string') {
+    text = first;
+  } else if (first && typeof first === 'object' && 'text' in first) {
+    text = (first as { text?: string }).text ?? '';
+  }
+
+  const second = call[1];
+  if (second !== undefined) return { text, params: second as unknown[] };
+  if (first && typeof first === 'object' && 'values' in first) {
+    return { text, params: (first as { values?: unknown[] }).values ?? [] };
+  }
+  return { text, params: [] };
+}
+
+type PlanNode = {
+  'Node Type'?: string;
+  'Relation Name'?: string;
+  Plans?: PlanNode[];
+};
+
+function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+    return nodes;
+  }
+  if (value === null || typeof value !== 'object') return nodes;
+  const record = value as Record<string, unknown>;
+  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+  for (const [key, child] of Object.entries(record)) {
+    if (key !== 'Node Type') collectPlanNodes(child, nodes);
+  }
+  return nodes;
+}
+
+function countRelationScans(nodes: PlanNode[], relation: string): number {
+  return nodes.filter(
+    node =>
+      node['Relation Name'] === relation &&
+      typeof node['Node Type'] === 'string' &&
+      node['Node Type'].includes('Scan')
+  ).length;
 }
 
 describe('adminCodeReviewsRouter', () => {
@@ -1072,7 +1120,7 @@ describe('adminCodeReviewsRouter', () => {
 
       const { oldestPendingAgeSeconds: expectedOldestAge, ...expectedQueueHealth } = queueHealth;
       const { oldestPendingAgeSeconds: actualOldestAge, ...actualQueueHealth } =
-        dashboard.queueHealth;
+        dashboard.queueHealth!;
       expect(actualQueueHealth).toEqual(expectedQueueHealth);
       // Both procedures evaluate now() during separate concurrent queries, so
       // allow for scheduling jitter under CI load.
@@ -1105,6 +1153,32 @@ describe('adminCodeReviewsRouter', () => {
         sortRows(segmentation.topOrgs, row => row.orgId)
       );
     }
+  });
+
+  it('supports queue health stats with scope-only inputs', async () => {
+    await insertWaitMetricRows();
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    const queueHealth = await caller.admin.codeReviews.getQueueHealthStats({
+      ownershipType: 'all',
+    });
+
+    expect(queueHealth.pendingReviewCount).toBe(2);
+  });
+
+  it('skips queue health aggregation when includeQueueHealth is false', async () => {
+    await insertWaitMetricRows();
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    const dashboard = await caller.admin.codeReviews.getDashboardStats({
+      ...filterInput(),
+      includeQueueHealth: false,
+    });
+    const defaultDashboard = await caller.admin.codeReviews.getDashboardStats(filterInput());
+
+    expect(dashboard.queueHealth).toBeNull();
+    expect(defaultDashboard.queueHealth?.pendingReviewCount).toBe(2);
+    expect(dashboard.overview).toEqual(defaultDashboard.overview);
   });
 
   it('returns empty dashboard stats for intervals without reviews', async () => {
@@ -1162,6 +1236,118 @@ describe('adminCodeReviewsRouter', () => {
     await expect(regularCaller.admin.codeReviews.getDashboardStats(filterInput())).rejects.toThrow(
       'Admin access required'
     );
+  });
+
+  it('answers error analysis in a single query that scans failed reviews once per mode', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'failed',
+          createdAt: timestamp(600),
+          errorMessage: 'Timeout waiting for sandbox',
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    await db.insert(cloud_agent_code_review_attempts).values({
+      code_review_id: review.id,
+      attempt_number: 1,
+      status: 'failed',
+      error_message: 'Timeout waiting for sandbox',
+      created_at: timestamp(601),
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const querySpy = jest.spyOn(pool, 'query');
+      let categories: { category: string; count: number }[] = [];
+      let queries: CapturedQuery[] = [];
+      try {
+        const errors = await caller.admin.codeReviews.getErrorAnalysis(
+          filterInput({ retryAccountingMode })
+        );
+        categories = errors.categories;
+        queries = (querySpy.mock.calls as unknown as unknown[][])
+          .map(readCapturedQuery)
+          .filter(query => query.text.includes('cloud_agent_code_reviews'));
+      } finally {
+        querySpy.mockRestore();
+      }
+
+      expect(categories).toEqual([expect.objectContaining({ category: 'Timeout', count: 1 })]);
+      expect(queries).toHaveLength(1);
+
+      const query = queries[0];
+      expect(query.text).toMatch(/WITH grouped AS MATERIALIZED/i);
+
+      const { rows } = await pool.query({
+        text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+        values: query.params,
+      });
+      const raw = (rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const nodes = collectPlanNodes(parsed);
+
+      expect(countRelationScans(nodes, 'cloud_agent_code_reviews')).toBe(1);
+      expect(countRelationScans(nodes, 'cloud_agent_code_review_attempts')).toBe(
+        retryAccountingMode === 'all_attempts' ? 1 : 0
+      );
+    }
+  });
+
+  it('rolls up categories across all failed rows and deterministically orders the top 50 details', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const messages = [
+      'JSON parse failed for response',
+      'Timeout waiting for sandbox',
+      ...Array.from(
+        { length: 52 },
+        (_, index) => `ZZZ unrelated failure ${String(index).padStart(2, '0')}`
+      ),
+    ];
+
+    const insertedReviews = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        messages.map((errorMessage, index) =>
+          reviewValues({
+            owner,
+            status: 'failed',
+            createdAt: timestamp(600 + index),
+            errorMessage,
+          })
+        )
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    await db.insert(cloud_agent_code_review_attempts).values(
+      messages.map((errorMessage, index) => ({
+        code_review_id: insertedReviews[index].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: errorMessage,
+        created_at: timestamp(600 + index),
+      }))
+    );
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const expectedDetails = [...messages].sort().slice(0, 50);
+
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const errors = await caller.admin.codeReviews.getErrorAnalysis(
+        filterInput({ retryAccountingMode })
+      );
+
+      expect(errors.details).toHaveLength(50);
+      expect(errors.details.map(detail => detail.errorType)).toEqual(expectedDetails);
+      expect(errors.categories.map(category => [category.category, category.count])).toEqual([
+        ['Other', 52],
+        ['Parse Error', 1],
+        ['Timeout', 1],
+      ]);
+    }
   });
 
   it('bounds dashboard error details to the top 50 distinct messages', async () => {

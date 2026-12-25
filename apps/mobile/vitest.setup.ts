@@ -101,6 +101,7 @@ vi.mock('@/components/keyboard-motion-provider', () => ({
   KeyboardMotionProvider: 'KeyboardMotionProvider',
   useKeyboardMotionProgress: () => ({ value: 0 }),
   useKeyboardMotionHeight: () => ({ value: 0 }),
+  useKeyboardMotionTransition: () => undefined,
 }));
 
 // `KeyboardFollowPane` reads the keyboard's shared values and reanimated's

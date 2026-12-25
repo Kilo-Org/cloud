@@ -5,7 +5,12 @@ import {
   MIRROR_SYNC_MIN_INTERVAL_MS,
   syncArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror-sync';
-import { registerArtifactsProviderDomain } from '@/lib/artifacts/artifact-provider-native';
+import {
+  registerArtifactsProviderDomain,
+  setArtifactsProviderLock,
+  setArtifactsProviderVisible,
+} from '@/lib/artifacts/artifact-provider-native';
+import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -191,7 +196,52 @@ function useArtifactMirrorSync(): void {
   }, [launchSettled, scope, authEpoch]);
 }
 
+/**
+ * Mirrors Biometric App Lock to the platform provider (Android DocumentsProvider
+ * and iOS File Provider extension). Both can be queried while no JavaScript is
+ * running, so native keeps the background window; this mount only reports
+ * whether the launch is unlocked and, once the preference has settled, the
+ * lock's switch and interval.
+ *
+ * Lock terms are not pushed while the preference is still loading: the default
+ * `enabled` is false there, and sending it would overwrite a persisted enabled
+ * lock before its read completes.
+ *
+ * Visibility is pushed on every status edge and again on every foreground
+ * regain. Native reconciles its background window when the app returns to the
+ * foreground without deciding visibility itself, so re-pushing refreshes the
+ * file browser even when the status stays `unlocked`.
+ */
+function useArtifactProviderLock(): void {
+  const { status, enabled } = useAppUnlock();
+  const decided = status !== 'preference-loading';
+  const [foreground, setForeground] = useState(0);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        setForeground(version => version + 1);
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    setArtifactsProviderVisible(status === 'unlocked');
+  }, [status, foreground]);
+
+  useEffect(() => {
+    if (!decided) {
+      return;
+    }
+    setArtifactsProviderLock(enabled, BACKGROUND_LOCK_MS);
+  }, [decided, enabled]);
+}
+
 export function ArtifactMirrorSyncMount(): null {
   useArtifactMirrorSync();
+  useArtifactProviderLock();
   return null;
 }

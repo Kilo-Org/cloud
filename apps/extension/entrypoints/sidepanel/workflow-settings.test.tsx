@@ -255,6 +255,41 @@ describe('workflow settings', () => {
     expect(store.get(settingsDialogOpenAtom)).toBe(false);
   });
 
+  it('binds the run request to the active conversation', async () => {
+    mockUseAgentWorkflows.mockReturnValue({
+      ...emptyResult,
+      workflows: [approvedWorkflow],
+    });
+    mockLoadWorkflowSettings.mockResolvedValue({
+      ...DEFAULT_WORKFLOW_SETTINGS,
+      allowWorkflowsInSafeMode: true,
+    });
+    setActiveConversation(store, 'safe', 'conversation-9');
+    store.set(runningConversationIdsAtom, []);
+    store.set(settingsDialogOpenAtom, true);
+
+    const { getByLabelText } = render(createElement(WorkflowSettings), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      const button = getByLabelText('Run workflow "Order pizza"');
+      if (button instanceof HTMLButtonElement) {
+        expect(button.disabled).toBe(false);
+      }
+    });
+
+    const runButton = getByLabelText('Run workflow "Order pizza"');
+    if (runButton instanceof HTMLButtonElement) {
+      runButton.click();
+    }
+
+    expect(store.get(workflowRunRequestAtom)).toStrictEqual({
+      conversationId: 'conversation-9',
+      workflowId: 'wf-1',
+    });
+  });
+
   it('sets the toggle on click and persists the change', async () => {
     mockUseAgentWorkflows.mockReturnValue(emptyResult);
     mockLoadWorkflowSettings.mockResolvedValue({

@@ -4,6 +4,7 @@ import {
   NOTIFICATION_PREFERENCE_DEFAULTS,
   NotificationPreferenceUpdateSchema,
 } from '@kilocode/notifications';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -195,6 +196,7 @@ import {
   getCreditBlocks,
   computeExpiringCreditGroups,
   creditGrantReasonOf,
+  deductionOf,
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
@@ -215,7 +217,7 @@ import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation
 import { legacyDeliveryTokenCleanupCtes, revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
-import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
+import { lockPushToken, withVerifiedForeignTakeover } from '@/lib/delivery-registration-owners';
 import { canonicalizeApnsDeviceToken, isApnsDeviceToken } from '@/lib/apns-device-token';
 import {
   canonicalizeStoredActivityTokens,
@@ -226,6 +228,7 @@ import {
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
+const CREDIT_DEDUCTION_HISTORY_PAGE_SIZE = 25;
 const CREDIT_GRANT_HISTORY_LIMIT = 100;
 /** The description a Stripe automatic top-up writes on its own grant row. */
 const AUTO_TOP_UP_DESCRIPTION = 'Auto top-up via stripe';
@@ -475,6 +478,54 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+});
+
+/**
+ * Normalize a cursor timestamp to ISO 8601 without losing precision.
+ *
+ * A cursor carries either an ISO timestamp a client echoed back or the raw
+ * PostgreSQL `timestamptz` text (`2026-03-16 15:21:40.957123+00`) the last row
+ * came from. PostgreSQL casts accept only a bounded timestamp grammar, so
+ * validate after normalizing while preserving fractional seconds and offset.
+ */
+function normalizeCursorTimestamp(value: string): string {
+  const postgres = value.match(
+    /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)([+-])(\d{2})(?::?(\d{2}))?$/
+  );
+  if (!postgres) {
+    return value;
+  }
+  const [, date, time, sign, hours, minutes = '00'] = postgres;
+  return `${date}T${time}${sign}${hours}:${minutes}`;
+}
+
+function isPostgresSupportedOffset(value: string): boolean {
+  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
+  if (!match) return true;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? '0');
+  return hours < 15 || (hours === 15 && minutes <= 59);
+}
+
+const CreditDeductionHistoryCursorSchema = z.object({
+  createdAt: z
+    .string()
+    .min(1)
+    .max(64)
+    .transform(normalizeCursorTimestamp)
+    .pipe(z.iso.datetime({ offset: true }))
+    .refine(isPostgresSupportedOffset, 'Cursor timestamp offset must be within ±15:59'),
+  id: z.guid(),
+});
+
+const CreditDeductionHistoryInputSchema = z.object({
+  cursor: CreditDeductionHistoryCursorSchema.optional(),
+});
+
+const CreditDeductionHistoryOutputSchema = z.object({
+  deductions: z.array(CreditDeductionSchema),
+  hasMore: z.boolean(),
+  nextCursor: CreditDeductionHistoryCursorSchema.nullable(),
 });
 
 const ExpiringCreditGroupSchema = z.object({
@@ -1088,6 +1139,21 @@ function refuseDelegatedPushAccess(ctx: {
     });
   }
 }
+
+/** Personal account data and actions: a credential bound to an organization is refused. */
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
+const DELIVERY_TOKEN_MAX_LENGTH = 1024;
+const DELIVERY_SESSION_ID_MAX_LENGTH = 200;
+/** Newest registrations kept per account; the oldest rows past the cap are removed. */
+const MAX_PUSH_TOKENS_PER_USER = 50;
+const MAX_ACTIVITY_TOKENS_PER_USER = 200;
+
+const deliveryTokenField = z.string().min(1).max(DELIVERY_TOKEN_MAX_LENGTH);
+
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
@@ -1106,7 +1172,7 @@ export const userRouter = createTRPCRouter({
    * every screen reads on boot and would otherwise carry fields only one form
    * needs.
    */
-  getProfileLinks: baseProcedure
+  getProfileLinks: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ linkedinUrl: z.string().nullable(), githubUrl: z.string().nullable() }))
     .query(async ({ ctx }) => {
@@ -1127,7 +1193,7 @@ export const userRouter = createTRPCRouter({
   // this reads the primary DB rather than a replica that may lag the first
   // request. The lookup is an indexed `LIMIT 1` on
   // `idx_kilo_user_id_created_at2`, so a cold-boot call is cheap.
-  hasGatewayUsage: baseProcedure
+  hasGatewayUsage: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ hasUsage: z.boolean() }))
     .query(async ({ ctx }) => {
@@ -1138,7 +1204,7 @@ export const userRouter = createTRPCRouter({
       return { hasUsage: row !== undefined };
     }),
 
-  getAuthProviders: baseProcedure
+  getAuthProviders: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
       const providers = await getUserAuthProviders(ctx.user.id);
@@ -1156,7 +1222,7 @@ export const userRouter = createTRPCRouter({
 
   // ─── Passkeys ───────────────────────────────────────────────────────
 
-  getPasskeys: baseProcedure
+  getPasskeys: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
       const passkeys = await listPasskeysForUser(ctx.user.id);
@@ -1188,7 +1254,7 @@ export const userRouter = createTRPCRouter({
       });
     }),
 
-  renamePasskey: baseProcedure
+  renamePasskey: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
@@ -1232,7 +1298,7 @@ export const userRouter = createTRPCRouter({
       )
     ),
 
-  deletePasskey: baseProcedure
+  deletePasskey: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
@@ -1413,11 +1479,14 @@ export const userRouter = createTRPCRouter({
                 message: 'Only an organization owner or admin can connect shared services.',
               });
             }
-          } else if (input.chatGptScope === 'shared_services') {
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: 'A shared-services connection needs an organization.',
-            });
+          } else {
+            assertSignedOrganizationScope(ctx, undefined);
+            if (input.chatGptScope === 'shared_services') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'A shared-services connection needs an organization.',
+              });
+            }
           }
 
           const { binding } = await signInMethodChangeBinding(ctx, 'link', input.provider);
@@ -1498,7 +1567,7 @@ export const userRouter = createTRPCRouter({
       )
     ),
 
-  unlinkAuthProvider: baseProcedure
+  unlinkAuthProvider: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(UnlinkAuthProviderInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1557,7 +1626,7 @@ export const userRouter = createTRPCRouter({
 
   // Emails a one-time code that authorizes one link or unlink from this
   // browser session. The code goes to the account's primary email address.
-  requestSignInMethodChangeCode: baseProcedure
+  requestSignInMethodChangeCode: personalProcedure
     .input(RequestSignInMethodChangeCodeInputSchema)
     .mutation(async ({ ctx, input }) => {
       if (input.change === 'link' && !isAccountLinkingProvider(input.provider)) {
@@ -1606,8 +1675,7 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
-  resetAPIKey: baseProcedure.mutation(async ({ ctx }) => {
-    assertSignedOrganizationScope(ctx, undefined);
+  resetAPIKey: personalProcedure.mutation(async ({ ctx }) => {
     const attempt: AuthAuditAttempt = {
       action: 'auth.api_key.reset',
       userId: ctx.user.id,
@@ -1662,13 +1730,10 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  signOutBrowserSessions: baseProcedure
+  signOutBrowserSessions: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ attemptId: z.uuid().optional() }).optional())
     .mutation(async ({ ctx, input }) => {
-      // Signing out every browser is an account-wide action: an organization-scoped credential
-      // must never revoke the user's personal or cross-organization browser sessions.
-      assertSignedOrganizationScope(ctx, undefined);
       const revocation = await auditAuthProcedure(
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
@@ -1726,11 +1791,10 @@ export const userRouter = createTRPCRouter({
 
   // ─── Device Sessions ────────────────────────────────────────────────
 
-  listDeviceSessions: baseProcedure
+  listDeviceSessions: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .input(z.object({ expectedUserId: ExpectedDeviceSessionAccountSchema }).optional())
     .query(async ({ ctx, input }) => {
-      assertSignedOrganizationScope(ctx, undefined);
       assertDeviceSessionAccount(ctx, input?.expectedUserId);
       const rows = await db
         .select({
@@ -1782,7 +1846,7 @@ export const userRouter = createTRPCRouter({
       return sessions;
     }),
 
-  revokeDeviceSessionById: baseProcedure
+  revokeDeviceSessionById: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
@@ -1791,7 +1855,6 @@ export const userRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertSignedOrganizationScope(ctx, undefined);
       assertDeviceSessionAccount(ctx, input.expectedUserId);
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
       // Only the call that revoked a live session reports it.
@@ -1809,6 +1872,7 @@ export const userRouter = createTRPCRouter({
       return successResult({ revoked: revoked !== null });
     }),
 
+  // Ends only the caller's own session, so every credential may sign itself out.
   revokeCurrentDeviceSession: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .mutation(async ({ ctx }) => {
@@ -1820,7 +1884,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  getCreditBlocks: baseProcedure
+  getCreditBlocks: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditBlocksInputSchema)
     .output(GetCreditBlocksOutputSchema)
@@ -1876,7 +1940,143 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
-  getCreditSummary: baseProcedure
+  getCreditDeductionHistory: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(CreditDeductionHistoryInputSchema)
+    .output(CreditDeductionHistoryOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const cursorCondition = input.cursor
+        ? sql`(${credit_transactions.created_at}, ${credit_transactions.id}) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`
+        : undefined;
+      const rows = await db
+        .select({
+          id: credit_transactions.id,
+          created_at: credit_transactions.created_at,
+          description: credit_transactions.description,
+          credit_category: credit_transactions.credit_category,
+          amount_microdollars: credit_transactions.amount_microdollars,
+          original_transaction_id: credit_transactions.original_transaction_id,
+          // Timestamps are read through the text conversion so the keyset
+          // cursor keeps PostgreSQL's microsecond precision; the mapped
+          // column above stays the display value the credit blocks return.
+          cursor_created_at: sql<string>`to_char(${credit_transactions.created_at} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        })
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.kilo_user_id, ctx.user.id),
+            isNull(credit_transactions.organization_id),
+            sql`${credit_transactions.amount_microdollars} < 0`,
+            ...(cursorCondition ? [cursorCondition] : [])
+          )
+        )
+        .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+        .limit(CREDIT_DEDUCTION_HISTORY_PAGE_SIZE + 1);
+
+      const hasMore = rows.length > CREDIT_DEDUCTION_HISTORY_PAGE_SIZE;
+      const pageRows = rows.slice(0, CREDIT_DEDUCTION_HISTORY_PAGE_SIZE);
+
+      // Source grants are enriched only for the current page's rows. The owner
+      // predicates keep a stray link from ever reading another account's grant.
+      const sourceIds = new Set<string>();
+      for (const row of pageRows) {
+        if (row.original_transaction_id) sourceIds.add(row.original_transaction_id);
+      }
+      const sourceById = new Map<
+        string,
+        {
+          id: string;
+          created_at: string;
+          description: string | null;
+          credit_category: string | null;
+          amount_microdollars: number;
+          is_free: boolean;
+          credit_source: string | null;
+        }
+      >();
+      if (sourceIds.size > 0) {
+        const sourceRows = await db
+          .select({
+            id: credit_transactions.id,
+            created_at: credit_transactions.created_at,
+            description: credit_transactions.description,
+            credit_category: credit_transactions.credit_category,
+            amount_microdollars: credit_transactions.amount_microdollars,
+            is_free: credit_transactions.is_free,
+            credit_source: credit_transactions.credit_source,
+          })
+          .from(credit_transactions)
+          .where(
+            and(
+              eq(credit_transactions.kilo_user_id, ctx.user.id),
+              isNull(credit_transactions.organization_id),
+              inArray(credit_transactions.id, [...sourceIds])
+            )
+          );
+        for (const row of sourceRows) sourceById.set(row.id, row);
+      }
+
+      const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
+        ctx.user.id,
+        pageRows
+      );
+      const lookupPromoCategory =
+        sourceById.size > 0 ? createPromoCreditCategoryDisplayLookup() : undefined;
+
+      const rawDeductions: RawDeduction[] = await Promise.all(
+        pageRows.map(async tx => {
+          const source = tx.original_transaction_id
+            ? sourceById.get(tx.original_transaction_id)
+            : undefined;
+          const expiry: RawDeduction['expiry'] =
+            tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
+              ? 'expired'
+              : tx.credit_category === 'orb_credit_voided'
+                ? 'voided'
+                : null;
+          const { reason, planName } = deductionOf(
+            tx.credit_category,
+            codingPlanNamesBySubscription
+          );
+          return {
+            id: tx.id,
+            date: tx.created_at,
+            description: tx.description ?? tx.credit_category ?? 'Credit deduction',
+            credit_category: tx.credit_category,
+            amount_mUsd: tx.amount_microdollars,
+            expiry,
+            reason,
+            planName,
+            purchase:
+              source && source.amount_microdollars > 0
+                ? {
+                    id: source.id,
+                    date: source.created_at,
+                    description: source.description ?? source.credit_category ?? 'Credit grant',
+                    amount_mUsd: source.amount_microdollars,
+                    is_free: source.is_free,
+                    credit_source: source.credit_source ?? null,
+                    kind: await creditGrantReasonOf(
+                      source.credit_category ?? null,
+                      lookupPromoCategory
+                    ),
+                  }
+                : null,
+          };
+        })
+      );
+
+      const deductions = await enrichDeductionsWithInstanceNames(ctx.user.id, rawDeductions);
+      const lastRow = pageRows.at(-1);
+      return {
+        deductions,
+        hasMore,
+        nextCursor:
+          hasMore && lastRow ? { createdAt: lastRow.cursor_created_at, id: lastRow.id } : null,
+      };
+    }),
+
+  getCreditSummary: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditSummaryInputSchema)
     .output(GetCreditSummaryOutputSchema)
@@ -1895,7 +2095,7 @@ export const userRouter = createTRPCRouter({
   // The positive free rows a purchase history cannot list: its predicate
   // requires `is_free = false`, so a balance funded by a welcome grant or a
   // referral bonus has a row here instead.
-  getCreditGrantHistory: baseProcedure
+  getCreditGrantHistory: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({}))
     .output(CreditGrantHistoryOutputSchema)
@@ -1941,12 +2141,9 @@ export const userRouter = createTRPCRouter({
     .input(CreditPurchaseHistoryInputSchema)
     .output(CreditPurchaseHistoryOutputSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, [
-          'owner',
-          'admin',
-          'billing_manager',
-        ]);
+        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
       }
       const transactions = await db
         .select({
@@ -1991,12 +2188,9 @@ export const userRouter = createTRPCRouter({
     .input(CreditPurchaseTransactionInputSchema)
     .output(CreditPurchaseConfirmationOutputSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, [
-          'owner',
-          'admin',
-          'billing_manager',
-        ]);
+        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
       }
       const transaction = await db.query.credit_transactions.findFirst({
         where: and(
@@ -2030,12 +2224,9 @@ export const userRouter = createTRPCRouter({
     .input(CreditPurchaseTransactionInputSchema)
     .output(CreditPurchaseReceiptOutputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, [
-          'owner',
-          'admin',
-          'billing_manager',
-        ]);
+        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
       }
       const transaction = await db.query.credit_transactions.findFirst({
         where: and(
@@ -2060,7 +2251,7 @@ export const userRouter = createTRPCRouter({
    * cursor-paginated Stripe invoice page the web `/invoices` page reads, scoped
    * to the caller's own customer instead of an organization's.
    */
-  invoicesPage: baseProcedure
+  invoicesPage: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(PersonalInvoicesPageInputSchema)
     .query(async ({ ctx, input }) => {
@@ -2078,7 +2269,7 @@ export const userRouter = createTRPCRouter({
       );
     }),
 
-  getBalance: baseProcedure
+  getBalance: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx }) => {
@@ -2091,6 +2282,7 @@ export const userRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.string().uuid().optional() }))
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -2098,7 +2290,7 @@ export const userRouter = createTRPCRouter({
       return { balance, isDepleted: balance <= 0 };
     }),
 
-  toggleAutoTopUp: baseProcedure
+  toggleAutoTopUp: personalProcedure
     .input(
       z.object({
         currentEnabled: z.boolean(),
@@ -2197,7 +2389,7 @@ export const userRouter = createTRPCRouter({
       }
     }),
 
-  changeAutoTopUpPaymentMethod: baseProcedure
+  changeAutoTopUpPaymentMethod: personalProcedure
     .input(z.object({ amountCents: z.number().optional() }).optional())
     .mutation(async ({ ctx, input }) => {
       const amountCents = input?.amountCents ?? 5000;
@@ -2233,7 +2425,7 @@ export const userRouter = createTRPCRouter({
       return { redirectUrl };
     }),
 
-  getAutoTopUpPaymentMethod: baseProcedure.query(async ({ ctx }) => {
+  getAutoTopUpPaymentMethod: personalProcedure.query(async ({ ctx }) => {
     const config = await db.query.auto_top_up_configs.findFirst({
       columns: { stripe_payment_method_id: true, amount_cents: true },
       where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
@@ -2248,7 +2440,7 @@ export const userRouter = createTRPCRouter({
     };
   }),
 
-  updateAutoTopUpAmount: baseProcedure
+  updateAutoTopUpAmount: personalProcedure
     .input(z.object({ amountCents: AutoTopUpAmountCentsSchema }))
     .mutation(async ({ ctx, input }) => {
       await db
@@ -2258,7 +2450,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  removeAutoTopUpPaymentMethod: baseProcedure.mutation(async ({ ctx }) => {
+  removeAutoTopUpPaymentMethod: personalProcedure.mutation(async ({ ctx }) => {
     const config = await db.query.auto_top_up_configs.findFirst({
       columns: { stripe_payment_method_id: true },
       where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
@@ -2276,7 +2468,7 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  markWelcomeFormCompleted: baseProcedure.mutation(async ({ ctx }) => {
+  markWelcomeFormCompleted: personalProcedure.mutation(async ({ ctx }) => {
     await db
       .update(kilocode_users)
       .set({ completed_welcome_form: true })
@@ -2284,7 +2476,7 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  submitCustomerSource: baseProcedure
+  submitCustomerSource: personalProcedure
     .input(z.object({ source: z.string().trim().min(1).max(1000) }))
     .mutation(async ({ ctx, input }) => {
       await db
@@ -2294,7 +2486,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  skipCustomerSource: baseProcedure.mutation(async ({ ctx }) => {
+  skipCustomerSource: personalProcedure.mutation(async ({ ctx }) => {
     await db
       .update(kilocode_users)
       .set({ customer_source: '' })
@@ -2302,7 +2494,7 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  updateProfile: baseProcedure
+  updateProfile: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
@@ -2357,7 +2549,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  uploadAvatar: baseProcedure
+  uploadAvatar: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
@@ -2430,7 +2622,7 @@ export const userRouter = createTRPCRouter({
       return successResult({ image_url: imageUrl });
     }),
 
-  removeAvatar: baseProcedure
+  removeAvatar: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .mutation(async ({ ctx }) => {
       await db.transaction(async tx => {
@@ -2461,7 +2653,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  getDiscordGuildStatus: baseProcedure.query(async ({ ctx }) => {
+  getDiscordGuildStatus: personalProcedure.query(async ({ ctx }) => {
     const discordProvider = await db.query.user_auth_provider.findFirst({
       where: and(
         eq(user_auth_provider.kilo_user_id, ctx.user.id),
@@ -2484,7 +2676,7 @@ export const userRouter = createTRPCRouter({
     });
   }),
 
-  verifyDiscordGuildMembership: baseProcedure.mutation(async ({ ctx }) => {
+  verifyDiscordGuildMembership: personalProcedure.mutation(async ({ ctx }) => {
     const discordProvider = await db.query.user_auth_provider.findFirst({
       where: and(
         eq(user_auth_provider.kilo_user_id, ctx.user.id),
@@ -2520,7 +2712,7 @@ export const userRouter = createTRPCRouter({
     return successResult({ is_member: isMember });
   }),
 
-  requestAccountDeletionChallenge: baseProcedure
+  requestAccountDeletionChallenge: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .output(z.object({ challengeId: z.uuid(), devCode: z.string().optional() }))
     .mutation(async ({ ctx }) => {
@@ -2581,7 +2773,7 @@ export const userRouter = createTRPCRouter({
       });
     }),
 
-  requestAccountDeletion: baseProcedure
+  requestAccountDeletion: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ challengeId: z.uuid(), code: z.string().min(1) }).optional())
     .mutation(async ({ ctx, input }) => {
@@ -2688,11 +2880,11 @@ export const userRouter = createTRPCRouter({
 
   // ─── Push Notification Tokens ──────────────────────────────────────
 
-  registerPushToken: baseProcedure
+  registerPushToken: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
-        token: z.string().min(1),
+        token: deliveryTokenField,
         platform: z.enum(['ios', 'android']),
         appVersion: z.string().max(64).optional(),
         // Old clients omit `locale`; null means English. Remove the optional
@@ -2709,67 +2901,85 @@ export const userRouter = createTRPCRouter({
       // of this device), decided inside the token lock below; a legacy bearer
       // never takes over another account's push token.
       const utsSid = deliveryGrantSid(ctx);
-      const registered = await db.transaction(async tx => {
-        await lockPushToken(tx, input.token);
-        const ended =
-          utsSid === null
-            ? []
-            : await foreignRegistrationsToTakeOver(
-                await tx
-                  .select({
-                    id: user_push_tokens.id,
-                    userId: user_push_tokens.user_id,
-                    utsSid: user_push_tokens.uts_sid,
-                    updatedAt: user_push_tokens.updated_at,
-                  })
-                  .from(user_push_tokens)
-                  .where(
-                    and(
-                      eq(user_push_tokens.token, input.token),
-                      ne(user_push_tokens.user_id, ctx.user.id)
-                    )
-                  ),
-                'Push token'
-              );
-        return tx
-          .insert(user_push_tokens)
-          .values({
-            user_id: ctx.user.id,
-            token: input.token,
-            platform: input.platform,
-            app_version: input.appVersion ?? null,
-            locale: input.locale ?? null,
-            uts_sid: utsSid,
-          })
-          .onConflictDoUpdate({
-            target: [user_push_tokens.token],
-            set: {
+      const registered = await withVerifiedForeignTakeover(
+        {
+          utsSid,
+          what: 'Push token',
+          lock: tx => lockPushToken(tx, input.token),
+          readForeign: tx =>
+            tx
+              .select({
+                id: user_push_tokens.id,
+                userId: user_push_tokens.user_id,
+                utsSid: user_push_tokens.uts_sid,
+                updatedAt: user_push_tokens.updated_at,
+              })
+              .from(user_push_tokens)
+              .where(
+                and(
+                  eq(user_push_tokens.token, input.token),
+                  ne(user_push_tokens.user_id, ctx.user.id)
+                )
+              ),
+        },
+        async (tx, ended) => {
+          const written = await tx
+            .insert(user_push_tokens)
+            .values({
               user_id: ctx.user.id,
+              token: input.token,
               platform: input.platform,
               app_version: input.appVersion ?? null,
               locale: input.locale ?? null,
               uts_sid: utsSid,
-              updated_at: sql`now()`,
-            },
-            setWhere: or(
-              eq(user_push_tokens.user_id, ctx.user.id),
-              ...ended.map(row =>
-                and(
-                  eq(user_push_tokens.id, row.id),
-                  eq(user_push_tokens.user_id, row.userId),
-                  eq(user_push_tokens.updated_at, row.updatedAt),
-                  row.utsSid === null
-                    ? isNull(user_push_tokens.uts_sid)
-                    : eq(user_push_tokens.uts_sid, row.utsSid)
+            })
+            .onConflictDoUpdate({
+              target: [user_push_tokens.token],
+              set: {
+                user_id: ctx.user.id,
+                platform: input.platform,
+                app_version: input.appVersion ?? null,
+                locale: input.locale ?? null,
+                uts_sid: utsSid,
+                updated_at: sql`now()`,
+              },
+              setWhere: or(
+                eq(user_push_tokens.user_id, ctx.user.id),
+                ...ended.map(row =>
+                  and(
+                    eq(user_push_tokens.id, row.id),
+                    eq(user_push_tokens.user_id, row.userId),
+                    eq(user_push_tokens.updated_at, row.updatedAt),
+                    row.utsSid === null
+                      ? isNull(user_push_tokens.uts_sid)
+                      : eq(user_push_tokens.uts_sid, row.utsSid)
+                  )
                 )
+              ),
+            })
+            .returning({
+              id: user_push_tokens.id,
+              updatedAt: pushRegistrationVersionSql,
+            });
+          // A row another registration holds is skipped, so two registrations never wait on each
+          // other here; the next registration removes it.
+          await tx
+            .delete(user_push_tokens)
+            .where(
+              inArray(
+                user_push_tokens.id,
+                tx
+                  .select({ id: user_push_tokens.id })
+                  .from(user_push_tokens)
+                  .where(eq(user_push_tokens.user_id, ctx.user.id))
+                  .orderBy(desc(user_push_tokens.updated_at), desc(user_push_tokens.id))
+                  .offset(MAX_PUSH_TOKENS_PER_USER)
+                  .for('update', { skipLocked: true })
               )
-            ),
-          })
-          .returning({
-            id: user_push_tokens.id,
-            updatedAt: pushRegistrationVersionSql,
-          });
-      });
+            );
+          return written;
+        }
+      );
 
       const [registration] = registered;
       if (registration === undefined) {
@@ -2782,11 +2992,11 @@ export const userRouter = createTRPCRouter({
       return { success: true, registration };
     }),
 
-  unregisterPushToken: baseProcedure
+  unregisterPushToken: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
-        z.object({ token: z.string().min(1) }),
+        z.object({ token: deliveryTokenField }),
         z.object({ registration: registrationVersion }),
       ])
     )
@@ -2846,7 +3056,7 @@ export const userRouter = createTRPCRouter({
     .input(
       z
         .object({
-          token: z.string().min(1),
+          token: deliveryTokenField,
           kind: z.enum([
             'ios_push_to_start',
             'ios_activity',
@@ -2855,9 +3065,9 @@ export const userRouter = createTRPCRouter({
             'android_session_ongoing',
           ]),
           platform: z.enum(['ios', 'android']),
-          organizationId: z.string().min(1).nullable(),
+          organizationId: z.string().min(1).max(64).nullable(),
           /** The followed session; required for a session kind, rejected for every other kind. */
-          sessionId: z.string().min(1).optional(),
+          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
         })
         .refine(input => isSessionTokenKind(input.kind) === (input.sessionId !== undefined), {
           message: 'sessionId is required for a session card and rejected for every other kind',
@@ -2866,6 +3076,7 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       refuseDelegatedPushAccess(ctx);
+      assertSignedOrganizationScope(ctx, input.organizationId ?? undefined);
       const iosActivity = isIosActivityTokenKind(input.kind);
       if (iosActivity && !isApnsDeviceToken(input.token)) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid APNs device token' });
@@ -2904,131 +3115,150 @@ export const userRouter = createTRPCRouter({
       }
 
       const utsSid = deliveryGrantSid(ctx);
-      const { retiredTokens, registration } = await db.transaction(async tx => {
-        // Every registration of one token takes this lock before any row
-        // changes, and before the scope lock below, so an owner check across
-        // all of the token's sessions cannot race another first write.
-        await lockActivityToken(tx, token);
-        // A legacy bearer keeps reassigning another account's row to the caller
-        // until legacy retires. A UTS delivery grant crosses accounts only when
-        // every other account's row of this token, in any session, as read
-        // here inside the lock, was written by a grant UTS no longer answers
-        // live. It takes over only the row of its own (token, session); the
-        // old account's other rows stay its own, and are never sent to.
-        const ended =
-          utsSid === null
-            ? []
-            : await foreignRegistrationsToTakeOver(
-                await tx
-                  .select({
-                    id: user_activity_tokens.id,
-                    userId: user_activity_tokens.user_id,
-                    utsSid: user_activity_tokens.uts_sid,
-                    updatedAt: user_activity_tokens.updated_at,
-                  })
-                  .from(user_activity_tokens)
-                  .where(
-                    and(
-                      storedActivityTokenMatches(token),
-                      ne(user_activity_tokens.user_id, ctx.user.id)
-                    )
-                  ),
-                'Activity token'
-              );
-        await canonicalizeStoredActivityTokens(tx, token);
-        // Registration is a replace. An `ios_activity` token is the app adopting
-        // its Lock Screen card, and only one card may be live per (user,
-        // organization) scope. Retire the scope's previous live row in the same
-        // transaction as the insert, so two live rows cannot exist and the
-        // partial unique index cannot reject the replacement.
-        let supersededTokens: string[] = [];
-        if (input.kind === 'ios_activity') {
-          // Registration is a replace, so two concurrent registrations for one
-          // scope would both retire the same previous row and then both insert;
-          // the second collides on the partial unique index
-          // `UQ_user_activity_tokens_live_ios_activity` and its transaction
-          // rolls back instead of converging. Serialize the replace per scope
-          // with a transaction-scoped advisory lock, so the later registration
-          // sees and supersedes the earlier one's just-inserted row.
-          const scopeKey = activityTokenScopeLockKey(ctx.user.id, input.organizationId);
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${scopeKey}, 0))`);
+      const { retiredTokens, registration } = await withVerifiedForeignTakeover(
+        {
+          utsSid,
+          what: 'Activity token',
+          // Every registration of one token takes this lock before any row
+          // changes, and before the scope lock below, so an owner check across
+          // all of the token's sessions cannot race another first write.
+          lock: tx => lockActivityToken(tx, token),
+          // A legacy bearer keeps reassigning another account's row to the caller
+          // until legacy retires. A UTS delivery grant crosses accounts only when
+          // every other account's row of this token, in any session, as read
+          // here inside the lock, was written by a grant UTS no longer answers
+          // live. It takes over only the row of its own (token, session); the
+          // old account's other rows stay its own, and are never sent to.
+          readForeign: tx =>
+            tx
+              .select({
+                id: user_activity_tokens.id,
+                userId: user_activity_tokens.user_id,
+                utsSid: user_activity_tokens.uts_sid,
+                updatedAt: user_activity_tokens.updated_at,
+              })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  storedActivityTokenMatches(token),
+                  ne(user_activity_tokens.user_id, ctx.user.id)
+                )
+              ),
+        },
+        async (tx, ended) => {
+          await canonicalizeStoredActivityTokens(tx, token);
+          // Registration is a replace. An `ios_activity` token is the app adopting
+          // its Lock Screen card, and only one card may be live per (user,
+          // organization) scope. Retire the scope's previous live row in the same
+          // transaction as the insert, so two live rows cannot exist and the
+          // partial unique index cannot reject the replacement.
+          let supersededTokens: string[] = [];
+          if (input.kind === 'ios_activity') {
+            // Registration is a replace, so two concurrent registrations for one
+            // scope would both retire the same previous row and then both insert;
+            // the second collides on the partial unique index
+            // `UQ_user_activity_tokens_live_ios_activity` and its transaction
+            // rolls back instead of converging. Serialize the replace per scope
+            // with a transaction-scoped advisory lock, so the later registration
+            // sees and supersedes the earlier one's just-inserted row.
+            const scopeKey = activityTokenScopeLockKey(ctx.user.id, input.organizationId);
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${scopeKey}, 0))`);
 
-          const orgPredicate =
-            input.organizationId === null
-              ? isNull(user_activity_tokens.organization_id)
-              : eq(user_activity_tokens.organization_id, input.organizationId);
-          const superseded = await tx
-            .update(user_activity_tokens)
-            .set({ superseded_at: sql`now()` })
-            .where(
-              and(
-                eq(user_activity_tokens.user_id, ctx.user.id),
-                orgPredicate,
-                eq(user_activity_tokens.kind, 'ios_activity'),
-                isNull(user_activity_tokens.superseded_at),
-                storedActivityTokenDiffers(token)
+            const orgPredicate =
+              input.organizationId === null
+                ? isNull(user_activity_tokens.organization_id)
+                : eq(user_activity_tokens.organization_id, input.organizationId);
+            const superseded = await tx
+              .update(user_activity_tokens)
+              .set({ superseded_at: sql`now()` })
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  orgPredicate,
+                  eq(user_activity_tokens.kind, 'ios_activity'),
+                  isNull(user_activity_tokens.superseded_at),
+                  storedActivityTokenDiffers(token)
+                )
               )
-            )
-            // The retired tokens are what the notification below must end.
-            .returning({ token: user_activity_tokens.token });
-          supersededTokens = superseded.map(row => row.token);
-        }
+              // The retired tokens are what the notification below must end.
+              .returning({ token: user_activity_tokens.token });
+            supersededTokens = superseded.map(row => row.token);
+          }
 
-        const registered = await tx
-          .insert(user_activity_tokens)
-          .values({
-            user_id: ctx.user.id,
-            token,
-            kind: input.kind,
-            platform: input.platform,
-            organization_id: input.organizationId,
-            session_id: sessionId,
-            uts_sid: utsSid,
-          })
-          .onConflictDoUpdate({
-            target: [user_activity_tokens.token, user_activity_tokens.session_id],
-            set: {
+          const registered = await tx
+            .insert(user_activity_tokens)
+            .values({
               user_id: ctx.user.id,
-              uts_sid: utsSid,
+              token,
               kind: input.kind,
               platform: input.platform,
               organization_id: input.organizationId,
               session_id: sessionId,
-              // The app re-adopting its own card must not leave its row marked
-              // dead: a re-registration of the same token un-supersedes it.
-              superseded_at: null,
-              updated_at: sql`now()`,
-            },
-            ...(utsSid !== null && {
-              setWhere: or(
-                eq(user_activity_tokens.user_id, ctx.user.id),
-                ...ended.map(row =>
+              uts_sid: utsSid,
+            })
+            .onConflictDoUpdate({
+              target: [user_activity_tokens.token, user_activity_tokens.session_id],
+              set: {
+                user_id: ctx.user.id,
+                uts_sid: utsSid,
+                kind: input.kind,
+                platform: input.platform,
+                organization_id: input.organizationId,
+                session_id: sessionId,
+                // The app re-adopting its own card must not leave its row marked
+                // dead: a re-registration of the same token un-supersedes it.
+                superseded_at: null,
+                updated_at: sql`now()`,
+              },
+              ...(utsSid !== null && {
+                setWhere: or(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  ...ended.map(row =>
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.user_id, row.userId),
+                      eq(user_activity_tokens.updated_at, row.updatedAt),
+                      row.utsSid === null
+                        ? isNull(user_activity_tokens.uts_sid)
+                        : eq(user_activity_tokens.uts_sid, row.utsSid)
+                    )
+                  )
+                ),
+              }),
+            })
+            .returning({
+              id: user_activity_tokens.id,
+              updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+            });
+          const [written] = registered;
+          if (written === undefined) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Activity token is registered to another account.',
+            });
+          }
+          // Widget rows are left out: their retired rows carry the ownership order.
+          await tx.delete(user_activity_tokens).where(
+            inArray(
+              user_activity_tokens.id,
+              tx
+                .select({ id: user_activity_tokens.id })
+                .from(user_activity_tokens)
+                .where(
                   and(
-                    eq(user_activity_tokens.id, row.id),
-                    eq(user_activity_tokens.user_id, row.userId),
-                    eq(user_activity_tokens.updated_at, row.updatedAt),
-                    row.utsSid === null
-                      ? isNull(user_activity_tokens.uts_sid)
-                      : eq(user_activity_tokens.uts_sid, row.utsSid)
+                    eq(user_activity_tokens.user_id, ctx.user.id),
+                    ne(user_activity_tokens.kind, 'ios_widget')
                   )
                 )
-              ),
-            }),
-          })
-          .returning({
-            id: user_activity_tokens.id,
-            updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
-          });
-        const [written] = registered;
-        if (written === undefined) {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'Activity token is registered to another account.',
-          });
-        }
+                .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+                .offset(MAX_ACTIVITY_TOKENS_PER_USER)
+                .for('update', { skipLocked: true })
+            )
+          );
 
-        return { retiredTokens: supersededTokens, registration: written };
-      });
+          return { retiredTokens: supersededTokens, registration: written };
+        }
+      );
 
       // Retiring the row is not enough on its own: the retired card stays
       // stacked on the Lock Screen until a delivery pass sends it an `end`, and
@@ -3053,20 +3283,22 @@ export const userRouter = createTRPCRouter({
       return { success: true, registration };
     }),
 
-  unregisterActivityToken: baseProcedure
+  unregisterActivityToken: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
         z.object({
-          token: z.string().min(1),
+          token: deliveryTokenField,
           /**
            * Delete only this session's row. An Android device shares one token
            * across its followed sessions, so an unfollow names the session.
            * Without it, every row of the token goes: the device left the scope.
            */
-          sessionId: z.string().min(1).optional(),
+          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
         }),
-        z.object({ registrations: z.array(registrationVersion).min(1) }),
+        z.object({
+          registrations: z.array(registrationVersion).min(1).max(MAX_ACTIVITY_TOKENS_PER_USER),
+        }),
       ])
     )
     .mutation(async ({ ctx, input }) => {
@@ -3135,7 +3367,7 @@ export const userRouter = createTRPCRouter({
       return { success: pending.length === 0, pendingRegistrationIds: pending.map(row => row.id) };
     }),
 
-  getMyPushTokens: baseProcedure
+  getMyPushTokens: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .query(async ({ ctx }) => {
       refuseDelegatedPushAccess(ctx);
@@ -3157,12 +3389,12 @@ export const userRouter = createTRPCRouter({
         .where(eq(user_push_tokens.user_id, ctx.user.id));
     }),
 
-  lookupDeliveryRegistrations: baseProcedure
+  lookupDeliveryRegistrations: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
-        expoToken: z.string().min(1).optional(),
-        activityTokens: z.array(z.string().min(1)).max(100).optional(),
+        expoToken: deliveryTokenField.optional(),
+        activityTokens: z.array(deliveryTokenField).max(100).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -3205,7 +3437,7 @@ export const userRouter = createTRPCRouter({
 
   // ─── Notification Preferences ──────────────────────────────────────
 
-  getNotificationPreferences: baseProcedure
+  getNotificationPreferences: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .query(async ({ ctx }) => {
       const [row] = await db
@@ -3245,7 +3477,7 @@ export const userRouter = createTRPCRouter({
 
   // ─── Notification History ──────────────────────────────────────────
 
-  getNotificationHistory: baseProcedure
+  getNotificationHistory: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .input(
       z.object({
@@ -3270,7 +3502,7 @@ export const userRouter = createTRPCRouter({
       })
     ),
 
-  setNotificationPreferences: baseProcedure
+  setNotificationPreferences: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(NotificationPreferenceUpdateSchema)
     .mutation(async ({ ctx, input }) => {

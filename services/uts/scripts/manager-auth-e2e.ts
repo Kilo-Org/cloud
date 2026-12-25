@@ -38,6 +38,7 @@ import {
   SignJWT,
 } from 'jose';
 import { z } from 'zod';
+import { DEV_MANAGER_WRITE_PATH } from '../src/dev-paths';
 import {
   IDENTITY_STORE_FOLDER,
   MANAGER_IDENTITIES,
@@ -224,9 +225,9 @@ async function main(): Promise<void> {
       `1. key set before any login: ${empty.status} ${JSON.stringify(emptySet)}`
     );
 
-    const write = await fetch(`${MINT}/__dev/manager/write`, { method: 'POST' });
+    const write = await fetch(`${MINT}${DEV_MANAGER_WRITE_PATH}`, { method: 'POST' });
     const written: unknown = await write.json();
-    console.log(`   /__dev/manager/write: ${write.status} ${JSON.stringify(written)}`);
+    console.log(`   ${DEV_MANAGER_WRITE_PATH}: ${write.status} ${JSON.stringify(written)}`);
     check(
       z
         .object({

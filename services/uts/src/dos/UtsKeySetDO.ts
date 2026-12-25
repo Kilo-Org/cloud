@@ -73,6 +73,19 @@ type Phase =
     }
   | { status: 'refused'; reason: string };
 
+/** Applies one kind's loaded held keys and their baseline mark to the cache. */
+function applyStoredKind(
+  cache: SignerKeysCache,
+  kind: 'signers' | 'feeds',
+  entries: ReadonlyArray<HeldSignerKeys | null>
+): void {
+  cache.held[kind] = entries;
+  const persisted = entries.flatMap(entry => (entry === null ? [] : [entry.readAt]));
+  if (persisted.length > 0) {
+    cache.stored[kind] = { entries, at: Math.min(...persisted), baseline: true };
+  }
+}
+
 /** The storage entries of every signer's held keys, token and OIDC keys apart. */
 function heldSignerRecords(
   signers: ReadonlyArray<HeldSignerKeys | null>
@@ -150,43 +163,17 @@ export class UtsKeySetDO extends DurableObject<Env> {
         // time, never now, so this instance does not rewrite identical unchanged records; a
         // read that refreshes a read time still stores. One kind's invalid or absent blob
         // never discards the other kind.
-        if (storedSigners !== undefined) {
-          const tokenKeys = readStoredSignerKeys(storedSigners);
-          if (tokenKeys !== null) {
-            const parsed = withStoredOidcKeys(
-              tokenKeys,
-              oidcSlotKeys.map(key => oidcSlotMap.get(key))
-            );
-            cache.held.signers = parsed;
-            const persisted = parsed.flatMap(entry => (entry === null ? [] : [entry.readAt]));
-            if (persisted.length > 0) {
-              cache.stored.signers = {
-                entries: parsed,
-                at: Math.min(...persisted),
-                baseline: true,
-              };
-            }
-          } else {
-            // Only public keys a later store replaces; the shard starts without them.
-            console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_keys_invalid' }));
-          }
+        const oidc = oidcSlotKeys.map(key => oidcSlotMap.get(key));
+        const signers = storedSigners === undefined ? null : readStoredSignerKeys(storedSigners);
+        if (storedSigners !== undefined && signers === null) {
+          console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_keys_invalid' }));
         }
-        if (storedFeeds !== undefined) {
-          const parsed = readStoredFeedKeys(storedFeeds);
-          if (parsed !== null) {
-            cache.held.feeds = parsed;
-            const persisted = parsed.flatMap(entry => (entry === null ? [] : [entry.readAt]));
-            if (persisted.length > 0) {
-              cache.stored.feeds = {
-                entries: parsed,
-                at: Math.min(...persisted),
-                baseline: true,
-              };
-            }
-          } else {
-            console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_feed_keys_invalid' }));
-          }
+        if (signers !== null) applyStoredKind(cache, 'signers', withStoredOidcKeys(signers, oidc));
+        const feeds = storedFeeds === undefined ? null : readStoredFeedKeys(storedFeeds);
+        if (storedFeeds !== undefined && feeds === null) {
+          console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_feed_keys_invalid' }));
         }
+        if (feeds !== null) applyStoredKind(cache, 'feeds', feeds);
       })
       .catch((error: unknown) => {
         console.error(

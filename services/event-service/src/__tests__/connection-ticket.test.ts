@@ -6,12 +6,13 @@ import { CONTROL_PLANE_DEADLINE_MS, WEBSOCKET_PROTOCOL } from '@kilocode/event-s
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
-import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
+import { resolveTicketMintBudgetMs, TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
 import { parseConnectionTicket, signConnectionTicket, signConnectionTicketV2 } from '../ticket-mac';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
+const TEST_TICKET_MINT_BUDGET_MS = 250;
 const ACCEPTED_PROTOCOL = 'kilo.events.v1';
 
 /** The pool's `STS` binding (the stub), restored after each test replaces it. */
@@ -24,6 +25,16 @@ const stubSts = Object.getOwnPropertyDescriptor(env, 'STS');
 function serveBundle(getBundle: BundleBinding['getBundle']): void {
   const binding: BundleBinding = { getBundle };
   Object.defineProperty(env, 'STS', { configurable: true, value: binding });
+}
+
+/** Binds a short mint budget for one test and returns the restore step. */
+function serveMintBudgetMs(ms: number): () => void {
+  const descriptor = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_BUDGET_MS');
+  Object.defineProperty(env, 'TICKET_MINT_BUDGET_MS', { configurable: true, value: String(ms) });
+  return () => {
+    if (descriptor === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_BUDGET_MS');
+    else Object.defineProperty(env, 'TICKET_MINT_BUDGET_MS', descriptor);
+  };
 }
 
 function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
@@ -1210,6 +1221,14 @@ describe('event-service WebSocket connection tickets', () => {
   it('keeps the mint budget strictly below the client control-plane deadline', () => {
     expect(TICKET_MINT_BUDGET_MS).toBeGreaterThan(0);
     expect(TICKET_MINT_BUDGET_MS).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
+    expect(resolveTicketMintBudgetMs(undefined)).toBe(TICKET_MINT_BUDGET_MS);
+    expect(resolveTicketMintBudgetMs(String(TEST_TICKET_MINT_BUDGET_MS))).toBe(
+      TEST_TICKET_MINT_BUDGET_MS
+    );
+    expect(resolveTicketMintBudgetMs('not-a-number')).toBe(TICKET_MINT_BUDGET_MS);
+    expect(resolveTicketMintBudgetMs(String(CONTROL_PLANE_DEADLINE_MS))).toBe(
+      TICKET_MINT_BUDGET_MS
+    );
   });
 
   it('does not export the mint budget from the worker entry', async () => {
@@ -1452,6 +1471,7 @@ describe('event-service WebSocket connection tickets', () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const token = await chatToken('user-ticket-stalled');
+      const restoreBudget = serveMintBudgetMs(TEST_TICKET_MINT_BUDGET_MS);
       const startedAt = Date.now();
 
       try {
@@ -1468,10 +1488,11 @@ describe('event-service WebSocket connection tickets', () => {
             `"outcome":"timeout","stage":"${stage}","budget":"event_service_ticket_mint"`
           )
         );
-        expect(elapsed).toBeGreaterThanOrEqual(TICKET_MINT_BUDGET_MS);
-        expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
+        expect(elapsed).toBeGreaterThanOrEqual(TEST_TICKET_MINT_BUDGET_MS - 10);
+        expect(elapsed).toBeLessThan(TICKET_MINT_BUDGET_MS);
       } finally {
         released.resolve();
+        restoreBudget();
         get.mockRestore();
         error.mockRestore();
         log.mockRestore();
@@ -1481,7 +1502,7 @@ describe('event-service WebSocket connection tickets', () => {
   );
 
   it('allocates no ticket object when the signer bundle recovers after the deadline', async () => {
-    // A cold isolate whose bundle read answers only after the 8 s mint budget: the route
+    // A cold isolate whose bundle read answers only after the (test-shortened) mint budget: the route
     // answers its retryable 503 at the deadline, and the late recovery must not go on to
     // allocate a ticket object for a ticket nobody receives.
     const released = Promise.withResolvers<void>();
@@ -1504,6 +1525,7 @@ describe('event-service WebSocket connection tickets', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const token = await chatToken('user-ticket-late-recovery');
+    const restoreBudget = serveMintBudgetMs(TEST_TICKET_MINT_BUDGET_MS);
     try {
       const res = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
@@ -1519,6 +1541,7 @@ describe('event-service WebSocket connection tickets', () => {
       expect(allocate).not.toHaveBeenCalled();
     } finally {
       released.resolve();
+      restoreBudget();
       allocate.mockRestore();
       error.mockRestore();
       log.mockRestore();

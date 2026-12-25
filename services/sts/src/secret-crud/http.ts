@@ -5,6 +5,7 @@ import {
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
   ServiceTokenClaimsSchema,
+  TOKEN_CLOCK_SKEW_SECONDS,
   UTS_STAFF_AUTHORIZATION_HEADER,
   secretCrudResultHttpStatus,
   serviceSubject,
@@ -23,7 +24,7 @@ import {
   getSecretCrudStub,
   secretCrudObjectName,
 } from '../dos/stubs';
-import type { Env, StsConfig } from '../env';
+import { managerConfigFor, type CrudManagerPrincipal, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
@@ -43,9 +44,10 @@ import { verifyUtsStaffToken } from './staff-token';
  * Answers are `Cache-Control: no-store`; no secret value is ever logged.
  */
 
-type CrudPrincipal = 'crud' | 'dev-crud';
-
-const crudClients: Record<CrudPrincipal, { identityId: string; client: InfisicalClient } | null> = {
+const crudClients: Record<
+  CrudManagerPrincipal,
+  { identityId: string; client: InfisicalClient } | null
+> = {
   crud: null,
   'dev-crud': null,
 };
@@ -53,9 +55,9 @@ const crudClients: Record<CrudPrincipal, { identityId: string; client: Infisical
 function crudClientFor(
   env: Env,
   config: StsConfig,
-  principal: CrudPrincipal
+  principal: CrudManagerPrincipal
 ): InfisicalClient | null {
-  const manager = principal === 'crud' ? config.crud : config.devCrud;
+  const manager = managerConfigFor(config, principal);
   if (manager === null) return null;
   const cached = crudClients[principal];
   if (cached !== null && cached.identityId === manager.identityId) return cached.client;
@@ -87,7 +89,7 @@ async function verifyWorkloadToken(
       issuer: config.issuer,
       audience: STS_SECRET_CRUD.audience,
       algorithms: [...ACCESS_TOKEN_ALGORITHMS],
-      clockTolerance: 60,
+      clockTolerance: TOKEN_CLOCK_SKEW_SECONDS,
       typ: ACCESS_TOKEN_TYPE,
     });
     const claims = ServiceTokenClaimsSchema.safeParse(payload);

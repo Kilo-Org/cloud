@@ -6,6 +6,7 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_CALLBACK_PATH,
@@ -15,6 +16,7 @@ import {
   type UtsSignInLinkResponse,
   type UtsSignInRefusalReason,
 } from '@kilocode/uts-contracts';
+import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/app-shared/auth';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { readMediaBody } from '../request-body';
@@ -364,7 +366,7 @@ export function flowCookieName(stateHash: Uint8Array): string {
 }
 
 /** A flow cookie lives as long as the flow. */
-const FLOW_MAX_AGE_SECONDS = 600;
+const FLOW_MAX_AGE_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SECONDS;
 
 export function flowCookie(name: string, binder: string): string {
   return `${name}=${binder}; Path=/; Max-Age=${FLOW_MAX_AGE_SECONDS}; Secure; HttpOnly; SameSite=None`;
@@ -745,7 +747,7 @@ const WEB_LINK_ERRORS: Record<
 > = {
   method_in_use: 'ACCOUNT-ALREADY-LINKED',
   provider_already_linked: 'PROVIDER-ALREADY-LINKED',
-  sso_required: 'SIGN-IN-METHOD-SSO-REQUIRED',
+  sso_required: SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
   refused: WEB_LINK_FAILED,
 };
 

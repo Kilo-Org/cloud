@@ -52,8 +52,10 @@ export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccoun
 export const QUARANTINED_STORAGE_PREFIX = 'local:kiloQuarantined:';
 
 /*
- * Every `local:` key of the account being cleaned is removed: its scoped stores and the unkeyed
- * stores it migrated from. Other accounts' scoped stores stay.
+ * Removes every non-exempt `local:` key of the account being cleaned: the subject's scoped keys
+ * and all unkeyed keys (owner null, including unlisted keys). Device-owned local-agent keys,
+ * lifecycle markers, quarantined stores, and other accounts' scoped keys stay. When subject is
+ * null, only non-exempt unkeyed keys are removed.
  */
 export const clearAccountStorage = async (
   storageArea: AccountStorageArea,

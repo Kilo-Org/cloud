@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/stripe-invoice-payments';
 import { captureException } from '@sentry/nextjs';
 import { db, auto_deleted_at, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withSeatUpdateLock } from '@/lib/stripe/seat-update-lock';
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
   credit_transactions,
@@ -38,6 +39,8 @@ import {
   warnExceptInTest,
 } from '@kilocode/web-shared/lib/utils.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { ORGANIZATION_KILO_PASS_METADATA_TYPE } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
+import { SEAT_SUBSCRIPTION_METADATA_TYPES } from '@kilocode/web-shared/lib/organizations/paid-seat-coverage';
 import {
   AUTO_TOP_UP_METADATA_TYPE,
   AUTO_TOP_UP_SETUP_METADATA_TYPE,
@@ -1205,19 +1208,22 @@ function getSafeStripeChargeLogContext(charge: Stripe.Charge, paymentIntent: Str
   };
 }
 
-async function handleSuccessfulCharge(
-  event: Stripe.ChargeSucceededEvent
-): Promise<Stripe.PaymentIntent> {
-  const paymentIntentUnion = toNonNullish(event.data.object.payment_intent);
-  const paymentIntent =
+async function handleSuccessfulCharge(event: Stripe.ChargeSucceededEvent): Promise<{
+  paymentIntent: Stripe.PaymentIntent;
+  chargeInvoice: Stripe.Invoice | null;
+}> {
+  const charge = event.data.object;
+  const paymentIntentUnion = toNonNullish(charge.payment_intent);
+  const client = await getStripeClient();
+  const [paymentIntent, chargeInvoice] = await Promise.all([
     typeof paymentIntentUnion === 'string'
-      ? await (
-          await getStripeClient()
-        ).paymentIntents.retrieve(paymentIntentUnion, { expand: ['payment_method'] })
-      : paymentIntentUnion;
+      ? client.paymentIntents.retrieve(paymentIntentUnion, { expand: ['payment_method'] })
+      : Promise.resolve(paymentIntentUnion),
+    getStripeChargeInvoice(client, charge),
+  ]);
 
-  await handleSuccessfulChargeWithPayment(event.data.object, paymentIntent);
-  return paymentIntent;
+  await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+  return { paymentIntent, chargeInvoice };
 }
 
 export async function handleSuccessfulChargeWithPayment(
@@ -1642,12 +1648,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     // charge.succeeded is for one-time payments, like top-ups
     // this also actually gets called when the user first purchases a subscription as well
     case 'charge.succeeded': {
-      const paymentIntent = await handleSuccessfulCharge(event);
       const charge = event.data.object;
       // One payment is reported once: a subscription or auto-top-up invoice is reported by the
       // `invoice.paid` case below, and every other charge (the top-up and auto-top-up setup
       // charges this handler credits) is reported here.
-      const chargeInvoice = await getStripeChargeInvoice(await getStripeClient(), charge);
+      const { paymentIntent, chargeInvoice } = await handleSuccessfulCharge(event);
       if (!chargeInvoice || !isReportedByInvoicePaid(chargeInvoice)) {
         await reportWebhookCreditEvent(
           {
@@ -2183,7 +2188,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     // invoice.payment_succeeded is for subscriptions
     case 'customer.subscription.created': {
       const createdSubType = event.data.object.metadata?.type;
-      if (createdSubType === 'kilo-pass-org') {
+      if (createdSubType === ORGANIZATION_KILO_PASS_METADATA_TYPE) {
         await handleOrganizationKiloPassSubscriptionEvent(event.data.object);
         await handleSubscriptionEvent(
           event.data.object,
@@ -2214,11 +2219,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       }
 
       // Only dispatch to seat handler for recognized seat subscription types
-      if (
-        createdSubType === 'seats' ||
-        createdSubType === 'stripe-checkout-seats' ||
-        createdSubType === 'organization_seats'
-      ) {
+      if (createdSubType != null && SEAT_SUBSCRIPTION_METADATA_TYPES.has(createdSubType)) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id,
@@ -2238,7 +2239,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted': {
       const updatedSubType = event.data.object.metadata?.type;
-      if (updatedSubType === 'kilo-pass-org') {
+      if (updatedSubType === ORGANIZATION_KILO_PASS_METADATA_TYPE) {
         await handleOrganizationKiloPassSubscriptionEvent(event.data.object);
         await handleSubscriptionEvent(
           event.data.object,
@@ -2274,11 +2275,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
-      if (
-        updatedSubType === 'seats' ||
-        updatedSubType === 'stripe-checkout-seats' ||
-        updatedSubType === 'organization_seats'
-      ) {
+      if (updatedSubType != null && SEAT_SUBSCRIPTION_METADATA_TYPES.has(updatedSubType)) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id
@@ -3041,7 +3038,7 @@ export type UpdateSeatCountServiceFeeDependencies =
 function resolveSeatUpdateOrganizationPassItem(
   subscription: Stripe.Subscription
 ): Stripe.SubscriptionItem | undefined {
-  if (subscription.metadata?.type !== 'kilo-pass-org') {
+  if (subscription.metadata?.type !== ORGANIZATION_KILO_PASS_METADATA_TYPE) {
     return undefined;
   }
   if (typeof resolveOrganizationKiloPassSubscriptionItem === 'function') {
@@ -3169,10 +3166,10 @@ export async function handleUpdateSeatCount(
     }
   }
 
-  // Serialize concurrent seat quantity updates for the same subscription.
-  // The advisory lock covers only the Stripe subscription update. Fee preview,
-  // assessment writes, invoiceItems.create, finalize, and pay stay outside it
-  // so the lock does not hold a pooled connection across extra Stripe IO.
+  // Serialize concurrent seat quantity updates for the same subscription with an
+  // in-process FIFO queue, a Redis lock, and a dedicated-pool Postgres advisory
+  // lock. Fee preview, assessment writes, invoiceItems.create, finalize, and pay
+  // stay outside it so the primary pool never serves lock connections.
   const pendingFeeItemId = await stagePreparedOrganizationKiloPassServiceFeeItem({
     prepared,
     stripe: feeDeps.stripe,
@@ -3180,8 +3177,7 @@ export async function handleUpdateSeatCount(
   let updatedSubscription: Stripe.Subscription;
   let invoiceObj: Stripe.Invoice | null;
   try {
-    const locked = await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${subscriptionStripeId}))`);
+    const locked = await withSeatUpdateLock(subscriptionStripeId, async () => {
       if (scheduleToRelease) await releaseCancellationSchedule(scheduleToRelease);
       const updated = await client.subscriptions.update(
         subscriptionStripeId,

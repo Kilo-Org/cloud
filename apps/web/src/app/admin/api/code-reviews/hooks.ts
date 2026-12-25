@@ -3,30 +3,47 @@
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 
-export type FilterParams = {
+export type ScopeFilterParams = {
+  userId?: string;
+  organizationId?: string;
+  ownershipType?: 'all' | 'personal' | 'organization';
+};
+
+export type FilterParams = ScopeFilterParams & {
   /** Inclusive ISO datetime lower bound for telemetry queries. */
   startDate: string;
   /** Exclusive ISO datetime upper bound for telemetry queries. */
   endDate: string;
-  userId?: string;
-  organizationId?: string;
-  ownershipType?: 'all' | 'personal' | 'organization';
   retryAccountingMode?: 'final_outcome' | 'all_attempts';
 };
 
-export function useCodeReviewDashboardStats(params: FilterParams) {
+export type DashboardStatsParams = FilterParams & {
+  includeQueueHealth?: boolean;
+};
+
+export function useCodeReviewDashboardStats(params: DashboardStatsParams) {
   const trpc = useTRPC();
   return useQuery({
     ...trpc.admin.codeReviews.getDashboardStats.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
-export function useCodeReviewQueueHealthStats(params: FilterParams) {
+export function useCodeReviewQueueHealthStats(
+  params: ScopeFilterParams &
+    Partial<Pick<FilterParams, 'startDate' | 'endDate' | 'retryAccountingMode'>>
+) {
   const trpc = useTRPC();
+  const scopeParams = {
+    userId: params.userId,
+    organizationId: params.organizationId,
+    ownershipType: params.ownershipType ?? 'all',
+  } satisfies ScopeFilterParams;
   return useQuery({
-    ...trpc.admin.codeReviews.getQueueHealthStats.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
+    ...trpc.admin.codeReviews.getQueueHealthStats.queryOptions(scopeParams),
+    enabled: true,
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -35,6 +52,7 @@ export function useCodeReviewOverviewStats(params: FilterParams) {
   return useQuery({
     ...trpc.admin.codeReviews.getOverviewStats.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -43,6 +61,7 @@ export function useCodeReviewDailyStats(params: FilterParams) {
   return useQuery({
     ...trpc.admin.codeReviews.getDailyStats.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -51,6 +70,7 @@ export function useCodeReviewPerformanceStats(params: FilterParams) {
   return useQuery({
     ...trpc.admin.codeReviews.getPerformanceStats.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -59,6 +79,7 @@ export function useCodeReviewWaitTimeStats(params: FilterParams) {
   return useQuery({
     ...trpc.admin.codeReviews.getWaitTimeStats.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -67,6 +88,7 @@ export function useCodeReviewCancellationAnalysis(params: FilterParams) {
   return useQuery({
     ...trpc.admin.codeReviews.getCancellationAnalysis.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -75,6 +97,7 @@ export function useCodeReviewErrorAnalysis(params: FilterParams) {
   return useQuery({
     ...trpc.admin.codeReviews.getErrorAnalysis.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -83,6 +106,7 @@ export function useCodeReviewUserSegmentation(params: FilterParams) {
   return useQuery({
     ...trpc.admin.codeReviews.getUserSegmentation.queryOptions(params),
     enabled: Boolean(params.startDate && params.endDate),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -95,6 +119,7 @@ export function useCodeReviewErrorSessions(params: FilterParams & { errorMessage
       errorMessage: errorMessage ?? '',
     }),
     enabled: Boolean(params.startDate && params.endDate && errorMessage),
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -103,6 +128,7 @@ export function useSearchUsers(query: string, enabled: boolean = true) {
   return useQuery({
     ...trpc.admin.codeReviews.searchUsers.queryOptions({ query }),
     enabled: enabled && query.length >= 1,
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -111,5 +137,6 @@ export function useSearchOrganizations(query: string, enabled: boolean = true) {
   return useQuery({
     ...trpc.admin.codeReviews.searchOrganizations.queryOptions({ query }),
     enabled: enabled && query.length >= 1,
+    refetchOnWindowFocus: false,
   });
 }

@@ -45,7 +45,11 @@ export default async function KiloPassSubscriptionPage() {
     const prefetch = (async () => {
       const ctx = await createTRPCContext();
       if (Date.now() >= deadlineAt) return;
-      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      const trpc = createTRPCOptionsProxy({
+        router: rootRouter,
+        ctx: { ...ctx, preloadedKiloPassState: { userId: user.id, state: subscription } },
+        queryClient,
+      });
       const providerManagement = getKiloPassProviderManagementModel(subscription.paymentProvider);
       const queries: Promise<unknown>[] = [
         queryClient.query(trpc.kiloPass.getState.queryOptions()),

@@ -24,22 +24,81 @@ declare module 'pg' {
   }
 }
 
-const CONNECT_TIMEOUT_MS = 5_000;
+export const DB_CONNECT_TIMEOUT_MS = 5_000;
+export const DB_TEARDOWN_BUDGET_MS = 3_000;
+export const DB_MAX_HARD_BUDGET_MS =
+  INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
-// Cumulative server-side composite-text budget: >= 2× the 2 MB JSON cap so `jsonb`/array/quoted
-// composite text formatting (~1.6× larger than compact JSON) never under-delivers, while keeping
-// Worker memory strictly bounded (< 6 MiB) and letting exact JS JSON accounting decide truncation.
-const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES * 2 + 262_144;
-// Conservative wire-byte threshold below which a preceding prefix cannot possibly have reached
-// the 2 MB JSON cap even under worst-case 6× control-character escaping (`\u0001`) plus maximum
-// 256-column `columnsJson` metadata + envelope overhead (< 32 KiB).
-const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(
-  (INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES - 32_768) / 6
-);
-// Hard socket ceiling covering `MAX_QUERY_WIRE_BUDGET_BYTES` + 1 max row + worst-case DataRow
-// framing for 1,000 rows × (256 user + 4 internal columns) × 4-byte field headers + RowDescription.
-const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
-const MAX_EXPLAIN_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB EXPLAIN socket cap
+// Internal wrapper columns added by the bounded SELECT (`rn`, `len`, `cum`, `more`).
+export const INTERNAL_QUERY_COLUMN_COUNT = 4;
+// Conservative worst-case RowDescription budget per returned column (~1 KiB + envelope slack).
+const ROW_DESCRIPTION_BYTES_PER_COLUMN = 1_024;
+const ROW_DESCRIPTION_ENVELOPE_BYTES = 5_000;
+const OVERSIZE_METADATA_BYTES_PER_COLUMN = 128;
+const OVERSIZE_ESCAPE_FACTOR = 6;
+
+export type DbWireBudgets = {
+  maxQueryWireBudgetBytes: number;
+  maxWireBeforeOversizeAbortBytes: number;
+  maxQueryWireBytesIn: number;
+  maxExplainWireBytesIn: number;
+};
+
+type DbWireBudgetLimits = {
+  maxResponseBytes: number;
+  maxRows: number;
+  maxColumns: number;
+  maxSingleRowWireBytes: number;
+  internalColumnCount: number;
+};
+
+/**
+ * Single pure derivation of every DB wire/socket ceiling from the shared contract limits so
+ * changing row, column, response-byte, or per-row caps never leaves stale hardcoded budgets.
+ */
+export function computeDbWireBudgets(limits: DbWireBudgetLimits): DbWireBudgets {
+  const totalColumns = limits.maxColumns + limits.internalColumnCount;
+  // Cumulative server-side composite-text budget: >= 2× the JSON cap so `jsonb`/array/quoted
+  // composite text formatting (~1.6× larger than compact JSON) never under-delivers, while
+  // keeping Worker memory strictly bounded and letting exact JS JSON accounting decide truncation.
+  const maxQueryWireBudgetBytes = limits.maxResponseBytes * 2 + limits.maxSingleRowWireBytes;
+  // Conservative wire-byte threshold below which a preceding prefix cannot possibly have reached
+  // the JSON cap even under worst-case 6× control-character escaping (`\u0001`) plus
+  // `columnsJson` metadata and envelope overhead.
+  const maxWireBeforeOversizeAbortBytes = Math.floor(
+    (limits.maxResponseBytes - limits.maxColumns * OVERSIZE_METADATA_BYTES_PER_COLUMN) /
+      OVERSIZE_ESCAPE_FACTOR
+  );
+  // Hard socket ceiling: wire budget + 1 max row + worst-case DataRow framing for every row ×
+  // field × 4-byte length header + RowDescription metadata for every returned column.
+  const dataRowFramingBytes = limits.maxRows * totalColumns * 4;
+  const rowDescriptionBytes =
+    totalColumns * ROW_DESCRIPTION_BYTES_PER_COLUMN + ROW_DESCRIPTION_ENVELOPE_BYTES;
+  const maxQueryWireBytesIn =
+    maxQueryWireBudgetBytes +
+    limits.maxSingleRowWireBytes +
+    dataRowFramingBytes +
+    rowDescriptionBytes;
+  const maxExplainWireBytesIn = limits.maxResponseBytes + limits.maxSingleRowWireBytes;
+  return {
+    maxQueryWireBudgetBytes,
+    maxWireBeforeOversizeAbortBytes,
+    maxQueryWireBytesIn,
+    maxExplainWireBytesIn,
+  };
+}
+
+const DB_WIRE_BUDGETS = computeDbWireBudgets({
+  maxResponseBytes: INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES,
+  maxRows: INTERNAL_READ_PROXY_DB_MAX_ROWS,
+  maxColumns: INTERNAL_READ_PROXY_DB_MAX_COLUMNS,
+  maxSingleRowWireBytes: MAX_SINGLE_ROW_WIRE_BYTES,
+  internalColumnCount: INTERNAL_QUERY_COLUMN_COUNT,
+});
+export const MAX_QUERY_WIRE_BUDGET_BYTES = DB_WIRE_BUDGETS.maxQueryWireBudgetBytes;
+export const MAX_WIRE_BEFORE_OVERSIZE_ABORT = DB_WIRE_BUDGETS.maxWireBeforeOversizeAbortBytes;
+export const MAX_QUERY_WIRE_BYTES_IN = DB_WIRE_BUDGETS.maxQueryWireBytesIn;
+export const MAX_EXPLAIN_WIRE_BYTES_IN = DB_WIRE_BUDGETS.maxExplainWireBytesIn;
 const ENCODER = new TextEncoder();
 const ENCODED_ENVELOPE_PREFIX = ENCODER.encode('{"status":"ok","columns":');
 const ENCODED_ROWS_PREFIX = ENCODER.encode(',"rows":[');
@@ -195,6 +254,7 @@ type PgErrorFlags = {
 };
 
 type DbErrorResult =
+  | { status: 'invalid_request'; message: string }
   | { status: 'timeout' }
   | { status: 'response_too_large' }
   | { status: 'unavailable'; retryAfterSeconds: 10 }
@@ -214,31 +274,56 @@ function pgErrorResult(error: unknown, flags: PgErrorFlags): DbErrorResult {
 type ReadOnlyClientContext = {
   client: pg.Client;
   wireLimit: WireByteLimitHandle;
+  sql: string;
+  startedAt: number;
   remainingMs: () => number | null;
   destroySocket: () => void;
   runWithReadTimeout: <T>(work: () => Promise<T>) => Promise<T>;
 };
 
 /**
- * Connects one `pg.Client`, opens the read-only transaction preamble, runs `run`, and always
- * rolls back and closes the client. Enforces the elapsed query budget before both the preamble
- * and `run`, and maps thrown errors via `pgErrorResult`.
+ * Connects one `pg.Client`, opens the read-only transaction preamble, and runs `run`. A bounded
+ * `ROLLBACK` runs in `finally` only when the transaction opened and the transport is still usable
+ * and within budget (it is skipped on socket teardown, hard-deadline expiry, wire-limit trips, or
+ * exhausted budget), while `client.end()` always closes the client. Enforces the elapsed query
+ * budget before both the preamble and `run`, and maps thrown errors via `pgErrorResult`.
  */
 async function withReadOnlyClient<R>(options: {
   connectionString: string;
-  startedAt: number;
-  timeoutMs: number;
-  hardBudgetMs: number;
+  input: Pick<InternalReadProxyDbQueryRequest, 'sql' | 'timeoutMs'>;
+  executeOptions: ExecuteQueryOptions;
   maxWireBytes: number;
   run: (context: ReadOnlyClientContext) => Promise<R>;
 }): Promise<R | DbErrorResult> {
+  const normalized =
+    options.executeOptions.preNormalized ?? normalizeSingleStatementSql(options.input.sql);
+  if (!normalized.ok) {
+    return { status: 'invalid_request', message: normalized.message };
+  }
+  const requestedTimeoutMs = Math.min(
+    INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
+    Math.max(
+      INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
+      options.input.timeoutMs ?? INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS
+    )
+  );
+  const startedAt = Date.now();
+  const defaultHardBudgetMs = requestedTimeoutMs + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS;
+  const hardBudgetMs =
+    options.executeOptions.hardDeadlineMs !== undefined
+      ? Math.min(defaultHardBudgetMs, options.executeOptions.hardDeadlineMs - startedAt)
+      : defaultHardBudgetMs;
+  if (hardBudgetMs <= 1_000) {
+    return { status: 'timeout' };
+  }
+  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
   // Deliberately no `query_timeout`: pg wraps `query.callback` when it is set, which makes
   // RowDescription set `_accumulateRows` and retain every raw row. The server-side
   // `statement_timeout` from the preamble, the hard transport deadline below, and (for the
   // bounded SELECT) a per-statement deadline timer enforce the same read deadline instead.
   const client = new pg.Client({
     connectionString: options.connectionString,
-    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, options.hardBudgetMs),
+    connectionTimeoutMillis: Math.min(DB_CONNECT_TIMEOUT_MS, hardBudgetMs),
   });
   let wireLimit: WireByteLimitHandle | null = null;
   let inTransaction = false;
@@ -256,8 +341,8 @@ async function withReadOnlyClient<R>(options: {
       // Ignore teardown errors; `client.end()` closes the client in `finally`.
     }
   };
-  const hardDeadline = armHardTransportDeadline(client, options.hardBudgetMs);
-  const deadlineMs = options.startedAt + options.timeoutMs;
+  const hardDeadline = armHardTransportDeadline(client, hardBudgetMs);
+  const deadlineMs = startedAt + timeoutMs;
   const remainingMs = (): number | null => {
     const remaining = deadlineMs - Date.now();
     return remaining > 0 ? remaining : null;
@@ -299,6 +384,8 @@ async function withReadOnlyClient<R>(options: {
     return await options.run({
       client,
       wireLimit,
+      sql: normalized.sql,
+      startedAt,
       remainingMs,
       destroySocket,
       runWithReadTimeout,
@@ -380,46 +467,17 @@ async function executeReadOnlyQueryInternal(
   options: ExecuteQueryOptions,
   assembleEncodedBody: boolean
 ): Promise<ExecutedDbQueryInternal> {
-  const normalized = options.preNormalized ?? normalizeSingleStatementSql(input.sql);
-  if (!normalized.ok) {
-    return {
-      result: {
-        status: 'invalid_request',
-        message: normalized.message,
-      },
-    };
-  }
-
-  const requestedTimeoutMs = Math.min(
-    INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
-    Math.max(
-      INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
-      input.timeoutMs ?? INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS
-    )
-  );
   const maxRows = Math.min(
     INTERNAL_READ_PROXY_DB_MAX_ROWS,
     Math.max(1, input.maxRows ?? INTERNAL_READ_PROXY_DB_MAX_ROWS)
   );
 
-  const startedAt = Date.now();
-  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
-  const hardBudgetMs =
-    options.hardDeadlineMs !== undefined
-      ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
-      : defaultHardBudgetMs;
-  if (hardBudgetMs <= 1_000) {
-    return { result: { status: 'timeout' } };
-  }
-  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
-
   const ran = await withReadOnlyClient<ExecutedDbQueryInternal>({
     connectionString,
-    startedAt,
-    timeoutMs,
-    hardBudgetMs,
+    input,
+    executeOptions: options,
     maxWireBytes: MAX_QUERY_WIRE_BYTES_IN,
-    run: async ({ client, remainingMs, destroySocket }) => {
+    run: async ({ client, sql, startedAt, remainingMs, destroySocket }) => {
       const deadlineBudgetMs = remainingMs();
       if (deadlineBudgetMs === null) {
         return { result: { status: 'timeout' } };
@@ -454,7 +512,7 @@ async function executeReadOnlyQueryInternal(
         `SELECT ${inner}.*, ` +
         `ROW_NUMBER() OVER () AS ${rnCol}, ` +
         `CASE WHEN ROW_NUMBER() OVER () <= ${maxRows} THEN pg_catalog.octet_length(${inner}::text) ELSE 0 END AS ${lenCol} ` +
-        `FROM (SELECT ${src}.* FROM (\n${normalized.sql}\n) AS ${src} LIMIT ${maxRows + 1}) AS ${inner}` +
+        `FROM (SELECT ${src}.* FROM (\n${sql}\n) AS ${src} LIMIT ${maxRows + 1}) AS ${inner}` +
         `) AS ${sized}` +
         `) AS ${outer} ` +
         `WHERE ${outer}.${rnCol} <= ${maxRows} ` +
@@ -719,7 +777,9 @@ async function executeReadOnlyQueryInternal(
  * - Server-side per-row size guard (`octet_length <= 256 KiB`) and streaming `WindowAgg` cumulative
  *   wire-byte budget (`ROWS UNBOUNDED PRECEDING` + 1-row `LEAD` lookahead) return the bounded
  *   prefix in a single round-trip while enforcing the 1,000-row and 2 MB response caps.
- * - Always executes `ROLLBACK` and closes the client in `finally`.
+ * - Issues a bounded `ROLLBACK` in `finally` only when the transaction opened and the transport is
+ *   still usable and within budget (skipped on socket teardown, hard-deadline expiry, wire-limit
+ *   trips, or exhausted budget); always closes the client in `finally`.
  */
 export async function executeReadOnlyQuery(
   connectionString: string,
@@ -750,42 +810,15 @@ export async function executeReadOnlyExplain(
   input: InternalReadProxyDbExplainRequest,
   options: ExecuteQueryOptions = {}
 ): Promise<InternalReadProxyDbExplainResult> {
-  const normalized = options.preNormalized ?? normalizeSingleStatementSql(input.sql);
-  if (!normalized.ok) {
-    return {
-      status: 'invalid_request',
-      message: normalized.message,
-    };
-  }
-
-  const requestedTimeoutMs = Math.min(
-    INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
-    Math.max(
-      INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
-      input.timeoutMs ?? INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS
-    )
-  );
-  const startedAt = Date.now();
-  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
-  const hardBudgetMs =
-    options.hardDeadlineMs !== undefined
-      ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
-      : defaultHardBudgetMs;
-  if (hardBudgetMs <= 1_000) {
-    return { status: 'timeout' };
-  }
-  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
-
   return await withReadOnlyClient<InternalReadProxyDbExplainResult>({
     connectionString,
-    startedAt,
-    timeoutMs,
-    hardBudgetMs,
+    input,
+    executeOptions: options,
     maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
-    run: async ({ client, remainingMs, runWithReadTimeout }) => {
+    run: async ({ client, remainingMs, runWithReadTimeout, sql, startedAt }) => {
       const explained = await runWithReadTimeout(() =>
         client.query<Record<string, unknown>>({
-          text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
+          text: `EXPLAIN (FORMAT JSON) ${sql}`,
           values: [...(input.params ?? [])],
           queryMode: 'extended',
         })

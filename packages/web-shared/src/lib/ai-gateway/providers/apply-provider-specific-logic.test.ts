@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { applyThinkingToggleAndReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import { generateProviderSpecificSessionHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
@@ -2562,6 +2563,76 @@ describe('remainingOnlyProviders', () => {
   });
 });
 
+describe('applyProviderSpecificLogic tracking session ids', () => {
+  const userId = 'user-1';
+  const model = 'vendor/model';
+
+  async function applyWithTrackingIds(
+    sessionId: string | null,
+    taskId: string | null
+  ): Promise<Extract<GatewayRequest, { kind: 'chat_completions' }>> {
+    const request = makeRequest(model);
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId,
+      organizationId: null,
+      sessionId,
+      taskId,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request;
+  }
+
+  it('uses sessionId ahead of taskId for prompt_cache_key', async () => {
+    const request = await applyWithTrackingIds('session-1', 'task-1');
+
+    expect(request.body.prompt_cache_key).toBe(
+      generateProviderSpecificSessionHash(userId, 'session-1', makeProvider(null))
+    );
+  });
+
+  it('falls back to taskId when sessionId is absent', async () => {
+    const request = await applyWithTrackingIds(null, 'task-1');
+
+    expect(request.body.prompt_cache_key).toBe(
+      generateProviderSpecificSessionHash(userId, 'task-1', makeProvider(null))
+    );
+  });
+
+  it('sets the Vercel messages session_id from sessionId ahead of taskId', async () => {
+    const request: Extract<GatewayRequest, { kind: 'messages' }> = {
+      kind: 'messages',
+      body: { model, messages: [{ role: 'user', content: 'hello' }], max_tokens: 100 },
+    };
+    const provider = createUserVercelAiGatewayProvider('user-key');
+
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId,
+      organizationId: null,
+      sessionId: 'session-1',
+      taskId: 'task-1',
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    expect(request.body.session_id).toBe(
+      generateProviderSpecificSessionHash(userId, 'session-1', provider)
+    );
+  });
+});
+
 describe('applyProviderSpecificLogic cold-default fail-closed', () => {
   it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when preferredProviderOrderConfig failed cold, while allowing user BYOK', async () => {
     jest.resetModules();
@@ -2669,5 +2740,41 @@ describe('applyProviderSpecificLogic cold-default fail-closed', () => {
     await expect(
       applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
     ).resolves.toBeUndefined();
+  });
+
+  test('forwards hashed x-session-affinity header to Vercel when sessionId is set', async () => {
+    jest.mocked(applyVercelSettings).mockImplementationOnce(async (_model, req) => {
+      if (req.kind !== 'generate_content' && req.kind !== 'messages') {
+        req.body.providerOptions = {
+          gateway: { sessionId: req.body.prompt_cache_key ?? undefined, sessionAffinity: true },
+        };
+      }
+    });
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'google/gemini-4-neon',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    };
+    const extraHeaders: Record<string, string> = {};
+    await applyProviderSpecificLogic({
+      provider: VERCEL_AI_GATEWAY,
+      requestedModel: 'google/gemini-4-neon',
+      requestToMutate: request,
+      extraHeaders,
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: 'claude-code-session-123',
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    const gatewaySessionId = request.body.providerOptions?.gateway?.sessionId;
+    expect(typeof gatewaySessionId).toBe('string');
+    expect(gatewaySessionId).not.toBe('claude-code-session-123');
+    expect(extraHeaders['x-session-affinity']).toBe(gatewaySessionId);
   });
 });

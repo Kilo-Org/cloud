@@ -143,6 +143,12 @@ Keep requested IDs, resolved targets and served models distinct. Only the
 requested ID grants free access; `resolveAdmissionModel` rejects a free alias
 with a known paid target or with no known target. Unresolved paid aliases pass.
 
+For direct requests, organization model access applies to the requested ID, so a latest alias has
+its own setting: denying its target does not deny the alias, and allowing the target does not
+allow the alias. The Auto classifier follows the same rule for its configured ID. Custom router
+pools are stricter: they also check an alias's target and pin. Data collection rules apply to the
+resolved target.
+
 **Deliberate decision: unavailable model entries match exact IDs.** A bare ID does
 not block its variants (`:free`, `:online`, etc.), and a suffixed entry blocks only
 that exact ID. This lets admins block a paid model while keeping its free variant,
@@ -151,22 +157,24 @@ treat a bare entry as a wildcard.
 
 `disable_openrouter` and `data_region` govern Kilo-paid answer routes for
 enterprise organizations. BYOK, ChatGPT and Claude billing are exempt. Disabling
-OpenRouter also skips partners and lifts the Vercel opt-out list, but permits
-non-OpenRouter custom endpoints. A region implies OpenRouter off and admits only
+OpenRouter also lifts the Vercel opt-out list, but permits partners and other custom
+endpoints whose `base_url` is not on OpenRouter's registrable domain. A region implies OpenRouter off and admits only
 Kilo's Vercel route pinned to that region.
 
 The Auto classifier is a separate Kilo-paid request that sees the start of the prompt, and
 it obeys the same policies plus organization model access. `auto-routing-classifier-policy.ts`
 names the permitted classifiers and the auto-routing Worker sends the prompt to no other.
+Under `data_region` that is only Kilo's Vercel route pinned to the region, for classifiers that
+Vercel's endpoint metadata places there; never add an OpenRouter or unpinned fallback.
 When none is permitted, nothing is classified: Auto keeps a cached or conversation pick, or
 serves its fallback. That is deliberate; do not exempt the classifier to keep routing by task.
 
 Apply [organization model access](../../apps/web/AGENTS.md#organization-model-access)
 independently. `gateway-settings-candidates.ts` filters Auto and custom router candidates,
-accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` and
-static fallbacks select the first target that model policy and gateway settings admit,
-including under `data_region`; concrete Organization Auto routes get the route refusal
-instead. Organization model lists keep fixed virtual entries and
+accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` probes
+`AUTO_SMALL_TARGET_MODELS.paid` in order. It and static fallbacks select the first target that
+model policy and gateway settings admit, including under `data_region`; concrete Organization
+Auto routes get the route refusal instead. Organization model lists keep fixed virtual entries and
 skip the gateway-settings filter when Vercel's catalog is unavailable. That
 exception is for listing only; it does not authorize a route.
 
@@ -213,10 +221,10 @@ Deliberate limitations:
   can leave a saved entry unusable. We do not revalidate the saved pool against the catalog on
   every decision. The owner can remove or replace the entry. Existing policy, unavailable-model
   and inference checks still apply.
-- Model lists, validation and built-in Auto count only providers in the catalog or policy. If
-  every listed provider is BYOK-only, an unlisted partner alone does not keep a model visible,
-  even if a direct request could use that partner. Keep a listed provider eligible for Kilo
-  credits when configuring such models.
+- Model lists, validation and built-in Auto count only providers in the catalog or policy. The
+  provider sync lists a partner under its `inference_provider`, so a new partner keeps a model
+  visible only after the next sync. A listed partner counts as a provider even for requests it
+  skips, such as those with an unsupported API kind.
 
 ## Client-facing error statuses
 
@@ -244,6 +252,12 @@ guarantee. `safetyRetention` qualifies `zdr: true`. OpenRouter, the stored
 `training` and `retainsPrompts`; convert with `providers/openrouter/stored-catalog.ts`. See
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
+
+OpenRouter has not reviewed its provisional providers, so models it serves through them guarantee
+neither `noTraining` nor `zdr`, whatever policy either gateway reports. Models only Vercel serves
+through them keep Vercel's policy. OpenRouter's `deny` still routes to provisional providers.
+`withOpenRouterTrainingPolicy` therefore adds them to `provider.ignore` when a request denies
+data collection or requires ZDR. A `deny` that Kilo adds for a mixed-training model does not count.
 
 **Deliberate decision: no organization-wide ZDR setting.** It would block too many
 models. Do not add one, or a ZDR option to the Data Collection Policy, without an

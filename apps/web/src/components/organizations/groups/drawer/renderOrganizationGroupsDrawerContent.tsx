@@ -36,6 +36,7 @@ export function renderOrganizationGroupsDrawerContent(
         body: (
           <NamedPolicyDraftEditorPanel
             organizationId={organizationId}
+            policyId={entry.policyId}
             policy={entry.policy}
             onApply={entry.onApply}
             onClose={helpers.pop}

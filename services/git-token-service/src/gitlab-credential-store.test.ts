@@ -27,6 +27,21 @@ describe('GitLab credential fence SQL guards', () => {
   const credentialId = '123e4567-e89b-12d3-a456-426614174032';
   const configId = '123e4567-e89b-12d3-a456-426614174033';
   const grantId = '123e4567-e89b-12d3-a456-426614174034';
+  const grantBinding = {
+    grant_id: grantId,
+    subject_user_id: 'user-1',
+    organization_id: null,
+    provider_account_id: '77',
+    config_id: configId,
+    config_revision: 1,
+    projects: {
+      '42': {
+        credential_id: credentialId,
+        credential_version: 1,
+        token_digest: 'a'.repeat(64),
+      },
+    },
+  };
 
   it('fences OAuth verifyFence and markUsed against revoked credentials, blocked users, and deleted orgs', () => {
     const orgQuery = db
@@ -140,6 +155,65 @@ describe('GitLab credential fence SQL guards', () => {
     expect(workflowPersonalQuery.sql).toContain(
       '"platform_integrations"."auth_invalid_at" is null'
     );
+
+    const enrollmentLiveQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'user-1' },
+            enrollmentRead: {
+              projectId: '42',
+              ownerUserId: 'user-1',
+              ownerOrgId: null,
+              providerAccountId: '77',
+              binding: grantBinding,
+            },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(enrollmentLiveQuery.sql).toContain('"platform_integrations"."metadata"');
+    expect(enrollmentLiveQuery.sql).toContain('selected_repository_ids');
+    expect(enrollmentLiveQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(enrollmentLiveQuery.sql).toContain('::jsonb');
+    expect(enrollmentLiveQuery.sql).not.toContain('::int');
+    expect(enrollmentLiveQuery.params).toContain(JSON.stringify(grantBinding));
+    expect(enrollmentLiveQuery.params).toContain('uts_forge_grant');
+
+    const enrollmentRetiredQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'user-1' },
+            enrollmentRead: {
+              projectId: '42',
+              ownerUserId: 'user-1',
+              ownerOrgId: null,
+              providerAccountId: '77',
+              binding: null,
+            },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(enrollmentRetiredQuery.sql).toContain("'null'::jsonb");
+    expect(enrollmentRetiredQuery.sql).toContain('"platform_integrations"."metadata"');
+    expect(enrollmentRetiredQuery.sql).not.toContain('jsonb_typeof');
+    expect(enrollmentRetiredQuery.params).toContain('uts_forge_grant');
   });
 });
 

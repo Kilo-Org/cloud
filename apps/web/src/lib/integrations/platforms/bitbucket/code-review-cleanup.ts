@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import {
   disableBitbucketCodeReviewerForIntegration,
@@ -28,7 +29,7 @@ async function interruptDisabledBitbucketReviews(
       .map(review =>
         codeReviewWorkerClient.cancelReview(
           review.id,
-          'Bitbucket Code Reviewer disabled',
+          CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketReviewerDisabled,
           review.latestActiveAttemptId ?? undefined,
           'user_cancelled'
         )

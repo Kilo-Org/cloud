@@ -154,6 +154,9 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
       expect(isDenylistedPath('activeSessions.getToken')).toBe(true);
       expect(isDenylistedPath('appShell.mintHandoff')).toBe(true);
+      // Webhook request details carry raw captured headers/body, so they stay web-internal.
+      expect(isDenylistedPath('webhookTriggers.listRequestSummaries')).toBe(true);
+      expect(isDenylistedPath('webhookTriggers.getRequestDetails')).toBe(true);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
@@ -169,6 +172,12 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('organizations.cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(
         false
       );
+      // Bulk profile variable writes stay out of MCP; the single-variable path is already exposed.
+      expect(isDenylistedPath('agentProfiles.setVars')).toBe(true);
+      expect(isDenylistedPath('agentProfiles.setVar')).toBe(false);
+      // Native new-session batching stays out of MCP; the single-environment read remains exposed.
+      expect(isDenylistedPath('cloudEnvironments.buildStatuses')).toBe(true);
+      expect(isDenylistedPath('cloudEnvironments.buildStatus')).toBe(false);
       // Org admins set browser control in the app only: an agent must not widen its own access.
       expect(isDenylistedPath('organizations.settings.updateBrowserControl')).toBe(true);
       expect(isDenylistedPath('organizations.settings.updateLocalSessionSync')).toBe(true);
@@ -181,6 +190,7 @@ describe('mcp-catalog catalog', () => {
       );
       expect(mutations.map(leaf => leaf.path).sort()).toEqual([
         'organizations.mcpGuardrails.add',
+        'organizations.mcpGuardrails.addMany',
         'organizations.mcpGuardrails.approveConnection',
         'organizations.mcpGuardrails.delete',
         'organizations.mcpGuardrails.setEnforcement',
@@ -659,6 +669,18 @@ describe('mcp-catalog catalog', () => {
       const properties = Object.keys((schema?.['properties'] as object) ?? {});
       expect(required).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
+    });
+
+    it('publishes the bounded activeSessions.list sessionId contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        { inputSchema?: { properties?: Record<string, unknown> } } | undefined
+      >;
+      expect(catalog['activeSessions.list']?.inputSchema?.properties?.['sessionId']).toMatchObject({
+        type: 'string',
+        minLength: 1,
+        maxLength: 200,
+      });
     });
   });
 

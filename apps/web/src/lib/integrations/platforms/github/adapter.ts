@@ -7,6 +7,10 @@ import {
 } from '@kilocode/app-shared/cloud-agent';
 import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
+import {
+  buildGitHubOAuthAccessTokenUrl,
+  GitHubOAuthAccessTokenResponseSchema,
+} from '@kilocode/db/github-identity';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import crypto from 'crypto';
@@ -41,6 +45,7 @@ import {
   GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
   GitHubCheckRunUpdateError,
 } from './check-run-update-error';
+import { normalizeStackMetadata, type StackMetadataInput } from './pr-stack-cache';
 
 export type { GitHubAppType } from './app-selector';
 
@@ -927,9 +932,6 @@ export async function replyToReviewComment(
 const GitHubOAuthErrorResponseSchema = z.object({
   error: z.string().min(1),
 });
-const GitHubOAuthTokenResponseSchema = z.object({
-  access_token: z.string().min(1),
-});
 
 /**
  * Used during installation request flow to identify the GitHub user.
@@ -966,7 +968,7 @@ export async function exchangeGitHubOAuthCode(
 
   let response: Response;
   try {
-    response = await fetch('https://github.com/login/oauth/access_token', {
+    response = await fetch(buildGitHubOAuthAccessTokenUrl(), {
       method: 'POST',
       signal: AbortSignal.timeout(10_000),
       redirect: 'error',
@@ -1004,7 +1006,7 @@ export async function exchangeGitHubOAuthCode(
   if (errorBody.success) {
     throw new Error('GitHub OAuth code exchange failed');
   }
-  const parsedToken = GitHubOAuthTokenResponseSchema.safeParse(responseBody);
+  const parsedToken = GitHubOAuthAccessTokenResponseSchema.safeParse(responseBody);
   if (!parsedToken.success) {
     throw new Error('GitHub OAuth code exchange returned an invalid token response');
   }
@@ -2073,11 +2075,14 @@ export async function fetchPullRequestByNumber(params: {
       }
     }
 
-    const stack = (
-      pr as typeof pr & {
-        stack?: { number?: number | null; position?: number | null; size?: number | null } | null;
-      }
-    ).stack;
+    const stack = normalizeStackMetadata(
+      (
+        pr as typeof pr & {
+          stack?: StackMetadataInput;
+        }
+      ).stack,
+      pr.number
+    );
     return {
       number: pr.number,
       htmlUrl: pr.html_url,
@@ -2093,9 +2098,9 @@ export async function fetchPullRequestByNumber(params: {
       baseRef: pr.base.ref,
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
-      stackNumber: stack?.number ?? null,
-      stackPosition: stack?.position ?? null,
-      stackSize: stack?.size ?? null,
+      stackNumber: stack.number,
+      stackPosition: stack.position,
+      stackSize: stack.size,
       ...(commitShas ? { commitShas } : {}),
     };
   } catch (error) {

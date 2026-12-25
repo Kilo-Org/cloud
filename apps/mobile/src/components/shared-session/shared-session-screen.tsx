@@ -189,6 +189,7 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
       <SessionPreviewTranscript
         sessionId={SHARED_TRANSCRIPT_ID}
         messages={query.data?.messages ?? []}
+        untrusted
         isLoading={query.isPending}
         isError={false}
         error={undefined}

@@ -114,7 +114,8 @@ describe('usage writer telemetry caller context', () => {
       payload.prior_microdollar_usage,
       payload.posthog_distinct_id,
       payload.bouncer_usage_event,
-      { entrypoint: 'writer_endpoint', writer_caller: expected }
+      { entrypoint: 'writer_endpoint', writer_caller: expected },
+      ...(source === 'queue' ? [{ onCommit: expect.any(Function) }] : [])
     );
     const logs = [console.log, console.info, console.warn, console.error].flatMap(
       log => jest.mocked(log).mock.calls

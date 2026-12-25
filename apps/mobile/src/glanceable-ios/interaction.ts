@@ -128,7 +128,7 @@ async function approveResult(): Promise<GlanceableApproveResult> {
 async function showApproveFailed(): Promise<void> {
   setGlanceableActionNotice(i18n.t(APPROVE_FAILED_KEY));
   try {
-    await renderStoredSnapshotWithNotice();
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
   } catch {
     // The next publish corrects the surface; the card keeps its actions.
   }
@@ -142,7 +142,7 @@ async function showApproveFailed(): Promise<void> {
 async function showApproving(): Promise<void> {
   setGlanceableActionApproving(true);
   try {
-    await renderStoredSnapshotWithNotice();
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
   } catch {
     // The answer still runs; the flag is cleared and re-rendered after it.
   }
@@ -160,17 +160,21 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
   // produces is translated below: the toast, the card's failure notice, and the
   // widget props the republish renders. Switching i18n first is what keeps them
   // in the user's language instead of English.
-  await applyStoredLanguage();
-  // The same background launch leaves the persisted glanceable unrestored, and
-  // the mirrored ask's cross-scope fence compares against the scope key that
-  // restore fills: reading the ask first would accept a record left by a
-  // signed-out account or another organization and answer it.
-  await restorePersistedGlanceable();
+  // The language and the persisted glanceable are independent background
+  // restores. The mirrored ask's cross-scope fence compares against the scope
+  // key that restore fills: reading the ask before both settle would accept a
+  // record left by a signed-out account or another organization and answer it.
+  await Promise.all([applyStoredLanguage(), restorePersistedGlanceable()]);
   const ask = await readWaitingAsk();
-  await showApproving();
+  // Set the flag synchronously, then let the optimistic render overlap the
+  // answer request; it is awaited before any post-answer write so ActivityKit
+  // updates stay ordered.
+  const approvingRender = showApproving();
   let failureShown = false;
+  let clearedShown = false;
   try {
     const result = await approveResult();
+    await approvingRender;
     // The answer is in: the published states below no longer carry the pill.
     setGlanceableActionApproving(false);
     if (result.kind === 'retryable') {
@@ -193,6 +197,14 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
       // tap, the same way the Android headless task drops it.
       recordWaitingAsk(null);
     }
+    // Clear the pill on the card now rather than after the tray-refresh poll
+    // loop, so the user sees the answered state immediately.
+    clearedShown = true;
+    try {
+      await renderStoredSnapshotWithNotice({ skipRestore: true });
+    } catch {
+      // The next publish corrects the surface.
+    }
     if (ask !== null) {
       // The republish skips that session's stale tray row only for an ended
       // ask; a `none` outcome leaves the ask as it is, so re-selecting it
@@ -206,13 +218,13 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
     return result;
   } finally {
     // Every outcome — answered, gone, nothing to answer, failed, or a throw —
-    // ends the in-flight pill. The republish publishes only a changed snapshot,
-    // so the card is re-rendered here to drop the pill either way; a failure
-    // already re-rendered with its line.
+    // ends the in-flight pill. A failure already re-rendered with its line, and
+    // cleared outcomes rendered before the tray poll; only a path that never
+    // drew the cleared state (locked, or an escaping throw) redraws here.
     setGlanceableActionApproving(false);
-    if (!failureShown) {
+    if (!failureShown && !clearedShown) {
       try {
-        await renderStoredSnapshotWithNotice();
+        await renderStoredSnapshotWithNotice({ skipRestore: true });
       } catch {
         // The next publish corrects the surface.
       }
@@ -279,8 +291,8 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
   if (attempt === null) {
     return { kind: 'none' };
   }
-  await renderSessionCardPress(activity, key);
-  const result = await answerSessionCard(sessionId, approvalKey);
+  const optimistic = renderSessionCardPress(activity, key);
+  const [result] = await Promise.all([answerSessionCard(sessionId, approvalKey), optimistic]);
   if (result.kind === 'retryable') {
     toast.error(i18n.t(APPROVE_FAILED_KEY));
     // The entry stays: the card keeps its failure line while this request is

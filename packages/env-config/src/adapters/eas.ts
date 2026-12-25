@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
 import type { TargetDefinition } from '../schema';
-import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
+import { validateEasVariableValue } from '../provider-limits';
+import {
+  fetchWithRetry,
+  readJsonBody,
+  remoteApiErrorFromResponse,
+  type HttpRetryOptions,
+} from './http';
 
 const EXPO_GRAPHQL_URL = 'https://api.expo.dev/graphql';
 const EXPO_USER_AGENT = 'kilo-env-config';
@@ -196,10 +202,10 @@ async function callExpoGraphql(
   );
 
   if (!response.ok) {
-    throw new RemoteApiError(
+    throw remoteApiErrorFromResponse(
       `Expo EAS GraphQL ${operationLabel} failed (HTTP ${String(response.status)})`,
-      response.status,
-      response.status === 429 || response.status === 503
+      response,
+      'POST'
     );
   }
   return await readJsonBody(response);
@@ -350,8 +356,9 @@ export async function applyEasPlan(
     throw new Error('Refusing to apply EAS shared variables without a verified owner account');
   }
   for (const op of plan.creates) {
-    if (op.value.length === 0) {
-      throw new Error(`EAS variable '${op.key}' cannot have an empty string value`);
+    const violation = validateEasVariableValue(op.value);
+    if (violation !== undefined) {
+      throw new Error(`EAS variable '${op.key}' ${violation}`);
     }
     const input = {
       name: op.key,
@@ -417,8 +424,9 @@ export async function applyEasPlan(
   };
 
   for (const op of plan.updates) {
-    if (op.after.length === 0) {
-      throw new Error(`EAS variable '${op.key}' cannot have an empty string value`);
+    const violation = validateEasVariableValue(op.after);
+    if (violation !== undefined) {
+      throw new Error(`EAS variable '${op.key}' ${violation}`);
     }
   }
   const updateIds = await reverifyPhase('update', plan.updates);

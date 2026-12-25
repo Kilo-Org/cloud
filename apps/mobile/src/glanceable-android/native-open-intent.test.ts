@@ -50,7 +50,7 @@ describe('ActiveAgentsLiveUpdate Open PendingIntent records', () => {
     const post = segment('private fun post(', 'private fun dismiss()');
     const notify = post.indexOf('notificationManager.notify(');
     expect(notify, 'post no longer posts the notification').toBeGreaterThan(-1);
-    const commit = post.indexOf('commitOpenUrl(previousOpenUrl, openUrl)');
+    const commit = post.indexOf('commitOpenUrl(state, previousOpenUrl, openUrl)');
     expect(commit, 'post must commit the Open URL only after the post lands').toBeGreaterThan(
       notify
     );
@@ -68,10 +68,53 @@ describe('ActiveAgentsLiveUpdate Open PendingIntent records', () => {
     ).toContain('cancelOpenIntent(openUrl)');
   });
 
-  it('cancels the previous record and remembers the new URL when committing', () => {
+  it('cancels the previous record and stages the new URL into the shared editor', () => {
     const commit = segment('private fun commitOpenUrl', 'private fun approvePendingIntent');
     expect(commit).toContain('cancelOpenIntent(previousUrl)');
     expect(commit).toContain('putString(OPEN_URL, openUrl)');
+    expect(commit, 'commitOpenUrl must not commit on its own').not.toContain('.commit()');
+    expect(commit, 'commitOpenUrl must not perform its own persistence check').not.toContain(
+      'check('
+    );
+  });
+
+  it('writes the timeout flag only when it was unset and restores only a written flag', () => {
+    const post = segment('private fun post(', 'private fun dismiss()');
+    const notify = post.indexOf('notificationManager.notify(');
+    expect(notify, 'post no longer posts the notification').toBeGreaterThan(-1);
+    expect(post).toContain('val timeoutFlagWritten = timeoutMs > 0 && !previousHasTimeout');
+    const beforeNotify = post.slice(post.indexOf('val timeoutFlagWritten'), notify);
+    expect(beforeNotify.match(/\.commit\(\)/g) ?? []).toHaveLength(1);
+    expect(beforeNotify).toMatch(
+      /if \(timeoutFlagWritten\) \{\s*check\(notificationState\.edit\(\)\.putBoolean\(HAS_TIMEOUT, true\)\.commit\(\)\)/
+    );
+
+    const catchStart = post.indexOf('catch (error', notify);
+    const rethrow = post.indexOf('throw error', catchStart);
+    expect(catchStart, 'post no longer handles a failed notify').toBeGreaterThan(-1);
+    expect(rethrow).toBeGreaterThan(catchStart);
+    const failure = post.slice(catchStart, rethrow);
+    expect(failure).toContain('cancelOpenIntent(openUrl)');
+    expect(failure).toContain('if (previousChannelId != channelId || clearsOnTimeoutChange)');
+    expect(failure).toContain('.remove(POSTED_CHANNEL).remove(HAS_TIMEOUT)');
+    expect(failure).toMatch(
+      /else if \(timeoutFlagWritten\) \{\s*notificationState\.edit\(\)\.putBoolean\(HAS_TIMEOUT, previousHasTimeout\)\.apply\(\)/
+    );
+  });
+
+  it('consolidates post-notify notification state into one dirty-checked commit', () => {
+    const post = segment('private fun post(', 'private fun dismiss()');
+    const notify = post.indexOf('notificationManager.notify(');
+    const success = post.slice(post.indexOf('val approveBound', notify));
+    expect(success).toContain('val stateChanged =');
+    expect(success).toContain('val hasTimeoutChanged = persistedHasTimeout != (timeoutMs > 0)');
+    expect(success).toMatch(/if \(stateChanged\) \{\s*val state = notificationState\.edit\(\)/);
+    expect(success.match(/\.commit\(\)/g) ?? []).toHaveLength(1);
+    expect(success).toContain('commitOpenUrl(state, previousOpenUrl, openUrl)');
+    expect(success).toContain('state.putString(POSTED_CHANNEL, channelId)');
+    expect(success).toContain('state.putString(APPROVE_SESSION_ID, approveSessionId)');
+    expect(success).toContain('state.putString(APPROVE_PERMISSION_ID, approvePermissionId)');
+    expect(success).toContain('state.putBoolean(HAS_TIMEOUT, timeoutMs > 0)');
   });
 
   it('asks for the existing record only when cancelling', () => {

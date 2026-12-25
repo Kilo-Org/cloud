@@ -29,6 +29,11 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 
 vi.mock('@/src/shared/agent-memories-storage', () => ({
   addAgentMemory: vi.fn(),
+  captureMemoryWriteScope: () => ({
+    generation: 0,
+    memoriesKey: 'local:kiloAgentMemories',
+    pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
+  }),
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
 }));

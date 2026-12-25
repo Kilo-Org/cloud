@@ -1,4 +1,10 @@
-import { StsTransportError, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import {
+  PendingIdentityDenialError,
+  StsTransportError,
+  TOKEN_SIGNER_DEADLINE_MS,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MINT_BATCH_WINDOW_MS,
@@ -7,7 +13,7 @@ import {
   type MintTransport,
 } from '../src/client';
 import { ServiceTokenError } from '../src/errors';
-import { createHttpServiceTokens } from '../src/http';
+import { HTTP_ATTEMPT_TIMEOUT_MS, createHttpServiceTokens } from '../src/http';
 import { vercelExchange, VERCEL_EXCHANGE_MAX_BYTES } from '../src/vercel/index';
 
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
@@ -28,6 +34,10 @@ function issued(request: MintRequest, suffix: string): MintResult {
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     })),
   };
+}
+
+function authorizationFor(identity: string): string {
+  return ['Bearer', identity].join(' ');
 }
 
 afterEach(() => {
@@ -1178,4 +1188,385 @@ describe('concurrent identity invalidation', () => {
       }
     }
   );
+
+  it('evicts an unconfirmed rejection when a hanging invalidate expires so the same token can retry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+    const hanging = Promise.withResolvers<boolean>();
+    const invalidate = vi.fn(() => hanging.promise);
+    const getIdentityToken = Object.assign(() => 'old-identity', { invalidate });
+    const seenAuth: (string | null)[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const auth = new Headers(init?.headers).get('Authorization');
+      seenAuth.push(auth);
+      if (seenAuth.length === 1) {
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      return Response.json(issued(JSON.parse(init?.body as string) as MintRequest, 'recovered'));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    const first = tokens.get(WEB).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS + MINT_BATCH_WINDOW_MS + 10);
+    const firstError = await first;
+    expect(firstError).toBeInstanceOf(ServiceTokenError);
+    expect(firstError).toMatchObject({ reason: 'unavailable' });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const retry = tokens.get(WEB);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(await retry).toBe('web:sts.canary#recovered');
+    expect(seenAuth).toEqual([authorizationFor('old-identity'), authorizationFor('old-identity')]);
+    hanging.resolve(false);
+  });
+
+  it('keeps the token blocked while an overlapping hanging invalidation outlives the first expiry, then recovers after the last expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+
+    const invalidations: PromiseWithResolvers<boolean>[] = [];
+    const invalidate = vi.fn((_token: string) => {
+      const call = Promise.withResolvers<boolean>();
+      invalidations.push(call);
+      return call.promise;
+    });
+    const getIdentityToken = Object.assign(() => 'old-identity', { invalidate });
+
+    const firstPosted = Promise.withResolvers<void>();
+    const secondPosted = Promise.withResolvers<void>();
+    const firstRefusal = Promise.withResolvers<void>();
+    const secondRefusal = Promise.withResolvers<void>();
+    const seenAuth: (string | null)[] = [];
+    let fetchCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      fetchCalls += 1;
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      seenAuth.push(new Headers(init?.headers).get('Authorization'));
+      if (fetchCalls === 1) {
+        firstPosted.resolve();
+        await firstRefusal.promise;
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      if (fetchCalls === 2) {
+        secondPosted.resolve();
+        await secondRefusal.promise;
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      return Response.json(issued(request, 'recovered'));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    const firstPromise = tokens.get(WEB_READ).catch((caught: unknown) => caught);
+    const first = trackOutcome(firstPromise);
+    try {
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      await firstPosted.promise;
+
+      // A second request is posted under the same identity 5 s later, so its attempt deadline
+      // (and its invalidation expiry) is 5 s after the first one's.
+      await vi.advanceTimersByTimeAsync(5_000);
+      const secondPromise = tokens.get(O11Y).catch((caught: unknown) => caught);
+      const second = trackOutcome(secondPromise);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      await secondPosted.promise;
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      // Both already-posted requests are refused for the same token, starting two overlapping
+      // hanging invalidations with staggered attempt deadlines.
+      firstRefusal.resolve();
+      secondRefusal.resolve();
+      await flushAsyncWork();
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(invalidate).toHaveBeenNthCalledWith(1, 'old-identity');
+      expect(invalidate).toHaveBeenNthCalledWith(2, 'old-identity');
+      expect(first.settled).toBe(false);
+      expect(second.settled).toBe(false);
+
+      // A new acquisition starts waiting on both overlapping invalidations before either expires.
+      await vi.advanceTimersByTimeAsync(15_000);
+      const recoveryPromise = tokens.get(WEB_WRITE).catch((caught: unknown) => caught);
+      const recovery = trackOutcome(recoveryPromise);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushAsyncWork();
+      expect(recovery.settled).toBe(false);
+      expect(first.settled).toBe(false);
+      expect(second.settled).toBe(false);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(seenAuth).toEqual([
+        authorizationFor('old-identity'),
+        authorizationFor('old-identity'),
+      ]);
+
+      // The first attempt's invalidation expires at its own deadline while the second attempt's
+      // invalidation is still in flight: the waiting acquisition must not unblock or reuse the
+      // rejected token when only the first expiry evicted its in-flight entry.
+      await vi.advanceTimersByTimeAsync(6_000);
+      await flushAsyncWork();
+      expect(first.settled).toBe(true);
+      expect(second.settled).toBe(false);
+      expect(recovery.settled).toBe(false);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      // A fresh acquisition started after the first expiry, while the second invalidation is
+      // still hanging, must also wait instead of mistaking the token for recovered.
+      const latePromise = tokens.get(INGEST).catch((caught: unknown) => caught);
+      const late = trackOutcome(latePromise);
+
+      // Still blocked until the last overlapping invalidation reaches its own deadline.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushAsyncWork();
+      expect(second.settled).toBe(false);
+      expect(recovery.settled).toBe(false);
+      expect(late.settled).toBe(false);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      // Once the last unconfirmed invalidation expires, the token leaves rejectedTokens and
+      // fresh acquisitions may retry with the same identity token.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushAsyncWork();
+      expect(second.settled).toBe(true);
+      expect(await recoveryPromise).toBe('web:write#recovered');
+      expect(await latePromise).toBe('usage-ingest:sts.canary#recovered');
+      expect(seenAuth).toEqual([
+        authorizationFor('old-identity'),
+        authorizationFor('old-identity'),
+        authorizationFor('old-identity'),
+        authorizationFor('old-identity'),
+      ]);
+      expect(fetchFn).toHaveBeenCalledTimes(4);
+      expect(await firstPromise).toBeInstanceOf(ServiceTokenError);
+      expect(await secondPromise).toBeInstanceOf(ServiceTokenError);
+    } finally {
+      firstRefusal.resolve();
+      secondRefusal.resolve();
+      for (const call of invalidations) call.resolve(false);
+      await flushAsyncWork();
+    }
+  });
+
+  it('records a late confirmed drop after its hanging invalidation expired', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+    const hanging = Promise.withResolvers<boolean>();
+    const invalidate = vi.fn(() => hanging.promise);
+    const getIdentityToken = Object.assign(() => 'old-identity', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'identity_rejected' }, { status: 401 })
+    );
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    const first = tokens.get(WEB).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS + MINT_BATCH_WINDOW_MS + 10);
+    expect(await first).toBeInstanceOf(ServiceTokenError);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    hanging.resolve(true);
+    await flushAsyncWork();
+
+    const stale = tokens.get(INGEST).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    const error = await stale;
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    const cause = (error as ServiceTokenError).cause;
+    expect(cause).toBeInstanceOf(StsTransportError);
+    expect(cause).toMatchObject({
+      code: 'upstream_unavailable',
+      message: 'STS identity source returned a previously rejected token',
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps late confirmed drops so repeated expired invalidations cannot grow rejected tokens', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+    const hanging: PromiseWithResolvers<boolean>[] = [];
+    const invalidate = vi.fn((_token: string) => {
+      const call = Promise.withResolvers<boolean>();
+      hanging.push(call);
+      return call.promise;
+    });
+    let identity = '';
+    const getIdentityToken = Object.assign(() => identity, { invalidate });
+    const rejectedAuths = new Set<string>();
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const auth = new Headers(init?.headers).get('Authorization');
+      if (auth !== null && rejectedAuths.has(auth)) {
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      return Response.json(issued(request, 'recovered'));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    // Each expired attempt leaves an unconfirmed rejection that its hanging invalidation later
+    // confirms, re-inserting the token as a permanently rejected entry after the attempt expired.
+    for (let index = 0; index < 17; index += 1) {
+      identity = `expired-token-${index}`;
+      rejectedAuths.add(authorizationFor(identity));
+      const attempt = tokens.get(WEB).catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS + MINT_BATCH_WINDOW_MS + 61_000);
+      expect(await attempt).toBeInstanceOf(ServiceTokenError);
+    }
+    expect(fetchFn).toHaveBeenCalledTimes(17);
+    expect(invalidate).toHaveBeenCalledTimes(17);
+    for (const call of hanging) call.resolve(true);
+    await flushAsyncWork();
+
+    // The rejected-token map holds at most 16 entries, so the oldest late confirmation was
+    // evicted and may mint again while a recent confirmation is still refused without a fetch.
+    identity = 'expired-token-0';
+    rejectedAuths.delete(authorizationFor(identity));
+    const recovered = tokens.get(WEB);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(await recovered).toBe('web:sts.canary#recovered');
+    expect(fetchFn).toHaveBeenCalledTimes(18);
+
+    identity = 'expired-token-16';
+    const refused = tokens.get(INGEST).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    const error = await refused;
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    expect(fetchFn).toHaveBeenCalledTimes(18);
+  });
+
+  it('times out a waiter at its own identity deadline without posting the rejected token', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+    const hanging = Promise.withResolvers<boolean>();
+    const invalidate = vi.fn(() => hanging.promise);
+    const getIdentityToken = Object.assign(() => 'old-identity', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const auth = new Headers(init?.headers).get('Authorization');
+      if (auth === authorizationFor('old-identity') && invalidate.mock.calls.length === 0) {
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      return Response.json(issued(JSON.parse(init?.body as string) as MintRequest, 'fresh'));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    const firstPromise = tokens.get(WEB).catch((caught: unknown) => caught);
+    const first = trackOutcome(firstPromise);
+    try {
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      await flushAsyncWork();
+      expect(invalidate).toHaveBeenCalledTimes(1);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(first.settled).toBe(false);
+
+      const waiterPromise = tokens.get(INGEST).catch((caught: unknown) => caught);
+      const waiter = trackOutcome(waiterPromise);
+
+      // The waiter reads 'old-identity' and starts waiting on the first attempt's active
+      // invalidation, which expires only at the first attempt's deadline.
+      await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS - TOKEN_SIGNER_DEADLINE_MS - 1_500);
+      await flushAsyncWork();
+      expect(waiter.settled).toBe(false);
+      expect(first.settled).toBe(false);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      // Cross the waiter's own identity deadline while the first invalidation is still active:
+      // it times out at that deadline instead of waiting for the first attempt.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushAsyncWork();
+      expect(waiter.settled).toBe(true);
+      expect(first.settled).toBe(false);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      const error = await waiterPromise;
+      expect(error).toBeInstanceOf(ServiceTokenError);
+      expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
+      const cause = (error as ServiceTokenError).cause;
+      expect(cause).toBeInstanceOf(StsTransportError);
+      expect(cause).toMatchObject({
+        code: 'timeout',
+        message: 'STS identity invalidation timed out',
+      });
+
+      // The first attempt settles at its own deadline, while the source still hangs.
+      await vi.advanceTimersByTimeAsync(TOKEN_SIGNER_DEADLINE_MS);
+      await flushAsyncWork();
+      expect(first.settled).toBe(true);
+      expect(await firstPromise).toBeInstanceOf(ServiceTokenError);
+    } finally {
+      hanging.resolve(false);
+      await flushAsyncWork();
+    }
+  });
+
+  it('refuses a confirmed dropped token on same-attempt retry and later scope mints until fresh', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+    let identity = 'old-identity';
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(() => identity, { invalidate });
+    const seenAuth: (string | null)[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const auth = new Headers(init?.headers).get('Authorization');
+      seenAuth.push(auth);
+      if (auth === authorizationFor('old-identity')) {
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      return Response.json(issued(JSON.parse(init?.body as string) as MintRequest, 'fresh'));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    const first = tokens.get(WEB).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    await flushAsyncWork();
+    const firstError = await first;
+    expect(firstError).toBeInstanceOf(ServiceTokenError);
+    expect(firstError).toMatchObject({ reason: 'unavailable' });
+    expect((firstError as ServiceTokenError).cause).toBeInstanceOf(PendingIdentityDenialError);
+    expect(invalidate).toHaveBeenCalledWith('old-identity');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const stale = tokens.get(INGEST).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    const staleError = await stale;
+    expect(staleError).toBeInstanceOf(ServiceTokenError);
+    expect(staleError).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    expect((staleError as ServiceTokenError).cause).toMatchObject({
+      code: 'upstream_unavailable',
+      message: 'STS identity source returned a previously rejected token',
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    identity = 'fresh-identity';
+    await vi.advanceTimersByTimeAsync(5_000);
+    const fresh = tokens.get(INGEST);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(await fresh).toBe('usage-ingest:sts.canary#fresh');
+    expect(seenAuth).toEqual([
+      authorizationFor('old-identity'),
+      authorizationFor('fresh-identity'),
+    ]);
+  });
 });

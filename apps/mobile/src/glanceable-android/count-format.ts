@@ -1,7 +1,6 @@
-import { getCalendars } from 'expo-localization';
 import { i18n } from '@/i18n';
 import { RTL_LANGUAGES, type SupportedLanguage } from '@/i18n/languages';
-import { dateTimeFormat } from '@/lib/intl-cache';
+import { dateTimeFormat, deviceUses24hourClock } from '@/lib/intl-cache';
 import { parseTimestamp, relativeTime } from '@/lib/utils';
 
 /**
@@ -38,7 +37,7 @@ export function formatGlanceableClock(at: string): string {
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
-  const uses24hourClock = getCalendars().at(0)?.uses24hourClock ?? null;
+  const uses24hourClock = deviceUses24hourClock();
   return dateTimeFormat(i18n.language, {
     ...(today
       ? { timeStyle: 'short' as const }

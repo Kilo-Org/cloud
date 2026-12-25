@@ -50,7 +50,7 @@ import {
   readForkPrefillText,
   readForkSourceIsCloudAgent,
 } from '@/components/agents/new-session-prefill';
-import { shouldAutoFocusNewSessionPrompt } from '@/components/agents/new-session-prompt-focus';
+import { useNewSessionArrivalFocus } from '@/components/agents/use-new-session-arrival-focus';
 import { useNewSessionOrganization } from '@/components/agents/use-new-session-organization';
 import { useContinueCloudCreate } from '@/components/agents/use-continue-cloud-create';
 import { type VariableEdit } from '@/components/profiles/profile-variables-model';
@@ -491,7 +491,13 @@ export function NewSessionScreenBody() {
   // answers cannot withhold the form's rows on a prefilled entry either; the
   // hook gives the request up at the bound so a late answer cannot mount a
   // repository the region was declared final without.
-  const { selectedRepo, setSelectedRepo, repoSeedPending } = useNewSessionPrefillTargets({
+  const {
+    selectedRepo,
+    setSelectedRepo,
+    repoSeedPending,
+    isSeededRepoSelection,
+    storedRepoSeedPending,
+  } = useNewSessionPrefillTargets({
     repositories,
     reposSettled,
     providerQueriesResolved,
@@ -1155,13 +1161,22 @@ export function NewSessionScreenBody() {
   // Start is still waiting on that selection — the form then looks like it lost
   // its configuration until the keyboard comes down. The rule itself lives in
   // `shouldAutoFocusNewSessionPrompt`, including the prefill gate the screen
-  // applies a prefill under.
-  const autoFocusPrompt = shouldAutoFocusNewSessionPrompt({
+  // applies a prefill under. Only a selection seeded from the stored draft or
+  // the route prefill counts: a repository the user picks in the picker is not
+  // arrival state. The decision latches once the stored draft and provider
+  // lists settle, so a later picker choice never raises the keyboard.
+  const autoFocusPrompt = useNewSessionArrivalFocus({
     sharePrefilled: Boolean(shareId),
-    hasSelectedRepository: selectedRepo !== '',
+    selectedRepo,
+    isSeededRepoSelection,
     reposSettled,
     repositories,
     prefill: { mode, repo: routePrefillRepo },
+    storedDraftSettled: repositoryDraft.settled,
+    providerQueriesResolved,
+    storedRepoSeedPending,
+    routeRepoSeedPending: repoSeedPending,
+    storedSelectionGone: dropUnresolvedRepo,
   });
   // Clone CLI-capability gate: a full clone is optimistic (only an explicit
   // `sessionClone: false` refuses it); a fork cut needs

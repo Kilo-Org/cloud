@@ -8,6 +8,7 @@ import migrations from '../../drizzle-relay/migrations';
 import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay-sqlite-schema';
 import type { Env } from '../env';
 import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
+import { withTimeout } from '@kilocode/worker-utils';
 import { commandFrame } from '../live/command-frame';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
@@ -66,12 +67,23 @@ type CommandOutcome =
   | { ok: false; error: { status: number; code: string; message: string } };
 type EventEntry = { seq: number; at: number; encoded: string; bytes: number };
 type WatchSubject = { userID: string; tenant: Tenant; sessionID: string };
+/** One in-flight pass plus at most one coalesced follow-up pass per user. */
+type WatchPass = {
+  subject: WatchSubject;
+  queuedAt: number;
+  initialWatchRefreshAt?: number;
+  promise: Promise<void>;
+  resolve: (value: void | PromiseLike<void>) => void;
+};
+type WatchQueue = { active: WatchPass | null; pending: WatchPass | null };
 
 const encoder = new TextEncoder();
 const receiptMs = LIVE_LIMITS.mailboxMaxMs;
 const sequenceBlock = 1024;
 const watchRefreshMs = 75_000;
 const watchRefreshStorageKey = 'watchRefreshAt';
+/** Bounds a stalled presence RPC so it cannot wedge a user queue or relay cleanup. */
+const WATCH_RPC_TIMEOUT_MS = 5_000;
 const relayName = (tenant: Tenant, sessionID: string) =>
   JSON.stringify([tenant.type, tenant.id, sessionID]);
 
@@ -105,6 +117,8 @@ export class SessionRelayDO extends DurableObject<Env> {
   private watchRefreshAt: number | null = null;
   private watchSerial: Promise<void> = Promise.resolve();
   private watchQueueDepth = 0;
+  private watchQueues = new Map<string, WatchQueue>();
+  private watchPasses = new Set<Promise<void>>();
   private runnerRates = new Map<string, { window: number; count: number }>();
   private attachments = new Map<WebSocket, Attachment>();
   private socketsHydrated = false;
@@ -226,19 +240,41 @@ export class SessionRelayDO extends DurableObject<Env> {
       this.attachments.clear();
       this.recomputeSocketDeadlines();
     }
+    // Tombstoned follow-ups must not start after cleanup begins; in-flight RPCs still drain.
+    this.cancelQueuedWatches();
     await this.watchSerial;
+    const rows = this.db.select().from(relayWatches).all();
     try {
-      for (const row of this.db.select().from(relayWatches).all()) {
-        await getPresenceStub(this.env, row.user_id).watch({
-          tenant: tenantSchema.parse(row.tenant),
-          sessionID: row.session_id,
-          watching: false,
-        });
-        this.db.delete(relayWatches).where(eq(relayWatches.user_id, row.user_id)).run();
+      const results = await Promise.allSettled(
+        rows.map(async row => {
+          await withTimeout(
+            getPresenceStub(this.env, row.user_id).watch({
+              tenant: tenantSchema.parse(row.tenant),
+              sessionID: row.session_id,
+              watching: false,
+            }),
+            WATCH_RPC_TIMEOUT_MS,
+            'Relay presence watch RPC timed out'
+          );
+          this.db.delete(relayWatches).where(eq(relayWatches.user_id, row.user_id)).run();
+        })
+      );
+      let failure: unknown;
+      let failed = false;
+      for (const result of results) {
+        if (result.status === 'rejected' && !failed) {
+          failure = result.reason;
+          failed = true;
+        }
       }
-      this.watchRefreshAt = null;
-      await this.ctx.storage.delete(watchRefreshStorageKey);
-      this.hasWatches = false;
+      this.hasWatches = undefined;
+      const hasWatches = this.watchState();
+      if (!hasWatches || failed) {
+        this.watchRefreshAt = null;
+        await this.ctx.storage.delete(watchRefreshStorageKey);
+      }
+      if (!hasWatches) this.hasWatches = false;
+      if (failed) throw failure;
     } finally {
       await this.schedule();
     }
@@ -318,29 +354,42 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (frame.success) {
       if (frame.data.type === 'reauth') {
         const expected = state.ticket;
-        const renewed = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
+        const verified = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
         const current = this.attachment(ws);
         if (this.purged || !current || current.closed || current.ticket !== expected) return;
-        const fresh = attachmentSchema.shape.ticket.safeParse(renewed);
-        if (
-          !fresh.success ||
-          current.ticket.exp * 1000 <= Date.now() ||
-          fresh.data.exp * 1000 <= Date.now() ||
-          !sameTicket(current.ticket, fresh.data)
-        ) {
-          this.close(ws, current, 1008, 'Invalid reauthorization');
-        } else {
-          const ticket = fresh.data;
-          current.ticket = ticket;
-          current.reauthNotified = false;
-          if (!this.saveAttachment(ws, current)) {
-            this.close(ws, current, 1011, 'Transport unavailable');
-          } else {
-            this.control(ws, 'reauthorized', {
-              expiresAt: new Date(ticket.exp * 1000).toISOString(),
-              reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
+        const now = Date.now();
+        if (current.ticket.exp * 1000 <= now) {
+          this.close(ws, current, 1008, 'Relay ticket expired');
+        } else if (!verified.ok) {
+          if (verified.retryable) {
+            this.control(ws, 'error', {
+              code: 'auth_unavailable',
+              message: 'Authentication is temporarily unavailable',
             });
-            if (ticket.role !== 'runner') this.ctx.waitUntil(this.notifyWatch(ticket));
+          } else {
+            this.close(ws, current, 1008, 'Invalid reauthorization');
+          }
+        } else {
+          const fresh = attachmentSchema.shape.ticket.safeParse(verified.ticket);
+          if (
+            !fresh.success ||
+            fresh.data.exp * 1000 <= now ||
+            !sameTicket(current.ticket, fresh.data)
+          ) {
+            this.close(ws, current, 1008, 'Invalid reauthorization');
+          } else {
+            const ticket = fresh.data;
+            current.ticket = ticket;
+            current.reauthNotified = false;
+            if (!this.saveAttachment(ws, current)) {
+              this.close(ws, current, 1011, 'Transport unavailable');
+            } else {
+              this.control(ws, 'reauthorized', {
+                expiresAt: new Date(ticket.exp * 1000).toISOString(),
+                reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
+              });
+              if (ticket.role !== 'runner') this.ctx.waitUntil(this.notifyWatch(ticket));
+            }
           }
         }
       } else if (frame.data.type === 'ack' && state.ticket.role === 'runner') {
@@ -779,81 +828,173 @@ export class SessionRelayDO extends DurableObject<Env> {
       this.watchRefreshAt = initialWatchRefreshAt;
     }
     this.hasWatches = true;
+    let queue = this.watchQueues.get(subject.userID);
+    if (!queue) {
+      queue = { active: null, pending: null };
+      this.watchQueues.set(subject.userID, queue);
+    }
     const queuedAt = metricsEnabled(this.env) ? performance.now() : 0;
+    const pending = queue.pending;
+    if (pending) {
+      pending.subject = subject;
+      if (pending.initialWatchRefreshAt === undefined && initialWatchRefreshAt !== undefined)
+        pending.initialWatchRefreshAt = initialWatchRefreshAt;
+      if (queuedAt > 0 && (pending.queuedAt === 0 || queuedAt < pending.queuedAt))
+        pending.queuedAt = queuedAt;
+      return pending.promise;
+    }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const pass: WatchPass = {
+      subject,
+      queuedAt,
+      initialWatchRefreshAt,
+      promise,
+      resolve,
+    };
+    queue.pending = pass;
+    this.watchPasses.add(promise);
     this.watchQueueDepth++;
-    const task = this.watchSerial
-      .then(async () => {
-        if (initialWatchRefreshAt !== undefined)
-          await this.ctx.storage.put(watchRefreshStorageKey, initialWatchRefreshAt);
-        diagnostic(this.env, {
-          operation: 'relayWatch',
-          stage: 'watch_queue',
-          tenant: subject.tenant.type,
-          durationMs: queuedAt ? performance.now() - queuedAt : 0,
-          queueDepth: this.watchQueueDepth,
-        });
-        const watching =
-          !this.purged &&
-          this.sockets().some(
-            ([, state]) => state.ticket.role !== 'runner' && state.ticket.userID === subject.userID
-          );
-        await phase(
-          this.env,
-          'relayWatch',
-          'watch_rpc',
-          () =>
-            getPresenceStub(this.env, subject.userID).watch({
-              tenant: subject.tenant,
-              sessionID: subject.sessionID,
-              watching,
-            }),
-          subject.tenant.type
-        );
-        const stillWatching =
-          !this.purged &&
-          this.sockets().some(
-            ([, state]) => state.ticket.role !== 'runner' && state.ticket.userID === subject.userID
-          );
-        if (!watching && !stillWatching) {
-          syncPhase(
-            this.env,
-            'relayWatch',
-            'watch_storage',
-            () =>
-              this.db.delete(relayWatches).where(eq(relayWatches.user_id, subject.userID)).run(),
-            subject.tenant.type
-          );
-          this.hasWatches = undefined;
-          if (!this.watchState()) {
-            this.watchRefreshAt = null;
-            await this.ctx.storage.delete(watchRefreshStorageKey);
-          }
-          await this.schedule();
+    this.refreshWatchSerial();
+    if (queue.active === null) queueMicrotask(() => this.promoteWatch(subject.userID, queue));
+    return promise;
+  }
+
+  private refreshWatchSerial(): void {
+    if (this.watchPasses.size === 0) {
+      this.watchSerial = Promise.resolve();
+      return;
+    }
+    this.watchSerial = Promise.all(this.watchPasses).then(
+      () => undefined,
+      () => undefined
+    );
+  }
+
+  private removeWatchPass(pass: WatchPass): void {
+    if (this.watchPasses.delete(pass.promise))
+      this.watchQueueDepth = Math.max(0, this.watchQueueDepth - 1);
+  }
+
+  private cancelQueuedWatches(): void {
+    for (const [userID, queue] of this.watchQueues) {
+      const pending = queue.pending;
+      if (pending) {
+        queue.pending = null;
+        this.removeWatchPass(pending);
+        pending.resolve();
+      }
+      if (queue.active === null) this.dropWatchQueue(userID, queue);
+    }
+    this.refreshWatchSerial();
+  }
+
+  private dropWatchQueue(userID: string, queue: WatchQueue): void {
+    if (queue.active === null && queue.pending === null && this.watchQueues.get(userID) === queue)
+      this.watchQueues.delete(userID);
+  }
+
+  private promoteWatch(userID: string, queue: WatchQueue): void {
+    if (queue.active !== null) return;
+    const pass = queue.pending;
+    if (!pass) {
+      this.dropWatchQueue(userID, queue);
+      return;
+    }
+    queue.pending = null;
+    queue.active = pass;
+    const runner = (async () => {
+      try {
+        await this.runWatchPass(pass);
+      } catch (error) {
+        try {
+          this.reportWatchFailure(pass, error);
+        } catch {
+          // Failure reporting must not wedge the per-user queue or reject deferred work.
         }
-      })
-      .catch(error => {
-        diagnostic(this.env, {
-          operation: 'relayWatch',
-          stage: 'watch_queue',
-          tenant: subject.tenant.type,
-          outcome: 'error',
-          error,
-          queueDepth: this.watchQueueDepth,
+      } finally {
+        if (queue.active === pass) queue.active = null;
+        this.removeWatchPass(pass);
+        this.refreshWatchSerial();
+        pass.resolve();
+        if (queue.pending) this.promoteWatch(userID, queue);
+        else this.dropWatchQueue(userID, queue);
+      }
+    })();
+    void runner.catch(() => undefined);
+  }
+
+  private async runWatchPass(pass: WatchPass): Promise<void> {
+    const subject = pass.subject;
+    if (pass.initialWatchRefreshAt !== undefined)
+      await this.ctx.storage.put(watchRefreshStorageKey, pass.initialWatchRefreshAt);
+    diagnostic(this.env, {
+      operation: 'relayWatch',
+      stage: 'watch_queue',
+      tenant: subject.tenant.type,
+      durationMs: pass.queuedAt ? performance.now() - pass.queuedAt : 0,
+      queueDepth: this.watchQueueDepth,
+    });
+    const watching =
+      !this.purged &&
+      this.sockets().some(
+        ([, state]) => state.ticket.role !== 'runner' && state.ticket.userID === subject.userID
+      );
+    await phase(
+      this.env,
+      'relayWatch',
+      'watch_rpc',
+      () =>
+        withTimeout(
+          getPresenceStub(this.env, subject.userID).watch({
+            tenant: subject.tenant,
+            sessionID: subject.sessionID,
+            watching,
+          }),
+          WATCH_RPC_TIMEOUT_MS,
+          'Relay presence watch RPC timed out'
+        ),
+      subject.tenant.type
+    );
+    const stillWatching =
+      !this.purged &&
+      this.sockets().some(
+        ([, state]) => state.ticket.role !== 'runner' && state.ticket.userID === subject.userID
+      );
+    if (!watching && !stillWatching) {
+      syncPhase(
+        this.env,
+        'relayWatch',
+        'watch_storage',
+        () => this.db.delete(relayWatches).where(eq(relayWatches.user_id, subject.userID)).run(),
+        subject.tenant.type
+      );
+      this.hasWatches = undefined;
+      if (!this.watchState()) {
+        this.watchRefreshAt = null;
+        await this.ctx.storage.delete(watchRefreshStorageKey);
+      }
+      await this.schedule();
+    }
+  }
+
+  private reportWatchFailure(pass: WatchPass, error: unknown): void {
+    const subject = pass.subject;
+    diagnostic(this.env, {
+      operation: 'relayWatch',
+      stage: 'watch_queue',
+      tenant: subject.tenant.type,
+      outcome: 'error',
+      error,
+      queueDepth: this.watchQueueDepth,
+    });
+    console.error('Relay presence watch failed');
+    for (const [ws, state] of this.sockets()) {
+      if (state.ticket.role !== 'runner' && state.ticket.userID === subject.userID)
+        this.control(ws, 'error', {
+          code: 'watch_unavailable',
+          message: 'Live publishing could not be enabled',
         });
-        console.error('Relay presence watch failed');
-        for (const [ws, state] of this.sockets()) {
-          if (state.ticket.role !== 'runner' && state.ticket.userID === subject.userID)
-            this.control(ws, 'error', {
-              code: 'watch_unavailable',
-              message: 'Live publishing could not be enabled',
-            });
-        }
-      })
-      .finally(() => {
-        this.watchQueueDepth--;
-      });
-    this.watchSerial = task;
-    return task;
+    }
   }
 
   private trimRing(now: number): void {

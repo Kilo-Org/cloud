@@ -5,10 +5,8 @@ import { MessagePrimitive } from '@assistant-ui/react';
 import { isCompactionPart, type StoredMessage } from '../types';
 import {
   groupAssistantParts,
-  groupConsecutiveAssistantMessages,
   readKiloV1BackgroundTaskResult,
 } from '../shared-transcript-presentation';
-import { getVisibleAssistantParts } from '../message-presentation';
 import { BackgroundResultCard } from '../BackgroundResultCard';
 import { CloudMessage } from './CloudMessage';
 import { CloudMessagePartByIndex } from './CloudMessageParts';
@@ -16,7 +14,7 @@ import { CloudReadOnlyThread } from './CloudThread';
 import { useCloudMessagePresentation } from './cloud-presentation-context';
 import { AgentWorkGroup } from './AgentWorkGroup';
 
-function SharedMessage() {
+const SharedMessage = React.memo(function SharedMessage() {
   const presentation = useCloudMessagePresentation();
   const parts = presentation.parts.map(part => part.source);
   if (presentation.sources[0]?.info.role === 'user') {
@@ -30,7 +28,7 @@ function SharedMessage() {
     );
   }
   if (parts.some(isCompactionPart)) return <CloudMessage />;
-  const indices = new Map(getVisibleAssistantParts(parts).map((part, index) => [part, index]));
+  const indices = new Map(presentation.visibleParts.map((part, index) => [part, index]));
   const segments = groupAssistantParts(parts);
   if (segments.length === 0) return null;
   return (
@@ -63,9 +61,9 @@ function SharedMessage() {
       })}
     </MessagePrimitive.Root>
   );
-}
+});
 
-export function CloudSharedTranscript({
+export const CloudSharedTranscript = React.memo(function CloudSharedTranscript({
   messages,
   unavailable = false,
 }: {
@@ -83,8 +81,8 @@ export function CloudSharedTranscript({
   return (
     <CloudReadOnlyThread
       messages={messages}
-      messageGroups={groupConsecutiveAssistantMessages(messages)}
+      groupingMode="consecutive-assistant"
       messageComponent={SharedMessage}
     />
   );
-}
+});

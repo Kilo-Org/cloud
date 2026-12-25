@@ -65,6 +65,12 @@ type RouteHandler = (request: NextRequest, context: RouteContext) => Promise<Res
 
 const mockCreateTRPCContext = jest.fn<() => Promise<TrpcContextFixture>>();
 const mockCodeReviewsGet = jest.fn<(input: { reviewId: string }) => Promise<ReviewResult>>();
+const mockGetCodeReviewForFixSession =
+  jest.fn<(reviewId: string) => Promise<ReviewFixture | null>>();
+const mockEnsureOrganizationAccess =
+  jest.fn<(ctx: TrpcContextFixture, organizationId: string) => Promise<string>>();
+const mockAssertSignedOrganizationScope =
+  jest.fn<(ctx: TrpcContextFixture, organizationId: string | null | undefined) => void>();
 const mockGetIntegrationById =
   jest.fn<(integrationId: string) => Promise<IntegrationFixture | null>>();
 const mockPersonalPrepareSession =
@@ -126,6 +132,19 @@ jest.mock('@/lib/code-reviews/fix-review/select-comments', () => ({
   ) => mockSelectFixReviewCommentsForReview(input),
 }));
 
+jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
+  getCodeReviewForFixSession: (reviewId: string) => mockGetCodeReviewForFixSession(reviewId),
+}));
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ensureOrganizationAccess: (ctx: TrpcContextFixture, organizationId: string) =>
+    mockEnsureOrganizationAccess(ctx, organizationId),
+  assertSignedOrganizationScope: (
+    ctx: TrpcContextFixture,
+    organizationId: string | null | undefined
+  ) => mockAssertSignedOrganizationScope(ctx, organizationId),
+}));
+
 let getRoute: RouteHandler;
 let postRoute: RouteHandler;
 
@@ -176,11 +195,7 @@ function makeIntegration(overrides: Partial<IntegrationFixture> = {}): Integrati
 }
 
 function mockSuccessfulReview(overrides: Partial<ReviewFixture> = {}) {
-  mockCodeReviewsGet.mockResolvedValue({
-    success: true,
-    review: makeReview(overrides),
-    attempts: [],
-  });
+  mockGetCodeReviewForFixSession.mockResolvedValue(makeReview(overrides));
 }
 
 type RequestOptions = {
@@ -264,6 +279,9 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockCreateTRPCContext.mockResolvedValue({ user: { id: USER_ID } });
+    mockCodeReviewsGet.mockRejectedValue(new Error('full review lookup must not run'));
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockAssertSignedOrganizationScope.mockReturnValue(undefined);
     mockSuccessfulReview();
     mockGetIntegrationById.mockResolvedValue(makeIntegration());
     mockIsSessionStartRateLimited.mockResolvedValue(false);
@@ -289,6 +307,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(response.headers.get('Cache-Control')).toBe('no-store');
       expectConfirmationRedirect(response);
       expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewForFixSession).not.toHaveBeenCalled();
       expect(mockCodeReviewsGet).not.toHaveBeenCalled();
       expect(mockIsSessionStartRateLimited).not.toHaveBeenCalled();
       expectNoSessionCreation();
@@ -324,6 +343,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(response.status).toBe(303);
       expectConfirmationRedirect(response, 'invalid_origin');
       expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewForFixSession).not.toHaveBeenCalled();
       expect(mockCodeReviewsGet).not.toHaveBeenCalled();
       expectNoSessionCreation();
     });
@@ -363,6 +383,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(response.status).toBe(303);
       expectConfirmationRedirect(response, 'invalid_origin');
       expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewForFixSession).not.toHaveBeenCalled();
       expectNoSessionCreation();
     });
 
@@ -371,6 +392,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
 
       expectErrorRedirect(response, 'invalid_review_id');
       expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewForFixSession).not.toHaveBeenCalled();
       expect(mockCodeReviewsGet).not.toHaveBeenCalled();
       expectNoSessionCreation();
     });
@@ -388,6 +410,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(redirectUrl.searchParams.get('callbackPath')).toBe(
         `/cloud-agent-fork/review/${REVIEW_ID}/confirm`
       );
+      expect(mockGetCodeReviewForFixSession).not.toHaveBeenCalled();
       expect(mockCodeReviewsGet).not.toHaveBeenCalled();
       expectNoSessionCreation();
     });
@@ -396,7 +419,12 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       const response = await submitFixSession();
       const redirectUrl = getRedirectUrl(response);
 
-      expect(mockCodeReviewsGet).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+      expect(mockGetCodeReviewForFixSession).toHaveBeenCalledWith(REVIEW_ID);
+      expect(mockCodeReviewsGet).not.toHaveBeenCalled();
+      expect(mockAssertSignedOrganizationScope).toHaveBeenCalledWith(
+        { user: { id: USER_ID } },
+        undefined
+      );
       expect(mockGetIntegrationById).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
       expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
       expect(mockSelectFixReviewCommentsForReview).toHaveBeenCalledWith({
@@ -451,6 +479,8 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       const response = await submitFixSession();
       const redirectUrl = getRedirectUrl(response);
 
+      expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith({ user: { id: USER_ID } }, ORG_ID);
+      expect(mockAssertSignedOrganizationScope).not.toHaveBeenCalled();
       expect(mockGetIntegrationById).toHaveBeenCalledWith(REVIEW_INTEGRATION_ID);
       expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
       expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
@@ -531,9 +561,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
     });
 
     it('consults the cap only after the review read proves access', async () => {
-      mockCodeReviewsGet.mockRejectedValue(
-        new TRPCError({ code: 'NOT_FOUND', message: 'review not found' })
-      );
+      mockGetCodeReviewForFixSession.mockResolvedValue(null);
 
       const response = await submitFixSession();
 
@@ -543,9 +571,7 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
     });
 
     it('redirects missing reviews to review_not_found without creating a session', async () => {
-      mockCodeReviewsGet.mockRejectedValue(
-        new TRPCError({ code: 'NOT_FOUND', message: 'review not found' })
-      );
+      mockGetCodeReviewForFixSession.mockResolvedValue(null);
 
       const response = await submitFixSession();
 
@@ -556,7 +582,9 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
     it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
       'redirects authenticated lookup %s errors to access_denied',
       async code => {
-        mockCodeReviewsGet.mockRejectedValue(new TRPCError({ code, message: 'denied' }));
+        mockGetCodeReviewForFixSession.mockRejectedValue(
+          new TRPCError({ code, message: 'denied' })
+        );
 
         const response = await submitFixSession();
 
@@ -565,8 +593,60 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       }
     );
 
-    it('redirects failed review result envelopes without creating a session', async () => {
-      mockCodeReviewsGet.mockResolvedValue({ success: false, error: 'lookup failed' });
+    it('redirects database lookup failures to fix_session_failed without creating a session', async () => {
+      mockGetCodeReviewForFixSession.mockRejectedValue(new Error('database unavailable'));
+
+      const response = await submitFixSession();
+
+      expectErrorRedirect(response, 'fix_session_failed');
+      expectNoSessionCreation();
+    });
+
+    it('denies personal reviews owned by another user without creating a session', async () => {
+      mockSuccessfulReview({ owned_by_user_id: OTHER_USER_ID });
+
+      const response = await submitFixSession();
+
+      expectErrorRedirect(response, 'access_denied');
+      expect(mockAssertSignedOrganizationScope).toHaveBeenCalledWith(
+        { user: { id: USER_ID } },
+        undefined
+      );
+      expect(mockIsSessionStartRateLimited).not.toHaveBeenCalled();
+      expectNoSessionCreation();
+    });
+
+    it('denies personal reviews when the signed organization scope forbids them', async () => {
+      mockAssertSignedOrganizationScope.mockImplementation(() => {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization does not match' });
+      });
+
+      const response = await submitFixSession();
+
+      expectErrorRedirect(response, 'access_denied');
+      expect(mockIsSessionStartRateLimited).not.toHaveBeenCalled();
+      expectNoSessionCreation();
+    });
+
+    it('denies organization reviews when organization access fails', async () => {
+      mockSuccessfulReview({
+        owned_by_user_id: null,
+        owned_by_organization_id: ORG_ID,
+      });
+      mockEnsureOrganizationAccess.mockRejectedValue(
+        new TRPCError({ code: 'FORBIDDEN', message: 'not a member' })
+      );
+
+      const response = await submitFixSession();
+
+      expectErrorRedirect(response, 'access_denied');
+      expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith({ user: { id: USER_ID } }, ORG_ID);
+      expect(mockIsSessionStartRateLimited).not.toHaveBeenCalled();
+      expectNoSessionCreation();
+    });
+
+    it('fails reviews with invalid ownership data without creating a session', async () => {
+      mockSuccessfulReview({ owned_by_user_id: null, owned_by_organization_id: null });
 
       const response = await submitFixSession();
 

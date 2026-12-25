@@ -615,11 +615,21 @@ describe('impact referral participant registration dispatch', () => {
       WHERE id = ${participant.id}
     `);
 
+    const { Client } = await import('@kilocode/web-shared/lib/drizzle');
+    // A pooled statement invokes both Pool.prototype.query and
+    // Client.prototype.query; counting Client calls measures actual SQL
+    // statements dispatched to PostgreSQL.
+    const clientQuerySpy = jest.spyOn(Client.prototype, 'query');
+    const queriesBefore = clientQuerySpy.mock.calls.length;
     const repeated = await ensureImpactAdvocateParticipantProfile({
       user,
       locale: 'en-US',
       countryCode: 'US',
     });
+    const repeatQueries = clientQuerySpy.mock.calls.length - queriesBefore;
+    clientQuerySpy.mockRestore();
+
+    expect(repeatQueries).toBe(1);
     expect(repeated).toEqual({
       id: participant.id,
       registration_state: 'registered',

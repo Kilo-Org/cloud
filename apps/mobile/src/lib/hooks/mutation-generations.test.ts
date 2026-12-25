@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { isLatestMutationGeneration, nextMutationGeneration } from './mutation-generations';
+
+afterEach(() => {
+  setSignOutActive(false);
+});
 
 describe('mutation-generations', () => {
   it('increments per key and returns the new generation', () => {
@@ -26,5 +33,18 @@ describe('mutation-generations', () => {
 
   it('returns false for a key with no generation yet', () => {
     expect(isLatestMutationGeneration('untouched', 1)).toBe(false);
+  });
+
+  it('ends the latest generation when the account changes', () => {
+    const generation = nextMutationGeneration('switch');
+    bumpAuthEpoch();
+    expect(isLatestMutationGeneration('switch', generation)).toBe(false);
+    expect(isLatestMutationGeneration('switch', nextMutationGeneration('switch'))).toBe(true);
+  });
+
+  it('ends the latest generation as soon as a sign-out starts', () => {
+    const generation = nextMutationGeneration('sign-out');
+    setSignOutActive(true);
+    expect(isLatestMutationGeneration('sign-out', generation)).toBe(false);
   });
 });

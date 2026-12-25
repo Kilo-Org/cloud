@@ -8,6 +8,7 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -15,9 +16,12 @@ import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys
 import {
   _flushHomeWidgetMirrorForTests,
   clearHomeWidgetData,
+  getHomeWidgetDataVersion,
   getLastHomeWidgetData,
   rememberHomeWidgetData,
   restoreHomeWidgetData,
+  setHomeWidgetDetails,
+  subscribeHomeWidgetData,
 } from './home-widget-data';
 import {
   _flushGlanceableMirrorForTests,
@@ -29,6 +33,7 @@ import {
   getGlanceableSnapshotForSignedInScope,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
+  getRestoredSignedInScope,
   isGlanceableRestoreSettled,
   isGlanceableRestoreUnavailable,
   persistGlanceableSink,
@@ -123,6 +128,41 @@ afterEach(async () => {
 });
 
 describe('restorePersistedGlanceable', () => {
+  it('starts the snapshot, signed-in scope, and Home-widget reads concurrently', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: stored, details }));
+
+    const tracked = new Set([
+      SNAPSHOT_KEY,
+      ACTIVE_USER_ID_KEY,
+      ORGANIZATION_STORAGE_KEY,
+      HOME_WIDGET_DATA_KEY,
+    ]);
+    const started = new Set<string>();
+    let releaseReads: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseReads = resolve;
+    });
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (tracked.has(key)) {
+        started.add(key);
+        await gate;
+      }
+      return store.get(key) ?? null;
+    });
+
+    const restore = restorePersistedGlanceable();
+    // Every independent read is issued before any of them can resolve.
+    const startedBeforeRelease = [...started].sort();
+    releaseReads();
+    await restore;
+
+    expect(startedBeforeRelease).toEqual([...tracked].sort());
+    expect(getLastHomeWidgetData()).toMatchObject({ snapshot: { scopeKey: stored.scopeKey } });
+  });
+
   it('does not clobber a snapshot written after the restore read started', async () => {
     const stale = snapshotFor([]);
     const staleRaw = JSON.stringify(stale);
@@ -615,6 +655,241 @@ describe('restorePersistedGlanceable', () => {
 
     expect(getLastHomeWidgetData()).toBeNull();
   });
+
+  it('skips keychain reads after a restore settled on a matching record', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    await restorePersistedGlanceable();
+    expect(getLocalScopeKey()).toBe(stored.scopeKey);
+    secureStoreMock.getItemAsync.mockClear();
+
+    await restorePersistedGlanceable();
+
+    expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
+  });
+
+  it('skips keychain reads after a restore settled on a mismatched record', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u2');
+
+    await restorePersistedGlanceable();
+    expect(getLocalScopeKey()).toBeNull();
+    secureStoreMock.getItemAsync.mockClear();
+
+    await restorePersistedGlanceable();
+
+    expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('retries a restore whose identity was unresolved', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockImplementation(key =>
+      key === ACTIVE_USER_ID_KEY
+        ? Promise.reject(new Error('keychain locked'))
+        : Promise.resolve(store.get(key) ?? null)
+    );
+
+    await restorePersistedGlanceable();
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
+    expect(getLocalScopeKey()).toBeNull();
+
+    secureStoreMock.getItemAsync.mockImplementation(defaultGetItem);
+    await restorePersistedGlanceable();
+
+    expect(getLocalScopeKey()).toBe(stored.scopeKey);
+    const identityReads = secureStoreMock.getItemAsync.mock.calls.filter(
+      ([key]) => key === ACTIVE_USER_ID_KEY
+    );
+    expect(identityReads).toHaveLength(2);
+  });
+
+  it('coalesces concurrent restores into one set of keychain reads', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const gate = deferred();
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === SNAPSHOT_KEY || key === ACTIVE_USER_ID_KEY) {
+        await gate.promise;
+      }
+      return store.get(key) ?? null;
+    });
+
+    const first = restorePersistedGlanceable();
+    const second = restorePersistedGlanceable();
+    expect(second).toBe(first);
+    expect(isGlanceableRestoreSettled()).toBe(false);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+
+    expect(
+      secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === SNAPSHOT_KEY)
+    ).toHaveLength(1);
+    expect(isGlanceableRestoreSettled()).toBe(true);
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
+    expect(getRestoredSignedInScope()).toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: null,
+    });
+  });
+
+  it('coalesces a concurrent retry after an unavailable read with a restored snapshot', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    // The snapshot and resolved scope are already in memory, but the last read
+    // was flagged unavailable, so the next restore must retry.
+    _setGlanceableRestoreUnavailableForTests(true);
+
+    const gate = deferred();
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === SNAPSHOT_KEY) {
+        await gate.promise;
+      }
+      return store.get(key) ?? null;
+    });
+    secureStoreMock.getItemAsync.mockClear();
+
+    const first = restorePersistedGlanceable();
+    const second = restorePersistedGlanceable();
+
+    expect(second).toBe(first);
+    expect(isGlanceableRestoreSettled()).toBe(false);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+
+    expect(isGlanceableRestoreSettled()).toBe(true);
+    expect(
+      secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === SNAPSHOT_KEY)
+    ).toHaveLength(1);
+  });
+
+  it('starts a fresh read when a waiter retries immediately after an unsettled restore', async () => {
+    const gate = deferred();
+    secureStoreMock.getItemAsync.mockImplementationOnce(async () => {
+      await gate.promise;
+      return null;
+    });
+
+    const restore = restorePersistedGlanceable();
+    let retry: Promise<void> = restore;
+    const waiting = (async () => {
+      await whenGlanceableRestoresSettle();
+      retry = restorePersistedGlanceable();
+    })();
+
+    // The settled read saw an empty mirror; the next read sees a record.
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockClear();
+
+    gate.resolve();
+    await restore;
+    await waiting;
+
+    expect(retry).not.toBe(restore);
+    await retry;
+
+    expect(
+      secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === SNAPSHOT_KEY)
+    ).toHaveLength(1);
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
+  });
+});
+
+describe('getRestoredSignedInScope', () => {
+  it('retains the authenticated scope for the launch that awaits the restore', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(ORGANIZATION_STORAGE_KEY, 'org-1');
+
+    expect(getRestoredSignedInScope()).toBeNull();
+    await restorePersistedGlanceable();
+
+    expect(getRestoredSignedInScope()).toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-1',
+    });
+  });
+
+  it('clears the retained scope on a live publish', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).not.toBeNull();
+
+    persistGlanceableSink.publish(snapshotFor([{ status: 'busy' }]));
+
+    expect(getRestoredSignedInScope()).toBeNull();
+  });
+
+  it('clears the retained scope on a scope adoption', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+
+    adoptGlanceableScopeKey('another-scope');
+
+    expect(getRestoredSignedInScope()).toBeNull();
+  });
+
+  it('clears the retained scope when a new restore starts', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).not.toBeNull();
+
+    const next = restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).toBeNull();
+    await next;
+  });
+
+  it('clears the retained scope on an auth-epoch transition', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).not.toBeNull();
+
+    bumpAuthEpoch();
+
+    expect(getRestoredSignedInScope()).toBeNull();
+  });
+
+  it('expires the retained scope after its short TTL', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    try {
+      await restorePersistedGlanceable();
+      expect(getRestoredSignedInScope()).not.toBeNull();
+
+      nowSpy.mockReturnValue(NOW + 5_000);
+
+      expect(getRestoredSignedInScope()).toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('retains nothing when the snapshot read was unreadable before the scope', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockImplementation(key =>
+      key === SNAPSHOT_KEY
+        ? Promise.reject(new Error(LOCKED_REFUSAL))
+        : Promise.resolve(store.get(key) ?? null)
+    );
+
+    await restorePersistedGlanceable();
+
+    expect(isGlanceableRestoreUnavailable()).toBe(true);
+    expect(getRestoredSignedInScope()).toBeNull();
+  });
 });
 
 describe('the Home-widget record while the device is locked', () => {
@@ -710,6 +985,280 @@ describe('mirror writes', () => {
     // scope this process may act for: the surfaces draw its blank copy only
     // while it is the frame this process published.
     expect(restarted.getLocalScopeKey()).toBeNull();
+  });
+
+  it('skips rewriting an identical snapshot across publish and startOrUpdate', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+    persistGlanceableSink.startOrUpdate(snapshot, { userId: 'u1', organizationId: null });
+    await _flushGlanceableMirrorForTests();
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(
+      SNAPSHOT_KEY,
+      JSON.stringify(snapshot)
+    );
+    expect(getLastGlanceableSnapshot()).toEqual(snapshot);
+  });
+
+  it('coalesces a burst of publishes to the latest snapshot', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const middle = snapshotFor([{ status: 'idle' }]);
+    const last = snapshotFor([{ status: 'idle' }, { status: 'busy' }]);
+
+    persistGlanceableSink.publish(first);
+    persistGlanceableSink.publish(middle);
+    persistGlanceableSink.publish(last);
+    gate.resolve();
+    await _flushGlanceableMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(last);
+  });
+
+  it('skips the second write when a burst returns to the in-flight snapshot', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const other = snapshotFor([{ status: 'idle' }]);
+
+    persistGlanceableSink.publish(first);
+    persistGlanceableSink.publish(other);
+    persistGlanceableSink.publish(first);
+    gate.resolve();
+    await _flushGlanceableMirrorForTests();
+
+    expect(writes).toBe(1);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(first);
+  });
+
+  it('retries an identical snapshot after a failed mirror write', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error(LOCKED_REFUSAL));
+
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(snapshot);
+  });
+
+  it('retries a matching publish accepted while a failing write is still in flight', async () => {
+    const happy = snapshotFor([{ status: 'busy' }]);
+    const blank = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1,
+      status: 'signed_out',
+    });
+
+    persistGlanceableSink.publish(happy);
+    await _flushGlanceableMirrorForTests();
+
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+        throw new Error(LOCKED_REFUSAL);
+      }
+      store.set(key, value);
+    });
+
+    // The terminal blank is published again while its first write is still in
+    // flight. The matching publish stays queued, so the refused write retries
+    // and clears the earlier happy frame without a third publish.
+    persistGlanceableSink.publish(blank);
+    persistGlanceableSink.publish(blank);
+    gate.resolve();
+    await _flushGlanceableMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(blank);
+  });
+
+  it('skips rewriting and notifying for unchanged Home widget data', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data = { snapshot, details };
+    let notifications = 0;
+    const unsubscribe = subscribeHomeWidgetData(() => {
+      notifications += 1;
+    });
+
+    try {
+      expect(rememberHomeWidgetData(data)).toBe(true);
+      await _flushHomeWidgetMirrorForTests();
+      const version = getHomeWidgetDataVersion();
+
+      expect(rememberHomeWidgetData(data)).toBe(true);
+      await _flushHomeWidgetMirrorForTests();
+
+      expect(getHomeWidgetDataVersion()).toBe(version);
+      expect(notifications).toBe(1);
+      expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('clears the Home widget mirror once and still notifies on redundant empty clears', async () => {
+    let notifications = 0;
+    const unsubscribe = subscribeHomeWidgetData(() => {
+      notifications += 1;
+    });
+
+    try {
+      clearHomeWidgetData();
+      await _flushHomeWidgetMirrorForTests();
+      clearHomeWidgetData();
+      await _flushHomeWidgetMirrorForTests();
+    } finally {
+      unsubscribe();
+    }
+
+    expect(notifications).toBe(2);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(
+      HOME_WIDGET_DATA_KEY,
+      JSON.stringify(null)
+    );
+  });
+
+  it('coalesces a burst of Home widget records to the latest record', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const middle = snapshotFor([{ status: 'idle' }]);
+    const last = snapshotFor([{ status: 'idle' }, { status: 'busy' }]);
+
+    rememberHomeWidgetData({ snapshot: first, details });
+    rememberHomeWidgetData({ snapshot: middle, details });
+    rememberHomeWidgetData({ snapshot: last, details });
+    gate.resolve();
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: last,
+      details,
+    });
+  });
+
+  it('skips the second Home write when a burst returns to the in-flight record', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const other = snapshotFor([{ status: 'idle' }]);
+
+    rememberHomeWidgetData({ snapshot: first, details });
+    rememberHomeWidgetData({ snapshot: other, details });
+    rememberHomeWidgetData({ snapshot: first, details });
+    gate.resolve();
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(writes).toBe(1);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: first,
+      details,
+    });
+  });
+
+  it('retries a matching Home widget clear accepted while a failing write is still in flight', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data = { snapshot, details };
+
+    rememberHomeWidgetData(data);
+    await _flushHomeWidgetMirrorForTests();
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual(data);
+
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+        throw new Error(LOCKED_REFUSAL);
+      }
+      store.set(key, value);
+    });
+
+    // Both clears land before the first null write settles. The second clear
+    // stays queued, so the refused write retries and removes the stale record
+    // without another caller action.
+    clearHomeWidgetData();
+    clearHomeWidgetData();
+    gate.resolve();
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(store.get(HOME_WIDGET_DATA_KEY)).toBe(JSON.stringify(null));
+  });
+
+  it('retries an unchanged Home widget record after a failed mirror write', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data = { snapshot, details };
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error(LOCKED_REFUSAL));
+
+    rememberHomeWidgetData(data);
+    await _flushHomeWidgetMirrorForTests();
+    rememberHomeWidgetData(data);
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual(data);
+  });
+
+  it('skips version bumps when Home widget details are unchanged', () => {
+    setHomeWidgetDetails(details, NOW);
+    const version = getHomeWidgetDataVersion();
+
+    setHomeWidgetDetails(details, NOW);
+    expect(getHomeWidgetDataVersion()).toBe(version);
+
+    setHomeWidgetDetails(details, NOW + 1);
+    expect(getHomeWidgetDataVersion()).toBe(version + 1);
   });
 
   // One record per publish carries both facts, so a restart can never pair one

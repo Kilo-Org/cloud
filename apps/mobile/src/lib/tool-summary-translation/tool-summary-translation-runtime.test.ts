@@ -16,7 +16,7 @@ vi.mock('./tool-summary-translation-client', () => ({
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 
 const MODEL = { id: 'kilo-auto/small', name: 'Auto Small' };
@@ -546,6 +546,73 @@ describe('tool summary translation hydration', () => {
     expect(mod.getTranslation('part-1', 'Hello', 'de', MODEL.id)).toBeUndefined();
   });
 
+  it('regression: does not hydrate the previous account disk summaries after an account reset', async () => {
+    readMock.mockResolvedValue([
+      storeEntry({ itemId: 'part-a', text: 'Account A summary', translation: 'Konto A' }),
+    ]);
+    const mod = await loadRuntime();
+    echoBatch();
+
+    // Account A never started hydration before the reset. Account B must not
+    // start a disk read that seeds A's cached summaries while the scope clear
+    // is still pending.
+    mod.clearToolSummaryTranslationMemory();
+    mod.ensureTranslation({
+      itemId: 'part-b',
+      text: 'Account B summary',
+      language: 'de',
+      model: MODEL,
+    });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'Account B summary' }]);
+
+    expect(readMock).not.toHaveBeenCalled();
+    expect(mod.getTranslation('part-a', 'Account A summary', 'de', MODEL.id)).toBeUndefined();
+  });
+
+  it('regression: holds disk hydration behind the cleanup barrier until ownership resolves', async () => {
+    readMock.mockResolvedValue([
+      storeEntry({ itemId: 'part-a', text: 'Account A summary', translation: 'Konto A' }),
+    ]);
+    const mod = await loadRuntime();
+    echoBatch();
+
+    // While ownership is unresolved (barrier armed without reset), hydration
+    // must wait before reading the shared translation cache.
+    const releaseMismatchBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    mod.setConfig({ enabled: true, model: MODEL });
+    await flushBatch();
+    expect(readMock).not.toHaveBeenCalled();
+    expect(mod.getTranslation('part-a', 'Account A summary', 'de', MODEL.id)).toBeUndefined();
+
+    // Ownership resolves as a mismatch: the reset settles before the barrier
+    // releases, so the held hydration never reads or seeds Account A's entries.
+    mod.clearToolSummaryTranslationMemory();
+    releaseMismatchBarrier();
+    await flushBatch();
+    expect(readMock).not.toHaveBeenCalled();
+    expect(mod.getTranslation('part-a', 'Account A summary', 'de', MODEL.id)).toBeUndefined();
+
+    // Happy path: when ownership matches (barrier releases without an account
+    // reset), the held hydration reads and seeds the account's own entries.
+    const freshMod = await loadRuntime();
+    readMock.mockClear();
+    readMock.mockResolvedValue([
+      storeEntry({ itemId: 'part-b', text: 'Account B summary', translation: 'Konto B' }),
+    ]);
+    const releaseMatchBarrier = freshMod.beginToolSummaryTranslationCleanupBarrier();
+    freshMod.setConfig({ enabled: true, model: MODEL });
+    await flushBatch();
+    expect(readMock).not.toHaveBeenCalled();
+
+    releaseMatchBarrier();
+    await vi.waitFor(() => {
+      expect(freshMod.getTranslation('part-b', 'Account B summary', 'de', MODEL.id)).toBe(
+        'Konto B'
+      );
+    });
+    expect(readMock).toHaveBeenCalledTimes(1);
+  });
+
   it('does not serve an entry older than the TTL and re-requests it', async () => {
     const staleStoredAt = Date.now() - (2 * 24 * 60 * 60 * 1000 + 1000);
     readMock.mockResolvedValue([
@@ -635,7 +702,7 @@ describe('tool summary translation hydration', () => {
     expect(mod.getTranslation('part-1', 'Hello', 'de', MODEL.id)).toBe('de:Hello');
   });
 
-  it('writes one store entry per item with its own item id after a batch resolves', async () => {
+  it('persists a resolved batch in one store call with one entry per item id', async () => {
     const mod = await loadRuntime();
     echoBatch();
 
@@ -647,28 +714,27 @@ describe('tool summary translation hydration', () => {
     ]);
 
     await vi.waitFor(() => {
-      expect(writeMock).toHaveBeenCalledTimes(2);
+      expect(writeMock).toHaveBeenCalledTimes(1);
     });
     expect(writeMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        itemId: 'part-a',
-        language: 'de',
-        modelId: MODEL.id,
-        text: 'Alpha',
-        translation: 'de:Alpha',
-        storedAt: expect.any(Number),
-      }),
-      expect.any(Number)
-    );
-    expect(writeMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        itemId: 'part-b',
-        language: 'de',
-        modelId: MODEL.id,
-        text: 'Beta',
-        translation: 'de:Beta',
-        storedAt: expect.any(Number),
-      }),
+      [
+        expect.objectContaining({
+          itemId: 'part-a',
+          language: 'de',
+          modelId: MODEL.id,
+          text: 'Alpha',
+          translation: 'de:Alpha',
+          storedAt: expect.any(Number),
+        }),
+        expect.objectContaining({
+          itemId: 'part-b',
+          language: 'de',
+          modelId: MODEL.id,
+          text: 'Beta',
+          translation: 'de:Beta',
+          storedAt: expect.any(Number),
+        }),
+      ],
       expect.any(Number)
     );
   });
@@ -688,10 +754,10 @@ describe('tool summary translation hydration', () => {
     expect(requestCalls()[0]?.texts).toEqual(['Same summary']);
 
     await vi.waitFor(() => {
-      expect(writeMock).toHaveBeenCalledTimes(2);
+      expect(writeMock).toHaveBeenCalledTimes(1);
     });
     const writtenIds = writeMock.mock.calls
-      .map(call => (call[0] as { itemId: string }).itemId)
+      .flatMap(call => (call[0] as { itemId: string }[]).map(entry => entry.itemId))
       .toSorted();
     expect(writtenIds).toEqual(['part-a', 'part-b']);
   });
@@ -1089,6 +1155,91 @@ describe('retry of unresolved summaries after a connection recovery', () => {
     expect(writeMock).not.toHaveBeenCalled();
   });
 
+  it('regression: defers new-account writes during the account cleanup barrier', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-b', text: 'hello', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'hello' }]);
+
+    // In-memory cache serves the new account immediately, but the store write
+    // waits for the outgoing disk clear barrier to release.
+    expect(mod.getTranslation('part-b', 'hello', 'de', MODEL.id)).toBe('de:hello');
+    expect(writeMock).not.toHaveBeenCalled();
+
+    releaseBarrier();
+    await vi.waitFor(() => {
+      expect(writeMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('regression: persists all eligible deferred entries in one store call when the cleanup barrier releases', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-a', text: 'Alpha', language: 'de', model: MODEL });
+    mod.ensureTranslation({ itemId: 'part-b', text: 'Beta', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [
+      { itemId: 'part-a', text: 'Alpha' },
+      { itemId: 'part-b', text: 'Beta' },
+    ]);
+    expect(writeMock).not.toHaveBeenCalled();
+
+    releaseBarrier();
+    await vi.waitFor(() => {
+      expect(writeMock).toHaveBeenCalledTimes(1);
+    });
+    const writtenIds = ((writeMock.mock.calls[0]?.[0] ?? []) as { itemId: string }[])
+      .map(entry => entry.itemId)
+      .toSorted();
+    expect(writtenIds).toEqual(['part-a', 'part-b']);
+  });
+
+  it('regression: overlapping cleanup barriers stay armed until every cleanup releases', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseFirst = mod.beginToolSummaryTranslationCleanupBarrier();
+    const releaseSecond = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-b', text: 'hello', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'hello' }]);
+
+    expect(writeMock).not.toHaveBeenCalled();
+    releaseFirst();
+    await flushBatch();
+    expect(writeMock).not.toHaveBeenCalled();
+
+    releaseSecond();
+    await vi.waitFor(() => {
+      expect(writeMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('regression: drops a deferred write when the auth epoch moved during cleanup', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-b', text: 'hello', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'hello' }]);
+    expect(writeMock).not.toHaveBeenCalled();
+
+    // `loadRuntime` resets the module registry, so bump the epoch on the
+    // runtime's fresh `auth-epoch` instance rather than the test's static one.
+    const { bumpAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    bumpAuthEpoch();
+    releaseBarrier();
+    await flushBatch();
+
+    expect(writeMock).not.toHaveBeenCalled();
+  });
+
   it('settles a dispatched store write before the sign-out reset resolves', async () => {
     const mod = await loadRuntime();
     echoBatch();
@@ -1352,34 +1503,126 @@ describe('translation failure exhaustion', () => {
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
   });
 
-  it('keeps the failure state across a reconnect retry until a batch resolves', async () => {
+  it('keeps the failure state across a reconnect retry until the surface releases', async () => {
     const mod = await loadRuntime();
     requestMock.mockRejectedValue(new Error('gateway down'));
 
-    // The gateway is unreachable: the mounted row re-asks while the runtime
-    // still remembers the summary, so the budget accumulates to exhaustion
-    // even though every re-ask is also re-queued for the reconnect edge.
+    // The gateway is unreachable: the mounted row keeps its interest while the
+    // reconnect retry re-queues the remembered summary, so the budget
+    // accumulates to exhaustion.
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
       // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
       await flushBatch();
-      mod.retryUnresolvedTranslations();
-      // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
-      await flushBatch();
+      if (attempt < 3) {
+        mod.retryUnresolvedTranslations();
+      }
     }
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
 
-    // The reconnect retry keeps the exhausted state: the re-queue itself is
-    // not a reset. Only a resolution clears the failure state.
-    requestMock.mockRejectedValueOnce(new Error('gateway down'));
+    // The reconnect retry keeps the exhausted state and does not dispatch a
+    // fourth request: the budget is a hard cap until the surface releases.
     mod.retryUnresolvedTranslations();
     await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(3);
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
 
+    // Only releasing the surface (remount) re-arms the budget, and the release
+    // itself clears the failure state before any recovery batch resolves.
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
     echoBatch();
     mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
     await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
+  });
+
+  it('rejects an oversized summary before queueing', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    mod.ensureTranslation({
+      itemId: 'part-big',
+      text: 'a'.repeat(501),
+      language: 'de',
+      model: MODEL,
+    });
+    await flushBatch();
+
+    expect(requestMock).not.toHaveBeenCalled();
+    expect(mod.getQueueSize()).toBe(0);
+    expect(mod.isTranslationFailed('part-big', 'a'.repeat(501), 'de', MODEL.id)).toBe(false);
+  });
+
+  it('splits a batch when the total character budget is exceeded', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+    const texts = Array.from({ length: 9 }, (_unused, index) => `${index}`.padEnd(500, 'a'));
+
+    for (const [index, text] of texts.entries()) {
+      mod.ensureTranslation({
+        itemId: `part-${index}`,
+        text,
+        language: 'de',
+        model: MODEL,
+      });
+    }
+    await waitForTranslations(
+      mod,
+      texts.map((text, index) => ({ itemId: `part-${index}`, text }))
+    );
+
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    expect(requestCalls()[0]?.texts).toHaveLength(8);
+    expect(requestCalls()[1]?.texts).toEqual([texts[8]]);
+  });
+
+  it('does not re-queue or dispatch an exhausted summary on ensure or retry', async () => {
+    const mod = await loadRuntime();
+    requestMock.mockRejectedValue(new Error('gateway down'));
+
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
+      await flushBatch();
+      if (attempt < 3) {
+        mod.retryUnresolvedTranslations();
+      }
+    }
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    expect(mod.getQueueSize()).toBe(0);
+    mod.retryUnresolvedTranslations();
+    expect(mod.getQueueSize()).toBe(0);
+    await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(3);
+    // Each ensure call pairs with a release, like the hook effect's cleanup.
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+
+    // Releasing the last surface (remount) starts a fresh budget and dispatches again.
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    echoBatch();
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(4);
+    await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);
   });
 
   it('does not count stale-generation outcomes toward the budget', async () => {

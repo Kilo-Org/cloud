@@ -43,6 +43,7 @@ import { decodeJwt } from 'jose';
 import pg from 'pg';
 import { type Page, chromium } from 'playwright';
 import { z } from 'zod';
+import { DEV_TICKET_REDEEM_PATH } from '../src/dev-paths';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
@@ -742,7 +743,7 @@ async function main() {
   // The development redeemer `uts-ticket-test` may redeem for its listed audiences only, and only
   // the purpose and resource the ticket was minted for.
   const redeem = async (audience: string, resource = 'session-e2e') => {
-    const response = await fetch(new URL('/__dev/tickets/redeem', base), {
+    const response = await fetch(new URL(DEV_TICKET_REDEEM_PATH, base), {
       method: 'POST',
       body: JSON.stringify({ ticket: ticket.ticket, audience, purpose: 'stream', resource }),
       headers: { 'Content-Type': 'application/json' },

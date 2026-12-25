@@ -104,6 +104,49 @@ export async function resolvePersonalGrantSso(
   return { mode, sessionSso, domainSso };
 }
 
+/** Bounds background `observe`-mode domain-SSO telemetry probes so degraded Web lookups do not hold `waitUntil` or fallback callers for 18 s. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
+
+/**
+ * Observe-mode domain-SSO telemetry for a personal grant already issued: resolves the
+ * primary-email domain's live authority under a short deadline and runs the mismatch check,
+ * swallowing every error so a background probe can never reject.
+ */
+export async function observePersonalDomainSso(
+  ports: Pick<AuthorityPorts, 'sso'>,
+  input: {
+    primaryEmail: string;
+    sessionSso: OrgAuthority | null | undefined;
+    proof: PersonalProof;
+    meta: PersonalGrantSsoMeta;
+    timeoutMs?: number;
+  }
+): Promise<void> {
+  const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
+  let domainSso: OrgAuthority;
+  const timedOut = Promise.withResolvers<OrgAuthority>();
+  const timer = setTimeout(() => timedOut.resolve({ kind: 'unavailable' }), timeoutMs);
+  try {
+    const lookup = Promise.resolve()
+      .then(() => ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail)))
+      .catch((): OrgAuthority => ({ kind: 'unavailable' }));
+    domainSso = await Promise.race([lookup, timedOut.promise]);
+  } catch {
+    domainSso = { kind: 'unavailable' };
+  } finally {
+    clearTimeout(timer);
+  }
+  try {
+    personalGrantSsoAllows(
+      { mode: 'observe', sessionSso: input.sessionSso, domainSso },
+      input.proof,
+      input.meta
+    );
+  } catch {
+    return;
+  }
+}
+
 /** Carry only the live WorkOS proof of the approving session, not the requested grant's AMR. */
 export function personalSsoFromBrowser(
   session: {
@@ -156,6 +199,29 @@ export type PersonalGrantSsoMeta = {
   grantId?: string;
 };
 
+export type PersonalGrantSsoTelemetryEvent =
+  | {
+      event: 'uts.grant.personal_domain_sso_unavailable';
+      flow: PersonalGrantFlow;
+      mode: PersonalDomainSsoMode;
+      hasProof: boolean;
+      clientKind: 'first_party' | 'third_party';
+    }
+  | {
+      event: 'uts.grant.personal_domain_sso_mismatch';
+      flow: PersonalGrantFlow;
+      mode: PersonalDomainSsoMode;
+      hasProof: boolean;
+      clientKind: 'first_party' | 'third_party';
+      orgId?: string;
+      grantRef?: string;
+    };
+
+/** Where a personal-SSO telemetry event goes; omitted callers log to `console.warn`. */
+export type PersonalGrantSsoTelemetry = (event: PersonalGrantSsoTelemetryEvent) => void;
+
+export type PersonalGrantSsoOptions = { telemetry?: PersonalGrantSsoTelemetry };
+
 /** A fixed, non-reversible reference to a grant identifier for the mismatch log line. */
 export function personalGrantRefOf(grantId: string): string {
   return createHash('sha256').update(grantId).digest('hex').slice(0, 16);
@@ -178,8 +244,13 @@ export function personalGrantRefOf(grantId: string): string {
 export function personalGrantSsoDecision(
   personal: PersonalGrantSso,
   proof: PersonalProof,
-  meta: PersonalGrantSsoMeta
+  meta: PersonalGrantSsoMeta,
+  options: PersonalGrantSsoOptions = {}
 ): PersonalGrantSsoDecision {
+  const report = (event: PersonalGrantSsoTelemetryEvent) => {
+    if (options.telemetry === undefined) console.warn(JSON.stringify(event));
+    else options.telemetry(event);
+  };
   if (!personalOriginalConnectionAllows(personal, proof))
     return { ok: false, reason: 'original_connection' };
   const { domainSso, mode } = personal;
@@ -192,31 +263,27 @@ export function personalGrantSsoDecision(
   if (domainSso === null) return { ok: true };
   if (domainSso.kind === 'unavailable') {
     if (mode === 'enforce') orgAuthorityUnavailable();
-    console.warn(
-      JSON.stringify({
-        event: 'uts.grant.personal_domain_sso_unavailable',
-        flow: meta.flow,
-        mode,
-        hasProof: proof.connection !== null,
-        clientKind: meta.clientKind,
-      })
-    );
+    report({
+      event: 'uts.grant.personal_domain_sso_unavailable',
+      flow: meta.flow,
+      mode,
+      hasProof: proof.connection !== null,
+      clientKind: meta.clientKind,
+    });
     return { ok: true };
   }
   if (!requiresSsoAuthority(domainSso)) return { ok: true };
   if (domainSso.kind === 'ok' && proofMatches(domainSso, proof)) return { ok: true };
   const orgId = domainSso.kind === 'ok' ? domainSso.appOrganizationId : undefined;
-  console.warn(
-    JSON.stringify({
-      event: 'uts.grant.personal_domain_sso_mismatch',
-      flow: meta.flow,
-      mode,
-      hasProof: proof.connection !== null,
-      clientKind: meta.clientKind,
-      ...(orgId === undefined ? {} : { orgId }),
-      ...(meta.grantId === undefined ? {} : { grantRef: personalGrantRefOf(meta.grantId) }),
-    })
-  );
+  report({
+    event: 'uts.grant.personal_domain_sso_mismatch',
+    flow: meta.flow,
+    mode,
+    hasProof: proof.connection !== null,
+    clientKind: meta.clientKind,
+    ...(orgId === undefined ? {} : { orgId }),
+    ...(meta.grantId === undefined ? {} : { grantRef: personalGrantRefOf(meta.grantId) }),
+  });
   return mode === 'observe' ? { ok: true } : { ok: false, reason: 'domain_sso' };
 }
 
@@ -224,7 +291,8 @@ export function personalGrantSsoDecision(
 export function personalGrantSsoAllows(
   personal: PersonalGrantSso,
   proof: PersonalProof,
-  meta: PersonalGrantSsoMeta
+  meta: PersonalGrantSsoMeta,
+  options: PersonalGrantSsoOptions = {}
 ): boolean {
-  return personalGrantSsoDecision(personal, proof, meta).ok;
+  return personalGrantSsoDecision(personal, proof, meta, options).ok;
 }

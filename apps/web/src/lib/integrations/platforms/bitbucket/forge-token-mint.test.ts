@@ -9,6 +9,11 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
 }));
 
 import { BITBUCKET_REPOSITORIES_READ_SCOPE } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
+import {
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  STS_GIT_TOKEN_SERVICE_AUDIENCE,
+} from '@kilocode/sts-contracts';
+import { UTS_RESOURCE_ORIGINS } from '@kilocode/uts-contracts';
 import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import { mintForgeAccountToken, type ForgeBrowserSession } from './forge-token-mint';
@@ -90,6 +95,12 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+});
+
+it('maps the shared git-token-service origin and audience in the resource table', () => {
+  expect(UTS_RESOURCE_ORIGINS.production[GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]).toBe(
+    STS_GIT_TOKEN_SERVICE_AUDIENCE
+  );
 });
 
 it('mints the canonical organization-bound scope from the browser session', async () => {

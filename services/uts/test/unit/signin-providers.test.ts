@@ -641,6 +641,48 @@ describe('OpenID Connect identity', () => {
     }
   );
 
+  it.each([
+    [{ name: 'a'.repeat(201), given_name: 'New', family_name: 'Person' }, 'New Person'],
+    [{ name: 'Ada\u0000Lovelace', given_name: 'New', family_name: 'Person' }, 'New Person'],
+    [{ name: 'Ada\u2800Lovelace', given_name: 'New', family_name: 'Person' }, 'New Person'],
+    [{ name: 'undefined undefined', given_name: 'New', family_name: 'Person' }, 'New Person'],
+  ])('falls back from an unsearchable display name in %o', async (claims, name) => {
+    const spec = testSpec();
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@example.com',
+        email_verified: true,
+        ...claims,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name } },
+    });
+  });
+
+  it('accepts a display name of exactly 200 characters', async () => {
+    const spec = testSpec();
+    const name = 'a'.repeat(200);
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@example.com',
+        email_verified: true,
+        name,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name } },
+    });
+  });
+
   it('refuses an ID token that names an untrusted extra audience', async () => {
     const spec = testSpec();
     oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }, ['client-1', 'another-client']));
@@ -2031,6 +2073,37 @@ describe('WorkOS profile', () => {
         },
       },
     });
+  });
+
+  it.each([
+    ['an over-long name', 'a'.repeat(201)],
+    ['a control character', 'Wile\u0000Coyote'],
+    ['an invisible filler', 'Wile\u2800Coyote'],
+    ['a placeholder', 'null'],
+  ])('drops %s from a WorkOS profile', async (_label, rawName) => {
+    standIn({
+      'https://workos.test/sso/token': () =>
+        Response.json({
+          access_token: 'w',
+          profile: {
+            id: 'prof_4',
+            connection_id: 'conn_1',
+            organization_id: 'org_1',
+            email: 'wcoyote@example.com',
+            raw_attributes: { name: rawName },
+          },
+        }),
+    });
+    const result = await workosIdentity(
+      'https://workos.test/sso/token',
+      'client_1',
+      'sk_test',
+      'c',
+      'v'
+    );
+    if (result.status !== 'ok') throw new Error('expected a successful WorkOS identity');
+    expect(result.identity).toMatchObject({ subject: 'prof_4', email: 'wcoyote@example.com' });
+    expect(result.identity.profile).toBeUndefined();
   });
 
   it('drops email-shaped names, whitespace pictures, and malformed display fields without refusing sign-in', async () => {

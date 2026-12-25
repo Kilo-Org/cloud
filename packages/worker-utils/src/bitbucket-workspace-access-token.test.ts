@@ -7,7 +7,9 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  formatBitbucketWorkspaceAccessTokenRequiredPermissions,
   BitbucketIntegrationMetadataSchema,
   BitbucketCachedRepositoryListResultSchema,
   BitbucketOAuthCredentialRowSchema,
@@ -18,11 +20,13 @@ import {
   CachedBitbucketRepositorySchema,
   CachedBitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
+  BitbucketWorkspaceSlugSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   CanonicalBitbucketUuidSchema,
   NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketCodeReviewWebhookCallbackPath,
   buildBitbucketOrganizationCredentialLockKey,
+  buildBitbucketOwnerCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
@@ -34,6 +38,7 @@ import {
   normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketCodeReviewWebhookCallbackPath,
+  parseBitbucketWorkspaceIdentity,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
   parseCachedBitbucketRepositories,
   projectCachedBitbucketRepository,
@@ -239,6 +244,21 @@ describe('Bitbucket Workspace Access Token contract', () => {
     ).toBe('bitbucket-oauth-owner:org:123e4567-e89b-12d3-a456-426614174030');
   });
 
+  it('builds owner credential lock keys for user and organization owners', () => {
+    expect(
+      buildBitbucketOwnerCredentialLockKey({
+        type: 'user',
+        id: '00000000-0000-4000-8000-000000000001',
+      })
+    ).toBe('bitbucket-oauth-owner:user:00000000-0000-4000-8000-000000000001');
+    expect(
+      buildBitbucketOwnerCredentialLockKey({
+        type: 'org',
+        id: '00000000-0000-4000-8000-000000000002',
+      })
+    ).toBe(buildBitbucketOrganizationCredentialLockKey('00000000-0000-4000-8000-000000000002'));
+  });
+
   it('builds deterministic organization-owned AAD without a Kilo user', () => {
     const inputWithUser = {
       ...aadInput,
@@ -313,6 +333,28 @@ describe('Bitbucket Workspace Access Token contract', () => {
       pullrequest: 'Pull request Read',
       webhook: 'Webhooks Read and Write',
     });
+    expect(BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS).toEqual(
+      BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES.map(
+        scope => BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS[scope]
+      )
+    );
+    expect(BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS).toEqual([
+      'Account Read',
+      'Repository Read',
+      'Repository Write',
+      'Pull request Read',
+      'Webhooks Read and Write',
+    ]);
+    expect(formatBitbucketWorkspaceAccessTokenRequiredPermissions()).toBe(
+      'Account Read, Repository Read, Repository Write, Pull request Read, and Webhooks Read and Write'
+    );
+    expect(formatBitbucketWorkspaceAccessTokenRequiredPermissions([])).toBe('');
+    expect(formatBitbucketWorkspaceAccessTokenRequiredPermissions(['Account Read'])).toBe(
+      'Account Read'
+    );
+    expect(
+      formatBitbucketWorkspaceAccessTokenRequiredPermissions(['Account Read', 'Repository Read'])
+    ).toBe('Account Read and Repository Read');
     expect(hasRequiredBitbucketWorkspaceAccessTokenScopes(['account', 'repository:write'])).toBe(
       false
     );
@@ -602,6 +644,47 @@ describe('Bitbucket canonical UUID contract', () => {
     [undefined, null],
   ] as const)('normalizes %j to %j', (input, expected) => {
     expect(normalizeBitbucketUuid(input)).toBe(expected);
+  });
+});
+
+describe('Bitbucket workspace identity contract', () => {
+  const workspaceUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('accepts only canonical lowercase workspace slugs of 1..255 characters', () => {
+    expect(BitbucketWorkspaceSlugSchema.parse('acme')).toBe('acme');
+    expect(BitbucketWorkspaceSlugSchema.safeParse('a'.repeat(255)).success).toBe(true);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('a'.repeat(256)).success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('Acme').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('-acme').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('_acme').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('acme/widgets').success).toBe(false);
+  });
+
+  it.each([
+    [
+      { uuid: workspaceUuid, slug: 'acme' },
+      { uuid: workspaceUuid, slug: 'acme' },
+    ],
+    [
+      { uuid: `{${workspaceUuid.toUpperCase()}}`, slug: 'acme' },
+      { uuid: workspaceUuid, slug: 'acme' },
+    ],
+    [
+      { uuid: workspaceUuid.toUpperCase(), slug: 'acme-1.jobs' },
+      { uuid: workspaceUuid, slug: 'acme-1.jobs' },
+    ],
+    [{ uuid: 'not-a-uuid', slug: 'acme' }, null],
+    [{ uuid: workspaceUuid, slug: 'Acme' }, null],
+    [{ uuid: workspaceUuid, slug: '-acme' }, null],
+    [{ uuid: workspaceUuid, slug: '' }, null],
+    [{ uuid: workspaceUuid, slug: 'a'.repeat(256) }, null],
+    [{ uuid: null, slug: 'acme' }, null],
+    [{ uuid: workspaceUuid, slug: null }, null],
+    [null, null],
+    [undefined, null],
+  ] as const)('parses %j to %j', (input, expected) => {
+    expect(parseBitbucketWorkspaceIdentity(input)).toEqual(expected);
   });
 });
 

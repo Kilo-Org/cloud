@@ -18,23 +18,12 @@ import {
   type ExpiringTransaction,
 } from '@kilocode/db/credit-expiration';
 import {
+  creditOwnerKey as ownerKey,
   outstandingRefundDebts,
+  outstandingRefundDebtsForOwners,
   refundDebtAllocationCategory,
 } from '@kilocode/db/credit-refund-repayments';
-import {
-  and,
-  asc,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  lte,
-  notExists,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 type OwnerState = CreditExpirationOwnerState;
@@ -65,11 +54,6 @@ const expirationLotColumns = {
   description: credit_transactions.description,
   is_free: credit_transactions.is_free,
 };
-
-function ownerKey(owner: CreditOwner) {
-  const id = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  return `${owner.type}:${id}`;
-}
 
 export async function lockCreditOwners(
   tx: DrizzleTransaction,
@@ -510,137 +494,6 @@ async function updateRetiredMicrodollars(
     )
     WHERE credit_transaction.id = update_values.id
   `);
-}
-
-type OutstandingRefundDebt = Awaited<ReturnType<typeof outstandingRefundDebts>>[number];
-
-function transactionOwnerKey(row: Pick<CreditTransaction, 'kilo_user_id' | 'organization_id'>) {
-  return row.organization_id
-    ? ownerKey({ type: 'organization', id: row.organization_id })
-    : ownerKey({ type: 'user', id: row.kilo_user_id });
-}
-
-async function outstandingRefundDebtsForOwners(
-  tx: DrizzleTransaction,
-  owners: CreditOwner[]
-): Promise<Map<string, OutstandingRefundDebt[]>> {
-  const uniqueOwners = [...new Map(owners.map(owner => [ownerKey(owner), owner])).values()];
-  const organizationIds = uniqueOwners
-    .filter(owner => owner.type === 'organization')
-    .map(owner => owner.id.toLowerCase());
-  const userIds = uniqueOwners.filter(owner => owner.type === 'user').map(owner => owner.id);
-
-  const loadPartition = async (scope: SQL | undefined) => {
-    const empty = {
-      refunds: [] as CreditTransaction[],
-      allocations: [] as CreditTransaction[],
-      reversals: [] as {
-        source_transaction_id: string | null;
-        kilo_user_id: string;
-        organization_id: string | null;
-      }[],
-    };
-    if (!scope) return empty;
-    const refunds = await tx
-      .select()
-      .from(credit_transactions)
-      .where(
-        and(
-          scope,
-          isNotNull(credit_transactions.refund_principal_microdollars),
-          lte(credit_transactions.refund_principal_microdollars, 0),
-          lte(credit_transactions.amount_microdollars, 0)
-        )
-      )
-      .orderBy(asc(credit_transactions.created_at), asc(credit_transactions.id));
-    if (refunds.length === 0) return { ...empty, refunds };
-    const refundIds = refunds.map(refund => refund.id);
-    const allocations = await tx
-      .select()
-      .from(credit_transactions)
-      .where(
-        and(
-          scope,
-          inArray(
-            credit_transactions.credit_category,
-            refunds.map(refund => refundDebtAllocationCategory(refund.id))
-          )
-        )
-      );
-    const reversals = await tx
-      .select({
-        source_transaction_id: credit_transactions.source_transaction_id,
-        kilo_user_id: credit_transactions.kilo_user_id,
-        organization_id: credit_transactions.organization_id,
-      })
-      .from(credit_transactions)
-      .where(
-        and(
-          scope,
-          isNotNull(credit_transactions.refund_principal_microdollars),
-          gt(credit_transactions.refund_principal_microdollars, 0),
-          inArray(credit_transactions.source_transaction_id, refundIds)
-        )
-      );
-    return { refunds, allocations, reversals };
-  };
-
-  const organizationPartition = await loadPartition(
-    organizationIds.length === 0
-      ? undefined
-      : and(
-          inArray(credit_transactions.organization_id, organizationIds),
-          isNotNull(credit_transactions.organization_id)
-        )
-  );
-  const userPartition = await loadPartition(
-    userIds.length === 0
-      ? undefined
-      : and(
-          inArray(credit_transactions.kilo_user_id, userIds),
-          isNull(credit_transactions.organization_id)
-        )
-  );
-  const refunds = [...organizationPartition.refunds, ...userPartition.refunds];
-  if (refunds.length === 0) return new Map();
-  const allocations = [...organizationPartition.allocations, ...userPartition.allocations];
-  const reversals = [...organizationPartition.reversals, ...userPartition.reversals];
-
-  const allocationTotals = new Map<string, number>();
-  for (const allocation of allocations) {
-    if (!allocation.credit_category) continue;
-    const key = `${transactionOwnerKey(allocation)}\n${allocation.credit_category}`;
-    allocationTotals.set(
-      key,
-      (allocationTotals.get(key) ?? 0) +
-        allocation.retired_microdollars +
-        allocation.consumed_microdollars
-    );
-  }
-  const restored = new Map<string, Set<string>>();
-  for (const reversal of reversals) {
-    if (!reversal.source_transaction_id) continue;
-    const key = transactionOwnerKey(reversal);
-    const restoredForOwner = restored.get(key) ?? new Set<string>();
-    restoredForOwner.add(reversal.source_transaction_id);
-    restored.set(key, restoredForOwner);
-  }
-
-  const debtsByOwner = new Map<string, OutstandingRefundDebt[]>();
-  for (const refund of refunds) {
-    const key = transactionOwnerKey(refund);
-    if (restored.get(key)?.has(refund.id)) continue;
-    const allocated =
-      allocationTotals.get(`${key}\n${refundDebtAllocationCategory(refund.id)}`) ?? 0;
-    const debt = {
-      refund,
-      amount: Math.max(0, -refund.amount_microdollars - refund.retired_microdollars - allocated),
-    };
-    const debts = debtsByOwner.get(key);
-    if (debts) debts.push(debt);
-    else debtsByOwner.set(key, [debt]);
-  }
-  return debtsByOwner;
 }
 
 export async function refundCreditTransaction(
@@ -1205,6 +1058,7 @@ export async function transferCreditLotsBatch(
     actorId: string;
     transfers: CreditLotTransfer[];
     now?: Date;
+    lockedOwnerStates?: ReadonlyMap<string, OwnerState>;
   }
 ): Promise<void> {
   if (params.transfers.length === 0) return;
@@ -1213,7 +1067,11 @@ export async function transferCreditLotsBatch(
       throw new Error('Cannot transfer credits to the same owner');
   }
   const owners = [params.from, ...params.transfers.map(transfer => transfer.to)];
-  const states = await lockCreditOwners(tx, owners, params.now ?? new Date());
+  const lockedOwnerStates = params.lockedOwnerStates;
+  const states =
+    lockedOwnerStates && owners.every(owner => lockedOwnerStates.has(ownerKey(owner)))
+      ? lockedOwnerStates
+      : await lockCreditOwners(tx, owners, params.now ?? new Date());
   const from = states.get(ownerKey(params.from));
   if (!from) throw new Error('Credit owner not found');
 

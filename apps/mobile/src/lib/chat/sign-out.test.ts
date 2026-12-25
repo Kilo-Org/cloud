@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one account-boundary suite shares its in-test encrypted-kv and secure-store disks */
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -91,6 +92,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     encryptedKv.delete(`${scope}:${key}`);
     return Promise.resolve();
   },
+  listEntries: (scope: string) => {
+    const prefix = `${scope}:`;
+    return Promise.resolve(
+      [...encryptedKv.keys()]
+        .filter(full => full.startsWith(prefix))
+        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
+    );
+  },
 }));
 
 // The remote MCP store and the settings-tools switch ride on the shared
@@ -162,12 +171,12 @@ function addServer(): void {
  */
 async function seedSecuredPreferences(): Promise<void> {
   addServer();
-  setSettingsToolsEnabled(false);
+  setSettingsToolsEnabled(true);
   await vi.waitFor(() => {
     expect(
       parseRemoteMcpServers(secureStore.disk.get(REMOTE_MCP_SERVERS_KEY) ?? null)
     ).toHaveLength(1);
-    expect(secureStore.disk.get(SETTINGS_TOOLS_ENABLED_KEY)).toBe('false');
+    expect(secureStore.disk.get(SETTINGS_TOOLS_ENABLED_KEY)).toBe('true');
     // A store publishes one microtask after its write lands.
     expect(listRemoteMcpServers()).toHaveLength(1);
     expect(remoteMcpState()).toHaveLength(1);
@@ -230,6 +239,19 @@ describe('remembered question targets', () => {
       images: [],
       failureKey: null,
     });
+  });
+
+  it('drops orphaned image rows left by a wiped chat', async () => {
+    encryptedKv.set(
+      'chat-kept-question-images:gone:orphan-ref',
+      JSON.stringify({ media: 'image/png', data: 'eA==' })
+    );
+
+    await clearChatsForSignOut('user-1');
+
+    expect(
+      [...encryptedKv.keys()].filter(key => key.startsWith('chat-kept-question-images:'))
+    ).toEqual([]);
   });
 
   it('keeps the questions and targets when an account switch retains its stored chats', async () => {
@@ -353,7 +375,7 @@ describe('the remote MCP connection and its stored servers', () => {
     await seedSecuredPreferences();
     expect(listRemoteMcpServers()).toHaveLength(1);
     expect(remoteMcpState()).toHaveLength(1);
-    expect(isSettingsToolsEnabled()).toBe(false);
+    expect(isSettingsToolsEnabled()).toBe(true);
 
     await clearChatsForSignOut('user-1');
 
@@ -361,7 +383,7 @@ describe('the remote MCP connection and its stored servers', () => {
     expect(remoteMcpState()).toEqual([]);
     // The group switch is account-scoped: the next account starts from its
     // default rather than inheriting the previous account's choice.
-    expect(isSettingsToolsEnabled()).toBe(true);
+    expect(isSettingsToolsEnabled()).toBe(false);
     // The erase reaches the disk, not only the snapshots the screens read.
     await vi.waitFor(() => {
       expect(secureStore.disk.has(REMOTE_MCP_SERVERS_KEY)).toBe(false);
@@ -373,12 +395,13 @@ describe('the remote MCP connection and its stored servers', () => {
     await seedSecuredPreferences();
     expect(listRemoteMcpServers()).toHaveLength(1);
     expect(remoteMcpState()).toHaveLength(1);
+    expect(isSettingsToolsEnabled()).toBe(true);
 
     await releaseChatsForAccountSwitch();
 
     expect(listRemoteMcpServers()).toEqual([]);
     expect(remoteMcpState()).toEqual([]);
-    expect(isSettingsToolsEnabled()).toBe(true);
+    expect(isSettingsToolsEnabled()).toBe(false);
     await vi.waitFor(() => {
       expect(secureStore.disk.has(REMOTE_MCP_SERVERS_KEY)).toBe(false);
       expect(secureStore.disk.has(SETTINGS_TOOLS_ENABLED_KEY)).toBe(false);

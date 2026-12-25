@@ -10,7 +10,7 @@ const useBlacksmithTestSelection =
 const config: Config = {
   testEnvironment: 'node',
   transform: {
-    '^.+\\.(t|j|mj)sx?$': [
+    '^.+\\.[cm]?[jt]sx?$': [
       '@swc/jest',
       {
         jsc: {
@@ -54,14 +54,18 @@ const config: Config = {
     '<rootDir>',
     '<rootDir>/../../packages/web-shared',
     '<rootDir>/../ai-gateway',
+    '<rootDir>/../../packages/db/src',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
     '<rootDir>/../../dev/seed/lib',
   ],
   testMatch: [
     '**/src/**/*.test.ts',
     '**/src/**/*.test.tsx',
+    '**/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
     '<rootDir>/../ai-gateway/**/*.test.mjs',
-    '<rootDir>/../../packages/db/src/**/*.test.ts',
+    // The workspace-tests job runs the other packages/db suites without a database.
+    '!**/packages/db/src/**',
+    '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
     '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
   ],
@@ -82,13 +86,13 @@ const config: Config = {
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
   transformIgnorePatterns: [
-    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
+    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
   ],
 
   // Parallel execution configuration
   maxWorkers: process.env.JEST_MAX_WORKERS ? process.env.JEST_MAX_WORKERS : '50%',
-  // Prevent transient 4-worker CI Postgres/CPU spikes from falsely failing hooks/tests at 5s.
-  testTimeout: process.env.CI === 'true' ? 15_000 : 10_000,
+  // API router tests import `test-utils` in `beforeAll`; 30s keeps a loaded worker from timing out.
+  testTimeout: process.env.CI === 'true' ? 30_000 : 10_000,
   // Recycle workers whose heap exceeds the cap so one heavy suite cannot exhaust the shard.
   workerIdleMemoryLimit: '768MB',
 
@@ -128,8 +132,9 @@ export default useBlacksmithTestSelection
             'apps/web/vercel.json',
             '.env.local.example',
             '.kilo/skills/kilo-mcp/SKILL.md',
-            'config/env/local.yaml',
+            'config/env/**',
             'docs/kfactory-operations.md',
+            'docs/kfactory-messages-api.md',
             'packages/usage-contracts/routing-metadata.md',
             'packages/web-shared/src/emails/**',
             'services/*/wrangler.jsonc',

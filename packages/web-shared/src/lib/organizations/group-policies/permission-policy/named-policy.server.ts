@@ -653,6 +653,17 @@ export function resolveNamedPolicyClientContext(rows: readonly ClientProfileSnap
   return { enrollment, lockedOrganizationIds };
 }
 
+const namedPolicyMetadataColumns = {
+  id: organization_named_policies.id,
+  organization_id: organization_named_policies.organization_id,
+  kind: organization_named_policies.kind,
+  name: organization_named_policies.name,
+  schema_version: organization_named_policies.schema_version,
+  restrict_to_organization: organization_named_policies.restrict_to_organization,
+  created_at: organization_named_policies.created_at,
+  updated_at: organization_named_policies.updated_at,
+} as const;
+
 export async function listNamedOrganizationPolicies(access: AdminAccess) {
   return await db.transaction(async tx => {
     const { organizationId } = access;
@@ -670,7 +681,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       };
     const attachments = await readAttachments(tx, organizationId);
     const rows = await tx
-      .select()
+      .select(namedPolicyMetadataColumns)
       .from(organization_named_policies)
       .where(eq(organization_named_policies.organization_id, organizationId))
       .orderBy(asc(organization_named_policies.name), asc(organization_named_policies.id));
@@ -686,21 +697,53 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       organizationLocksEnabled: true,
       activeSchemaVersion: 2 as const,
       policyRevision,
-      policies: rows.map(row => {
-        const attachments = scopes.get(row.id) ?? [];
-        const parsed = parseActiveStoredPolicy(row);
-        if (parsed) {
-          return {
-            ...row,
+      policies: rows.map(row => ({
+        ...row,
+        compatible: row.schema_version === NAMED_POLICY_V2_SCHEMA_VERSION,
+        attachments: scopes.get(row.id) ?? [],
+      })),
+    };
+  }, snapshot);
+}
+
+export async function getNamedOrganizationPolicy(access: AdminAccess, policyId: string) {
+  return await db.transaction(async tx => {
+    const { organizationId } = access;
+    const role = await assertAdmin(tx, access, false);
+    const managed = await isOrganizationPermissionPolicyEnabled(organizationId, tx);
+    const policyRevision = await getRevision(tx, organizationId);
+    if (!managed) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Named policy not found.' });
+    }
+    const [row] = await tx
+      .select({
+        ...namedPolicyMetadataColumns,
+        document: organization_named_policies.document,
+      })
+      .from(organization_named_policies)
+      .where(
+        and(
+          eq(organization_named_policies.organization_id, organizationId),
+          eq(organization_named_policies.id, policyId)
+        )
+      );
+    if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Named policy not found.' });
+    const parsed = parseActiveStoredPolicy(row);
+    const { document: _document, ...metadata } = row;
+    return {
+      managed,
+      writesEnabled: canManageOrganization(role),
+      organizationLocksEnabled: true,
+      activeSchemaVersion: 2 as const,
+      policyRevision,
+      policy: parsed
+        ? {
+            ...metadata,
             ...parsed.policy,
-            schema_version: 2 as const,
+            schema_version: NAMED_POLICY_V2_SCHEMA_VERSION as 2,
             compatible: true as const,
-            attachments,
-          };
-        }
-        const { document: _document, ...metadata } = row;
-        return { ...metadata, compatible: false as const, attachments };
-      }),
+          }
+        : { ...metadata, compatible: false as const },
     };
   }, snapshot);
 }

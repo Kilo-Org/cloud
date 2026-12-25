@@ -5,7 +5,8 @@ import type { Env } from '../types.js';
 import type { CheckBuildAuthority } from './build-authority.js';
 import { BuildInactiveError, type BuilderRefusal } from './builder-errors.js';
 import { createNativeBuildScm } from './native-build-scm.js';
-import { parseProviderState, type BuildRow } from './store.js';
+import { buildScmGrantSchema } from './scm-credentials.js';
+import { buildInputRecordSchema, parseProviderState, type BuildRow } from './store.js';
 
 const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
 const SCOPE = builderCredentialScope(ENVIRONMENT_ID);
@@ -29,7 +30,12 @@ const INPUT = JSON.stringify({
 
 function harness(
   authority: CheckBuildAuthority,
-  options: { state?: BuildRow['state']; deletedAt?: number | null } = {}
+  options: {
+    state?: BuildRow['state'];
+    deletedAt?: number | null;
+    now?: () => number;
+    deadlineAt?: number;
+  } = {}
 ) {
   const build = {
     id: BUILD_ID,
@@ -41,7 +47,7 @@ function harness(
     allocation_id: ALLOCATION_ID,
     provider_state: null as string | null,
     created_at: NOW - 1_000,
-    deadline_at: NOW + 3_600_000,
+    deadline_at: options.deadlineAt ?? NOW + 3_600_000,
   } as unknown as BuildRow;
   const store = {
     build: vi.fn((buildId: string) => (buildId === BUILD_ID ? build : null)),
@@ -74,7 +80,7 @@ function harness(
     physicalSandboxId: 'sbx-builder',
     authority,
     refuse,
-    now: () => NOW,
+    now: options.now ?? (() => NOW),
   });
   return { scm, store, issue, refuse, build };
 }
@@ -202,6 +208,151 @@ describe('createNativeBuildScm live authority', () => {
     ).resolves.toBeNull();
     expect(h.store.build).not.toHaveBeenCalled();
     expect(h.store.providerState).not.toHaveBeenCalled();
+  });
+
+  it('reads one build row and parses each cached input and cell once per cached admission', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, { now: () => current });
+    const alias = await issuedAlias(h);
+    current += 60_000;
+    h.store.activeBuild.mockClear();
+    h.store.build.mockClear();
+    h.store.providerState.mockClear();
+    h.store.setProviderState.mockClear();
+    const inputParse = vi.spyOn(buildInputRecordSchema, 'parse');
+    const grantParse = vi.spyOn(buildScmGrantSchema, 'parse');
+    const originalParse = JSON.parse;
+    let providerStateParses = 0;
+    const jsonParse = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+      if (typeof text === 'string' && text.includes('"format":1')) providerStateParses += 1;
+      return originalParse(text, reviver);
+    });
+    try {
+      await expect(
+        h.scm.resolveCredential({
+          credential: alias,
+          outboundContainerId: CONTAINER_ID,
+          url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+          method: 'GET',
+        })
+      ).resolves.toEqual({ credential: 'kgh2.synthetic-build' });
+      expect(h.store.activeBuild).toHaveBeenCalledTimes(3);
+      expect(h.store.build).toHaveBeenCalledTimes(1);
+      expect(h.store.providerState).not.toHaveBeenCalled();
+      expect(h.store.setProviderState).not.toHaveBeenCalled();
+      expect(inputParse).toHaveBeenCalledTimes(1);
+      expect(grantParse).not.toHaveBeenCalled();
+      expect(providerStateParses).toBe(1);
+    } finally {
+      jsonParse.mockRestore();
+      inputParse.mockRestore();
+      grantParse.mockRestore();
+    }
+  });
+
+  it('expires cached parsed inputs after the cache TTL', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, { now: () => current });
+    const alias = await issuedAlias(h);
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    const inputParse = vi.spyOn(buildInputRecordSchema, 'parse');
+    try {
+      current += 60_000;
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(inputParse).toHaveBeenCalledTimes(1);
+      current += 1_000;
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(inputParse).toHaveBeenCalledTimes(1);
+      current += 60_000;
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(inputParse).toHaveBeenCalledTimes(2);
+    } finally {
+      inputParse.mockRestore();
+    }
+  });
+
+  it('drops a cached cell when provider state is cleared', async () => {
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+      credential: 'kgh2.synthetic-build',
+    });
+    const granted = h.build.provider_state;
+    h.build.provider_state = null;
+    await expect(h.scm.resolveCredential(request)).resolves.toBeNull();
+    h.build.provider_state = granted;
+
+    const originalParse = JSON.parse;
+    let providerStateParses = 0;
+    const jsonParse = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+      if (typeof text === 'string' && text.includes('"format":1')) providerStateParses += 1;
+      return originalParse(text, reviver);
+    });
+    try {
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(providerStateParses).toBe(1);
+    } finally {
+      jsonParse.mockRestore();
+    }
+  });
+
+  it('validates and persists a renewed grant, then skips the write when it is current', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, {
+      now: () => current,
+      deadlineAt: NOW + 4 * 60 * 60 * 1_000,
+    });
+    const alias = await issuedAlias(h);
+    h.issue.mockClear();
+    h.store.setProviderState.mockClear();
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    const grantParse = vi.spyOn(buildScmGrantSchema, 'parse');
+    try {
+      current += 3 * 60 * 60 * 1_000 + 1_000;
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(h.issue).toHaveBeenCalledOnce();
+      expect(grantParse).toHaveBeenCalledOnce();
+      expect(h.store.setProviderState).toHaveBeenCalledOnce();
+
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(h.issue).toHaveBeenCalledOnce();
+      expect(grantParse).toHaveBeenCalledOnce();
+      expect(h.store.setProviderState).toHaveBeenCalledOnce();
+    } finally {
+      grantParse.mockRestore();
+    }
   });
 
   it('does not rewrite provider state when cached credentials resolve to the same grant', async () => {

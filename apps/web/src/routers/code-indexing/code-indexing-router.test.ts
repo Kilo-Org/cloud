@@ -8,6 +8,7 @@ import {
   organization_audit_logs,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Organization, User } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -910,5 +911,186 @@ describe('codeIndexing overrideUser staff reads', () => {
       setAdminAccessSinkForTest(null);
     }
     expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toEqual([]);
+  });
+});
+
+describe('codeIndexing getOrganizationStats aggregation', () => {
+  let owner: User;
+  let organization: Organization;
+  let otherOrganization: Organization;
+  let zeroOrganization: Organization;
+  let emptyOrganization: Organization;
+
+  const MID = '2026-03-01T00:00:00.000Z';
+
+  beforeAll(async () => {
+    const suffix = randomUUID().slice(0, 8);
+    owner = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-stats-owner-${suffix}@example.com`,
+    });
+    organization = await createTestOrganization(`Code Index Stats ${suffix}`, owner.id, 0);
+    otherOrganization = await createTestOrganization(`Code Index Other ${suffix}`, owner.id, 0);
+    zeroOrganization = await createTestOrganization(`Code Index Zero ${suffix}`, owner.id, 0);
+    emptyOrganization = await createTestOrganization(`Code Index Empty ${suffix}`, owner.id, 0);
+
+    await db.insert(code_indexing_manifest).values([
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/a.ts',
+        chunk_count: 4,
+        created_at: OLD,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/shared.ts',
+        chunk_count: 2,
+        created_at: OLD,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'dev',
+        file_hash: randomUUID(),
+        file_path: 'src/shared.ts',
+        chunk_count: 6,
+        created_at: RECENT,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'dev',
+        file_hash: randomUUID(),
+        file_path: 'src/b.ts',
+        chunk_count: 3,
+        created_at: RECENT,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/lib',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/x.ts',
+        chunk_count: 5,
+        created_at: MID,
+      },
+      {
+        organization_id: otherOrganization.id,
+        kilo_user_id: null,
+        project_id: 'other/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/other.ts',
+        chunk_count: 100,
+        created_at: RECENT,
+      },
+      {
+        organization_id: zeroOrganization.id,
+        kilo_user_id: null,
+        project_id: 'zero/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/empty.ts',
+        chunk_count: 0,
+        created_at: OLD,
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(code_indexing_manifest)
+      .where(
+        inArray(code_indexing_manifest.organization_id, [
+          organization.id,
+          otherOrganization.id,
+          zeroOrganization.id,
+          emptyOrganization.id,
+        ])
+      );
+  });
+
+  test('aggregates project file counts across branches in a single manifest scan', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    const executeSpy = jest.spyOn(db, 'execute');
+    let stats: Awaited<ReturnType<typeof caller.codeIndexing.getOrganizationStats>>;
+    try {
+      stats = await caller.codeIndexing.getOrganizationStats({ organizationId: organization.id });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const queryText = new PgDialect().sqlToQuery(
+        executeSpy.mock.calls[0]![0] as Parameters<PgDialect['sqlToQuery']>[0]
+      ).sql;
+      expect(queryText.match(/code_indexing_manifest/g) ?? []).toHaveLength(1);
+      expect(queryText).toContain('GROUPING SETS');
+      expect(queryText).not.toContain('org_total');
+    } finally {
+      executeSpy.mockRestore();
+    }
+
+    expect(stats).toHaveLength(2);
+    expect(stats[0]).toMatchObject({
+      project_id: 'acme/app',
+      chunk_count: 15,
+      file_count: 3,
+      percentage_of_org: 75,
+      size_kb: 22.5,
+    });
+    expect(stats[0]!.last_modified).toEqual(expect.any(String));
+    expect(stats[0]!.branches).toEqual([
+      {
+        branch_name: 'dev',
+        last_modified: expect.any(String),
+        file_count: 2,
+        chunk_count: 9,
+        size_kb: 13.5,
+      },
+      {
+        branch_name: 'main',
+        last_modified: expect.any(String),
+        file_count: 2,
+        chunk_count: 6,
+        size_kb: 9,
+      },
+    ]);
+    expect(stats[1]).toMatchObject({
+      project_id: 'acme/lib',
+      chunk_count: 5,
+      file_count: 1,
+      percentage_of_org: 25,
+      size_kb: 7.5,
+    });
+  });
+
+  test('returns an empty list for an organization without manifest rows', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    await expect(
+      caller.codeIndexing.getOrganizationStats({ organizationId: emptyOrganization.id })
+    ).resolves.toEqual([]);
+  });
+
+  test('handles zero total chunks without a division error', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    const stats = await caller.codeIndexing.getOrganizationStats({
+      organizationId: zeroOrganization.id,
+    });
+    expect(stats).toHaveLength(1);
+    expect(stats[0]).toMatchObject({
+      project_id: 'zero/app',
+      chunk_count: 0,
+      file_count: 1,
+      percentage_of_org: 0,
+      size_kb: 0,
+    });
   });
 });

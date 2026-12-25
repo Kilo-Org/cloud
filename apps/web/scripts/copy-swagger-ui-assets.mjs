@@ -5,6 +5,10 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const swaggerUiDist = require('swagger-ui-dist');
 
+// Keep in sync with swaggerUiAssetBaseUrl in src/app/api/docs/route.ts and the
+// swagger-ui-dist pin in package.json. next.config.mjs serves this versioned
+// path with `Cache-Control: public, max-age=31536000, immutable`, so a version
+// bump must move the copied assets and route URL together.
 const swaggerUiVersion = '5.32.6';
 const sourceDir = swaggerUiDist.getAbsoluteFSPath();
 const destinationDir = new URL(

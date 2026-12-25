@@ -1,6 +1,6 @@
 import { Card } from '@/components/ui/card';
 import { ChevronDown } from '@/components/ui/icons';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Pressable } from 'react-native';
 import Animated, {
   FadeIn,
@@ -35,6 +35,14 @@ type CollapsibleSectionProps = {
    * transition it drops.
    */
   animateLayout?: boolean;
+  /**
+   * Whether a body that is already expanded when the section mounts fades in.
+   * Pass `false` for a list cell whose expansion is owned by the screen: a
+   * recycled cell that starts expanded should draw its current state instead
+   * of replaying an entrance animation while scrolling. Expanding after mount
+   * still fades, as does an initially expanded body under the default.
+   */
+  animateInitialExpanded?: boolean;
   /**
    * Classes on the section's outer box, for spacing against its siblings. The
    * header and body own their own insets: the header is a `RowGroup` row (the
@@ -169,6 +177,7 @@ export function CollapsibleSection({
   expanded,
   onToggle,
   animateLayout = true,
+  animateInitialExpanded = true,
   className,
   titleClassName,
   contentClassName,
@@ -181,11 +190,23 @@ export function CollapsibleSection({
   const resolvedExpanded = expanded ?? internalExpanded;
   const colors = useThemeColors();
   const { reducedMotion } = useMotionPolicy();
+  // A section mounted already expanded has no user toggle to animate. When the
+  // caller opts out of the initial entrance, hold this body's entrance off for
+  // as long as that first body stays mounted; a later expansion still fades.
+  const skipInitialEntranceRef = useRef(resolvedExpanded && !animateInitialExpanded);
+  useEffect(() => {
+    if (!resolvedExpanded) {
+      skipInitialEntranceRef.current = false;
+    }
+  }, [resolvedExpanded]);
   // This section's carat points up while it is expanded ("collapse me").
   const chevronStyle = useDisclosureRotation(resolvedExpanded ? 180 : 0);
+  const skipEntrance = skipInitialEntranceRef.current && !animateInitialExpanded;
   const body = resolvedExpanded ? (
     <Animated.View
-      entering={selectReducedMotionEntrance(reducedMotion, FadeIn.duration(150))}
+      entering={
+        skipEntrance ? undefined : selectReducedMotionEntrance(reducedMotion, FadeIn.duration(150))
+      }
       className={cn('gap-3', bodyOnSurface ? SURFACE_BODY_CLASS : 'pt-3', contentClassName)}
     >
       {

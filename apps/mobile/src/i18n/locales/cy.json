@@ -1333,6 +1333,7 @@
       "replied": "Anfonwyd yr ymateb",
       "empty": "Ysgrifennwch ateb ac yna ei anfon.",
       "failed": "Methwyd ag ateb. Tapwch eto i roi cynnig arall.",
+      "locked": "Agorwch Kilo i ddatgloi ac ateb.",
       "unavailable": "Nid yw’r cais hwn yn aros mwyach."
     }
   },
@@ -3272,7 +3273,12 @@
       "discardReviewTitle": "Taflu'r adolygiad hwn?",
       "discardReviewMessage": "Bydd eich sylwadau'n cael eu colli.",
       "readOnlyReason": "Does gan y sesiwn hon ddim Cloud Agent, felly mae sylwadau adolygu wedi'u diffodd.",
-      "noAgentModelReason": "Does gan y sesiwn hon ddim asiant a model i dderbyn adolygiad."
+      "noAgentModelReason": "Does gan y sesiwn hon ddim asiant a model i dderbyn adolygiad.",
+      "commentVerifying": "Yn gwirio'r sylw hwn yn erbyn y diff diweddaraf…",
+      "commentUnapplied": "Nid yw'r sylw hwn yn cyfateb i'r diff diweddaraf mwyach. Tynnwch ef neu diweddarwch ef cyn anfon.",
+      "commentUnverified": "Methu gwirio'r sylw hwn yn erbyn y diff diweddaraf.",
+      "commentsNotApplied": "Tynnwch neu ddiweddarwch sylwadau nad ydynt yn cyfateb i'r diff diweddaraf mwyach cyn anfon.",
+      "commentsUnverified": "Methu gwirio'r holl sylwadau yn erbyn y diff diweddaraf. Ceisiwch eto cyn anfon."
     },
     "autoApprove": {
       "title": "Cymeradwyo'n awtomatig",
@@ -3545,7 +3551,8 @@
     "couldNotConnectToPlay": "Ni ellid cysylltu â Google Play. Gwiriwch eich cysylltiad a cheisiwch eto.",
     "productsUnavailablePlay": "Nid yw cynhyrchion Google Play ar gael.",
     "purchaseDifferentAccountPlay": "Nid yw'r pryniant Google Play hwn wedi'i gysylltu â'ch cyfrif Kilo. Mewngofnodwch i'r Google Account a ddefnyddiwyd ar gyfer y pryniant, yna rhowch gynnig arall arni.",
-    "purchaseMissingPurchaseToken": "Ni chynhwysodd y pryniant Google Play token pryniant."
+    "purchaseMissingPurchaseToken": "Ni chynhwysodd y pryniant Google Play token pryniant.",
+    "shareReferral": "Rhannu atgyfeiriad"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5730,6 +5737,7 @@
       "outputLimit": "Cynhyrchodd y gorchymyn fwy o allbwn nag y gall yr ap ei ddal. Ailgyfeiriwch yr allbwn i ffeil neu gyfyngwch ar y gorchymyn",
       "bindTaken": "Mae'r cyfeiriad hwnnw eisoes yn cael ei anfon ymlaen gan anfoniad arall ar y gwesteiwr hwn.",
       "invalidPort": "Defnyddiwch borth rhwng 1 a 65535",
+      "invalidCharacters": "Mae'r maes hwn yn cynnwys nodau na ellir eu defnyddio.",
       "jumpCycle": "Mae'r gwesteiwr hwnnw eisoes yn neidio drwy'r un hwn."
     },
     "import": {
@@ -5955,6 +5963,7 @@
       "upload": "Uwchlwytho",
       "fromFiles": "Dewis ffeiliau",
       "fromPhotos": "Dewis lluniau",
+      "invalidFileName": "Enw ffeil annilys.",
       "pickFailed": "Nid oedd modd agor y dewisydd.",
       "share": "Rhannu ffeil",
       "shareFailed": "Nid oedd modd rhannu'r ffeil.",

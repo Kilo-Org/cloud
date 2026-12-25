@@ -7,6 +7,9 @@ import {
   needsInputCategoryDescriptors,
 } from '@kilocode/notifications/schemas';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { beginAuthenticatedOwner } from '@/lib/context-scope';
 import {
   _resetDeepLinkLaunchForTests,
   _setSecureStoreForTests,
@@ -134,6 +137,9 @@ function raiseResponse(input: ResponseInput = {}): Notifications.NotificationRes
 }
 
 beforeEach(() => {
+  setSignOutActive(false);
+  bumpAuthEpoch();
+  beginAuthenticatedOwner();
   _resetDeepLinkLaunchForTests();
   _setSecureStoreForTests({
     setItemAsync: vi.fn().mockResolvedValue(undefined),
@@ -415,6 +421,51 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
     });
     // A non-answer must not break through Focus, and the raise is still open.
     expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it('replaces with the locked body and keeps the actions when App Lock is enabled', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      refreshGlanceableSurfaces,
+    });
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: 'needs-input:ses_1',
+      content: {
+        title: 'Fix the bug',
+        body: 'Open Kilo to unlock and answer.',
+        data: raiseData(),
+        sound: false,
+        categoryIdentifier: 'kilo-needs-input:permission',
+      },
+      trigger: { channelId: 'needs-input' },
+    });
+    expect(refreshGlanceableSurfaces).not.toHaveBeenCalled();
+  });
+
+  it('keeps a locked reply draft in the replacement notification', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({
+          body: 'Open Kilo to unlock and answer.',
+          data: raiseData({ answerDraft: 'ship it' }),
+          categoryIdentifier: 'kilo-needs-input:permission',
+        }),
+      })
+    );
   });
 
   it('keeps the typed reply in the failed result payload and out of its body', async () => {
@@ -1391,6 +1442,74 @@ describe('handleNeedsInputNotificationResponse — one interaction per tap', () 
     // One interaction per action id: approve once, reply once; the two opens
     // never reach the runner.
     expect(mocks.runNeedsInputInteraction).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('handleNeedsInputNotificationResponse — auth fencing', () => {
+  it('does not run the interaction or post a result when sign-out is already active', async () => {
+    setSignOutActive(true);
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    const handled = await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    expect(handled).toBe(true);
+    expect(mocks.runNeedsInputInteraction).not.toHaveBeenCalled();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'sign-out starts',
+      () => {
+        setSignOutActive(true);
+      },
+    ],
+    [
+      'the auth epoch bumps',
+      () => {
+        bumpAuthEpoch();
+      },
+    ],
+    [
+      'the authenticated owner changes',
+      () => {
+        beginAuthenticatedOwner();
+      },
+    ],
+  ])('suppresses the result when %s while the interaction runs', async (_name, transition) => {
+    mocks.runNeedsInputInteraction.mockImplementation(() => {
+      transition();
+      return Promise.resolve('ok');
+    });
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it('dismisses a posted result when sign-out starts while it is being scheduled', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    mocks.scheduleNotificationAsync.mockImplementation(() => {
+      setSignOutActive(true);
+      return Promise.resolve();
+    });
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    expect(mocks.dismissNotificationAsync).toHaveBeenCalledExactlyOnceWith('needs-input:ses_1');
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
   });
 });
 

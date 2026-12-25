@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- the sheet keeps its membership gate, pending states, and form contract together */
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BackHandler, Pressable, View } from 'react-native';
 
@@ -16,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
+import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { reportNothing, useTodoListMutations, useTodoLists } from '@/lib/hooks/use-todos';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
@@ -33,6 +35,8 @@ import { useNewSessionRepos } from '@/lib/use-new-session-repos';
 type ListSettingsFormProps = {
   list: TodoList | null;
   organizationId: string | null;
+  /** Server-authoritative account the list belongs to; personal label for personal scope. */
+  eyebrow: string;
   /** `'back'` returns to the sheet that opened this one instead of opening the new list. */
   afterCreate: 'open' | 'back';
 };
@@ -41,7 +45,12 @@ function FieldLabel({ children }: Readonly<{ children: string }>) {
   return <Text className="text-sm font-medium text-foreground">{children}</Text>;
 }
 
-function ListSettingsForm({ list, organizationId, afterCreate }: Readonly<ListSettingsFormProps>) {
+function ListSettingsForm({
+  list,
+  organizationId,
+  eyebrow,
+  afterCreate,
+}: Readonly<ListSettingsFormProps>) {
   const router = useRouter();
   // The post-create hand-off swaps this sheet for the new list in one
   // native-stack commit; a literal `router.replace` crashes Android Fabric
@@ -146,6 +155,7 @@ function ListSettingsForm({ list, organizationId, afterCreate }: Readonly<ListSe
     <>
       <PickerSheet
         title={list ? t('todos.listSettings.title') : t('todos.lists.newList')}
+        eyebrow={eyebrow}
         doneLabel={t('common.save')}
         onDone={() => {
           void save();
@@ -269,26 +279,31 @@ function ListSettingsForm({ list, organizationId, afterCreate }: Readonly<ListSe
   );
 }
 
-/**
- * The list's name, emoji and session defaults, as a formSheet route so the
- * repository, mode and model pickers can stack above it. Without a `listId`
- * it creates a list in `organizationId`'s context.
- */
-export function TodoListSettingsSheet({
-  listId,
-  organizationId,
-  afterCreate = 'open',
-}: Readonly<{
+type ListSettingsContentProps = {
   listId: string | null;
   organizationId: string | null;
-  afterCreate?: 'open' | 'back';
-}>) {
+  eyebrow: string;
+  afterCreate: 'open' | 'back';
+};
+
+function ListSettingsContent({
+  listId,
+  organizationId,
+  eyebrow,
+  afterCreate,
+}: Readonly<ListSettingsContentProps>) {
   const router = useRouter();
+  const { t } = useTranslation();
   const lists = useTodoLists(organizationId, listId !== null);
 
   if (listId === null) {
     return (
-      <ListSettingsForm list={null} organizationId={organizationId} afterCreate={afterCreate} />
+      <ListSettingsForm
+        list={null}
+        organizationId={organizationId}
+        eyebrow={eyebrow}
+        afterCreate={afterCreate}
+      />
     );
   }
   const list = lists.data?.find(candidate => candidate.id === listId);
@@ -298,12 +313,15 @@ export function TodoListSettingsSheet({
         key={list.id}
         list={list}
         organizationId={organizationId}
+        eyebrow={eyebrow}
         afterCreate={afterCreate}
       />
     );
   }
   return (
     <ListSettingsPendingSheet
+      title={t('todos.listSettings.title')}
+      eyebrow={eyebrow}
       isError={lists.isError}
       isFetching={lists.isFetching}
       isSuccess={lists.isSuccess}
@@ -311,6 +329,155 @@ export function TodoListSettingsSheet({
       onDone={() => {
         router.back();
       }}
+    />
+  );
+}
+
+/**
+ * Resolves the route's organization id against a memberships answer that
+ * settled after this mount before anything org-scoped mounts. A snapshot
+ * restored from the read cache names a previous run's memberships, so the gate
+ * asks for a fresh answer and keeps the pending state until it lands. Once a
+ * post-mount answer has landed the gate stays settled: a later background
+ * refetch keeps the mounted form and its unsaved edits. While the list is
+ * unresolved or failed it shows the pending state; a settled miss or malformed
+ * route parameter is access-denied, never a silent personal fallback.
+ */
+function OrganizationListSettingsGate({
+  listId,
+  organizationId,
+  afterCreate,
+}: Readonly<{
+  listId: string | null;
+  organizationId: string;
+  afterCreate: 'open' | 'back';
+}>) {
+  const router = useRouter();
+  const { t } = useTranslation();
+  const {
+    data: memberships,
+    isError,
+    isFetching,
+    isFetchedAfterMount,
+    refetch,
+  } = useOrganizationsList();
+  const confirmationAsked = useRef(false);
+  const title = listId === null ? t('todos.lists.newList') : t('todos.listSettings.title');
+  // A restored list can be fresh enough that the query does not fetch on its
+  // own. Ask for the answer this mount still owes, once, so the gate settles.
+  useEffect(() => {
+    if (isFetchedAfterMount || isFetching || isError || confirmationAsked.current) {
+      return;
+    }
+    confirmationAsked.current = true;
+    void refetch();
+  }, [isFetchedAfterMount, isFetching, isError, refetch]);
+  const membershipsSettled = isFetchedAfterMount;
+  const organization = memberships?.find(candidate => candidate.organizationId === organizationId);
+
+  if (isError) {
+    return (
+      <ListSettingsPendingSheet
+        title={title}
+        isError
+        isFetching={isFetching}
+        isSuccess={false}
+        onRetry={() => void refetch()}
+        onDone={() => {
+          router.back();
+        }}
+      />
+    );
+  }
+  if (!membershipsSettled || memberships === undefined) {
+    return (
+      <ListSettingsPendingSheet
+        title={title}
+        isError={false}
+        isFetching={isFetching}
+        isSuccess={false}
+        onRetry={() => void refetch()}
+        onDone={() => {
+          router.back();
+        }}
+      />
+    );
+  }
+  if (!organization) {
+    return (
+      <ListSettingsPendingSheet
+        title={title}
+        denied
+        isError={false}
+        isFetching={isFetching}
+        isSuccess={false}
+        onRetry={() => void refetch()}
+        onDone={() => {
+          router.back();
+        }}
+      />
+    );
+  }
+  return (
+    <ListSettingsContent
+      listId={listId}
+      organizationId={organization.organizationId}
+      eyebrow={organization.organizationName}
+      afterCreate={afterCreate}
+    />
+  );
+}
+
+/**
+ * The list's name, emoji and session defaults, as a formSheet route so the
+ * repository, mode and model pickers can stack above it. Without a `listId`
+ * it creates a list in `organizationId`'s context, after validating that scope
+ * against the caller's memberships.
+ */
+export function TodoListSettingsSheet({
+  listId,
+  organizationId,
+  organizationIdInvalid = false,
+  afterCreate = 'open',
+}: Readonly<{
+  listId: string | null;
+  organizationId: string | null;
+  /** True when the route received a malformed repeated or empty organizationId param. */
+  organizationIdInvalid?: boolean;
+  afterCreate?: 'open' | 'back';
+}>) {
+  const router = useRouter();
+  const { t } = useTranslation();
+  if (organizationIdInvalid) {
+    return (
+      <ListSettingsPendingSheet
+        title={listId === null ? t('todos.lists.newList') : t('todos.listSettings.title')}
+        denied
+        isError={false}
+        isFetching={false}
+        isSuccess={false}
+        onRetry={() => undefined}
+        onDone={() => {
+          router.back();
+        }}
+      />
+    );
+  }
+  if (organizationId === null) {
+    return (
+      <ListSettingsContent
+        listId={listId}
+        organizationId={null}
+        eyebrow={t('common.personal')}
+        afterCreate={afterCreate}
+      />
+    );
+  }
+  return (
+    <OrganizationListSettingsGate
+      listId={listId}
+      organizationId={organizationId}
+      afterCreate={afterCreate}
     />
   );
 }

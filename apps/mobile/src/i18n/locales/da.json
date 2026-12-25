@@ -1221,6 +1221,7 @@
       "replied": "Svar sendt",
       "empty": "Skriv et svar, og send det.",
       "failed": "Kunne ikke svare. Tryk igen for at prøve igen.",
+      "locked": "Åbn Kilo for at låse op og svare.",
       "unavailable": "Denne anmodning venter ikke længere."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Kassér dette review?",
       "discardReviewMessage": "Dine kommentarer går tabt.",
       "readOnlyReason": "Denne session har ingen Cloud Agent, så review-kommentarer er slået fra.",
-      "noAgentModelReason": "Denne session har ingen agent og model, der kan modtage et review."
+      "noAgentModelReason": "Denne session har ingen agent og model, der kan modtage et review.",
+      "commentVerifying": "Kontrollerer denne kommentar mod den nyeste diff…",
+      "commentUnapplied": "Denne kommentar matcher ikke længere den nyeste diff. Fjern den, eller opdatér den, før du sender.",
+      "commentUnverified": "Kunne ikke kontrollere denne kommentar mod den nyeste diff.",
+      "commentsNotApplied": "Fjern eller opdatér kommentarer, der ikke længere matcher den nyeste diff, før du sender.",
+      "commentsUnverified": "Kunne ikke kontrollere alle kommentarer mod den nyeste diff. Prøv igen, før du sender."
     },
     "autoApprove": {
       "title": "Automatisk godkendelse",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Kunne ikke oprette forbindelse til Google Play. Tjek din forbindelse, og prøv igen.",
     "productsUnavailablePlay": "Google Play-produkter er utilgængelige",
     "purchaseDifferentAccountPlay": "Dette Google Play-køb er ikke knyttet til din Kilo-konto. Log ind på den Google-konto, der blev brugt til købet, og prøv igen.",
-    "purchaseMissingPurchaseToken": "Google Play-købet indeholdt ikke en købstoken."
+    "purchaseMissingPurchaseToken": "Google Play-købet indeholdt ikke en købstoken.",
+    "shareReferral": "Del henvisning"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Kommandoen genererede mere output, end appen kan rumme. Omdiriger outputtet til en fil, eller begræns kommandoen",
       "bindTaken": "Den adresse videresendes allerede af en anden videresendelse på denne vært.",
       "invalidPort": "Brug en port fra 1 til 65535",
+      "invalidCharacters": "Dette felt indeholder tegn, der ikke kan bruges.",
       "jumpCycle": "Den vært går allerede gennem denne."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Upload",
       "fromFiles": "Vælg filer",
       "fromPhotos": "Vælg billeder",
+      "invalidFileName": "Ugyldigt filnavn.",
       "pickFailed": "Vælgeren kunne ikke åbnes.",
       "share": "Del fil",
       "shareFailed": "Filen kunne ikke deles.",

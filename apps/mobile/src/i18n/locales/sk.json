@@ -1277,6 +1277,7 @@
       "replied": "Odpoveď odoslaná",
       "empty": "Napíšte odpoveď a potom ju odošlite.",
       "failed": "Odpovedať sa nepodarilo. Ťuknutím to skúste znova.",
+      "locked": "Otvor Kilo na odomknutie a odpoveď.",
       "unavailable": "Táto žiadosť už nečaká."
     }
   },
@@ -3152,7 +3153,12 @@
       "discardReviewTitle": "Zahodiť túto revíziu?",
       "discardReviewMessage": "Vaše komentáre sa stratia.",
       "readOnlyReason": "Táto relácia nemá Cloud Agent, preto sú komentáre k revízii vypnuté.",
-      "noAgentModelReason": "Táto relácia nemá agenta ani model, ktorý by revíziu prijal."
+      "noAgentModelReason": "Táto relácia nemá agenta ani model, ktorý by revíziu prijal.",
+      "commentVerifying": "Overuje sa tento komentár voči najnovšiemu diffu…",
+      "commentUnapplied": "Tento komentár už nezodpovedá najnovšiemu diffu. Pred odoslaním ho odstráň alebo aktualizuj.",
+      "commentUnverified": "Tento komentár sa nepodarilo overiť voči najnovšiemu diffu.",
+      "commentsNotApplied": "Pred odoslaním odstráň alebo aktualizuj komentáre, ktoré už nezodpovedajú najnovšiemu diffu.",
+      "commentsUnverified": "Všetky komentáre sa nepodarilo overiť voči najnovšiemu diffu. Pred odoslaním to skús znova."
     },
     "autoApprove": {
       "title": "Automatické schvaľovanie",
@@ -3419,7 +3425,8 @@
     "couldNotConnectToPlay": "Nepodarilo sa pripojiť k Google Play. Skontrolujte pripojenie a skúste to znova.",
     "productsUnavailablePlay": "Produkty Google Play nie sú k dispozícii",
     "purchaseDifferentAccountPlay": "Tento nákup v Google Play nie je prepojený s vaším účtom Kilo. Prihláste sa do účtu Google použitého na nákup a skúste to znova.",
-    "purchaseMissingPurchaseToken": "Nákup v Google Play neobsahoval token nákupu."
+    "purchaseMissingPurchaseToken": "Nákup v Google Play neobsahoval token nákupu.",
+    "shareReferral": "Zdieľať odporúčanie"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5542,6 +5549,7 @@
       "outputLimit": "Príkaz vytvoril viac výstupu, než aplikácia dokáže uchovať v pamäti. Presmerujte výstup do súboru alebo obmedzte rozsah príkazu",
       "bindTaken": "Táto adresa je už presmerovaná iným presmerovaním na tomto hostiteľovi.",
       "invalidPort": "Použite port od 1 do 65535",
+      "invalidCharacters": "Toto pole obsahuje znaky, ktoré sa nedajú použiť.",
       "jumpCycle": "Tento hostiteľ už prechádza cez tohto."
     },
     "import": {
@@ -5767,6 +5775,7 @@
       "upload": "Nahrať",
       "fromFiles": "Vybrať súbory",
       "fromPhotos": "Vybrať fotky",
+      "invalidFileName": "Neplatný názov súboru.",
       "pickFailed": "Výber sa nepodarilo otvoriť.",
       "share": "Zdieľať súbor",
       "shareFailed": "Súbor sa nepodarilo zdieľať.",

@@ -1,4 +1,7 @@
-import { isSecretUnavailableError, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  isRetryableSecretUnavailableError,
+  readServerSecret,
+} from '@kilocode/web-shared/lib/server-secret';
 import { headers } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
@@ -13,31 +16,6 @@ const WEBHOOK_SECRET_RETRY_AFTER_SECONDS = '5';
 const WEBHOOK_SECRET_MISSING_MESSAGE = 'STRIPE_WEBHOOK_SECRET is not set';
 
 let lastSignatureFailureReportedAt = 0;
-
-/**
- * A transient STS read failure is retryable, so Stripe must receive a 503 instead of
- * a configuration error. A truly missing or ungranted secret stays a 500.
- */
-function isRetryableSecretUnavailable(error: unknown): boolean {
-  if (!isSecretUnavailableError(error)) return false;
-  let current: unknown = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    if (current.name === 'SecretUnavailableError') {
-      const secret = current as { retryable?: unknown; reason?: unknown };
-      if (secret.retryable === false) return false;
-      if (
-        secret.reason === 'missing' ||
-        secret.reason === 'not_granted' ||
-        secret.reason === 'denied'
-      ) {
-        return false;
-      }
-      return true;
-    }
-    current = current.cause;
-  }
-  return false;
-}
 
 function missingWebhookSecretResponse(cause?: unknown): NextResponse<unknown> {
   const error = new Error(WEBHOOK_SECRET_MISSING_MESSAGE);
@@ -74,7 +52,7 @@ export async function POST(req: Request): Promise<NextResponse<unknown>> {
   try {
     webhookSecret = await readServerSecret('STRIPE_WEBHOOK_SECRET');
   } catch (error: unknown) {
-    if (isRetryableSecretUnavailable(error)) {
+    if (isRetryableSecretUnavailableError(error)) {
       return NextResponse.json(
         { error: 'TEMPORARILY_UNAVAILABLE' },
         {

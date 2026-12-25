@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createHash } from 'node:crypto';
+import { captureException } from '@sentry/nextjs';
 import {
   browserSessionSetup,
   startBrowserSignIn,
@@ -43,8 +44,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 jest.mock('@/lib/auth/firewall-rate-limit', () => ({
   checkFirewallRateLimit: jest.fn(async () => 'allowed'),
 }));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 const origin = 'https://app.example.test';
+const httpOrigin = 'http://app.example.test';
 const serving = { appOrigin: origin, environment: 'development' } as BrowserSessionSetup;
 const binding = 'b'.repeat(43);
 const bindingHash = createHash('sha256').update(binding).digest('hex');
@@ -76,6 +79,19 @@ const live: BrowserAuthority = {
 
 function bind(headers: HeadersInit) {
   return POST(new Request(`${origin}/api/auth/uts/binding`, { method: 'POST', headers }));
+}
+
+function bindFrom(originUrl: string, headers: HeadersInit) {
+  return POST(new Request(`${originUrl}/api/auth/uts/binding`, { method: 'POST', headers }));
+}
+
+function envWith(overrides: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.VERCEL;
+  delete env.VERCEL_ENV;
+  delete env.VERCEL_TARGET_ENV;
+  delete env.APP_URL_OVERRIDE;
+  return { ...env, ...overrides };
 }
 
 beforeEach(() => {
@@ -320,3 +336,253 @@ test('binding fails open when uts-browser-start returns unavailable', async () =
   expect(createBrowserBinding).toHaveBeenCalledTimes(1);
   jest.mocked(createBrowserBinding).mockClear();
 });
+
+const productionRuntimes = [{ NODE_ENV: 'production' }, { NODE_ENV: 'test', VERCEL: '1' }] as const;
+
+test.each(productionRuntimes)(
+  'production runtime derives secure authority for an HTTP setup origin on binding reads and expired cookies (%j)',
+  async runtime => {
+    const setup = { appOrigin: httpOrigin, environment: 'production' } as BrowserSessionSetup;
+    const old = '__Host-kilo-web-authority-00000000-0000-4000-8000-000000000001';
+    const current = `__Host-kilo-web-authority-${live.generation}`;
+    const cookie = `${scoped}; ${old}=old; ${current}=current`;
+    jest.mocked(browserSessionSetup).mockReturnValue(setup);
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'current',
+      authority: live,
+      credential: 'synthetic',
+    });
+    const replaced = jest.replaceProperty(process, 'env', envWith(runtime));
+    try {
+      const response = await bindFrom(httpOrigin, { origin: httpOrigin, cookie });
+      expect(response.status).toBe(204);
+      expect(response.headers.getSetCookie()).toEqual([
+        `${old}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+      ]);
+      expect(readBrowserAuthority).toHaveBeenCalledWith(cookie, true);
+    } finally {
+      replaced.restore();
+    }
+  }
+);
+
+test.each(productionRuntimes)(
+  'production runtime derives secure browser binding for an HTTP setup origin (%j)',
+  async runtime => {
+    const setup = { appOrigin: httpOrigin, environment: 'production' } as BrowserSessionSetup;
+    const created =
+      '__Host-kilo-web-binding-new=val; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure';
+    jest.mocked(browserSessionSetup).mockReturnValue(setup);
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+    jest.mocked(createBrowserBinding).mockResolvedValueOnce(created);
+    const replaced = jest.replaceProperty(process, 'env', envWith(runtime));
+    try {
+      const response = await bindFrom(httpOrigin, { origin: httpOrigin });
+      expect(response.status).toBe(204);
+      expect(readBrowserAuthority).toHaveBeenCalledWith(null, true);
+      expect(createBrowserBinding).toHaveBeenCalledWith(true);
+      expect(response.headers.getSetCookie()).toEqual([created]);
+    } finally {
+      replaced.restore();
+      jest.mocked(createBrowserBinding).mockClear();
+    }
+  }
+);
+
+test('non-production runtime derives non-secure authority for an HTTP setup origin', async () => {
+  const setup = { appOrigin: httpOrigin, environment: 'production' } as BrowserSessionSetup;
+  const created = 'kilo-web-binding-new=val; Path=/; Max-Age=600; HttpOnly; SameSite=Lax';
+  jest.mocked(browserSessionSetup).mockReturnValue(setup);
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest.mocked(createBrowserBinding).mockResolvedValueOnce(created);
+  const replaced = jest.replaceProperty(process, 'env', envWith({ NODE_ENV: 'test' }));
+  try {
+    const response = await bindFrom(httpOrigin, { origin: httpOrigin });
+    expect(response.status).toBe(204);
+    expect(readBrowserAuthority).toHaveBeenCalledWith(null, false);
+    expect(createBrowserBinding).toHaveBeenCalledWith(false);
+    expect(response.headers.getSetCookie()).toEqual([created]);
+  } finally {
+    replaced.restore();
+    jest.mocked(createBrowserBinding).mockClear();
+  }
+});
+
+function errorEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
+  return spy.mock.calls.flatMap(call => {
+    try {
+      const parsed = JSON.parse(String(call[0]));
+      return parsed?.event === 'uts.binding.error' ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+test.each([
+  [
+    'read_authority',
+    () => jest.mocked(readBrowserAuthority).mockRejectedValue(new Error('read secret')),
+  ],
+  [
+    'recover_authority',
+    () => {
+      jest.mocked(browserSessionSetup).mockReturnValue(serving);
+      jest
+        .mocked(readBrowserAuthority)
+        .mockResolvedValue({ kind: 'recoverable', authority: live, retirement: 'expired' });
+      jest.mocked(recoverBrowserAuthority).mockRejectedValue(new Error('recovery secret'));
+    },
+  ],
+  [
+    'rate_limit',
+    () => {
+      jest.mocked(browserSessionSetup).mockReturnValue(serving);
+      jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+      jest.mocked(checkFirewallRateLimit).mockRejectedValueOnce(new Error('rate limit secret'));
+    },
+  ],
+])(
+  'unexpected %s failure returns 503 and reports bounded error attribution',
+  async (operation, arrange) => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      arrange();
+      const response = await bind({ origin, cookie: scoped });
+      expect(response.status).toBe(503);
+      const events = errorEvents(errorSpy);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toEqual({
+        event: 'uts.binding.error',
+        route: '/api/auth/uts/binding',
+        operation,
+        errorName: 'Error',
+      });
+      const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).not.toContain('secret');
+      expect(logged).not.toContain('b'.repeat(43));
+      expect(captureException).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: { route: '/api/auth/uts/binding', operation },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  }
+);
+
+test('create_binding failure reports PostgreSQL SQLSTATE without leaking error message or cookies', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const failure = Object.assign(new Error('database secret failure'), {
+    cause: { code: '23505' },
+  });
+  try {
+    jest.mocked(browserSessionSetup).mockReturnValue(serving);
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+    jest.mocked(createBrowserBinding).mockRejectedValueOnce(failure);
+    const response = await bind({ origin, cookie: scoped });
+    expect(response.status).toBe(503);
+    const events = errorEvents(errorSpy);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      event: 'uts.binding.error',
+      route: '/api/auth/uts/binding',
+      operation: 'create_binding',
+      errorName: 'Error',
+      errorCode: '23505',
+    });
+    const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).not.toContain('database secret failure');
+    expect(logged).not.toContain('b'.repeat(43));
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/auth/uts/binding', operation: 'create_binding' },
+    });
+  } finally {
+    errorSpy.mockRestore();
+    jest.mocked(createBrowserBinding).mockClear();
+  }
+});
+
+test.each([
+  ['a non-Error throw', 'sensitive string throw', 'NonError'],
+  [
+    'a malformed error name',
+    Object.assign(new Error('secret message'), { name: 'bad name secret=value' }),
+    'Error',
+  ],
+])('reports %s with a bounded error name', async (_label, thrown, expectedName) => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    jest.mocked(readBrowserAuthority).mockRejectedValue(thrown);
+    const response = await bind({ origin, cookie: scoped });
+    expect(response.status).toBe(503);
+    const events = errorEvents(errorSpy);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.errorName).toBe(expectedName);
+    expect(captureException).toHaveBeenCalledWith(thrown, {
+      tags: { route: '/api/auth/uts/binding', operation: 'read_authority' },
+    });
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+test('expected unavailable and lost-CAS 503 outcomes are not reported as unexpected errors', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    jest.mocked(browserSessionSetup).mockReturnValue(serving);
+    jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unavailable' });
+    expect((await bind({ origin, cookie: scoped })).status).toBe(503);
+
+    jest
+      .mocked(readBrowserAuthority)
+      .mockResolvedValueOnce({ kind: 'recoverable', authority: live, retirement: 'expired' });
+    jest.mocked(recoverBrowserAuthority).mockResolvedValueOnce(undefined);
+    expect((await bind({ origin, cookie: scoped })).status).toBe(503);
+
+    expect(errorEvents(errorSpy)).toEqual([]);
+    expect(captureException).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+test.each(productionRuntimes)(
+  'production runtime derives secure authority when starting and recovering with an HTTP setup origin (%j)',
+  async runtime => {
+    const setup = { appOrigin: httpOrigin, environment: 'production' } as BrowserSessionSetup;
+    const selected = { kind: 'recoverable', authority: live, retirement: 'expired' } as const;
+    const header = `${scoped}; __Host-kilo-web-authority-${live.generation}=original`;
+    const clear = `__Host-kilo-web-authority-${live.generation}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+    const transaction = '__Host-kilo-web-tx-synthetic=proof';
+    jest.mocked(browserSessionSetup).mockReturnValue(setup);
+    jest.mocked(readBrowserAuthority).mockResolvedValue(selected);
+    jest
+      .mocked(recoverBrowserAuthority)
+      .mockResolvedValue({ authority: ended, setCookies: [clear] });
+    jest.mocked(startBrowserSignIn).mockReturnValue({
+      state: 'synthetic-state',
+      location: 'https://issuer.example.test/authorize?state=synthetic-state',
+      setCookie: transaction,
+    });
+    const replaced = jest.replaceProperty(process, 'env', envWith(runtime));
+    try {
+      const response = await start(
+        new NextRequest(`${httpOrigin}/api/auth/uts/start`, {
+          headers: { 'sec-fetch-site': 'same-origin', cookie: header },
+        })
+      );
+      expect(response.status).toBe(303);
+      expect(response.headers.getSetCookie()).toEqual([transaction, clear]);
+      expect(readBrowserAuthority).toHaveBeenCalledWith(header, true);
+      expect(recoverBrowserAuthority).toHaveBeenCalledWith(
+        selected,
+        header,
+        true,
+        'synthetic-state'
+      );
+    } finally {
+      replaced.restore();
+    }
+  }
+);

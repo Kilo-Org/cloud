@@ -9,12 +9,15 @@ import {
   UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_CHANNELS,
+  UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_DELIVERY_STATES,
   UTS_NOTICE_KINDS,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_SIGN_IN_PROVIDERS,
   UTS_TICKET_LIFETIME_SECONDS,
   UTS_TICKET_PURPOSES,
@@ -154,7 +157,7 @@ export const gatedAction = uts.enum('gated_action', [
 ]);
 export const grantStatus = uts.enum('grant_status', ['active', 'revoked']);
 export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', UTS_NOTICE_ATTEMPT_OUTCOMES);
-export const noticeChannel = uts.enum('notice_channel', ['push', 'email', 'in_app']);
+export const noticeChannel = uts.enum('notice_channel', UTS_NOTICE_CHANNELS);
 export const noticeDelivery = uts.enum('notice_delivery', UTS_NOTICE_DELIVERY_STATES);
 export const noticeKind = uts.enum('notice_kind', UTS_NOTICE_KINDS);
 export const revocationKind = uts.enum('revocation_kind', [
@@ -2088,7 +2091,7 @@ export const signInFlows = uts.table(
     ),
     check(
       'sign_in_flows_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS)})))`
     ),
     check(
       'sign_in_flows_intent_shape',
@@ -2372,7 +2375,10 @@ export const notices = uts.table(
       'notices_details_check',
       sql`((jsonb_typeof(details) = 'object'::text) AND (octet_length((details)::text) <= 2048))`
     ),
-    check('notices_rounds_check', sql`((rounds >= 0) AND (rounds <= 3))`),
+    check(
+      'notices_rounds_check',
+      sql`((rounds >= 0) AND (rounds <= ${sql.raw(String(UTS_NOTICE_DELIVERY_MAX_ROUNDS))}))`
+    ),
     check(
       'notices_old_email_kind',
       sql`((old_email IS NULL) OR (kind = 'primary_email_changed'::uts.notice_kind))`
@@ -2381,7 +2387,7 @@ export const notices = uts.table(
       'notices_delivery_shape',
       sql`
 CASE delivery
-    WHEN 'pending'::uts.notice_delivery THEN ((claim_id IS NULL) AND (claimed_at IS NULL) AND (delivered_at IS NULL) AND (failed_at IS NULL) AND (rounds < 3) AND (recipient_email IS NOT NULL))
+    WHEN 'pending'::uts.notice_delivery THEN ((claim_id IS NULL) AND (claimed_at IS NULL) AND (delivered_at IS NULL) AND (failed_at IS NULL) AND (rounds < ${sql.raw(String(UTS_NOTICE_DELIVERY_MAX_ROUNDS))}) AND (recipient_email IS NOT NULL))
     WHEN 'sending'::uts.notice_delivery THEN ((claim_id IS NOT NULL) AND (claimed_at IS NOT NULL) AND (delivered_at IS NULL) AND (failed_at IS NULL) AND (rounds >= 1) AND (recipient_email IS NOT NULL))
     WHEN 'delivered'::uts.notice_delivery THEN ((claim_id IS NULL) AND (claimed_at IS NULL) AND (delivered_at IS NOT NULL) AND (failed_at IS NULL) AND (recipient_email IS NULL) AND (old_email IS NULL))
     ELSE ((claim_id IS NULL) AND (claimed_at IS NULL) AND (delivered_at IS NULL) AND (failed_at IS NOT NULL) AND (recipient_email IS NULL) AND (old_email IS NULL))
@@ -3499,7 +3505,10 @@ export const noticeAttempts = uts.table(
       name: 'notice_attempts_pkey',
     }),
     unique('notice_attempts_channel_once').on(table.noticeId, table.round, table.channel),
-    check('notice_attempts_round_check', sql`((round >= 1) AND (round <= 3))`),
+    check(
+      'notice_attempts_round_check',
+      sql`((round >= 1) AND (round <= ${sql.raw(String(UTS_NOTICE_DELIVERY_MAX_ROUNDS))}))`
+    ),
     check('notice_attempts_position_check', sql`(("position" >= 1) AND ("position" <= 2))`),
     check('notice_attempts_channel_check', sql`(channel <> 'in_app'::uts.notice_channel)`),
   ]

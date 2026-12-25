@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  ANONYMIZED_DELETED_USER_ID,
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
   RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
   SOFT_DELETED_BLOCK_REASON_PREFIX,
@@ -14,6 +15,10 @@ import {
 
 describe('user-soft-delete blocked-reason helpers', () => {
   const at = new Date('2026-08-11T12:00:00.000Z');
+
+  it('pins the canonical anonymized deleted-user sentinel', () => {
+    expect(ANONYMIZED_DELETED_USER_ID).toBe('deleted-user');
+  });
 
   it('creates and detects fully-gone soft-deleted reasons only', () => {
     const reason = createSoftDeletedBlockedReason(at);

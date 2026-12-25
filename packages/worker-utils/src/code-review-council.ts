@@ -19,6 +19,7 @@
 import * as z from 'zod';
 import { utf8ByteLengthExceeds } from './utf8-bytes';
 import {
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
@@ -187,7 +188,7 @@ export const COUNCIL_RESULT_MAX_BYTES = 128 * 1024;
 export const CouncilResultManifestSchema = z.object({
   specialists: z
     .array(CouncilSpecialistResultSchema)
-    .max(8)
+    .max(COUNCIL_MAX_SPECIALISTS)
     .superRefine((specialists, ctx) => {
       const seen = new Set<string>();
       for (const specialist of specialists) {
@@ -548,6 +549,30 @@ export function enabledSpecialists(council: CodeReviewCouncilConfig): CouncilSpe
 }
 
 /**
+ * Resolves a council specialist's effective model and thinking effort against the review's
+ * base selection. This is the single source of truth for runtime sub-agent building, persisted
+ * council results, and forwarded ReviewAgents.
+ *
+ * A specialist with its own model runs on that model and only its own thinking effort (never
+ * inheriting the base effort, since variants are model-specific). A specialist without its own
+ * model inherits both the base model and the base thinking effort unless it overrides the effort.
+ */
+export function resolveCouncilSpecialistSelection(params: {
+  specialist: CouncilSpecialist;
+  baseModel: string;
+  baseThinkingEffort: string | null | undefined;
+}): { model: string; thinkingEffort: string | null } {
+  const { specialist, baseModel, baseThinkingEffort } = params;
+  const ownModel = specialist.model_slug?.trim();
+  const usesBaseModel = !ownModel;
+  return {
+    model: ownModel || baseModel,
+    thinkingEffort:
+      specialist.thinking_effort ?? (usesBaseModel ? (baseThinkingEffort ?? null) : null),
+  };
+}
+
+/**
  * Whether there is a runnable council definition: enabled, with at least
  * `COUNCIL_MIN_SPECIALISTS` enabled specialists. A council below the minimum must not
  * render or execute as a council (it falls back to a standard review). This only guards
@@ -720,6 +745,7 @@ export function upsertCouncilVerdictInBody(body: string, section: string): strin
 // locally. `presetToSpecialist` stays because it returns the db-persisted
 // specialist shape.
 export {
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_SPECIALIST_PRESETS,
   type CouncilSpecialistPreset,

@@ -1221,6 +1221,7 @@
       "replied": "Javob yuborildi",
       "empty": "Javob yozing, so‘ngra yuboring.",
       "failed": "Javob berilmadi. Qayta urinish uchun yana bosing.",
+      "locked": "Qulfni ochib javob berish uchun Kiloni oching.",
       "unavailable": "Bu so‘rov endi kutmaydi."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Bu sharh bekor qilinsinmi?",
       "discardReviewMessage": "Izohlaringiz yo'qoladi.",
       "readOnlyReason": "Bu seansda Cloud Agent yo'q, shuning uchun sharh izohlari o'chirilgan.",
-      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q."
+      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q.",
+      "commentVerifying": "Ushbu izoh so'nggi diff bilan tekshirilmoqda…",
+      "commentUnapplied": "Bu izoh endi so'nggi diffga mos kelmaydi. Yuborishdan oldin uni o'chiring yoki yangilang.",
+      "commentUnverified": "Ushbu izohni so'nggi diff bilan tekshirib bo'lmadi.",
+      "commentsNotApplied": "Yuborishdan oldin so'nggi diffga endi mos kelmaydigan izohlarni o'chiring yoki yangilang.",
+      "commentsUnverified": "Barcha izohlarni so'nggi diff bilan tekshirib bo'lmadi. Yuborishdan oldin qayta urinib ko'ring."
     },
     "autoApprove": {
       "title": "Avtomatik tasdiqlash",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Google Play'ga ulanib bo'lmadi. Ulanishingizni tekshiring va qayta urinib ko'ring.",
     "productsUnavailablePlay": "Google Play mahsulotlari mavjud emas",
     "purchaseDifferentAccountPlay": "Bu Google Play xaridi Kilo hisobingizga bog'lanmagan. Xarid uchun ishlatilgan Google hisobiga kiring va qayta urinib ko'ring.",
-    "purchaseMissingPurchaseToken": "Google Play xaridi xarid tokenini o'z ichiga olmadi."
+    "purchaseMissingPurchaseToken": "Google Play xaridi xarid tokenini o'z ichiga olmadi.",
+    "shareReferral": "Referalni ulashish"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Buyruq ilova sig‘dira oladiganidan ko‘proq chiqish ma’lumotini hosil qildi. Chiqish ma’lumotini faylga yo‘naltiring yoki buyruq qamrovini toraytiring",
       "bindTaken": "O‘sha manzil allaqachon shu hostdagi boshqa yo‘naltirish tomonidan yo‘naltirilgan.",
       "invalidPort": "1 dan 65535 gacha portdan foydalaning",
+      "invalidCharacters": "Bu maydonda foydalanib bo‘lmaydigan belgilar bor.",
       "jumpCycle": "O‘sha host allaqachon shu host orqali o‘tadi."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Yuklash",
       "fromFiles": "Fayllarni tanlash",
       "fromPhotos": "Rasmlarni tanlash",
+      "invalidFileName": "Fayl nomi noto‘g‘ri.",
       "pickFailed": "Tanlagichni ochib bo‘lmadi.",
       "share": "Faylni ulashish",
       "shareFailed": "Faylni ulashib bo‘lmadi.",

@@ -11,10 +11,28 @@ import type { ExaUsageQueueMessage } from './exa';
 
 export const USAGE_CLASS_LIMIT_HEADER = 'x-usage-class-limit';
 
+/** Canonical primary LLM usage-write endpoint path (POST). */
+export const LLM_USAGE_WRITE_PATH = '/api/internal/usage/record';
+
+/** Header carrying the writer source used for grants, queue admission, and telemetry. */
+export const USAGE_WRITE_SOURCE_HEADER = 'x-usage-write-source';
+
+export const USAGE_WRITE_SOURCES = {
+  QUEUE: 'queue',
+  REGION_HANDOFF: 'region_handoff',
+} as const;
+
+export type UsageWriteSource = (typeof USAGE_WRITE_SOURCES)[keyof typeof USAGE_WRITE_SOURCES];
+
+export function isUsageWriteSource(value: string | null | undefined): value is UsageWriteSource {
+  return value === USAGE_WRITE_SOURCES.QUEUE || value === USAGE_WRITE_SOURCES.REGION_HANDOFF;
+}
+
 export {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,
   KiloOrganizationIdSchema,
+  USAGE_DIMENSION_MAX_LENGTH,
 } from './schema-types';
 export type { AbuseClassification, GatewayApiKind, KiloOrganizationId } from './schema-types';
 export {
@@ -34,14 +52,20 @@ export {
   EXA_USAGE_FEATURE_ID_MAX_LENGTH,
   EXA_USAGE_TYPE_MAX_LENGTH,
   EXA_USAGE_WRITE_PATH,
+  ExaUsageBatchWriteResponseSchema,
+  ExaUsageBatchWriteSchema,
   ExaUsageQueueMessageSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
+  MAX_EXA_USAGE_BATCH_SIZE,
   createExaUsageQueueMessage,
   isExaAllowedPath,
 } from './exa';
 export type {
   ExaAllowedPath,
+  ExaUsageBatchWrite,
+  ExaUsageBatchWriteInput,
+  ExaUsageBatchWriteResponse,
   ExaUsageQueueMessage,
   ExaUsageRecord,
   ExaUsageWriteResponse,
@@ -221,6 +245,16 @@ export const UsageRecordRequestSchema = z.object({
 
 export type UsageRecordRequest = z.infer<typeof UsageRecordRequestSchema>;
 
+/** Most LLM usage records one batch write may carry. */
+export const MAX_LLM_USAGE_BATCH_SIZE = 32;
+
+/** Wire contract for a bounded batch of LLM usage requests written together. */
+export const UsageRecordBatchRequestSchema = z.strictObject({
+  records: z.array(UsageRecordRequestSchema).min(1).max(MAX_LLM_USAGE_BATCH_SIZE),
+});
+
+export type UsageRecordBatchRequest = z.infer<typeof UsageRecordBatchRequestSchema>;
+
 /** Keys retired from the schema that older receivers still require. */
 const RETIRED_USAGE_KEYS = {
   core: { cache_discount: null, abuse_classification: ABUSE_CLASSIFICATION.NOT_CLASSIFIED },
@@ -287,3 +321,22 @@ export const UsageRecordResponseSchema = z.discriminatedUnion('status', [
 ]);
 
 export type UsageRecordResponse = z.infer<typeof UsageRecordResponseSchema>;
+
+/** One response per batch record, in the request's record order. */
+export const UsageRecordBatchResponseSchema = z.strictObject({
+  results: z.array(UsageRecordResponseSchema).min(1).max(MAX_LLM_USAGE_BATCH_SIZE),
+});
+
+export type UsageRecordBatchResponse = z.infer<typeof UsageRecordBatchResponseSchema>;
+
+/** Wire contract for a bounded batch of LLM usage records written together. */
+export const LlmUsageBatchWriteSchema = UsageRecordBatchRequestSchema;
+
+export type LlmUsageBatchWrite = UsageRecordBatchRequest;
+
+export type LlmUsageBatchWriteInput = z.input<typeof LlmUsageBatchWriteSchema>;
+
+/** One status per LLM batch record, in the request's record order. */
+export const LlmUsageBatchWriteResponseSchema = UsageRecordBatchResponseSchema;
+
+export type LlmUsageBatchWriteResponse = UsageRecordBatchResponse;

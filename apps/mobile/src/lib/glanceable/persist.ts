@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- restore windows, scope fencing, and the coalescing SecureStore mirror share one persistence contract */
 import {
   buildOpaqueScopeKey,
   type GlanceableAgentsSnapshot,
@@ -5,6 +6,7 @@ import {
   isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   type GatedSecureStore,
   readGatedValueForUpdate,
@@ -15,7 +17,8 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import {
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
-  restoreHomeWidgetData,
+  applyHomeWidgetDataRestore,
+  readHomeWidgetDataForRestore,
 } from './home-widget-data';
 import { readSignedInScope, type SignedInScope } from './scope';
 
@@ -57,18 +60,44 @@ let localScopeKey: string | null = null;
 // the read can never be clobbered by a stale persisted record.
 let persistEpoch = 0;
 
-// The mirror writes, chained one after the other the way `waiting-ask.ts` and
-// `home-widget-data.ts` chain theirs. A later publish is issued only once the
-// previous one has settled, so two rapid publishes can never land out of order:
-// a terminal blank always overwrites the happy frame published before it,
-// instead of racing it.
-let mirrorWrite: Promise<void> | null = null;
+// What the disk mirror is known to hold. Until a SecureStore write succeeds
+// (or after one fails) the disk may hold an older record, so the next publish
+// must write; once a write succeeds an identical serialized snapshot is
+// skipped.
+type MirrorState = { status: 'unknown' } | { status: 'synced'; value: string };
+
+let mirrorState: MirrorState = { status: 'unknown' };
+
+// One in-flight SecureStore write with a single-slot queue holding only the
+// latest serialized snapshot made while it runs. Bursts therefore coalesce in
+// O(1) memory: the running write finishes, then at most one write of the
+// latest snapshot lands, and two rapid publishes can never reach the disk out
+// of order.
+type MirrorWriter =
+  | { status: 'idle' }
+  | {
+      status: 'running';
+      runningRaw: string;
+      queued: { value: string } | null;
+      promise: Promise<void>;
+    };
+
+let mirrorWriter: MirrorWriter = { status: 'idle' };
+
+// Bumped whenever the module resets, so a drain from an earlier test that
+// settles later cannot mutate state owned by the current one.
+let mirrorGeneration = 0;
 
 // True when the last restore could not read the persisted mirror. A null
 // in-memory snapshot then means "unknown", not "nothing persisted": the record
 // may exist and name a card owner, so a caller that retires cards on a null
 // snapshot has to check this first.
 let restoreUnavailable = false;
+
+// The restore currently running, shared by every concurrent caller so a cold
+// start that asks from several paths still issues one set of SecureStore reads.
+let inFlightRestore: Promise<void> | null = null;
+let inFlightRestoreToken: symbol | null = null;
 
 // How many restores have a read in flight right now. While this is non-zero a
 // null snapshot is "not read yet", not "nothing persisted": the mirror may still
@@ -95,6 +124,52 @@ let restoredScope: RestoredScope = 'none';
 // is already fenced by the context that produced it; only a restored record
 // needs `restoredScope` resolved before a surface may draw it.
 let snapshotWrittenInProcess = false;
+
+// A short-lived single slot for the signed-in scope the latest restore read.
+// The launch adoption follows the restore immediately and needs that same
+// scope to name an owner; reading it again would repeat two SecureStore round
+// trips for one launch. It is bounded by a TTL and invalidated by any event
+// that could change which account holds the device or which frame is live.
+const RESTORED_SIGNED_IN_SCOPE_TTL_MS = 5_000;
+
+type RestoredSignedInScopeEntry = {
+  readonly scope: SignedInScope;
+  readonly authEpoch: number;
+  readonly recordedAt: number;
+};
+
+let restoredSignedInScopeEntry: RestoredSignedInScopeEntry | null = null;
+
+function clearRestoredSignedInScope(): void {
+  restoredSignedInScopeEntry = null;
+}
+
+function rememberRestoredSignedInScope(scope: SignedInScope, authEpoch: number): void {
+  restoredSignedInScopeEntry = { scope, authEpoch, recordedAt: Date.now() };
+}
+
+/**
+ * The signed-in scope read by the most recent restore, while that answer is
+ * still current: within its short TTL, under the same auth epoch, and not
+ * invalidated by a live publish, a scope adoption, a new restore, or a reset.
+ * Callers that need the account right after awaiting
+ * {@link restorePersistedGlanceable} reuse it instead of re-reading the same
+ * identity hints; `null` means they must read the stored context themselves.
+ */
+export function getRestoredSignedInScope(): SignedInScope | null {
+  const entry = restoredSignedInScopeEntry;
+  if (entry === null) {
+    return null;
+  }
+  if (
+    entry.authEpoch !== currentAuthEpoch() ||
+    Date.now() - entry.recordedAt >= RESTORED_SIGNED_IN_SCOPE_TTL_MS
+  ) {
+    clearRestoredSignedInScope();
+    return null;
+  }
+  return entry.scope;
+}
 
 export function getLastGlanceableSnapshot(): GlanceableAgentsSnapshot | null {
   return lastSnapshot;
@@ -182,37 +257,93 @@ export function getLocalScopeKey(): string | null {
  */
 export function adoptGlanceableScopeKey(scopeKey: string): void {
   localScopeKey = scopeKey;
+  clearRestoredSignedInScope();
 }
 
 /**
- * One mirror write, issued only after the previous one settled. The snapshot
- * carries its own scope key, so one write is the whole record: a restart can
- * never pair one publish's snapshot with another publish's scope key. The
- * in-memory snapshot is authoritative, so a failed write is reported at warning
- * level with the stable write fingerprint and never rejects: a `void`-ed native
- * rejection here would surface as an unhandled error with no caller able to
- * recover it. The widget store's `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class
- * keeps the mirror readable while the phone is locked, so a background publish
- * lands there; only a device that has not been unlocked since boot refuses it,
- * and the next publish mirrors the frame again.
+ * One mirror write at a time. The snapshot carries its own scope key, so one
+ * write is the whole record: a restart can never pair one publish's snapshot
+ * with another publish's scope key. The in-memory snapshot is authoritative,
+ * so a failed write is reported at warning level with the stable write
+ * fingerprint and never rejects: a `void`-ed native rejection here would
+ * surface as an unhandled error with no caller able to recover it. The widget
+ * store's `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class keeps the mirror readable
+ * while the phone is locked, so a background publish lands there; only a
+ * device that has not been unlocked since boot refuses it, and the next
+ * publish mirrors the frame again.
  */
-async function mirrorSnapshotAfter(previous: Promise<void> | null, raw: string): Promise<void> {
-  if (previous !== null) {
-    await previous;
+async function drainMirror(
+  running: Extract<MirrorWriter, { status: 'running' }>,
+  generation: number
+): Promise<void> {
+  for (;;) {
+    let raw = running.runningRaw;
+    // eslint-disable-next-line no-await-in-loop -- writes are serialized one at a time
+    const succeeded = await writeGatedValue(getSecureStore, GLANCEABLE_SNAPSHOT_KEY, raw);
+    if (generation !== mirrorGeneration) {
+      return;
+    }
+    mirrorState = succeeded ? { status: 'synced', value: raw } : { status: 'unknown' };
+    if (running.queued === null) {
+      if (mirrorWriter === running) {
+        mirrorWriter = { status: 'idle' };
+      }
+      return;
+    }
+    // A burst that returns to the value just settled (A -> B -> A) needs no
+    // second write: the disk already holds the latest serialized snapshot.
+    if (succeeded && running.queued.value === raw) {
+      running.queued = null;
+      if (mirrorWriter === running) {
+        mirrorWriter = { status: 'idle' };
+      }
+      return;
+    }
+    raw = running.queued.value;
+    running.runningRaw = raw;
+    running.queued = null;
   }
-  await writeGatedValue(getSecureStore, GLANCEABLE_SNAPSHOT_KEY, raw);
+}
+
+function startMirror(raw: string): void {
+  const generation = mirrorGeneration;
+  const running: Extract<MirrorWriter, { status: 'running' }> = {
+    status: 'running',
+    runningRaw: raw,
+    queued: null,
+    promise: Promise.resolve(),
+  };
+  mirrorWriter = running;
+  running.promise = drainMirror(running, generation);
+}
+
+function mirrorSnapshot(raw: string): void {
+  if (mirrorWriter.status === 'running') {
+    // Keep the latest publish in the single slot, including one equal to the
+    // running write: a matching publish still needs to retry if that write
+    // fails, and drainMirror discards the duplicate only once it succeeds.
+    if (mirrorWriter.queued?.value !== raw) {
+      mirrorWriter.queued = { value: raw };
+    }
+    return;
+  }
+  if (mirrorState.status === 'synced' && mirrorState.value === raw) {
+    return;
+  }
+  startMirror(raw);
 }
 
 /** In-memory write plus a fire-and-forget SecureStore mirror. */
 function persistSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   persistEpoch += 1;
   snapshotWrittenInProcess = true;
+  clearRestoredSignedInScope();
   lastSnapshot = snapshot;
   // A publish carries the context that produced it, so it is the one scope this
   // process can act for without a keychain round trip — including a terminal
   // blank, whose key refuses every real scope's ask.
   localScopeKey = snapshot.scopeKey;
-  mirrorWrite = mirrorSnapshotAfter(mirrorWrite, JSON.stringify(snapshot));
+  mirrorSnapshot(JSON.stringify(snapshot));
 }
 
 /** How a record's scope key relates to the signed-in scope the restore read. */
@@ -258,20 +389,58 @@ export async function getAuthenticatedGlanceableScopeKey(): Promise<string | nul
  * already-set in-memory state (a remount) is never overwritten: only a real
  * JS restart starts null and must restore from the persisted record.
  */
-export async function restorePersistedGlanceable(): Promise<void> {
+export function restorePersistedGlanceable(): Promise<void> {
   // A snapshot this process already published is authoritative — including a
-  // terminal blank — so a stale persisted mirror must never replace it.
+  // terminal blank — so a stale persisted mirror must never replace it, and a
+  // caller that just published must not wait on an older read either.
   if (snapshotWrittenInProcess) {
-    return;
+    return Promise.resolve();
   }
+  // A running restore owns the state until it lands, even when a prior read
+  // left a settled snapshot marked unavailable: the first caller clears that
+  // flag synchronously, so checking settled state first would let a concurrent
+  // caller skip the in-flight retry.
+  if (inFlightRestore !== null) {
+    return inFlightRestore;
+  }
+  // A restore that already settled with a record and a resolved identity needs
+  // no keychain round trip. An empty mirror, an unreadable mirror, or an
+  // unresolved identity stays retryable: none of those is a settled answer.
+  if (
+    lastSnapshot !== null &&
+    !restoreUnavailable &&
+    (restoredScope === 'match' || restoredScope === 'mismatch')
+  ) {
+    return Promise.resolve();
+  }
+  const token = Symbol('inFlightRestore');
+  inFlightRestoreToken = token;
+  const pending = runPersistedRestore(token);
+  // A body that settles synchronously has already cleared the token in its
+  // `finally`, so never retain its promise as in-flight.
+  if (inFlightRestoreToken === token) {
+    inFlightRestore = pending;
+  }
+  return pending;
+}
+
+async function runPersistedRestore(token: symbol): Promise<void> {
   const startEpoch = persistEpoch;
+  const startAuthEpoch = currentAuthEpoch();
+  clearRestoredSignedInScope();
   restoreUnavailable = false;
   // Re-open the read window on every restore, not just the first: a later read
   // can fill the snapshot just as the first one could, so a null snapshot is
   // "not read yet" until this read lands too.
   restoresInFlight += 1;
   try {
-    const snapshot = await readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
+    // Snapshot, signed-in scope, and Home-widget records are independent
+    // SecureStore items: start all three reads before awaiting any of them so a
+    // cold restore is one keychain round trip instead of serial awaits.
+    const snapshotRead = readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
+    const signedInScopeRead = readSignedInScope(getSecureStore());
+    const homeWidgetRestore = readHomeWidgetDataForRestore();
+    const snapshot = await snapshotRead;
     // A mirror the keychain would not hand over — a locked device, or a read
     // that failed — may still name an owner, so the uncertainty is recorded
     // instead of the null snapshot reading as an empty mirror.
@@ -284,12 +453,17 @@ export async function restorePersistedGlanceable(): Promise<void> {
       return;
     }
     const stored = snapshot.value === null ? null : parseStoredSnapshot(snapshot.value);
-    const authenticatedScope = await readSignedInScope(getSecureStore());
+    const authenticatedScope = await signedInScopeRead;
     // A live write that landed during the identity read owns the state, the
     // same as one that landed during the record read: skip the fill rather than
     // clobber it with what was read before it.
     if (persistEpoch !== startEpoch) {
       return;
+    }
+    // An auth transition while the read was in flight already invalidates the
+    // scope it may have captured, so only an unchanged epoch may retain it.
+    if (currentAuthEpoch() === startAuthEpoch) {
+      rememberRestoredSignedInScope(authenticatedScope, startAuthEpoch);
     }
     const authenticatedScopeKey =
       authenticatedScope.status === 'known' ? scopeKeyOf(authenticatedScope) : null;
@@ -315,7 +489,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       }
       restoredScope = 'none';
       if (localScopeKey === null || localScopeKey === authenticatedScopeKey) {
-        await restoreHomeWidgetData(authenticatedScopeKey);
+        await applyHomeWidgetDataRestore(authenticatedScopeKey, homeWidgetRestore);
       }
     } else {
       lastSnapshot ??= stored;
@@ -330,7 +504,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       if (restoredScope === 'match' && !terminalRecord) {
         localScopeKey ??= stored.scopeKey;
         if (localScopeKey === stored.scopeKey) {
-          await restoreHomeWidgetData(authenticatedScopeKey);
+          await applyHomeWidgetDataRestore(authenticatedScopeKey, homeWidgetRestore);
         }
       }
     }
@@ -339,9 +513,17 @@ export async function restorePersistedGlanceable(): Promise<void> {
     // it as unreadable. This stays for the unexpected, so a throw still records
     // the uncertainty for callers that act on a null snapshot instead of
     // escaping a restore that callers run fire-and-forget.
+    clearRestoredSignedInScope();
     restoreUnavailable = true;
     reportSecureStoreFailure('read', error);
   } finally {
+    // Clear before waking waiters or resolving the caller-visible promise so a
+    // waiter that retries immediately starts a fresh restore instead of
+    // receiving the already-settled promise.
+    if (inFlightRestoreToken === token) {
+      inFlightRestore = null;
+      inFlightRestoreToken = null;
+    }
     // Settled on every path, including the live-write early return and a failed
     // read, so a null snapshot stops meaning "the read has not finished" once
     // every in-flight read has consulted the record.
@@ -380,6 +562,7 @@ export function _setLastGlanceableSnapshotForTests(
   snapshot: GlanceableAgentsSnapshot | null
 ): void {
   persistEpoch += 1;
+  clearRestoredSignedInScope();
   lastSnapshot = snapshot;
   // Callers seed a completed restore, so the record is the state this process
   // acts on rather than a record still to be verified.
@@ -389,6 +572,8 @@ export function _setLastGlanceableSnapshotForTests(
   // Seeding the mirror models a completed restore: callers act on this state as
   // the read's result, the same way `restorePersistedGlanceable` would.
   restoresInFlight = 0;
+  inFlightRestore = null;
+  inFlightRestoreToken = null;
 }
 
 export function _setGlanceableRestoreUnavailableForTests(unavailable: boolean): void {
@@ -397,18 +582,25 @@ export function _setGlanceableRestoreUnavailableForTests(unavailable: boolean): 
 
 /** Settle the mirror chain so a case can assert what landed on disk. */
 export async function _flushGlanceableMirrorForTests(): Promise<void> {
-  await mirrorWrite;
+  if (mirrorWriter.status === 'running') {
+    await mirrorWriter.promise;
+  }
 }
 
 export function _resetGlanceablePersistForTests(): void {
   persistEpoch = 0;
-  mirrorWrite = null;
+  mirrorGeneration += 1;
+  mirrorWriter = { status: 'idle' };
+  mirrorState = { status: 'unknown' };
+  clearRestoredSignedInScope();
   lastSnapshot = null;
   restoredScope = 'none';
   snapshotWrittenInProcess = false;
   localScopeKey = null;
   restoreUnavailable = false;
   restoresInFlight = 0;
+  inFlightRestore = null;
+  inFlightRestoreToken = null;
   settleWaiters = [];
   secureStoreForTests = null;
   _resetHomeWidgetDataForTests();

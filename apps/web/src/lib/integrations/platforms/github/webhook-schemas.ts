@@ -155,6 +155,10 @@ export const GitHubStackSchema = z
     number: z.number().nullable().optional(),
     position: z.number().nullable().optional(),
     size: z.number().nullable().optional(),
+    // Bottom-to-top membership list. When present it is authoritative for
+    // stack size and this PR's 1-based position. Kept permissive so a
+    // malformed stack member never rejects the rest of the webhook.
+    pull_requests: z.unknown().optional(),
   })
   .passthrough();
 

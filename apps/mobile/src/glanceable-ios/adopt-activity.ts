@@ -11,8 +11,10 @@ import { isProtectedDataAvailable } from '@/lib/protected-data';
 import '@/lib/glanceable/delivery-registration';
 import {
   getGlanceableSnapshotForSignedInScope,
+  getRestoredSignedInScope,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
+import { type SignedInScope } from '@/lib/glanceable/scope';
 
 import { adoptNativeActivity, sweepStrayActivities } from './ios-sink';
 import { restoreFollowedSessionCards, type SessionRestoreScope } from './session-follow-restore';
@@ -46,16 +48,17 @@ async function readKey(key: string): Promise<string | null | undefined> {
  * as they are; only a keychain with neither a hint nor a grant ends them.
  */
 async function readStoredContext(): Promise<SessionRestoreScope> {
-  const userId = await readKey(ACTIVE_USER_ID_KEY);
+  const [userId, storedOrganization, grant] = await Promise.all([
+    readKey(ACTIVE_USER_ID_KEY),
+    readKey(ORGANIZATION_STORAGE_KEY),
+    hasStoredMobileGrant(),
+  ]);
   if (userId === undefined) {
     return { kind: 'unreadable' };
   }
   if (userId === null) {
-    return (await hasStoredMobileGrant()) === false
-      ? { kind: 'signedOut' }
-      : { kind: 'unreadable' };
+    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
   }
-  const storedOrganization = await readKey(ORGANIZATION_STORAGE_KEY);
   if (storedOrganization === undefined) {
     // A read that failed proves nothing about the selection, so no card is out
     // of scope until the next read answers.
@@ -64,7 +67,6 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
   const organizationId = organizationIdFromStoredSelection(storedOrganization);
   // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
   // card belongs to a session this device no longer holds, so it is never adopted.
-  const grant = await hasStoredMobileGrant();
   if (grant === false) {
     return { kind: 'signedOut' };
   }
@@ -76,6 +78,38 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
   // A push-started card is adopted under those hints; registration itself
   // still waits for a credential the unlock can supply.
   return { kind: 'account', ctx: { userId, organizationId } };
+}
+
+/**
+ * Turn a restored signed-in scope into the restore's three outcomes, checking
+ * the stored grant exactly as the fresh read does. An incomplete identity read
+ * stays unreadable without spending a grant read, and an absent scope only
+ * signs the device out when the grant is gone too.
+ */
+async function scopeToStoredContext(scope: SignedInScope): Promise<SessionRestoreScope> {
+  if (scope.status === 'unavailable') {
+    return { kind: 'unreadable' };
+  }
+  if (scope.status === 'absent') {
+    const grant = await hasStoredMobileGrant();
+    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
+  }
+  const grant = await hasStoredMobileGrant();
+  if (grant === false) {
+    return { kind: 'signedOut' };
+  }
+  if (grant === undefined && isProtectedDataAvailable()) {
+    return { kind: 'unreadable' };
+  }
+  return {
+    kind: 'account',
+    ctx: { userId: scope.userId, organizationId: scope.organizationId },
+  };
+}
+
+function readRestoredOrStoredContext(): Promise<SessionRestoreScope> {
+  const restored = getRestoredSignedInScope();
+  return restored === null ? readStoredContext() : scopeToStoredContext(restored);
 }
 
 /**
@@ -112,13 +146,14 @@ export async function adoptPushStartedActivity(): Promise<void> {
   const snapshot = getGlanceableSnapshotForSignedInScope();
   if (snapshot === null) {
     // Nothing can be adopted, so this launch has no use for the stored account
-    // until a live card needs one: the restore reads it then.
-    await restoreFollowedSessionCards(readStoredContext);
+    // until a live card needs one: the restore reads it then, reusing the
+    // scope the restore just read when it is still current.
+    await restoreFollowedSessionCards(readRestoredOrStoredContext);
     return;
   }
   // The adoption names the stored account itself, so the read is shared with
   // the restore instead of repeated.
-  const scope = await readStoredContext();
+  const scope = await readRestoredOrStoredContext();
   await restoreFollowedSessionCards(() => Promise.resolve(scope));
   if (scope.kind !== 'account') {
     return;

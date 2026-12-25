@@ -18,7 +18,7 @@ import {
   subscribeForwards,
 } from './forwards-runtime';
 import { sshDatabase } from './store';
-import { SSH_KEY, useSshInvalidation } from './use-ssh';
+import { SSH_KEY, useSshAccountScope, useSshInvalidation } from './use-ssh';
 
 const EMPTY: ReadonlyMap<string, ForwardStatus> = new Map();
 
@@ -32,11 +32,13 @@ export function useForwardStatuses(sessionId: string): ReadonlyMap<string, Forwa
 export type SshForwardsQuery = UseQueryResult<SshForward[]>;
 
 export function useSshForwards(hostId: string | null): SshForwardsQuery {
+  const { accountId, enabled } = useSshAccountScope();
   return useQuery({
-    queryKey: [...SSH_KEY, 'forwards', hostId],
+    queryKey: [...SSH_KEY, 'forwards', accountId, hostId],
     networkMode: 'always',
-    enabled: hostId !== null,
-    queryFn: async () => (hostId === null ? [] : listForwardsForHost(await sshDatabase(), hostId)),
+    enabled: hostId !== null && enabled,
+    queryFn: async () =>
+      hostId === null ? [] : listForwardsForHost(await sshDatabase(accountId), hostId),
   });
 }
 
@@ -44,9 +46,10 @@ type SaveForwardInput = Readonly<{ id: string | null; forward: SshForwardInput }
 
 export function useSshForwardMutations() {
   const invalidate = useSshInvalidation();
+  const { accountId } = useSshAccountScope();
   const save = useMutation({
     mutationFn: async (input: SaveForwardInput): Promise<SshForward> => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(accountId);
       return input.id === null
         ? createForward(db, input.forward)
         : updateForward(db, input.id, input.forward);
@@ -62,7 +65,7 @@ export function useSshForwardMutations() {
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(accountId);
       await stopForwardEverywhere(id);
       deleteForward(db, id);
     },

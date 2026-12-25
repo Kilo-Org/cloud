@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,9 +9,23 @@ import { fileURLToPath } from 'node:url';
 
 const deployDir = fileURLToPath(new URL('.', import.meta.url));
 const bakeScript = join(deployDir, 'bake-ami.sh');
+const workspaceRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const deployScript = join(deployDir, 'deploy.sh');
 const verifyMainAncestorScript = join(deployDir, 'verify-main-ancestor.sh');
 const stackPolicy = readFileSync(join(deployDir, 'stack-policy.json'), 'utf8');
+const egressTemplatePath = join(deployDir, 'template.egress.json');
+
+function writeTemplateVariant(dir, imagePurpose) {
+  const template = JSON.parse(readFileSync(egressTemplatePath, 'utf8'));
+  if (imagePurpose === undefined) {
+    delete template.Metadata.KiloImagePurpose;
+  } else {
+    template.Metadata.KiloImagePurpose = imagePurpose;
+  }
+  const templatePath = join(dir, 'template.json');
+  writeFileSync(templatePath, JSON.stringify(template));
+  return templatePath;
+}
 
 function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
@@ -96,6 +110,10 @@ test('bake-ami.sh reuses matching BuildKey AMI without launching a builder', () 
     const { binDir, readCalls } = makeFakeBin(
       dir,
       `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
 if (args[0] === 'ssm' && args[1] === 'get-parameter') {
   console.log('ami-0ba5e1234567890');
   process.exit(0);
@@ -123,8 +141,245 @@ process.exit(1);
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), 'ami-0ee151111111111');
-    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
-    assert.deepEqual(commands, ['ssm get-parameter', 'ec2 describe-images']);
+    const calls = readCalls();
+    const commands = calls.map(c => `${c[0]} ${c[1]}`);
+    assert.deepEqual(commands, [
+      'cloudformation describe-stacks',
+      'ssm get-parameter',
+      'ec2 describe-images',
+    ]);
+    const describeImages = calls.find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+    assert.ok(describeImages.includes('Name=tag:Purpose,Values=github-egress'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh resolves the published AMI Purpose tag from template metadata with a legacy fallback', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-purpose-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("purpose");\n';
+    writeFileSync(bundle, body);
+    const handler = `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('ami-0ee151111111111');
+  process.exit(0);
+}
+process.exit(1);
+`;
+    for (const [purpose, expected] of [
+      ['custom-egress', 'custom-egress'],
+      [undefined, 'github-egress'],
+    ]) {
+      const templatePath = writeTemplateVariant(dir, purpose);
+      const { binDir, readCalls } = makeFakeBin(dir, handler, "#!/bin/sh\nprintf 'ok\\n'\n");
+      const result = spawnSync('bash', [bakeScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          TEMPLATE_PATH: templatePath,
+          BUNDLE_PATH: bundle,
+          EXPECTED_BUNDLE_SHA256: sha256(body),
+          BAKE_BUCKET: 'test-bucket',
+          BAKE_SUBNET_ID: 'subnet-111',
+          BAKE_SG_ID: 'sg-111',
+          BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+          GIT_SHA: 'abc123def456',
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const describeImages = readCalls().find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+      assert.ok(describeImages.includes(`Name=tag:Purpose,Values=${expected}`));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh fails closed on invalid Metadata.KiloImagePurpose before calling EC2', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-bad-purpose-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("bad-purpose");\n';
+    writeFileSync(bundle, body);
+    const templatePath = writeTemplateVariant(dir, 'bad purpose');
+    const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        TEMPLATE_PATH: templatePath,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /invalid Metadata\.KiloImagePurpose/);
+    assert.deepEqual(readCalls(), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh bakes the effective stack EgressLogGroupName override instead of the template default', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-stack-log-group-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("stack-log-group");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.log(JSON.stringify({
+    Parameters: [
+      { ParameterKey: 'EgressLogGroupName', ParameterValue: '/kilo/github-egress-override' },
+    ],
+    Outputs: [
+      { OutputKey: 'LogGroupName', OutputValue: '/kilo/github-egress-override' },
+    ],
+  }));
+  process.exit(0);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  const udIdx = args.indexOf('--user-data');
+  if (udIdx >= 0 && args[udIdx + 1]?.startsWith('file://')) {
+    writeFileSync(${JSON.stringify(join(dir, 'captured-userdata.sh'))}, readFileSync(args[udIdx + 1].slice('file://'.length), 'utf8'));
+  }
+  save();
+  console.log('i-0cafe00000000002');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  console.log('booting...\\nKILO-BAKE-OK:' + state.buildKey);
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'create-image') {
+  console.log('ami-0de0ba5ed123457');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'wait' || args[1] === 'terminate-instances')) {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        STACK_NAME: 'custom-egress-stack',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /logGroup=\/kilo\/github-egress-override/);
+    const describeCalls = readCalls().filter(
+      c => c[0] === 'cloudformation' && c[1] === 'describe-stacks'
+    );
+    assert.equal(describeCalls.length, 1);
+    assert.equal(
+      describeCalls[0][describeCalls[0].indexOf('--stack-name') + 1],
+      'custom-egress-stack'
+    );
+    const renderedUserData = readFileSync(join(dir, 'captured-userdata.sh'), 'utf8');
+    assert.match(renderedUserData, /"log_group_name": "\/kilo\/github-egress-override"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh resolves the candidate template from the workspace when run from .ci-helpers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-template-path-'));
+  try {
+    const scriptsDir = join(dir, 'scripts');
+    mkdirSync(scriptsDir, { recursive: true });
+    const copiedScript = join(scriptsDir, 'bake-ami.sh');
+    writeFileSync(copiedScript, readFileSync(bakeScript));
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("workspace-template");\n';
+    writeFileSync(bundle, body);
+    const { binDir } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('ami-0ee151111111111');
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [copiedScript], {
+      cwd: workspaceRoot,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /logGroup=\/kilo\/github-egress/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -139,6 +394,10 @@ test('bake-ami.sh refuses to snapshot when console marker is KILO-BAKE-FAILED an
     const { binDir, readCalls } = makeFakeBin(
       dir,
       `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
 if (args[0] === 'ssm' && args[1] === 'get-parameter') {
   console.log('ami-0ba5e1234567890');
   process.exit(0);
@@ -205,6 +464,253 @@ process.exit(1);
   }
 });
 
+test('bake-ami.sh accepts KILO-BAKE-OK seen while running even when post-stop console is cleared', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-running-ok-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("running-ok");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    state.describeCalls = (state.describeCalls || 0) + 1;
+    save();
+    if (state.describeCalls === 1) {
+      console.log(JSON.stringify({ State: 'running', ReasonCode: '' }));
+    } else {
+      console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+    }
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  save();
+  console.log('i-0cafe00000000002');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  state.consoleCalls = (state.consoleCalls || 0) + 1;
+  save();
+  if (state.consoleCalls === 1) {
+    console.log('booting...\\nKILO-BAKE-OK:' + state.buildKey);
+  } else {
+    console.log('None');
+  }
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'create-image') {
+  console.log('ami-0de0ba5ed123456');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'wait' || args[1] === 'terminate-instances')) {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+        CONSOLE_POLL_SECONDS: '60',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0de0ba5ed123456');
+    const runningOkLogs = result.stderr.match(/observed KILO-BAKE-OK:/g) || [];
+    assert.equal(runningOkLogs.length, 1);
+    assert.equal(
+      readCalls().filter(c => c[0] === 'ec2' && c[1] === 'get-console-output').length,
+      1
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh fails closed when post-stop console marker is KILO-BAKE-FAILED', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-post-stop-fail-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("post-stop-bad");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  save();
+  console.log('i-0bad000000000002');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  console.log('KILO-BAKE-FAILED:' + state.buildKey);
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'terminate-instances') {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+        CONSOLE_POLL_SECONDS: '5',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /KILO-BAKE-FAILED/);
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('ec2 create-image'), false);
+    assert.equal(commands.includes('ec2 terminate-instances'), true);
+    assert.equal(commands.includes('s3 rm'), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh fails closed when post-stop console deadline expires without KILO-BAKE-OK', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-post-stop-timeout-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("post-stop-timeout");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  console.log('i-0dead000000000001');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'terminate-instances') {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+        CONSOLE_POLL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /console output missing KILO-BAKE-OK/);
+    const calls = readCalls();
+    const commands = calls.map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('ec2 create-image'), false);
+    assert.ok(calls.filter(c => c[0] === 'ec2' && c[1] === 'get-console-output').length >= 1);
+    assert.equal(commands.includes('ec2 terminate-instances'), true);
+    assert.equal(commands.includes('s3 rm'), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('bake-ami.sh happy path creates tagged AMI after verifying KILO-BAKE-OK and cleans up', () => {
   const dir = mkdtempSync(join(tmpdir(), 'egress-bake-ok-'));
   try {
@@ -214,6 +720,10 @@ test('bake-ami.sh happy path creates tagged AMI after verifying KILO-BAKE-OK and
     const { binDir, readCalls } = makeFakeBin(
       dir,
       `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
 if (args[0] === 'ssm' && args[1] === 'get-parameter') {
   console.log('ami-0ba5e1234567890');
   process.exit(0);
@@ -280,7 +790,17 @@ process.exit(1);
     const commands = calls.map(c => `${c[0]} ${c[1]}`);
     assert.equal(commands.includes('ec2 create-image'), true);
     assert.equal(commands.includes('ec2 wait'), true);
+    const createImage = calls.find(c => c[0] === 'ec2' && c[1] === 'create-image');
+    const tagSpecs = createImage.slice(
+      createImage.indexOf('--tag-specifications') + 1,
+      createImage.indexOf('--query')
+    );
+    assert.equal(tagSpecs.length, 2);
+    for (const spec of tagSpecs) {
+      assert.match(spec, /Key=Purpose,Value=github-egress\b/);
+    }
     const renderedUserData = readFileSync(join(dir, 'captured-userdata.sh'), 'utf8');
+    assert.match(renderedUserData, /"log_group_name": "\/kilo\/github-egress"/);
     const syntax = spawnSync('bash', ['-n', join(dir, 'captured-userdata.sh')], {
       encoding: 'utf8',
     });
@@ -511,6 +1031,12 @@ test('deploy.sh executes approved change set, verifies live stack, and prunes on
     });
     assert.equal(result.status, 0, result.stderr);
     const calls = readCalls();
+    const logCall = calls.find(c => c[0] === 'logs' && c[1] === 'filter-log-events');
+    assert.ok(logCall);
+    assert.equal(
+      logCall[logCall.indexOf('--filter-pattern') + 1],
+      '{ $.body.MESSAGE = "*github_egress_*" }'
+    );
     const deregistered = calls
       .filter(c => c[0] === 'ec2' && c[1] === 'deregister-image')
       .map(c => c[c.indexOf('--image-id') + 1]);
@@ -519,6 +1045,59 @@ test('deploy.sh executes approved change set, verifies live stack, and prunes on
       .map(c => c[c.indexOf('--snapshot-id') + 1]);
     assert.deepEqual(deregistered, ['ami-0c0000000000003']);
     assert.deepEqual(deletedSnaps, ['snap-3']);
+    const pruneDescribe = calls.find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+    assert.ok(pruneDescribe.includes('Name=tag:Purpose,Values=github-egress'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh resolves the published AMI Purpose tag from template metadata with a legacy fallback', () => {
+  for (const [purpose, expected] of [
+    ['custom-egress', 'custom-egress'],
+    [undefined, 'github-egress'],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-purpose-'));
+    try {
+      const templatePath = writeTemplateVariant(dir, purpose);
+      const { binDir, readCalls } = makeFakeBin(dir, deployAwsHandler());
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          TEMPLATE_PATH: templatePath,
+          AMI_ID: 'ami-0a0000000000002',
+          KEEP_AMIS: '2',
+          POLL_INTERVAL_SECONDS: '1',
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const pruneDescribe = readCalls().find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+      assert.ok(pruneDescribe.includes(`Name=tag:Purpose,Values=${expected}`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('deploy.sh fails closed on invalid Metadata.KiloImagePurpose before calling AWS', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-bad-purpose-'));
+  try {
+    const templatePath = writeTemplateVariant(dir, 'bad purpose');
+    const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        TEMPLATE_PATH: templatePath,
+        AMI_ID: 'ami-0a0000000000002',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /invalid Metadata\.KiloImagePurpose/);
+    assert.deepEqual(readCalls(), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

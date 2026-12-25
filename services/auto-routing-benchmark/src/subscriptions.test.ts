@@ -7,7 +7,9 @@ import {
   dailyReconcileSubscriptions,
   loadSubscriptionSnapshot,
   mapSubscriptionStatuses,
+  platformSubscriptionPublishHold,
   PLATFORM_SUBSCRIPTION_OWNER,
+  readPlatformSubscriptionPublishHold,
   servingSubscriptionSnapshot,
   snapshotPairs,
   syncSubscriptionSnapshot,
@@ -875,5 +877,104 @@ describe('saved daily benchmark subscriptions', () => {
         .prepare("SELECT COUNT(*) AS count FROM benchmark_profiles WHERE model = 'vendor/N'")
         .get()
     ).toEqual({ count: 0 });
+  });
+});
+
+describe('platform publish hold eligibility', () => {
+  const movedSnapshot: SubscriptionSnapshot = [
+    {
+      model: '~vendor/latest',
+      pairs: [
+        { model: 'vendor/N', variant: 'low' },
+        { model: 'vendor/N', variant: 'medium' },
+      ],
+      servingPairs: [{ model: 'vendor/M', variant: null }],
+      resolutionError: null,
+    },
+  ];
+
+  it('lets the drain proceed when every unready replacement pair is in its claimable batch', () => {
+    expect(
+      platformSubscriptionPublishHold(
+        movedSnapshot,
+        [{ model: 'vendor/N', variant: 'low' }],
+        [{ model: 'vendor/N', variant: 'medium' }]
+      )
+    ).toBeNull();
+  });
+
+  it('reports an unready replacement pair that the drain cannot claim', () => {
+    expect(
+      platformSubscriptionPublishHold(
+        movedSnapshot,
+        [{ model: 'vendor/N', variant: 'low' }],
+        [{ model: 'vendor/other', variant: null }]
+      )
+    ).toEqual({
+      model: '~vendor/latest',
+      reason: 'replacement_pending',
+      pendingPairs: [{ model: 'vendor/N', variant: 'medium' }],
+    });
+  });
+
+  it('ignores an unmoved alias and reports a resolution failure with a serving target', () => {
+    expect(
+      platformSubscriptionPublishHold(
+        [
+          {
+            model: '~vendor/latest',
+            pairs: [{ model: 'vendor/M', variant: null }],
+            servingPairs: [{ model: 'vendor/M', variant: null }],
+            resolutionError: null,
+          },
+        ],
+        [],
+        []
+      )
+    ).toBeNull();
+    expect(
+      platformSubscriptionPublishHold(
+        [
+          {
+            model: '~vendor/latest',
+            pairs: [{ model: 'vendor/M', variant: null }],
+            servingPairs: [{ model: 'vendor/M', variant: null }],
+            resolutionError: 'Model is unavailable in the executable benchmark catalog.',
+          },
+        ],
+        [],
+        []
+      )
+    ).toEqual({ model: '~vendor/latest', reason: 'resolution_error', pendingPairs: [] });
+  });
+
+  it('reads the hold from the stored platform snapshot', async () => {
+    await initialReady();
+    expect(await readPlatformSubscriptionPublishHold(env.BENCH_DB, config, [])).toBeNull();
+    sqlite
+      .prepare("UPDATE benchmark_subscriptions SET snapshot = ? WHERE owner_type = 'platform'")
+      .run(
+        JSON.stringify({
+          entries: [
+            {
+              model: '~vendor/latest',
+              pairs: [{ model: 'vendor/N', variant: null }],
+              servingPairs: [{ model: 'vendor/M', variant: null }],
+              resolutionError: null,
+            },
+          ],
+          previousEntries: [],
+        })
+      );
+    expect(await readPlatformSubscriptionPublishHold(env.BENCH_DB, config, [])).toEqual({
+      model: '~vendor/latest',
+      reason: 'replacement_pending',
+      pendingPairs: [{ model: 'vendor/N', variant: null }],
+    });
+    expect(
+      await readPlatformSubscriptionPublishHold(env.BENCH_DB, config, [
+        { model: 'vendor/N', variant: null },
+      ])
+    ).toBeNull();
   });
 });

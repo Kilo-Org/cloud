@@ -124,6 +124,9 @@ export const UTS_TICKETS_PATH = '/tickets';
 /** Design 5.3: a one-time ticket lives 60 seconds and is consumed by its first redemption. */
 export const UTS_TICKET_LIFETIME_SECONDS = 60;
 
+/** A browser sign-in flow lives ten minutes: its stored row, its cookie and its check bound. */
+export const UTS_SIGN_IN_FLOW_LIFETIME_SECONDS = 600;
+
 /** Prefer ES384, with ES256 for authenticators that only support P-256. */
 export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
 
@@ -265,8 +268,9 @@ export const TicketResponseSchema = z.strictObject({
 export type TicketResponse = z.infer<typeof TicketResponseSchema>;
 
 /**
- * A redeemed ticket: the account it was minted for (`sub`), the grant (`sid`) and client it was
- * minted from, and the organization that grant is bound to.
+ * A redeemed ticket: the account it was minted for (`sub`), the client it was minted from, and
+ * the minting source (`sid`) — the grant ID for grant-minted tickets or the browser session ID
+ * for browser-session tickets. `org`, when present, is the organization the ticket is bound to.
  */
 export const TicketRedemptionSchema = z.strictObject({
   sub: z.string().min(1),

@@ -1,10 +1,16 @@
 import {
   SecurityNoticeAttemptSchema,
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_CHANNELS,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
+  UTS_NOTICE_DELIVERY_STATES,
   UTS_NOTICE_KINDS,
+  UTS_NOTICE_OUT_OF_BAND_CHANNELS,
+  UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_OAUTH_PROVIDERS,
 } from '@kilocode/uts-contracts';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -13,7 +19,14 @@ import {
   OPERATION_DEADLINE_MS,
   TRANSACTION_LOCK_TIMEOUT,
 } from '../../src/db/client';
-import { noticeKind } from '../../src/db/tables';
+import {
+  noticeAttemptOutcome,
+  noticeAttempts,
+  noticeChannel,
+  noticeDelivery,
+  noticeKind,
+  notices,
+} from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
@@ -860,6 +873,7 @@ describe('Mailgun email', () => {
     expect(await send(message)).toBe('sent');
     const [request] = requests;
     expect(request.url).toBe('https://api.mailgun.test/v3/mail.example.com/messages');
+    expect(request.redirect).toBe('manual');
     expect(request.headers.get('Authorization')).toBe(`Basic ${btoa('api:synthetic-key')}`);
     const form = await request.formData();
     expect(form.getAll('to')).toEqual(['a@example.com', 'b@example.com']);
@@ -1138,5 +1152,130 @@ describe('notice finish', () => {
     expect(queries[0].text).toContain('BEGIN;');
     expect(queries[1].text.trimStart().startsWith('WITH claimed AS')).toBe(true);
     expect(queries[2].text).toBe('ROLLBACK');
+  });
+});
+
+function checkSql(table: Parameters<typeof getTableConfig>[0], name: string): string {
+  const dialect = new PgDialect();
+  const check = getTableConfig(table).checks.find(entry => entry.name === name);
+  if (!check) throw new Error(`missing check ${name}`);
+  return dialect.sqlToQuery(check.value).sql;
+}
+
+function settledOutcomeList(): string {
+  const literals = UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES.map(outcome => `'${outcome}'`);
+  return `(${literals.join(', ')})`;
+}
+
+const SETTLED_OUTCOME_LIST = settledOutcomeList();
+
+function claimStore(settledChannels: string) {
+  const queries: { text: string; values: unknown[] }[] = [];
+  const client = {
+    query: async (
+      config: string | { text: string; values?: unknown[] },
+      maybeValues?: unknown[]
+    ) => {
+      const text = typeof config === 'string' ? config : config.text;
+      const values = maybeValues ?? (typeof config === 'string' ? [] : (config.values ?? []));
+      queries.push({ text, values });
+      if (text.startsWith('BEGIN')) {
+        return { rows: [], fields: [], rowCount: 0, command: 'BEGIN' };
+      }
+      if (text === 'COMMIT') return { rows: [], fields: [], rowCount: 0, command: 'COMMIT' };
+      if (text === 'ROLLBACK') return { rows: [], fields: [], rowCount: 0, command: 'ROLLBACK' };
+      return {
+        rows: [
+          {
+            notice_id: '00000000-0000-4000-8000-000000000001',
+            claim_id: '00000000-0000-4000-8000-0000000000c1',
+            account_id: 'oauth/user-1',
+            kind: 'sessions_revoked',
+            details: {},
+            created_at: CREATED_AT.toISOString(),
+            round: 1,
+            recipient_email: 'user@example.com',
+            primary_email: 'user@example.com',
+            old_email: null,
+            settled_channels: settledChannels,
+          },
+        ],
+        fields: [],
+        rowCount: 1,
+        command: 'SELECT',
+      };
+    },
+  };
+  return { queries, store: new IdentityStore(client as unknown as pg.Client) };
+}
+
+describe('notice vocabularies and store contracts', () => {
+  it('derives the database enums from the shared contract lists', () => {
+    expect(noticeKind.enumValues).toEqual([...UTS_NOTICE_KINDS]);
+    expect(noticeChannel.enumValues).toEqual([...UTS_NOTICE_CHANNELS]);
+    expect(noticeAttemptOutcome.enumValues).toEqual([...UTS_NOTICE_ATTEMPT_OUTCOMES]);
+    expect(noticeDelivery.enumValues).toEqual([...UTS_NOTICE_DELIVERY_STATES]);
+    expect([...UTS_NOTICE_OUT_OF_BAND_CHANNELS]).toEqual(['push', 'email']);
+    expect([...UTS_NOTICE_CHANNELS]).toContain('in_app');
+  });
+
+  it('partitions attempt outcomes into settled outcomes and retryable_failure', () => {
+    expect([...UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES, 'retryable_failure'].sort()).toEqual(
+      [...UTS_NOTICE_ATTEMPT_OUTCOMES].sort()
+    );
+    expect(UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES).not.toContain('retryable_failure');
+    expect(new Set(UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES).size).toBe(
+      UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES.length
+    );
+  });
+
+  it('derives the round-cap check constraints from UTS_NOTICE_DELIVERY_MAX_ROUNDS', () => {
+    expect(checkSql(notices, 'notices_rounds_check')).toContain(
+      `rounds <= ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}`
+    );
+    expect(checkSql(notices, 'notices_delivery_shape')).toContain(
+      `rounds < ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}`
+    );
+    expect(checkSql(noticeAttempts, 'notice_attempts_round_check')).toContain(
+      `round <= ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}`
+    );
+  });
+
+  it.each([
+    ['{}', []],
+    ['{push}', ['push']],
+    ['{email}', ['email']],
+    ['{push,email}', ['push', 'email']],
+  ] as const)('parses settled channel list %s', async (literal, expected) => {
+    const { store } = claimStore(literal);
+    const claimedNotice = await identityStoreNotices(store).claimNotice(
+      '00000000-0000-4000-8000-000000000001'
+    );
+    expect(claimedNotice?.settledChannels).toEqual(expected);
+  });
+
+  it('rejects an unknown channel in the settled channel list', async () => {
+    const { store } = claimStore('{in_app}');
+    await expect(
+      identityStoreNotices(store).claimNotice('00000000-0000-4000-8000-000000000001')
+    ).rejects.toThrow();
+  });
+
+  it('shares the settled-outcome SQL predicate between claim and finish', async () => {
+    const claim = claimStore('{push}');
+    await identityStoreNotices(claim.store).claimNotice('00000000-0000-4000-8000-000000000001');
+    const claimStatement = claim.queries.find(query => query.text.includes('settled_channels'));
+    expect(claimStatement?.text).toContain(`attempt.outcome IN ${SETTLED_OUTCOME_LIST}`);
+
+    const finish = finishStore({ row: { outcome: 'finished', delivery: 'delivered' } });
+    await identityStoreNotices(finish.store).finishNotice({
+      noticeId: FINISH_NOTICE_ID,
+      claimId: FINISH_CLAIM_ID,
+      planned: ['push'],
+      attempts: [{ channel: 'push', outcome: 'sent', attemptedAt: ATTEMPTED_AT }],
+    });
+    const finishStatement = finish.queries.find(query => query.text.includes('unsettled'));
+    expect(finishStatement?.text).toContain(`h.outcome IN ${SETTLED_OUTCOME_LIST}`);
+    expect(finishStatement?.text).not.toContain("h.outcome <> 'retryable_failure'");
   });
 });

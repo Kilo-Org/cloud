@@ -1,7 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from './client';
-import { kilocode_users, user_github_app_tokens } from './schema';
+import { kilocode_users, oauth_refresh_exchange_leases, user_github_app_tokens } from './schema';
 import { isGoneOrDeletingBlockedReason } from './user-soft-delete-reasons';
 
 export const GitHubIdentityPreconditionSchema = z
@@ -19,6 +19,54 @@ export type GitHubIdentityReader = Pick<GitHubIdentityTransaction, 'select'>;
 const identityWritesLockKey = (userId: string) => `github-identity:${userId}`;
 const githubGrantLockKey = (githubUserId: string) =>
   `github-user-authorization:standard:${githubUserId}`;
+
+/** Attempt ids with this prefix reserve a credential row across a GitHub disconnect. */
+export const GITHUB_DISCONNECT_RESERVATION_PREFIX = 'github-disconnect:';
+
+export const GITHUB_OAUTH_BASE_URL = 'https://github.com';
+export const GITHUB_API_BASE_URL = 'https://api.github.com';
+
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') {
+    end -= 1;
+  }
+  return url.slice(0, end);
+}
+
+export function buildGitHubOAuthAccessTokenUrl(baseUrl: string = GITHUB_OAUTH_BASE_URL): string {
+  return `${stripTrailingSlashes(baseUrl)}/login/oauth/access_token`;
+}
+
+export function buildGitHubAppGrantRevocationUrl(
+  clientId: string,
+  apiBaseUrl: string = GITHUB_API_BASE_URL
+): string {
+  return `${stripTrailingSlashes(apiBaseUrl)}/applications/${encodeURIComponent(clientId)}/grant`;
+}
+
+/**
+ * The minimal access-token response used when only a user access token is needed.
+ * GitHub App user-token endpoints omit the rotating-token fields for apps without
+ * expiring user tokens enabled.
+ */
+export const GitHubOAuthAccessTokenResponseSchema = z.object({
+  access_token: z.string().min(1),
+});
+
+export type GitHubOAuthAccessTokenResponse = z.infer<typeof GitHubOAuthAccessTokenResponseSchema>;
+
+/**
+ * The GitHub App user-token response contract shared by web and worker flows.
+ */
+export const GitHubUserTokenResponseSchema = z.object({
+  access_token: z.string().min(1),
+  expires_in: z.number().positive(),
+  refresh_token: z.string().min(1),
+  refresh_token_expires_in: z.number().positive(),
+});
+
+export type GitHubUserTokenResponse = z.infer<typeof GitHubUserTokenResponseSchema>;
 
 /**
  * The authenticated GitHub user shared by every identity connection flow.
@@ -141,4 +189,27 @@ export async function tryLockGitHubGrant(
     sql`SELECT pg_try_advisory_xact_lock(hashtext(${githubGrantLockKey(githubUserId)})) AS locked`
   );
   return result.rows[0]?.locked === true;
+}
+
+/**
+ * Whether a disconnect holds a live reservation on this credential row while
+ * GitHub revokes the grant. Identity writers must reject rather than replace
+ * the credential until that bounded reservation expires or is released.
+ */
+export async function hasActiveGitHubDisconnectReservation(
+  tx: GitHubIdentityTransaction,
+  authorizationId: string
+): Promise<boolean> {
+  const [reservation] = await tx
+    .select({ attemptId: oauth_refresh_exchange_leases.attempt_id })
+    .from(oauth_refresh_exchange_leases)
+    .where(
+      and(
+        eq(oauth_refresh_exchange_leases.user_github_app_token_id, authorizationId),
+        like(oauth_refresh_exchange_leases.attempt_id, `${GITHUB_DISCONNECT_RESERVATION_PREFIX}%`),
+        sql`${oauth_refresh_exchange_leases.expires_at} > clock_timestamp()`
+      )
+    )
+    .limit(1);
+  return reservation !== undefined;
 }

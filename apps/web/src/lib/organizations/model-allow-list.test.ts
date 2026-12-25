@@ -4,9 +4,15 @@ import {
   getCatalogModelIds,
   modelAccessListsForUpdate,
   modelDenyListForUpdateWithoutCatalog,
+  preserveModelAccessOnCatalogChange,
 } from '@/lib/organizations/model-allow-list';
+import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
+import type { Organization } from '@kilocode/db/schema';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  MODEL_RESTRICTIONS_PLAN,
   getEnforcedModelAllowList,
+  hasEnforcedModelRestrictions,
   readModelAllowList,
 } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
@@ -186,5 +192,78 @@ describe('getEnforcedModelAllowList', () => {
     );
     expect(getEnforcedModelAllowList({ plan: 'teams', settings })).toBeUndefined();
     expect(getEnforcedModelAllowList({ plan: 'enterprise', settings: {} })).toBeUndefined();
+  });
+});
+
+describe('hasEnforcedModelRestrictions', () => {
+  test('is true only for the canonical model-restrictions plan', () => {
+    expect(MODEL_RESTRICTIONS_PLAN).toBe('enterprise');
+    expect(hasEnforcedModelRestrictions({ plan: MODEL_RESTRICTIONS_PLAN })).toBe(true);
+    expect(hasEnforcedModelRestrictions({ plan: 'enterprise' })).toBe(true);
+    expect(hasEnforcedModelRestrictions({ plan: 'teams' })).toBe(false);
+    expect(
+      hasEnforcedModelRestrictions({ plan: 'free' } as unknown as Pick<Organization, 'plan'>)
+    ).toBe(false);
+  });
+});
+
+describe('getEffectiveModelRestrictions', () => {
+  function organizationWithPlan(plan: Organization['plan']): Organization {
+    return {
+      id: '00000000-0000-4000-8000-000000000001',
+      plan,
+      settings: {
+        provider_allow_list: ['openai'],
+        model_deny_list: ['a/model'],
+        model_allow_list: ['b/model'],
+      },
+    } as unknown as Organization;
+  }
+
+  test('enforces restrictions for the canonical plan and returns defaults for others', () => {
+    expect(getEffectiveModelRestrictions(organizationWithPlan('enterprise'))).toEqual({
+      requireModelInCurrentSnapshot: true,
+      providerAllowList: ['openai'],
+      modelDenyList: ['a/model'],
+      modelAllowList: new Set(['b/model']),
+      customLlmGrantee: {
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        groupIds: [],
+      },
+    });
+    expect(getEffectiveModelRestrictions(organizationWithPlan('teams'))).toEqual({
+      requireModelInCurrentSnapshot: false,
+      modelDenyList: [],
+    });
+  });
+});
+
+describe('preserveModelAccessOnCatalogChange', () => {
+  function sqlParameters(value: unknown): unknown[] {
+    if (Array.isArray(value)) return value.flatMap(sqlParameters);
+    if (value === null || typeof value !== 'object') return [value];
+    if ('queryChunks' in value && Array.isArray(value.queryChunks)) {
+      return value.queryChunks.flatMap(sqlParameters);
+    }
+    if ('encoder' in value && 'value' in value) return [value.value];
+    return [];
+  }
+
+  test('parameterizes the enforced plan in catalog change SQL', async () => {
+    const executed: unknown[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        executed.push(query);
+      },
+    } as unknown as DrizzleTransaction;
+
+    await preserveModelAccessOnCatalogChange(
+      tx,
+      new Set(['a/model', 'b/model']),
+      new Set(['a/model'])
+    );
+
+    const parameters = executed.flatMap(sqlParameters);
+    expect(parameters).toContain('enterprise');
   });
 });

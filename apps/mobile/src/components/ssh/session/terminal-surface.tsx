@@ -1,8 +1,10 @@
 import { TerminalView, type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
-import { type RefObject, useMemo } from 'react';
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet } from 'react-native';
 
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { TERMINAL_BACKGROUND, TERMINAL_THEME } from '@/lib/ssh/terminal-theme';
+import { blurShell } from '@/components/ssh/session/terminal-input';
 
 /**
  * DESIGN.md names Roboto Mono for terminal text. It is loaded beside JetBrains
@@ -66,6 +68,39 @@ export function TerminalSurface({
   onClosed,
 }: TerminalSurfaceProps) {
   const theme = useMemo(() => TERMINAL_THEME, []);
+  const appUnlocked = useAppUnlocked();
+  const appUnlockedRef = useRef(appUnlocked);
+  appUnlockedRef.current = appUnlocked;
+  // The native view treats `autoFocus` as a live prop: switching it to true
+  // runs its focus routine again. Gate it while locked and grant it only for
+  // the first unlocked acquisition, so a lock/unlock cycle blurs the shell
+  // without raising the keyboard again.
+  const hasBeenUnlockedRef = useRef(appUnlocked);
+  const [nativeAutoFocus, setNativeAutoFocus] = useState(autoFocus === true && appUnlocked);
+
+  useEffect(() => {
+    if (appUnlocked) {
+      if (!hasBeenUnlockedRef.current) {
+        hasBeenUnlockedRef.current = true;
+        if (autoFocus === true) {
+          setNativeAutoFocus(true);
+        }
+      }
+      return;
+    }
+    setNativeAutoFocus(false);
+    void blurShell(handleRef.current);
+  }, [appUnlocked, autoFocus, handleRef]);
+
+  // Follow the parent's autofocus request while unlocked (for example when a
+  // reconnect finishes), without reviving it on unlock.
+  useEffect(() => {
+    if (!appUnlockedRef.current) {
+      setNativeAutoFocus(false);
+      return;
+    }
+    setNativeAutoFocus(autoFocus === true);
+  }, [autoFocus]);
 
   return (
     <TerminalView
@@ -74,7 +109,7 @@ export function TerminalSurface({
         handleRef.current = instance;
       }}
       sourceId={sourceId}
-      autoFocus={autoFocus}
+      autoFocus={appUnlocked ? nativeAutoFocus : false}
       fontFamily={FONT_FAMILY}
       fontSize={fontSize}
       theme={theme}

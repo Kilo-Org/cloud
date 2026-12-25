@@ -281,6 +281,24 @@ describe('organizations.securityAuditLog actor details', () => {
     expect(csv.data).not.toContain('"engineer@kilocode.ai"');
   });
 
+  it('never confirms a masked staff address through the actor filter', async () => {
+    const organization = await seedOrganizationWithAuditEntries();
+    const billingMember = await insertTestUser();
+    await addBillingManager(organization.id, billingMember.id);
+    const caller = await createSessionCallerForUser(billingMember.id);
+    const resources = async (actorEmail: string) =>
+      (
+        await caller.organizations.securityAuditLog.list({
+          organizationId: organization.id,
+          actorEmail,
+        })
+      ).logs.map(log => log.resource_id);
+
+    expect(await resources(STAFF_ACTOR.actor_email)).toEqual([]);
+    expect(await resources(MASKED_ACTOR.actor_email)).toEqual(['staff-resource']);
+    expect(await resources(CUSTOMER_ACTOR.actor_email)).toEqual(['customer-resource']);
+  });
+
   it('masks staff actors for a staff bearer member without running the guard', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({

@@ -1,9 +1,8 @@
 import 'server-only';
 import { redirect } from 'next/navigation';
 import {
-  loadCliSessionScope,
-  loadCliSessionWithMetadata,
-  type AuthorizedCliSessionLoader,
+  loadCliSessionForPrefetch,
+  type PrefetchedCliSession,
 } from '@/routers/cli-sessions-v2-router';
 import { sessionScopeHref } from '@/lib/cloud-agent/session-resume-target';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
@@ -15,9 +14,9 @@ import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
  * the user cannot open that page: the chat then shows the denial. A chat that
  * this client created and the server does not know yet also stays.
  *
- * The scope check selects only the scope columns. For a same-scope session the
- * full metadata read is returned as a lazy loader, so the bounded prefetch path
- * owns its deadline and failures without blocking the page render.
+ * The scope check selects only the lightweight prefetch columns and returns the
+ * row directly for a same-scope session, so the bounded prefetch path reuses it
+ * without a second primary-key lookup.
  */
 export async function redirectToSessionScope({
   sessionId,
@@ -31,13 +30,11 @@ export async function redirectToSessionScope({
   organizationId: string | null;
   anchorMessageId: string | null;
   resolvedAuth?: GetAuthResponse;
-}): Promise<AuthorizedCliSessionLoader | null> {
-  const scope = await loadCliSessionScope(sessionId, userId).catch(() => null);
+}): Promise<PrefetchedCliSession | null> {
+  const scope = await loadCliSessionForPrefetch(sessionId, userId).catch(() => null);
   if (!scope) return null;
   const href = sessionScopeHref(scope, organizationId, anchorMessageId);
-  if (!href) {
-    return async () => (await loadCliSessionWithMetadata(sessionId, userId)) ?? null;
-  }
+  if (!href) return scope;
   if (scope.organization_id) {
     const target = await getAuthorizedOrgContext(scope.organization_id, undefined, {
       surface: 'server-component',

@@ -265,11 +265,6 @@ const config: ExpoConfig = {
       // Postback Copy URL"). A nested AdAttributionKit dictionary is silently
       // ignored by iOS, so copies never reached AppsFlyer.
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
-      // Make the app's Documents directory user-visible in the iOS Files
-      // app so downloaded any-file attachments (uploaded via the cloud-agent
-      // composer) can be opened in place.
-      UIFileSharingEnabled: true,
-      LSSupportsOpeningDocumentsInPlace: true,
       // Dev-only signal paired with the testing-mode entitlement above: the
       // artifacts provider module reads it from the app bundle's Info.plist
       // to decide whether to register the domain with the automatically-

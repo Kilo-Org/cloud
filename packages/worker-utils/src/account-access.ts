@@ -1,3 +1,4 @@
+import { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   blacklisted_domains,
@@ -28,6 +29,9 @@ import {
 // Account access rules shared by the Next.js gateway and Workers that authenticate Kilo users.
 
 type AccountDb = Pick<WorkerDb, 'select'>;
+
+export { isBlockedAccount };
+export type { AccountBlockFields };
 
 // A token-bound organization is signed; the request header is mutable. Legacy and personal
 // tokens select their organization context with the header.

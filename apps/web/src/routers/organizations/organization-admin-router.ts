@@ -57,6 +57,7 @@ import {
 import { AdminCreditTransactionSchema, OrganizationsApiGetResponseSchema } from '@/types/admin';
 import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscription-statuses';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { isValidUUID } from '@/lib/utils';
 import { millisecondsInHour } from 'date-fns/constants';
@@ -70,6 +71,7 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
@@ -77,7 +79,9 @@ import {
   canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
+import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
 import {
@@ -149,11 +153,15 @@ import {
   unbindDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
 import { isUniqueViolation } from '@/lib/db-errors';
-import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_NUMBER,
+  MAX_PAGE_SIZE,
+} from '@kilocode/web-shared/types/pagination';
 
 export const OrganizationListInputSchema = z.object({
   page: z.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
-  limit: z.number().int().min(1).max(100).default(25),
+  limit: z.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
   sortBy: z
     .enum([
       'name',
@@ -196,50 +204,39 @@ const OrganizationSearchResultSchema = z.object({
   name: z.string(),
 });
 
-const OrganizationCreateInputSchema = z.object({
+export const OrganizationCreateInputSchema = z.object({
   name: z
     .string()
     .trim()
     .min(1, 'Organization name is required')
     .refine(hasVisibleText, 'Organization name is required'),
-  parentOrganizationId: z.uuid().nullable().optional(),
+  parentOrganizationId: z.uuid().toLowerCase().nullable().optional(),
 });
 
-const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid(),
-});
-
-const UpdateCreatedByInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateCreatedByInputSchema = OrganizationIdInputSchema.extend({
   userId: z.string().uuid().nullable(),
 });
 
-const SetParentOrganizationInputSchema = z.object({
-  organizationId: z.uuid().toLowerCase(),
+export const SetParentOrganizationInputSchema = OrganizationIdInputSchema.extend({
   parentOrganizationId: z.uuid().toLowerCase().nullable(),
 });
 
-const UpdateFreeTrialEndAtInputSchema = z.object({
-  organizationId: z.uuid(),
+export const UpdateFreeTrialEndAtInputSchema = OrganizationIdInputSchema.extend({
   free_trial_end_at: z.string().datetime().nullable(),
 });
 
-const UpdateSuppressTrialMessagingInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateSuppressTrialMessagingInputSchema = OrganizationIdInputSchema.extend({
   suppress_trial_messaging: z.boolean(),
 });
 
-const UpdateKiloEncryptInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateKiloEncryptInputSchema = OrganizationIdInputSchema.extend({
   kilo_encrypt: z.boolean(),
 });
 
-const UpdateAllowNonSsoSignInMethodsInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateAllowNonSsoSignInMethodsInputSchema = OrganizationIdInputSchema.extend({
   allow_non_sso_sign_in_methods: z.boolean(),
 });
-const UpdateGitHubEgressEnabledInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateGitHubEgressEnabledInputSchema = OrganizationIdInputSchema.extend({
   github_egress_enabled: z.boolean(),
 });
 
@@ -263,8 +260,7 @@ const AdminOrganizationDetailsSchema = z.object({
   ),
 });
 
-const ClearKiloPassPaymentReviewInputSchema = z.object({
-  organizationId: z.uuid(),
+const ClearKiloPassPaymentReviewInputSchema = OrganizationIdInputSchema.extend({
   reason: z.string().trim().min(3).max(500),
 });
 
@@ -300,13 +296,11 @@ const AdminOrganizationHierarchySchema = z.object({
   directory_id: z.string().nullable(),
 });
 
-const BindDirectoryGroupInputSchema = z.object({
-  organizationId: z.uuid(),
+const BindDirectoryGroupInputSchema = OrganizationIdInputSchema.extend({
   directoryGroupId: z.string().trim().min(1).max(255),
 });
 
-const SetServiceFeeExemptionInputSchema = z.object({
-  organizationId: z.uuid(),
+const SetServiceFeeExemptionInputSchema = OrganizationIdInputSchema.extend({
   isExempt: z.boolean(),
   reason: z
     .string()
@@ -329,46 +323,42 @@ const AdminOrganizationServiceFeeExemptionViewSchema = z.object({
   history: z.array(AdminOrganizationServiceFeeExemptionRecordSchema),
 });
 
-const GrantCreditInputSchema = z
-  .object({
-    organizationId: z.uuid(),
-    amount_usd: z.number().refine(n => n !== 0, 'Amount cannot be zero'),
-    description: z.string().optional(),
-    creditKind: z.enum(['paid', 'promotional']).default('promotional'),
-    expiry_date: z.string().datetime().nullable().optional(),
-    expiry_hours: z.number().positive().nullable().optional(),
-  })
-  .superRefine((data, ctx) => {
-    if (data.amount_usd < 0 && (!data.description || data.description.trim().length === 0)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Description is required when granting negative credits',
-        path: ['description'],
-      });
-    }
-    // Negative grants and paid credits store no admin expiry, so their supplied
-    // expiry_date has no effect and is not validated here.
-    if (
-      data.amount_usd > 0 &&
-      data.creditKind !== 'paid' &&
-      data.expiry_date &&
-      new Date(data.expiry_date).getTime() <= Date.now()
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Expiry date must be in the future',
-        path: ['expiry_date'],
-      });
-    }
-  });
+export const GrantCreditInputSchema = OrganizationIdInputSchema.extend({
+  amount_usd: z.number().refine(n => n !== 0, 'Amount cannot be zero'),
+  description: z.string().optional(),
+  creditKind: z.enum(['paid', 'promotional']).default('promotional'),
+  expiry_date: z.string().datetime().nullable().optional(),
+  expiry_hours: z.number().positive().nullable().optional(),
+}).superRefine((data, ctx) => {
+  if (data.amount_usd < 0 && (!data.description || data.description.trim().length === 0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Description is required when granting negative credits',
+      path: ['description'],
+    });
+  }
+  // Negative grants and paid credits store no admin expiry, so their supplied
+  // expiry_date has no effect and is not validated here.
+  if (
+    data.amount_usd > 0 &&
+    data.creditKind !== 'paid' &&
+    data.expiry_date &&
+    new Date(data.expiry_date).getTime() <= Date.now()
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Expiry date must be in the future',
+      path: ['expiry_date'],
+    });
+  }
+});
 
 const GrantCreditOutputSchema = z.object({
   message: z.string(),
   amount_usd: z.number(),
 });
 
-const NullifyCreditsInputSchema = z.object({
-  organizationId: z.uuid(),
+const NullifyCreditsInputSchema = OrganizationIdInputSchema.extend({
   description: z.string().optional(),
 });
 
@@ -384,14 +374,12 @@ const OrganizationMetricsSchema = z.object({
   totalSeats: z.number(),
 });
 
-const AddMemberInputSchema = z.object({
-  organizationId: z.uuid(),
+const AddMemberInputSchema = OrganizationIdInputSchema.extend({
   userId: z.string(),
   role: OrganizationRoleSchema,
 });
 
-const SearchParentMembersInputSchema = z.object({
-  organizationId: z.uuid(),
+const SearchParentMembersInputSchema = OrganizationIdInputSchema.extend({
   search: z.string().trim().min(1).max(200),
 });
 
@@ -1322,7 +1310,7 @@ export const organizationAdminRouter = createTRPCRouter({
       };
     }),
 
-  clearKiloPassPaymentReview: adminProcedure
+  clearKiloPassPaymentReview: creditManagerProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',
@@ -1651,6 +1639,8 @@ export const organizationAdminRouter = createTRPCRouter({
           .where(eq(organizations.id, organizationId));
       });
 
+      invalidateCreditCategoryStatsCache('organization_custom');
+
       return {
         message: `Successfully granted $${amount_usd} credits to organization ${existingOrg.name}`,
         amount_usd,
@@ -1709,6 +1699,7 @@ export const organizationAdminRouter = createTRPCRouter({
       });
 
       addAdminAuditMetadata({ amountUsdNullified: result.amountUsdNullified });
+      invalidateCreditCategoryStatsCache('organization_custom');
 
       return {
         message: `Successfully nullified $${result.amountUsdNullified.toFixed(2)} credits from organization ${result.orgName}`,
@@ -2221,7 +2212,7 @@ export const organizationAdminRouter = createTRPCRouter({
           organization_memberships,
           and(
             eq(organizations.id, organization_memberships.organization_id),
-            ne(organization_memberships.role, 'billing_manager')
+            isSeatConsumingRoleSql(organization_memberships.role)
           )
         )
         .leftJoin(
@@ -2266,7 +2257,7 @@ export const organizationAdminRouter = createTRPCRouter({
               SELECT 1 FROM ${organization_seats_purchases}
               WHERE ${organization_seats_purchases.organization_id} = ${organizations.id}
             )`,
-            sql`${organizations.settings}->>'is_sales_demo' = 'true'`
+            isSalesDemoSettings(sql`${organizations.settings}`)
           )
         );
       } else if (effectiveMode === 'trial') {
@@ -2278,9 +2269,7 @@ export const organizationAdminRouter = createTRPCRouter({
             WHERE ${organization_seats_purchases.organization_id} = ${organizations.id}
           )`
         );
-        statusConditions.push(
-          sql`${organizations.settings}->>'is_sales_demo' IS DISTINCT FROM 'true'`
-        );
+        statusConditions.push(sql`NOT ${isSalesDemoSettings(sql`${organizations.settings}`)}`);
       }
       // mode === 'all': no subscription filter
 
@@ -2291,7 +2280,7 @@ export const organizationAdminRouter = createTRPCRouter({
         statusConditions.push(
           or(
             sql`${latestSubscriptions.subscription_status} = ${stripe_status}`,
-            sql`${organizations.settings}->>'is_sales_demo' = 'true'`
+            isSalesDemoSettings(sql`${organizations.settings}`)
           )
         );
       }
@@ -2373,7 +2362,7 @@ export const organizationAdminRouter = createTRPCRouter({
             organization_memberships,
             and(
               eq(organizations.id, organization_memberships.organization_id),
-              ne(organization_memberships.role, 'billing_manager')
+              isSeatConsumingRoleSql(organization_memberships.role)
             )
           )
           .leftJoin(

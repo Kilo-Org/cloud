@@ -151,6 +151,7 @@ describe('signed organization scope enforcement', () => {
         () => caller.update({ environmentId: ENVIRONMENT_ID, name: 'omitted' }),
         () => caller.delete({ environmentId: ENVIRONMENT_ID }),
         () => caller.buildStatus({ environmentId: ENVIRONMENT_ID }),
+        () => caller.buildStatuses({ environmentIds: [ENVIRONMENT_ID] }),
         () =>
           caller.build({
             environmentId: ENVIRONMENT_ID,
@@ -182,6 +183,7 @@ describe('signed organization scope enforcement', () => {
         () => setupRuns.get({ runId: RUN_ID }),
         () => setupRuns.getBySession({ cloudAgentSessionId: 'session-id' }),
         () => setupRuns.listForEnvironment({ environmentId: ENVIRONMENT_ID }),
+        () => setupRuns.listOpen({}),
         () => setupRuns.resolveSecretRequests({ runId: RUN_ID, skipped: [] }),
         () => setupRuns.resolveNetworkRequests({ runId: RUN_ID, approved: [], declined: [] }),
         () => setupRuns.publish({ runId: RUN_ID }),

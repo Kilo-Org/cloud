@@ -34,14 +34,6 @@ export const MIRROR_SESSION_LIMIT = 50;
 export const MAX_ARTIFACT_BYTES = 25 * 1024 * 1024;
 
 /**
- * How long the declared-length probe may take. The probe reads one response's
- * headers, so it is a round trip, not a transfer: fifteen seconds covers a slow
- * mobile handshake and still ends a dead request long before a foreground
- * session would notice.
- */
-export const ARTIFACT_PROBE_TIMEOUT_MS = 15_000;
-
-/**
  * One total budget per artifact transfer, not a per-chunk idle timeout: the
  * largest artifact the mirror keeps ({@link MAX_ARTIFACT_BYTES}, 25 MB) has to
  * fit on a slow phone connection at roughly 700 kbps, and a transfer that
@@ -50,7 +42,7 @@ export const ARTIFACT_PROBE_TIMEOUT_MS = 15_000;
  */
 export const ARTIFACT_DOWNLOAD_TIMEOUT_MS = 300_000;
 
-/** Redirect hops a probe or a download follows before the artifact fails. */
+/** Redirect hops a download follows before the artifact fails. */
 const MAX_ARTIFACT_REDIRECTS = 5;
 
 /** One artifact discovered in a session's stored messages. */
@@ -204,12 +196,6 @@ export type ArtifactCrawlDeps = {
     filename: string;
     messageUuid: string;
   }) => Promise<{ signedUrl: string }>;
-  /**
-   * The byte length a URL declares before its body is downloaded, or null when
-   * it does not say (or the probe fails). Used to reject an oversized artifact
-   * before the whole response reaches device storage.
-   */
-  probeContentLength: (url: string) => Promise<number | null>;
 };
 
 /* eslint-disable @typescript-eslint/promise-function-async -- production passthroughs hand the tRPC/File promise back untouched */
@@ -219,7 +205,6 @@ const DEFAULT_DEPS: ArtifactCrawlDeps = {
   listSessions: input => trpcClient.cliSessionsV2.list.query(input),
   presignAttachmentDownload: input =>
     trpcClient.cloudAgentNext.getAttachmentDownloadUrl.mutate(input),
-  probeContentLength: url => probeContentLength(url),
 };
 /* eslint-enable @typescript-eslint/promise-function-async */
 
@@ -278,55 +263,6 @@ async function raceAgainstAbort<T>(
     return await settled.promise;
   } finally {
     signal.removeEventListener('abort', onAbort);
-  }
-}
-
-/**
- * The full byte length declared by a URL, or null when unknown.
- *
- * Attachment URLs are signed for GET, so HEAD would fail signature validation.
- * Request one byte and read the total from Content-Range, not the partial body's
- * Content-Length. Expo's streaming fetch lets us abort at the headers even if a
- * server ignores Range and sends a full response. Unknown lengths still get the
- * post-download size check below. A probe whose redirect chain leaves the
- * allowed origins reports nothing, and the probe itself is bounded by
- * {@link ARTIFACT_PROBE_TIMEOUT_MS}: a server that never answers makes the probe
- * report nothing rather than hold the artifact.
- */
-async function probeContentLength(url: string): Promise<number | null> {
-  const controller = new AbortController();
-  const clearDeadline = abortAfter(controller, ARTIFACT_PROBE_TIMEOUT_MS);
-  try {
-    const response = await raceAgainstAbort(
-      fetchAllowedArtifact(url, {
-        method: 'GET',
-        headers: { Range: 'bytes=0-0' },
-        signal: controller.signal,
-      }),
-      controller.signal,
-      'Artifact length probe timed out'
-    );
-    if (response === null || !response.ok) {
-      return null;
-    }
-    const header =
-      response.status === 206
-        ? /^bytes \d+-\d+\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1]
-        : response.headers.get('content-length');
-    if (header == null || !/^\d+$/.test(header)) {
-      return null;
-    }
-    const declared = Number(header);
-    return Number.isSafeInteger(declared) && declared >= 0 ? declared : null;
-  } catch {
-    return null;
-  } finally {
-    clearDeadline();
-    // The deadline is the timer now, not this call: aborting here can only end a
-    // probe that already has its headers. It is still needed, because a server
-    // that ignores Range may be sending a body the probe never reads, and the
-    // abort releases that stream.
-    controller.abort();
   }
 }
 
@@ -392,6 +328,9 @@ function releaseQuietly(release: Promise<unknown>): void {
  * deadline open, so the teardown promises are started and their rejections
  * swallowed. Both locks are dropped afterwards, so a later attempt can reuse the
  * streams and no release outlives the transfer.
+ *
+ * The declared length is the origin's claim, so the received bytes are counted
+ * here: the chunk that passes {@link MAX_ARTIFACT_BYTES} is never written.
  */
 async function pumpArtifactBody(
   body: ReadableStream<Uint8Array>,
@@ -573,7 +512,8 @@ function loosePartsOf(message: unknown): LoosePart[] {
 /**
  * Write one artifact's bytes into `target` and report its size. An artifact
  * over {@link MAX_ARTIFACT_BYTES} is rejected from its declared length before
- * the transfer, and from the received size when the length was not declared.
+ * the target is created, and from the received bytes while streaming. A
+ * custom `downloadFile` that returns an oversized file is still rejected here.
  * Never throws: one unreachable artifact must not end the run, and a temporary
  * failure is retried by the next run.
  */
@@ -590,11 +530,6 @@ export async function materializeArtifact(
   const downloadUrl = await resolveDownloadUrl(artifact.url, resolved);
   if ('failure' in downloadUrl) {
     return { ok: false, reason: downloadUrl.failure };
-  }
-
-  const declaredSize = await resolved.probeContentLength(downloadUrl.url);
-  if (declaredSize !== null && declaredSize > MAX_ARTIFACT_BYTES) {
-    return { ok: false, reason: { cause: 'too-large', kind: 'terminal', status: null } };
   }
 
   try {

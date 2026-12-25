@@ -32,6 +32,11 @@
         },
         "includeCloudAgentSessions": {
           "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       }
     },
@@ -39,9 +44,10 @@
       "activesessions",
       "list",
       "organizationid",
-      "includecloudagentsessions"
+      "includecloudagentsessions",
+      "sessionid"
     ],
-    "searchBlob": "activeSessions.list List the user's currently active sessions, optionally scoped to a specific organization and optionally including cloud agent sessions. activesessions list organizationid includecloudagentsessions organizationId includeCloudAgentSessions"
+    "searchBlob": "activeSessions.list List the user's currently active sessions, optionally scoped to a specific organization and optionally including cloud agent sessions. activesessions list organizationid includecloudagentsessions sessionid organizationId includeCloudAgentSessions sessionId"
   },
   "activeSessions.listInstances": {
     "path": "activeSessions.listInstances",
@@ -2132,6 +2138,53 @@
     ],
     "searchBlob": "agentProfiles.listCombined Get both an organization's agent profiles and the user's personal profiles in one call, including which profile is the active default. agentprofiles listcombined organizationid organizationId"
   },
+  "agentProfiles.listCombinedMetadata": {
+    "path": "agentProfiles.listCombinedMetadata",
+    "kind": "query",
+    "summary": "Get both an organization's agent profiles and the user's personal profiles in one call without collection counts, including which profile is the active default.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "listcombinedmetadata",
+      "organizationid"
+    ],
+    "searchBlob": "agentProfiles.listCombinedMetadata Get both an organization's agent profiles and the user's personal profiles in one call without collection counts, including which profile is the active default. agentprofiles listcombinedmetadata organizationid organizationId"
+  },
+  "agentProfiles.listMetadata": {
+    "path": "agentProfiles.listMetadata",
+    "kind": "query",
+    "summary": "List agent profiles owned by the current user or a given organization without collection counts.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "agentprofiles",
+      "listmetadata",
+      "organizationid"
+    ],
+    "searchBlob": "agentProfiles.listMetadata List agent profiles owned by the current user or a given organization without collection counts. agentprofiles listmetadata organizationid organizationId"
+  },
   "agentProfiles.listRepoBindings": {
     "path": "agentProfiles.listRepoBindings",
     "kind": "query",
@@ -3863,7 +3916,9 @@
       "properties": {
         "message": {
           "type": "object",
-          "properties": {},
+          "propertyNames": {
+            "type": "string"
+          },
           "additionalProperties": {}
         },
         "cli_session_id": {
@@ -3879,15 +3934,25 @@
           ]
         },
         "mode": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "model": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "report_type": {
@@ -4474,6 +4539,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -4545,6 +4612,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -4675,7 +4744,7 @@
             "inferenceProvider",
             "organization"
           ],
-          "description": "The task, subtask or usage dimension to rank. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
+          "description": "The task, subtask or usage dimension to rank. `provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
         },
         "metric": {
           "type": "string",
@@ -4838,6 +4907,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -4906,6 +4977,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5079,6 +5152,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5150,6 +5225,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5327,6 +5404,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5398,6 +5477,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5531,7 +5612,7 @@
               "inferenceProvider"
             ]
           },
-          "description": "Up to three task, subtask or usage dimensions. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
+          "description": "Up to three task, subtask or usage dimensions. `provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
         },
         "limit": {
           "default": 1000,
@@ -5700,6 +5781,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5771,6 +5854,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5904,7 +5989,7 @@
           ]
         },
         "splitBy": {
-          "description": "Splits the series by a task, subtask or usage dimension. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.",
+          "description": "Splits the series by a task, subtask or usage dimension. `provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.",
           "type": "string",
           "enum": [
             "taskType",
@@ -10782,13 +10867,16 @@
         "createdOnPlatform": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               }
             }
           ]
@@ -10836,7 +10924,8 @@
       "properties": {
         "search_string": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "limit": {
           "default": 10,
@@ -10846,19 +10935,23 @@
         },
         "offset": {
           "default": 0,
-          "type": "number",
-          "minimum": 0
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4000
         },
         "createdOnPlatform": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               }
             }
           ]
@@ -11629,6 +11722,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -11657,13 +11751,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -11730,6 +11827,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -11742,14 +11840,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
               "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -11919,6 +12019,35 @@
       "sessionid"
     ],
     "searchBlob": "cliSessionsV2.refreshAssociatedPullRequest Refresh and return the pull request linked to a CLI session. Fetch the latest PR state, title, and review status from GitHub. clisessionsv2 refreshassociatedpullrequest sessionid sessionId"
+  },
+  "cliSessionsV2.refreshAssociatedPullRequests": {
+    "path": "cliSessionsV2.refreshAssociatedPullRequests",
+    "kind": "mutation",
+    "summary": "Refresh and verify the pull requests linked to several CLI sessions in one bounded batch. Returns each session's pull request or error independently.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionIds": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "sessionIds"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "refreshassociatedpullrequests",
+      "sessionids"
+    ],
+    "searchBlob": "cliSessionsV2.refreshAssociatedPullRequests Refresh and verify the pull requests linked to several CLI sessions in one bounded batch. Returns each session's pull request or error independently. clisessionsv2 refreshassociatedpullrequests sessionids sessionIds"
   },
   "cliSessionsV2.rename": {
     "path": "cliSessionsV2.rename",
@@ -12194,7 +12323,8 @@
       "properties": {
         "search_string": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "limit": {
           "default": 10,
@@ -12231,6 +12361,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -12267,13 +12398,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -12461,6 +12595,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "includeSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "required": [
@@ -12476,9 +12615,10 @@
       "limit",
       "cursor",
       "tabstate",
-      "sessionid"
+      "sessionid",
+      "includesessionid"
     ],
-    "searchBlob": "cliSessionsV2.workspaceChats List chats in a workspace. Pass nextCursor unchanged when requesting another page; tabState requires the cursor's tabOrderVersion. On CONFLICT, restart without a cursor. clisessionsv2 workspacechats worktreeid organizationid limit cursor tabstate sessionid worktreeId organizationId limit cursor tabState sessionId"
+    "searchBlob": "cliSessionsV2.workspaceChats List chats in a workspace. Pass nextCursor unchanged when requesting another page; tabState requires the cursor's tabOrderVersion. On CONFLICT, restart without a cursor. clisessionsv2 workspacechats worktreeid organizationid limit cursor tabstate sessionid includesessionid worktreeId organizationId limit cursor tabState sessionId includeSessionId"
   },
   "cliSessionsV2.workspaceSummaries": {
     "path": "cliSessionsV2.workspaceSummaries",
@@ -12520,6 +12660,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -12532,14 +12673,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
               "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -17603,6 +17746,29 @@
     ],
     "searchBlob": "cloudEnvironments.setupRuns.listForEnvironment List recent setup runs for an environment without configuration changes or live agent state. cloudenvironments setupruns listforenvironment organizationid environmentid organizationId environmentId"
   },
+  "cloudEnvironments.setupRuns.listOpen": {
+    "path": "cloudEnvironments.setupRuns.listOpen",
+    "kind": "query",
+    "summary": "List open setup runs for the owner as lightweight environment references for setup-in-progress badges.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "listopen",
+      "organizationid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.listOpen List open setup runs for the owner as lightweight environment references for setup-in-progress badges. cloudenvironments setupruns listopen organizationid organizationId"
+  },
   "cloudEnvironments.setupRuns.resume": {
     "path": "cloudEnvironments.setupRuns.resume",
     "kind": "mutation",
@@ -18154,6 +18320,9 @@
         "cursor": {
           "type": "string",
           "maxLength": 128
+        },
+        "includeStreamInfo": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -18165,9 +18334,10 @@
       "getsessionmessages",
       "reviewid",
       "attemptid",
-      "cursor"
+      "cursor",
+      "includestreaminfo"
     ],
-    "searchBlob": "codeReviews.getSessionMessages Get the underlying agent session's message log entries for a code review or specific attempt, returned as formatted log entries from v1 blob or v2 snapshot sources. codereviews getsessionmessages reviewid attemptid cursor reviewId attemptId cursor"
+    "searchBlob": "codeReviews.getSessionMessages Get the underlying agent session's message log entries for a code review or specific attempt, returned as formatted log entries from v1 blob or v2 snapshot sources. codereviews getsessionmessages reviewid attemptid cursor includestreaminfo reviewId attemptId cursor includeStreamInfo"
   },
   "codeReviews.listForOrganization": {
     "path": "codeReviews.listForOrganization",
@@ -18720,7 +18890,8 @@
       "properties": {
         "signedTransactionJws": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 65536
         }
       },
       "required": [
@@ -18744,11 +18915,13 @@
       "properties": {
         "productId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 255
         },
         "purchaseToken": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 4096
         }
       },
       "required": [
@@ -19299,21 +19472,25 @@
       "properties": {
         "feedback_text": {
           "default": "",
-          "type": "string"
+          "type": "string",
+          "maxLength": 32000
         },
         "feedback_for": {
           "default": "unknown",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "feedback_batch": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "source": {
           "default": "web",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "context_json": {
           "default": {},
@@ -24279,6 +24456,156 @@
       "active"
     ],
     "searchBlob": "maintenance.active List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times. maintenance active"
+  },
+  "marketplace.listAgents": {
+    "path": "marketplace.listAgents",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of installable agents. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listagents",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listAgents Browse the Kilo Marketplace catalog of installable agents. Paginated; pass offset and limit to see more. marketplace listagents limit offset limit offset"
+  },
+  "marketplace.listMcps": {
+    "path": "marketplace.listMcps",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of MCP servers and their install configuration. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listmcps",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listMcps Browse the Kilo Marketplace catalog of MCP servers and their install configuration. Paginated; pass offset and limit to see more. marketplace listmcps limit offset limit offset"
+  },
+  "marketplace.listModes": {
+    "path": "marketplace.listModes",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of custom modes. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listmodes",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listModes Browse the Kilo Marketplace catalog of custom modes. Paginated; pass offset and limit to see more. marketplace listmodes limit offset limit offset"
+  },
+  "marketplace.listPlugins": {
+    "path": "marketplace.listPlugins",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of plugins. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listplugins",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listPlugins Browse the Kilo Marketplace catalog of plugins. Paginated; pass offset and limit to see more. marketplace listplugins limit offset limit offset"
+  },
+  "marketplace.listSkills": {
+    "path": "marketplace.listSkills",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of agent skills. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listskills",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listSkills Browse the Kilo Marketplace catalog of agent skills. Paginated; pass offset and limit to see more. marketplace listskills limit offset limit offset"
   },
   "modelPreferences.addFavorite": {
     "path": "modelPreferences.addFavorite",
@@ -30102,6 +30429,120 @@
       "cursor"
     ],
     "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor organizationId cursor"
+  },
+  "organizations.effectivePolicies.getBrowserPolicy": {
+    "path": "organizations.effectivePolicies.getBrowserPolicy",
+    "kind": "query",
+    "summary": "Read an organization's effective browser automation policy: whether browser tools are allowed, restricted to the bundled browser, or disabled, plus the allowed origins. Use to check what browser access an organization permits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getbrowserpolicy",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getBrowserPolicy Read an organization's effective browser automation policy: whether browser tools are allowed, restricted to the bundled browser, or disabled, plus the allowed origins. Use to check what browser access an organization permits. organizations effectivepolicies getbrowserpolicy organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getDefaults": {
+    "path": "organizations.effectivePolicies.getDefaults",
+    "kind": "query",
+    "summary": "Resolve the effective default model and free-tier model for an organization, or report that organization policy blocks all models. Use to see which models clients should default to.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getdefaults",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getDefaults Resolve the effective default model and free-tier model for an organization, or report that organization policy blocks all models. Use to see which models clients should default to. organizations effectivepolicies getdefaults organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getGuardrails": {
+    "path": "organizations.effectivePolicies.getGuardrails",
+    "kind": "query",
+    "summary": "Read the effective AI guardrails policy a member's client must apply: input scanning, MCP enforcement and allowed servers, and skill guardrails. Use to check which tools or skills an organization permits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getguardrails",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getGuardrails Read the effective AI guardrails policy a member's client must apply: input scanning, MCP enforcement and allowed servers, and skill guardrails. Use to check which tools or skills an organization permits. organizations effectivepolicies getguardrails organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getPermissionPolicy": {
+    "path": "organizations.effectivePolicies.getPermissionPolicy",
+    "kind": "query",
+    "summary": "Read the calling member's effective permission policy snapshot for an organization, optionally for a specific execution OS. Use to see allowed agent permissions and client configuration.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "executionOs": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "macos",
+            "windows",
+            "other"
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getpermissionpolicy",
+      "organizationid",
+      "executionos"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getPermissionPolicy Read the calling member's effective permission policy snapshot for an organization, optionally for a specific execution OS. Use to see allowed agent permissions and client configuration. organizations effectivepolicies getpermissionpolicy organizationid executionos organizationId executionOs"
   },
   "organizations.funds.childBalances": {
     "path": "organizations.funds.childBalances",
@@ -39047,16 +39488,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -39078,11 +39523,17 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
@@ -39093,9 +39544,14 @@
               "maxItems": 500,
               "type": "array",
               "items": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               }
             },
@@ -39103,9 +39559,14 @@
               "maxItems": 500,
               "type": "array",
               "items": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               }
             }
@@ -39116,6 +39577,7 @@
           ]
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -39124,10 +39586,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -39148,9 +39612,14 @@
             "type": "object",
             "properties": {
               "repositoryId": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               },
               "repoFullName": {
@@ -39366,11 +39835,17 @@
           ]
         },
         "councilEnabledRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
@@ -39519,16 +39994,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -39550,15 +40029,22 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -39567,10 +40053,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -39591,9 +40079,14 @@
             "type": "object",
             "properties": {
               "repositoryId": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               },
               "repoFullName": {
@@ -39809,11 +40302,17 @@
           ]
         },
         "councilEnabledRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
@@ -40236,6 +40735,31 @@
         "endDate": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -40248,9 +40772,12 @@
       "getauditreport",
       "organizationid",
       "startdate",
-      "enddate"
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
     ],
-    "searchBlob": "organizations.securityAgent.getAuditReport Generate a security audit report for the organization (billing gated). organizations securityagent getauditreport organizationid startdate enddate organizationId startDate endDate"
+    "searchBlob": "organizations.securityAgent.getAuditReport Generate a security audit report for the organization (billing gated). organizations securityagent getauditreport organizationid startdate enddate severity state repofullname organizationId startDate endDate severity state repoFullName"
   },
   "organizations.securityAgent.getAutoDismissEligible": {
     "path": "organizations.securityAgent.getAutoDismissEligible",
@@ -40437,6 +40964,44 @@
       "id"
     ],
     "searchBlob": "organizations.securityAgent.getFinding Get a single security finding by ID. organizations securityagent getfinding organizationid id organizationId id"
+  },
+  "organizations.securityAgent.getFindingStatuses": {
+    "path": "organizations.securityAgent.getFindingStatuses",
+    "kind": "query",
+    "summary": "Get the statuses of multiple security findings, including analysis and remediation state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "findingIds": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": [
+        "organizationId",
+        "findingIds"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "securityagent",
+      "getfindingstatuses",
+      "organizationid",
+      "findingids"
+    ],
+    "searchBlob": "organizations.securityAgent.getFindingStatuses Get the statuses of multiple security findings, including analysis and remediation state. organizations securityagent getfindingstatuses organizationid findingids organizationId findingIds"
   },
   "organizations.securityAgent.getLastSyncTime": {
     "path": "organizations.securityAgent.getLastSyncTime",
@@ -42068,9 +42633,11 @@
           "exclusiveMinimum": 0
         },
         "minimum_balance_alert_email": {
+          "maxItems": 50,
           "type": "array",
           "items": {
             "type": "string",
+            "maxLength": 254,
             "format": "email",
             "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
           }
@@ -43661,16 +44228,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -43728,6 +44299,7 @@
           ]
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -43736,10 +44308,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -43949,16 +44523,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -43989,6 +44567,7 @@
           }
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -43997,10 +44576,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -46932,6 +47513,31 @@
         "endDate": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -46939,9 +47545,12 @@
       "securityagent",
       "getauditreport",
       "startdate",
-      "enddate"
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
     ],
-    "searchBlob": "securityAgent.getAuditReport Generate or retrieve a security audit report, typically for a specific repository. securityagent getauditreport startdate enddate startDate endDate"
+    "searchBlob": "securityAgent.getAuditReport Generate or retrieve a security audit report, typically for a specific repository. securityagent getauditreport startdate enddate severity state repofullname startDate endDate severity state repoFullName"
   },
   "securityAgent.getAutoDismissEligible": {
     "path": "securityAgent.getAutoDismissEligible",
@@ -47064,6 +47673,36 @@
       "id"
     ],
     "searchBlob": "securityAgent.getFinding Fetch the full details of a single security finding by its ID. securityagent getfinding id id"
+  },
+  "securityAgent.getFindingStatuses": {
+    "path": "securityAgent.getFindingStatuses",
+    "kind": "query",
+    "summary": "Get the current status of multiple security findings, including analysis and remediation state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "findingIds": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": [
+        "findingIds"
+      ]
+    },
+    "tags": [
+      "securityagent",
+      "getfindingstatuses",
+      "findingids"
+    ],
+    "searchBlob": "securityAgent.getFindingStatuses Get the current status of multiple security findings, including analysis and remediation state. securityagent getfindingstatuses findingids findingIds"
   },
   "securityAgent.getLastSyncTime": {
     "path": "securityAgent.getLastSyncTime",
@@ -48771,6 +49410,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -48807,13 +49447,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -48887,7 +49530,8 @@
       "properties": {
         "search_string": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "limit": {
           "default": 10,
@@ -48897,8 +49541,9 @@
         },
         "offset": {
           "default": 0,
-          "type": "number",
-          "minimum": 0
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4000
         },
         "createdOnPlatform": {
           "anyOf": [
@@ -48909,6 +49554,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -48937,13 +49583,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -49080,6 +49729,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49148,6 +49799,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49331,6 +49984,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49402,6 +50057,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49437,7 +50094,8 @@
             "autoModel",
             "inferenceProvider",
             "organization"
-          ]
+          ],
+          "description": "`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it."
         },
         "metric": {
           "type": "string",
@@ -49669,6 +50327,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49740,6 +50400,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49917,6 +50579,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49988,6 +50652,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50025,7 +50691,8 @@
               "project",
               "autoModel",
               "inferenceProvider"
-            ]
+            ],
+            "description": "`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it."
           }
         },
         "limit": {
@@ -50191,6 +50858,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50262,6 +50931,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50313,7 +50984,8 @@
             "project",
             "autoModel",
             "inferenceProvider"
-          ]
+          ],
+          "description": "`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it."
         }
       },
       "required": [
@@ -50516,6 +51188,42 @@
       "getcreditblocks"
     ],
     "searchBlob": "user.getCreditBlocks Get the current user's credit balance breakdown, including credit blocks, deductions enriched with instance names, and auto top-up status. user getcreditblocks"
+  },
+  "user.getCreditDeductionHistory": {
+    "path": "user.getCreditDeductionHistory",
+    "kind": "query",
+    "summary": "Fetch a paginated history of the current user's personal credit deductions, such as usage charges, expiries, and adjustments, newest first, with each row's date, amount, reason, and linked purchase.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        }
+      }
+    },
+    "tags": [
+      "user",
+      "getcreditdeductionhistory",
+      "cursor"
+    ],
+    "searchBlob": "user.getCreditDeductionHistory Fetch a paginated history of the current user's personal credit deductions, such as usage charges, expiries, and adjustments, newest first, with each row's date, amount, reason, and linked purchase. user getcreditdeductionhistory cursor cursor"
   },
   "user.getCreditGrantHistory": {
     "path": "user.getCreditGrantHistory",
@@ -50903,7 +51611,8 @@
       "properties": {
         "token": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 1024
         },
         "kind": {
           "type": "string",
@@ -50926,7 +51635,8 @@
           "anyOf": [
             {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 64
             },
             {
               "type": "null"
@@ -50935,7 +51645,8 @@
         },
         "sessionId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "required": [
@@ -50966,7 +51677,8 @@
       "properties": {
         "token": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 1024
         },
         "platform": {
           "type": "string",
@@ -51410,11 +52122,13 @@
           "properties": {
             "token": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 1024
             },
             "sessionId": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 200
             }
           },
           "required": [
@@ -51426,6 +52140,7 @@
           "properties": {
             "registrations": {
               "minItems": 1,
+              "maxItems": 200,
               "type": "array",
               "items": {
                 "type": "object",
@@ -51475,7 +52190,8 @@
           "properties": {
             "token": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 1024
             }
           },
           "required": [
@@ -51765,21 +52481,25 @@
       "properties": {
         "feedback_text": {
           "default": "",
-          "type": "string"
+          "type": "string",
+          "maxLength": 32000
         },
         "feedback_for": {
           "default": "unknown",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "feedback_batch": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "source": {
           "default": "web",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "context_json": {
           "default": {},
@@ -52110,6 +52830,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "cursor": {
+          "type": "string"
         }
       },
       "required": [
@@ -52123,9 +52846,10 @@
       "getrequestlogs",
       "triggerid",
       "requestid",
-      "organizationid"
+      "organizationid",
+      "cursor"
     ],
-    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid triggerId requestId organizationId"
+    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor triggerId requestId organizationId cursor"
   },
   "webhookTriggers.invoke": {
     "path": "webhookTriggers.invoke",

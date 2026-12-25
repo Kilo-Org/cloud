@@ -1,14 +1,10 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-
-export const ALLOWED_AVATAR_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
-export type AllowedAvatarContentType = (typeof ALLOWED_AVATAR_CONTENT_TYPES)[number];
-
-export const MAX_AVATAR_BYTES = 128 * 1024;
+import * as spec from './avatar-constraints';
+export * from './avatar-constraints';
 export const MAX_AVATAR_BASE64_LENGTH = 200_000;
-export const MIN_AVATAR_DIMENSION = 16;
 export const MAX_AVATAR_DIMENSION = 1024;
 
-const ALLOWED_CONTENT_TYPE_SET: ReadonlySet<string> = new Set(ALLOWED_AVATAR_CONTENT_TYPES);
+const ALLOWED_CONTENT_TYPE_SET: ReadonlySet<string> = new Set(spec.ALLOWED_AVATAR_CONTENT_TYPES);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const MANAGED_AVATAR_PATH_RE =
@@ -16,7 +12,7 @@ const MANAGED_AVATAR_PATH_RE =
 const PRODUCTION_APP_ORIGIN = 'https://app.kilo.ai';
 
 export type ValidatedAvatar = {
-  contentType: AllowedAvatarContentType;
+  contentType: spec.AllowedAvatarContentType;
   dataBase64: string;
   bytes: Buffer;
   sizeBytes: number;
@@ -28,7 +24,7 @@ export type AvatarValidationResult =
   | { ok: true; value: ValidatedAvatar }
   | { ok: false; error: string };
 
-export function isAllowedAvatarContentType(value: unknown): value is AllowedAvatarContentType {
+export function isAllowedAvatarContentType(value: unknown): value is spec.AllowedAvatarContentType {
   return typeof value === 'string' && ALLOWED_CONTENT_TYPE_SET.has(value);
 }
 
@@ -56,7 +52,7 @@ function decodeStrictBase64(raw: string): { normalized: string; bytes: Buffer } 
 }
 
 type DetectedImage = {
-  contentType: AllowedAvatarContentType;
+  contentType: spec.AllowedAvatarContentType;
   width: number;
   height: number;
 };
@@ -357,10 +353,10 @@ export function validateAvatarUpload(dataBase64: string): AvatarValidationResult
     return { ok: false, error: 'Invalid avatar image data.' };
   }
 
-  if (decoded.bytes.length > MAX_AVATAR_BYTES) {
+  if (decoded.bytes.length > spec.MAX_AVATAR_BYTES) {
     return {
       ok: false,
-      error: `Avatar image must be ${MAX_AVATAR_BYTES / 1024} KiB or smaller.`,
+      error: `Avatar image must be ${spec.MAX_AVATAR_BYTES / 1024} KiB or smaller.`,
     };
   }
 
@@ -370,14 +366,14 @@ export function validateAvatarUpload(dataBase64: string): AvatarValidationResult
   }
 
   if (
-    detected.width < MIN_AVATAR_DIMENSION ||
+    detected.width < spec.MIN_AVATAR_DIMENSION ||
     detected.width > MAX_AVATAR_DIMENSION ||
-    detected.height < MIN_AVATAR_DIMENSION ||
+    detected.height < spec.MIN_AVATAR_DIMENSION ||
     detected.height > MAX_AVATAR_DIMENSION
   ) {
     return {
       ok: false,
-      error: `Avatar dimensions must be between ${MIN_AVATAR_DIMENSION} and ${MAX_AVATAR_DIMENSION} pixels.`,
+      error: `Avatar dimensions must be between ${spec.MIN_AVATAR_DIMENSION} and ${MAX_AVATAR_DIMENSION} pixels.`,
     };
   }
 

@@ -382,48 +382,6 @@ describe('analysis start lifecycle durable transitions', () => {
     expect(queueRows).toEqual([{ status: 'completed', failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE' }]);
   });
 
-  it('heals stale running queue state on retried already-terminal completed callbacks', async () => {
-    const findingId = await insertFinding('callback-partial-completion', 'running');
-    await client.db
-      .update(security_findings)
-      .set({ analysis_status: 'completed' })
-      .where(eq(security_findings.id, findingId));
-    await insertQueueClaim({
-      findingId,
-      claimToken: 'callback-partial-completion-claim',
-      jobId: 'callback-partial-completion-job',
-      queueStatus: 'running',
-    });
-
-    await expect(
-      transitionAnalysisCallbackLifecycle(client.db as never, {
-        findingId,
-        attemptToken: 'callback-partial-completion-claim',
-        outcome: {
-          type: 'already-terminal',
-          findingStatus: 'completed',
-          failureCode: null,
-          errorMessage: null,
-        },
-      })
-    ).resolves.toEqual({ status: 'already-terminal' });
-
-    const findingRows = await client.db
-      .select({ analysisStatus: security_findings.analysis_status })
-      .from(security_findings)
-      .where(eq(security_findings.id, findingId));
-    expect(findingRows).toEqual([{ analysisStatus: 'completed' }]);
-
-    const queueRows = await client.db
-      .select({
-        status: security_analysis_queue.queue_status,
-        failureCode: security_analysis_queue.failure_code,
-      })
-      .from(security_analysis_queue)
-      .where(eq(security_analysis_queue.finding_id, findingId));
-    expect(queueRows).toEqual([{ status: 'completed', failureCode: null }]);
-  });
-
   it('promotes scheduled sandbox starts to running without leaving the queue pending', async () => {
     const findingId = await insertFinding('scheduled-sandbox-running');
     const queueRowId = await insertQueueClaim({

@@ -482,7 +482,7 @@ export async function resumePostHog(): Promise<void> {
   await new Promise<void>(resolve => {
     setTimeout(resolve, 110);
   });
-  purgePostHogPersistence();
+  await purgePostHogPersistence();
   unsealPostHogStorage();
 }
 

@@ -758,6 +758,41 @@ const readFirefoxStorage = async (
   return result;
 };
 
+const parseFirefoxAccountSubject = (value: unknown): string | undefined => {
+  let owner: unknown = value;
+  if (typeof value === 'string') {
+    try {
+      owner = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isRecord(owner) || typeof owner['subject'] !== 'string') {
+    return undefined;
+  }
+  return owner['subject'];
+};
+
+const readFirefoxAccountSubject = async (driver: WebDriver): Promise<string> => {
+  let subject: string | undefined = undefined;
+  await waitUntil(
+    driver,
+    async () => {
+      const stored = await readFirefoxStorage(driver, ['kiloAccountOwner']);
+      subject = parseFirefoxAccountSubject(stored['kiloAccountOwner']);
+      return subject !== undefined;
+    },
+    'Timed out waiting for the signed-in account owner'
+  );
+  if (subject === undefined) {
+    throw new Error('Signed-in account subject is unavailable.');
+  }
+  return subject;
+};
+
+const readFirefoxScopedKey = async (driver: WebDriver, baseKey: string): Promise<string> =>
+  `${baseKey}:${await readFirefoxAccountSubject(driver)}`;
+
 const seedFirefoxConversation = async (
   driver: WebDriver,
   events: unknown[],
@@ -2644,7 +2679,9 @@ const scenarios: FirefoxScenario[] = [
           pageUrl: 'https://docs.example.com/guide',
           text: 'Remember to rotate the staging API key monthly.',
         };
-        await seedFirefoxStorage(session.driver, PENDING_DRAFT_KEY, draft);
+        const draftKey = await readFirefoxScopedKey(session.driver, PENDING_DRAFT_KEY);
+        const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
+        await seedFirefoxStorage(session.driver, draftKey, draft);
         await waitForText(session.driver, draft.text);
         await waitForText(session.driver, 'Save memory');
 
@@ -2656,12 +2693,9 @@ const scenarios: FirefoxScenario[] = [
         await clickButtonByText(session.driver, 'Save memory');
         await waitForTextGone(session.driver, 'Save memory');
 
-        const stored = await readFirefoxStorage(session.driver, [
-          AGENT_MEMORIES_KEY,
-          PENDING_DRAFT_KEY,
-        ]);
-        assert.equal(stored[PENDING_DRAFT_KEY], undefined);
-        const saved = findStoredMemoryByText(stored[AGENT_MEMORIES_KEY], draft.text);
+        const stored = await readFirefoxStorage(session.driver, [memoriesKey, draftKey]);
+        assert.equal(stored[draftKey], undefined);
+        const saved = findStoredMemoryByText(stored[memoriesKey], draft.text);
         assert.ok(saved !== undefined);
         assert.equal(saved.note, 'Ops note');
         assert.equal(saved.pageUrl, 'https://docs.example.com/guide');
@@ -2684,7 +2718,9 @@ const scenarios: FirefoxScenario[] = [
           pageUrl: 'https://docs.example.com/guide',
           text: 'Draft that should be discarded on cancel.',
         };
-        await seedFirefoxStorage(session.driver, PENDING_DRAFT_KEY, draft);
+        const draftKey = await readFirefoxScopedKey(session.driver, PENDING_DRAFT_KEY);
+        const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
+        await seedFirefoxStorage(session.driver, draftKey, draft);
         await waitForText(session.driver, draft.text);
         await clickButtonByText(session.driver, 'Cancel');
         await waitForTextGone(session.driver, draft.text);
@@ -2692,13 +2728,8 @@ const scenarios: FirefoxScenario[] = [
         await waitUntil(
           session.driver,
           async () => {
-            const stored = await readFirefoxStorage(session.driver, [
-              AGENT_MEMORIES_KEY,
-              PENDING_DRAFT_KEY,
-            ]);
-            return (
-              stored[PENDING_DRAFT_KEY] === undefined && stored[AGENT_MEMORIES_KEY] === undefined
-            );
+            const stored = await readFirefoxStorage(session.driver, [memoriesKey, draftKey]);
+            return stored[draftKey] === undefined && stored[memoriesKey] === undefined;
           },
           'Timed out waiting for draft discard'
         );
@@ -2735,7 +2766,8 @@ const scenarios: FirefoxScenario[] = [
               text: 'Beta memory unique preview text',
             }),
           ];
-          await seedFirefoxStorage(session.driver, AGENT_MEMORIES_KEY, memories);
+          const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
+          await seedFirefoxStorage(session.driver, memoriesKey, memories);
           await openFirefoxSettings(session.driver);
           await waitForText(session.driver, memoryListPreview('Alpha memory unique preview text'));
           await waitForText(session.driver, memoryListPreview('Beta memory unique preview text'));
@@ -2755,7 +2787,7 @@ const scenarios: FirefoxScenario[] = [
           assert.match(firstUserContent, /Alpha memory unique preview text/u);
           assert.match(firstUserContent, /Beta memory unique preview text/u);
 
-          await seedFirefoxStorage(session.driver, AGENT_MEMORIES_KEY, []);
+          await seedFirefoxStorage(session.driver, memoriesKey, []);
           await openFirefoxSettings(session.driver);
           await waitForText(session.driver, EMPTY_MEMORIES_MESSAGE);
           await closeFirefoxSettings(session.driver);
@@ -2821,7 +2853,8 @@ const scenarios: FirefoxScenario[] = [
               text: 'UniqueCherry memory full body about pies.',
             }),
           ];
-          await seedFirefoxStorage(session.driver, AGENT_MEMORIES_KEY, memories);
+          const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
+          await seedFirefoxStorage(session.driver, memoriesKey, memories);
           await openFirefoxSettings(session.driver);
           await waitForText(
             session.driver,
@@ -2875,7 +2908,8 @@ const scenarios: FirefoxScenario[] = [
             text: 'ListBeta unique settings preview',
           }),
         ];
-        await seedFirefoxStorage(session.driver, AGENT_MEMORIES_KEY, memories);
+        const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
+        await seedFirefoxStorage(session.driver, memoriesKey, memories);
         await openFirefoxSettings(session.driver);
         const alphaPreview = memoryListPreview('ListAlpha unique settings preview');
         const betaPreview = memoryListPreview('ListBeta unique settings preview');

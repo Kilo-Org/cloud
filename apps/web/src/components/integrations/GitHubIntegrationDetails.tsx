@@ -323,8 +323,7 @@ function GitHubIntegrationDetailsContent({
     );
   }, [openRouterModels]);
 
-  // Track selected model
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const displayedModel = installationData?.installation?.modelSlug ?? '';
   const installationDetectedRef = useRef(false);
   const launchedInstallStates = useRef(new Set<string>());
 
@@ -407,13 +406,6 @@ function GitHubIntegrationDetailsContent({
 
   const mintInstallState = useMutation(trpc.githubApps.mintInstallState.mutationOptions());
 
-  // Initialize selected model from installation data
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
-
   useEffect(() => {
     if (!appReturnPath) return;
 
@@ -438,7 +430,6 @@ function GitHubIntegrationDetailsContent({
   }, [appReturnPath, isInstalled, onInstallationDetected]);
 
   const handleModelChange = (modelSlug: string) => {
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId, integrationId: installationData?.installation?.id },
       {
@@ -607,13 +598,16 @@ function GitHubIntegrationDetailsContent({
   };
 
   if (isLoading && !hasAppOutcome) {
-    return appReturnPath ? (
-      <div className="animate-pulse space-y-4 rounded-xl border border-border bg-surface-background p-6">
-        <div className="h-5 w-40 rounded bg-surface-hover" />
-        <div className="h-16 rounded-lg bg-surface-raised" />
-        <div className="h-10 rounded-md bg-surface-hover" />
-      </div>
-    ) : (
+    if (appReturnPath) {
+      return (
+        <div className="animate-pulse space-y-4 rounded-xl border border-border bg-surface-background p-6">
+          <div className="h-5 w-40 rounded bg-surface-hover" />
+          <div className="h-16 rounded-lg bg-surface-raised" />
+          <div className="h-10 rounded-md bg-surface-hover" />
+        </div>
+      );
+    }
+    const loadingCard = (
       <Card>
         <CardContent className="pt-6">
           <div className="animate-pulse space-y-4">
@@ -622,6 +616,13 @@ function GitHubIntegrationDetailsContent({
           </div>
         </CardContent>
       </Card>
+    );
+    if (organizationId) return loadingCard;
+    return (
+      <div className="space-y-6">
+        {loadingCard}
+        <GitHubIdentityCard key="github-identity" />
+      </div>
     );
   }
 
@@ -896,7 +897,7 @@ function GitHubIntegrationDetailsContent({
                   label="AI Model"
                   helperText="Select the AI model to use when responding to GitHub bot mentions"
                   models={modelOptions}
-                  value={selectedModel}
+                  value={displayedModel}
                   onValueChange={handleModelChange}
                   isLoading={isLoadingModels}
                   placeholder="Select a model"
@@ -996,7 +997,7 @@ function GitHubIntegrationDetailsContent({
         // The identity link round trip completes on the full web app (its
         // callback requires a web session), so the shell does not offer it.
         appReturnPath ? null : (
-          <GitHubIdentityCard isInstalled={Boolean(isInstalled)} />
+          <GitHubIdentityCard key="github-identity" isInstalled={Boolean(isInstalled)} />
         )
       ) : (
         !appReturnPath && (

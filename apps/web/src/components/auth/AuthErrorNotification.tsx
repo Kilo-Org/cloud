@@ -1,12 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { PENDING_LINK_FAILURES, type AuthErrorType } from '@kilocode/app-shared/auth';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
 import { getProviderById } from '@/lib/auth/provider-metadata';
 import { parseSignupStepUpMethodsParam } from '@/lib/auth/redirect-urls';
+import { MAGIC_LINK_EMAIL_ERRORS, type MagicLinkEmailError } from '@/lib/schemas/email';
 import {
   SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR,
   SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
@@ -46,26 +47,25 @@ function signInMethodChangeCopy(code: string, title: string): ErrorCopy {
 
 const INVALID_EMAIL_TITLE = 'Invalid Email';
 
-const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
+export const MAGIC_LINK_EMAIL_ERROR_COPY: Readonly<Record<MagicLinkEmailError, ErrorCopy>> = {
+  [MAGIC_LINK_EMAIL_ERRORS.INVALID_FORMAT]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Please enter a valid email address.',
+  },
+  [MAGIC_LINK_EMAIL_ERRORS.LOWERCASE]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Email address must be lowercase for new account signup.',
+  },
+  [MAGIC_LINK_EMAIL_ERRORS.NO_PLUS]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Email address cannot contain a + character for new account signup.',
+  },
+};
+
+const AUTH_ERROR_COPY: Readonly<Record<Exclude<AuthErrorType, 'BLOCKED'>, ErrorCopy>> = {
   'DIFFERENT-OAUTH': {
     title: 'Error',
     body: 'An account already exists with this email, and it already has this type of sign-in method linked. Sign in with the original account for that method.',
-  },
-  DISCOVERY_RATE_LIMITED: {
-    title: 'Too Many Attempts',
-    body: 'Too many sign-in attempts. Please try again later.',
-  },
-  DISCOVERY_FAILED: {
-    title: 'Sign-in Methods Unavailable',
-    body: 'We could not find your sign-in methods. Please try again.',
-  },
-  NO_SUPPORTED_SIGN_IN_METHOD: {
-    title: 'No Supported Sign-in Method',
-    body: 'No supported sign-in method is available for this account. Use a different email.',
-  },
-  MAGIC_LINK_DELIVERY_FAILED: {
-    title: 'Magic Link Not Sent',
-    body: 'We could not send your magic link. Please try again.',
   },
   [PENDING_LINK_FAILURES.accountAlreadyLinked]: {
     title: 'Account Already Linked',
@@ -79,38 +79,30 @@ const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
     title: 'Account Linking Failed',
     body: 'Account linking failed. Please try again or contact support if the problem persists.',
   },
-  [SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR,
-    'Sign In from a Browser'
-  ),
-  [SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
-    'Sign In Again'
-  ),
-  [SIGN_IN_METHOD_SSO_REQUIRED_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
-    'Single Sign-on Required'
-  ),
-  [SIGN_IN_METHOD_CODE_INVALID_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_CODE_INVALID_ERROR,
-    'Code Not Accepted'
-  ),
-  [SIGN_IN_METHOD_CODE_LOCKED_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_CODE_LOCKED_ERROR,
-    'Too Many Incorrect Codes'
-  ),
-  [SIGN_IN_METHOD_CODE_COOLDOWN_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_CODE_COOLDOWN_ERROR,
-    'Code Already Sent'
-  ),
-  [SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR,
-    'Code Not Sent'
-  ),
-  [SIGN_IN_METHOD_COPY_PENDING_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_COPY_PENDING_ERROR,
-    'Sign-in Methods Not Saved Yet'
-  ),
+  'USER-NOT-FOUND': {
+    title: 'Account Not Found',
+    body: 'We could not find an account for that email address. Check the address or create a new account.',
+  },
+  'UNKNOWN-ERROR': {
+    title: 'Sign-in Error',
+    body: 'An unexpected error occurred while signing in. Please try again.',
+  },
+  TURNSTILE_REQUIRED: {
+    title: 'Verification Required',
+    body: 'Complete the security verification to continue signing in.',
+  },
+  SYSTEM_ERROR: {
+    title: 'Something Went Wrong',
+    body: 'A system error occurred while signing in. Please try again in a moment.',
+  },
+  INVALID_VERIFICATION: {
+    title: 'Verification Failed',
+    body: 'We could not verify your sign-in attempt. Please try again.',
+  },
+  IP_MISMATCH: {
+    title: 'Network Changed',
+    body: 'Your network address changed during sign-in. Return to the same network and try again.',
+  },
   'SIGNUP-RATE-LIMITED': {
     title: 'Signup Blocked',
     body: context => (
@@ -144,32 +136,93 @@ const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
       </>
     ),
   },
-  'EMAIL-REQUIRED': {
-    title: 'Email Address Required',
-    body: 'This sign-in method did not share an email address, so it cannot identify an account. Add an email address to the provider, or use a different sign-in method.',
-  },
   'EMAIL-SIGNUP-DISABLED': {
     title: 'Email Sign-up Is Paused',
     body: "New accounts can't be created with email right now. Please choose one of the other sign-in options. Already have an account? You can still sign in with email.",
   },
-  'EMAIL-INVALID-FORMAT': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Please enter a valid email address.',
+  ADMISSION_REQUIRED: {
+    title: 'Device Verification Required',
+    body: ({ shell }) =>
+      shell
+        ? 'This device could not be verified. Use another sign-in option or sign in with a web browser on another device.'
+        : 'This device could not be verified. Use another sign-in option or try again on another device.',
   },
-  'EMAIL-MUST-BE-LOWERCASE': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Email address must be lowercase for new account signup.',
+  SSO_ERROR: {
+    title: 'Single Sign-on Required',
+    body: "Your organization requires single sign-on. Please sign in with your organization's SSO provider.",
   },
-  'EMAIL-CANNOT-CONTAIN-PLUS': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Email address cannot contain a + character for new account signup.',
+  'EMAIL-REQUIRED': {
+    title: 'Email Address Required',
+    body: 'This sign-in method did not share an email address, so it cannot identify an account. Add an email address to the provider, or use a different sign-in method.',
   },
+  [SIGN_IN_METHOD_SSO_REQUIRED_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+    'Single Sign-on Required'
+  ),
+};
+
+const EXTRA_ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
+  ...MAGIC_LINK_EMAIL_ERROR_COPY,
+  DISCOVERY_RATE_LIMITED: {
+    title: 'Too Many Attempts',
+    body: 'Too many sign-in attempts. Please try again later.',
+  },
+  DISCOVERY_FAILED: {
+    title: 'Sign-in Methods Unavailable',
+    body: 'We could not find your sign-in methods. Please try again.',
+  },
+  NO_SUPPORTED_SIGN_IN_METHOD: {
+    title: 'No Supported Sign-in Method',
+    body: 'No supported sign-in method is available for this account. Use a different email.',
+  },
+  MAGIC_LINK_DELIVERY_FAILED: {
+    title: 'Magic Link Not Sent',
+    body: 'We could not send your magic link. Please try again.',
+  },
+  [SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR,
+    'Sign In from a Browser'
+  ),
+  [SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
+    'Sign In Again'
+  ),
+  [SIGN_IN_METHOD_CODE_INVALID_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_CODE_INVALID_ERROR,
+    'Code Not Accepted'
+  ),
+  [SIGN_IN_METHOD_CODE_LOCKED_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_CODE_LOCKED_ERROR,
+    'Too Many Incorrect Codes'
+  ),
+  [SIGN_IN_METHOD_CODE_COOLDOWN_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_CODE_COOLDOWN_ERROR,
+    'Code Already Sent'
+  ),
+  [SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR,
+    'Code Not Sent'
+  ),
+  [SIGN_IN_METHOD_COPY_PENDING_ERROR]: signInMethodChangeCopy(
+    SIGN_IN_METHOD_COPY_PENDING_ERROR,
+    'Sign-in Methods Not Saved Yet'
+  ),
 };
 
 const FALLBACK_COPY: ErrorCopy = {
   title: 'Error',
   body: 'Oops! Something went wrong trying to log in.',
 };
+
+function authErrorCopy(error: string): ErrorCopy {
+  if (Object.hasOwn(AUTH_ERROR_COPY, error)) {
+    return AUTH_ERROR_COPY[error as Exclude<AuthErrorType, 'BLOCKED'>];
+  }
+  if (Object.hasOwn(EXTRA_ERROR_COPY, error)) {
+    return EXTRA_ERROR_COPY[error] ?? FALLBACK_COPY;
+  }
+  return FALLBACK_COPY;
+}
 
 export function AuthErrorNotification({
   error,
@@ -188,7 +241,7 @@ export function AuthErrorNotification({
   if (error === 'BLOCKED') return <BlockedNotification shell={shell} />;
   if (dismissed) return null;
 
-  const copy = Object.hasOwn(ERROR_COPY, error) ? ERROR_COPY[error] : FALLBACK_COPY;
+  const copy = authErrorCopy(error);
   const body = typeof copy.body === 'function' ? copy.body({ shell, stepUpMethods }) : copy.body;
 
   return (

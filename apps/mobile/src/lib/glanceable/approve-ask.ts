@@ -1,4 +1,9 @@
-import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
+/* eslint-disable max-lines -- cohesive cross-platform glanceable approval lifecycle (lock gate, answer, and snapshot republish) */
+import {
+  buildOpaqueScopeKey,
+  type GlanceableSessionRow,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
@@ -18,6 +23,7 @@ import {
   readPendingPermissionIds,
   resolvePendingPermissionId,
 } from './pending-permission';
+import { getLocalScopeKey } from './persist';
 import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
 
 /**
@@ -132,8 +138,8 @@ const UNAUTHORIZED_TICKET_STATUS = 401;
 
 /** True when the failure is a stale credential, whichever transport reported it. */
 function isUnauthorizedApproveError(error: unknown): boolean {
-  if (error instanceof StreamTicketHttpError && error.status === UNAUTHORIZED_TICKET_STATUS) {
-    return true;
+  if (error instanceof StreamTicketHttpError) {
+    return error.status === UNAUTHORIZED_TICKET_STATUS;
   }
   return readTrpcErrorField(error, 'code') === UNAUTHORIZED_CODE;
 }
@@ -147,15 +153,13 @@ function isUnauthorizedApproveError(error: unknown): boolean {
 const SSO_REQUIRED_TICKET_ERROR = 'sso_required';
 
 function classifyApproveFailure(error: unknown): GlanceableApproveResult {
-  if (
-    error instanceof StreamTicketHttpError &&
-    error.status === 403 &&
-    error.message === SSO_REQUIRED_TICKET_ERROR
-  ) {
-    return { kind: 'retryable' };
-  }
-  if (error instanceof StreamTicketHttpError && GONE_TICKET_STATUSES.has(error.status)) {
-    return { kind: 'gone' };
+  if (error instanceof StreamTicketHttpError) {
+    if (error.status === 403 && error.message === SSO_REQUIRED_TICKET_ERROR) {
+      return { kind: 'retryable' };
+    }
+    if (GONE_TICKET_STATUSES.has(error.status)) {
+      return { kind: 'gone' };
+    }
   }
   const code = readTrpcErrorField(error, 'code');
   if (code !== undefined && GONE_TRPC_CODES.has(code)) {
@@ -163,26 +167,6 @@ function classifyApproveFailure(error: unknown): GlanceableApproveResult {
   }
   // A transport, timeout, or 5xx failure is worth another tap.
   return { kind: 'retryable' };
-}
-
-/**
- * A tap that arrives unauthenticated, and what that means for the ask.
- *
- * The background contexts have no app root and no foreground refresh timer, so
- * this is the path that first sees a rotated access token; a refresh is the
- * only way to repair it, and a repaired pair makes the next tap answer.
- *
- * It never ends the ask. An unauthenticated request proves nothing about the
- * permission: the session is still waiting, and only the control plane's own
- * terminal answers (a refused stream ticket, or NOT_FOUND, PRECONDITION_FAILED,
- * NOT_APPROVABLE) can show it was answered elsewhere. Dropping the record here
- * hid a still-waiting permission from the shade and offered no way to answer
- * it, so the tap stays retryable and the notification keeps Approve with the
- * retry line.
- */
-function classifyUnauthorized(): Promise<GlanceableApproveResult> {
-  // The grant renews its own token on the next request; a 401 here stays retryable.
-  return Promise.resolve({ kind: 'retryable' });
 }
 
 /**
@@ -229,6 +213,7 @@ export async function runGlanceableApprove(
     const result = await answerPendingPermission(
       {
         kiloSessionId: options.target.kiloSessionId,
+        cloudAgentSessionId: null,
         organizationId: options.target.organizationId,
         request: {
           kind: 'approvalKey',
@@ -272,6 +257,7 @@ export async function runGlanceableApprove(
   const result = await answerPendingPermission(
     {
       kiloSessionId: ask.kiloSessionId,
+      cloudAgentSessionId: ask.boundCloudAgentSessionId,
       organizationId: ask.organizationId,
       request: { kind: 'permissionId', permissionId: ask.boundPermissionId },
     },
@@ -308,13 +294,19 @@ export type GlanceableApproveTarget = {
 async function answerPendingPermission(
   target: {
     kiloSessionId: string;
+    cloudAgentSessionId?: string | null;
     organizationId: string | null;
     request: PendingPermissionTarget;
   },
   options: { now?: () => number }
 ): Promise<GlanceableApproveResult> {
   try {
-    const cloudAgentSessionId = await resolveCloudAgentSessionId(target.kiloSessionId);
+    let cloudAgentSessionId = target.cloudAgentSessionId ?? null;
+    // An empty id from a mirrored ask is not a usable session: resolve it from
+    // the kilo session id, as the in-app answer path does.
+    if (cloudAgentSessionId === null || cloudAgentSessionId.length === 0) {
+      cloudAgentSessionId = await resolveCloudAgentSessionId(target.kiloSessionId);
+    }
     const match = await resolvePendingPermissionId(
       { cloudAgentSessionId, organizationId: target.organizationId, target: target.request },
       options.now ? { now: options.now } : undefined
@@ -352,7 +344,13 @@ async function answerPendingPermission(
     return { kind: 'approved' };
   } catch (error) {
     if (isUnauthorizedApproveError(error)) {
-      return classifyUnauthorized();
+      // An unauthenticated tap proves nothing about the permission: the session
+      // is still waiting, and only the control plane's terminal answers (a
+      // refused stream ticket, or NOT_FOUND, PRECONDITION_FAILED,
+      // NOT_APPROVABLE) can show it was answered elsewhere. The grant renews
+      // its own token on the next request, so stay retryable rather than
+      // dropping the record and hiding a still-waiting permission.
+      return { kind: 'retryable' };
     }
     return classifyApproveFailure(error);
   }
@@ -360,6 +358,8 @@ async function answerPendingPermission(
 
 /** One poll cadence tick while the answered session still shows as waiting. */
 const GLANCEABLE_REFRESH_POLL_MS = 1000;
+/** The upper bound on a single backoff wait while the answered session still waits. */
+const GLANCEABLE_REFRESH_MAX_POLL_MS = 8000;
 /** The poll budget: `cli_sessions_v2.status` syncs asynchronously. */
 const GLANCEABLE_REFRESH_DEADLINE_MS = 10_000;
 
@@ -375,12 +375,19 @@ type GlanceableSnapshotPublisher = {
   redraw?: () => void;
 };
 
+type SessionStatusResult = string | null;
+
 export type RefreshGlanceableSnapshotDeps = {
   fetchRows?: (organizationId: string | null) => Promise<readonly TraySessionRow[]>;
+  /** One targeted status read for the answered session, or its full session record. */
+  fetchSessionStatus?: (sessionId: string) => Promise<SessionStatusResult>;
   createPublisher?: () => GlanceableSnapshotPublisher;
   sleep?: (ms: number) => Promise<void>;
   pollIntervalMs?: number;
+  maxPollIntervalMs?: number;
   deadlineMs?: number;
+  /** Jitter source, clamped to [0, 1]. Defaults to `Math.random`. */
+  random?: () => number;
 };
 
 async function defaultFetchTrayRows(
@@ -390,6 +397,35 @@ async function defaultFetchTrayRows(
     buildActiveSessionsTrayInput(organizationId)
   );
   return data.sessions;
+}
+
+async function defaultFetchSessionStatus(sessionId: string): Promise<string | null> {
+  const session = await trpcClient.cliSessionsV2.get.query({
+    session_id: sessionId as KiloSessionId,
+  });
+  return session.status ?? null;
+}
+
+function nextPollDelayMs(options: {
+  pollIntervalMs: number;
+  maxPollIntervalMs: number;
+  attempt: number;
+  remainingMs: number;
+  random: () => number;
+}): number {
+  const raw = options.random();
+  const clamped = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
+  const backoff = Math.min(
+    options.pollIntervalMs * 2 ** options.attempt,
+    options.maxPollIntervalMs
+  );
+  const jittered = Math.min(backoff * (0.75 + 0.5 * clamped), options.maxPollIntervalMs);
+  return Math.min(Math.max(1, jittered), options.remainingMs);
+}
+
+function isLocalScopeCurrent(expectedScopeKey: string): boolean {
+  const currentScopeKey = getLocalScopeKey();
+  return currentScopeKey === null || currentScopeKey === expectedScopeKey;
 }
 
 /** One poll tick's fetch; `null` means the fetch failed. */
@@ -423,17 +459,20 @@ function hasWaitingAnsweredSession(
  * Republish the tray after an activity action ran, through the same publisher
  * factory the app mounts, so every registered sink (Android notification, iOS
  * activity, widget, persistence) updates. The first real response is published
- * immediately, then polled until the actioned session leaves
- * permission/question or the 10 s budget runs out. A failed fetch ends the poll
- * and leaves the last real snapshot in place: counts are never invented.
+ * immediately, then the actioned session's own status is polled with capped
+ * exponential backoff until it leaves permission/question or the 10 s budget
+ * runs out, followed by one final full-tray read once it settles. A failed
+ * fetch ends the poll and leaves the last real snapshot in place: counts are
+ * never invented.
  *
  * The counts are the ack-resolved ones (`resolveAnsweredRaises`), like every
  * other republish path (`mount.tsx`, `widget-actions.ts`, `approve-front-agent`):
  * the action just recorded the session-attention ack, while its tray row still
  * reads permission/question until the control plane's status sync lands, so the
  * raw rows would republish the pre-action snapshot — the answered session still
- * counted as waiting — immediately after the user answered it. The poll below
- * still reads the raw row, because that is what proves the sync landed.
+ * counted as waiting — immediately after the user answered it. The targeted
+ * status read proves the sync landed, and the final full-tray read publishes
+ * the settled raw rows.
  *
  * The first derive also waits (bounded) for the ack store to hydrate: this
  * refresh can run in a fresh headless process, where the store reads every
@@ -458,11 +497,24 @@ export async function refreshGlanceableSnapshot(
 ): Promise<void> {
   const {
     fetchRows = defaultFetchTrayRows,
+    fetchSessionStatus = defaultFetchSessionStatus,
     sleep = defaultSleep,
     pollIntervalMs: pollMs = GLANCEABLE_REFRESH_POLL_MS,
+    maxPollIntervalMs: maxPollMs = GLANCEABLE_REFRESH_MAX_POLL_MS,
     deadlineMs = GLANCEABLE_REFRESH_DEADLINE_MS,
+    random = Math.random,
   } = deps ?? {};
   const ctx = { userId: input.userId, organizationId: input.organizationId };
+  // The answer above took a round trip, and the scope can end meanwhile: a
+  // terminal blank or another scope's frame then owns the surfaces. A publisher
+  // built now would capture that blank's epoch and draw over it, so an ask of a
+  // scope this process no longer publishes redraws nothing. A blank after this
+  // check gates the publisher itself.
+  const localScopeKey = getLocalScopeKey();
+  const expectedScopeKey = buildOpaqueScopeKey(ctx);
+  if (localScopeKey !== null && localScopeKey !== expectedScopeKey) {
+    return;
+  }
   const publisher: GlanceableSnapshotPublisher = deps?.createPublisher
     ? deps.createPublisher()
     : createGlanceablePublisher({
@@ -475,20 +527,54 @@ export async function refreshGlanceableSnapshot(
       });
   // Armed once before the loop so a fresh headless process waits once for KV hydration.
   const hydrationSettled = whenGlanceableAckHydrationSettled();
-  for (let elapsedMs = 0; ; elapsedMs += pollMs) {
-    // eslint-disable-next-line no-await-in-loop -- one fetch per poll tick
-    const rows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
-    if (rows === null) {
-      break;
-    }
-    // eslint-disable-next-line no-await-in-loop -- armed once above; already racing the fetch
+  // The authoritative publish: one full tray read, immediately.
+  const initialRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
+  if (initialRows !== null) {
     await hydrationSettled;
-    publisher.handleSessions(resolveAnsweredRaises(rows), ctx);
-    if (elapsedMs >= deadlineMs || !hasWaitingAnsweredSession(rows, input.answeredKiloSessionId)) {
-      break;
+    publisher.handleSessions(resolveAnsweredRaises(initialRows), ctx);
+  }
+
+  // While the answered session still trails as waiting, only its own status is
+  // polled: the full roster read is expensive and its result is not needed
+  // until the status sync has landed.
+  let waitedMs = 0;
+  let settled = false;
+
+  if (
+    initialRows !== null &&
+    deadlineMs > 0 &&
+    hasWaitingAnsweredSession(initialRows, input.answeredKiloSessionId)
+  ) {
+    for (let attempt = 0; waitedMs < deadlineMs && !settled; attempt += 1) {
+      const remainingMs = deadlineMs - waitedMs;
+      const delayMs = nextPollDelayMs({
+        pollIntervalMs: pollMs,
+        maxPollIntervalMs: maxPollMs,
+        attempt,
+        remainingMs,
+        random,
+      });
+      // eslint-disable-next-line no-await-in-loop -- backoff wait between targeted polls
+      await sleep(delayMs);
+      waitedMs += delayMs;
+      if (!isLocalScopeCurrent(expectedScopeKey)) {
+        break;
+      }
+      try {
+        // eslint-disable-next-line no-await-in-loop -- one targeted status read per poll tick
+        settled = !isNeedsInputAttentionKind(await fetchSessionStatus(input.answeredKiloSessionId));
+      } catch {
+        break;
+      }
     }
-    // eslint-disable-next-line no-await-in-loop -- 1 s poll cadence
-    await sleep(pollMs);
+  }
+
+  if (settled && isLocalScopeCurrent(expectedScopeKey)) {
+    const finalRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
+    if (finalRows !== null) {
+      await hydrationSettled;
+      publisher.handleSessions(resolveAnsweredRaises(finalRows), ctx);
+    }
   }
   // The surface reads the ask's request binding at draw time, and the select
   // above starts that read. The headless caller ends with this promise, so wait

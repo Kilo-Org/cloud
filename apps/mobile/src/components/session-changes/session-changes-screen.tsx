@@ -1,3 +1,5 @@
+/* eslint-disable max-lines -- The changes screen composes the capture, file, review, and comment surfaces.
+ * The route scope props add a small wrapper around the content component. */
 // A session's changes, read from the session's saved worktree capture: the
 // changed-file list, one file's patch, and a review the reader builds by
 // commenting on diff lines and sends to the agent as one message. The capture
@@ -30,14 +32,43 @@ import {
   EMPTY_SESSION_CHANGES_DRAFT,
   type SessionChangesDraft,
   type SessionChangesFile,
-  sessionChangesStaleCommentIds,
 } from '@/lib/session-changes-review';
 
-export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
+export function SessionChangesScreen({
+  sessionId,
+  cloudAgentSessionId,
+  organizationId,
+}: Readonly<{
+  sessionId: string;
+  cloudAgentSessionId?: string | null;
+  organizationId?: string;
+}>) {
+  return (
+    <SessionChangesScreenContent
+      key={sessionId}
+      sessionId={sessionId}
+      initialCloudAgentSessionId={cloudAgentSessionId}
+      initialOrganizationId={organizationId}
+    />
+  );
+}
+
+function SessionChangesScreenContent({
+  sessionId,
+  initialCloudAgentSessionId,
+  initialOrganizationId,
+}: Readonly<{
+  sessionId: string;
+  initialCloudAgentSessionId?: string | null;
+  initialOrganizationId?: string;
+}>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 
-  const data = useSessionChangesData(sessionId);
+  const data = useSessionChangesData(sessionId, {
+    initialCloudAgentSessionId,
+    initialOrganizationId,
+  });
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
   const [draft, setDraft] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
   const file = useSessionChangesFile({
@@ -50,30 +81,14 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     worktreeId: data.cloudSession?.worktreeId,
     draft,
   });
-  const staleCommentIds = useMemo(
-    () =>
-      sessionChangesStaleCommentIds({
-        draft,
-        snapshot: data.snapshot,
-        userId: data.cloudSession?.userId,
-        organizationId: data.organizationId,
-        cloudAgentSessionId: data.cloudAgentSessionId,
-        worktreeId: data.cloudSession?.worktreeId,
-      }),
-    [
-      draft,
-      data.snapshot,
-      data.cloudSession?.userId,
-      data.cloudSession?.worktreeId,
-      data.organizationId,
-      data.cloudAgentSessionId,
-    ]
-  );
   const review = useSessionChangesReview({
     draft,
     setDraft,
+    snapshot: data.snapshot,
     cloudAgentSessionId: data.cloudAgentSessionId,
     organizationId: data.organizationId,
+    userId: data.cloudSession?.userId,
+    worktreeId: data.cloudSession?.worktreeId,
     mode: data.cloudSession?.mode,
     model: data.cloudSession?.model,
     variant: data.cloudSession?.variant,
@@ -81,7 +96,6 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     patchState: file.patchState,
     capture: file.capture,
     commentsForFile: file.commentsForFile,
-    staleCommentIds,
   });
 
   const {
@@ -112,11 +126,13 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     reviewOpen,
     sent,
     sending,
+    commentStatuses,
     reviewBlock,
     initialCommentText,
     setReviewOpen,
     setSendError,
     resetCommentError,
+    retryVerification,
     openComment,
     submitComment,
     cancelComment,
@@ -303,7 +319,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
       <SessionChangesReviewSheet
         visible={reviewOpen}
         draft={draft}
-        staleCommentIds={staleCommentIds}
+        commentStatuses={commentStatuses}
         block={reviewBlock}
         error={sendError}
         sending={sending}
@@ -311,9 +327,12 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
           setReviewOpen(false);
           setSendError(undefined);
         }}
-        onSend={sendReview}
+        onSend={() => {
+          void sendReview();
+        }}
         onDiscard={discardReview}
         onRemoveComment={removeComment}
+        onRetryVerification={retryVerification}
       />
       {dialog}
     </View>

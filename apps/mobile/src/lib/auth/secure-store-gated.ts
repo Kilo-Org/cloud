@@ -259,6 +259,11 @@ export function writeGatedValue(
   return serialized(key, () => setGatedValue(resolveStore, key, value));
 }
 
+/** Test-only helper: forget one key's queue, as a fresh process would. */
+export function _resetGatedValueQueueForTests(key: string): void {
+  queues.delete(key);
+}
+
 /**
  * Rewrite one item with the store's class, keeping the value it holds, inside
  * the key's queue.

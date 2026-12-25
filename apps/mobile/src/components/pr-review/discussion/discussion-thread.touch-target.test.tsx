@@ -6,6 +6,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { DiscussionMutationsProvider } from './discussion-mutations';
 import { DiscussionThread } from './discussion-thread';
 import { ICON_TARGET_BOX_CLASS, ICON_TARGET_DP } from '@/lib/a11y/tap-target';
 import { type ReviewThread } from '@/lib/pr-review/discussion/review-discussion-types';
@@ -69,14 +70,18 @@ async function render(): Promise<TestRenderer.ReactTestRenderer> {
   await act(async () => {
     await Promise.resolve();
     renderer = TestRenderer.create(
-      createElement(DiscussionThread, {
-        owner: 'octocat',
-        repo: 'hello',
-        number: 1,
-        thread,
-        expanded: false,
-        onToggleExpand: vi.fn<() => void>(),
-      })
+      createElement(
+        DiscussionMutationsProvider,
+        null,
+        createElement(DiscussionThread, {
+          owner: 'octocat',
+          repo: 'hello',
+          number: 1,
+          thread,
+          expanded: false,
+          onToggleExpand: vi.fn<() => void>(),
+        })
+      )
     );
   });
   // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- act() may not assign

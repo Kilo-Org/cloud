@@ -10,7 +10,7 @@ import {
   type GithubAppTokenLimitedReason,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, gt, lt } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, lt } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -47,27 +47,9 @@ import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
 import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
-  GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
-  GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
-  isPinnedKwfGhRunnerIdentity,
-  isPinnedKwfPublisherIdentity,
-  isPinnedKwfReadonlyFleetIdentity,
-  KWF_GH_RUNNER_ALLOWED_PERMISSIONS,
-  KWF_GH_RUNNER_MAX_PER_HOUR_CEILING,
-  KWF_GH_RUNNER_REPOSITORY,
-  KWF_GH_RUNNER_WORKLOAD,
-  KWF_PUBLISHER_MAX_PER_HOUR_CEILING,
-  KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
-  KILOCODE_RELEASE_COMMITTER_REPOSITORY,
-  KILOCODE_RELEASE_COMMITTER_WORKLOAD,
-  KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING,
-  KWF_DEPS_BUMP_REPOSITORY,
-  KWF_DEPS_BUMP_WORKLOAD,
-  KWF_PUBLISHER_PERMISSION_CAPS,
-  KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS,
-  KWF_PUBLISHER_WORKLOAD,
   githubAppTokenGrants,
+  githubAppTokenProblems,
   type GithubAppInstallationName,
   type GithubAppTokenGrant,
   type Policy,
@@ -152,7 +134,7 @@ type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
 
 /** KV key of the object-local key sealing outstanding-token revocation material. */
 const TOKEN_SEAL_KEY = 'github-token-seal-key';
-/** KV prefix of one sealed outstanding installation token per minted slot. */
+/** KV prefix of one legacy sealed outstanding installation token per minted slot (pre-deploy). */
 const TOKEN_REVOKE_PREFIX = 'github-token-revoke:';
 /** How often the alarm revalidates outstanding tokens against the compiled grants. */
 const TOKEN_REVOKE_CHECK_MS = 60_000;
@@ -171,8 +153,12 @@ const RevocationBackoffSchema = z.strictObject({
   consecutiveFailures: z.number().int().positive(),
 });
 type RevocationBackoff = z.infer<typeof RevocationBackoffSchema>;
+const SealedPayloadSchema = z.strictObject({
+  iv: z.string().min(1),
+  ciphertext: z.string().min(1),
+});
 const SealedRevocationSchema = z.strictObject({
-  sealed: z.strictObject({ iv: z.string().min(1), ciphertext: z.string().min(1) }),
+  sealed: SealedPayloadSchema,
   workload: z.string().min(1),
   policyIdentityDigest: z.string().length(43).optional(),
   installation: z.string().min(1),
@@ -181,6 +167,17 @@ const SealedRevocationSchema = z.strictObject({
   expiresAt: z.number().int().positive(),
 });
 type SealedRevocation = z.infer<typeof SealedRevocationSchema>;
+const RepositoriesSchema = z.array(z.string());
+const PermissionsSchema = z.record(z.string(), z.enum(['read', 'write']));
+type DueRevocation =
+  | {
+      source: 'sql';
+      slot: number;
+      workload: string;
+      sealed: z.infer<typeof SealedPayloadSchema>;
+    }
+  | { source: 'kv'; key: string; entry: SealedRevocation };
+const SQL_CURSOR_PREFIX = 'sql:';
 
 /**
  * One-way SHA-256 cache fingerprint of the normalized PKCS#8 DER key bytes, computed without
@@ -224,8 +221,9 @@ type InstallationLookupOutcome =
  * limits, and owns the `sts:<environment>:github-app-tokens` audit stream. A token is returned
  * only with its `github_app_token.minted` row committed. The App private key and its imported
  * CryptoKey live in memory only; no row or log ever holds them or the App JWT. A minted token is
- * kept sealed under an object-local key until it expires, solely so the alarm can revoke it when
- * its grant is withdrawn or narrowed; it never enters a row, a log or an audit event. A stub
+ * kept sealed under an object-local key in `github_app_token.sealed_token` until it expires, solely
+ * so the alarm can revoke it when its grant is withdrawn or narrowed; the plaintext token never
+ * enters a row, a log or an audit event. A stub
  * can call every prototype method, so everything but `mint` and `alarm` is ECMAScript-private.
  */
 export class GithubAppTokenDO extends DurableObject<Env> {
@@ -260,6 +258,17 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   >();
   /** When the alarm next revalidates outstanding tokens; null while none are outstanding. */
   #nextRevokeCheckAt: number | null = null;
+  /**
+   * Memo of the last clean full revocation sweep: the single compiled-policy index and
+   * fingerprint it covered, bounded to the earliest remaining sealed token expiry.
+   */
+  #revokeSweepMemo: {
+    index: PolicyIndex;
+    fingerprint: string;
+    earliestExpiresAt: number | null;
+  } | null = null;
+  /** Bumped when a mint seals a token, so a sweep racing a mint never memoizes over it. */
+  #revokeSweepGeneration = 0;
 
   /** The key cache for one installation, created on first use. */
   #privateKeyFor(
@@ -408,50 +417,30 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
     const callStartedAt = Date.now();
-    // The policy loader enforces these too; a stub caller can skip it, so the object repeats them.
+    // The policy loader enforces these too, and the object repeats them through the same canonical
+    // validator the loader uses.
+    const expectedIdentityKind =
+      caller.identity === 'github'
+        ? 'github-oidc'
+        : caller.identity === 'vercel'
+          ? 'vercel-oidc'
+          : 'gcp-oidc';
+    if (bundledPolicy.identity.kind !== expectedIdentityKind) {
+      return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
     if (caller.run === null && grant.maxPerRun !== undefined) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
-    const isKwfPublisherGrant =
-      caller.identity === 'gcp' &&
-      caller.workload === KWF_PUBLISHER_WORKLOAD &&
-      grant.installation === 'kwf-publisher';
-    const isKwfDepsBumpGrant =
-      caller.identity === 'github' &&
-      caller.workload === KWF_DEPS_BUMP_WORKLOAD &&
-      grant.installation === 'kwf-publisher';
-    if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
-      return { status: 'denied', reason: 'request_exceeds_grant' };
-    }
-    const isKilocodeReleaseCommitterGrant =
-      caller.identity === 'github' &&
-      caller.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
-      grant.installation === 'kilo-release-committer';
-    if (grant.installation === 'kilo-release-committer') {
-      const invalidRepo = [grant.repositories, asked].some(repos =>
-        repos.some(repo => repo !== KILOCODE_RELEASE_COMMITTER_REPOSITORY)
-      );
-      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-        Object.keys(grantPermissions).some(name => name !== 'contents')
-      );
-      if (!isKilocodeReleaseCommitterGrant || invalidRepo || invalidPerm) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    }
-    if (grant.installation === 'kilo-env-sync') {
-      const invalidRepoCount = grant.repositories.length !== 1 || asked.length !== 1;
-      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-        Object.keys(grantPermissions).some(name => name !== 'actions_variables')
-      );
-      if (caller.identity !== 'github' || invalidRepoCount || invalidPerm) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    }
-    const isKwfGhRunnerGrant =
-      caller.identity === 'gcp' &&
-      caller.workload === KWF_GH_RUNNER_WORKLOAD &&
-      grant.installation === 'kilo-kwf-gh-runner';
-    if (grant.installation === 'kilo-kwf-gh-runner' && !isKwfGhRunnerGrant) {
+    // Check both the compiled grant and the narrowed request: a narrower request must not hide a
+    // restriction the grant carries, and the request must not exceed what the grant allows.
+    if (
+      githubAppTokenProblems(bundledPolicy, grant).length > 0 ||
+      githubAppTokenProblems(bundledPolicy, {
+        ...grant,
+        repositories: asked,
+        permissions,
+      }).length > 0
+    ) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
     if (caller.identity === 'github') {
@@ -465,90 +454,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         )
       ) {
         return { status: 'denied', reason: 'identity_rejected' };
-      }
-      if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-      if (isKwfDepsBumpGrant) {
-        const invalidRepo = [grant.repositories, asked].some(repos =>
-          repos.some(repo => repo !== KWF_DEPS_BUMP_REPOSITORY)
-        );
-        const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-          Object.keys(grantPermissions).some(
-            name => name !== 'contents' && name !== 'pull_requests'
-          )
-        );
-        if (
-          invalidRepo ||
-          invalidPerm ||
-          grant.maxPerRun !== undefined ||
-          grant.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING
-        ) {
-          return { status: 'denied', reason: 'request_exceeds_grant' };
-        }
-      }
-    } else if (isKwfPublisherGrant) {
-      const exceedsPublisherCap = [grant.permissions, permissions].some(grantPermissions =>
-        Object.entries(grantPermissions).some(([name, level]) => {
-          const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
-          return cap === undefined || (level === 'write' && cap !== 'write');
-        })
-      );
-      const workflowsWriteDisallowedRepo =
-        [grant.permissions, permissions].some(
-          grantPermissions => grantPermissions.workflows === 'write'
-        ) &&
-        [grant.repositories, asked].some(repos =>
-          repos.some(repo => !KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repo))
-        );
-      // The raised ceiling holds only for the exact pinned identity, as for the readonly fleet.
-      const maxPerHourCeiling = isPinnedKwfPublisherIdentity(bundledPolicy)
-        ? KWF_PUBLISHER_MAX_PER_HOUR_CEILING
-        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
-      if (
-        grant.maxPerHour > maxPerHourCeiling ||
-        exceedsPublisherCap ||
-        workflowsWriteDisallowedRepo
-      ) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    } else if (isKwfGhRunnerGrant) {
-      const invalidIdentity =
-        bundledPolicy.environments.length !== 1 ||
-        bundledPolicy.environments[0] !== 'production' ||
-        !isPinnedKwfGhRunnerIdentity(bundledPolicy);
-      const invalidRepo =
-        grant.repositories.length !== 1 ||
-        grant.repositories[0] !== KWF_GH_RUNNER_REPOSITORY ||
-        asked.length !== 1 ||
-        asked[0] !== KWF_GH_RUNNER_REPOSITORY;
-      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-        Object.keys(grantPermissions).some(
-          name => !KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name)
-        )
-      );
-      if (
-        invalidIdentity ||
-        invalidRepo ||
-        invalidPerm ||
-        grant.maxPerHour > KWF_GH_RUNNER_MAX_PER_HOUR_CEILING
-      ) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    } else {
-      // Each list on its own: a narrower request must not hide a write the grant carries.
-      const holdsWrite = [grant.permissions, permissions].some(grantPermissions =>
-        Object.values(grantPermissions).some(level => level !== 'read')
-      );
-      const isKwfReadonlyFleetGrant =
-        caller.identity === 'gcp' &&
-        grant.installation === 'kwf-readonly' &&
-        isPinnedKwfReadonlyFleetIdentity(bundledPolicy);
-      const maxPerHourCeiling = isKwfReadonlyFleetGrant
-        ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
-        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
-      if (grant.maxPerHour > maxPerHourCeiling || holdsWrite) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }
     const deadline = Math.min(input.requestedAt, callStartedAt) + GITHUB_APP_TOKEN_MINT_BUDGET_MS;
@@ -803,19 +708,52 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       const sealed: SealedPayload = await sealJson(await this.#tokenSealKey(), {
         token: created.token.token,
       });
-      const revocation: SealedRevocation = {
-        sealed,
-        workload: caller.workload,
-        policyIdentityDigest: currentPolicyIdentityDigest,
-        installation: grant.installation,
-        repositories: created.token.repositories,
-        permissions: created.token.permissions,
-        expiresAt: created.token.expiresAt,
-      };
-      this.ctx.storage.kv.put(`${TOKEN_REVOKE_PREFIX}${slot}`, revocation);
-      const checkAt = Date.now() + TOKEN_REVOKE_CHECK_MS;
-      if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
-        this.#nextRevokeCheckAt = checkAt;
+      this.#db
+        .update(schema.githubAppToken)
+        .set({
+          state: 'minted',
+          repositories: JSON.stringify(created.token.repositories),
+          permissions: JSON.stringify(created.token.permissions),
+          expiresAt: created.token.expiresAt,
+          policyIdentityDigest: currentPolicyIdentityDigest,
+          sealedToken: JSON.stringify(sealed),
+        })
+        .where(eq(schema.githubAppToken.slot, slot))
+        .run();
+      this.#revokeSweepGeneration += 1;
+      const memo = this.#revokeSweepMemo;
+      let memoMatches = false;
+      if (memo !== null) {
+        const index =
+          (this.constructor as typeof GithubAppTokenDO).policyIndexOverride ?? policyIndex;
+        try {
+          if (
+            memo.index === index &&
+            memo.fingerprint === (await index.hash(this.#config.environment)) &&
+            // A concurrent alarm or mint may have replaced or cleared the memo while hashing.
+            this.#revokeSweepMemo === memo
+          ) {
+            const earliest =
+              memo.earliestExpiresAt === null
+                ? created.token.expiresAt
+                : Math.min(memo.earliestExpiresAt, created.token.expiresAt);
+            memo.earliestExpiresAt = earliest;
+            const checkAt = Math.min(Date.now() + TOKEN_REVOKE_CHECK_MS, earliest);
+            if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
+              this.#nextRevokeCheckAt = checkAt;
+            }
+            memoMatches = true;
+          }
+        } catch {
+          memoMatches = false;
+        }
+      }
+      if (!memoMatches) {
+        if (this.#revokeSweepMemo === memo) this.#revokeSweepMemo = null;
+        const checkAt = Date.now() + TOKEN_REVOKE_CHECK_MS;
+        if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
+          this.#nextRevokeCheckAt = checkAt;
+        }
       }
     } catch (error) {
       // Fail closed when revocation material cannot be persisted: revoke the live token, mark the
@@ -836,11 +774,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
-    this.#db
-      .update(schema.githubAppToken)
-      .set({ state: 'minted', expiresAt: created.token.expiresAt })
-      .where(eq(schema.githubAppToken.slot, slot))
-      .run();
     return {
       status: 'minted',
       token: created.token.token,
@@ -852,7 +785,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   #failSlot(slot: number, deadline: number): void {
     this.#db
       .update(schema.githubAppToken)
-      .set({ state: 'failed', expiresAt: deadline })
+      .set({ state: 'failed', expiresAt: deadline, sealedToken: null })
       .where(eq(schema.githubAppToken.slot, slot))
       .run();
   }
@@ -1189,13 +1122,27 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (backoff !== null && now < backoff.until) return backoff.until;
     let nextCheck: number | null = null;
     const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
-    // `kv.list` alone stops at its default page (1000 entries): page with an explicit limit
-    // and `startAfter` cursor until a short page ends the scan, so a token sealed past the
-    // first page is still revalidated and revoked. One alarm scans at most
-    // `MAX_REVOKE_PAGES_PER_ALARM` pages and attempts at most `MAX_REVOKES_PER_ALARM`
-    // revocations; past either budget the cursor is persisted before awaiting the batch and
-    // the alarm returns promptly, so prune and reschedule still run, and the next alarm resumes.
-    let startAfter: string | undefined = this.ctx.storage.kv.get<string>(TOKEN_REVOKE_CURSOR_KEY);
+    const fingerprint = await index.hash(this.#config.environment);
+    const persistedCursor = this.ctx.storage.kv.get<string>(TOKEN_REVOKE_CURSOR_KEY);
+    const memo = this.#revokeSweepMemo;
+    if (
+      memo !== null &&
+      persistedCursor === undefined &&
+      memo.index === index &&
+      memo.fingerprint === fingerprint &&
+      (memo.earliestExpiresAt === null || now < memo.earliestExpiresAt)
+    ) {
+      if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
+      // Keep the persisted alarm within one check interval even while the memo is valid, so a
+      // cold start after a policy deployment still revalidates promptly instead of sleeping
+      // until the earliest token expires.
+      return memo.earliestExpiresAt === null
+        ? null
+        : Math.min(now + TOKEN_REVOKE_CHECK_MS, memo.earliestExpiresAt);
+    }
+    this.#revokeSweepMemo = null;
+    const sweepGeneration = this.#revokeSweepGeneration;
+    const resumedFromCursor = persistedCursor !== undefined;
     const identityDigests = new Map<string, Promise<string>>();
     const digestFor = (workload: string, policy: Policy): Promise<string> => {
       let digest = identityDigests.get(workload);
@@ -1205,20 +1152,170 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       }
       return digest;
     };
+    const covered = async (
+      workload: string,
+      policyIdentityDigest: string | undefined,
+      installation: string,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ): Promise<boolean> => {
+      const policy = index.get(this.#config.environment, workload);
+      // Fail closed for pre-deploy rows or entries sealed without `policyIdentityDigest`:
+      // a missing digest cannot prove the token was minted under the current identity, so
+      // the first post-deploy sweep revokes it (bounded cost: one re-mint per workload).
+      const identityMatches =
+        policy !== null &&
+        policyIdentityDigest !== undefined &&
+        policyIdentityDigest === (await digestFor(workload, policy));
+      const grants = policy === null ? [] : githubAppTokenGrants(policy);
+      return (
+        identityMatches &&
+        selectGithubAppTokenGrant(
+          grants.filter(grant => grant.installation === installation),
+          { repositories, permissions },
+          true
+        ) !== null
+      );
+    };
+    const clearSqlSealedToken = (slot: number): void => {
+      this.#db
+        .update(schema.githubAppToken)
+        .set({ sealedToken: null })
+        .where(eq(schema.githubAppToken.slot, slot))
+        .run();
+    };
+    // Canonical revoked metadata lives on `github_app_token`; legacy `github-token-revoke:*`
+    // KV sidecars from before the deploy are scanned within the same shared budgets.
     let pages = 0;
     let hitBudget = false;
-    const due: Array<{ key: string; entry: SealedRevocation }> = [];
+    let failedRevocations = 0;
+    let earliestRemaining: number | null = null;
+    let lastCursor: string | undefined;
+    const due: DueRevocation[] = [];
+    let phase: 'sql' | 'kv' =
+      persistedCursor !== undefined && !persistedCursor.startsWith(SQL_CURSOR_PREFIX)
+        ? 'kv'
+        : 'sql';
+    let sqlAfter = persistedCursor?.startsWith(SQL_CURSOR_PREFIX)
+      ? Number(persistedCursor.slice(SQL_CURSOR_PREFIX.length))
+      : 0;
+    let kvAfter: string | undefined = phase === 'kv' ? persistedCursor : undefined;
     scan: for (;;) {
+      if (phase === 'sql') {
+        const rows = this.#db
+          .select({
+            slot: schema.githubAppToken.slot,
+            workload: schema.githubAppToken.workload,
+            policyIdentityDigest: schema.githubAppToken.policyIdentityDigest,
+            installation: schema.githubAppToken.installation,
+            repositories: schema.githubAppToken.repositories,
+            permissions: schema.githubAppToken.permissions,
+            expiresAt: schema.githubAppToken.expiresAt,
+            sealedToken: schema.githubAppToken.sealedToken,
+          })
+          .from(schema.githubAppToken)
+          .where(
+            and(
+              isNotNull(schema.githubAppToken.sealedToken),
+              gt(schema.githubAppToken.slot, sqlAfter)
+            )
+          )
+          .orderBy(asc(schema.githubAppToken.slot))
+          .limit(1000)
+          .all();
+        if (rows.length > 0) pages += 1;
+        let scanned = 0;
+        for (const row of rows) {
+          scanned += 1;
+          sqlAfter = row.slot;
+          lastCursor = `${SQL_CURSOR_PREFIX}${row.slot}`;
+          const sealedParsed = SealedPayloadSchema.safeParse(
+            (() => {
+              try {
+                return JSON.parse(row.sealedToken ?? '') as unknown;
+              } catch {
+                return null;
+              }
+            })()
+          );
+          if (!sealedParsed.success) {
+            clearSqlSealedToken(row.slot);
+            continue;
+          }
+          if (row.expiresAt <= now) {
+            clearSqlSealedToken(row.slot);
+            continue;
+          }
+          nextCheck =
+            nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, row.expiresAt);
+          let repositories: string[] = [];
+          let permissions: Record<string, 'read' | 'write'> = {};
+          let metadataValid = true;
+          try {
+            repositories = RepositoriesSchema.parse(JSON.parse(row.repositories));
+            permissions = PermissionsSchema.parse(JSON.parse(row.permissions));
+          } catch {
+            metadataValid = false;
+          }
+          const isCovered =
+            metadataValid &&
+            (await covered(
+              row.workload,
+              row.policyIdentityDigest ?? undefined,
+              row.installation,
+              repositories,
+              permissions
+            ));
+          if (isCovered) {
+            earliestRemaining =
+              earliestRemaining === null
+                ? row.expiresAt
+                : Math.min(earliestRemaining, row.expiresAt);
+            continue;
+          }
+          due.push({
+            source: 'sql',
+            slot: row.slot,
+            workload: row.workload,
+            sealed: sealedParsed.data,
+          });
+          if (due.length >= MAX_REVOKES_PER_ALARM) {
+            hitBudget = true;
+            break scan;
+          }
+        }
+        if (scanned < 1000) {
+          phase = 'kv';
+          kvAfter = undefined;
+          if (pages >= MAX_REVOKE_PAGES_PER_ALARM) {
+            const hasLegacy =
+              [...this.ctx.storage.kv.list({ prefix: TOKEN_REVOKE_PREFIX, limit: 1 })].length > 0;
+            if (hasLegacy) {
+              hitBudget = true;
+              lastCursor = `${SQL_CURSOR_PREFIX}${sqlAfter}`;
+              break;
+            }
+            break;
+          }
+          continue;
+        }
+        if (pages >= MAX_REVOKE_PAGES_PER_ALARM) {
+          hitBudget = true;
+          break;
+        }
+        continue;
+      }
       pages += 1;
       const stored = this.ctx.storage.kv.list<unknown>({
         prefix: TOKEN_REVOKE_PREFIX,
         limit: 1000,
-        ...(startAfter === undefined ? {} : { startAfter }),
+        ...(kvAfter === undefined ? {} : { startAfter: kvAfter }),
       });
       let scanned = 0;
       for (const [key, value] of stored) {
         scanned += 1;
-        startAfter = key;
+        kvAfter = key;
+        lastCursor = key;
         const parsed = SealedRevocationSchema.safeParse(value);
         if (!parsed.success) {
           this.ctx.storage.kv.delete(key);
@@ -1231,24 +1328,22 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         }
         nextCheck =
           nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
-        const policy = index.get(this.#config.environment, entry.workload);
-        // Fail closed for pre-deploy entries sealed before `policyIdentityDigest` existed:
-        // a missing digest cannot prove the token was minted under the current identity, so
-        // the first post-deploy sweep revokes it (bounded cost: one re-mint per workload).
-        const identityMatches =
-          policy !== null &&
-          entry.policyIdentityDigest !== undefined &&
-          entry.policyIdentityDigest === (await digestFor(entry.workload, policy));
-        const grants = policy === null ? [] : githubAppTokenGrants(policy);
-        const covered =
-          identityMatches &&
-          selectGithubAppTokenGrant(
-            grants.filter(grant => grant.installation === entry.installation),
-            { repositories: entry.repositories, permissions: entry.permissions },
-            true
-          ) !== null;
-        if (covered) continue;
-        due.push({ key, entry });
+        if (
+          await covered(
+            entry.workload,
+            entry.policyIdentityDigest,
+            entry.installation,
+            entry.repositories,
+            entry.permissions
+          )
+        ) {
+          earliestRemaining =
+            earliestRemaining === null
+              ? entry.expiresAt
+              : Math.min(earliestRemaining, entry.expiresAt);
+          continue;
+        }
+        due.push({ source: 'kv', key, entry });
         if (due.length >= MAX_REVOKES_PER_ALARM) {
           hitBudget = true;
           break scan;
@@ -1260,8 +1355,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         break;
       }
     }
-    if (hitBudget && startAfter !== undefined) {
-      this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, startAfter);
+    if (hitBudget && lastCursor !== undefined) {
+      this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, lastCursor);
     }
     let rateLimited = false;
     let transientFailures = 0;
@@ -1271,36 +1366,40 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       // than aborting cursor persistence, pruning, and rescheduling.
       const sealKey = this.#tokenSealKey();
       await Promise.all(
-        due.map(async ({ key, entry }) => {
+        due.map(async item => {
+          const workload = item.source === 'sql' ? item.workload : item.entry.workload;
+          const sealed = item.source === 'sql' ? item.sealed : item.entry.sealed;
           let outcome: GithubTokenRevocation | null = null;
           try {
             const opened = z
               .strictObject({ token: z.string().min(1) })
-              .safeParse(await openJson(await sealKey, entry.sealed));
+              .safeParse(await openJson(await sealKey, sealed));
             if (opened.success) {
               outcome = await this.#github.revokeInstallationTokenWithOutcome(opened.data.token);
             }
           } catch (error) {
             console.error('sts: github app token grant-withdrawn revocation failed', {
-              workload: entry.workload,
+              workload,
               reason: errorName(error),
             });
           }
           if (outcome === null) {
+            failedRevocations += 1;
             console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
-              workload: entry.workload,
+              workload,
               revoked: false,
             });
             return;
           }
           if (outcome.status === 'revoked' || outcome.status === 'already_revoked') {
             console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
-              workload: entry.workload,
+              workload,
               revoked: true,
               ...(outcome.status === 'already_revoked' ? { alreadyRevoked: true } : {}),
             });
-            // Both confirm the token is no longer accepted: delete the sealed material once.
-            this.ctx.storage.kv.delete(key);
+            // Both confirm the token is no longer accepted: clear the sealed material once.
+            if (item.source === 'sql') clearSqlSealedToken(item.slot);
+            else this.ctx.storage.kv.delete(item.key);
             return;
           }
           const rateLimit =
@@ -1315,8 +1414,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             outcome.cause === 'relay_refused' ||
             (outcome.httpStatus !== null && outcome.httpStatus >= 500);
           if (transient) transientFailures += 1;
+          failedRevocations += 1;
           console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
-            workload: entry.workload,
+            workload,
             revoked: false,
             httpStatus: outcome.httpStatus,
             cause: outcome.cause,
@@ -1343,11 +1443,26 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       } satisfies RevocationBackoff);
       // Retry the failed batch first once the backoff clears instead of resuming past it.
       this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+      this.#revokeSweepMemo = null;
       return until;
     }
     if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
-    if (hitBudget) return now + 1_000;
+    if (hitBudget) {
+      this.#revokeSweepMemo = null;
+      return now + 1_000;
+    }
     this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+    const clean =
+      !resumedFromCursor &&
+      failedRevocations === 0 &&
+      this.#revokeSweepGeneration === sweepGeneration;
+    if (clean) {
+      this.#revokeSweepMemo = { index, fingerprint, earliestExpiresAt: earliestRemaining };
+      return earliestRemaining === null
+        ? null
+        : Math.min(now + TOKEN_REVOKE_CHECK_MS, earliestRemaining);
+    }
+    this.#revokeSweepMemo = null;
     return nextCheck;
   }
 
@@ -1372,9 +1487,16 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         });
       }
       this.#nextRevokeCheckAt = await this.#revokeWithdrawnTokens(now);
+      // A sealed token still within GitHub's lifetime keeps its row even past the hourly window;
+      // only rows with no revocation material left are pruned.
       this.#db
         .delete(schema.githubAppToken)
-        .where(lt(schema.githubAppToken.createdAt, now - GITHUB_APP_TOKEN_ROW_RETENTION_MS))
+        .where(
+          and(
+            lt(schema.githubAppToken.createdAt, now - GITHUB_APP_TOKEN_ROW_RETENTION_MS),
+            isNull(schema.githubAppToken.sealedToken)
+          )
+        )
         .run();
       this.#audit.pruneIfDue(now);
       try {
@@ -1408,24 +1530,33 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     const oldest = this.#db
       .select({ createdAt: schema.githubAppToken.createdAt })
       .from(schema.githubAppToken)
+      .where(isNull(schema.githubAppToken.sealedToken))
       .orderBy(asc(schema.githubAppToken.createdAt))
       .limit(1)
       .get();
-    if (
-      this.#nextRevokeCheckAt === null &&
-      [...this.ctx.storage.kv.list({ prefix: TOKEN_REVOKE_PREFIX, limit: 1 })].length > 0
-    ) {
-      // A cold instance with sealed tokens from an earlier one still owes their revalidation:
-      // keep an active backoff, resume an interrupted sweep promptly, else check periodically.
-      const storedBackoff = RevocationBackoffSchema.safeParse(
-        this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY)
-      );
-      if (storedBackoff.success && storedBackoff.data.until > now) {
-        this.#nextRevokeCheckAt = storedBackoff.data.until;
-      } else if (this.ctx.storage.kv.get(TOKEN_REVOKE_CURSOR_KEY) !== undefined) {
-        this.#nextRevokeCheckAt = now + 1_000;
-      } else {
-        this.#nextRevokeCheckAt = now + TOKEN_REVOKE_CHECK_MS;
+    if (this.#nextRevokeCheckAt === null) {
+      const hasSealedSql =
+        this.#db
+          .select({ slot: schema.githubAppToken.slot })
+          .from(schema.githubAppToken)
+          .where(isNotNull(schema.githubAppToken.sealedToken))
+          .limit(1)
+          .get() !== undefined;
+      const hasLegacySealed =
+        [...this.ctx.storage.kv.list({ prefix: TOKEN_REVOKE_PREFIX, limit: 1 })].length > 0;
+      if (hasSealedSql || hasLegacySealed) {
+        // A cold instance with sealed tokens from an earlier one still owes their revalidation:
+        // keep an active backoff, resume an interrupted sweep promptly, else check periodically.
+        const storedBackoff = RevocationBackoffSchema.safeParse(
+          this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY)
+        );
+        if (storedBackoff.success && storedBackoff.data.until > now) {
+          this.#nextRevokeCheckAt = storedBackoff.data.until;
+        } else if (this.ctx.storage.kv.get(TOKEN_REVOKE_CURSOR_KEY) !== undefined) {
+          this.#nextRevokeCheckAt = now + 1_000;
+        } else {
+          this.#nextRevokeCheckAt = now + TOKEN_REVOKE_CHECK_MS;
+        }
       }
     }
     const candidates = [

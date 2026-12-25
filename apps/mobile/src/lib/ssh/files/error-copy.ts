@@ -7,7 +7,11 @@ type FileErrorKey =
   | 'ssh.files.errors.permission'
   | 'ssh.files.errors.notFound'
   | 'ssh.files.errors.local'
-  | 'ssh.files.errors.cancelled';
+  | 'ssh.files.errors.cancelled'
+  | 'modelChat.catalog.fit.tooLarge';
+
+/** The code of a preview that was stopped because the file passes the preview limit. */
+export const PREVIEW_TOO_LARGE = 'TooLarge';
 
 /**
  * A transfer failure, in the person's words. The core names the category; the
@@ -22,6 +26,8 @@ const ERROR_KEY = new Map<string, FileErrorKey>([
   ['NotFound', 'ssh.files.errors.notFound'],
   ['LocalIo', 'ssh.files.errors.local'],
   ['Cancelled', 'ssh.files.errors.cancelled'],
+  // The catalogs have one plain "Too large", and it says what happened here.
+  [PREVIEW_TOO_LARGE, 'modelChat.catalog.fit.tooLarge'],
 ]);
 
 export function transferErrorMessage(t: TFunction, code: string | null): string {

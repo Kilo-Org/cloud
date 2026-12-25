@@ -27,19 +27,19 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: cloud-workers-deploy
     permissionGroups:
-      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
-      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
-      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
-      - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
-      - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
-      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
-      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
+      - workersScriptsWrite
+      - workersContainersWrite
+      - workersRoutesWrite
+      - zoneRead
+      - queuesWrite
+      - d1Write
+      - workersR2StorageWrite
     # Only the zones of the committed production route and custom-domain configs.
     zones:
-      - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
-      - '3edc43fcb932d0f7678af035a2dc1faf' # kiloclaw.ai
-      - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
-      - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
+      - kiloapps.io
+      - kiloclaw.ai
+      - kilosessions.ai
+      - kilousercontent.com
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
     # the manual single-Worker dispatch, and the pinned-version path (o11y inherits its Pipelines
     # bindings via scripts/ci/inherit-secret-bindings.mjs). sts, uts, uts-feed, audit-relay,
@@ -122,156 +122,156 @@ dynamic:
     # Each script keeps only the groups and zones its production wrangler.jsonc needs.
     permissionGroupsByScript:
       auto-routing:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       auto-routing-benchmark:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - bdbcd690c763475a985e8641dddc09f7
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
-        - 09b2857d1c31407795e75e3fed8617a1
+        - workersScriptsWrite
+        - workersContainersWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+        - d1Write
       cloudflare-gmail-push:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
-      cloudflare-scim-sync: [e086da7e2179491d91ee5f35b3ca210a]
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      cloudflare-scim-sync: [workersScriptsWrite]
       cloudflare-security-sync:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
       cloudflare-webhook-agent-ingest:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
-      container-usage-meter: [e086da7e2179491d91ee5f35b3ca210a]
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      container-usage-meter: [workersScriptsWrite]
       event-service:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       git-token-service:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       kilo-ai-attribution:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       kilo-chat:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - bf7481a1826f439697cb59a20b22293e
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - workersR2StorageWrite
       kilo-code-review-worker:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       kilo-mcp:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       kiloclaw:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
       kiloclaw-billing:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 366f57075ffc42689627bcf8242a1b6d
+        - workersScriptsWrite
+        - queuesWrite
       kiloclaw-inbound-email:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 366f57075ffc42689627bcf8242a1b6d
+        - workersScriptsWrite
+        - queuesWrite
       latency-ingest:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       model-eval-ingest:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-      models-health-check: [e086da7e2179491d91ee5f35b3ca210a]
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      models-health-check: [workersScriptsWrite]
       notifications:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
       nteract-pages-outputs:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       o11y:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
       pages:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 09b2857d1c31407795e75e3fed8617a1
-        - bf7481a1826f439697cb59a20b22293e
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - d1Write
+        - workersR2StorageWrite
       pages-dev:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 09b2857d1c31407795e75e3fed8617a1
-        - bf7481a1826f439697cb59a20b22293e
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - d1Write
+        - workersR2StorageWrite
       security-auto-analysis:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
       session-ingest:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
-        - bf7481a1826f439697cb59a20b22293e
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+        - workersR2StorageWrite
       session-sync:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - bf7481a1826f439697cb59a20b22293e
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - workersR2StorageWrite
       usage-ingest:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
       user-data-export:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
-        - 366f57075ffc42689627bcf8242a1b6d
-        - bf7481a1826f439697cb59a20b22293e
-      web-health-check: [e086da7e2179491d91ee5f35b3ca210a]
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+        - workersR2StorageWrite
+      web-health-check: [workersScriptsWrite]
     zonesByScript:
-      auto-routing: [9f7103cbcadbe93a052c120f231e8507]
-      auto-routing-benchmark: [9f7103cbcadbe93a052c120f231e8507]
-      cloudflare-gmail-push: [9f7103cbcadbe93a052c120f231e8507]
-      cloudflare-security-sync: [947a49e543b03ac79e48ac4d37159165]
-      cloudflare-webhook-agent-ingest: [947a49e543b03ac79e48ac4d37159165]
-      event-service: [9f7103cbcadbe93a052c120f231e8507]
-      git-token-service: [947a49e543b03ac79e48ac4d37159165]
-      kilo-ai-attribution: [9f7103cbcadbe93a052c120f231e8507]
-      kilo-chat: [9f7103cbcadbe93a052c120f231e8507]
-      kilo-code-review-worker: [9f7103cbcadbe93a052c120f231e8507]
-      kilo-mcp: [9f7103cbcadbe93a052c120f231e8507]
-      kiloclaw: [3edc43fcb932d0f7678af035a2dc1faf, 947a49e543b03ac79e48ac4d37159165]
-      latency-ingest: [9f7103cbcadbe93a052c120f231e8507]
-      model-eval-ingest: [9f7103cbcadbe93a052c120f231e8507]
-      notifications: [9f7103cbcadbe93a052c120f231e8507]
-      nteract-pages-outputs: [c37507f74abf24160449831e998a03cc]
-      o11y: [9f7103cbcadbe93a052c120f231e8507]
-      pages: [9f7103cbcadbe93a052c120f231e8507]
-      pages-dev: [9f7103cbcadbe93a052c120f231e8507]
-      security-auto-analysis: [947a49e543b03ac79e48ac4d37159165]
-      session-ingest: [947a49e543b03ac79e48ac4d37159165]
-      session-sync: [9f7103cbcadbe93a052c120f231e8507]
-      usage-ingest: [9f7103cbcadbe93a052c120f231e8507]
-      user-data-export: [947a49e543b03ac79e48ac4d37159165]
+      auto-routing: [kiloapps.io]
+      auto-routing-benchmark: [kiloapps.io]
+      cloudflare-gmail-push: [kiloapps.io]
+      cloudflare-security-sync: [kilosessions.ai]
+      cloudflare-webhook-agent-ingest: [kilosessions.ai]
+      event-service: [kiloapps.io]
+      git-token-service: [kilosessions.ai]
+      kilo-ai-attribution: [kiloapps.io]
+      kilo-chat: [kiloapps.io]
+      kilo-code-review-worker: [kiloapps.io]
+      kilo-mcp: [kiloapps.io]
+      kiloclaw: [kiloclaw.ai, kilosessions.ai]
+      latency-ingest: [kiloapps.io]
+      model-eval-ingest: [kiloapps.io]
+      notifications: [kiloapps.io]
+      nteract-pages-outputs: [kilousercontent.com]
+      o11y: [kiloapps.io]
+      pages: [kiloapps.io]
+      pages-dev: [kiloapps.io]
+      security-auto-analysis: [kilosessions.ai]
+      session-ingest: [kilosessions.ai]
+      session-sync: [kiloapps.io]
+      usage-ingest: [kiloapps.io]
+      user-data-export: [kilosessions.ai]
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
       - '*.kiloclaw.ai/*'

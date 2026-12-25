@@ -25,12 +25,6 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { UsageTableBase, type UsageTableColumn } from '@/components/usage/UsageTableBase';
 import { UsageWarning } from '@/components/usage/UsageWarning';
 import { SetPageTitle } from '@/components/SetPageTitle';
-import {
-  formatIsoDateString_UsaDateOnlyFormat,
-  formatIsoDateTime_UsaDateHourFormat,
-  formatIsoHourString_UsaHourFormat,
-  formatLargeNumber,
-} from '@/lib/utils';
 import { Download } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Organization } from '@kilocode/db/schema';
@@ -39,6 +33,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
+import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import { SummarySection } from './SummarySection';
 import { PrimaryChart } from './PrimaryChart';
 import { BreakdownPieChart } from './BreakdownPieChart';
@@ -59,6 +54,7 @@ import {
   USAGE_BREAKDOWN_LIMITS,
   USAGE_TABLE_DISPLAY_ROWS,
   USAGE_TABLE_EXPORT_ROWS,
+  filterKeyForDimension,
 } from './usage-query-inputs';
 import { cappedTotalFor } from './breakdown-total';
 import { UsagePanelError } from './UsagePanelError';
@@ -80,7 +76,6 @@ import {
   useUsageTable,
   useUsageTimeseries,
   type UsageCoverage,
-  type UsageFilters,
   type ViewAs,
 } from './hooks';
 import {
@@ -91,14 +86,16 @@ import {
 import {
   DIMENSION_LABELS,
   PERIOD_LABELS,
+  USAGE_DIMENSIONS,
   type AccountFilter,
   type CostSource,
   type Dimension,
   type FilterDirection,
   type PeriodOption,
 } from './types';
-import { formatDollarsFromMicrodollars, humanize } from './format';
+import { humanize } from './format';
 import { exportUsageTableToCsv } from './csvExport';
+import { buildUsageTableColumnSpecs } from './table-columns';
 import { FeatureAdoptionView } from './FeatureAdoptionView';
 import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageViewNavigation';
@@ -361,6 +358,11 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       : isOrgAdmin && (scopeListPending || validOrgScopeValues.has(orgScope))
         ? orgScope
         : ORG_SCOPE_SELF;
+  useEffect(() => {
+    if (isOrgContext && !scopeListPending && resolvedOrgScope !== orgScope) {
+      setState({ orgScope: resolvedOrgScope });
+    }
+  }, [isOrgContext, scopeListPending, resolvedOrgScope, orgScope, setState]);
   const isAllOrgsScope = isOrgContext && resolvedOrgScope === ORG_SCOPE_ALL_ORGS;
   const isSelfOrgScope = resolvedOrgScope === ORG_SCOPE_SELF;
 
@@ -491,21 +493,11 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const activeFilters = useMemo((): ActiveFilter[] => {
     const list: ActiveFilter[] = [];
-    for (const [dim, dir, vals] of [
-      ['feature', 'include', filters.features],
-      ['feature', 'exclude', filters.excludedFeatures],
-      ['model', 'include', filters.models],
-      ['model', 'exclude', filters.excludedModels],
-      ['mode', 'include', filters.modes],
-      ['mode', 'exclude', filters.excludedModes],
-      ['user', 'include', filters.userIds],
-      ['user', 'exclude', filters.excludedUserIds],
-      ['provider', 'include', filters.providers],
-      ['provider', 'exclude', filters.excludedProviders],
-      ['project', 'include', filters.projects],
-      ['project', 'exclude', filters.excludedProjects],
-    ] as const) {
-      for (const v of vals) list.push({ dimension: dim, direction: dir, value: v });
+    for (const dimension of USAGE_DIMENSIONS) {
+      for (const direction of ['include', 'exclude'] as const) {
+        const values = filters[filterKeyForDimension(dimension, direction)];
+        for (const value of values) list.push({ dimension, direction, value });
+      }
     }
     return list;
   }, [filters]);
@@ -573,6 +565,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
+      if (dim === 'inferenceProvider') return inferenceProviderName(value);
       return value;
     },
     [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
@@ -582,8 +575,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     (dimension: Dimension, direction: FilterDirection, value: string): void => {
       setState({
         filters: (() => {
-          const key = keyFor(dimension, direction);
-          const current = filters[key] as string[];
+          const key = filterKeyForDimension(dimension, direction);
+          const current = filters[key];
           if (current.includes(value)) return filters;
           return { ...filters, [key]: [...current, value] };
         })(),
@@ -596,8 +589,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     (filter: ActiveFilter): void => {
       setState({
         filters: (() => {
-          const key = keyFor(filter.dimension, filter.direction);
-          const current = filters[key] as string[];
+          const key = filterKeyForDimension(filter.dimension, filter.direction);
+          const current = filters[key];
           return { ...filters, [key]: current.filter(v => v !== filter.value) };
         })(),
       });
@@ -607,7 +600,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const toggleFilter = useCallback(
     (dimension: Dimension, value: string): void => {
-      if ((filters[keyFor(dimension, 'include')] as string[]).includes(value)) {
+      if (filters[filterKeyForDimension(dimension, 'include')].includes(value)) {
         removeFilter({ dimension, direction: 'include', value });
       } else {
         addFilter(dimension, 'include', value);
@@ -1279,6 +1272,7 @@ function UsageDetailedReport({
     if (splitByDimension === 'feature') return featureLabelFor;
     if (splitByDimension === 'mode') return modeLabelFor;
     if (splitByDimension === 'project') return projectLabelFor;
+    if (splitByDimension === 'inferenceProvider') return inferenceProviderName;
     return identityLabelFor;
   }, [splitByDimension, userDimensionLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]);
   const tableUserLabelFor = tableGroupBy.includes('user')
@@ -1290,81 +1284,29 @@ function UsageDetailedReport({
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
+      if (dim === 'inferenceProvider') return inferenceProviderName(value);
       return value;
     },
     [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
   );
 
-  const tableColumns: UsageTableColumn[] = useMemo(() => {
-    const renderDatetime = (value: unknown): string => {
-      const v = value as string;
-      if (granularity !== 'hour') return formatIsoDateString_UsaDateOnlyFormat(v);
-      if (period === 'today' || period === 'yesterday') {
-        return formatIsoHourString_UsaHourFormat(v);
-      }
-      return formatIsoDateTime_UsaDateHourFormat(v);
-    };
-    const cols: UsageTableColumn[] = [
-      {
-        key: 'datetime',
-        label:
-          granularity === 'hour'
-            ? 'Hour'
-            : granularity === 'week'
-              ? 'Week'
-              : granularity === 'month'
-                ? 'Month'
-                : 'Date',
-        render: renderDatetime,
-        sortAccessor: row => (row.datetime as string) ?? '',
-      },
-      ...tableGroupBy.map((d): UsageTableColumn => ({
-        key: `dim_${d}`,
-        label: DIMENSION_LABELS[d],
-        render: (_v, row) => {
-          const dims = (row.dimensions as Record<string, string>) ?? {};
-          const rawVal = dims[d];
-          if (rawVal == null || (d !== 'project' && rawVal === '')) return '—';
-          return tableLabelForDimensionValue(d, rawVal);
-        },
-        sortAccessor: row => {
-          const dims = (row.dimensions as Record<string, string>) ?? {};
-          const rawVal = dims[d];
-          if (rawVal == null || (d !== 'project' && rawVal === '')) return '';
-          return tableLabelForDimensionValue(d, rawVal);
-        },
+  const tableColumns: UsageTableColumn[] = useMemo(
+    () =>
+      buildUsageTableColumnSpecs({
+        groupBy: tableGroupBy,
+        granularity,
+        period,
+        costSource,
+        labelForDimensionValue: tableLabelForDimensionValue,
+      }).map(({ key, label, align, render, sortAccessor }): UsageTableColumn => ({
+        key,
+        label,
+        align,
+        render,
+        sortAccessor,
       })),
-      {
-        key: 'costMicrodollars',
-        label: costSource === 'market' ? 'Estimated Market Cost' : 'Cost',
-        align: 'right',
-        render: value => formatDollarsFromMicrodollars(value as number),
-        sortAccessor: row => (row.costMicrodollars as number) ?? 0,
-      },
-      {
-        key: 'requestCount',
-        label: 'Requests',
-        align: 'right',
-        render: value => formatLargeNumber(value as number),
-        sortAccessor: row => (row.requestCount as number) ?? 0,
-      },
-      {
-        key: 'inputTokens',
-        label: 'Input Tokens',
-        align: 'right',
-        render: value => formatLargeNumber(value as number, true),
-        sortAccessor: row => (row.inputTokens as number) ?? 0,
-      },
-      {
-        key: 'outputTokens',
-        label: 'Output Tokens',
-        align: 'right',
-        render: value => formatLargeNumber(value as number, true),
-        sortAccessor: row => (row.outputTokens as number) ?? 0,
-      },
-    ];
-    return cols;
-  }, [granularity, period, tableGroupBy, tableLabelForDimensionValue, costSource]);
+    [granularity, period, tableGroupBy, tableLabelForDimensionValue, costSource]
+  );
 
   const tableRows = useMemo(() => {
     return (tableData?.rows ?? []).slice(0, USAGE_TABLE_DISPLAY_ROWS).map((row, idx) => ({
@@ -1526,7 +1468,7 @@ function UsageDetailedReport({
         splitByLabel={splitByDimension ? DIMENSION_LABELS[splitByDimension] : undefined}
         seriesLabelFor={seriesLabelFor}
         selectedSeries={
-          splitByDimension && (filters[keyFor(splitByDimension, 'include')] as string[])
+          splitByDimension && filters[filterKeyForDimension(splitByDimension, 'include')]
         }
         onToggleSeries={onToggleSeries}
         period={period}
@@ -1661,21 +1603,4 @@ function UsageDetailedReport({
       />
     </>
   );
-}
-
-function keyFor(dimension: Dimension, direction: FilterDirection): keyof UsageFilters {
-  switch (dimension) {
-    case 'feature':
-      return direction === 'include' ? 'features' : 'excludedFeatures';
-    case 'model':
-      return direction === 'include' ? 'models' : 'excludedModels';
-    case 'mode':
-      return direction === 'include' ? 'modes' : 'excludedModes';
-    case 'user':
-      return direction === 'include' ? 'userIds' : 'excludedUserIds';
-    case 'provider':
-      return direction === 'include' ? 'providers' : 'excludedProviders';
-    case 'project':
-      return direction === 'include' ? 'projects' : 'excludedProjects';
-  }
 }

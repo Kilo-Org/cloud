@@ -1,6 +1,7 @@
 import type { IdentityTokenSource, MintRequest } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { DENIED_RECHECK_MS } from '../src/client';
+import type * as ServiceTokenClient from '../src/client';
 import { createHttpServiceTokens } from '../src/http';
 import type { ServiceTokens } from '../src/types';
 import {
@@ -562,6 +563,21 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
     }
   });
 
+  it('derives the refusal-marker lifetime from DENIED_RECHECK_MS', async () => {
+    vi.resetModules();
+    vi.doMock('../src/client', async importOriginal => {
+      const actual = await importOriginal<typeof ServiceTokenClient>();
+      return { ...actual, DENIED_RECHECK_MS: 75_000 };
+    });
+    try {
+      const shared = await import('../src/vercel/shared-token');
+      expect(shared.DEFAULT_SETTINGS.refusedTtlSeconds).toBe(75);
+    } finally {
+      vi.doUnmock('../src/client');
+      vi.resetModules();
+    }
+  });
+
   it('a deployment STS refuses outright exchanges at most once per DENIED_RECHECK_MS across its instances', async () => {
     expect(DEFAULT_SETTINGS.refusedTtlSeconds * 1000).toBe(DENIED_RECHECK_MS);
     const realSetImmediate = globalThis.setImmediate;
@@ -707,7 +723,7 @@ describe('vercelExchange', () => {
       await vercelExchange(
         answering(new Response('{"error":"base.payload.sig"}', { status: 401 })).fetchFn
       )('b', STS, signal)
-    ).toEqual({ kind: 'failed', detail: 'the exchange answered 401' });
+    ).toEqual({ kind: 'failed', detail: 'the exchange answered 401', status: 401 });
     expect(await vercelExchange(answering(Response.json({})).fetchFn)('b', STS, signal)).toEqual({
       kind: 'failed',
       detail: 'the exchange answered no token',
@@ -726,6 +742,7 @@ describe('vercelExchange', () => {
     expect(await vercelExchange(fetchFn)('base', STS, signal)).toEqual({
       kind: 'failed',
       detail: 'the exchange answered 307',
+      status: 307,
     });
     expect(redirects).toEqual(['manual']);
   });

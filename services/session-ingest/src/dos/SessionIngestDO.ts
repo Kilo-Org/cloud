@@ -45,6 +45,12 @@ import {
 } from '../util/db-failure';
 import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
+import {
+  afterIngestOrderCursor,
+  exportMessagePageWhere,
+  ingestOrderCursor,
+  type IngestOrderCursor,
+} from './export-cursor';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
 import type { IngestBatch } from '../types/session-sync';
@@ -119,9 +125,9 @@ import {
   readProvenPersonalDiff,
   readSessionDiff,
   type KiloSdkSessionSnapshotRead,
+  type StoredSessionDiffRead,
 } from './kilo-sdk-materialization';
 import { mayReleaseStagedObject } from './staged-object-release';
-import type { SessionDiffRead } from '@kilocode/session-ingest-contracts';
 import { precedesStatusTransition, resetAttentionStatusOnCliDisconnect } from '../ingest/metadata';
 import {
   BRIEFING_MAX_INLINE_BYTES,
@@ -590,28 +596,7 @@ type IngestLifecycleEvent =
   | { type: 'session_open' }
   | { type: 'session_close'; reason: TerminationReason };
 
-export type IngestOrderCursor = { ingestedAt: number | null; id: number };
-
-export function afterIngestOrderCursor(cursor: IngestOrderCursor) {
-  if (cursor.ingestedAt === null) {
-    return or(
-      and(isNull(ingestItems.ingested_at), gt(ingestItems.id, cursor.id)),
-      isNotNull(ingestItems.ingested_at)
-    );
-  }
-
-  return or(
-    gt(ingestItems.ingested_at, cursor.ingestedAt),
-    and(eq(ingestItems.ingested_at, cursor.ingestedAt), gt(ingestItems.id, cursor.id))
-  );
-}
-
-export function ingestOrderCursor(row: {
-  ingested_at: number | null;
-  id: number;
-}): IngestOrderCursor {
-  return { ingestedAt: row.ingested_at, id: row.id };
-}
+export { afterIngestOrderCursor, ingestOrderCursor, type IngestOrderCursor };
 
 export type CloneItemType = 'session' | 'message' | 'part' | 'session_diff';
 
@@ -2346,7 +2331,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     return readLatestAssistantResult(this.db, this.env.SESSION_INGEST_R2);
   }
 
-  async readSessionDiff(): Promise<SessionDiffRead> {
+  async readSessionDiff(): Promise<StoredSessionDiffRead> {
     if (!this.hasStoredSchema()) return { kind: 'value', files: [] };
     return readSessionDiff(this.db, this.env.SESSION_INGEST_R2);
   }
@@ -2386,11 +2371,11 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
   }
 
-  async readPersonalSessionDiff(): Promise<SessionDiffRead | null> {
+  async readPersonalSessionDiff(): Promise<StoredSessionDiffRead | null> {
     if (!this.hasStoredSchema()) return null;
     if (!this.isPersonalDiffSession()) return null;
     const version = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
-    const pendingResult = (): SessionDiffRead | null =>
+    const pendingResult = (): StoredSessionDiffRead | null =>
       pendingDiffProof(readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt'))
         ? { kind: 'retryable_failure' }
         : null;
@@ -2413,6 +2398,16 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
     if (!this.hasStoredSchema()) return emptySessionExportStream();
     return this.buildSessionExportStream({ upToMessageId });
+  }
+
+  /**
+   * Stream the full stored session for a user-data export, or null when this object has never
+   * stored a session. Unlike `getAllStream`, a missing or uninitialized object is absent rather
+   * than an empty transcript; a stored session with no messages still yields a stream.
+   */
+  async getStoredExportStream(): Promise<ReadableStream<Uint8Array> | null> {
+    if (!this.hasStoredSchema()) return null;
+    return this.buildSessionExportStream({});
   }
 
   /** Include later messages using the same session-info projection as snapshot shares. */
@@ -2522,7 +2517,43 @@ export class SessionIngestDO extends DurableObject<Env> {
         ? undefined
         : lt(ingestItems.ingested_at, options.ingestedBeforeMs);
 
+    let cancelled = false;
+    let activeCancel: (() => void) | null = null;
+    const pending: QueuedExportEntry[] = [];
+    const raceWithCancel = (
+      promise: Promise<SettledExportItem>
+    ): Promise<SettledExportItem | null> => {
+      if (cancelled) return Promise.resolve(null);
+      const { promise: raced, resolve } = Promise.withResolvers<SettledExportItem | null>();
+      const cancelCurrent = () => resolve(null);
+      activeCancel = cancelCurrent;
+      void promise.then(settled => {
+        if (activeCancel === cancelCurrent) {
+          activeCancel = null;
+        }
+        resolve(settled);
+      });
+      return raced;
+    };
+    const drainPendingR2Bodies = () => {
+      while (pending.length > 0) {
+        const leftover = pending.shift();
+        if (leftover && leftover.kind !== 'message_end' && leftover.r2Promise !== null) {
+          void leftover.r2Promise.then(settled => {
+            if (settled.ok) {
+              return cancelResolvedR2Body(settled.value);
+            }
+          });
+        }
+      }
+    };
     return new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+        activeCancel?.();
+        activeCancel = null;
+        drainPendingR2Bodies();
+      },
       async start(controller) {
         try {
           controller.enqueue(encoder.encode('{"info":'));
@@ -2548,112 +2579,183 @@ export class SessionIngestDO extends DurableObject<Env> {
           const CURSOR_BATCH = 10;
           const includePreviousLayout = createPreviousPartLayoutChecker(db);
           controller.enqueue(encoder.encode(',"messages":['));
-          let msgCursor: IngestOrderCursor | undefined;
+
+          const entries = iterateExportEntries(
+            db,
+            CURSOR_BATCH,
+            ingestedBeforeCondition,
+            upToMessageId,
+            includePreviousLayout
+          );
+          let entriesDone = false;
+          let inFlightR2 = 0;
+          let bufferedInlineBytes = 0;
+
           let firstMsg = true;
+          let firstPart = true;
+          let omitCurrentMessage = false;
 
-          while (true) {
-            const msgBatch = db
-              .select({
-                id: ingestItems.id,
-                ingested_at: ingestItems.ingested_at,
-                item_id: ingestItems.item_id,
-                item_data: ingestItems.item_data,
-                item_data_r2_key: ingestItems.item_data_r2_key,
-              })
-              .from(ingestItems)
-              .where(
-                and(
-                  eq(ingestItems.item_type, 'message'),
-                  ingestedBeforeCondition,
-                  msgCursor ? afterIngestOrderCursor(msgCursor) : undefined
-                )
-              )
-              .orderBy(ingestItems.ingested_at, ingestItems.id)
-              .limit(CURSOR_BATCH)
-              .all();
-
-            if (msgBatch.length === 0) break;
-            msgCursor = ingestOrderCursor(msgBatch[msgBatch.length - 1]);
-
-            for (const msgRow of msgBatch) {
+          const fillPrefetchWindow = () => {
+            while (
+              !cancelled &&
+              !entriesDone &&
+              inFlightR2 < EXPORT_R2_PREFETCH_CONCURRENCY &&
+              pending.length < EXPORT_PREFETCH_BUFFER_LIMIT &&
+              (pending.length === 0 || bufferedInlineBytes < EXPORT_PREFETCH_MAX_INLINE_BYTES)
+            ) {
+              const next = entries.next();
+              if (next.done) {
+                entriesDone = true;
+                break;
+              }
+              const entry = next.value;
+              if (entry.kind === 'message_end') {
+                pending.push(entry);
+                continue;
+              }
+              // Once the active message is known to be omitted and no newer message has been
+              // queued yet, skip prefetching its remaining parts altogether.
               if (
-                upToMessageId !== undefined &&
-                !isItemWithinMessageCut(
-                  { itemType: 'message', itemId: msgRow.item_id },
-                  upToMessageId
-                )
+                entry.kind === 'part' &&
+                omitCurrentMessage &&
+                !pending.some(queued => queued.kind === 'message_end')
               ) {
                 continue;
               }
-              const resolvedMsg = await resolveExportItemData(msgRow, r2);
-              if (resolvedMsg === null) {
-                console.error('R2 blob missing during export, omitting message', {
-                  r2Key: msgRow.item_data_r2_key,
+              if (entry.row.item_data_r2_key) {
+                inFlightR2 += 1;
+                pending.push({
+                  kind: entry.kind,
+                  row: entry.row,
+                  inlineBytes: 0,
+                  r2Promise: settleExportItemData(entry.row, r2),
+                });
+              } else {
+                const inlineBytes = entry.row.item_data.length;
+                bufferedInlineBytes += inlineBytes;
+                pending.push({
+                  kind: entry.kind,
+                  row: entry.row,
+                  inlineBytes,
+                  r2Promise: null,
+                });
+              }
+            }
+          };
+
+          fillPrefetchWindow();
+          while (pending.length > 0) {
+            if (cancelled) return;
+            const entry = pending.shift();
+            if (!entry) break;
+            const isR2Entry = entry.kind !== 'message_end' && entry.r2Promise !== null;
+            if (entry.kind !== 'message_end') {
+              bufferedInlineBytes -= entry.inlineBytes;
+            }
+            let entryFailed = false;
+            try {
+              if (entry.kind === 'message_end') {
+                if (!omitCurrentMessage) {
+                  controller.enqueue(encoder.encode(']}'));
+                }
+                omitCurrentMessage = false;
+                continue;
+              }
+
+              // Parts of an omitted message are awaited (preserving the concurrency bound) and
+              // discarded without unwrapping errors so a transient R2 failure on an orphaned part
+              // never fails the whole export.
+              if (entry.kind === 'part' && omitCurrentMessage) {
+                if (entry.r2Promise !== null) {
+                  const raced = await raceWithCancel(entry.r2Promise);
+                  if (raced === null || cancelled) {
+                    void entry.r2Promise.then(settled => {
+                      if (settled.ok) {
+                        return cancelResolvedR2Body(settled.value);
+                      }
+                    });
+                    return;
+                  }
+                  if (raced.ok) {
+                    await cancelResolvedR2Body(raced.value);
+                  }
+                }
+                continue;
+              }
+
+              let resolved: ResolvedExportItem | null;
+              if (entry.r2Promise === null) {
+                resolved = { kind: 'inline', data: entry.row.item_data };
+              } else {
+                const raced = await raceWithCancel(entry.r2Promise);
+                if (raced === null || cancelled) {
+                  void entry.r2Promise.then(settled => {
+                    if (settled.ok) {
+                      return cancelResolvedR2Body(settled.value);
+                    }
+                  });
+                  return;
+                }
+                resolved = unwrapSettledExportItem(raced);
+              }
+
+              if (entry.kind === 'message') {
+                if (resolved === null) {
+                  console.error('R2 blob missing during export, omitting message', {
+                    r2Key: entry.row.item_data_r2_key,
+                  });
+                  omitCurrentMessage = true;
+                  continue;
+                }
+                omitCurrentMessage = false;
+                let streamed = false;
+                try {
+                  if (!firstMsg) controller.enqueue(encoder.encode(','));
+                  firstMsg = false;
+                  controller.enqueue(encoder.encode('{"info":'));
+                  streamed = true;
+                  await enqueueResolvedItemData(controller, resolved, encoder);
+                  controller.enqueue(encoder.encode(',"parts":['));
+                  firstPart = true;
+                } finally {
+                  if (!streamed) {
+                    await cancelResolvedR2Body(resolved);
+                  }
+                }
+                continue;
+              }
+
+              if (resolved === null) {
+                console.error('R2 blob missing during export, omitting part', {
+                  r2Key: entry.row.item_data_r2_key,
                 });
                 continue;
               }
-              if (!firstMsg) controller.enqueue(encoder.encode(','));
-              firstMsg = false;
-
-              controller.enqueue(encoder.encode('{"info":'));
-              await enqueueResolvedItemData(controller, resolvedMsg, encoder);
-
-              // parts for this message: `part/{msgId}/{partId}`, and `{msgId}/{partId}` for rows
-              // in the older layout
-              const msgId = msgRow.item_id.slice('message/'.length);
-              controller.enqueue(encoder.encode(',"parts":['));
-              let firstPart = true;
-
-              for (const partRow of streamMessagePartRows<PartExportRow>({
-                messageId: msgId,
-                order: 'ingest',
-                batchSize: CURSOR_BATCH,
-                includePreviousLayout: includePreviousLayout(msgId),
-                fetchPage: (range, after, limit) =>
-                  db
-                    .select({
-                      id: ingestItems.id,
-                      ingested_at: ingestItems.ingested_at,
-                      item_id: ingestItems.item_id,
-                      item_data: ingestItems.item_data,
-                      item_data_r2_key: ingestItems.item_data_r2_key,
-                    })
-                    .from(ingestItems)
-                    .where(
-                      and(
-                        eq(ingestItems.item_type, 'part'),
-                        gte(ingestItems.item_id, range.start),
-                        lt(ingestItems.item_id, range.end),
-                        ingestedBeforeCondition,
-                        after
-                          ? afterIngestOrderCursor({
-                              ingestedAt: after.ingested_at,
-                              id: after.id,
-                            })
-                          : undefined
-                      )
-                    )
-                    .orderBy(ingestItems.ingested_at, ingestItems.id)
-                    .limit(limit)
-                    .all(),
-              })) {
-                const resolvedPart = await resolveExportItemData(partRow, r2);
-                if (resolvedPart === null) {
-                  console.error('R2 blob missing during export, omitting part', {
-                    r2Key: partRow.item_data_r2_key,
-                  });
-                  continue;
-                }
+              let streamed = false;
+              try {
                 if (!firstPart) controller.enqueue(encoder.encode(','));
                 firstPart = false;
-
-                await enqueueResolvedItemData(controller, resolvedPart, encoder);
+                streamed = true;
+                await enqueueResolvedItemData(controller, resolved, encoder);
+              } finally {
+                if (!streamed) {
+                  await cancelResolvedR2Body(resolved);
+                }
               }
-
-              controller.enqueue(encoder.encode(']}'));
+            } catch (entryError) {
+              entryFailed = true;
+              throw entryError;
+            } finally {
+              if (isR2Entry) {
+                inFlightR2 -= 1;
+              }
+              if (!entryFailed && !cancelled) {
+                fillPrefetchWindow();
+              }
             }
           }
 
+          if (cancelled) return;
           controller.enqueue(encoder.encode(']'));
           controller.enqueue(encoder.encode(',"sessionDiff":'));
           const diffRow =
@@ -2676,7 +2778,11 @@ export class SessionIngestDO extends DurableObject<Env> {
           controller.enqueue(encoder.encode('}'));
           controller.close();
         } catch (err) {
-          controller.error(err);
+          if (!cancelled) {
+            controller.error(err);
+          }
+        } finally {
+          drainPendingR2Bodies();
         }
       },
     });
@@ -3927,9 +4033,134 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 }
 
+const EXPORT_R2_PREFETCH_CONCURRENCY = 6;
+const EXPORT_PREFETCH_BUFFER_LIMIT = 24;
+const EXPORT_PREFETCH_MAX_INLINE_BYTES = 2 * 1024 * 1024;
+
 type ItemDataRef = Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'>;
 
 type ResolvedExportItem = { kind: 'inline'; data: string } | { kind: 'r2'; obj: R2ObjectBody };
+
+type SettledExportItem =
+  | { ok: true; value: ResolvedExportItem | null }
+  | { ok: false; error: unknown };
+
+type RawExportEntry =
+  | { kind: 'message'; row: PartExportRow }
+  | { kind: 'part'; row: PartExportRow }
+  | { kind: 'message_end' };
+
+type QueuedExportEntry =
+  | {
+      kind: 'message';
+      row: PartExportRow;
+      inlineBytes: number;
+      r2Promise: Promise<SettledExportItem> | null;
+    }
+  | {
+      kind: 'part';
+      row: PartExportRow;
+      inlineBytes: number;
+      r2Promise: Promise<SettledExportItem> | null;
+    }
+  | { kind: 'message_end' };
+
+function* iterateExportEntries(
+  db: DrizzleSqliteDODatabase,
+  batchSize: number,
+  ingestedBeforeCondition: ReturnType<typeof lt> | undefined,
+  upToMessageId: string | undefined,
+  includePreviousLayout: (messageId: string) => boolean
+): Generator<RawExportEntry, void, void> {
+  let msgCursor: IngestOrderCursor | undefined;
+
+  while (true) {
+    const msgBatch = db
+      .select({
+        id: ingestItems.id,
+        ingested_at: ingestItems.ingested_at,
+        item_id: ingestItems.item_id,
+        item_data: ingestItems.item_data,
+        item_data_r2_key: ingestItems.item_data_r2_key,
+      })
+      .from(ingestItems)
+      .where(exportMessagePageWhere(ingestedBeforeCondition, msgCursor))
+      .orderBy(ingestItems.ingested_at, ingestItems.id)
+      .limit(batchSize)
+      .all();
+
+    if (msgBatch.length === 0) break;
+    msgCursor = ingestOrderCursor(msgBatch[msgBatch.length - 1]);
+
+    for (const msgRow of msgBatch) {
+      if (
+        upToMessageId !== undefined &&
+        !isItemWithinMessageCut({ itemType: 'message', itemId: msgRow.item_id }, upToMessageId)
+      ) {
+        continue;
+      }
+      yield { kind: 'message', row: msgRow };
+
+      const msgId = msgRow.item_id.slice('message/'.length);
+      for (const partRow of streamMessagePartRows<PartExportRow>({
+        messageId: msgId,
+        order: 'ingest',
+        batchSize,
+        includePreviousLayout: includePreviousLayout(msgId),
+        fetchPage: (range, after, limit) =>
+          db
+            .select({
+              id: ingestItems.id,
+              ingested_at: ingestItems.ingested_at,
+              item_id: ingestItems.item_id,
+              item_data: ingestItems.item_data,
+              item_data_r2_key: ingestItems.item_data_r2_key,
+            })
+            .from(ingestItems)
+            .where(
+              and(
+                eq(ingestItems.item_type, 'part'),
+                gte(ingestItems.item_id, range.start),
+                lt(ingestItems.item_id, range.end),
+                ingestedBeforeCondition,
+                after
+                  ? afterIngestOrderCursor({
+                      ingestedAt: after.ingested_at,
+                      id: after.id,
+                    })
+                  : undefined
+              )
+            )
+            .orderBy(ingestItems.ingested_at, ingestItems.id)
+            .limit(limit)
+            .all(),
+      })) {
+        yield { kind: 'part', row: partRow };
+      }
+
+      yield { kind: 'message_end' };
+    }
+  }
+}
+
+async function settleExportItemData(ref: ItemDataRef, r2: R2Bucket): Promise<SettledExportItem> {
+  try {
+    return { ok: true, value: await resolveExportItemData(ref, r2) };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+function unwrapSettledExportItem(settled: SettledExportItem): ResolvedExportItem | null {
+  if (!settled.ok) throw settled.error;
+  return settled.value;
+}
+
+async function cancelResolvedR2Body(resolved: ResolvedExportItem | null): Promise<void> {
+  if (resolved?.kind === 'r2') {
+    await resolved.obj.body.cancel().catch(() => {});
+  }
+}
 
 async function resolveExportItemData(
   ref: ItemDataRef,

@@ -32,6 +32,11 @@ type FixtureOptions = {
   deployServer?: string;
   deployUnit?: string;
   deployCaddyfile?: string;
+  config?: {
+    publicOrigin: string;
+    loopbackHost: string;
+    loopbackPort: number;
+  };
 };
 
 type Fixture = {
@@ -67,6 +72,18 @@ function createFixture(options: FixtureOptions = {}) {
   writeFileSync(
     join(deployDir, 'github-app-relay.service'),
     options.deployUnit ?? DEFAULT_DEPLOY_UNIT
+  );
+  writeFileSync(
+    join(deployDir, 'config.json'),
+    `${JSON.stringify(
+      options.config ?? {
+        publicOrigin: 'https://github-app-relay.kiloapps.io',
+        loopbackHost: '127.0.0.1',
+        loopbackPort: 8080,
+      },
+      null,
+      2
+    )}\n`
   );
   writeFileSync(
     join(deployDir, 'startup.sh'),
@@ -122,6 +139,8 @@ fi
 set -euo pipefail
 if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
+elif [[ -f "$VM_STATE_DIR/fail-rollback-restore" && "$1" == "install" && "$*" == *"server.mjs.rollback"* ]]; then
+  exit 1
 else
   exec "$@"
 fi
@@ -134,7 +153,14 @@ fi
     `#!/usr/bin/env bash
 set -euo pipefail
 printf 'curl %s\\n' "$*" >> "$VM_STATE_DIR/curl.log"
-if [[ "$*" == *"http://127.0.0.1:8080/healthz"* ]]; then
+loopback_matched=false
+for loopback_base in "\${FAKE_LOOPBACK_BASE:-http://127.0.0.1:8080}" "\${FAKE_LOOPBACK_BASE_2:-}"; do
+  if [[ -n "$loopback_base" && "$*" == *"$loopback_base/healthz"* ]]; then
+    loopback_matched=true
+    break
+  fi
+done
+if [[ "$loopback_matched" == "true" ]]; then
   if [[ -f "$VM_STATE_DIR/active-github-app-relay" ]]; then
     printf '%s' "$FAKE_LOOPBACK_NEW"
   elif [[ -f "$VM_STATE_DIR/active-github-relay" ]]; then
@@ -142,6 +168,8 @@ if [[ "$*" == *"http://127.0.0.1:8080/healthz"* ]]; then
   else
     printf 'down'
   fi
+elif [[ "$*" == *"http://"*"/healthz"* ]]; then
+  printf 'down'
 elif [[ "$*" == *"/healthz"* ]]; then
   if [[ -f "$VM_STATE_DIR/overwrite-marker-before-finalize" ]]; then
     printf 'other-deploy\\n' > "$VM_OPT_DIR/.deploy-snapshot-id"
@@ -247,8 +275,20 @@ if [[ "$sub" == "scp" ]]; then
       cp "\${args[$i]}" "$VM_HOME/$rel/"
     fi
   done
-  if [[ -f "$VM_STATE_DIR/corrupt-scp" && -f "$VM_HOME/$rel/server.mjs" ]]; then
-    printf 'corrupt\\n' >> "$VM_HOME/$rel/server.mjs"
+  if [[ -f "$VM_STATE_DIR/corrupt-scp" ]]; then
+    if [[ -f "$VM_HOME/$rel/server.mjs" ]]; then
+      printf 'corrupt\\n' >> "$VM_HOME/$rel/server.mjs"
+    fi
+    for archive in "$VM_HOME/$rel"*.tar.gz; do
+      if [[ -f "$archive" ]]; then
+        corrupt_dir="$(mktemp -d)"
+        tar -xzf "$archive" -C "$corrupt_dir"
+        printf 'corrupt\\n' >> "$corrupt_dir/server.mjs"
+        tar -czf "$archive" -C "$corrupt_dir" \\
+          server.mjs Caddyfile github-app-relay.service startup.sh
+        rm -rf "$corrupt_dir"
+      fi
+    done
   fi
   if [[ "\${FAULT_SCP_255:-}" == "1" ]]; then
     exit 255
@@ -390,6 +430,115 @@ describe('github-app-relay deploy resilience', () => {
     }
   });
 
+  it('renders canonical config.json into Caddyfile and systemd unit and probes its loopback address', () => {
+    const config = {
+      publicOrigin: 'https://relay.example.test',
+      loopbackHost: '127.0.0.2',
+      loopbackPort: 18080,
+    };
+    const fixture = createFixture({
+      config,
+      deployCaddyfile: '{$RELAY_PUBLIC_HOST} {\n  reverse_proxy {$RELAY_LOOPBACK_ADDR}\n}\n',
+      deployUnit:
+        '[Service]\nEnvironment=RELAY_PUBLIC_URL={$RELAY_PUBLIC_URL}\nEnvironment=RELAY_LOOPBACK_HOST={$RELAY_LOOPBACK_HOST}\nEnvironment=RELAY_PORT={$RELAY_PORT}\n',
+    });
+    const result = runDeploy(fixture, { FAKE_LOOPBACK_BASE: 'http://127.0.0.2:18080' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      'relay.example.test {\n  reverse_proxy 127.0.0.2:18080\n}\n'
+    );
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      '[Service]\nEnvironment=RELAY_PUBLIC_URL=https://relay.example.test\nEnvironment=RELAY_LOOPBACK_HOST=127.0.0.2\nEnvironment=RELAY_PORT=18080\n'
+    );
+    const curlLog = readFileSync(join(fixture.stateDir, 'curl.log'), 'utf8');
+    assert.match(curlLog, /http:\/\/127\.0\.0\.2:18080\/healthz/);
+    assert.match(curlLog, /https:\/\/relay\.example\.test\/healthz/);
+    assert.match(
+      curlLog,
+      /https:\/\/relay\.example\.test\/sts-github-app\/orgs\/Other-Org\/installation/
+    );
+  });
+
+  it('honors RELAY_PUBLIC_URL, RELAY_LOOPBACK_HOST, and RELAY_PORT overrides when rendering and probing', () => {
+    const fixture = createFixture({
+      deployCaddyfile: '{$RELAY_PUBLIC_HOST} {\n  reverse_proxy {$RELAY_LOOPBACK_ADDR}\n}\n',
+      deployUnit:
+        '[Service]\nEnvironment=RELAY_PUBLIC_URL={$RELAY_PUBLIC_URL}\nEnvironment=RELAY_LOOPBACK_HOST={$RELAY_LOOPBACK_HOST}\nEnvironment=RELAY_PORT={$RELAY_PORT}\n',
+    });
+    const result = runDeploy(fixture, {
+      RELAY_PUBLIC_URL: 'https://override.example.test',
+      RELAY_LOOPBACK_HOST: '127.0.0.3',
+      RELAY_PORT: '19090',
+      FAKE_LOOPBACK_BASE: 'http://127.0.0.3:19090',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      'override.example.test {\n  reverse_proxy 127.0.0.3:19090\n}\n'
+    );
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      '[Service]\nEnvironment=RELAY_PUBLIC_URL=https://override.example.test\nEnvironment=RELAY_LOOPBACK_HOST=127.0.0.3\nEnvironment=RELAY_PORT=19090\n'
+    );
+    const curlLog = readFileSync(join(fixture.stateDir, 'curl.log'), 'utf8');
+    assert.match(curlLog, /http:\/\/127\.0\.0\.3:19090\/healthz/);
+    assert.match(curlLog, /https:\/\/override\.example\.test\/healthz/);
+  });
+
+  it('reads RELAY_PORT from the restored unit during rollback health checks', () => {
+    const fixture = createFixture();
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Service]\nEnvironment=RELAY_PORT=9123\n'
+    );
+    const result = runDeploy(fixture, {
+      FAKE_EXTERNAL_HEALTH: 'down',
+      FAKE_LOOPBACK_BASE: 'http://127.0.0.1:8080',
+      FAKE_LOOPBACK_BASE_2: 'http://127.0.0.1:9123',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /External-check rollback restored healthy loopback/);
+    const curlLog = readFileSync(join(fixture.stateDir, 'curl.log'), 'utf8');
+    assert.match(curlLog, /http:\/\/127\.0\.0\.1:9123\/healthz/);
+  });
+
+  it('reports a failed rollback restore separately from a missing backup', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'fail-rollback-restore'), '1');
+    const result = runDeploy(fixture, { FAKE_EXTERNAL_HEALTH: 'down' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Failed to restore previous github-app-relay artifacts/);
+    assert.doesNotMatch(result.stderr, /No previous artifact or legacy unit found to roll back to/);
+  });
+
+  it('uses restored unit defaults instead of deploy overrides during rollback health checks', () => {
+    const fixture = createFixture();
+    const result = runDeploy(fixture, {
+      RELAY_LOOPBACK_HOST: '127.0.0.3',
+      RELAY_PORT: '19090',
+      FAKE_EXTERNAL_HEALTH: 'down',
+      FAKE_LOOPBACK_BASE: 'http://127.0.0.3:19090',
+      FAKE_LOOPBACK_BASE_2: 'http://127.0.0.1:8080',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /External-check rollback restored healthy loopback/);
+    const curlLog = readFileSync(join(fixture.stateDir, 'curl.log'), 'utf8');
+    assert.match(curlLog, /http:\/\/127\.0\.0\.1:8080\/healthz/);
+  });
+
+  it('rejects malformed and non-loopback hosts before invoking gcloud', () => {
+    const fixture = createFixture();
+    const invalidHosts = ['127.0.0.1:8080', '0.0.0.0', '::', '::1::', 'relay.example.test'];
+    for (const loopbackHost of invalidHosts) {
+      const result = runDeploy(fixture, { RELAY_LOOPBACK_HOST: loopbackHost });
+      assert.notEqual(result.status, 0, loopbackHost);
+      assert.match(result.stderr, /Invalid loopbackHost/, loopbackHost);
+      assert.equal(readLog(fixture), '', loopbackHost);
+    }
+  });
+
   it('passes validated SSH/SCP timeout flags and bounds deploy health curls', () => {
     const fixture = createFixture();
     const result = runDeploy(fixture, {
@@ -402,7 +551,7 @@ describe('github-app-relay deploy resilience', () => {
 
     const log = readLog(fixture);
     const sshLines = log.split('\n').filter(line => line.startsWith('gcloud compute ssh'));
-    assert.ok(sshLines.length >= 3);
+    assert.ok(sshLines.length >= 2);
     for (const line of sshLines) {
       assert.match(line, /-o ConnectTimeout=7 -o ServerAliveInterval=11 -o ServerAliveCountMax=2/);
     }
@@ -872,9 +1021,26 @@ exit 22
     const result = runDeploy(fixture);
     assert.equal(result.status, 1);
     assert.equal(applyAttempts(fixture), 1);
+    assert.match(result.stderr, /sha256|FAILED|checksum/i);
     assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
     assert.deepEqual(stagedDirectories(fixture), []);
     assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+  });
+
+  it('copies one deploy archive without a pre-copy SSH session and removes it on remote failure', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'fail-startup'), '1');
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 1);
+    const log = readLog(fixture);
+    const scpLines = log.split('\n').filter(line => line.startsWith('gcloud compute scp'));
+    assert.equal(scpLines.length, 1);
+    assert.match(scpLines[0], /github-app-relay-deploy-[^/ ]+\.tar\.gz github-relay:$/);
+    const sshLines = log.split('\n').filter(line => line.startsWith('gcloud compute ssh'));
+    assert.equal(sshLines.length, 2);
+    assert.match(sshLines[0], /tar -xzf/);
+    assert.match(sshLines[0], /sha256sum --check --strict/);
+    assert.deepEqual(stagedDirectories(fixture), []);
   });
 
   it('cleans staging when SCP exhausts retries with a transport failure', () => {

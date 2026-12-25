@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as z from 'zod';
 import {
+  isActiveSecretChangeRequestStatus,
   SECRET_CHANGE_REASON_CODES,
   SecretFolderSchema,
   SecretKeySchema,
@@ -19,6 +20,8 @@ import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
 import {
   formatSecretCrudRefusal,
+  isKeepActiveDeleteRefusal,
+  isNonRetryableValidateRefusal,
   isPreClaimBlindWriteRefusal,
   isPublicBrowserKey,
 } from '@/lib/admin-secrets/creation-guidance';
@@ -38,6 +41,8 @@ import {
 } from '@/lib/admin-secrets/request-actors';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
+  allSecretCreationAttestationsConfirmed,
+  emptySecretCreationAttestation,
   SecretCreationAdvisory,
   SecretCreationAttestations,
   SecretKeyHints,
@@ -50,12 +55,6 @@ import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 type EnvTab = 'dev' | 'production';
-
-const VALIDATE_NON_RETRYABLE_CODES = [
-  'undeclared_in_production_policy',
-  'folder_not_canonical_owner',
-  'minting_folder_blocked',
-] as const;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed';
@@ -850,11 +849,7 @@ function ProdTab({
   const [blindValue, setBlindValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
-  const [attestation, setAttestation] = useState<[boolean, boolean, boolean]>([
-    false,
-    false,
-    false,
-  ]);
+  const [attestation, setAttestation] = useState(emptySecretCreationAttestation);
 
   // The draft belongs to one request: selecting a different request starts empty.
   useEffect(() => {
@@ -915,7 +910,7 @@ function ProdTab({
           draftTargetRef.current.folder === variables.folder &&
           draftTargetRef.current.key === variables.key
         ) {
-          setAttestation([false, false, false]);
+          setAttestation(emptySecretCreationAttestation());
         }
       },
       onError: (error, variables) => {
@@ -928,7 +923,7 @@ function ProdTab({
   // typing a folder or key must not wipe them. Reset only on operation change
   // (and unconditionally on a successful submit, above).
   useEffect(() => {
-    if (operation !== 'create') setAttestation([false, false, false]);
+    if (operation !== 'create') setAttestation(emptySecretCreationAttestation());
   }, [operation]);
   const [debouncedTarget, setDebouncedTarget] = useState<{
     folder: string;
@@ -985,18 +980,7 @@ function ProdTab({
       onError: (error, variables) => {
         const message = errorMessage(error);
         if (isStepUpRequired(error)) onReauthRequired();
-        const keepsActive =
-          message === STEP_UP_REQUIRED_ERROR ||
-          message === 'not_requester' ||
-          message === 'identity_rejected' ||
-          message === 'invalid_request' ||
-          message === 'approver_revoked' ||
-          message === 'operation_mismatch' ||
-          message === 'incomplete_visibility' ||
-          message === 'axiom_unavailable' ||
-          message === 'historical_index_warming_up' ||
-          message === 'still_referenced_in_policy' ||
-          message === 'imported_by_folder';
+        const keepsActive = isKeepActiveDeleteRefusal(message);
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
         const guidance = formatSecretCrudRefusal(message, targetFolder, 'delete');
@@ -1047,7 +1031,7 @@ function ProdTab({
       setKeepExactWhitespace(false);
       setAckDuplicate(false);
       setSelectedRequestId(null);
-      setAttestation([false, false, false]);
+      setAttestation(emptySecretCreationAttestation());
       resetExecuteWrite();
       resetExecuteDelete();
     };
@@ -1080,18 +1064,8 @@ function ProdTab({
       ),
     [requests.data]
   );
-  const pending = allRequests.filter(
-    r =>
-      r.status === 'pending_approvals' ||
-      r.status === 'approved_awaiting_write' ||
-      r.status === 'executing'
-  );
-  const history = allRequests.filter(
-    r =>
-      r.status !== 'pending_approvals' &&
-      r.status !== 'approved_awaiting_write' &&
-      r.status !== 'executing'
-  );
+  const pending = allRequests.filter(r => isActiveSecretChangeRequestStatus(r.status));
+  const history = allRequests.filter(r => !isActiveSecretChangeRequestStatus(r.status));
   // STS accepts a blind write only from the request's requester, so the page offers the form to
   // that staff member alone. An unknown viewer (the list has not loaded) offers nothing.
   const viewerSub = requests.data?.pages[0]?.viewerSub ?? null;
@@ -1167,7 +1141,8 @@ function ProdTab({
               key === '' ||
               ticketRef === '' ||
               (operation === 'create' &&
-                (isPublicBrowserKey(key) || (isNonSuperadmin && !attestation.every(Boolean))))
+                (isPublicBrowserKey(key) ||
+                  (isNonSuperadmin && !allSecretCreationAttestationsConfirmed(attestation))))
             }
           >
             Submit for super-admin approval
@@ -1178,13 +1153,11 @@ function ProdTab({
           <SecretCreationAttestations
             attestation={attestation}
             onAttestationChange={(index, checked) =>
-              setAttestation(previous => {
-                const next: [boolean, boolean, boolean] = [previous[0], previous[1], previous[2]];
-                if (index === 0) next[0] = checked;
-                else if (index === 1) next[1] = checked;
-                else if (index === 2) next[2] = checked;
-                return next;
-              })
+              setAttestation(previous =>
+                previous.map((confirmed, currentIndex) =>
+                  currentIndex === index ? checked : confirmed
+                )
+              )
             }
           />
         ) : null}
@@ -1197,9 +1170,7 @@ function ProdTab({
                 Policy check needs a fresh Kilo sign-in — use the sign-in prompt at the top of this
                 page, then retry the check.
               </p>
-            ) : VALIDATE_NON_RETRYABLE_CODES.some(code =>
-                errorMessage(validate.error).includes(code)
-              ) ? (
+            ) : isNonRetryableValidateRefusal(errorMessage(validate.error)) ? (
               <p role="alert" className="text-red-700">
                 {formatSecretCrudRefusal(errorMessage(validate.error), folder)}
               </p>

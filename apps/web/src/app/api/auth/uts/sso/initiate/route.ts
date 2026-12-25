@@ -12,6 +12,7 @@ import { normalizeConnectionId } from '@kilocode/web-shared/lib/uts-bff/browser-
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
+  isSecureBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
@@ -133,7 +134,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const connectionId = idpConnectionId(request.nextUrl.searchParams);
   if (connectionId === null) return signInPage(setup);
 
-  const secure = setup.appOrigin.startsWith('https://');
+  const secure = isSecureBrowserAuthority(setup);
   const cookieHeader = request.headers.get('cookie');
   // A browser that already holds a Kilo session keeps it: a cross-site tile click never silently
   // overwrites or switches a signed-in session. An unanswerable check starts nothing either.

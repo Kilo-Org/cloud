@@ -5,6 +5,7 @@ import {
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
+  internalBotUserEmail,
 } from '@kilocode/uts-contracts';
 import {
   cli_sessions_v2,
@@ -231,6 +232,7 @@ let requireSeats = false;
 let organizationExists = true;
 let hasExistingLimit = false;
 let eligibleFixedBot = true;
+let fixedBotRow: Record<string, unknown> = {};
 
 function mockSelects() {
   select.mockImplementation(() => {
@@ -249,7 +251,7 @@ function mockSelects() {
             : [];
         }
         if (table === organization_user_limits) return hasExistingLimit ? [{ id: 1 }] : [];
-        if (table === kilocode_users && eligibleFixedBot) return [{ id: 'existing-bot' }];
+        if (table === kilocode_users && eligibleFixedBot) return [{ user: fixedBotRow }];
         return [];
       },
     };
@@ -264,6 +266,16 @@ beforeEach(() => {
   organizationExists = true;
   hasExistingLimit = false;
   eligibleFixedBot = true;
+  fixedBotRow = {
+    id: 'bot-internal-benchmark',
+    is_bot: true,
+    blocked_at: null,
+    blocked_reason: null,
+    api_token_pepper: 'pepper',
+    is_admin: false,
+    is_super_admin: false,
+    google_user_email: internalBotUserEmail('benchmark'),
+  };
   mockSelects();
   ensureInternal.mockResolvedValue({ user: { id: 'bot-user-id' }, created: true });
   insertLimitIfAbsent.mockImplementation(async () => !hasExistingLimit);
@@ -516,6 +528,18 @@ describe('admin internal bot users: ensureInternalBot', () => {
 
   it('refuses an ineligible Web member before asking UTS to ensure it', async () => {
     eligibleFixedBot = false;
+    await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(serviceToken).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['staff flag', { is_admin: true }],
+    ['super-admin flag', { is_super_admin: true }],
+    ['wrong email', { google_user_email: 'someone@example.com' }],
+    ['missing pepper', { api_token_pepper: '' }],
+  ])('refuses a joined row with %s before asking UTS to ensure it', async (_label, overrides) => {
+    fixedBotRow = { ...fixedBotRow, ...overrides };
     await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(serviceToken).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();

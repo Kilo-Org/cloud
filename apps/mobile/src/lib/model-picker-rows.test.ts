@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- Favorite-id helpers cover every representation. */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as FoldForSearch from '@/i18n/fold-for-search';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import {
@@ -10,7 +11,21 @@ import {
   favoriteKeysForOption,
   favoriteToggleAction,
   isFavoriteOption,
+  prepareModelPickerCatalog,
 } from './model-picker-rows';
+
+const workCount = vi.hoisted(() => ({ foldForSearch: 0 }));
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<typeof FoldForSearch>();
+  return {
+    ...actual,
+    foldForSearch: (value: string) => {
+      workCount.foldForSearch += 1;
+      return actual.foldForSearch(value);
+    },
+  };
+});
 
 afterEach(async () => {
   await i18n.changeLanguage('en');
@@ -406,6 +421,201 @@ describe('buildModelPickerRows', () => {
         },
       ]
     );
+  });
+});
+
+describe('prepareModelPickerCatalog', () => {
+  it('matches uncached rows across searches, favorites, and providers', () => {
+    const favoriteIds = new Set([
+      'anthropic/claude-sonnet-4',
+      'remote:custom-openai:shared/model.id',
+    ]);
+    const models = [...gatewayModels, ...remoteModels];
+    const preparedCatalog = prepareModelPickerCatalog(models, i18n.language);
+
+    for (const search of ['', 'Sonnet', 'openai/', 'shared/model.id', 'custom-openai']) {
+      expect(buildModelPickerRows({ models, search, favoriteIds, preparedCatalog })).toEqual(
+        buildModelPickerRows({ models, search, favoriteIds })
+      );
+    }
+  });
+
+  it('ignores a catalog prepared for a stale language', async () => {
+    await i18n.changeLanguage('en');
+    const model: SessionModelOption = {
+      ...remoteWorkspaceClaude,
+      provider: { id: 'kilo-instance', name: 'Kilo instance' },
+    };
+    const preparedCatalog = prepareModelPickerCatalog([model], 'en');
+
+    await i18n.changeLanguage('tr');
+    expect(
+      buildModelPickerRows({
+        models: [model],
+        search: '',
+        favoriteIds: noFavorites,
+        preparedCatalog,
+      })
+    ).toEqual(
+      buildModelPickerRows({
+        models: [model],
+        search: '',
+        favoriteIds: noFavorites,
+      })
+    );
+    expect(
+      buildModelPickerRows({
+        models: [model],
+        search: '',
+        favoriteIds: noFavorites,
+        preparedCatalog,
+      })[0]
+    ).toEqual({ key: 'provider:kilo-instance', title: 'KİLO İNSTANCE', type: 'header' });
+  });
+
+  it('keeps every title and auto-model search text in an explicitly prepared language', async () => {
+    await i18n.changeLanguage('en');
+    await i18n.loadLanguages('tr');
+    const autoModel: SessionModelOption = {
+      id: 'kilo-auto/efficient',
+      name: 'Auto Efficient',
+      displayId: 'kilo-auto/efficient',
+      variants: [],
+      isPreferred: true,
+      showGatewayMetadata: true,
+    };
+    const models = [autoModel, gatewayGpt5, remoteWorkspaceClaude];
+    const favoriteIds = new Set([canonicalFavoriteId(remoteWorkspaceClaude)]);
+    // Prepare for Turkish while the active i18n language is still English,
+    // then switch to Turkish. Every string in the prepared catalog must
+    // already match the language it was prepared for.
+    const preparedCatalog = prepareModelPickerCatalog(models, 'tr');
+
+    await i18n.changeLanguage('tr');
+
+    expect(buildModelPickerRows({ models, search: '', favoriteIds, preparedCatalog })).toEqual([
+      { key: 'favorites', title: 'Favoriler', type: 'header' },
+      {
+        key: 'model:remote-model-0',
+        model: remoteWorkspaceClaude,
+        isFavorite: true,
+        showsProvider: true,
+        type: 'model',
+      },
+      { key: 'recommended', title: 'Önerilenler', type: 'header' },
+      {
+        key: 'model:kilo-auto/efficient',
+        model: autoModel,
+        isFavorite: false,
+        showsProvider: true,
+        type: 'model',
+      },
+      { key: 'all', title: 'Tüm modeller', type: 'header' },
+      {
+        key: 'model:openai/gpt-5',
+        model: gatewayGpt5,
+        isFavorite: false,
+        showsProvider: true,
+        type: 'model',
+      },
+    ]);
+    expect(
+      buildModelPickerRows({
+        models,
+        search: 'otomatik verimli',
+        favoriteIds: noFavorites,
+        preparedCatalog,
+      })
+    ).toEqual([
+      { key: 'recommended', title: 'Önerilenler', type: 'header' },
+      {
+        key: 'model:kilo-auto/efficient',
+        model: autoModel,
+        isFavorite: false,
+        showsProvider: true,
+        type: 'model',
+      },
+    ]);
+  });
+
+  it('recomputes localized titles and auto-model search text after a language switch', async () => {
+    await i18n.changeLanguage('en');
+    const autoModel: SessionModelOption = {
+      id: 'kilo-auto/efficient',
+      name: 'Auto Efficient',
+      displayId: 'kilo-auto/efficient',
+      variants: [],
+      isPreferred: true,
+      showGatewayMetadata: true,
+    };
+    const models = [autoModel, remoteWorkspaceClaude];
+    const favoriteIds = new Set([canonicalFavoriteId(remoteWorkspaceClaude)]);
+    const preparedCatalog = prepareModelPickerCatalog(models, 'en');
+
+    await i18n.changeLanguage('tr');
+
+    expect(
+      buildModelPickerRows({
+        models,
+        search: '',
+        favoriteIds,
+        preparedCatalog,
+      })
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: 'favorites', title: 'Favoriler', type: 'header' }),
+        expect.objectContaining({ key: 'recommended', title: 'Önerilenler', type: 'header' }),
+      ])
+    );
+    expect(
+      buildModelPickerRows({
+        models,
+        search: 'verimli',
+        favoriteIds,
+        preparedCatalog,
+      })
+    ).toEqual([
+      { key: 'recommended', title: 'Önerilenler', type: 'header' },
+      {
+        key: 'model:kilo-auto/efficient',
+        model: autoModel,
+        isFavorite: false,
+        showsProvider: true,
+        type: 'model',
+      },
+    ]);
+  });
+
+  it('does not repeat per-model folding, uppercasing, or translation while searching', () => {
+    const models = [...gatewayModels, ...remoteModels];
+    const preparedCatalog = prepareModelPickerCatalog(models, i18n.language);
+    const favoriteIds = new Set(['anthropic/claude-sonnet-4']);
+    workCount.foldForSearch = 0;
+    const translate = vi.spyOn(i18n, 't');
+    const upperCase = vi.spyOn(String.prototype, 'toLocaleUpperCase');
+
+    try {
+      buildModelPickerRows({
+        models,
+        search: 'sonnet',
+        favoriteIds,
+        preparedCatalog,
+      });
+      buildModelPickerRows({
+        models,
+        search: 'custom',
+        favoriteIds,
+        preparedCatalog,
+      });
+
+      // One fold for each search query; none for the models themselves.
+      expect(workCount.foldForSearch).toBe(2);
+      expect(translate).not.toHaveBeenCalled();
+      expect(upperCase).not.toHaveBeenCalled();
+    } finally {
+      translate.mockRestore();
+      upperCase.mockRestore();
+    }
   });
 });
 

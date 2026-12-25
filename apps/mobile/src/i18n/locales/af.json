@@ -1221,6 +1221,7 @@
       "replied": "Antwoord gestuur",
       "empty": "Skryf 'n antwoord en stuur dit dan.",
       "failed": "Kon nie antwoord nie. Tik weer om weer te probeer.",
+      "locked": "Maak Kilo oop om te ontsluit en te antwoord.",
       "unavailable": "Hierdie versoek wag nie meer nie."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Verwerp hierdie review?",
       "discardReviewMessage": "Jou kommentaar sal verlore gaan.",
       "readOnlyReason": "Hierdie sessie het geen Cloud Agent nie, so review-kommentaar is af.",
-      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie."
+      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie.",
+      "commentVerifying": "Besig om hierdie opmerking teen die nuutste diff te kontroleer…",
+      "commentUnapplied": "Hierdie opmerking stem nie meer met die nuutste diff ooreen nie. Verwyder dit of werk dit by voordat jy dit stuur.",
+      "commentUnverified": "Kon nie hierdie opmerking teen die nuutste diff kontroleer nie.",
+      "commentsNotApplied": "Verwyder of werk opmerkings by wat nie meer met die nuutste diff ooreenstem nie voordat jy dit stuur.",
+      "commentsUnverified": "Kon nie alle opmerkings teen die nuutste diff kontroleer nie. Probeer weer voordat jy dit stuur."
     },
     "autoApprove": {
       "title": "Outo-goedkeuring",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Kon nie met Google Play verbind nie. Gaan jou verbinding na en probeer weer.",
     "productsUnavailablePlay": "Google Play-produkte onbeskikbaar",
     "purchaseDifferentAccountPlay": "Hierdie Google Play-aankoop is nie aan jou Kilo-rekening gekoppel nie. Teken in by die Google-rekening wat vir die aankoop gebruik is, en probeer dan weer.",
-    "purchaseMissingPurchaseToken": "Google Play-aankoop het nie 'n aankoopteken ingesluit nie."
+    "purchaseMissingPurchaseToken": "Google Play-aankoop het nie 'n aankoopteken ingesluit nie.",
+    "shareReferral": "Deel verwysing"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Die opdrag het meer uitvoer gelewer as wat die toepassing in die geheue kan hou. Herlei die uitvoer na ’n lêer of beperk die opdrag",
       "bindTaken": "Daardie adres word reeds deur 'n ander oordrag op hierdie gasheer gebruik.",
       "invalidPort": "Gebruik 'n poort van 1 tot 65535",
+      "invalidCharacters": "Hierdie veld bevat karakters wat nie gebruik kan word nie.",
       "jumpCycle": "Daardie gasheer spring reeds deur hierdie een."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Laai op",
       "fromFiles": "Kies lêers",
       "fromPhotos": "Kies foto's",
+      "invalidFileName": "Ongeldige lêernaam.",
       "pickFailed": "Die kieser kon nie oopgemaak word nie.",
       "share": "Deel lêer",
       "shareFailed": "Die lêer kon nie gedeel word nie.",

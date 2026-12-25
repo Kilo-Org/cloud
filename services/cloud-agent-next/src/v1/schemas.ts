@@ -11,6 +11,7 @@ import {
   worktreeChangesScopeSchema,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
+import { CloudAgentMessageResultStatusSchema } from '@kilocode/session-ingest-contracts';
 import {
   controlPlaneAnswersSchema,
   SANDBOX_COMMAND_LIMITS,
@@ -409,7 +410,7 @@ export const rejectInteractionResponseSchema = z.union([
 export const turnSchema = z
   .strictObject({
     messageId: z.string().min(1),
-    status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+    status: CloudAgentMessageResultStatusSchema,
     createdAt: z.int(),
     terminalAt: z.int().nullable(),
     failure: z.strictObject({ stage: z.string(), code: z.string() }).nullable(),

@@ -13,11 +13,21 @@ The issuer, key set URL and local ports of each environment live in
 
 ## Mint Worker
 
-- `GET /.well-known/oauth-authorization-server` serves RFC 8414 metadata: `issuer` and `jwks_uri`
-  (on the feed Worker) always; the authorization, token, revocation and introspection endpoints
-  once the environment binds the identity store (`IDENTITY_STORE`); the device grant once
-  `DEVICE_USER_CODE_KEY` is set. An endpoint joins the document when it answers, so no listed
-  endpoint returns 404.
+- `GET` and `HEAD` `/.well-known/oauth-authorization-server` (RFC 8414) and
+  `/.well-known/openid-configuration` (OIDC Discovery 1.0) serve metadata while `IDENTITY_STORE`
+  is bound; without it both answer `503` with `Retry-After`. Both list `issuer`, the feed Worker's
+  `jwks_uri`, the authorization, token, revocation and registration endpoints, pushed
+  authorization requests (`/par`), and standard members; they omit `introspection_endpoint` (and
+  `dpop_signing_alg_values_supported`) because `/introspect` serves first-party DPoP clients only.
+  The device grant is listed once `DEVICE_USER_CODE_KEY` is valid; `private_key_jwt` while
+  `kilo-web`'s key set is valid; `attest_jwt_client_auth` (and its signing algorithms) once
+  attestation is ready, with `challenge_endpoint` only while the nonce key is also on; and
+  `jwt-bearer` when the trust-policy store is wired. The OIDC discovery document adds the OpenID
+  Provider members: `userinfo_endpoint`, `end_session_endpoint`, public subject type, ID Token
+  signing algorithms, supported claims, `prompt_values_supported`, and Back-Channel Logout support.
+  Responses carry `Cache-Control: public, max-age=300`, or `no-store` while the device-secret
+  bundle is unavailable. An endpoint joins the document when it answers, so no listed endpoint
+  returns 404.
 - A browser navigation to `/authorize` that fails before its redirect URI is trusted, and a
   browser request to an unknown path, receive the Kilo-styled HTML pages (`src/signin/pages.ts`)
   at the same status (`src/http-negotiation.ts` reads `Sec-Fetch-Mode: navigate` or an `Accept`
@@ -242,11 +252,17 @@ STS token for `uts:keys.revoke-kid` from the `web` workload in production alone,
 operator's own UTS access token for the same scope in `X-Uts-Staff-Authorization`. The scope is
 behind a passkey step-up, held only from a live browser session, never by a grant, PAT or
 third-party client (`UTS_SCOPE_REGISTRY`), and minted only for an account on
-`UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The route checks the account against
-that list and re-reads its browser session: it must be active and signed in with a passkey within
-10 minutes. The route parses `{kid}`
-(`UtsSignerKidSchema`: a `uts-token-` or `uts-oidc-` key) and resolves the signer from it, then calls `removeKid` first: a
-`misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
+`UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The BFF mints the staff token only for
+that scope with a `revoke_kid` parameter naming the target key, after the scope-specific passkey
+step-up (`staff:uts:keys.revoke-kid`), and binds the token to the approval decision as
+`{ action: 'revoke_kid', kid }`. The route checks the account against that list and re-reads its
+browser session: it must be active and signed in with a passkey within 10 minutes. It parses `{kid}`
+(`UtsSignerKidSchema`: a `uts-token-` or `uts-oidc-` key), resolves the signer from it, and then
+requires the staff token's signed `decision_binding` to name that exact action and `kid`; a missing
+or unbound binding, another action, or another `kid` is refused with `403 decision_binding_mismatch`
+(log `uts.keys.revoke_kid.decision_binding_mismatch`) before any signer, store or feed write. It
+then calls `removeKid` first: a `misconfigured` signer answers 500 and an unknown `kid` 404, both
+without a write. It then records
 the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
 staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding
 (`IDENTITY_STORE_OPERATOR`, logins `uts_kid_revoker_a`/`_b` — the 0048 capability role holding
@@ -258,7 +274,11 @@ expiry is floored at 24 hours plus the head skew, the window a verifier may hold
 verifier with a stale key set cannot accept the compromised key again. A signer that cannot be
 called, a failed store write, or a publish no feed object confirmed answers 503, never 200.
 Because `removeKid` is idempotent, a retry answers the same removal, and an existing row only ever
-moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
+moves its expiry later. Removing an `ES384` OIDC key (`uts-oidc-`) also evicts it from all 8
+key-set shards (`evictOidcKidFromShards` in `src/signer-keys.ts`), because relying parties read the
+key set and never the feed; eviction is attempted even after a failed record or publish, and any
+shard that does not confirm logs `uts.keys.revoke_kid.evict_failed` and makes the route answer 503
+`temporarily_unavailable` with `Retry-After`. The route logs `uts.keys.revoke_kid` on each removal,
 `uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
 `uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint (including one batched `lists(hashes)` call for a sharded refresh's changed shard
@@ -398,6 +418,9 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /revoke` | RFC 7009; supports `none`, `private_key_jwt` (`kilo-web`, single-use assertion, `400 invalid_client` on failure), and `attest_jwt_client_auth` client auth; revokes the grant or family and writes the feed entry; unknown, expired, already-revoked, or another-client tokens all answer 200 without revoking (writing a denied audit row for cross-client attempts); an access token is `unsupported_token_type` | `handleRevoke` (`src/oauth/revoke.ts`), `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `introspectRefresh` (`src/grants/first-party-refresh.ts`) (no audit row) |
 | `POST /register` | RFC 7591 loopback-only public dynamic client registration: JSON only (`<= 8 KiB`), `token_endpoint_auth_method: "none"`, `1..8` canonical `http:` loopback `redirect_uris` (`127.0.0.1`, `[::1]`, `localhost`, `<= 512` chars each), `authorization_code` (+ optional `refresh_token`), no wildcard CORS, rate-limited per `/24` or `/48` (10/min) and per isolate (60/min). Mints `https://uts.kiloapps.io/oauth/dcr/<uuid>` with `cache_seconds = 300`; unconsented rows prune after ~24h | `handleClientRegistration` (`src/third-party/register.ts`) |
+| `GET`/`HEAD` `/.well-known/openid-configuration` | OIDC Discovery 1.0 metadata: the RFC 8414 document plus OpenID Provider members (`userinfo_endpoint`, `end_session_endpoint`, ID Token algorithms, supported claims, prompt values, Back-Channel Logout); `405` for other methods, `503` while `IDENTITY_STORE` is unbound, and `Cache-Control: no-store` while the device-secret bundle is unavailable | `openIdProviderMetadata` (`src/metadata/authorization-server.ts`) |
+| `GET`/`POST` `/userinfo` | OIDC Core 5.3; requires `Authorization: Bearer` with a `uts`-audience access token carrying `uts:openid` or `uts:openid.email`, issued to an active third-party client and live grant family; one read-only statement also checks the account is active and not revoked, the family/client are active and unexpired, and the signing key is live; `uts:openid` returns only `sub`, while `uts:openid.email` adds `email` and `email_verified` (true only when a sign-in method proved the primary address), with no profile claims; refused calls are rate-limited per writer and reads per account (`120/min` each per isolate); `405` for other methods, `503` without `IDENTITY_STORE`, CORS for GET/POST | `handleUserinfo`, `identityStoreUserinfo` (`src/oauth/userinfo.ts`) |
+| `GET`/`HEAD`/`POST` `/logout` | OIDC RP-Initiated Logout 1.0: accepts `id_token_hint`, `client_id`, `post_logout_redirect_uri`, `state`; `post_logout_redirect_uri` fails closed unless registered for the named client (CIMD `post_logout_redirect_uris`, else `redirect_uris`, or a pre-registered id's loopback callback), and a hint/client mismatch is refused with a page, never a redirect; a GET with a session cookie shows a same-origin confirmation form carrying a session-bound `logout_binding`, and a cross-site POST turns into a GET; an accepted POST ends the browser session, publishes feed entries, clears the cookie, and kicks immediate Back-Channel Logout `logout+jwt` delivery; without a session, first-party and pre-registered client returns redirect, while discovered client returns show the signed-out page; `405` for other methods | `handleEndSession` (`src/oauth/end-session.ts`) |
 
 A registered public first-party client may authorize up to 48 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
@@ -619,6 +642,23 @@ costs nothing but the next exchange, which replaces the grant the lost answer ca
 `sub` and `org` (absent: personal). The verifier's feed check (`revoked_sids`, `revoked_before`,
 `blocked_accounts`) replaces the legacy route's per-request database rechecks; UTS rechecks the
 account, device session, membership and SSO requirement at each widget refresh.
+
+Long-lived widget registrations are also checked directly instead of through the short-lived
+revocation feed: the feed Worker reads widget-grant state through the mint Worker's
+`WidgetGrantReads.status` entrypoint (`src/widget-grants.ts`, `src/widget-grant-status.ts`, bound
+as `UTS_WIDGET_GRANTS` and fronted by `FeedReader.widgetRevocations(sids, options?, auth?)`),
+which reads the same authoritative grant, device-session and account rows that refresh checks.
+The `ok` answer carries `revoked`, the fail-closed set of every requested SID that is not an
+active, unexpired widget grant on an active account, except one a prepared hold masks (reported in
+`held`), and, only when the caller asks with `options.held`, `held` for live grants masked by a
+prepared authority hold (so a caller can suppress delivery without retiring the row). `unavailable`
+covers an unbound identity store, more than 4 concurrent status reads in one isolate (the
+per-isolate bulkhead), an identity-store failure, and a held grant when the caller did not ask for
+`held` (an older caller that would otherwise act on it); at the mint entrypoint malformed `sids`
+answer `misconfigured`, and a refused caller admission answers `refused`. The feed Worker adds its
+own caller and scope admission (`notifications` only in production), refuses malformed `sids`, and
+answers retryable `unavailable` with `retryAfterSeconds` when `UTS_WIDGET_GRANTS` is absent or the
+status read fails or exceeds its deadline.
 
 **Cost.** An exchange is one SQL statement (the app grant by its token hash with its row lock, the
 proof row, a range probe of the hourly count, the membership row when a personal grant names an
@@ -1074,9 +1114,14 @@ organization a request names against the subject itself.
   which uses `openBrowserTierAGatePass` in the same file. In the account audit rows `grantId` is the
   token's `sid`, and the create and keep rows and their refusals name the client (`clientId`).
 - A create writes the credential, its gate pass (consumed by that one row), the owner's in-app
-  notice and the audit row in one statement. The push and email notice goes through the
-  `CredentialNotices` port after the statement; slice 3.8 (security notices) implements the port,
-  and until then only the in-app notice is written.
+  notice and the audit row in one statement. After the statement the account route runs the
+  `CredentialNotices` port (`src/notices/credential.ts`, wired in `accountDeps` in `src/http.ts`)
+  in `waitUntil`: it claims the written `credential_created` notice and delivers it immediately by
+  email when mail settings are usable (push has no deployed provider yet and settles as
+  `not_configured`). When mail settings are off, STS yields no usable bundle, or delivery fails
+  retryably, the pending notice falls back to the minute cron (`noticeStep`/`sweepNotices` in
+  `src/scheduled.ts`) to retry or settle; a notice-port failure is logged as
+  `uts.account.notice_failed` without failing the create, and the in-app notice is always written.
 - A create that names an organization, and a keep, recheck the caller's organization authority
   before writing, inside the create's transaction. Web's live directory owns membership and its
   version; UTS holds no membership row or lock, and consumes membership removals as events
@@ -1154,7 +1199,16 @@ organization a request names against the subject itself.
   ai-attribution (org owners and members), session sync, notifications, events and chat. The
   account API serves only session-bound scopes, and refuses a token without `sid`. The mint gives
   each access token its scope's registered maximum lifetime when shorter than 10 minutes (5
-  minutes for the export and disconnect scopes).
+  minutes for the export and disconnect scopes). The internal OIDC scopes `uts:openid` and
+  `uts:openid.email` are third-party-only (`allowedClients: [third_party]`) and are not
+  first-party, PAT-eligible, session-bound or delegable. Clients request the wire words `openid`
+  and `email`: `oidcScopeOfWire` maps `openid` to `uts:openid` and `openid email` (in either
+  order) to `uts:openid.email`, `wireScopeOf` names the reverse, and `grantCoversScope` lets
+  `uts:openid.email` cover `uts:openid`; `email` without `openid` or a repeated OIDC word is
+  invalid, and the unserved standard words `profile`, `offline_access`, `address` and `phone` are
+  ignored beside `openid` (a request naming only those words is invalid). `uts:openid` releases
+  only `sub`; `uts:openid.email` adds `email` and
+  `email_verified` to the ID Token and `/userinfo` (`oidcClaimsOf`), with no profile claims.
 - First-party clients are `UTS_FIRST_PARTY_CLIENTS` in `@kilocode/uts-contracts`: `kilo-cli` (public
   native, loopback `/callback`), `kilo-pi` (public native, loopback `/callback`), `kilo-web`, the web
   BFF (confidential, `private_key_jwt`, redirect URIs `<app origin>/api/auth/uts/callback` per
@@ -1720,8 +1774,8 @@ error) the step claims nothing and runs only the retention step: a round then wo
 due notice's email as `not_configured` for good, so the notices stay pending, and go out once the
 settings are fixed within their 24 hours. Every notice shows in-app either way. With the mail
 settings on, the account API's credential notice port delivers a created PAT's or bot key's notice
-at once (claim, one Mailgun call, finish, in `waitUntil`); otherwise it stays null and the cron
-delivers the notice.
+at once (claim, one Mailgun call, finish, in `waitUntil`); otherwise, or on a retryable delivery
+failure, the minute cron retries or settles the pending notice.
 
 | Channel | Provider | Adapter |
 |---|---|---|
@@ -2505,7 +2559,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | Role | Logins | Hyperdrive config | Privileges |
 |---|---|---|---|
 | `uts_owner` | none | none | Owns the objects; the admin login acts as it during migrations. Holds the privileges of every UTS login (no SET), so `uts.end_long_transactions()` can end their sessions |
-| `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | The TypeScript account, grant, sign-in and notice stores run their transactions under this role. See the grants in the Drizzle journal and the checks in `test/db/privileges.test.ts` for table and column access. The relay advances its watermark via `advance` in `src/audit/outbox.ts`. The minute cron runs `src/audit/maintenance.ts` and `uts.end_long_transactions()`. |
+| `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | The TypeScript account, grant, sign-in and notice stores run their transactions under this role. See the grants in the Drizzle journal and the checks in `test/db/privileges-*.test.ts` for table and column access. The relay advances its watermark via `advance` in `src/audit/outbox.ts`. The minute cron runs `src/audit/maintenance.ts` and `uts.end_long_transactions()`. |
 | `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat_v2(bytea)` and `uts.lookup_bot_key(bytea)` only |
 | `uts_reader` | `uts_reader_a`, `uts_reader_b` | Replica: account views | SELECT on the `uts_read` views; read-only transactions by default |
 

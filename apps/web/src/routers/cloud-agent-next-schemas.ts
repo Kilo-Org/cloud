@@ -25,6 +25,19 @@ import {
 import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
+  terminalPtyIdSchema,
+  terminalSizeSchema,
+  terminalPtyResultSchema,
+  terminalCloseResultSchema,
+  TERMINAL_SIZE_PAIR_ERROR_MESSAGE,
+  hasCompleteTerminalSizePair,
+} from '@cloud-agent-shared/sandbox-control-protocol';
+export {
+  terminalPtyIdSchema as cloudAgentTerminalPtyIdSchema,
+  terminalSizeSchema as cloudAgentTerminalSizeSchema,
+  terminalPtySchema as cloudAgentTerminalPtySchema,
+} from '@cloud-agent-shared/sandbox-control-protocol';
+import {
   RuntimeProfileLimits,
   RuntimeAgentSchema,
   RuntimeSkillsSchema,
@@ -60,7 +73,10 @@ import {
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
-import { CloudAgentExecutionStatusSchema } from '@kilocode/session-ingest-contracts';
+import {
+  CloudAgentExecutionStatusSchema,
+  CloudAgentMessageResultStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
@@ -640,7 +656,7 @@ export const baseGetMessageResultNextSchema = z.object({
 export const baseGetMessageResultNextOutputSchema = z.object({
   cloudAgentSessionId: controlPlaneSessionIdNextSchema,
   messageId: messageIdNextSchema,
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  status: CloudAgentMessageResultStatusSchema,
   createdAt: z.number(),
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),
@@ -736,27 +752,6 @@ export const baseWorktreeFileNextSchema = worktreeFileQuerySchema.extend(
   baseWorktreeChangesNextSchema.shape
 );
 
-export const cloudAgentTerminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
-
-export const cloudAgentTerminalPtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/);
-
-export const cloudAgentTerminalPtySchema = z.object({
-  id: cloudAgentTerminalPtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
-
 export const baseCreateTerminalNextSchema = z
   .object({
     cloudAgentSessionId: z.string(),
@@ -767,27 +762,26 @@ export const baseCreateTerminalNextSchema = z
      */
     mintTicket: z.boolean().optional(),
   })
-  .extend(cloudAgentTerminalSizeSchema.partial().shape)
-  .refine(data => (data.cols === undefined) === (data.rows === undefined), {
-    message: 'cols and rows must be provided together',
+  .extend(terminalSizeSchema.partial().shape)
+  .refine(hasCompleteTerminalSizePair, {
+    message: TERMINAL_SIZE_PAIR_ERROR_MESSAGE,
   });
 
 export const baseResizeTerminalNextSchema = z
   .object({
     cloudAgentSessionId: z.string(),
-    ptyId: cloudAgentTerminalPtyIdSchema,
+    ptyId: terminalPtyIdSchema,
   })
-  .extend(cloudAgentTerminalSizeSchema.shape);
+  .extend(terminalSizeSchema.shape);
 
 export const baseCloseTerminalNextSchema = z.object({
   cloudAgentSessionId: z.string(),
-  ptyId: cloudAgentTerminalPtyIdSchema,
+  ptyId: terminalPtyIdSchema,
 });
 
 /** The ticket fields are absent exactly when the input asked for no ticket (`mintTicket: false`). */
-export const baseCreateTerminalNextOutputSchema = z.object({
-  pty: cloudAgentTerminalPtySchema,
-  ptyId: cloudAgentTerminalPtyIdSchema,
+export const baseCreateTerminalNextOutputSchema = terminalPtyResultSchema.extend({
+  ptyId: terminalPtyIdSchema,
   wsUrl: z.string().min(1).optional(),
   ticket: z.string().min(1).optional(),
   expiresAt: z.number().int().positive().optional(),
@@ -795,7 +789,7 @@ export const baseCreateTerminalNextOutputSchema = z.object({
 
 export const baseRefreshTerminalTicketNextSchema = z.object({
   cloudAgentSessionId: z.string(),
-  ptyId: cloudAgentTerminalPtyIdSchema,
+  ptyId: terminalPtyIdSchema,
 });
 
 export const baseRefreshTerminalTicketNextOutputSchema = z.object({
@@ -804,13 +798,9 @@ export const baseRefreshTerminalTicketNextOutputSchema = z.object({
   expiresAt: z.number().int().positive(),
 });
 
-export const baseResizeTerminalNextOutputSchema = z.object({
-  pty: cloudAgentTerminalPtySchema,
-});
+export const baseResizeTerminalNextOutputSchema = terminalPtyResultSchema;
 
-export const baseCloseTerminalNextOutputSchema = z.object({
-  success: z.boolean(),
-});
+export const baseCloseTerminalNextOutputSchema = terminalCloseResultSchema;
 
 export const baseListPreviewServicesNextSchema = previewTargetSchema;
 

@@ -4,6 +4,8 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as AnalyticsConsentGateModule from '@/lib/hooks/use-analytics-consent-gate';
+
 // The helper's vi.hoisted object merges into file scope (device and appsFlyer
 // stay file-local). This suite has no controller mock: it needs the real
 // controller, so no controller double is attached.
@@ -452,6 +454,57 @@ describe('needsConsent gate teardown', () => {
     vi.useRealTimers();
   });
 
+  it('awaits async purge before resuming telemetry', async () => {
+    vi.useFakeTimers();
+    const mod = await loadPostHogWithGate();
+    mod.ctrl.setTelemetryDecision('test-account', true);
+    mod.initPostHog();
+    const purgeGate = Promise.withResolvers<undefined>();
+    hoisted.storage.purgePostHogPersistence.mockImplementationOnce(() => purgeGate.promise);
+
+    type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
+    function GateWrapper(props: GateState): null {
+      mod.useAnalyticsConsentGate(props);
+      return null;
+    }
+
+    const renderer = TestRenderer.create(
+      createElement(GateWrapper, {
+        hasToken: true,
+        ...SETTLED,
+        consentChecked: true,
+        needsConsent: false,
+        email: 'test@example.com',
+        accountId: 'test-account',
+        optionalConsent: false,
+      })
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+
+    // Even after the resume debounce window, resume cannot unseal while purge drains.
+    await vi.advanceTimersByTimeAsync(120);
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      purgeGate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+
+    renderer.unmount();
+    vi.useRealTimers();
+  });
+
   it('starts the flags-only client once the user answers with analytics off', async () => {
     vi.useFakeTimers();
     const gate = await loadPostHogWithGate();
@@ -682,6 +735,51 @@ describe('unsettled consent teardown', () => {
     expect(hoisted.client.optOut).toHaveBeenCalled();
     expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
 
+    rendererRef.current?.unmount();
+  });
+
+  it('keeps the telemetry client and decision while sign-out owns the flush', async () => {
+    const mod = await loadPostHogWithGate();
+    const signOutState = await import('@/lib/auth/sign-out-state');
+    mod.ctrl.setTelemetryDecision('test-account', true);
+    mod.initPostHog();
+    hoisted.storage.sealPostHogStorage.mockClear();
+    hoisted.storage.purgePostHogPersistence.mockClear();
+    hoisted.client.optOut.mockClear();
+    signOutState.setSignOutActive(true);
+
+    type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
+    function GateWrapper(props: GateState): null {
+      mod.useAnalyticsConsentGate(props);
+      return null;
+    }
+
+    const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
+      current: undefined,
+    };
+    await act(async () => {
+      rendererRef.current = TestRenderer.create(
+        createElement(GateWrapper, {
+          hasToken: false,
+          ...SETTLED,
+          consentChecked: true,
+          needsConsent: false,
+          email: undefined,
+          accountId: undefined,
+          optionalConsent: true,
+        })
+      );
+      await Promise.resolve();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mod.ctrl.allowsOptional()).toBe(true);
+    expect(hoisted.storage.sealPostHogStorage).not.toHaveBeenCalled();
+    expect(hoisted.client.optOut).not.toHaveBeenCalled();
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+
+    signOutState.setSignOutActive(false);
     rendererRef.current?.unmount();
   });
 
@@ -921,6 +1019,170 @@ describe('unsettled consent teardown', () => {
 
     rendererOn.unmount();
     vi.useRealTimers();
+  });
+});
+
+describe('sign-in telemetry after an account switch', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hoisted.holder.options = undefined;
+    hoisted.device.deviceType = 1;
+    hoisted.appsFlyer.create.mockResolvedValue(undefined);
+    hoisted.appsFlyer.init.mockResolvedValue(undefined);
+    hoisted.appsFlyer.isSessionReady.mockResolvedValue(false);
+    hoisted.appsFlyer.start.mockResolvedValue(undefined);
+    hoisted.appsFlyer.stop.mockResolvedValue(undefined);
+    hoisted.appsFlyer.setConsentData.mockResolvedValue(undefined);
+    hoisted.appsFlyer.logEvent.mockResolvedValue(undefined);
+    hoisted.appsFlyer.registerSessionReadyListener.mockImplementation(
+      // oxlint-disable-next-line require-await -- async required by promise-function-async
+      async (onReady: () => void) => {
+        onReady();
+      }
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // oxlint-disable-next-line require-await -- async required by promise-function-async
+  async function loadSignInTelemetry() {
+    vi.resetModules();
+    const gate = await import('@/lib/hooks/use-analytics-consent-gate');
+    const deferred = await import('@/lib/telemetry/deferred-event');
+    const ctrl = await import('@/lib/telemetry/controller');
+    return { gate, deferred, ctrl };
+  }
+
+  function gateProps(
+    gate: typeof AnalyticsConsentGateModule,
+    accountId: string,
+    optionalConsent: boolean
+  ): Parameters<typeof gate.useAnalyticsConsentGate>[0] {
+    return {
+      hasToken: true,
+      ...SETTLED,
+      consentChecked: true,
+      needsConsent: false,
+      email: `${accountId}@example.test`,
+      accountId,
+      optionalConsent,
+    };
+  }
+
+  function createGate(gate: typeof AnalyticsConsentGateModule) {
+    type GateState = Parameters<typeof gate.useAnalyticsConsentGate>[0];
+    return function GateWrapper(props: GateState): null {
+      gate.useAnalyticsConsentGate(props);
+      return null;
+    };
+  }
+
+  async function settleGate() {
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await vi.advanceTimersByTimeAsync(110);
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  function renderGate(
+    gate: typeof AnalyticsConsentGateModule,
+    accountId: string,
+    optionalConsent: boolean
+  ) {
+    const GateWrapper = createGate(gate);
+    const renderer = TestRenderer.create(
+      createElement(GateWrapper, gateProps(gate, accountId, optionalConsent))
+    );
+    return {
+      renderer,
+      update(updateAccountId: string, updateOptionalConsent: boolean) {
+        renderer.update(
+          createElement(GateWrapper, gateProps(gate, updateAccountId, updateOptionalConsent))
+        );
+      },
+    };
+  }
+
+  it('emits the deferred login event once the incoming account allows optional telemetry', async () => {
+    vi.useFakeTimers();
+    const { gate, deferred, ctrl } = await loadSignInTelemetry();
+
+    ctrl.setTelemetryDecision('account-a', true);
+    ctrl.clearTelemetryDecision();
+    deferred.deferEventUntilConsentDecision('login');
+    expect(hoisted.appsFlyer.logEvent).not.toHaveBeenCalled();
+
+    const { renderer } = renderGate(gate, 'account-b', true);
+    await settleGate();
+
+    expect(hoisted.appsFlyer.logEvent).toHaveBeenCalledTimes(1);
+    expect(hoisted.appsFlyer.logEvent).toHaveBeenCalledWith({
+      eventName: 'login',
+      eventValues: {},
+    });
+    renderer.unmount();
+  });
+
+  it('drops the deferred login event when the incoming account does not allow optional telemetry', async () => {
+    vi.useFakeTimers();
+    const { gate, deferred, ctrl } = await loadSignInTelemetry();
+
+    ctrl.setTelemetryDecision('account-a', true);
+    ctrl.clearTelemetryDecision();
+    deferred.deferEventUntilConsentDecision('login');
+
+    const rendered = renderGate(gate, 'account-b', false);
+    await settleGate();
+    expect(hoisted.appsFlyer.logEvent).not.toHaveBeenCalled();
+
+    // Opting in later must not emit the event denied for the incoming account.
+    rendered.update('account-b', true);
+    await settleGate();
+
+    expect(hoisted.appsFlyer.logEvent).not.toHaveBeenCalled();
+    rendered.renderer.unmount();
+  });
+
+  it('emits the deferred login event immediately when optional telemetry is already allowed', async () => {
+    vi.useFakeTimers();
+    const { gate, deferred } = await loadSignInTelemetry();
+
+    const { renderer } = renderGate(gate, 'account-a', true);
+    await settleGate();
+    expect(hoisted.appsFlyer.start).toHaveBeenCalledTimes(1);
+
+    deferred.deferEventUntilConsentDecision('login');
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(hoisted.appsFlyer.logEvent).toHaveBeenCalledTimes(1);
+    expect(hoisted.appsFlyer.logEvent).toHaveBeenCalledWith({
+      eventName: 'login',
+      eventValues: {},
+    });
+    renderer.unmount();
+  });
+
+  it('drops the deferred login event when the decision is cleared before the gate resolves', async () => {
+    vi.useFakeTimers();
+    const { gate, deferred, ctrl } = await loadSignInTelemetry();
+
+    ctrl.setTelemetryDecision('account-a', true);
+    ctrl.clearTelemetryDecision();
+    deferred.deferEventUntilConsentDecision('login');
+    ctrl.clearTelemetryDecision();
+
+    const { renderer } = renderGate(gate, 'account-b', true);
+    await settleGate();
+
+    expect(hoisted.appsFlyer.logEvent).not.toHaveBeenCalled();
+    renderer.unmount();
   });
 });
 

@@ -7,9 +7,11 @@ import {
   portSchema,
   readRow,
   readRows,
+  requireAccountId,
   type SshDatabase,
   updateRow,
 } from './database';
+import { getHost } from './hosts';
 import { newId } from './id';
 
 const COLUMNS = `
@@ -71,11 +73,20 @@ function assertBindAddressFree(
   forward: z.infer<typeof forwardInputSchema>,
   id: string | null
 ): void {
+  const accountId = requireAccountId(db);
   const taken = readRow({
     db,
     source: `select ${COLUMNS} from ssh_forwards
-      where host_id = ? and direction = ? and bind_host = ? and bind_port = ? and id <> ?`,
-    params: [forward.hostId, forward.direction, forward.bindHost, forward.bindPort, id ?? ''],
+      where account_id = ? and host_id = ? and direction = ? and bind_host = ? and bind_port = ?
+        and id <> ?`,
+    params: [
+      accountId,
+      forward.hostId,
+      forward.direction,
+      forward.bindHost,
+      forward.bindPort,
+      id ?? '',
+    ],
     schema: forwardRowSchema,
   });
   if (taken !== null) {
@@ -102,59 +113,76 @@ function asForwardWrite<T>(write: () => T): T {
 }
 
 export function listForwards(db: SshDatabase): SshForward[] {
+  const accountId = requireAccountId(db);
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_forwards order by host_id, bind_port`,
+    source: `select ${COLUMNS} from ssh_forwards
+      where account_id = ? order by host_id, bind_port`,
+    params: [accountId],
     schema: forwardRowSchema,
   });
 }
 
 export function getForward(db: SshDatabase, id: string): SshForward | null {
+  const accountId = requireAccountId(db);
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_forwards where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_forwards where id = ? and account_id = ?`,
+    params: [id, accountId],
     schema: forwardRowSchema,
   });
 }
 
-/** The forwards stored for one host, in the order the editor lists them. */
+type ForwardRoute = Pick<
+  SshForward,
+  'bindHost' | 'bindPort' | 'destinationHost' | 'destinationPort'
+>;
+
+/** The mapping a forward stands for: where it listens and what it reaches. */
+export function forwardRoute(forward: ForwardRoute): string {
+  return `${forward.bindHost}:${forward.bindPort} → ${forward.destinationHost}:${forward.destinationPort}`;
+}
+
 /**
  * What a row calls this forward: its own name, or the mapping it stands for
  * when it has none.
  */
-export function forwardLabel(
-  forward: Pick<
-    SshForward,
-    'label' | 'bindHost' | 'bindPort' | 'destinationHost' | 'destinationPort'
-  >
-): string {
-  return (
-    forward.label ??
-    `${forward.bindHost}:${forward.bindPort} → ${forward.destinationHost}:${forward.destinationPort}`
-  );
+export function forwardLabel(forward: ForwardRoute & Pick<SshForward, 'label'>): string {
+  return forward.label ?? forwardRoute(forward);
 }
 
+/** The forwards stored for one host, in the order the editor lists them. */
 export function listForwardsForHost(db: SshDatabase, hostId: string): SshForward[] {
+  const accountId = requireAccountId(db);
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_forwards where host_id = ? order by direction, bind_port`,
-    params: [hostId],
+    source: `select ${COLUMNS} from ssh_forwards
+      where account_id = ? and host_id = ? order by direction, bind_port`,
+    params: [accountId, hostId],
     schema: forwardRowSchema,
   });
 }
 
+function assertHostInAccount(db: SshDatabase, hostId: string): void {
+  if (getHost(db, hostId) === null) {
+    throw new Error(`ssh_forwards: host ${hostId} is not stored for this account`);
+  }
+}
+
 export function createForward(db: SshDatabase, input: SshForwardInput): SshForward {
+  const accountId = requireAccountId(db);
   const forward = forwardInputSchema.parse(input);
+  assertHostInAccount(db, forward.hostId);
   assertBindAddressFree(db, forward, null);
   const id = newId();
   asForwardWrite(() => {
     db.runSync(
-      `insert into ssh_forwards (id, host_id, direction, bind_host, bind_port,
+      `insert into ssh_forwards (id, account_id, host_id, direction, bind_host, bind_port,
        destination_host, destination_port, auto_start, label)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
+        accountId,
         forward.hostId,
         forward.direction,
         forward.bindHost,
@@ -175,6 +203,7 @@ export function createForward(db: SshDatabase, input: SshForwardInput): SshForwa
 
 export function updateForward(db: SshDatabase, id: string, input: SshForwardInput): SshForward {
   const forward = forwardInputSchema.parse(input);
+  assertHostInAccount(db, forward.hostId);
   assertBindAddressFree(db, forward, id);
   asForwardWrite(() => {
     updateRow({
@@ -201,5 +230,6 @@ export function updateForward(db: SshDatabase, id: string, input: SshForwardInpu
 }
 
 export function deleteForward(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_forwards where id = ?', [id]);
+  const accountId = requireAccountId(db);
+  db.runSync('delete from ssh_forwards where id = ? and account_id = ?', [id, accountId]);
 }

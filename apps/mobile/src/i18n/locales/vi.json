@@ -659,6 +659,7 @@
       "replied": "Phản hồi đã được gửi",
       "empty": "Nhập câu trả lời rồi gửi.",
       "failed": "Không thể trả lời. Nhấn lại để thử lại.",
+      "locked": "Mở Kilo để mở khóa và trả lời.",
       "unavailable": "Yêu cầu này không còn chờ đợi nữa."
     }
   },
@@ -2470,7 +2471,12 @@
       "discardReviewTitle": "Hủy bỏ đánh giá này?",
       "discardReviewMessage": "Các bình luận của bạn sẽ bị mất.",
       "readOnlyReason": "Phiên này không có Cloud Agent nên đã tắt bình luận đánh giá.",
-      "noAgentModelReason": "Phiên này không có agent và mô hình để nhận đánh giá."
+      "noAgentModelReason": "Phiên này không có agent và mô hình để nhận đánh giá.",
+      "commentVerifying": "Đang đối chiếu bình luận này với diff mới nhất…",
+      "commentUnapplied": "Bình luận này không còn khớp với diff mới nhất. Hãy xóa hoặc cập nhật bình luận trước khi gửi.",
+      "commentUnverified": "Không thể đối chiếu bình luận này với diff mới nhất.",
+      "commentsNotApplied": "Hãy xóa hoặc cập nhật những bình luận không còn khớp với diff mới nhất trước khi gửi.",
+      "commentsUnverified": "Không thể đối chiếu tất cả bình luận với diff mới nhất. Hãy thử lại trước khi gửi."
     },
     "autoApprove": {
       "title": "Tự động phê duyệt",
@@ -2731,7 +2737,8 @@
     "couldNotConnectToPlay": "Không thể kết nối với Google Play. Kiểm tra kết nối của bạn và thử lại.",
     "productsUnavailablePlay": "Sản phẩm Google Play không khả dụng",
     "purchaseDifferentAccountPlay": "Giao dịch mua Google Play này chưa được liên kết với tài khoản Kilo của bạn. Hãy đăng nhập bằng tài khoản Google đã dùng cho giao dịch mua, sau đó thử lại.",
-    "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua."
+    "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua.",
+    "shareReferral": "Chia sẻ giới thiệu"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Lệnh tạo ra lượng đầu ra vượt quá giới hạn bộ nhớ của ứng dụng. Hãy chuyển hướng đầu ra vào một tệp hoặc thu hẹp phạm vi lệnh",
       "bindTaken": "Địa chỉ đó đã được chuyển tiếp bởi một chuyển tiếp khác trên máy chủ này.",
       "invalidPort": "Dùng cổng từ 1 đến 65535",
+      "invalidCharacters": "Trường này chứa các ký tự không thể sử dụng.",
       "jumpCycle": "Máy chủ đó đã trung chuyển qua máy chủ này."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Tải lên",
       "fromFiles": "Chọn tệp",
       "fromPhotos": "Chọn ảnh",
+      "invalidFileName": "Tên tệp không hợp lệ.",
       "pickFailed": "Không thể mở trình chọn.",
       "share": "Chia sẻ tệp",
       "shareFailed": "Không thể chia sẻ tệp.",

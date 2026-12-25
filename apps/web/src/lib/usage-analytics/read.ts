@@ -18,6 +18,7 @@ import {
   type EffectiveOrganizationSsoPolicy,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -42,6 +43,7 @@ import {
   type UsageRows,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 
@@ -204,9 +206,7 @@ const LIVE_FALLBACK_SQLSTATES: ReadonlySet<string> = new Set(['57014', '55P03', 
  * little usage to scan.
  */
 function maxLiveMs(): number | null {
-  const production =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return production ? MAX_LIVE_MS_IN_PRODUCTION : null;
+  return isConfirmedVercelProduction(process.env) ? MAX_LIVE_MS_IN_PRODUCTION : null;
 }
 
 /** The readable coverage of a scope that is not a sales demo, from the built coverage. */
@@ -294,6 +294,26 @@ async function resolveAccessibleOrganizationIds(ctx: TRPCContext): Promise<strin
   });
 }
 
+function canonicalIds(ids: readonly string[]): string[] {
+  return [...new Set(ids)].sort();
+}
+
+function numericIdsKey(ids: {
+  userIds: readonly string[];
+  organizationIds: readonly string[];
+}): string {
+  const key = [canonicalIds(ids.userIds), canonicalIds(ids.organizationIds)];
+  return `numeric:${JSON.stringify(key)}`;
+}
+
+function botIdsKey(organizationIds: readonly string[]): string {
+  return `bots:${JSON.stringify(canonicalIds(organizationIds))}`;
+}
+
+function accessibleOrganizationsKey(ctx: TRPCContext): string {
+  return `accessible:${JSON.stringify([ctx.user.id, ssoProof(ctx)])}`;
+}
+
 /**
  * Authorizes the request, then returns what it reads, over a window widened to
  * the granularity's buckets and clamped to the readable coverage. Null means
@@ -313,6 +333,7 @@ export async function authorizeAndPlan(
   filters: UsageAnalyticsFilters,
   route: string
 ): Promise<UsagePlan | null> {
+  const scope = currentUsageReadScope();
   const organizationIds = scopeOrganizationIds(filters);
   const includeAccessibleOrganizations =
     !organizationIds && filters.personalScope === 'include-orgs';
@@ -321,7 +342,10 @@ export async function authorizeAndPlan(
   if (includeAccessibleOrganizations) {
     // Deny a mismatched credential before resolving memberships or SSO policies.
     await ensureScopeAccess(ctx, filters);
-    accessibleOrganizationIds = await resolveAccessibleOrganizationIds(ctx);
+    const loadAccessibleOrganizationIds = () => resolveAccessibleOrganizationIds(ctx);
+    accessibleOrganizationIds = scope
+      ? await scope.get(accessibleOrganizationsKey(ctx), loadAccessibleOrganizationIds)
+      : await loadAccessibleOrganizationIds();
   } else {
     salesDemo = await alongsideAccess(
       ensureScopeAccess(ctx, filters),
@@ -386,6 +410,8 @@ async function rollupSegments(
   if (groupsByHour) {
     return [{ table: 'usage_hourly', start: window.start, end: window.end }];
   }
+  // Daily metadata is read in this transaction's snapshot alongside the rows,
+  // so a day rebuilt since an earlier sibling's snapshot is not read stale.
   return planRollupSegments(window, await loadDailyDays(tx, window));
 }
 
@@ -455,17 +481,48 @@ export async function queryUsage(
       snapshot: true,
     },
     async (tx, { timeoutMs }) => {
+      const usageReadScope = currentUsageReadScope();
+      // Every statement must finish before the scope's deadline. A bounded
+      // scope clamps the statement timeout to whatever budget remains, and
+      // aborts without issuing the statement once the deadline has elapsed.
+      let statementTimeoutMs = timeoutMs;
+      const setStatementTimeout = async (budgetMs: number): Promise<number> => {
+        const remaining = usageReadScope?.remainingTimeoutMs();
+        if (remaining !== undefined && remaining <= 0) {
+          throw new TRPCError({
+            code: 'TIMEOUT',
+            message: 'Usage data temporarily unavailable',
+          });
+        }
+        let nextTimeoutMs = budgetMs;
+        if (remaining !== undefined) {
+          nextTimeoutMs =
+            budgetMs === 0 ? remaining : Math.max(1, Math.trunc(Math.min(budgetMs, remaining)));
+        }
+        if (nextTimeoutMs !== statementTimeoutMs) {
+          await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${nextTimeoutMs}'`));
+          statementTimeoutMs = nextTimeoutMs;
+        }
+        return nextTimeoutMs;
+      };
       const accessibleOrganizationIds =
         plan.mode === 'rollup' ? plan.accessibleOrganizationIds : undefined;
-      const ids = await resolveNumericIds(
-        tx,
-        scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds)
-      );
+      const idsInput = scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds);
+      await setStatementTimeout(timeoutMs);
+      const ids = usageReadScope
+        ? await usageReadScope.get(numericIdsKey(idsInput), () => resolveNumericIds(tx, idsInput))
+        : await resolveNumericIds(tx, idsInput);
       const organizationIds = scopeOrganizationIds(filters);
-      const bots =
-        (filters.accountType || resolveBots) && organizationIds
-          ? await resolveBotNumericIds(tx, organizationIds)
-          : undefined;
+      const needsBots = Boolean(filters.accountType || resolveBots);
+      let bots: number[] | undefined;
+      if (needsBots && organizationIds) {
+        await setStatementTimeout(timeoutMs);
+        bots = usageReadScope
+          ? await usageReadScope.get(botIdsKey(organizationIds), () =>
+              resolveBotNumericIds(tx, organizationIds)
+            )
+          : await resolveBotNumericIds(tx, organizationIds);
+      }
       const scope = scopeConditions(
         filters,
         ctx.user.id,
@@ -474,8 +531,10 @@ export async function queryUsage(
       );
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
+      await setStatementTimeout(timeoutMs);
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
       if (rows.live?.kind !== 'unbuilt') {
+        await setStatementTimeout(timeoutMs);
         const result = await tx.execute<Record<string, unknown>>(
           statement(source(rows, conditions), bots ?? [])
         );
@@ -489,10 +548,11 @@ export async function queryUsage(
       // before the unbuilt hours were read live. That still counts an hour
       // built after the coverage this read planned with was cached.
       try {
+        const liveBudgetMs = await setStatementTimeout(timeoutMs);
         return await tx.transaction(async savepoint => {
           // A 0 timeout is no timeout, so a positive one is never rounded down to it.
           const liveTimeoutMs =
-            timeoutMs === 0 ? 0 : Math.max(1, Math.trunc(timeoutMs * LIVE_TIMEOUT_SHARE));
+            liveBudgetMs === 0 ? 0 : Math.max(1, Math.trunc(liveBudgetMs * LIVE_TIMEOUT_SHARE));
           await savepoint.execute(sql.raw(`SET LOCAL statement_timeout = '${liveTimeoutMs}'`));
           const result = await savepoint.execute<Record<string, unknown>>(
             statement(source(rows, conditions), bots ?? [])
@@ -512,6 +572,7 @@ export async function queryUsage(
           })
         );
       }
+      await setStatementTimeout(timeoutMs);
       const unbuilt: RollupSegment = { table: 'usage_hourly', ...rows.live.window };
       const result = await tx.execute<Record<string, unknown>>(
         statement(source({ rollup: [...rows.rollup, unbuilt], live: null }, conditions), bots ?? [])

@@ -186,6 +186,10 @@ export function ModelSelector({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const selectionContext = useContext(ModelPickerSelectionScopeContext);
+  const pickerOptions = useMemo(
+    () => options.map(option => toSessionModelOption(option)),
+    [options]
+  );
 
   if (isLoading) {
     const loadingBar = (
@@ -232,7 +236,6 @@ export function ModelSelector({
     return loadingBar;
   }
 
-  const pickerOptions = options.map(option => toSessionModelOption(option));
   const selectedModel = pickerOptions.find(option => option.id === value);
   const providerAware = pickerOptions.some(
     option => option.modelRef !== undefined || !option.showGatewayMetadata
@@ -477,7 +480,7 @@ export function ModelPickerOptionRow({
   // locale), so the badge and its accessibility phrase only render when it
   // does not. The free Auto model is decided by id too: nine catalogs name it
   // with a free word the badge label does not contain.
-  const showFreeBadge = free && !byok && !modelNameStatesFree(name, option.displayId);
+  const showFreeBadge = free && !modelNameStatesFree(name, option.displayId);
   const accessibilityLabel = formatList(
     [
       option.provider?.name,

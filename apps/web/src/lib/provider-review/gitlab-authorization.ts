@@ -29,7 +29,12 @@ import {
   normalizeGitLabInstanceUrl,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { providerReviewErrorToTrpcError } from './error-mapping';
+import {
+  classifyProviderHttpStatus,
+  classifyProviderTrpcErrorCode,
+  extractProviderHttpStatus,
+  providerReviewErrorToTrpcError,
+} from './error-mapping';
 import {
   GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE,
   matchCachedGitLabProject,
@@ -85,64 +90,46 @@ export class GitLabApiStatusError extends ProviderApiStatusError {
  * reconnect; 403 is a refusal of the role behind that credential, which
  * `classifyGitLabErrorForOwner` weighs against the connection's owner.
  */
+const GITLAB_UNEXPECTED_ERROR_MESSAGE = 'GitLab returned an unexpected error.';
+
+const GITLAB_STATUS_MESSAGES: Record<ProviderReviewErrorKind, string> = {
+  not_found: 'The GitLab merge request or project was not found, or you do not have access to it.',
+  reconnect: 'Your GitLab connection is no longer valid. Reconnect GitLab and try again.',
+  forbidden: 'Your GitLab role does not allow this action on this merge request.',
+  stale_head:
+    'The merge request changed since it was loaded. Reload the merge request and try again.',
+  bad_request: 'GitLab rejected this request.',
+  too_large: GITLAB_UNEXPECTED_ERROR_MESSAGE,
+  retryable: 'GitLab is temporarily unavailable. Try again.',
+};
+
+const GITLAB_TRPC_MESSAGES: Record<ProviderReviewErrorKind, string> = {
+  not_found: 'GitLab integration not found.',
+  reconnect: 'Your GitLab connection is no longer valid. Reconnect GitLab and try again.',
+  forbidden: GITLAB_UNEXPECTED_ERROR_MESSAGE,
+  stale_head: GITLAB_UNEXPECTED_ERROR_MESSAGE,
+  bad_request: GITLAB_UNEXPECTED_ERROR_MESSAGE,
+  too_large: GITLAB_UNEXPECTED_ERROR_MESSAGE,
+  retryable: 'Could not resolve your GitLab credentials.',
+};
+
 export function classifyGitLabStatus(status: number): GitLabReviewError {
-  if (status === 404) {
-    return new GitLabReviewError(
-      'not_found',
-      'The GitLab merge request or project was not found, or you do not have access to it.',
-      status
-    );
-  }
-  if (status === 401) {
-    return new GitLabReviewError(
-      'reconnect',
-      'Your GitLab connection is no longer valid. Reconnect GitLab and try again.',
-      status
-    );
-  }
-  if (status === 403) {
-    return new GitLabReviewError(
-      'forbidden',
-      'Your GitLab role does not allow this action on this merge request.',
-      status
-    );
-  }
-  if (status === 409) {
-    return new GitLabReviewError(
-      'stale_head',
-      'The merge request changed since it was loaded. Reload the merge request and try again.',
-      status
-    );
-  }
-  if (status === 400 || status === 405 || status === 422) {
-    return new GitLabReviewError('bad_request', 'GitLab rejected this request.', status);
-  }
-  if (status === 429 || status >= 500) {
-    return new GitLabReviewError(
-      'retryable',
-      'GitLab is temporarily unavailable. Try again.',
-      status
-    );
-  }
-  return new GitLabReviewError('retryable', 'GitLab returned an unexpected error.', status);
+  const kind = classifyProviderHttpStatus(status);
+  const transient = status === 429 || status >= 500;
+  const message =
+    kind === 'retryable' && !transient
+      ? GITLAB_UNEXPECTED_ERROR_MESSAGE
+      : GITLAB_STATUS_MESSAGES[kind];
+  return new GitLabReviewError(kind, message, status);
 }
 
 function classifyTrpcError(code: TRPCError['code']): GitLabReviewError {
-  switch (code) {
-    case 'NOT_FOUND':
-      return new GitLabReviewError('not_found', 'GitLab integration not found.');
-    case 'UNAUTHORIZED':
-      // The credential broker refused the stored credential: the connection
-      // must be re-established. The caller's organization access is intact.
-      return new GitLabReviewError(
-        'reconnect',
-        'Your GitLab connection is no longer valid. Reconnect GitLab and try again.'
-      );
-    case 'SERVICE_UNAVAILABLE':
-      return new GitLabReviewError('retryable', 'GitLab credentials are temporarily unavailable.');
-    default:
-      return new GitLabReviewError('retryable', 'Could not resolve your GitLab credentials.');
-  }
+  const kind = classifyProviderTrpcErrorCode(code);
+  const message =
+    code === 'SERVICE_UNAVAILABLE'
+      ? 'GitLab credentials are temporarily unavailable.'
+      : GITLAB_TRPC_MESSAGES[kind];
+  return new GitLabReviewError(kind, message);
 }
 
 /**
@@ -165,16 +152,16 @@ export function classifyGitLabError(error: unknown): GitLabReviewError {
     return classifyGitLabStatus(error.status);
   }
   if (error instanceof Error) {
-    const status = error.message.match(/:\s*(\d{3})\b/);
-    if (status?.[1]) {
-      return classifyGitLabStatus(Number(status[1]));
+    const status = extractProviderHttpStatus(error.message);
+    if (status !== null) {
+      return classifyGitLabStatus(status);
     }
     if (isNetworkFailure(error)) {
       return new GitLabReviewError('retryable', 'Could not reach GitLab. Please try again.');
     }
   }
   logExceptInTest('[gitlab-authorization] Unclassified GitLab failure:', error);
-  return new GitLabReviewError('retryable', 'GitLab returned an unexpected error.');
+  return new GitLabReviewError('retryable', GITLAB_UNEXPECTED_ERROR_MESSAGE);
 }
 
 /**

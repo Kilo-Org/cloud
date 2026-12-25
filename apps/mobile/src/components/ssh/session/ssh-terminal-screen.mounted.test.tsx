@@ -9,6 +9,7 @@ import { SshTerminalScreen } from './ssh-terminal-screen';
 const state = vi.hoisted(() => ({
   session: null as SshSession | null,
   retrySession: vi.fn(),
+  useSshSessions: vi.fn<() => readonly SshSession[]>(),
 }));
 
 vi.mock('expo-router', () => ({
@@ -88,7 +89,7 @@ vi.mock('@/lib/ssh/session/manager', () => ({
 vi.mock('@/lib/ssh/session/use-idle-notify-arming', () => ({ useIdleNotifyArming: vi.fn() }));
 vi.mock('@/lib/ssh/session/use-sessions', () => ({
   useSshSession: () => state.session,
-  useSshSessions: () => [state.session],
+  useSshSessions: state.useSshSessions,
   useSshSessionsRehydrated: () => true,
 }));
 
@@ -96,6 +97,7 @@ let mounted: ReactTestRenderer | undefined = undefined;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  state.useSshSessions.mockImplementation(() => (state.session === null ? [] : [state.session]));
   state.session = {
     id: 'session',
     hostId: 'host',
@@ -132,6 +134,11 @@ function renderedText(screen: ReactTestRenderer) {
     .flatMap(node => node.children.filter(child => typeof child === 'string'))
     .join(' ');
 }
+
+it('does not subscribe to the all-sessions list from the active terminal screen', () => {
+  mount();
+  expect(state.useSshSessions).not.toHaveBeenCalled();
+});
 
 it('shows the active reconnect attempt without an ineffective retry action or disconnected message', () => {
   const screen = mount();

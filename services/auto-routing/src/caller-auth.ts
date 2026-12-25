@@ -26,6 +26,7 @@ import {
 import {
   accountBalanceMicrodollars,
   createEmailDomainBlacklistCache,
+  isBlockedAccount,
   organizationMemberBalance,
   requestOrganizationId,
 } from '@kilocode/worker-utils/account-access';
@@ -390,9 +391,7 @@ export async function authenticateCaller(
   ) {
     throw new CustomRouterError('unauthorized', 'Invalid token');
   }
-  // This Worker does not depend on @kilocode/web-shared, so the account availability rule is
-  // applied here before any routing work runs.
-  if (user.blocked_at || user.blocked_reason) {
+  if (isBlockedAccount(user)) {
     throw new CustomRouterError('forbidden', 'Access denied');
   }
   // Fail closed: without the blocked-domain answer this request cannot be admitted.

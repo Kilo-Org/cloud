@@ -565,6 +565,181 @@ describe('SessionIngestDO integration', () => {
       }
     });
 
+    it('prefetches R2-backed parts concurrently within and across messages, skips failing parts of omitted messages, and preserves strict order', async () => {
+      const sessionId = 'ses_roundtrip_r2_prefetch_001';
+      const stub = getStub(kiloUserId, sessionId);
+      const items: Array<{ type: 'session' | 'message' | 'part'; data: Record<string, unknown> }> =
+        [{ type: 'session', data: { id: sessionId, title: 'Concurrent R2 Prefetch' } }];
+      const r2Keys: Record<string, string> = {};
+      const uploadedKeys: string[] = [];
+
+      // msg_01 has 3 R2-backed parts to test within-message ordering under reverse completion.
+      items.push({
+        type: 'message',
+        data: { id: 'msg_01', sessionID: sessionId, role: 'assistant', time: { created: 1000 } },
+      });
+      for (const suffix of ['a', 'b', 'c']) {
+        const partId = `part_01_${suffix}`;
+        const key = `items/${sessionId}/msg_01/${partId}`;
+        const partData = {
+          id: partId,
+          sessionID: sessionId,
+          messageID: 'msg_01',
+          type: 'text',
+          text: `r2-1-${suffix}`,
+        };
+        items.push({ type: 'part', data: partData });
+        r2Keys[`part/msg_01/${partId}`] = key;
+        uploadedKeys.push(key);
+        await env.SESSION_INGEST_R2.put(key, JSON.stringify(partData));
+      }
+
+      // msg_02 has a missing R2 message blob, a child R2 part whose get rejects, plus 8 present
+      // R2 parts so the test proves the omitted-message path neither fails the export nor fans
+      // out past the 6-request concurrency bound.
+      const omittedMsgKey = `items/${sessionId}/msg_02/missing`;
+      const omittedChildPartKey = `items/${sessionId}/msg_02/part_02_fail`;
+      items.push({
+        type: 'message',
+        data: { id: 'msg_02', sessionID: sessionId, role: 'assistant', time: { created: 2000 } },
+      });
+      items.push({
+        type: 'part',
+        data: { id: 'part_02_fail', sessionID: sessionId, messageID: 'msg_02', type: 'text' },
+      });
+      r2Keys['message/msg_02'] = omittedMsgKey;
+      r2Keys['part/msg_02/part_02_fail'] = omittedChildPartKey;
+      for (let j = 1; j <= 8; j += 1) {
+        const partId = `part_02_ok_${String(j).padStart(2, '0')}`;
+        const key = `items/${sessionId}/msg_02/${partId}`;
+        const partData = {
+          id: partId,
+          sessionID: sessionId,
+          messageID: 'msg_02',
+          type: 'text',
+          text: `omitted-child-${j}`,
+        };
+        items.push({ type: 'part', data: partData });
+        r2Keys[`part/msg_02/${partId}`] = key;
+        uploadedKeys.push(key);
+        await env.SESSION_INGEST_R2.put(key, JSON.stringify(partData));
+      }
+
+      // msg_03..msg_07 each have 1 R2-backed part to test cross-message concurrency (8 present R2 parts total).
+      for (let i = 3; i <= 7; i += 1) {
+        const msgId = `msg_${String(i).padStart(2, '0')}`;
+        const partId = `part_${String(i).padStart(2, '0')}`;
+        const key = `items/${sessionId}/${msgId}/${partId}`;
+        const partData = {
+          id: partId,
+          sessionID: sessionId,
+          messageID: msgId,
+          type: 'text',
+          text: `r2-body-${i}`,
+        };
+        items.push({
+          type: 'message',
+          data: { id: msgId, sessionID: sessionId, role: 'assistant', time: { created: i * 1000 } },
+        });
+        items.push({ type: 'part', data: partData });
+        r2Keys[`part/${msgId}/${partId}`] = key;
+        uploadedKeys.push(key);
+        await env.SESSION_INGEST_R2.put(key, JSON.stringify(partData));
+      }
+
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await stub.ingest(items, kiloUserId, sessionId, 1, 1000, r2Keys);
+
+        const metrics = await runInDurableObject(stub, async (instance: SessionIngestDO) => {
+          const doEnv = instance['env'];
+          const originalR2 = doEnv.SESSION_INGEST_R2;
+          let inFlight = 0;
+          let maxInFlight = 0;
+          const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+          const reachedConcurrent = Promise.withResolvers<void>();
+
+          const wrappedR2 = {
+            get: async (key: string) => {
+              if (key === omittedChildPartKey) {
+                throw new Error('transient R2 error on omitted message part');
+              }
+              inFlight += 1;
+              if (inFlight > maxInFlight) maxInFlight = inFlight;
+              if (inFlight >= 2) reachedConcurrent.resolve();
+              let gate = gates.get(key);
+              if (!gate) {
+                gate = Promise.withResolvers<void>();
+                gates.set(key, gate);
+              }
+              try {
+                // Read before waiting on the gate so reverse release controls completion order.
+                const obj = await originalR2.get(key);
+                await gate.promise;
+                return obj;
+              } finally {
+                inFlight -= 1;
+              }
+            },
+          };
+
+          Object.defineProperty(doEnv, 'SESSION_INGEST_R2', {
+            value: wrappedR2,
+            configurable: true,
+          });
+          try {
+            const stream = await instance.getAllStream();
+            const rawPromise = new Response(stream).text();
+            await reachedConcurrent.promise;
+            // Release in reverse order so later reads complete before earlier ones.
+            for (const key of [omittedMsgKey, ...uploadedKeys].reverse()) {
+              let gate = gates.get(key);
+              if (!gate) {
+                gate = Promise.withResolvers<void>();
+                gates.set(key, gate);
+              }
+              gate.resolve();
+            }
+            const raw = await rawPromise;
+            const snapshot = SessionSnapshotSchema.parse(JSON.parse(raw));
+            return {
+              maxInFlight,
+              messageIds: snapshot.messages.map(m => m.info.id),
+              firstMessageParts: snapshot.messages[0]?.parts.map(p => p.text ?? null) ?? [],
+              tailPartTexts: snapshot.messages.slice(1).map(m => m.parts[0]?.text ?? null),
+            };
+          } finally {
+            Object.defineProperty(doEnv, 'SESSION_INGEST_R2', {
+              value: originalR2,
+              configurable: true,
+            });
+          }
+        });
+
+        expect(metrics.maxInFlight).toBeGreaterThanOrEqual(2);
+        expect(metrics.maxInFlight).toBeLessThanOrEqual(6);
+        expect(metrics.messageIds).toEqual([
+          'msg_01',
+          'msg_03',
+          'msg_04',
+          'msg_05',
+          'msg_06',
+          'msg_07',
+        ]);
+        expect(metrics.firstMessageParts).toEqual(['r2-1-a', 'r2-1-b', 'r2-1-c']);
+        expect(metrics.tailPartTexts).toEqual([
+          'r2-body-3',
+          'r2-body-4',
+          'r2-body-5',
+          'r2-body-6',
+          'r2-body-7',
+        ]);
+      } finally {
+        errorSpy.mockRestore();
+        await Promise.all(uploadedKeys.map(key => env.SESSION_INGEST_R2.delete(key)));
+      }
+    });
+
     it('ingests multiple items and exports a full snapshot', async () => {
       const sessionId = 'ses_roundtrip_multi_000000002';
       const stub = getStub(kiloUserId, sessionId);
@@ -2099,14 +2274,63 @@ describe('SessionIngestDO integration', () => {
       });
     });
 
-    it('returns retryable_failure for a missing R2 diff object', async () => {
+    it('returns missing for a missing R2 diff object', async () => {
       const sessionId = 'ses_diff_read_missing_000000001';
       const stub = getStub(kiloUserId, sessionId);
       await stub.ingest([{ type: 'session_diff', data: [] }], kiloUserId, sessionId, 1, 1000, {
         session_diff: `items/${sessionId}/session_diff/missing`,
       });
 
-      expect(await stub.readSessionDiff()).toEqual({ kind: 'retryable_failure' });
+      expect(await stub.readSessionDiff()).toEqual({ kind: 'missing' });
+    });
+
+    it('returns missing for a proven personal diff whose R2 object is gone', async () => {
+      const sessionId = 'ses_diff_read_personal_missing_1';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        { session_diff: `items/${sessionId}/session_diff/missing` },
+        true
+      );
+
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'missing' });
+    });
+
+    it('retries when a newer diff replaces a missing R2 object during the read', async () => {
+      const sessionId = 'ses_diff_read_race_000000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest([{ type: 'session_diff', data: [] }], kiloUserId, sessionId, 1, 1000, {
+        session_diff: `items/${sessionId}/session_diff/missing`,
+      });
+
+      await runInDurableObject(stub, async instance => {
+        const realHead = env.SESSION_INGEST_R2.head.bind(env.SESSION_INGEST_R2);
+        let replaced = false;
+        const spy = vi.spyOn(env.SESSION_INGEST_R2, 'head').mockImplementation(async key => {
+          if (replaced) return realHead(key);
+          replaced = true;
+          await instance.ingest(
+            [{ type: 'session_diff', data: [modifiedFile] }],
+            kiloUserId,
+            sessionId,
+            1,
+            1001
+          );
+          return null;
+        });
+        try {
+          expect(await instance.readSessionDiff()).toEqual({
+            kind: 'value',
+            files: [modifiedFile],
+          });
+        } finally {
+          spy.mockRestore();
+        }
+      });
     });
 
     it('returns invalid_data for a malformed stored diff', async () => {
@@ -2324,7 +2548,7 @@ describe('SessionIngestDO integration', () => {
       await expect(stub.readKiloSdkMessages({})).resolves.toEqual({ kind: 'invalid_data' });
     });
 
-    it('returns a retryable failure instead of an empty missing R2-backed message', async () => {
+    it('omits a permanently missing R2-backed message on unbounded reads', async () => {
       const sessionId = 'ses_sdk_message_missing_000001';
       const stub = getStub(kiloUserId, sessionId);
       await stub.ingest(
@@ -2342,12 +2566,13 @@ describe('SessionIngestDO integration', () => {
       );
 
       expect(await stub.readKiloSdkMessages({})).toEqual({
-        kind: 'retryable_failure',
-        phase: 'message_scan',
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 1,
       });
     });
 
-    it('returns a retryable failure instead of an empty missing R2-backed selected part', async () => {
+    it('omits a permanently missing R2-backed selected part on bounded reads', async () => {
       const sessionId = 'ses_sdk_part_missing_00000001';
       const stub = getStub(kiloUserId, sessionId);
       await stub.ingest(
@@ -2373,9 +2598,16 @@ describe('SessionIngestDO integration', () => {
         { 'part/msg_user_01/prt_user_01': `items/${sessionId}/part/missing` }
       );
 
+      const messageData = {
+        id: 'msg_user_01',
+        sessionID: sessionId,
+        role: 'user',
+        time: { created: 100 },
+      };
       expect(await stub.readKiloSdkMessages({ limit: 1 })).toEqual({
-        kind: 'retryable_failure',
-        phase: 'page_parts',
+        messages: [{ info: messageData, parts: [] }],
+        nextCursor: null,
+        omittedItemCount: 1,
       });
     });
 
@@ -2984,6 +3216,70 @@ describe('SessionIngestDO integration', () => {
         { [`message/${missingInfo.id}`]: `items/${missingSessionId}/missing-message` }
       );
       await expect(missingStub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 1,
+      });
+
+      const raceSessionId = 'ses_sdk_page_cinfo_race_0000001';
+      const raceStub = getStub(kiloUserId, raceSessionId);
+      const raceInfo = messageFor(raceSessionId, 'msg_cinfo_race', 100);
+      const racePrefetchKey = `items/${raceSessionId}/missing-prefetch-message`;
+      const raceFirstKey = `items/${raceSessionId}/missing-first-message`;
+      const raceSecondKey = `items/${raceSessionId}/missing-second-message`;
+      await raceStub.ingest(
+        [{ type: 'message' as const, data: raceInfo }],
+        kiloUserId,
+        raceSessionId,
+        1,
+        1000,
+        { [`message/${raceInfo.id}`]: racePrefetchKey }
+      );
+      const race = await runInDurableObject(raceStub, async (instance, state) => {
+        const originalEnv: unknown = Reflect.get(instance, 'env');
+        if (typeof originalEnv !== 'object' || originalEnv === null) {
+          throw new Error('Expected Durable Object env binding');
+        }
+        const bucket = env.SESSION_INGEST_R2;
+        const headKeys: string[] = [];
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...originalEnv,
+            SESSION_INGEST_R2: {
+              head: async (key: string) => {
+                headKeys.push(key);
+                if (key === racePrefetchKey) {
+                  state.storage.sql.exec(
+                    'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
+                    raceFirstKey,
+                    `message/${raceInfo.id}`
+                  );
+                } else if (key === raceFirstKey) {
+                  state.storage.sql.exec(
+                    'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
+                    raceSecondKey,
+                    `message/${raceInfo.id}`
+                  );
+                }
+                return bucket.head(key);
+              },
+              get: (key: string) => bucket.get(key),
+            },
+          },
+          configurable: true,
+        });
+        try {
+          const result = await instance.readKiloSdkMessages({ limit: 1 });
+          return { result, headKeys };
+        } finally {
+          Object.defineProperty(instance, 'env', {
+            value: originalEnv,
+            configurable: true,
+          });
+        }
+      });
+      expect(race.headKeys).toEqual([racePrefetchKey, raceFirstKey, raceSecondKey]);
+      expect(race.result).toEqual({
         kind: 'retryable_failure',
         phase: 'message_scan',
       });
@@ -3061,8 +3357,9 @@ describe('SessionIngestDO integration', () => {
       await expect(
         stub.readKiloSdkMessages({ limit: 2, before: latest.nextCursor })
       ).resolves.toEqual({
-        kind: 'retryable_failure',
-        phase: 'message_scan',
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 1,
       });
     });
 

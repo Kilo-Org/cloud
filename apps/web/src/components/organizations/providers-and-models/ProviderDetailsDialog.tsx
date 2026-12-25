@@ -19,6 +19,7 @@ import {
 import {
   BYOK_ONLY_DESCRIPTION,
   OfferingPriceCells,
+  OfferingSummary,
   RouteRequirements,
   DataPrivacyCells,
   DataPrivacyLegend,
@@ -78,8 +79,8 @@ export function ProviderDetailsDialog({
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
       <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col max-lg:p-4">
-        <DialogHeader>
-          <div className="flex items-center gap-3">
+        <DialogHeader className="text-left wrap-anywhere">
+          <div className="flex items-center gap-3 max-sm:flex-wrap max-sm:pr-9">
             {infoProvider && <ProviderLogo provider={infoProvider} className="size-6" />}
             <DialogTitle className="leading-none">
               {infoProvider ? infoProvider.providerDisplayName : 'Provider details'}
@@ -160,14 +161,16 @@ export function ProviderDetailsDialog({
             <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Enabled</TableHead>
+                  <TableHead className="max-md:w-px">Enabled</TableHead>
                   <TableHead className="w-full">Model</TableHead>
-                  <TableHead className="w-px text-right">In</TableHead>
-                  <TableHead className="w-px text-right">Out</TableHead>
-                  <TableHead className="text-center whitespace-nowrap">No training</TableHead>
-                  <TableHead className="text-center">ZDR</TableHead>
+                  <TableHead className="w-px text-right max-md:hidden">In</TableHead>
+                  <TableHead className="w-px text-right max-md:hidden">Out</TableHead>
+                  <TableHead className="text-center whitespace-nowrap max-md:hidden">
+                    No training
+                  </TableHead>
+                  <TableHead className="text-center max-md:hidden">ZDR</TableHead>
                   {showGatewayAvailability ? (
-                    <TableHead className="text-center">Regions</TableHead>
+                    <TableHead className="text-center max-md:hidden">Regions</TableHead>
                   ) : null}
                 </TableRow>
               </TableHeader>
@@ -177,7 +180,7 @@ export function ProviderDetailsDialog({
                   const kiloByokOnly = !infoProvider?.byokOnly && model.kiloByokOnly;
                   const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
                   return (
-                    <TableRow key={model.modelId}>
+                    <TableRow key={model.variantId}>
                       <TableCell>
                         <Checkbox
                           checked={isAllowed}
@@ -198,7 +201,14 @@ export function ProviderDetailsDialog({
                             }
                           />
                         </div>
-                        <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
+                        <div className="text-muted-foreground mt-0.5 text-xs wrap-anywhere">
+                          {model.variantId}
+                        </div>
+                        <OfferingSummary
+                          offering={model}
+                          byok={byokOnly}
+                          showRegions={showGatewayAvailability}
+                        />
                         {pendingAutoEnable?.has(model.modelId) && (
                           <PendingModelNotice
                             onKeepDisabled={
@@ -207,10 +217,14 @@ export function ProviderDetailsDialog({
                           />
                         )}
                       </TableCell>
-                      <OfferingPriceCells pricing={model} byok={byokOnly} />
-                      <DataPrivacyCells policy={model} />
+                      <OfferingPriceCells
+                        pricing={model}
+                        byok={byokOnly}
+                        className="max-md:hidden"
+                      />
+                      <DataPrivacyCells policy={model} className="max-md:hidden" />
                       {showGatewayAvailability ? (
-                        <TableCell className="text-center">
+                        <TableCell className="text-center max-md:hidden">
                           <InferenceRegionFlags regions={model.inferenceRegions} />
                         </TableCell>
                       ) : null}

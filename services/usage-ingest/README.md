@@ -4,8 +4,9 @@ Authenticated `POST /usage` validates the existing usage request contract and
 publishes it to `USAGE_INGEST_QUEUE`, preserving the supplied usage ID. A 202 means
 queue acceptance after `send` resolves, not consumer completion. The same Worker
 always processes queued events through the existing Frankfurt writer. Only a
-matching recorded/duplicate writer response permits ACK; invalid events and
-missing writer configuration retry and can exhaust into the DLQ.
+matching recorded/duplicate writer response, or a matching rejected Exa writer
+response, permits ACK; invalid events and missing writer configuration retry and
+can exhaust into the DLQ.
 
 See [gateway usage transport](../../packages/web-shared/AGENTS.md#usage-transport)
 for selection and fallback. Stopping publication does not stop processing accepted events.
@@ -36,8 +37,12 @@ envelopes; an envelope-shaped body, an LLM usage body, an over-limit batch, or a
 other unknown key returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
 STS service token from the Gateway before reading the body. Bodies over 65,536
 bytes return 413; other statuses and the `usage_ingest_rejected`,
-`usage_ingest_enqueue_start` and `usage_ingest_enqueue` events match `/usage`,
-with an added `usage_kind: "enkrypt_usage"`. Body read and send failures also
+`usage_ingest_enqueue_start` and `usage_ingest_enqueue` events match `/usage`.
+`usage_ingest_rejected` adds `usage_kind: "enkrypt_usage"`, while
+`usage_ingest_enqueue_start` and `usage_ingest_enqueue` log
+`usage_kind: "enkrypt_usage"` for single records and
+`usage_kind: "enkrypt_usage_batch"` with the first record's `id` as `usage_id`
+for batch payloads. Body read and send failures also
 log `error_name`, never the error message. Enkrypt schema rejections log only
 issue codes and top-level schema field names. Deploy the consumer that routes tagged Enkrypt
 messages before this ingress, and this ingress before any gateway publishes to it.
@@ -78,14 +83,14 @@ See [EU preparation and cutover](eu-queues.md).
 
 Production writes to `https://app.kilo.ai/api/internal/usage/record` over direct HTTP with
 two processing slots: at most two concurrent writes per invocation. There is no receipt fallback.
-Every slot settles before the invocation returns or rejects. Only the successful
+Every slot settles before the invocation returns or rejects. Only the acknowledged
 message is ACKed; an unavailable/invalid message retries individually. Successful
 ACKs survive peer failure. Concurrent invocations are bounded by the queue cap.
 
 Processing uses `@kilocode/worker-utils/usage-writer-client` for the existing
-Frankfurt `/api/internal/usage/record` endpoint. Only a matching `recorded` or
-`duplicate` acknowledgement removes an event. Invalid events, missing writer
-configuration and unavailable writes retry under the queue policy,
+Frankfurt `/api/internal/usage/record` endpoint. Only a matching `recorded`,
+`duplicate`, or Exa `rejected` acknowledgement removes an event. Invalid events,
+missing writer configuration and unavailable writes retry under the queue policy,
 then reach the DLQ. Processing logs contain the usage ID when valid, queue message
 ID, delivery attempt count, and categorical outcome/reason.
 
@@ -106,8 +111,9 @@ See [consumer concurrency](https://developers.cloudflare.com/queues/configuratio
 and [explicit ACK/retry behavior](https://developers.cloudflare.com/queues/configuration/batching-retries/).
 
 `usage_ingest_processing` includes an explicit `level` and `queue_action` (`ack`
-or `retry`). Recorded/duplicate outcomes use `console.info`; retries use
-`console.warn`. The action describes the next queue call, not confirmed DLQ storage.
+or `retry`). Recorded/duplicate outcomes and Exa's matching rejected outcome use
+`console.info`; retries use `console.warn`. The action describes the next queue call,
+not confirmed DLQ storage.
 
 Processing `writer_duration_ms` is the rounded monotonic elapsed time around the
 awaited writer attempt, including HTTP response validation. It is omitted for
@@ -154,7 +160,7 @@ completion sampling policy below for field definitions.
 
 | Processing configuration | Value |
 |---|---|
-| `USAGE_WRITER_URL` | Full Frankfurt writer URL ending in `/api/internal/usage/record` |
+| `USAGE_WRITER_URL` | Writer URL pinned to the environment's canonical Web origin or a development HTTP loopback origin, ending in `/api/internal/usage/record` |
 | `USAGE_WRITER_PROTECTION_BYPASS` | Optional Vercel automation bypass secret |
 
 Every write carries one credential: an STS `web:usage.record` token minted over the `STS` binding
@@ -163,6 +169,17 @@ credential and no selector.
 
 At activation, commit `USAGE_WRITER_URL` in the target environment’s `vars` or store
 it as a Worker secret; store the bypass as a Worker secret when the target needs it.
+
+The Worker validates `USAGE_WRITER_URL` once per batch before minting an STS token.
+The URL must name exact path `/api/internal/usage/record` on the environment's
+canonical origin from `CANONICAL_WEB_ORIGINS` (`https://app.kilo.ai` in production)
+or, outside production, an explicit `http:` loopback host (`localhost`,
+`127.0.0.1`, `[::1]`) with a port, and must carry no query, hash, or userinfo.
+If the URL is missing or refused, the batch writer is null: no STS token is minted
+and every valid message in the batch (LLM, Enkrypt, and Exa) retries as
+`missing_config` without network I/O. A valid origin derives the sibling
+`/api/internal/usage/record`, `/api/internal/enkrypt-usage/record`, and
+`/api/internal/exa-usage/record` endpoints.
 
 The writer token needs the `STS` service binding and an STS policy grant for the
 `usage-ingest` workload; there is no separate writer secret. Configure the bypass
@@ -226,18 +243,28 @@ destination, or redelivered to it by a replay. New tagged traffic has its own co
 launch budget on the dedicated queue. See
 [Dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback).
 
-The Enkrypt and Exa writer URLs are `USAGE_WRITER_URL` with its documented
-`/api/internal/usage/record` suffix replaced by the kind's path, so no new
-variable is needed. If `USAGE_WRITER_URL` is missing or does not end with that
-suffix, tagged messages retry as `missing_config` without network I/O. The writer
+The Enkrypt and Exa writer URLs are derived from the validated `USAGE_WRITER_URL`
+origin, so no new variable is needed. Validation runs once per batch and pins the
+URL to the environment's canonical Web origin (`https://app.kilo.ai` in
+production) or, outside production, an explicit `http:` loopback host
+(`localhost`, `127.0.0.1`, `[::1]`) with a port; the exact path must be
+`/api/internal/usage/record` with no query, hash, or userinfo. If
+`USAGE_WRITER_URL` is missing or refused, the batch writer is null: no STS token
+is minted, and every valid message in the batch (LLM, Enkrypt, and Exa) retries
+as `missing_config` without network I/O. A valid origin derives the sibling
+`/api/internal/{usage,enkrypt-usage,exa-usage}/record` endpoints. The writer
 credential, bypass and 160-second timeout are shared.
 
-Tagged messages add `usage_kind` to `usage_ingest_handler_entry`,
-`usage_ingest_processing` and the writer helper logs (`usageKind` there):
-`enkrypt_usage`, `exa_usage`, or `unknown` for an unrecognized tag (the raw tag is
-not logged). Untagged LLM logs keep exactly their existing fields, so filter LLM-only
-counts with a missing `usage_kind`. Tagged logs carry only the usage id and kind: no
-payer, user, session, cost or `occurredAt`-derived age.
+Tagged messages add `usage_kind` to `usage_ingest_handler_entry` and
+`usage_ingest_processing` (`enkrypt_usage`, `enkrypt_usage_batch`, `exa_usage`,
+or `unknown` for an unrecognized tag; the raw tag is not logged), with the first
+record's `id` as `usage_id` for an `enkrypt_usage_batch` message. The shared
+writer helper logs (`usageKind` there) emit `enkrypt_usage` for both single and
+batch Enkrypt writes, so join a batch on `usage_id` rather than expecting
+`usage_kind` to match between queue and helper logs. Untagged LLM logs keep
+exactly their existing fields, so filter LLM-only counts with a missing
+`usage_kind`. Tagged logs carry only the usage id and kind: no payer, user,
+session, cost or `occurredAt`-derived age.
 
 Deploy order: this consumer first, then the ingress, then the producer (the Exa
 producer publishes only with a valid publisher configuration). Never roll the consumer back to a version that does not route a kind
@@ -292,7 +319,7 @@ budget or response change. Fields, with times in milliseconds from
 | Field | Meaning |
 |---|---|
 | `usage_id`, `execution_region` | The published usage ID and Vercel function region, as on the other publisher logs |
-| `usage_kind` | `enkrypt_usage` on Enkrypt publications to `/enkrypt-usage` or `exa_usage` on Exa publications to `/exa-usage`; `usage_id` is the respective record id. Omitted for LLM usage, as on the other publisher logs |
+| `usage_kind` | `enkrypt_usage` on single or batch Enkrypt publications to `/enkrypt-usage`, or `exa_usage` on Exa publications to `/exa-usage`; `usage_id` is the record id, or the first record's id for a batch. Omitted for LLM usage, as on the other publisher logs |
 | `attempt`, `max_attempts` | 1-based attempt number; `max_attempts` is 4 with retries and 1 for a single-attempt call |
 | `accepted` | The attempt received HTTP 202 |
 | `attempt_end` | `response_headers`, `timeout` (its abort signal fired) or `network_error` |
@@ -323,7 +350,12 @@ failures, check the `usage_ingest_enqueue_observed` warning. Each attempt that
 reached the Worker has its own ingress start. Order them by time but do not
 subtract timestamps across hosts as exact durations. Enkrypt and Exa attempts join
 their `/enkrypt-usage` and `/exa-usage` start and enqueue events on both
-`usage_id` and `usage_kind`. An accepted attempt is queue acceptance only; for LLM
+`usage_id` and `usage_kind`. Batch Enkrypt ingress events emit
+`usage_kind: "enkrypt_usage_batch"` with the first record's id as `usage_id`,
+while `usage_publisher_attempt` emits `usage_kind: "enkrypt_usage"` for both
+single and batch Enkrypt publishes; correlate a batch on `usage_id` and match
+publisher `enkrypt_usage` to ingress `enkrypt_usage_batch`. An accepted attempt is
+queue acceptance only; for LLM
 usage `usage_record_completion`
 is the persistence signal.
 
@@ -399,8 +431,9 @@ latency claim. Changing the cap again is a separate, measured operator decision.
 
 ### Native congestion retries and launch budget
 
-Healthy events still make one HTTP call and ACK only a matching `recorded` or
-`duplicate` result, with no added delay. Failed items make no additional HTTP call
+Healthy events still make one HTTP call and ACK only a matching `recorded`,
+`duplicate`, or (for Exa) `rejected` result, with no added delay. Failed items
+make no additional HTTP call
 inside the delivery: the consumer chooses a native `message.retry({delaySeconds})`
 for that item, freeing invocation slots while waiting for redelivery. Successful
 siblings retain their ACKs. Shared HTTP 429/503 overload feedback still rejects
@@ -501,8 +534,8 @@ database work as follows:
   waits up to **250 ms** in a per-runtime FIFO capped at the same limit (8
   waiters). `pool_busy` is not checked on arrival in this case: this runtime's
   own active writers can occupy the pool, so checked-out connections are not
-  independent evidence of additional pressure. A slot is held through awaited
-  post-commit work and can outlive its connection, so 8 active calls do not imply
+  independent evidence of additional pressure. A slot is released when the write
+  commits, before awaited post-commit work, so 8 active calls do not imply
   8 checked-out connections either way.
 - A finished call hands its slot to the oldest waiter, which is rechecked against
   both `pool_waiting` and `pool_busy` before it is admitted; a waiter that fails
@@ -517,9 +550,10 @@ decisions) and `waited: true` on a rejection after waiting. The 250 ms bounds on
 the admission wait; the rest of the request, including the write and awaited
 post-commit work, is not bounded by it.
 
-A slot remains held until the awaited persistence call completes, including
-awaited post-commit work, and is released on success, duplicate, `not_recorded`,
-or an exception. Rejection never acknowledges the usage or triggers direct
+A slot is released when the usage transaction commits, or when the call settles
+without a commit (duplicate recovery, `not_recorded`, or an exception), and
+release is idempotent. Awaited post-commit work does not extend the hold.
+Rejection never acknowledges the usage or triggers direct
 accounting fallback: the existing Cloudflare consumer individually retries failed
 messages using the native policy above, ACKs successful siblings, and rejects
 the invocation after all siblings settle. Direct gateway writes, region handoff, and
@@ -712,8 +746,8 @@ dead-letters without it.
 | Field | Value |
 |---|---|
 | `queue` | Source queue name |
-| `usage_kind` | `llm`, `enkrypt_usage`, `exa_usage`, or `unknown` for another `kind` tag |
-| `usage_id` | Usage ID, only when the message body validates |
+| `usage_kind` | `llm`, `enkrypt_usage`, `enkrypt_usage_batch`, `exa_usage`, or `unknown` for another `kind` tag |
+| `usage_id` | Usage ID, only when the message body validates; the first record's id for `enkrypt_usage_batch` |
 | `queue_message_id`, `delivery_attempts` | Queue message identity |
 | `reason` | Categorical processing reason, or `unexpected_error` |
 
@@ -763,7 +797,13 @@ deployments; no usage publish or consume code, queue or credential takes part in
 
 One run (`scheduled`, cron `*/5 * * * *`):
 
-1. Gets a `web:sts.canary` token from `@kilocode/service-token-client` over the `STS` service
+1. Validates `WEB_STS_CANARY_URL` before minting: it must name exact path
+   `/api/internal/sts-canary` on the environment's canonical origin from
+   `CANONICAL_WEB_ORIGINS` (`https://app.kilo.ai` in production) or, outside
+   production, an explicit `http:` loopback host (`localhost`, `127.0.0.1`,
+   `[::1]`) with a port, with no query, hash, or userinfo. A missing or refused
+   URL throws `StsCanaryWebUrlRefused` without minting. Gets a `web:sts.canary`
+   token from `@kilocode/service-token-client` over the `STS` service
    binding (`SecretsBroker`, `props.caller: "usage-ingest"`, service `sts`). The token lives
    300 s and renews at 240 s, so a warm isolate mints at most about once
    per run.
@@ -801,8 +841,10 @@ One run (`scheduled`, cron `*/5 * * * *`):
    copied: it comes from another service, and the web route's own line carries it. A failure
    carries `exception_name`:
    `ServiceTokenError` (STS refused or failed the mint; `mint_detail` names the reason),
-   `StsCanaryWebRefused` (the web route answered other than 200), `StsCanaryReportInvalid`,
-   `StsCanaryCheckFailed` or `StsCanaryNotConfigured`. No token appears in any log line.
+   `StsCanaryWebUrlRefused` (`WEB_STS_CANARY_URL` was missing or not this environment's
+   Web canary route, refused before minting), `StsCanaryWebRefused` (the web route answered
+   other than 200), `StsCanaryReportInvalid`, `StsCanaryCheckFailed` or
+   `StsCanaryNotConfigured`. No token appears in any log line.
 
 `POST /sts-canary/verify` is matched before the publish routes and their 404 guard. It verifies
 the bearer token with `@kilocode/verify` (issuer `STS_URL`, environment `STS_ENVIRONMENT`,
@@ -1188,13 +1230,15 @@ member fails those checks or the source's `delivery_paused` value is explicitly 
 malformed; an omitted `delivery_paused` response or explicit `false` is accepted, which is
 API-shape compatibility, not proof of active delivery.
 
-Verify processing: `usage_ingest_processing` lines with `usage_kind` `enkrypt_usage` or
-`exa_usage` show `queue: "usage-ingest-enkrypt-eu"`, with `queue_action: "ack"`.
+Verify processing: `usage_ingest_processing` lines with `usage_kind` `enkrypt_usage`,
+`enkrypt_usage_batch`, or `exa_usage` show `queue: "usage-ingest-enkrypt-eu"`, with
+`queue_action: "ack"`. Batch Enkrypt logs the first record's id as `usage_id`.
 
 Instances that started before the retirement deployment can still publish to the shared queue
 while traffic turns over; both consumers process them. Tagged messages on the shared queue keep
 their processing there, with unchanged idempotency and dispositions. No new shared
-`enkrypt_usage` or `exa_usage` processing for longer than the source retry window (see
+`enkrypt_usage`, `enkrypt_usage_batch`, or `exa_usage` processing for longer than the
+source retry window (see
 [Retention](#retention)) is only a supporting signal: a paused or backlogged consumer is also
 silent, and logs can be dropped. Before treating them as drained, also confirm from queue state
 that the shared consumer is attached and healthy and the shared backlog has turned over. Nothing
@@ -1329,8 +1373,9 @@ processing.
 
 Processing calls the configured Vercel writer directly. The shared writer client
 uses a scoped STS token, optional Vercel protection bypass, stable usage identity,
-160-second timeout, redirect/response validation and recorded/duplicate ACK rule.
-Direct writer transport and completion diagnostics remain in place; the native retry policy is described above.
+160-second timeout, redirect/response validation and recorded/duplicate ACK rule,
+plus Exa's matching rejected ACK rule. Direct writer transport and completion
+diagnostics remain in place; the native retry policy is described above.
 
 The retired Frankfurt relay source, service binding, diagnostics and deployment
 step have been removed. The current workflow provides no relay fallback: a source that still
@@ -1338,7 +1383,9 @@ requires `USAGE_WRITER_RELAY` fails before queue preparation or upload.
 
 Local workerd/Queue/loopback HTTP tests cover direct publishing and consumption,
 writer credentials and stable identity, ACK after writer completion, duplicate
-ACK, and retry on transport/response failures. No hosted latency or placement
+ACK, and retry on transport/response failures; Exa's matching rejected ACK is
+covered by mocked-fetch unit tests. No hosted
+latency or placement
 improvement is claimed. EU routing rollback remains a separate operation in the
 [EU setup](eu-queues.md).
 

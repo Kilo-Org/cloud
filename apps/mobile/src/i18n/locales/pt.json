@@ -1277,6 +1277,7 @@
       "replied": "Resposta enviada",
       "empty": "Escreva uma resposta e envie-a de seguida.",
       "failed": "Não foi possível responder. Toque novamente para tentar de novo.",
+      "locked": "Abre o Kilo para desbloquear e responder.",
       "unavailable": "Este pedido já não está à espera."
     }
   },
@@ -3152,7 +3153,12 @@
       "discardReviewTitle": "Descartar esta revisão?",
       "discardReviewMessage": "Os seus comentários serão perdidos.",
       "readOnlyReason": "Esta sessão não tem Cloud Agent, por isso os comentários de revisão estão desativados.",
-      "noAgentModelReason": "Esta sessão não tem agente nem modelo para receber uma revisão."
+      "noAgentModelReason": "Esta sessão não tem agente nem modelo para receber uma revisão.",
+      "commentVerifying": "A verificar este comentário em relação ao diff mais recente…",
+      "commentUnapplied": "Este comentário já não corresponde ao diff mais recente. Remova-o ou atualize-o antes de enviar.",
+      "commentUnverified": "Não foi possível verificar este comentário em relação ao diff mais recente.",
+      "commentsNotApplied": "Remova ou atualize os comentários que já não correspondem ao diff mais recente antes de enviar.",
+      "commentsUnverified": "Não foi possível verificar todos os comentários em relação ao diff mais recente. Tente novamente antes de enviar."
     },
     "autoApprove": {
       "title": "Aprovação automática",
@@ -3419,7 +3425,8 @@
     "couldNotConnectToPlay": "Não foi possível ligar ao Google Play. Verifique a sua ligação e tente novamente.",
     "productsUnavailablePlay": "Produtos do Google Play indisponíveis",
     "purchaseDifferentAccountPlay": "Esta compra do Google Play não está ligada à sua conta Kilo. Inicie sessão na conta Google utilizada na compra e tente novamente.",
-    "purchaseMissingPurchaseToken": "A compra do Google Play não incluiu um token de compra."
+    "purchaseMissingPurchaseToken": "A compra do Google Play não incluiu um token de compra.",
+    "shareReferral": "Partilhar convite"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5542,6 +5549,7 @@
       "outputLimit": "O comando produziu mais saída do que a aplicação consegue armazenar. Redirecione a saída para um ficheiro ou restrinja o comando",
       "bindTaken": "Esse endereço já está a ser reencaminhado por outro reencaminhamento neste anfitrião.",
       "invalidPort": "Utilize uma porta entre 1 e 65535",
+      "invalidCharacters": "Este campo contém caracteres que não podem ser utilizados.",
       "jumpCycle": "Esse anfitrião já salta através deste."
     },
     "import": {
@@ -5767,6 +5775,7 @@
       "upload": "Carregar",
       "fromFiles": "Escolher ficheiros",
       "fromPhotos": "Escolher fotografias",
+      "invalidFileName": "Nome de ficheiro inválido.",
       "pickFailed": "Não foi possível abrir o seletor.",
       "share": "Partilhar ficheiro",
       "shareFailed": "Não foi possível partilhar o ficheiro.",

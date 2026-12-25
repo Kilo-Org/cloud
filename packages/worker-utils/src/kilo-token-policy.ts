@@ -44,16 +44,6 @@ const policyClaims = kiloTokenPayload
     credentialExchange: z.boolean().optional(),
   })
   .superRefine((claims, ctx) => {
-    if (claims.cloudAgentAuthority !== undefined) {
-      const serialized = Object.fromEntries(
-        Object.entries(claims).filter(([, value]) => value !== undefined)
-      );
-      try {
-        validateCloudAgentAuthorityClaims(serialized);
-      } catch {
-        ctx.addIssue({ code: 'custom', message: 'Invalid Cloud Agent authority claims' });
-      }
-    }
     if (claims.exp <= claims.iat) {
       ctx.addIssue({ code: 'custom', message: 'Expiration must follow issuance', path: ['exp'] });
     }
@@ -112,17 +102,39 @@ export type KiloResourceAudiencePolicy = {
   mode: 'required' | 'allow-legacy';
 };
 
+function isValidAudienceName(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value;
+}
+
+function isParsedKiloTokenAudienceAllowed(
+  audience: string | readonly string[] | undefined,
+  policy: KiloResourceAudiencePolicy
+): boolean {
+  if (!isValidAudienceName(policy.audience)) return false;
+  if (audience === undefined) return policy.mode === 'allow-legacy';
+  return typeof audience === 'string'
+    ? audience === policy.audience
+    : audience.includes(policy.audience);
+}
+
 export function isKiloResourceAudienceAllowed(
   audience: unknown,
   policy: KiloResourceAudiencePolicy
 ): boolean {
-  if (!audienceName.safeParse(policy.audience).success) return false;
+  if (!isValidAudienceName(policy.audience)) return false;
   if (audience === undefined) return policy.mode === 'allow-legacy';
-  const parsed = audienceClaim.safeParse(audience);
-  if (!parsed.success) return false;
-  return typeof parsed.data === 'string'
-    ? parsed.data === policy.audience
-    : parsed.data.includes(policy.audience);
+  if (typeof audience === 'string') {
+    return isValidAudienceName(audience) && audience === policy.audience;
+  }
+  if (!Array.isArray(audience) || audience.length === 0) return false;
+  const seen = new Set<string>();
+  let matched = false;
+  for (const value of audience) {
+    if (!isValidAudienceName(value) || seen.has(value)) return false;
+    seen.add(value);
+    if (value === policy.audience) matched = true;
+  }
+  return matched;
 }
 
 function assertKiloTokenAudience(
@@ -142,7 +154,6 @@ export async function verifyKiloTokenForResource(
   const { payload } = await verifyKiloTokenSignature(token, secret);
   assertKiloTokenAudience(payload.aud, audiencePolicy);
   if (checkKiloTokenAuthorityClaims(payload)) {
-    policyClaims.parse(payload);
     assertKiloTokenIssuedAt(payload.iat, Math.floor(Date.now() / 1000));
   }
   const verified = kiloTokenPayload.parse(payload);
@@ -159,7 +170,7 @@ function freezeClaimValue(value: unknown): void {
   Object.freeze(value);
 }
 
-type VerifiedKiloBearerContext = {
+export type VerifiedKiloBearerContext = {
   readonly [verifiedAuth]: true;
   readonly type: 'bearer';
   readonly userId: string;
@@ -179,6 +190,19 @@ export type VerifiedKiloAuthContext = VerifiedKiloBearerContext | VerifiedKiloSe
 // object identity so copied, serialized, or fabricated contexts cannot qualify.
 const verifiedContexts = new WeakSet<VerifiedKiloAuthContext>();
 
+/**
+ * Whether `value` is a credential context this module's verifier created. A copied,
+ * serialized, or fabricated context fails the WeakSet membership check.
+ */
+export function isVerifiedKiloBearerContext(value: unknown): value is VerifiedKiloBearerContext {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    verifiedContexts.has(value as VerifiedKiloAuthContext) &&
+    (value as VerifiedKiloAuthContext).type === 'bearer'
+  );
+}
+
 export async function verifyKiloTokenForPolicy(
   token: string,
   secret: string,
@@ -189,7 +213,9 @@ export async function verifyKiloTokenForPolicy(
   const claims = policyClaims.parse(payload);
   checkKiloTokenAuthorityClaims(payload);
   assertKiloTokenIssuedAt(claims.iat, Math.floor(currentDate.getTime() / 1000));
-  assertKiloTokenAudience(claims.aud, audiencePolicy);
+  if (!isParsedKiloTokenAudienceAllowed(claims.aud, audiencePolicy)) {
+    throw new Error('Unexpected token audience');
+  }
   freezeClaimValue(claims);
   const auth = Object.freeze({
     [verifiedAuth]: true,
@@ -225,6 +251,17 @@ export const LEGACY_API_TOKEN_LIFETIMES_SECONDS = [
   157_680_000,
   157_788_000,
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
+] as const;
+
+/**
+ * Lifetimes a legacy device-bound credential may carry: the one-hour access
+ * lifetime, the 30-day long-term lifetime, and the five-year lifetime minted
+ * before the 30-day cap.
+ */
+export const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS = [
+  60 * 60,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
+  157_680_000,
 ] as const;
 
 export type KiloCredentialExchangeEligibilityPolicy = {
@@ -320,6 +357,16 @@ const modernClaims = policyClaims
   })
   .and(modernPurpose)
   .superRefine((claims, ctx) => {
+    if (claims.cloudAgentAuthority !== undefined) {
+      const serialized = Object.fromEntries(
+        Object.entries(claims).filter(([, value]) => value !== undefined)
+      );
+      try {
+        validateCloudAgentAuthorityClaims(serialized);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'Invalid Cloud Agent authority claims' });
+      }
+    }
     if (!claims.credentialExchange) return;
     const serializedClaimNames = Object.entries(claims)
       .filter(([, value]) => value !== undefined)

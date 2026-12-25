@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { ReviewSideSchema } from '@kilocode/app-shared/pr-review';
+import { FILES_MAX_PAGES, FILES_PAGE_SIZE, ReviewSideSchema } from '@kilocode/app-shared/pr-review';
 import { z } from 'zod';
 
 export const GitHubPrReviewAuthorSchema = z
@@ -260,8 +260,7 @@ export type GitHubPrReviewInboxResult = z.infer<typeof GitHubPrReviewInboxResult
 
 export const INBOX_PAGE_SIZE = 25;
 
-export const FILES_PAGE_SIZE = 50;
-export const FILES_MAX_PAGES = 60;
+export { FILES_MAX_PAGES, FILES_PAGE_SIZE };
 export const FILE_LINES_MAX = 500;
 /**
  * Byte ceiling for one file read behind the PR-review line procedures. GitHub's
@@ -277,16 +276,18 @@ export const FILE_READ_TOO_LARGE_MESSAGE = `The file exceeds the ${FILE_READ_MAX
 export const CHECKS_PAGE_SIZE = 100;
 export const CHECKS_MAX_PAGES = 5;
 export const REVIEW_THREADS_PAGE_SIZE = 50;
-// GitHub's GraphQL connection node limit. Threads with <= 100 comments need no
-// follow-up request.
+// Comments read with each thread of the first request. One request parses at
+// most 50 x 10 = 500 comment bodies; a longer thread needs follow-up requests.
+export const REVIEW_THREAD_INITIAL_COMMENTS_PAGE_SIZE = 10;
+// Follow-up page size: GitHub's GraphQL connection node limit.
 export const REVIEW_THREAD_COMMENTS_PAGE_SIZE = 100;
 // Per-thread comment pagination ceiling (1 initial page + at most 4 follow-up
-// pages = 500 comments max), matching CHECKS_MAX_PAGES and
+// pages = 410 comments max), matching CHECKS_MAX_PAGES and
 // CONVERSATION_COMMENTS_MAX_PAGES.
 export const REVIEW_THREAD_COMMENTS_MAX_PAGES = 5;
 // Overflow threads whose follow-up comment pages are batched into one aliased
-// GraphQL request.
-export const REVIEW_THREAD_COMMENTS_BATCH_SIZE = 10;
+// GraphQL request (5 x 100 = 500 comment bodies at most).
+export const REVIEW_THREAD_COMMENTS_BATCH_SIZE = 5;
 // Conversation (issue) comments on the first listReviewThreads page only.
 // Page size 100, at most 5 pages — same ceiling spirit as bot review-comment
 // pagination (bot/platforms/github.ts). Past the cap, the result carries

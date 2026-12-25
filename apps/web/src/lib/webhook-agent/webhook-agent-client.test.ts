@@ -15,7 +15,9 @@ let buildInboundUrl!: Client['buildInboundUrl'];
 let createWorkerTrigger!: Client['createWorkerTrigger'];
 let deleteWorkerTrigger!: Client['deleteWorkerTrigger'];
 let getWorkerTrigger!: Client['getWorkerTrigger'];
+let getOrgWorkerTriggerExecutionUserIds!: Client['getOrgWorkerTriggerExecutionUserIds'];
 let getWorkerRequest!: Client['getWorkerRequest'];
+let getWorkerRequestDetails!: Client['getWorkerRequestDetails'];
 let invokeWorkerScheduledTrigger!: Client['invokeWorkerScheduledTrigger'];
 let isWebhookAgentConfigured!: Client['isWebhookAgentConfigured'];
 let listWorkerRequests!: Client['listWorkerRequests'];
@@ -40,7 +42,9 @@ beforeAll(async () => {
     createWorkerTrigger,
     deleteWorkerTrigger,
     getWorkerTrigger,
+    getOrgWorkerTriggerExecutionUserIds,
     getWorkerRequest,
+    getWorkerRequestDetails,
     invokeWorkerScheduledTrigger,
     isWebhookAgentConfigured,
     listWorkerRequests,
@@ -68,6 +72,35 @@ describe('webhook agent client variant forwarding', () => {
     expect(fetchSpy.mock.calls[0]?.[0]).toEqual(expect.stringContaining(path));
     expect(fetchSpy.mock.calls[0]?.[0]).toEqual(
       expect.stringContaining('/trigger/requests/request-id')
+    );
+  });
+
+  it('fetches full request details including headers and body for one request', async () => {
+    const data = {
+      id: 'request-id',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'POST',
+      path: '/hook',
+      queryString: null,
+      headers: { authorization: 'secret' },
+      body: '{"hello":"world"}',
+      contentType: 'application/json',
+      sourceIp: '198.51.100.7',
+      startedAt: null,
+      completedAt: null,
+      processStatus: 'success',
+      cloudAgentSessionId: 'cloud-id',
+      errorMessage: null,
+      triggerSource: 'webhook',
+    };
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ data }), { status: 200 }));
+    expect(
+      await getWorkerRequestDetails(undefined, 'org-id', 'trigger', 'request-id')
+    ).toMatchObject({ success: true, data });
+    expect(fetchSpy.mock.calls[0]?.[0]).toEqual(
+      expect.stringContaining('/org/org-id/trigger/requests/request-id')
     );
   });
 
@@ -424,6 +457,24 @@ describe('trigger configuration response validation', () => {
   });
 });
 
+describe('webhook agent client non-JSON error responses', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('rejects an unparseable 404 on ordinary trigger routes', async () => {
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => new Response('404 Not Found', { status: 404 }));
+
+    await expect(getWorkerTrigger('user-1', undefined, 'trigger')).rejects.toThrow(SyntaxError);
+    await expect(deleteWorkerTrigger('user-1', undefined, 'trigger')).rejects.toThrow(SyntaxError);
+    await expect(
+      updateWorkerTrigger('user-1', undefined, 'trigger', { isActive: false })
+    ).rejects.toThrow(SyntaxError);
+  });
+});
+
 describe('scheduled trigger invocation', () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -565,6 +616,9 @@ describe('unconfigured webhook agent worker', () => {
       await expect(getWorkerRequest('user-1', undefined, 'trigger', 'request')).resolves.toEqual(
         unavailable
       );
+      await expect(
+        getWorkerRequestDetails('user-1', undefined, 'trigger', 'request')
+      ).resolves.toEqual(unavailable);
       await expect(invokeWorkerScheduledTrigger('user-1', undefined, 'trigger')).resolves.toEqual(
         unavailable
       );
@@ -707,5 +761,141 @@ describe('webhook agent client destination outside confirmed production', () => 
     expect(inbound(undefined, 'org-id', 'trigger')).toBe(
       'https://preview.example/hooks/inbound/org/org-id/trigger'
     );
+  });
+});
+
+describe('webhook agent client execution identity batches', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reads execution identities in one deduplicated batch request', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { executionUserIds: { 'trigger-a': 'user-1', 'trigger-b': null } },
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await getOrgWorkerTriggerExecutionUserIds('org-1', [
+      'trigger-a',
+      'trigger-b',
+      'trigger-a',
+    ]);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      '/api/org/org-1/triggers/execution-identities'
+    );
+    expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+      triggerIds: ['trigger-a', 'trigger-b'],
+    });
+    expect(result).toEqual({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-a', 'user-1'],
+        ['trigger-b', null],
+      ]),
+    });
+  });
+
+  it('chunks more than 100 IDs into bounded batch requests', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+      const { triggerIds } = JSON.parse(String(init?.body)) as { triggerIds: string[] };
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { executionUserIds: Object.fromEntries(triggerIds.map(id => [id, null])) },
+        }),
+        { status: 200 }
+      );
+    });
+    const ids = Array.from({ length: 201 }, (_, index) => `trigger-${index}`);
+
+    const result = await getOrgWorkerTriggerExecutionUserIds('org-1', ids);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    const sizes = fetchSpy.mock.calls
+      .map(call => {
+        const body = JSON.parse(String(call[1]?.body)) as { triggerIds: string[] };
+        return body.triggerIds.length;
+      })
+      .sort((a, b) => a - b);
+    expect(sizes).toEqual([1, 100, 100]);
+    expect(result.supported).toBe(true);
+    if (result.supported) {
+      expect(result.executionUserIds.size).toBe(201);
+    }
+  });
+
+  it('reports the batch lookup as unsupported when the worker returns 404', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response('404 Not Found', { status: 404 }));
+
+    await expect(getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a'])).resolves.toEqual({
+      supported: false,
+    });
+  });
+
+  it('throws when the worker rejects the batch request for another reason', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: false, error: 'Unavailable' }), { status: 503 })
+      );
+
+    await expect(getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a'])).rejects.toThrow(
+      'Unavailable'
+    );
+  });
+
+  it('performs no request for an empty ID list', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(getOrgWorkerTriggerExecutionUserIds('org-1', [])).resolves.toEqual({
+      supported: true,
+      executionUserIds: new Map(),
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('stops remaining chunks and cancels in-flight requests after a chunk fails', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const firstWave = Promise.withResolvers<void>();
+    const pendingSignals: AbortSignal[] = [];
+    let calls = 0;
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+      const call = ++calls;
+      const signal = init?.signal;
+      if (call === 4) {
+        firstWave.resolve();
+      }
+      if (call === 1) {
+        await firstWave.promise;
+        return new Response(JSON.stringify({ success: false, error: 'Unavailable' }), {
+          status: 503,
+        });
+      }
+      if (signal) pendingSignals.push(signal);
+      return await new Promise<Response>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+        } else {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }
+      });
+    });
+    const ids = Array.from({ length: 501 }, (_, index) => `trigger-${index}`);
+
+    await expect(getOrgWorkerTriggerExecutionUserIds('org-1', ids)).rejects.toThrow('Unavailable');
+
+    // Six chunks would be needed; the failed first chunk aborts the other
+    // three in flight and the two queued chunks never start.
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    expect(pendingSignals).toHaveLength(3);
+    expect(pendingSignals.every(signal => signal.aborted)).toBe(true);
   });
 });

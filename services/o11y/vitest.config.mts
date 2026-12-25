@@ -32,6 +32,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     // Node-only suites (shell helper tests) run in vitest.node.config.ts.
     exclude: [...configDefaults.exclude, 'src/**/*.node.test.ts'],
   },

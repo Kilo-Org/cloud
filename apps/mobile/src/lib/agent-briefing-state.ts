@@ -38,6 +38,27 @@ export function visibleHomeBriefing(
   );
 }
 
+const BRIEFING_POLL_INTERVAL_MS = 30_000;
+
+/**
+ * How often to poll the current briefing: only while its screen is focused and
+ * a report's summary is still being generated. Terminal summaries, an empty
+ * list, and data the cache does not hold yet all stop the poll.
+ */
+export function currentBriefingRefetchInterval(
+  reports: readonly Pick<BriefingReport, 'summary'>[] | undefined,
+  routeFocused: boolean
+): number | false {
+  if (!routeFocused || !reports || reports.length === 0) {
+    return false;
+  }
+  return reports.some(
+    report => report.summary.status === 'pending' || report.summary.status === 'running'
+  )
+    ? BRIEFING_POLL_INTERVAL_MS
+    : false;
+}
+
 /**
  * `not_admitted` marks a scheduled row the morning window never admitted, a
  * skipped generation rather than a failure or a timeout.
@@ -249,6 +270,14 @@ export function selectBriefingSettingsPhase(input: {
 const MAX_BRIEFING_DURATION_SECONDS = 600;
 
 type BriefingSafeguards = { maxDurationSeconds: number; maxSpendMicrodollars: number };
+
+/** Whether two safeguard limits carry the same numeric values. */
+export function safeguardsEqual(a: BriefingSafeguards, b: BriefingSafeguards): boolean {
+  return (
+    a.maxDurationSeconds === b.maxDurationSeconds &&
+    a.maxSpendMicrodollars === b.maxSpendMicrodollars
+  );
+}
 
 /** The safeguard field a refusal names, in the order the card lists them. */
 export type BriefingSafeguardField = 'duration' | 'spend';

@@ -8,12 +8,16 @@ export const ACCOUNT_STORE_KEYS = {
   agentConversationItem: 'local:kiloAgentConversationItem',
   agentConversations: 'local:kiloAgentConversations',
   agentDrafts: 'local:kiloAgentDrafts',
+  agentMemories: 'local:kiloAgentMemories',
   agentWorkflows: 'local:kiloAgentWorkflows',
   agentWorkflowsIndex: 'local:kiloAgentWorkflowsIndex',
   agentWorkflowsIndexRevision: 'local:kiloAgentWorkflowsIndexRevision',
+  memorySettings: 'local:kiloMemorySettings',
+  pendingAgentMemoryDraft: 'local:kiloPendingAgentMemoryDraft',
   pendingWorkflowSave: 'local:kiloPendingWorkflowSave',
   remoteMcpServers: 'local:kiloRemoteMcpServers',
   remoteMcpTools: 'local:kiloRemoteMcpTools',
+  webMcpSettings: 'local:kiloWebMcpSettings',
   workflowSettings: 'local:kiloWorkflowSettings',
 } as const;
 export type AccountScopedStoreKey = (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACCOUNT_STORE_KEYS];

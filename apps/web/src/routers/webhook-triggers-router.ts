@@ -79,21 +79,28 @@ import {
 import {
   createWorkerTrigger,
   getWorkerTrigger,
+  getOrgWorkerTriggerExecutionUserIds,
   updateWorkerTrigger,
   deleteWorkerTrigger,
   invokeWorkerScheduledTrigger,
   listWorkerRequests,
+  getWorkerRequestDetails,
   buildInboundUrl,
   isWebhookAgentConfigured,
   webhookTriggersUnavailable,
   type EnrichedCapturedRequest,
   type TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  summarizeRequest,
+  type WebhookRequestSummary,
+} from '@/lib/webhook-agent/request-projection';
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
-// `list` reads the worker once per row to answer editability. The cap keeps a
-// large organization's list from turning one query into an unbounded burst.
+// `list` falls back to one worker read per row for workers without the batch
+// execution-identity endpoint. The cap keeps that fallback from turning one
+// query into an unbounded burst.
 const TRIGGER_EDITABILITY_CONCURRENCY = 4;
 
 export const WebhookTriggerCreateInput = z
@@ -537,6 +544,58 @@ async function resolveTriggerViewerRole(
   }
 }
 
+/**
+ * Resolve execution identities for organization trigger rows in one batched
+ * worker call, degrading worker failures to role-based editability. When an
+ * older worker lacks the batch endpoint, fall back to per-trigger reads with
+ * bounded concurrency during the rolling deploy.
+ */
+async function readOrganizationExecutionUserIds(
+  organizationId: string,
+  triggerIds: readonly string[]
+): Promise<Map<string, string | null>> {
+  if (triggerIds.length === 0) {
+    return new Map();
+  }
+
+  let batch: Awaited<ReturnType<typeof getOrgWorkerTriggerExecutionUserIds>>;
+  try {
+    batch = await getOrgWorkerTriggerExecutionUserIds(organizationId, triggerIds);
+  } catch (error) {
+    console.error('Worker batch request failed while reading list editability', {
+      organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return new Map();
+  }
+
+  if (batch.supported) {
+    return batch.executionUserIds;
+  }
+
+  const limit = pLimit(TRIGGER_EDITABILITY_CONCURRENCY);
+  const entries = await Promise.all(
+    triggerIds.map(triggerId =>
+      limit(async () => {
+        try {
+          const workerResult = await getWorkerTrigger(undefined, organizationId, triggerId);
+          return [
+            triggerId,
+            workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null,
+          ] as const;
+        } catch (error) {
+          console.error('Worker request failed while reading list editability', {
+            triggerId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [triggerId, null] as const;
+        }
+      })
+    )
+  );
+  return new Map(entries);
+}
+
 async function getOrganizationTriggerExecutionUserId(
   organizationId: string,
   triggerId: string,
@@ -868,12 +927,14 @@ export const webhookTriggersRouter = createTRPCRouter({
    * `withEditability` also answers, per organization row, whether this viewer
    * may write it — the question `get` answers for one trigger. That answer
    * depends on the execution identity the worker holds for a run-as-creator
-   * trigger, so it costs one worker read per row, capped and isolated per row:
-   * a worker failure leaves that row at what the viewer's role alone allows
-   * rather than failing a list the database can serve. A surface that renders a
-   * write control per row asks for it and the web list, which does not, keeps
-   * its single database read. Without the flag an organization row reports
-   * `canEdit: null` (unknown), never a guessed `false`.
+   * trigger, so organization rows resolve identities in batched worker requests,
+   * with per-trigger failure isolation and a bounded per-trigger fallback for
+   * workers without the batch endpoint: a worker failure leaves that row at
+   * what the viewer's role alone allows rather than failing a list the database
+   * can serve. A surface that renders a write control per row asks for it and
+   * the web list, which does not, keeps its single database read. Without the
+   * flag an organization row reports `canEdit: null` (unknown), never a guessed
+   * `false`.
    */
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -950,37 +1011,30 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       const organizationId = input.organizationId;
       const readsEditability = organizationId !== undefined && input.withEditability === true;
-      const limit = pLimit(TRIGGER_EDITABILITY_CONCURRENCY);
-      const projectedRows: Promise<ProjectedTriggerListRow[]> = Promise.all(
-        rows.map(row =>
-          limit(async (): Promise<ProjectedTriggerListRow> => {
-            if (organizationId === undefined) {
-              return projectRow(row, true, null);
-            }
-            if (!readsEditability) {
-              return projectRow(row, null, null);
-            }
-            // The worker client throws on a transient error. That is one row's
-            // unknown execution identity, not a reason to fail a list the
-            // database can serve, so it degrades exactly like `found: 'error'`
-            // and keeps what the viewer's role alone allows.
-            let executionUserId: string | null = null;
-            try {
-              const workerResult = await getWorkerTrigger(undefined, organizationId, row.triggerId);
-              executionUserId =
-                workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null;
-            } catch (error) {
-              console.error('Worker request failed while reading list editability', {
-                triggerId: row.triggerId,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }
-            const editability = triggerEditability(actorRole, executionUserId, userId);
-            return projectRow(row, editability.canEdit, editability.canEditReason);
-          })
-        )
+
+      if (organizationId === undefined) {
+        return rows.map(row => projectRow(row, true, null));
+      }
+      if (!readsEditability) {
+        return rows.map(row => projectRow(row, null, null));
+      }
+
+      // KiloClaw Chat triggers cannot carry a creator execution identity, so
+      // only the remaining rows need a worker lookup.
+      const lookupTriggerIds = rows
+        .filter(row => row.targetType !== 'kiloclaw_chat')
+        .map(row => row.triggerId);
+      const executionUserIds = await readOrganizationExecutionUserIds(
+        organizationId,
+        lookupTriggerIds
       );
-      return projectedRows;
+
+      return rows.map(row => {
+        const executionUserId =
+          row.targetType === 'kiloclaw_chat' ? null : (executionUserIds.get(row.triggerId) ?? null);
+        const editability = triggerEditability(actorRole, executionUserId, userId);
+        return projectRow(row, editability.canEdit, editability.canEditReason);
+      });
     }),
 
   /**
@@ -1673,6 +1727,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           triggerId: triggerIdSchema,
           requestId: z.string().uuid(),
           organizationId: z.string().uuid().optional(),
+          cursor: z.string().optional(),
         })
         .strict()
     )
@@ -1698,13 +1753,25 @@ export const webhookTriggersRouter = createTRPCRouter({
         assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
       }
       const scopeUserId = input.organizationId ? undefined : ctx.user.id;
-      return executionUserId
+      if (executionUserId) {
+        return getWebhookRequestLogs(
+          scopeUserId,
+          input.organizationId,
+          input.triggerId,
+          input.requestId,
+          {
+            executionUserId,
+            ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+          }
+        );
+      }
+      return input.cursor !== undefined
         ? getWebhookRequestLogs(
             scopeUserId,
             input.organizationId,
             input.triggerId,
             input.requestId,
-            { executionUserId }
+            { cursor: input.cursor }
           )
         : getWebhookRequestLogs(
             scopeUserId,
@@ -1734,7 +1801,18 @@ export const webhookTriggersRouter = createTRPCRouter({
       }
 
       // Verify ownership via PostgreSQL
-      await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      if (input.organizationId) {
+        // Captured requests carry the headers and body the execution user's runs received, so
+        // they follow the same rule as `getRequestLogs`.
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id,
+          { cleanupOnMissing: false }
+        );
+        assertCanViewExecutionUserLogs(executionUserId, userId);
+      }
 
       const result = await listWorkerRequests(
         input.organizationId ? undefined : userId,
@@ -1772,5 +1850,133 @@ export const webhookTriggersRouter = createTRPCRouter({
           ? (sessionIdMap.get(request.cloudAgentSessionId) ?? null)
           : null,
       }));
+    }),
+
+  listRequestSummaries: baseProcedure
+    .input(
+      z.object({
+        triggerId: triggerIdSchema,
+        organizationId: z.string().uuid().optional(),
+        limit: z.number().min(1).max(100).default(50),
+        includeLegacySessionIds: z.boolean().default(false),
+      })
+    )
+    .query(async ({ ctx, input }): Promise<WebhookRequestSummary[]> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      const userId = ctx.user.id;
+
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+
+      const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      if (input.organizationId) {
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id,
+          { cleanupOnMissing: false }
+        );
+        assertCanViewExecutionUserLogs(executionUserId, userId);
+      }
+
+      const result = await listWorkerRequests(
+        input.organizationId ? undefined : userId,
+        input.organizationId,
+        input.triggerId,
+        input.limit
+      );
+
+      if (!result.success) {
+        if (result.isNotFound) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Trigger not found',
+          });
+        }
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to list requests',
+        });
+      }
+
+      const cloudAgentSessionIds = result.requests
+        .map(r => r.cloudAgentSessionId)
+        .filter((id): id is string => id !== null);
+
+      const sessionIdMap = await resolveCloudAgentSessionIds(cloudAgentSessionIds, {
+        includeLegacyV1: input.includeLegacySessionIds,
+      });
+
+      return result.requests.map(request =>
+        summarizeRequest({
+          ...request,
+          kiloSessionId: request.cloudAgentSessionId
+            ? (sessionIdMap.get(request.cloudAgentSessionId) ?? null)
+            : null,
+        })
+      );
+    }),
+
+  getRequestDetails: baseProcedure
+    .input(
+      z
+        .object({
+          triggerId: triggerIdSchema,
+          requestId: z.string().uuid(),
+          organizationId: z.string().uuid().optional(),
+          includeLegacySessionIds: z.boolean().default(false),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }): Promise<EnrichedCapturedRequest> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const dbTrigger = await assertTriggerOwnership(
+        ctx.user.id,
+        input.triggerId,
+        input.organizationId
+      );
+      if (input.organizationId) {
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id,
+          { cleanupOnMissing: false }
+        );
+        assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
+      }
+
+      const result = await getWorkerRequestDetails(
+        input.organizationId ? undefined : ctx.user.id,
+        input.organizationId,
+        input.triggerId,
+        input.requestId
+      );
+
+      if (!result.success) {
+        if (result.status === 404) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found' });
+        }
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch request',
+        });
+      }
+
+      const sessionIdMap = result.data.cloudAgentSessionId
+        ? await resolveCloudAgentSessionIds([result.data.cloudAgentSessionId], {
+            includeLegacyV1: input.includeLegacySessionIds,
+          })
+        : new Map<string, string>();
+
+      return {
+        ...result.data,
+        kiloSessionId: result.data.cloudAgentSessionId
+          ? (sessionIdMap.get(result.data.cloudAgentSessionId) ?? null)
+          : null,
+      };
     }),
 });

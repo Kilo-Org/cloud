@@ -84,8 +84,10 @@ const h = vi.hoisted(() => {
       if (servers.value.some(one => one.url === draft.url)) {
         throw new RemoteMcpStoreError('duplicateUrl');
       }
-      servers.value = [...servers.value, { id: 'added', ...draft }];
+      const added = { id: 'added', ...draft };
+      servers.value = [...servers.value, added];
       emit('servers');
+      return added;
     }),
     updateRemoteMcpServer: vi.fn((id: string, patch: RemoteMcpServerPatch) => {
       if (servers.value.some(one => one.id !== id && one.url === patch.url)) {
@@ -587,7 +589,7 @@ describe('the chat-tools sheet', () => {
       await Promise.resolve();
     });
 
-    expect(h.ensureRemoteMcp).toHaveBeenCalledWith(place, { retry: true });
+    expect(h.ensureRemoteMcp).toHaveBeenCalledWith(place, { retry: true, serverId: 'alpha' });
     // The busy flag is that row's, so the person can see the ask they made.
     expect(serverRetry().props.loading).toBe(true);
 
@@ -669,7 +671,7 @@ describe('the chat-tools sheet', () => {
     await flush();
 
     expect(h.addRemoteMcpServer).toHaveBeenCalledWith(draft);
-    expect(h.ensureRemoteMcp).toHaveBeenCalledWith(place, { retry: true });
+    expect(h.ensureRemoteMcp).toHaveBeenCalledWith(place, { retry: true, serverId: 'added' });
     expect(h.refreshChatTools).toHaveBeenCalled();
   });
 
@@ -727,7 +729,7 @@ describe('the chat-tools sheet', () => {
     await flush();
 
     expect(h.updateRemoteMcpServer).toHaveBeenCalledWith('alpha', draft);
-    expect(h.ensureRemoteMcp).toHaveBeenCalledWith(place, { retry: true });
+    expect(h.ensureRemoteMcp).toHaveBeenCalledWith(place, { retry: true, serverId: 'alpha' });
   });
 
   it('asks before deleting a server and deletes only on the destructive choice', async () => {

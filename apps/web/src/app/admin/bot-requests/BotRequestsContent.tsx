@@ -31,22 +31,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
-import { PAGE_SIZE_OPTIONS } from '@kilocode/web-shared/types/pagination';
-import type { PageSize, PaginationMetadata } from '@kilocode/web-shared/types/pagination';
-import { getPaginationHelpers } from '@kilocode/web-shared/types/pagination';
+import { ChevronLeft, ChevronRight, ChevronsLeft } from 'lucide-react';
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  parsePageSize,
+} from '@kilocode/web-shared/types/pagination';
+import type { PageSize } from '@kilocode/web-shared/types/pagination';
 import {
   useWeeklyActiveUsers,
   useNewUsersPerDay,
   useDailyUsage,
   useBotRequestsList,
+  type BotRequestsCursor,
 } from './hooks';
+import { BOT_REQUESTS_DEFAULT_DAYS } from '@/routers/admin-bot-requests-schemas';
 import { BotRequestStatusBadge } from './BotRequestStatusBadge';
 
 const MESSAGE_PREVIEW_LENGTH = 80;
-const DEFAULT_DAYS = 30;
 const DEFAULT_PAGE = 1;
-const DEFAULT_PAGE_SIZE: PageSize = 25;
 const PLATFORM_COLORS = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#0891b2', '#475569'];
 
 type SimpleTooltipProps = {
@@ -102,7 +105,7 @@ function formatPlatformLabel(platform: string) {
 }
 
 function WeeklyActiveUsersChart() {
-  const { data, isLoading, error } = useWeeklyActiveUsers(DEFAULT_DAYS);
+  const { data, isLoading, error } = useWeeklyActiveUsers(BOT_REQUESTS_DEFAULT_DAYS);
 
   if (isLoading) return <ChartSkeleton title="Weekly Active Users" description="Loading..." />;
   if (error) return <ChartError title="Weekly Active Users" message={error.message} />;
@@ -163,7 +166,7 @@ function WeeklyActiveUsersChart() {
 }
 
 function NewUsersPerDayChart() {
-  const { data, isLoading, error } = useNewUsersPerDay(DEFAULT_DAYS);
+  const { data, isLoading, error } = useNewUsersPerDay(BOT_REQUESTS_DEFAULT_DAYS);
 
   if (isLoading) return <ChartSkeleton title="New Users per Day" description="Loading..." />;
   if (error) return <ChartError title="New Users per Day" message={error.message} />;
@@ -224,7 +227,7 @@ function NewUsersPerDayChart() {
 }
 
 function DailyUsageChart() {
-  const { data, isLoading, error } = useDailyUsage(DEFAULT_DAYS);
+  const { data, isLoading, error } = useDailyUsage(BOT_REQUESTS_DEFAULT_DAYS);
 
   if (isLoading) return <ChartSkeleton title="Daily Usage" description="Loading..." />;
   if (error) return <ChartError title="Daily Usage" message={error.message} />;
@@ -355,33 +358,36 @@ function DailyUsageChart() {
 }
 
 function RequestsPagination({
-  pagination,
-  onPageChange,
+  page,
+  limit,
+  hasPrev,
+  hasNext,
+  isFetching,
+  onFirst,
+  onPrevious,
+  onNext,
   onLimitChange,
 }: {
-  pagination: PaginationMetadata;
-  onPageChange: (page: number) => void;
+  page: number;
+  limit: PageSize;
+  hasPrev: boolean;
+  hasNext: boolean;
+  isFetching: boolean;
+  onFirst: () => void;
+  onPrevious: () => void;
+  onNext: () => void;
   onLimitChange: (limit: PageSize) => void;
 }) {
-  const { hasNext, hasPrev } = getPaginationHelpers(pagination);
-
   return (
     <div className="flex items-center justify-between px-2 py-4">
-      <div className="text-muted-foreground text-sm">
-        Showing {Math.min((pagination.page - 1) * pagination.limit + 1, pagination.total)}–
-        {Math.min(pagination.page * pagination.limit, pagination.total)} of{' '}
-        {pagination.total.toLocaleString()}
-      </div>
+      <div className="text-muted-foreground text-sm">Page {page}</div>
       <div className="flex items-center gap-4">
         <div className="flex items-center gap-2">
           <span className="text-muted-foreground text-sm">Rows per page</span>
           <Select
-            value={String(pagination.limit)}
+            value={String(limit)}
             onValueChange={value => {
-              const parsed = Number.parseInt(value, 10);
-              const nextLimit =
-                PAGE_SIZE_OPTIONS.find(option => option === parsed) ?? DEFAULT_PAGE_SIZE;
-              onLimitChange(nextLimit);
+              onLimitChange(parsePageSize(value));
             }}
           >
             <SelectTrigger className="w-[70px]">
@@ -397,35 +403,32 @@ function RequestsPagination({
           </Select>
         </div>
         <div className="flex items-center gap-1">
-          <Button variant="outline" size="icon" disabled={!hasPrev} onClick={() => onPageChange(1)}>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="First page"
+            disabled={!hasPrev || isFetching}
+            onClick={onFirst}
+          >
             <ChevronsLeft className="h-4 w-4" />
           </Button>
           <Button
             variant="outline"
             size="icon"
-            disabled={!hasPrev}
-            onClick={() => onPageChange(pagination.page - 1)}
+            aria-label="Previous page"
+            disabled={!hasPrev || isFetching}
+            onClick={onPrevious}
           >
             <ChevronLeft className="h-4 w-4" />
           </Button>
-          <span className="text-muted-foreground mx-2 text-sm">
-            Page {pagination.page} of {pagination.totalPages}
-          </span>
           <Button
             variant="outline"
             size="icon"
-            disabled={!hasNext}
-            onClick={() => onPageChange(pagination.page + 1)}
+            aria-label="Next page"
+            disabled={!hasNext || isFetching}
+            onClick={onNext}
           >
             <ChevronRight className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            disabled={!hasNext}
-            onClick={() => onPageChange(pagination.totalPages)}
-          >
-            <ChevronsRight className="h-4 w-4" />
           </Button>
         </div>
       </div>
@@ -435,17 +438,23 @@ function RequestsPagination({
 
 function RequestsTable({
   page,
+  cursor,
   limit,
-  onPageChange,
+  onFirst,
+  onPrevious,
+  onNext,
   onLimitChange,
 }: {
   page: number;
+  cursor: BotRequestsCursor | undefined;
   limit: PageSize;
-  onPageChange: (page: number) => void;
+  onFirst: () => void;
+  onPrevious: () => void;
+  onNext: (cursor: BotRequestsCursor) => void;
   onLimitChange: (limit: PageSize) => void;
 }) {
   const router = useRouter();
-  const { data, isLoading, error } = useBotRequestsList(page, limit);
+  const { data, isLoading, isFetching, error } = useBotRequestsList(cursor, limit);
 
   if (error) {
     return (
@@ -459,7 +468,7 @@ function RequestsTable({
   }
 
   const requests = data?.requests ?? [];
-  const pagination = data?.pagination ?? { page, limit, total: 0, totalPages: 0 };
+  const nextCursor = data?.pagination.nextCursor ?? null;
 
   return (
     <Card>
@@ -533,10 +542,18 @@ function RequestsTable({
             </TableBody>
           </Table>
         </div>
-        {pagination.total > 0 && (
+        {(requests.length > 0 || page > 1) && (
           <RequestsPagination
-            pagination={pagination}
-            onPageChange={onPageChange}
+            page={page}
+            limit={limit}
+            hasPrev={page > 1}
+            hasNext={nextCursor !== null}
+            isFetching={isFetching}
+            onFirst={onFirst}
+            onPrevious={onPrevious}
+            onNext={() => {
+              if (nextCursor) onNext(nextCursor);
+            }}
             onLimitChange={onLimitChange}
           />
         )}
@@ -546,12 +563,26 @@ function RequestsTable({
 }
 
 export function BotRequestsContent() {
-  const [page, setPage] = useState(DEFAULT_PAGE);
+  const [cursors, setCursors] = useState<(BotRequestsCursor | undefined)[]>([undefined]);
   const [limit, setLimit] = useState<PageSize>(DEFAULT_PAGE_SIZE);
+  const cursor = cursors.at(-1);
+  const page = cursors.length || DEFAULT_PAGE;
 
   const handleLimitChange = useCallback((newLimit: PageSize) => {
     setLimit(newLimit);
-    setPage(1);
+    setCursors([undefined]);
+  }, []);
+
+  const handleFirst = useCallback(() => {
+    setCursors([undefined]);
+  }, []);
+
+  const handlePrevious = useCallback(() => {
+    setCursors(current => (current.length > 1 ? current.slice(0, -1) : current));
+  }, []);
+
+  const handleNext = useCallback((nextCursor: BotRequestsCursor) => {
+    setCursors(current => [...current, nextCursor]);
   }, []);
 
   return (
@@ -567,8 +598,11 @@ export function BotRequestsContent() {
 
       <RequestsTable
         page={page}
+        cursor={cursor}
         limit={limit}
-        onPageChange={setPage}
+        onFirst={handleFirst}
+        onPrevious={handlePrevious}
+        onNext={handleNext}
         onLimitChange={handleLimitChange}
       />
     </div>

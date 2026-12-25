@@ -8,7 +8,16 @@ import {
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
-import { buildTokenHistoryBatchQuery, readAllowedGrants, sha256Hex } from '../../src/token-ledger';
+import auditMigrations from '../../drizzle.audit/migrations';
+import tokenLedgerMigrations from '../../drizzle.token-ledger/migrations';
+import { DB_MAX_HARD_BUDGET_MS } from '../../src/db/query';
+import {
+  buildTokenHistoryBatchQuery,
+  IN_FLIGHT_LEASE_TTL_MS,
+  LEASE_HARD_DEADLINE_MARGIN_MS,
+  readAllowedGrants,
+  sha256Hex,
+} from '../../src/token-ledger';
 import * as tokenLedgerSchema from '../../src/token-ledger/sqlite-schema';
 
 function ledgerStub(name: string) {
@@ -1342,6 +1351,47 @@ describe('TokenLedgerDO', () => {
     expect(auth.status).toBe('unauthorized');
   });
 
+  it('refuses a corrupt R2 storage binding in both authentication flows', async () => {
+    const stub = ledgerStub('test-ledger-r2-binding-corrupt-both');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO read_proxy_token
+           (token_id, token_hash, subject, service, name, last_four, permission_generation,
+            created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+         VALUES (?, ?, 'corrupt-both-user', 'r2', ?, 'wxyz', 1,
+           ?, ?, NULL, NULL, NULL, ?)`,
+        'corrupt-both-token',
+        'hash-corrupt-both',
+        'Corrupt Both R2',
+        now,
+        now + 7 * 24 * 60 * 60 * 1000,
+        ''
+      );
+    });
+
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: 'hash-corrupt-both',
+        service: 'r2',
+        nowMs: now + 1000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+
+    expect(
+      await stub.authenticateAdmitAndConfirm({
+        tokenHash: 'hash-corrupt-both',
+        service: 'r2',
+        expectedTokenId: 'corrupt-both-token',
+        expectedSubject: 'corrupt-both-user',
+        expectedPermissionGeneration: 1,
+        verifiedPermissionGeneration: 1,
+        nowMs: now + 1000,
+        verifiedAtMs: now + 1000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+  });
+
   it('returns a valid older history row behind null-summary rows at limit 1 via cursor pagination', async () => {
     const stub = ledgerStub('test-ledger-history-cursor-limit1');
     const now = Date.now();
@@ -1550,5 +1600,48 @@ describe('TokenLedgerDO', () => {
         expect(detail).toContain('(created_at,token_id)<(?,?)');
       }
     }
+  });
+});
+
+describe('Durable Object schema migrations', () => {
+  it('records applied migrations only in __drizzle_migrations for TokenLedgerDO', async () => {
+    const stub = ledgerStub('test-token-ledger-migration-source');
+    const snapshot = await runInDurableObject(stub, (_instance, state) => {
+      const applied = state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM __drizzle_migrations')
+        .one();
+      return {
+        legacyCounter: state.storage.kv.get<unknown>('schema-migration-count'),
+        appliedMigrations: applied.count,
+      };
+    });
+
+    expect(snapshot.legacyCounter).toBeUndefined();
+    expect(snapshot.appliedMigrations).toBe(tokenLedgerMigrations.journal.entries.length);
+  });
+
+  it('records applied migrations only in __drizzle_migrations for AuditDO', async () => {
+    const stub = env.AUDIT_DO.get(env.AUDIT_DO.idFromName('test-audit-migration-source'));
+    const snapshot = await runInDurableObject(stub, (_instance, state) => {
+      const applied = state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM __drizzle_migrations')
+        .one();
+      return {
+        legacyCounter: state.storage.kv.get<unknown>('schema-migration-count'),
+        appliedMigrations: applied.count,
+      };
+    });
+
+    expect(snapshot.legacyCounter).toBeUndefined();
+    expect(snapshot.appliedMigrations).toBe(auditMigrations.journal.entries.length);
+  });
+});
+
+describe('in-flight DB lease TTL', () => {
+  it('strictly exceeds the worst-case DB hard budget plus deadline margin', () => {
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBe(45_000);
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBeGreaterThan(
+      DB_MAX_HARD_BUDGET_MS + LEASE_HARD_DEADLINE_MARGIN_MS
+    );
   });
 });

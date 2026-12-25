@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import {
   type ArtifactCrawlDeps,
+  type ArtifactMaterializeResult,
   buildSessionArtifacts,
   type CrawledArtifact,
   extractSessionArtifacts,
@@ -11,11 +12,13 @@ import {
   listSessionPage,
   materializeArtifact,
   type MaterializedArtifact,
+  MAX_ARTIFACT_BYTES,
   type MirrorMessagePage,
   type MirrorSessionRow,
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
+  isMirrorEntryName,
   isSafeMirrorPathSegment,
   mirrorSessionDir,
   readArtifactMirror,
@@ -73,8 +76,18 @@ export const MAX_SESSIONS_PER_RUN = 3;
 /** Temporary failures one artifact gets before it is written off for this session revision. */
 export const MAX_ARTIFACT_ATTEMPTS = 3;
 
-/** Total materialized bytes the mirror keeps; oldest session files go first. */
+/**
+ * Total materialized bytes the mirror keeps; oldest session files go first. One
+ * run also downloads at most this much, so a page of stored history cannot fill
+ * the device before the eviction runs.
+ */
 export const MIRROR_BYTE_BUDGET = 250 * 1024 * 1024;
+
+/** Artifacts one run fetches at most; the rest of a page waits for the next run. */
+export const MAX_ARTIFACTS_PER_RUN = 200;
+
+/** Artifact downloads one message page keeps in flight at once. */
+export const MAX_CONCURRENT_ARTIFACT_DOWNLOADS = 4;
 
 // The persisted run state, validated at the KV boundary: the store is
 // encrypted but still untrusted storage after a restore, so a malformed row
@@ -125,12 +138,17 @@ const sessionStateSchema = z.object({
   lastAdvancedAt: z.number().nullable().default(null),
 });
 
+const syncMetaSchema = z.object({
+  lastRunAt: z.number().nullable(),
+});
+
 const syncStateSchema = z.object({
   lastRunAt: z.number().nullable(),
   sessions: z.record(z.string(), sessionStateSchema),
 });
 
 type MirrorSyncSessionState = z.infer<typeof sessionStateSchema>;
+type MirrorSyncMeta = z.infer<typeof syncMetaSchema>;
 type MirrorSyncState = z.infer<typeof syncStateSchema>;
 type TerminalCause = z.infer<typeof terminalCauseSchema>;
 
@@ -150,9 +168,19 @@ export type ArtifactMirrorSyncDeps = Partial<ArtifactCrawlDeps> & {
   /** Tells the platform provider the tree changed. */
   notify: () => void;
   readState: (scope: string, key: string) => Promise<string | null>;
+  /** Reads many state rows in one scope, returning only the keys that are present. */
+  readStateItems: (scope: string, keys: readonly string[]) => Promise<Map<string, string>>;
   /** The index currently on disk, or null when there is none. */
   readSnapshot: () => ArtifactMirrorManifest | null;
-  writeState: (scope: string, key: string, value: string) => Promise<void>;
+  /** Removes many state rows in one scope. Empty input is a no-op. */
+  removeStateItems: (scope: string, keys: readonly string[]) => Promise<void>;
+  /** Lists the key names in one scope, without their values. */
+  listStateKeys: (scope: string) => Promise<string[]>;
+  /** Writes many state rows in one scope. */
+  writeStateItems: (
+    scope: string,
+    items: readonly { readonly k: string; readonly value: string }[]
+  ) => Promise<void>;
   /** Current authoritative user id, or null while signed out. */
   resolveUserId: () => string | null;
   now: () => number;
@@ -178,19 +206,31 @@ export type ArtifactMirrorSyncOutcome =
 /* eslint-disable @typescript-eslint/promise-function-async -- production passthroughs hand the KV promise back untouched */
 const DEFAULT_DEPS: ArtifactMirrorSyncDeps = {
   applySnapshot: applyArtifactSnapshot,
+  listStateKeys: async scope => {
+    const entries = await encryptedKv.listEntries(scope);
+    return entries.map(entry => entry.k);
+  },
   mirrorSessionDir,
   notify: notifyArtifactsChanged,
   readState: (scope, key) => encryptedKv.getItem(scope, key),
+  readStateItems: (scope, keys) => encryptedKv.getItems(scope, keys),
   readSnapshot: readArtifactMirror,
-  writeState: (scope, key, value) => encryptedKv.setItem(scope, key, value),
+  removeStateItems: (scope, keys) => encryptedKv.removeItems(scope, keys),
+  writeStateItems: (scope, items) => encryptedKv.setItems(scope, items),
   resolveUserId: () => readCachedUserId(queryClient),
   now: () => Date.now(),
 };
 /* eslint-enable @typescript-eslint/promise-function-async */
 
+/** What one run may still fetch; every session it advances spends from it. */
+type RunBudget = { artifacts: number; bytes: number };
+
 /** What one run carries while it advances sessions. */
 type SyncRun = {
+  budget: RunBudget;
   deps: ArtifactMirrorSyncDeps;
+  /** Sessions whose persisted row must be written at the end of the run. */
+  dirty: Set<string>;
   epoch: number;
   /** Identity of this run, used to name the staging bytes it alone owns. */
   generation: number;
@@ -201,6 +241,7 @@ type SyncRun = {
 
 /** One session being advanced, plus the ids already proven materialized. */
 type SessionAdvance = {
+  budget: RunBudget;
   deps: ArtifactMirrorSyncDeps;
   epoch: number;
   generation: number;
@@ -213,10 +254,10 @@ type SessionAdvance = {
 type AdvanceOutcome = { discarded: boolean; failed: number; files: number };
 
 /** One artifact's share of an outcome, including whether it is retryable. */
-type ArtifactNote = { discarded: boolean; failed: number; files: number; retryable: boolean };
+type ArtifactNote = { failed: number; files: number; retryable: boolean };
 
 function artifactNote(overrides: Partial<ArtifactNote> = {}): ArtifactNote {
-  return { discarded: false, failed: 0, files: 0, retryable: false, ...overrides };
+  return { failed: 0, files: 0, retryable: false, ...overrides };
 }
 
 // Single-flight memo plus a generation so a reset (tests, sign-out) can drop
@@ -278,14 +319,16 @@ async function runSyncOnce(
   }
 
   const scope = readCacheScope(userId);
-  const key = syncStateItemKey(userId);
-  const stored = parseSyncState(await deps.readState(scope, key));
-  // A failed run re-persists the pre-run crawl state, so it needs its own copy:
-  // the run's `states` share the stored `files` array and the `terminal` and
-  // `attempts` maps, and advance them in place.
-  const preRun = cloneSessions(stored.sessions);
+  const metaKey = syncMetaItemKey(userId);
+  const legacyKey = syncStateItemKey(userId);
+  const metaRaw = await deps.readState(scope, metaKey);
+  // The legacy monolithic row is the fallback source of `lastRunAt` until the
+  // split metadata row exists. A run the interval gate skips stops right here,
+  // so a skipped trigger never reads or lists any per-session row.
+  let legacyRaw: string | null = metaRaw === null ? await deps.readState(scope, legacyKey) : null;
+  const meta = parseSyncMeta(metaRaw, legacyRaw);
   const now = deps.now();
-  if (!options.force && isWithinMinInterval(stored.lastRunAt, now)) {
+  if (!options.force && isWithinMinInterval(meta.lastRunAt, now)) {
     return { status: 'skipped', reason: 'interval' };
   }
   if (!canPublish(epoch)) {
@@ -294,26 +337,81 @@ async function runSyncOnce(
   // The crawl and the publication are the parts that can throw (a transport
   // error, a refused filesystem call, a storage failure), and they sit in their
   // own guard so a caught error still knows this run's `deps`, scope, epoch and
-  // the pre-run state. That is what lets the attempt be stamped before the
-  // interval gate would otherwise let the next trigger retry at once.
+  // metadata row. That is what lets the attempt be stamped before the interval
+  // gate would otherwise let the next trigger retry at once.
   try {
-    // Reconcile only once the run is going ahead: the probe stats the mirror, and
-    // a run the interval gate skips must not pay for that on the JS thread.
+    // A prior post-upgrade run may have stamped the metadata row and failed
+    // before migrating the legacy row; check for it on every successful run so
+    // that migration is never skipped.
+    if (metaRaw !== null) {
+      legacyRaw = await deps.readState(scope, legacyKey);
+    }
+    const legacyState = parseSyncState(legacyRaw);
     const page = await listSessionPage({}, deps);
     const rows = page.sessions.filter(row => isSafeMirrorPathSegment(row.id));
-    const run: SyncRun = {
+    const listedIds = new Set(rows.map(row => row.id));
+    const sessionPrefix = sessionStateItemPrefix(userId);
+    const persistedKeys = await deps.listStateKeys(scope);
+    const removeKeys: string[] = [];
+    for (const key of persistedKeys) {
+      if (key.startsWith(sessionPrefix)) {
+        const sessionId = key.slice(sessionPrefix.length);
+        // A malformed or no-longer-listed session row is pruned without ever
+        // being handed to the filesystem probe.
+        if (!isSafeMirrorPathSegment(sessionId) || !listedIds.has(sessionId)) {
+          removeKeys.push(key);
+        }
+      }
+    }
+    if (legacyRaw !== null) {
+      removeKeys.push(legacyKey);
+    }
+
+    const rowKeys = rows.map(row => sessionStateItemKey(userId, row.id));
+    const storedRows = await deps.readStateItems(scope, rowKeys);
+    const dirty = new Set<string>();
+    const previousSessions: Record<string, MirrorSyncSessionState> = {};
+    for (const row of rows) {
+      const raw = storedRows.get(sessionStateItemKey(userId, row.id));
+      if (raw !== undefined) {
+        const parsed = parseSessionState(raw);
+        if (parsed === null) {
+          // One corrupt row resets only its own session; it is rewritten fresh.
+          dirty.add(row.id);
+        } else {
+          previousSessions[row.id] = parsed;
+        }
+      } else if (Object.hasOwn(legacyState.sessions, row.id)) {
+        const legacySession = legacyState.sessions[row.id];
+        if (legacySession !== undefined) {
+          previousSessions[row.id] = legacySession;
+          dirty.add(row.id);
+        }
+      }
+    }
+
+    // Reconcile only once the run is going ahead, and only the listed sessions'
+    // rows: a run the interval gate skips must not pay for disk probes.
+    const reconciled = reconcileWithDisk(
+      { lastRunAt: meta.lastRunAt, sessions: previousSessions },
       deps,
+      dirty
+    );
+    const run: SyncRun = {
+      budget: { artifacts: MAX_ARTIFACTS_PER_RUN, bytes: MIRROR_BYTE_BUDGET },
+      deps,
+      dirty,
       epoch,
       generation,
       now,
-      states: nextSessionStates(rows, reconcileWithDisk(stored, deps).sessions),
+      states: nextSessionStates(rows, reconciled.sessions, dirty),
     };
     const advanced = await advanceSessions(rows, run);
     if (advanced.discarded || !canPublish(epoch)) {
       return { status: 'discarded' };
     }
 
-    const snapshot = applyByteBudget(rows, run.states);
+    const snapshot = applyByteBudget(rows, run.states, dirty);
     // The index already on disk, read once: comparing against it is what lets an
     // unchanged tree keep its bytes (and its `updatedAt`) instead of being
     // rewritten and re-announced every run.
@@ -332,12 +430,27 @@ async function runSyncOnce(
     const published: ArtifactMirrorManifest =
       previous !== null && !changed ? { ...candidate, updatedAt: previous.updatedAt } : candidate;
     const repaired = deps.applySnapshot(published);
-    await deps.writeState(scope, key, JSON.stringify({ lastRunAt: now, sessions: run.states }));
-    // The state write is awaited as well, so the fence is read once more before
-    // the provider is signalled: a sign-out during the write has cleared the
-    // mirror, and re-announcing it would be a stale-browser signal.
     if (!canPublish(epoch)) {
       return { status: 'discarded' };
+    }
+    const items = [
+      { k: metaKey, value: JSON.stringify({ lastRunAt: now } satisfies MirrorSyncMeta) },
+      ...rows
+        .filter(row => dirty.has(row.id))
+        .map(row => ({
+          k: sessionStateItemKey(userId, row.id),
+          value: JSON.stringify(run.states[row.id]),
+        })),
+    ];
+    await deps.writeStateItems(scope, items);
+    if (!canPublish(epoch)) {
+      return { status: 'discarded' };
+    }
+    if (removeKeys.length > 0) {
+      await deps.removeStateItems(scope, removeKeys);
+      if (!canPublish(epoch)) {
+        return { status: 'discarded' };
+      }
     }
     // The provider is told to re-query when the tree moved in any of three
     // ways: the index differs from the document on disk (the first index, an
@@ -366,7 +479,7 @@ async function runSyncOnce(
       failed: advanced.failed,
     };
   } catch {
-    await recordFailedAttempt({ deps, epoch, key, now, preRun, scope });
+    await recordFailedAttempt({ deps, epoch, metaKey, now, scope });
     return { status: 'failed' };
   }
 }
@@ -388,24 +501,18 @@ function hasSameContent(a: ArtifactMirrorManifest, b: ArtifactMirrorManifest): b
 type AttemptStamp = {
   deps: ArtifactMirrorSyncDeps;
   epoch: number;
-  key: string;
+  metaKey: string;
   now: number;
-  /** The crawl state as it was read, copied before the failed run touched it. */
-  preRun: Record<string, MirrorSyncSessionState>;
   scope: string;
 };
 
 /**
- * Stamp a failed run's attempt time, so the interval gate also spaces retries.
- * A run that threw left `lastRunAt` at its previous value, and without this
- * stamp the next foreground refresh or remount would start another full crawl at
- * once, against the condition that just failed.
- *
- * Only the PRE-RUN crawl state is persisted. A run that failed partway may have
- * advanced cursors and appended files in memory, but none of that reached the
- * mirror, so saving it would record a cursor and a file list that describe bytes
- * the run never published. Keeping the stored state means the next run re-reads
- * from the cursors that were already saved.
+ * Stamp a failed run's attempt time on the metadata row, so the interval gate
+ * also spaces retries. A run that threw may have advanced cursors and appended
+ * files in memory, but none of that reached the mirror, so no session row is
+ * rewritten and the stored crawl state stays at its pre-run value. The legacy
+ * monolithic row, if migration has not finished yet, is also left in place; the
+ * next successful run reads it once more and migrates it.
  *
  * The write is fenced like every other one: a run that resolves after a sign-out
  * must not resurrect state for a context that just ended. It also never
@@ -417,11 +524,12 @@ async function recordFailedAttempt(attempt: AttemptStamp): Promise<void> {
     return;
   }
   try {
-    await attempt.deps.writeState(
-      attempt.scope,
-      attempt.key,
-      JSON.stringify({ lastRunAt: attempt.now, sessions: attempt.preRun })
-    );
+    await attempt.deps.writeStateItems(attempt.scope, [
+      {
+        k: attempt.metaKey,
+        value: JSON.stringify({ lastRunAt: attempt.now } satisfies MirrorSyncMeta),
+      },
+    ]);
   } catch {
     // Best effort: the stamp only paces the next run, and the failure it
     // describes has already been reported.
@@ -459,6 +567,7 @@ async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<
     // Stamped before the await: an aborted run still spent this session's slot,
     // so it must not be first in line again next run.
     state.lastAdvancedAt = run.now;
+    run.dirty.add(row.id);
     // eslint-disable-next-line no-await-in-loop -- sessions advance one page at a time
     const materialized = await advanceSession(row, state, run);
     outcome.failed += materialized.failed;
@@ -481,6 +590,7 @@ async function advanceSession(
     run.deps
   );
   const advance: SessionAdvance = {
+    budget: run.budget,
     deps: run.deps,
     epoch: run.epoch,
     generation: run.generation,
@@ -529,14 +639,165 @@ async function materializePage(
     }
     return { ...outcome, failed: 1 };
   }
-  let retryable = false;
 
+  // Classify every artifact before any bytes move: path checks, known or
+  // written-off ids, and duplicate ids in the page are decided in discovery
+  // order, while the downloads below run in a bounded pool. The duplicate check
+  // also keeps two workers from sharing one generation-scoped staging path.
+  const entries: PageArtifact[] = [];
+  const candidates: PageArtifact[] = [];
+  const candidateIds = new Set<string>();
   for (const artifact of extractSessionArtifacts(page.messages)) {
-    // eslint-disable-next-line no-await-in-loop -- each artifact is checked against the byte cap and the fence before the next
-    const note = await materializeOne(artifact, advance);
-    if (note.discarded) {
-      return { ...outcome, discarded: true, failed: outcome.failed + note.failed };
+    if (!isSafeMirrorPathSegment(artifact.id)) {
+      entries.push({ artifact, download: null, note: artifactNote({ failed: 1 }) });
+    } else if (
+      advance.known.has(artifact.id) ||
+      advance.state.terminal[artifact.id] !== undefined
+    ) {
+      entries.push({ artifact, download: null, note: artifactNote() });
+    } else if (!isMirrorEntryName(artifact.id)) {
+      entries.push({ artifact, download: null, note: artifactNote({ failed: 1 }) });
+    } else if (candidateIds.has(artifact.id)) {
+      entries.push({ artifact, download: null, note: artifactNote() });
+    } else {
+      candidateIds.add(artifact.id);
+      const entry: PageArtifact = { artifact, download: null, note: null };
+      entries.push(entry);
+      candidates.push(entry);
     }
+  }
+
+  let nextCandidate = 0;
+  const pool = { activeDownloads: 0, discarded: false };
+  const waiters: (() => void)[] = [];
+
+  function wakeWaiters(): void {
+    for (const wake of waiters.splice(0)) {
+      wake();
+    }
+  }
+
+  async function waitForReservationRelease(): Promise<void> {
+    await new Promise<void>(resolve => {
+      waiters.push(resolve);
+    });
+  }
+
+  function deferRemaining(): void {
+    while (nextCandidate < candidates.length) {
+      const candidate = candidates[nextCandidate];
+      nextCandidate += 1;
+      if (candidate !== undefined) {
+        candidate.note ??= artifactNote({ retryable: true });
+      }
+    }
+  }
+
+  async function runDownload(entry: PageArtifact, staged: StagedTarget): Promise<void> {
+    const { artifact } = entry;
+    advance.budget.artifacts -= 1;
+    advance.budget.bytes -= MAX_ARTIFACT_BYTES;
+    pool.activeDownloads += 1;
+    let spentBytes = 0;
+    try {
+      const result = await materializeArtifact(artifact, staged.staging, advance.deps);
+      spentBytes = result.ok ? result.size : 0;
+      // The download is the run's longest await, and sign-out can land inside
+      // it: teardown has already dropped the mirror by then, so the fence is
+      // read again before the bytes that just arrived enter the commit pass.
+      if (!canPublish(advance.epoch)) {
+        deleteQuietly(staged.staging);
+        pool.discarded = true;
+        wakeWaiters();
+        return;
+      }
+      entry.download = { result, staged };
+    } finally {
+      advance.budget.bytes += MAX_ARTIFACT_BYTES - spentBytes;
+      pool.activeDownloads -= 1;
+      wakeWaiters();
+    }
+  }
+
+  function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
+    try {
+      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, advance);
+      if (staged === null) {
+        candidate.note = artifactNote();
+      }
+      return staged;
+    } catch {
+      candidate.note = artifactNote({ failed: 1, retryable: true });
+      return null;
+    }
+  }
+
+  async function runWorker(): Promise<void> {
+    for (;;) {
+      if (pool.discarded) {
+        return;
+      }
+      if (!canPublish(advance.epoch)) {
+        pool.discarded = true;
+        wakeWaiters();
+        return;
+      }
+      if (nextCandidate >= candidates.length) {
+        return;
+      }
+      if (advance.budget.artifacts <= 0) {
+        deferRemaining();
+        return;
+      }
+      // The size is unknown until the transfer ends, so a run starts one only
+      // while the largest artifact still fits. After reserving for the maximum,
+      // a worker waits for a refund instead of deferring a small artifact that
+      // the in-flight transfers could still fit.
+      if (advance.budget.bytes < MAX_ARTIFACT_BYTES) {
+        if (pool.activeDownloads === 0) {
+          deferRemaining();
+          return;
+        }
+        // eslint-disable-next-line no-await-in-loop -- a worker waits for an in-flight reservation to free headroom
+        await waitForReservationRelease();
+      } else {
+        const candidate = candidates[nextCandidate];
+        if (candidate !== undefined) {
+          nextCandidate += 1;
+          const staged = prepareStagedTarget(candidate);
+          if (staged !== null) {
+            // eslint-disable-next-line no-await-in-loop -- a worker runs one download at a time
+            await runDownload(candidate, staged);
+          }
+        }
+      }
+    }
+  }
+
+  const workers: Promise<void>[] = [];
+  for (let index = 0; index < MAX_CONCURRENT_ARTIFACT_DOWNLOADS; index += 1) {
+    workers.push(runWorker());
+  }
+  await Promise.all(workers);
+
+  // The fence is read once more before committing any bytes or crawl state: a
+  // sign-out between the last download and this pass must discard every
+  // unpromoted staging file without touching a canonical path.
+  if (pool.discarded || !canPublish(advance.epoch)) {
+    for (const entry of entries) {
+      if (entry.download !== null) {
+        deleteQuietly(entry.download.staged.staging);
+      }
+    }
+    return { ...outcome, discarded: true };
+  }
+
+  // One synchronous pass in discovery order keeps the manifest deterministic
+  // regardless of which download finished first, and serializes every state
+  // mutation across the page.
+  let retryable = false;
+  for (const entry of entries) {
+    const note = commitDownload(entry, advance);
     retryable = retryable || note.retryable;
     outcome.failed += note.failed;
     outcome.files += note.files;
@@ -549,58 +810,38 @@ async function materializePage(
   return outcome;
 }
 
+/** One page artifact, either resolved before dispatch or downloaded by a worker. */
+type PageArtifact = {
+  artifact: CrawledArtifact;
+  download: { result: ArtifactMaterializeResult; staged: StagedTarget } | null;
+  note: ArtifactNote | null;
+};
+
 /**
- * Materialize one artifact: skip what is already mirrored or already written
- * off, honor the byte cap through {@link materializeArtifact}, and classify a
- * failure into one of three outcomes.
+ * Record one page artifact's outcome in discovery order. The bytes land in a
+ * staging file named for this run and are promoted onto the canonical path only
+ * once the fence still holds. A discarded run therefore only ever removes bytes
+ * it wrote itself: the canonical path may already hold what a later generation
+ * wrote for the same artifact after sign-out/sign-in, and a stale cleanup there
+ * would delete that newer file under a manifest that still lists it.
  *
- * - **Skipped**: already in the mirror, or recorded in `terminal` by an earlier
- *   run, so no network request and no staging file is made.
+ * The outcomes match the single-artifact path:
+ * - **Skipped**: already in the mirror, recorded in `terminal`, or an id that
+ *   cannot name a file. No network request or staging file was made.
+ * - **Deferred**: the run's {@link RunBudget} may not hold another one. Nothing
+ *   was fetched, and the held cursor brings the artifact back next run.
  * - **Terminal**: the origin said the object is missing, or its size is over the
- *   cap. The cause is recorded so the page cursor may advance; without that the
- *   page would be re-read and the artifact re-probed on every run.
+ *   cap. The cause is recorded so the page cursor may advance.
  * - **Temporary**: a transport or origin moment. The attempt is counted, and
  *   only once {@link MAX_ARTIFACT_ATTEMPTS} is spent does the artifact become
  *   terminal (`attempts-exhausted`) instead of holding the cursor forever.
- *
- * The bytes land in a staging file named for this run and are promoted onto the
- * canonical path only once the fence still holds. A discarded run therefore
- * only ever removes bytes it wrote itself: the canonical path may already hold
- * what a later generation wrote for the same artifact after sign-out/sign-in,
- * and a stale cleanup there would delete that newer file under a manifest that
- * still lists it.
  */
-async function materializeOne(
-  artifact: CrawledArtifact,
-  advance: SessionAdvance
-): Promise<ArtifactNote> {
-  if (!isSafeMirrorPathSegment(artifact.id)) {
-    return artifactNote({ failed: 1 });
+function commitDownload(entry: PageArtifact, advance: SessionAdvance): ArtifactNote {
+  const { artifact, download } = entry;
+  if (download === null) {
+    return entry.note ?? artifactNote();
   }
-  if (advance.known.has(artifact.id) || advance.state.terminal[artifact.id] !== undefined) {
-    return artifactNote();
-  }
-  if (!canPublish(advance.epoch)) {
-    return artifactNote({ discarded: true });
-  }
-  let staged: StagedTarget | null = null;
-  try {
-    staged = mirrorStagedTarget(advance.sessionId, artifact, advance);
-  } catch {
-    return artifactNote({ failed: 1, retryable: true });
-  }
-  if (staged === null) {
-    return artifactNote();
-  }
-
-  const result = await materializeArtifact(artifact, staged.staging, advance.deps);
-  // The download is the run's longest await, and sign-out can land inside it:
-  // teardown has already cleared the mirror by then, so the fence is read again
-  // before the bytes that just arrived are promoted to the canonical path.
-  if (!canPublish(advance.epoch)) {
-    deleteQuietly(staged.staging);
-    return artifactNote({ discarded: true });
-  }
+  const { result, staged } = download;
   if (!result.ok) {
     deleteQuietly(staged.staging);
     if (result.reason.kind === 'terminal') {
@@ -680,27 +921,6 @@ function promote(staging: File, canonical: File): boolean {
 }
 
 /**
- * A copy of stored crawl state that a run cannot mutate. {@link nextSessionStates}
- * carries the prior `files` array, `terminal` and `attempts` maps themselves into
- * the new state, and the crawl pushes and records into them in place, so the
- * pre-run state a failed run re-persists has to own every one of them.
- */
-function cloneSessions(sessions: Record<string, MirrorSyncSessionState>) {
-  const copy: Record<string, MirrorSyncSessionState> = {};
-  for (const [sessionId, session] of Object.entries(sessions)) {
-    if (isSafeMirrorPathSegment(sessionId)) {
-      copy[sessionId] = {
-        ...session,
-        files: session.files.filter(file => isSafeMirrorPathSegment(file.id)),
-        terminal: { ...session.terminal },
-        attempts: { ...session.attempts },
-      };
-    }
-  }
-  return copy;
-}
-
-/**
  * Carry each known session's crawl state forward. A session missing from the
  * list page is dropped here and pruned by the snapshot; a session that changed
  * since its state was recorded restarts from its first page (already
@@ -723,12 +943,14 @@ function cloneSessions(sessions: Record<string, MirrorSyncSessionState>) {
  */
 function nextSessionStates(
   rows: MirrorSessionRow[],
-  previous: Record<string, MirrorSyncSessionState>
+  previous: Record<string, MirrorSyncSessionState>,
+  dirty: Set<string>
 ) {
   const next: Record<string, MirrorSyncSessionState> = {};
   for (const row of rows) {
     const prior = previous[row.id];
     if (prior === undefined) {
+      dirty.add(row.id);
       next[row.id] = {
         cursor: null,
         done: false,
@@ -749,6 +971,7 @@ function nextSessionStates(
         lastAdvancedAt: prior.lastAdvancedAt,
       };
     } else {
+      dirty.add(row.id);
       next[row.id] = {
         cursor: null,
         done: false,
@@ -781,7 +1004,8 @@ function withoutAttempts(attempts: MirrorSyncSessionState['attempts'], artifactI
 /** The snapshot the run applies, and the crawl state after the budget's eviction. */
 function applyByteBudget(
   rows: MirrorSessionRow[],
-  states: Record<string, MirrorSyncSessionState>
+  states: Record<string, MirrorSyncSessionState>,
+  dirty: Set<string>
 ): ArtifactMirrorSession[] {
   const artifactsBySession = new Map<string, MaterializedArtifact[]>();
   for (const [id, state] of Object.entries(states)) {
@@ -802,6 +1026,7 @@ function applyByteBudget(
     if (state !== undefined && state.files.length !== session.files.length) {
       const kept = new Set(session.files.map(file => file.id));
       state.files = state.files.filter(file => kept.has(file.id));
+      dirty.add(session.id);
     }
   }
   return snapshot;
@@ -823,16 +1048,24 @@ function canPublish(epoch: number): boolean {
  * A session that lost bytes keeps the files it still has and restarts its crawl
  * from the first page: the lost artifact may sit behind an earlier cursor, so
  * the cursor must go for the crawl to reach it again, while the files that
- * survived stay in the index and are never fetched a second time. The walk is
- * one existence check per stored file, and a session it cannot inspect keeps
- * its stored state, because this probe reads the filesystem and must not fail a
- * run.
+ * survived stay in the index and are never fetched a second time. A session
+ * with stored files is inspected with a single directory listing, and a session
+ * it cannot inspect keeps its stored state, because this probe reads the
+ * filesystem and must not fail a run.
  */
-function reconcileWithDisk(state: MirrorSyncState, deps: ArtifactMirrorSyncDeps): MirrorSyncState {
+function reconcileWithDisk(
+  state: MirrorSyncState,
+  deps: ArtifactMirrorSyncDeps,
+  dirty: Set<string>
+): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(state.sessions)) {
     if (isSafeMirrorPathSegment(sessionId)) {
-      sessions[sessionId] = reconcileSession(sessionId, session, deps);
+      const reconciled = reconcileSession(sessionId, session, deps);
+      sessions[sessionId] = reconciled;
+      if (reconciled !== session) {
+        dirty.add(sessionId);
+      }
     }
   }
   return { lastRunAt: state.lastRunAt, sessions };
@@ -853,38 +1086,53 @@ function reconcileSession(
   deps: ArtifactMirrorSyncDeps
 ): MirrorSyncSessionState {
   const safeFiles = session.files.filter(file => isSafeMirrorPathSegment(file.id));
+  if (safeFiles.length === 0) {
+    return reconciledSession(session, safeFiles);
+  }
+  let present = safeFiles;
   try {
     const directory = deps.mirrorSessionDir(sessionId);
     // No browsable container means nothing was ever materialized there, so the
-    // state is kept as it is.
-    const present =
-      directory === null
-        ? safeFiles
-        : safeFiles.filter(file => new File(directory, file.id).exists);
-    return present.length === session.files.length
-      ? session
-      : {
-          cursor: null,
-          done: false,
-          files: present,
-          terminal: permanentTerminalCauses(session.terminal),
-          attempts: {},
-          updatedAt: session.updatedAt,
-          lastAdvancedAt: session.lastAdvancedAt,
-        };
+    // state is kept as it is. A deleted session folder means the crawl restarts
+    // from the first page.
+    if (directory !== null) {
+      present = directory.exists ? presentStoredFiles(directory, safeFiles) : [];
+    }
   } catch {
-    return safeFiles.length === session.files.length
-      ? session
-      : {
-          cursor: null,
-          done: false,
-          files: safeFiles,
-          terminal: permanentTerminalCauses(session.terminal),
-          attempts: {},
-          updatedAt: session.updatedAt,
-          lastAdvancedAt: session.lastAdvancedAt,
-        };
+    present = safeFiles;
   }
+  return reconciledSession(session, present);
+}
+
+/** The stored files still on disk, in discovery order, ignoring subdirectories. */
+function presentStoredFiles(
+  directory: Directory,
+  safeFiles: MirrorSyncSessionState['files']
+): MirrorSyncSessionState['files'] {
+  const names = new Set<string>();
+  for (const entry of directory.list()) {
+    if (entry instanceof File) {
+      names.add(entry.name);
+    }
+  }
+  return safeFiles.filter(file => names.has(file.id));
+}
+
+function reconciledSession(
+  session: MirrorSyncSessionState,
+  present: MirrorSyncSessionState['files']
+): MirrorSyncSessionState {
+  return present.length === session.files.length
+    ? session
+    : {
+        cursor: null,
+        done: false,
+        files: present,
+        terminal: permanentTerminalCauses(session.terminal),
+        attempts: {},
+        updatedAt: session.updatedAt,
+        lastAdvancedAt: session.lastAdvancedAt,
+      };
 }
 
 function isWithinMinInterval(lastRunAt: number | null, now: number): boolean {
@@ -896,9 +1144,49 @@ function isWithinMinInterval(lastRunAt: number | null, now: number): boolean {
   return elapsed >= 0 && elapsed < MIRROR_SYNC_MIN_INTERVAL_MS;
 }
 
-/** Item key of the sync state inside the user's read-cache scope. */
+/** Legacy monolithic row key, read for backward-compatible migration. */
 function syncStateItemKey(userId: string): string {
   return `artifact-mirror:${userId}`;
+}
+
+/** Metadata row key inside the user's read-cache scope. */
+function syncMetaItemKey(userId: string): string {
+  return `artifact-mirror:${userId}:meta`;
+}
+
+/** Prefix shared by each session's crawl-state row. */
+function sessionStateItemPrefix(userId: string): string {
+  return `artifact-mirror:${userId}:session:`;
+}
+
+/** One session's crawl-state row key. */
+function sessionStateItemKey(userId: string, sessionId: string): string {
+  return `${sessionStateItemPrefix(userId)}${sessionId}`;
+}
+
+function parseSyncMeta(metaRaw: string | null, legacyRaw: string | null): MirrorSyncMeta {
+  if (metaRaw !== null) {
+    try {
+      const parsed = syncMetaSchema.safeParse(JSON.parse(metaRaw));
+      if (parsed.success) {
+        return parsed.data;
+      }
+    } catch {
+      // A malformed metadata row reads as no timestamp; the gate lets the run
+      // proceed and rewrite it.
+    }
+    return { lastRunAt: null };
+  }
+  return { lastRunAt: parseSyncState(legacyRaw).lastRunAt };
+}
+
+function parseSessionState(raw: string): MirrorSyncSessionState | null {
+  try {
+    const parsed = sessionStateSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseSyncState(raw: string | null): MirrorSyncState {

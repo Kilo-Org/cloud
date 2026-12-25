@@ -1249,6 +1249,7 @@
       "replied": "Odgovor je poslan",
       "empty": "Napišite odgovor, a zatim ga pošaljite.",
       "failed": "Nije uspjelo odgovoriti. Dodirnite ponovo da pokušate.",
+      "locked": "Otvori Kilo da otključaš i odgovoriš.",
       "unavailable": "Ovaj zahtjev više ne čeka."
     }
   },
@@ -3092,7 +3093,12 @@
       "discardReviewTitle": "Odbaciti ovaj pregled?",
       "discardReviewMessage": "Tvoji komentari će biti izgubljeni.",
       "readOnlyReason": "U ovoj sesiji nije dostupan Cloud Agent, pa su komentari pregleda onemogućeni.",
-      "noAgentModelReason": "Ova sesija nema agenta i model koji bi primili pregled."
+      "noAgentModelReason": "Ova sesija nema agenta i model koji bi primili pregled.",
+      "commentVerifying": "Provjerava se ovaj komentar u odnosu na najnoviji diff…",
+      "commentUnapplied": "Ovaj komentar više ne odgovara najnovijem diffu. Ukloni ga ili ažuriraj prije slanja.",
+      "commentUnverified": "Nije moguće provjeriti ovaj komentar u odnosu na najnoviji diff.",
+      "commentsNotApplied": "Ukloni ili ažuriraj komentare koji više ne odgovaraju najnovijem diffu prije slanja.",
+      "commentsUnverified": "Nije moguće provjeriti sve komentare u odnosu na najnoviji diff. Pokušaj ponovo prije slanja."
     },
     "autoApprove": {
       "title": "Automatsko odobravanje",
@@ -3356,7 +3362,8 @@
     "couldNotConnectToPlay": "Nije moguće povezati se s Google Play. Provjerite vezu i pokušajte ponovo.",
     "productsUnavailablePlay": "Proizvodi Google Playa nedostupni",
     "purchaseDifferentAccountPlay": "Ova kupovina na Google Play nije povezana s vašim Kilo nalogom. Prijavite se na Google nalog korišten za kupovinu, zatim pokušajte ponovo.",
-    "purchaseMissingPurchaseToken": "Google Play kupovina nije uključivala token kupovine."
+    "purchaseMissingPurchaseToken": "Google Play kupovina nije uključivala token kupovine.",
+    "shareReferral": "Podijeli preporuku"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5448,6 +5455,7 @@
       "outputLimit": "Naredba je proizvela više izlaznih podataka nego što aplikacija može zadržati u memoriji. Preusmjerite izlaz u datoteku ili suzite opseg naredbe",
       "bindTaken": "Ta adresa se već prosljeđuje drugim prosljeđivanjem na ovom hostu.",
       "invalidPort": "Koristite port od 1 do 65535",
+      "invalidCharacters": "Ovo polje sadrži znakove koji se ne mogu koristiti.",
       "jumpCycle": "Taj host već ide preko ovog."
     },
     "import": {
@@ -5673,6 +5681,7 @@
       "upload": "Otpremi",
       "fromFiles": "Odaberi datoteke",
       "fromPhotos": "Odaberi fotografije",
+      "invalidFileName": "Nevažeće ime datoteke.",
       "pickFailed": "Birač nije bilo moguće otvoriti.",
       "share": "Podijeli datoteku",
       "shareFailed": "Datoteku nije bilo moguće podijeliti.",

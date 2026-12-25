@@ -9,7 +9,6 @@ import { isNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
-  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isDefaultSessionTitle,
   sessionIdSchema,
   type LatestRunFailureKind,
@@ -26,12 +25,13 @@ import {
   findManifestWorkspaceForSession,
   readAccessibleOrganizationIds,
   readLatestSessionRuns,
+  readManifestWorkspacesForSessions,
   readWorkspacePullRequests,
   readWorkspaceRegistryRows,
   workspacePullRequestKey,
+  type ManifestWorkspaceRow,
   type SessionRunOutcome,
   type WorkspacePullRequest,
-  type WorkspaceRegistryRow,
   type WorkspaceScope,
 } from './worktree-session-manifest';
 import { and, eq } from 'drizzle-orm';
@@ -187,9 +187,20 @@ export async function readHostedSessionCandidates(
       cloudAgentSessionId: string;
     }
   >();
-  const registries: WorkspaceRegistryRow[][] = [];
+  const registries: ManifestWorkspaceRow[][] = [];
   for (const scope of scopes) {
-    const registry = await readWorkspaceRegistryRows(database, scope);
+    const scopeIds = [...summaries.values()]
+      .filter(summary =>
+        summary.tenant.type === 'organization'
+          ? summary.tenant.id === scope.organizationId
+          : scope.organizationId === null
+      )
+      .flatMap(summary =>
+        summary.cloudAgentSessionId === null
+          ? [summary.sessionID]
+          : [summary.sessionID, summary.cloudAgentSessionId]
+      );
+    const registry = await readManifestWorkspacesForSessions(database, scope, scopeIds);
     registries.push(registry);
     for (const row of registry) {
       for (const entry of row.manifest) {
@@ -224,14 +235,16 @@ export async function readHostedSessionCandidates(
     (async () => {
       const out: Map<string, WorkspacePullRequest>[] = [];
       for (const [i, scope] of scopes.entries()) {
-        const registry = registries[i] ?? [];
-        out.push(
-          await readWorkspacePullRequests(
-            database,
-            scope,
-            registry.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
-          )
+        const pairs = (registries[i] ?? []).flatMap(row =>
+          row.gitUrl !== null && row.gitBranch !== null
+            ? [{ gitUrl: row.gitUrl, gitBranch: row.gitBranch }]
+            : []
         );
+        if (pairs.length === 0) {
+          out.push(new Map());
+          continue;
+        }
+        out.push(await readWorkspacePullRequests(database, scope, pairs));
       }
       return out;
     })(),
@@ -320,6 +333,7 @@ export async function readHostedSessionRow(
   // created before generated titles were mirrored to Session Sync keep their legacy title here.
   const [legacy] = await database
     .select({
+      version: cli_sessions_v2.version,
       totalCostMicrodollars: cli_sessions_v2.total_cost_microdollars,
       title: cli_sessions_v2.title,
     })
@@ -346,7 +360,10 @@ export async function readHostedSessionRow(
     row: {
       session_id: summary.sessionID,
       kilo_user_id: userId,
-      version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+      // A hosted summary has no runtime version of its own. Report the persisted
+      // row's version, or `0` (unknown) when the legacy row is gone, so a v1
+      // hosted session is not reported as v2.
+      version: legacy?.version ?? 0,
       title: resolvedTitle,
       public_id: shared?.publicId ?? null,
       parent_session_id: null,

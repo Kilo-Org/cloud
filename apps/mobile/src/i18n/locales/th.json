@@ -1196,6 +1196,7 @@
       "replied": "ส่งคำตอบกลับแล้ว",
       "empty": "พิมพ์คำตอบแล้วจึงส่ง",
       "failed": "ตอบกลับไม่สำเร็จ แตะอีกครั้งเพื่อลองใหม่",
+      "locked": "เปิด Kilo เพื่อปลดล็อกและตอบกลับ",
       "unavailable": "คำขอนี้ไม่ได้รออยู่อีกต่อไป"
     }
   },
@@ -2979,7 +2980,12 @@
       "discardReviewTitle": "ละทิ้งรีวิวนี้หรือไม่?",
       "discardReviewMessage": "ความคิดเห็นของคุณจะหายไป",
       "readOnlyReason": "เซสชันนี้ไม่มี Cloud Agent จึงปิดความคิดเห็นในการรีวิว",
-      "noAgentModelReason": "เซสชันนี้ไม่มี agent และโมเดลสำหรับรับรีวิว"
+      "noAgentModelReason": "เซสชันนี้ไม่มี agent และโมเดลสำหรับรับรีวิว",
+      "commentVerifying": "กำลังตรวจสอบคอมเมนต์นี้เทียบกับ diff ล่าสุด…",
+      "commentUnapplied": "คอมเมนต์นี้ไม่ตรงกับ diff ล่าสุดอีกต่อไป ลบหรืออัปเดตก่อนส่ง",
+      "commentUnverified": "ไม่สามารถตรวจสอบคอมเมนต์นี้เทียบกับ diff ล่าสุดได้",
+      "commentsNotApplied": "ลบหรืออัปเดตคอมเมนต์ที่ไม่ตรงกับ diff ล่าสุดก่อนส่ง",
+      "commentsUnverified": "ไม่สามารถตรวจสอบคอมเมนต์ทั้งหมดเทียบกับ diff ล่าสุดได้ ลองอีกครั้งก่อนส่ง"
     },
     "autoApprove": {
       "title": "อนุมัติอัตโนมัติ",
@@ -3237,7 +3243,8 @@
     "couldNotConnectToPlay": "ไม่สามารถเชื่อมต่อกับ Google Play ได้ ตรวจสอบการเชื่อมต่อของคุณแล้วลองอีกครั้ง",
     "productsUnavailablePlay": "ผลิตภัณฑ์ Google Play ไม่พร้อมใช้งาน",
     "purchaseDifferentAccountPlay": "การซื้อใน Google Play นี้ไม่ได้เชื่อมโยงกับบัญชี Kilo ของคุณ ลงชื่อเข้า Google Account ที่ใช้สำหรับการซื้อ แล้วลองอีกครั้ง",
-    "purchaseMissingPurchaseToken": "การซื้อใน Google Play ไม่มี purchase token"
+    "purchaseMissingPurchaseToken": "การซื้อใน Google Play ไม่มี purchase token",
+    "shareReferral": "แชร์การแนะนำ"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5268,6 +5275,7 @@
       "outputLimit": "คำสั่งนี้สร้างเอาต์พุตเกินขีดจำกัดหน่วยความจำของแอป โปรดเปลี่ยนเส้นทางเอาต์พุตไปยังไฟล์หรือจำกัดขอบเขตของคำสั่งให้แคบลง",
       "bindTaken": "ที่อยู่รับฟังนี้ถูกส่งต่อโดยการส่งต่ออื่นบนโฮสต์นี้อยู่แล้ว.",
       "invalidPort": "ใช้พอร์ตตั้งแต่ 1 ถึง 65535",
+      "invalidCharacters": "ช่องนี้มีอักขระที่ไม่สามารถใช้ได้",
       "jumpCycle": "โฮสต์นั้นใช้โฮสต์นี้เป็น jump host อยู่แล้ว."
     },
     "import": {
@@ -5493,6 +5501,7 @@
       "upload": "อัปโหลด",
       "fromFiles": "เลือกไฟล์",
       "fromPhotos": "เลือกรูปภาพ",
+      "invalidFileName": "ชื่อไฟล์ไม่ถูกต้อง",
       "pickFailed": "ไม่สามารถเปิดตัวเลือกไฟล์ได้.",
       "share": "แชร์ไฟล์",
       "shareFailed": "ไม่สามารถแชร์ไฟล์ได้.",

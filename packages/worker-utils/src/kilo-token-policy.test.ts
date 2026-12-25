@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeProtectedHeader, jwtVerify, SignJWT } from 'jose';
 import {
   LEGACY_API_TOKEN_LIFETIMES_SECONDS,
+  LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   isKiloResourceAudienceAllowed,
+  isVerifiedKiloBearerContext,
   signModernKiloToken,
   verifyKiloSessionForPolicy,
   verifyKiloTokenForResource,
@@ -12,6 +14,11 @@ import {
   type VerifiedKiloAuthContext,
 } from './kilo-token-policy.js';
 import { verifyKiloToken } from './kilo-token.js';
+import {
+  validateCloudAgentAuthorityClaims,
+  type CloudAgentAuthority,
+} from './cloud-agent-authority';
+import type * as CloudAgentAuthorityModule from './cloud-agent-authority';
 import {
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
@@ -34,6 +41,35 @@ const THIRTY_DAYS = 30 * 24 * 60 * 60;
 const EXCHANGEABLE_LEGACY_LIFETIMES = [...HISTORICAL_FIVE_YEAR_LIFETIMES, THIRTY_DAYS] as const;
 const API_POLICY = { audience: 'kilo-api', mode: 'required' } as const;
 const LEGACY_POLICY = { audience: 'kilo-api', mode: 'allow-legacy' } as const;
+const AUTHORITY_EXPIRES_AT = NOW_SECONDS + 3600;
+const AUTHORITY_CLAIM: CloudAgentAuthority = {
+  version: 1,
+  ownerId: 'synthetic-user',
+  parentSessionId: 'synthetic-session',
+  organizationId: null,
+  authorizationId: '00000000-0000-4000-8000-000000000001',
+  expiresAt: AUTHORITY_EXPIRES_AT,
+};
+const authorityClaims = (extra: Record<string, unknown> = {}) => ({
+  version: 3,
+  kiloUserId: 'synthetic-user',
+  apiTokenPepper: 'synthetic-pepper',
+  aud: 'kilo-api',
+  iat: NOW_SECONDS,
+  exp: AUTHORITY_EXPIRES_AT,
+  tokenPurpose: 'delegated-workload',
+  credentialExchange: false,
+  cloudAgentAuthority: AUTHORITY_CLAIM,
+  ...extra,
+});
+
+vi.mock('./cloud-agent-authority', async importOriginal => {
+  const actual = await importOriginal<typeof CloudAgentAuthorityModule>();
+  return {
+    ...actual,
+    validateCloudAgentAuthorityClaims: vi.fn(actual.validateCloudAgentAuthorityClaims),
+  };
+});
 
 function key(secret = SECRET) {
   return new TextEncoder().encode(secret);
@@ -90,6 +126,20 @@ describe('isKiloResourceAudienceAllowed', () => {
     expect(
       isKiloResourceAudienceAllowed('kilo-api', { audience: ' kilo-api', mode: 'required' })
     ).toBe(false);
+    expect(isKiloResourceAudienceAllowed('kilo-api', { audience: '', mode: 'required' })).toBe(
+      false
+    );
+    expect(isKiloResourceAudienceAllowed(undefined, { audience: ' ', mode: 'allow-legacy' })).toBe(
+      false
+    );
+  });
+
+  it('validates audience arrays without allowing invalid trailing entries', () => {
+    expect(isKiloResourceAudienceAllowed(['kilo-api', 'kilo-gateway'], API_POLICY)).toBe(true);
+    expect(isKiloResourceAudienceAllowed(['kilo-api', ''], API_POLICY)).toBe(false);
+    expect(isKiloResourceAudienceAllowed(['kilo-api', ' kilo-gateway'], API_POLICY)).toBe(false);
+    expect(isKiloResourceAudienceAllowed(['kilo-api', 1], API_POLICY)).toBe(false);
+    expect(isKiloResourceAudienceAllowed(['kilo-api', 'kilo-api'], API_POLICY)).toBe(false);
   });
 });
 
@@ -333,6 +383,111 @@ describe('verifyKiloTokenForPolicy', () => {
   });
 });
 
+describe('single-pass claim validation', () => {
+  it('validates authority claims once when verifying for policy', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const token = await sign(authorityClaims());
+    vi.mocked(validateCloudAgentAuthorityClaims).mockClear();
+
+    const context = await verifyKiloTokenForPolicy(token, SECRET, API_POLICY);
+
+    expect(validateCloudAgentAuthorityClaims).toHaveBeenCalledTimes(1);
+    expect(context.claims).toMatchObject({
+      aud: 'kilo-api',
+      tokenPurpose: 'delegated-workload',
+      credentialExchange: false,
+      cloudAgentAuthority: AUTHORITY_CLAIM,
+    });
+  });
+
+  it('validates authority claims once when verifying for a resource', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const token = await sign(authorityClaims());
+    vi.mocked(validateCloudAgentAuthorityClaims).mockClear();
+
+    const payload = await verifyKiloTokenForResource(token, SECRET, API_POLICY);
+
+    expect(validateCloudAgentAuthorityClaims).toHaveBeenCalledTimes(1);
+    expect(payload).toMatchObject({
+      kiloUserId: 'synthetic-user',
+      cloudAgentAuthority: AUTHORITY_CLAIM,
+    });
+    expect(payload).not.toHaveProperty('aud');
+    expect(payload).not.toHaveProperty('tokenPurpose');
+    expect(payload).not.toHaveProperty('credentialExchange');
+
+    const legacy = await verifyKiloTokenForResource(
+      await sign(legacyClaims({ aud: 'kilo-api', unknownRestriction: 'stripped' })),
+      SECRET,
+      API_POLICY
+    );
+    expect(legacy).not.toHaveProperty('unknownRestriction');
+  });
+
+  it('does not inspect authority claims for legacy tokens', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const token = await sign(legacyClaims({ aud: 'kilo-api' }));
+    vi.mocked(validateCloudAgentAuthorityClaims).mockClear();
+
+    await verifyKiloTokenForPolicy(token, SECRET, API_POLICY);
+    await verifyKiloTokenForResource(token, SECRET, API_POLICY);
+
+    expect(validateCloudAgentAuthorityClaims).not.toHaveBeenCalled();
+  });
+
+  it('validates authority claims once when building and signing modern tokens', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    vi.mocked(validateCloudAgentAuthorityClaims).mockClear();
+
+    buildModernKiloTokenPayload({
+      userId: 'synthetic-user',
+      pepper: 'synthetic-pepper',
+      audience: 'kilo-api',
+      issuedAt: NOW_SECONDS,
+      expiresAt: AUTHORITY_EXPIRES_AT,
+      tokenPurpose: 'delegated-workload',
+      credentialExchange: false,
+      extra: { cloudAgentAuthority: AUTHORITY_CLAIM },
+    });
+
+    expect(validateCloudAgentAuthorityClaims).toHaveBeenCalledTimes(1);
+
+    vi.mocked(validateCloudAgentAuthorityClaims).mockClear();
+    await signModernKiloToken({
+      userId: 'synthetic-user',
+      secret: SECRET,
+      expiresInSeconds: 3600,
+      pepper: 'synthetic-pepper',
+      audience: 'kilo-api',
+      tokenPurpose: 'delegated-workload',
+      credentialExchange: false,
+      extra: { cloudAgentAuthority: AUTHORITY_CLAIM },
+      now: NOW,
+    });
+
+    expect(validateCloudAgentAuthorityClaims).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a modern token whose authority claims do not match its binding', () => {
+    expect(() =>
+      buildModernKiloTokenPayload({
+        userId: 'different-user',
+        pepper: 'synthetic-pepper',
+        audience: 'kilo-api',
+        issuedAt: NOW_SECONDS,
+        expiresAt: AUTHORITY_EXPIRES_AT,
+        tokenPurpose: 'delegated-workload',
+        credentialExchange: false,
+        extra: { cloudAgentAuthority: AUTHORITY_CLAIM },
+      })
+    ).toThrow();
+  });
+});
+
 describe('verifyKiloTokenForResource', () => {
   it.each([
     ['matching audience', legacyClaims({ aud: 'kilo-api' }), API_POLICY, true],
@@ -481,6 +636,31 @@ describe('verifyKiloTokenForResource', () => {
   });
 });
 
+describe('isVerifiedKiloBearerContext', () => {
+  it('accepts only verifier-created credential contexts', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(legacyClaims()),
+      SECRET,
+      LEGACY_POLICY
+    );
+    const session = await verifyKiloSessionForPolicy(async () => ({
+      userId: 'synthetic-session-user',
+    }));
+    const fabricated = { ...context };
+    for (const symbol of Object.getOwnPropertySymbols(context)) {
+      Object.defineProperty(fabricated, symbol, { value: true });
+    }
+    expect(isVerifiedKiloBearerContext(context)).toBe(true);
+    expect(isVerifiedKiloBearerContext({ ...context })).toBe(false);
+    expect(isVerifiedKiloBearerContext(session)).toBe(false);
+    expect(isVerifiedKiloBearerContext(fabricated)).toBe(false);
+    expect(isVerifiedKiloBearerContext({ type: 'bearer', userId: context.userId })).toBe(false);
+    expect(isVerifiedKiloBearerContext(null)).toBe(false);
+  });
+});
+
 describe('isKiloCredentialExchangeEligible', () => {
   it('only accepts authentic verified session contexts', async () => {
     const session = await verifyKiloSessionForPolicy(async () => ({
@@ -548,6 +728,14 @@ describe('isKiloCredentialExchangeEligible', () => {
 
   it('accepts exactly the five-year lifetimes and the 30-day lifetime', () => {
     expect([...LEGACY_API_TOKEN_LIFETIMES_SECONDS]).toEqual([...EXCHANGEABLE_LEGACY_LIFETIMES]);
+  });
+
+  it('accepts exactly the one-hour, 30-day, and legacy five-year device lifetimes', () => {
+    expect([...LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS]).toEqual([
+      60 * 60,
+      THIRTY_DAYS,
+      157_680_000,
+    ]);
   });
 
   it.each(EXCHANGEABLE_LEGACY_LIFETIMES)(

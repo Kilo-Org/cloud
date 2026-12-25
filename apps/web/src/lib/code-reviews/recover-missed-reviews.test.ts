@@ -1309,6 +1309,84 @@ describe('recoverMissedReviews', () => {
     expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
   });
 
+  it('classifies repository names case-insensitively when admitting a council restart', async () => {
+    mockFetchOpenPullRequests.mockResolvedValue([
+      makePull({ headRepoFullName: 'Acme/Widgets', baseRepoFullName: 'acme/widgets' }),
+    ]);
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      review_type: 'council',
+      manual_config: null,
+    });
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: true,
+    });
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: councilConfiguration(),
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 1, skippedRetryRefused: 0 });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a council restart when the head repository metadata is missing', async () => {
+    mockFetchOpenPullRequests.mockResolvedValue([
+      makePull({ headRepoFullName: null, baseRepoFullName: 'acme/widgets' }),
+    ]);
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      review_type: 'council',
+      manual_config: null,
+    });
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: true,
+    });
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: councilConfiguration(),
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('refuses a council restart for a fork pull request', async () => {
+    mockFetchOpenPullRequests.mockResolvedValue([
+      makePull({ headRepoFullName: 'contributor/widgets', baseRepoFullName: 'acme/widgets' }),
+    ]);
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      review_type: 'council',
+      manual_config: null,
+    });
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: true,
+    });
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: councilConfiguration(),
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
   it('restarts a standard review on a council-configured repository without a second entitlement lookup', async () => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',

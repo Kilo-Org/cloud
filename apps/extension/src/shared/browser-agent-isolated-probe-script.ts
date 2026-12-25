@@ -1,15 +1,18 @@
 /* eslint-disable max-lines -- One page-side probe answers every Firefox gate read; splitting its branches would split the serialized function. */
 /**
- * The page side of the agent gate's probes on a browser without a debugger
- * protocol (Firefox), run by `scripting.executeScript` in the content-script
- * world: page script cannot shadow the DOM it reads (Firefox Xray vision), and
- * Firefox's `runtime.getFrameId` maps a frame element or a parent window to
- * the frame id the injection results carry, which is what ties an `<iframe>`
- * to the origin of the document inside it.
+ * Shared page-side source for the agent gate's probes: `browser-agent-probes.ts`
+ * embeds `runIsolatedAgentProbe.toString()` into debugger-backed probe
+ * expressions evaluated in an isolated world, and the Firefox scripting
+ * backend also injects it via `scripting.executeScript` for isolated probes and
+ * its sensitive guard helper. In the content-script world, page script cannot
+ * shadow the DOM it reads (Firefox Xray vision), and Firefox's
+ * `runtime.getFrameId` maps a frame element or a parent window to the frame id
+ * the injection results carry, which is what ties an `<iframe>` to the origin
+ * of the document inside it.
  *
  * The function is serialized on its own, so it reads nothing from module
- * scope; its sensitive-field rules are the ones the debugger probes in
- * `browser-agent-probes.ts` carry as page source. It answers JSON text.
+ * scope; its sensitive-field rules match the page source the debugger probes in
+ * `browser-agent-probes.ts` carry. It answers JSON text.
  */
 /** One element's viewport box, the shape the screenshot mask reads. */
 interface ProbeBox {
@@ -208,21 +211,23 @@ export const runIsolatedAgentProbe = (
     const type = (control.getAttribute('type') ?? '').toLowerCase();
     const isFormAssociatedSubmit =
       name === 'button' || (name === 'input' && (type === 'submit' || type === 'image'));
+    const isFormAssociated = ['button', 'input', 'select', 'textarea'].includes(name);
     // HTML Living Standard form-owner rules: form-associated controls resolve their owner through `.form`, including `form="<id>"` links and re-association away from an ancestor form.
-    const form = isFormAssociatedSubmit
-      ? // eslint-disable-next-line typescript/no-unsafe-type-assertion -- button and input are form-associated HTML elements with `.form`
-        (control as HTMLButtonElement | HTMLInputElement).form
+    const form = isFormAssociated
+      ? // eslint-disable-next-line typescript/no-unsafe-type-assertion -- these HTML elements are form-associated and expose `.form`
+        (control as HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)
+          .form
       : control.closest('form');
     const isSubmit = isFormAssociatedSubmit || (role === 'button' && form !== null);
-    const paymentFormSubmit =
-      isSubmit &&
+    const inPaymentForm =
       form !== null &&
       [...form.elements].some(
         input =>
           ['input', 'select', 'textarea'].includes(htmlNameOf(input)) && kindOf(input) === 'payment'
       );
+    const paymentFormSubmit = isSubmit && inPaymentForm;
 
-    return { fields, paymentFormSubmit };
+    return { fields, inPaymentForm, paymentFormSubmit };
   };
   const boxFromRect = (rect: DOMRect): ProbeBox => ({
     height: rect.height,

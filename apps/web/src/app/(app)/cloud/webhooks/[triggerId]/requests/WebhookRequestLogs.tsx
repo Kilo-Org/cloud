@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryFunctionContext } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,10 @@ import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-tran
 import { LegacyMessageBubble } from '@/components/cloud-agent-next/LegacyMessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  mergeWebhookRequestLogs,
+  type WebhookRequestLogsResult,
+} from '@/lib/webhook-request-logs-cursor';
 
 type WebhookRequestLogsProps = {
   triggerId: string;
@@ -36,20 +40,66 @@ export function WebhookRequestLogs({
   const reconciliation = useRef<{ key: string; until: number }>({ key: '', until: 0 });
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
+  const queryOptions = adminScope
+    ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
+        ...adminScope,
+        triggerId,
+        requestId,
+      })
+    : trpc.webhookTriggers.getRequestLogs.queryOptions({
+        triggerId,
+        requestId,
+        organizationId,
+      });
+  const queryKey = queryOptions.queryKey;
+  const rawQueryFn = queryOptions.queryFn;
+  const queryFn =
+    typeof rawQueryFn === 'function'
+      ? async (context: QueryFunctionContext) => {
+          const previous = context.client.getQueryData<WebhookRequestLogsResult>(queryKey);
+          const cursor = previous?.logsReady ? previous.nextCursor : undefined;
+          const fetchFull = async () =>
+            (await rawQueryFn(context as never)) as WebhookRequestLogsResult;
+          const fetchWithCursor = async (cursorValue: string) => {
+            const cursorOptions = adminScope
+              ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
+                  ...adminScope,
+                  triggerId,
+                  requestId,
+                  cursor: cursorValue,
+                })
+              : trpc.webhookTriggers.getRequestLogs.queryOptions({
+                  triggerId,
+                  requestId,
+                  organizationId,
+                  cursor: cursorValue,
+                });
+            const cursorQueryFn = cursorOptions.queryFn;
+            if (typeof cursorQueryFn !== 'function') return fetchFull();
+            return (await cursorQueryFn({
+              ...context,
+              queryKey: cursorOptions.queryKey,
+            } as never)) as WebhookRequestLogsResult;
+          };
+          const raw = cursor ? await fetchWithCursor(cursor) : await fetchFull();
+          const merged = mergeWebhookRequestLogs(previous, raw);
+          if (merged) return merged;
+          // An incremental delta without a matching cached snapshot cannot be
+          // shown on its own; replace the cache with a cursorless full read.
+          return fetchFull();
+        }
+      : rawQueryFn;
   const { data, dataUpdatedAt, error, isLoading, isFetching, refetch } = useQuery({
-    ...(adminScope
-      ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
-          ...adminScope,
-          triggerId,
-          requestId,
-        })
-      : trpc.webhookTriggers.getRequestLogs.queryOptions({
-          triggerId,
-          requestId,
-          organizationId,
-        })),
+    ...queryOptions,
+    queryKey,
+    ...(queryFn ? { queryFn } : {}),
     refetchOnMount: 'always',
     refetchInterval: query => {
+      // The worker's processStatus can turn terminal (success/failed) before
+      // final transcript and log entries finish flushing to session storage,
+      // so keep polling for a bounded window after observing an active status
+      // for this request. Already-terminal runs never arm the window, and
+      // switching requests never carries it over.
       if (isAccessError(query.state.error)) return false;
       const status = query.state.data?.processStatus;
       const key = `${triggerId}:${requestId}`;

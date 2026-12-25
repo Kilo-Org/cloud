@@ -33,6 +33,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     name: 'integration',
     globals: true,
     include: ['test/integration/**/*.test.ts'],

@@ -27,6 +27,7 @@ const serviceMocks = vi.hoisted(() => ({
   findAuthorizedGitLabIntegrations: vi.fn(),
   getGitLabToken: vi.fn(),
   resolveGitLabCredential: vi.fn(),
+  brokerOptions: vi.fn(),
   hasGitLabProjectCredentialCandidates: vi.fn(),
   listBitbucketRepositories: vi.fn(),
   resolveBitbucketToken: vi.fn(),
@@ -106,8 +107,16 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
     handleGitLabCredentialBrokerRequest: async (
       _env: CloudflareEnv,
       actor: { userId: string; orgId?: string },
-      selector: { credential: 'integration' | 'project-exact'; integrationId: string }
+      selector: { credential: 'integration' | 'project-exact'; integrationId: string },
+      _ctx?: unknown,
+      _workflowGrantId?: string,
+      options?: {
+        includeIdentity?: boolean;
+        unenrolledFallback?: boolean;
+        enrollmentRead?: boolean;
+      }
     ) => {
+      serviceMocks.brokerOptions(options);
       const result = await serviceMocks.resolveGitLabCredential(actor, selector);
       if (result.status !== 'available') return result;
       return {
@@ -177,6 +186,7 @@ async function expectFixedRpcFailure(call: () => Promise<unknown>, operation: st
 beforeEach(() => {
   egressMocks.forInstallation.mockReset().mockResolvedValue(null);
   serviceMocks.hasGitLabProjectCredentialCandidates.mockReset().mockResolvedValue(false);
+  serviceMocks.brokerOptions.mockReset();
   serviceMocks.resolveGitLabCredential.mockReset().mockImplementation(async (actor, selector) => {
     const latestIntegrationLookup = serviceMocks.findGitLabIntegration.mock.results.at(-1)?.value;
     const latestAuthorizedLookup =
@@ -626,6 +636,67 @@ describe('GitLab credential broker HTTP authorization', () => {
     expect(response.status).toBe(401);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(serviceMocks.findGitLabIntegration).not.toHaveBeenCalled();
+  });
+
+  it('passes a canonical non-UTS project-exact request to the broker handler', async () => {
+    const { token } = await signKiloToken({
+      userId: 'user-1',
+      pepper: null,
+      secret: jwtSecret,
+      expiresInSeconds: 5 * 60,
+      audience: `git-token-service:git${'lab'}-credentials`,
+    });
+    const resolveCredential = serviceMocks.resolveGitLabCredential;
+    resolveCredential.mockReturnValueOnce({ status: 'reconnect_required' });
+    const response = await gitTokenServiceWorker.fetch(
+      new Request(`https://git-token-service.test/internal/git${'lab'}/credentials`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          credential: 'project-exact',
+          integrationId,
+          projectId: '42',
+        }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'reconnect_required' });
+    expect(serviceMocks.brokerOptions).toHaveBeenCalledWith({
+      includeIdentity: false,
+      unenrolledFallback: false,
+    });
+  });
+
+  it('does not force unenrolled fallback for an integration request on the canonical route', async () => {
+    const { token } = await signKiloToken({
+      userId: 'user-1',
+      pepper: null,
+      secret: jwtSecret,
+      expiresInSeconds: 5 * 60,
+      audience: `git-token-service:git${'lab'}-credentials`,
+    });
+    const response = await gitTokenServiceWorker.fetch(
+      new Request(`https://git-token-service.test/internal/git${'lab'}/credentials`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ credential: 'integration', integrationId }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(serviceMocks.brokerOptions).toHaveBeenCalledWith({
+      includeIdentity: false,
+      unenrolledFallback: false,
+    });
   });
 });
 

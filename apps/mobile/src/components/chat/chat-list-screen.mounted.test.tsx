@@ -130,7 +130,7 @@ vi.mock('@/components/chat/beta-pill', () => ({ BetaPill: 'BetaPill' }));
 vi.mock('@/lib/chat/backend-store', () => ({ useChatBackends: () => state.backends }));
 vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));
 vi.mock('@/lib/chat/gguf-models', () => ({
-  useGgufModels: () => ({ models: [], download: null, failure: null }),
+  useGgufModelRecords: () => [],
   ggufModelOptions: () => [],
 }));
 vi.mock('@/components/chat/backend-settings-sheet', () => ({
@@ -311,6 +311,20 @@ describe('the list body names what it knows', () => {
     expect(error?.props.variant).toBe('server');
     expect(typeof error?.props.onRetry).toBe('function');
     expect(bodyNodes(tree, 'EmptyState')).toHaveLength(0);
+  });
+
+  it('passes the chat list array to FlashList without copying it across renders', async () => {
+    const chats = [{ sessionId: 's1', model: 'm1', title: 'First chat', updatedAt: 1 }];
+    state.chats = chats;
+    // A chat that stays pending keeps the starting state rendered for the
+    // unrelated re-render check below.
+    state.newChat.mockReturnValue(new Promise<string>(() => undefined));
+    const tree = await mount();
+    expect(bodyNodes(tree, 'FlashList')[0]?.props.data).toBe(chats);
+
+    await pressFab(tree);
+    expect(findFab(tree).props.accessibilityState).toEqual({ disabled: true, busy: true });
+    expect(bodyNodes(tree, 'FlashList')[0]?.props.data).toBe(chats);
   });
 });
 

@@ -4,6 +4,8 @@ import {
   AI_ATTRIBUTION_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE as STS_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE as STS_READ_PROXY_STAFF_MANAGE_SCOPE,
+  KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts/service-names';
@@ -52,7 +54,7 @@ import {
 export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
-export const KILO_API_AUDIENCE = 'kilo-api';
+export { KILO_API_AUDIENCE };
 export const KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE =
   'kilo-api:runtime-organization-models.read';
 export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
@@ -476,7 +478,7 @@ export const AI_ATTRIBUTION_IDENTITY_READ_SCOPE = `${AI_ATTRIBUTION_AUDIENCE}:id
 export const AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE = `${AI_ATTRIBUTION_AUDIENCE}:attributions.write`;
 
 /** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
-export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
+export { KILO_GATEWAY_AUDIENCE };
 /**
  * Use the AI gateway as the token's subject: inference and the authenticated model catalog and
  * model validation reads. The browser extension runs Chat inference and reads the model catalog
@@ -556,6 +558,7 @@ export const GITHUB_USER_DISCONNECT_SCOPE =
 export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE =
   'git-token-service:bitbucket.workspace-access-token';
+export const BITBUCKET_REPOSITORIES_READ_SCOPE = 'git-token-service:bitbucket.repositories.read';
 
 /**
  * One exact tenant's live session roster for the Web picker: the caller's
@@ -1330,7 +1333,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
     accountOnly: true,
   }),
-  'git-token-service:bitbucket.repositories.read': firstPartyScope('git-token-service', [BFF], {
+  [BITBUCKET_REPOSITORIES_READ_SCOPE]: firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
     browserSessionMint: true,

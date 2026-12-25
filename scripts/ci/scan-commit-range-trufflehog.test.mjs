@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+
 import {
   extractAddedDiffLines,
   parseNumstatZ,
@@ -29,9 +30,55 @@ function commitFile(repo, relPath, content, message) {
   return execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 }
 
-function findRealTrufflehog() {
+const PINNED_TRUFFLEHOG_VERSION = '3.93.0';
+const PINNED_TRUFFLEHOG_ASSETS = {
+  x64: {
+    asset: 'trufflehog_3.93.0_linux_amd64.tar.gz',
+    sha256: '7e8f989913207141e4c6aa9c5596419cde1ac5d89f10662cc39939ae17c979ea',
+  },
+  arm64: {
+    asset: 'trufflehog_3.93.0_linux_arm64.tar.gz',
+    sha256: 'bc99f0d867d4f1780371a4755f421332104ed21eef993cdbcbffea1d92e758e9',
+  },
+};
+
+function provisionPinnedTrufflehog(t) {
+  if (process.platform !== 'linux') return null;
+  const entry = PINNED_TRUFFLEHOG_ASSETS[process.arch];
+  if (!entry) return null;
+  const dir = mkdtempSync(join(tmpdir(), 'th-pinned-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const archive = join(dir, entry.asset);
+  const url = `https://github.com/trufflesecurity/trufflehog/releases/download/v${PINNED_TRUFFLEHOG_VERSION}/${entry.asset}`;
+  const download = spawnSync(
+    'curl',
+    ['-fsSL', '--retry', '3', '--retry-all-errors', url, '-o', archive],
+    { encoding: 'utf8' }
+  );
+  if (download.error || download.status !== 0) {
+    assert.fail(
+      `failed to download trufflehog ${PINNED_TRUFFLEHOG_VERSION}: ${download.error?.message ?? download.stderr}`
+    );
+  }
+  const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
+  if (digest !== entry.sha256) {
+    assert.fail(`trufflehog archive digest mismatch: ${digest}`);
+  }
+  const extract = spawnSync('tar', ['-xzf', archive, '-C', dir, 'trufflehog'], {
+    encoding: 'utf8',
+  });
+  if (extract.error || extract.status !== 0) {
+    assert.fail(`failed to extract trufflehog: ${extract.error?.message ?? extract.stderr}`);
+  }
+  const binary = join(dir, 'trufflehog');
+  chmodSync(binary, 0o755);
+  return binary;
+}
+
+function findRealTrufflehog(t) {
   if (spawnSync('trufflehog', ['--version']).status === 0) return 'trufflehog';
   if (spawnSync('/tmp/trufflehog', ['--version']).status === 0) return '/tmp/trufflehog';
+  if (process.env.GITHUB_ACTIONS === 'true') return provisionPinnedTrufflehog(t);
   return null;
 }
 
@@ -70,6 +117,234 @@ test('scanCommitRange exits 0 without invoking trufflehog when base equals head'
     trufflehogBin: '/nonexistent/trufflehog',
   });
   assert.equal(rc, 0);
+});
+
+/** Main moved on and was merged into the branch, so a depth of 2 cuts off the branch commit. */
+function makeShallowClone(
+  t,
+  { oldCommits = 0, mainCommits = 1, featureCommits = 1, merged = true } = {}
+) {
+  const origin = makeRepo(t);
+  const run = (...args) =>
+    execFileSync('git', ['-C', origin, ...args], { encoding: 'utf8' }).trim();
+  for (let index = 0; index < oldCommits; index += 1) {
+    commitFile(origin, 'old/history.ts', `export const old = ${index};\n`, `old ${index}`);
+  }
+  const start = commitFile(origin, 'old/untouched.ts', 'export const old = 1;\n', 'init');
+  let base = start;
+  for (let index = 0; index < mainCommits; index += 1) {
+    base = commitFile(
+      origin,
+      'src/main.ts',
+      `export const main = ${index + 1};\n`,
+      index === 0 ? 'main' : `main ${index + 1}`
+    );
+  }
+  run('checkout', '-q', '-b', 'feature', start);
+  for (let index = 0; index < featureCommits; index += 1) {
+    commitFile(
+      origin,
+      'src/feature.ts',
+      `export const feature = ${index + 1};\n`,
+      index === 0 ? 'feature' : `feature ${index + 1}`
+    );
+  }
+  if (merged) run('merge', '-q', '--no-ff', '-m', 'merge main', base);
+  const head = run('rev-parse', 'HEAD');
+
+  const dir = mkdtempSync(join(tmpdir(), 'th-shallow-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clone = join(dir, 'clone');
+  execFileSync('git', [
+    'clone',
+    '-q',
+    '--depth=2',
+    '--branch=feature',
+    ...(merged ? [] : ['--no-single-branch']),
+    `file://${origin}`,
+    clone,
+  ]);
+  const scanned = join(dir, 'scanned.txt');
+  const trufflehogBin = join(dir, 'fake-trufflehog');
+  writeFileSync(trufflehogBin, `#!/bin/sh\nfind . -type f | sort >> "${scanned}"\n`);
+  chmodSync(trufflehogBin, 0o755);
+  const args = {
+    repoDir: clone,
+    base,
+    head,
+    excludePaths: '',
+    results: 'verified,unknown',
+    noVerification: true,
+    trufflehogBin,
+  };
+  return { origin, clone, args, scanned };
+}
+
+test('scanCommitRange scans only the range when a shallow clone cuts off a commit inside it', t => {
+  const { args, scanned } = makeShallowClone(t);
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange deepens only the history needed to complete a shallow range', t => {
+  const { origin, clone, args, scanned } = makeShallowClone(t, { oldCommits: 90 });
+  const fullCount = Number(
+    execFileSync('git', ['-C', origin, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim()
+  );
+  assert.equal(scanCommitRange(args), 0);
+  assert.equal(
+    execFileSync('git', ['-C', clone, 'rev-parse', '--is-shallow-repository'], {
+      encoding: 'utf8',
+    }).trim(),
+    'true',
+    'the scan unshallowed the full repository instead of deepening the needed history'
+  );
+  const deepenedCount = Number(
+    execFileSync('git', ['-C', clone, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim()
+  );
+  assert.ok(
+    deepenedCount < fullCount,
+    `the scan fetched the full history (${deepenedCount} of ${fullCount} commits)`
+  );
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange deepens repeatedly across more than 64 branch commits', t => {
+  const { args, scanned } = makeShallowClone(t, { oldCommits: 5, featureCommits: 70 });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange deepens a long base history when the branch reaches the root', t => {
+  const { args, scanned } = makeShallowClone(t, { oldCommits: 5, mainCommits: 70 });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(files.includes('./src/main.ts'));
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange deepens both endpoints for an unmerged branch', t => {
+  const { args, scanned } = makeShallowClone(t, {
+    oldCommits: 5,
+    mainCommits: 70,
+    merged: false,
+  });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./src/main.ts'), 'base branch files are outside the range');
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange fails when it cannot complete a shallow range', t => {
+  const { origin, args } = makeShallowClone(t);
+  rmSync(origin, { recursive: true, force: true });
+  assert.throws(() => scanCommitRange(args));
+});
+
+/**
+ * Main advances 100 commits and merges a one-commit side branch forked from
+ * `start`. The feature branch forks from an older main commit and either stays
+ * unmerged or merges main's tip, so a depth-2 clone plus a 64-commit deepen
+ * leaves main's boundary hidden behind a shorter merge-diamond side path.
+ */
+function makeShallowDiamondClone(t, { merged }) {
+  const origin = makeRepo(t);
+  const run = (...args) =>
+    execFileSync('git', ['-C', origin, ...args], { encoding: 'utf8' }).trim();
+  for (let index = 0; index < 100; index += 1) {
+    commitFile(origin, 'old/history.ts', `export const old = ${index};\n`, `old ${index}`);
+  }
+  const start = commitFile(origin, 'old/untouched.ts', 'export const old = 1;\n', 'init');
+  let mainHead = start;
+  let forkPoint = start;
+  for (let index = 1; index <= 100; index += 1) {
+    if (index <= 35) {
+      mkdirSync(join(origin, 'src'), { recursive: true });
+      writeFileSync(join(origin, 'src/history-only.ts'), `export const history = ${index};\n`);
+    } else if (index === 36) {
+      rmSync(join(origin, 'src/history-only.ts'));
+    }
+    mainHead = commitFile(
+      origin,
+      'src/main.ts',
+      `export const main = ${index};\n`,
+      `main ${index}`
+    );
+    if (index === 35) forkPoint = mainHead;
+  }
+  run('checkout', '-q', '-b', 'side', start);
+  commitFile(origin, 'src/side.ts', 'export const side = 1;\n', 'side');
+  run('checkout', '-q', '-');
+  run('merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+  const base = run('rev-parse', 'HEAD');
+
+  run('checkout', '-q', '-b', 'feature', forkPoint);
+  commitFile(origin, 'src/feature.ts', 'export const feature = 1;\n', 'feature');
+  if (merged) run('merge', '-q', '--no-ff', '-m', 'merge main', base);
+  const head = run('rev-parse', 'HEAD');
+
+  const dir = mkdtempSync(join(tmpdir(), 'th-shallow-diamond-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clone = join(dir, 'clone');
+  execFileSync('git', [
+    'clone',
+    '-q',
+    '--depth=2',
+    '--branch=feature',
+    '--no-single-branch',
+    `file://${origin}`,
+    clone,
+  ]);
+  const scanned = join(dir, 'scanned.txt');
+  const trufflehogBin = join(dir, 'fake-trufflehog');
+  writeFileSync(trufflehogBin, `#!/bin/sh\nfind . -type f | sort >> "${scanned}"\n`);
+  chmodSync(trufflehogBin, 0o755);
+  return {
+    args: {
+      repoDir: clone,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin,
+    },
+    scanned,
+  };
+}
+
+test('scanCommitRange excludes historical main commits behind a merge-diamond base boundary', t => {
+  const { args, scanned } = makeShallowDiamondClone(t, { merged: false });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./src/history-only.ts'), 'historical main commits were scanned');
+  assert.ok(!files.includes('./src/main.ts'), 'historical main commits were scanned');
+  assert.ok(!files.includes('./src/side.ts'), 'side branch commits were scanned');
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange excludes historical main commits when feature merges the base merge commit', t => {
+  const { args, scanned } = makeShallowDiamondClone(t, { merged: true });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./src/history-only.ts'), 'historical main commits were scanned');
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
 });
 
 test('scanCommitRange flushes batches on file/dir collisions and repeat binary overwrites', t => {
@@ -126,9 +401,405 @@ process.exit(0);
   assert.ok(batches[2].includes('bin/data.bin'));
 });
 
+function fakeContentScannerBin(
+  t,
+  {
+    detectorName = 'Gitlab',
+    decoderName = 'PLAIN',
+    verified = false,
+    patterns,
+    failExitCode = 183,
+    failSignal = null,
+    callLog = null,
+  }
+) {
+  const binDir = mkdtempSync(join(tmpdir(), 'th-fake-bin-'));
+  t.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const fakeBin = join(binDir, 'trufflehog');
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const hasFail = process.argv.includes('--fail');
+const patterns = ${JSON.stringify(patterns)};
+const callLog = ${JSON.stringify(callLog)};
+function walk(dir, base = '') {
+  let out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = base ? base + '/' + e.name : e.name;
+    if (e.isDirectory()) out = out.concat(walk(path.join(dir, e.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
+const files = walk(process.cwd()).sort();
+if (callLog) {
+  fs.appendFileSync(callLog, JSON.stringify({ fail: hasFail, files }) + '\\n');
+}
+let emitted = 0;
+for (const file of files) {
+  if (file === '.trufflehog-commit-metadata.txt') continue;
+  const text = fs.readFileSync(file, 'utf8');
+  for (const p of patterns) {
+    if (p.require.every((needle) => text.includes(needle))) {
+      process.stdout.write(JSON.stringify({
+        DetectorName: p.detectorName ?? ${JSON.stringify(detectorName)},
+        DecoderName: p.decoderName ?? ${JSON.stringify(decoderName)},
+        Verified: hasFail ? ${JSON.stringify(verified)} : false,
+        Raw: p.raw,
+        RawV2: p.rawV2 ?? '',
+        SourceMetadata: { Data: { Filesystem: { file, line: 1 } } },
+      }) + '\\n');
+      emitted++;
+    }
+  }
+}
+if (hasFail && ${JSON.stringify(failSignal)} !== null) {
+  process.kill(process.pid, ${JSON.stringify(failSignal)});
+}
+if (hasFail && emitted > 0) {
+  process.exit(${JSON.stringify(failExitCode)});
+}
+process.exit(0);
+`,
+    { mode: 0o755 }
+  );
+  return fakeBin;
+}
+
+const SAMPLE_IDENT = ['platform', 'integrations'].join('_');
+const GL_KEYWORD = ['git', 'lab'].join('');
+
+test('scanCommitRange suppresses unverified findings whose exact tuple already exists in the base file', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    'src/app.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const current = ${SAMPLE_IDENT};\n`,
+    'init'
+  );
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const current = ${SAMPLE_IDENT};\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add duplicate identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'a finding with the same detector, Raw, and RawV2 at base is not introduced by the range'
+  );
+});
+
+test('scanCommitRange stages all base paths for a single base scan', t => {
+  const repo = makeRepo(t);
+  commitFile(repo, 'src/one.ts', `export const one = ${SAMPLE_IDENT};\n`, 'init one');
+  const base = commitFile(repo, 'src/two.ts', `export const two = ${SAMPLE_IDENT};\n`, 'init two');
+  commitFile(
+    repo,
+    'src/one.ts',
+    `export const one = ${SAMPLE_IDENT};\nexport const extraOne = ${SAMPLE_IDENT};\n`,
+    'touch one'
+  );
+  const head = commitFile(
+    repo,
+    'src/two.ts',
+    `export const two = ${SAMPLE_IDENT};\nexport const extraTwo = ${SAMPLE_IDENT};\n`,
+    'touch two'
+  );
+  const logDir = mkdtempSync(join(tmpdir(), 'th-call-log-'));
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  const callLog = join(logDir, 'calls.log');
+  const fakeBin = fakeContentScannerBin(t, {
+    callLog,
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'findings present in both base files must be suppressed'
+  );
+  const calls = readFileSync(callLog, 'utf8')
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line));
+  const rangeScans = calls.filter(call => call.fail);
+  const baseScans = calls.filter(call => !call.fail);
+  assert.equal(rangeScans.length, 1, 'the staged range must be scanned once');
+  assert.equal(baseScans.length, 1, 'all base paths must share one filesystem scan');
+  assert.deepEqual(baseScans[0].files.toSorted(), ['src/one.ts', 'src/two.ts']);
+});
+
+test('scanCommitRange keeps unverified findings absent from the base file', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/app.ts', 'export const current = 1;\n', 'init');
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const current = 1;\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add new identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'new findings must still fail the scan'
+  );
+});
+
+test('scanCommitRange keeps multi-part findings when Raw exists in base but RawV2 introduces a new value', t => {
+  const repo = makeRepo(t);
+  const keyId = ['KEY', 'ID', '00001'].join('_');
+  const oldVal = ['VAL', 'OLD', '11111'].join('_');
+  const newVal = ['VAL', 'NEW', '22222'].join('_');
+
+  // Case 1: Only identifier exists at base; accompanying value is added in commit range.
+  const baseOnlyId = commitFile(repo, 'src/cloud.ts', `export const id = "${keyId}";\n`, 'init');
+  const headWithVal = commitFile(
+    repo,
+    'src/cloud.ts',
+    `export const id = "${keyId}";\nexport const val = "${newVal}";\n`,
+    'add accompanying value'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    detectorName: 'MultiPart',
+    patterns: [
+      {
+        require: [keyId, oldVal],
+        raw: keyId,
+        rawV2: `${keyId}:${oldVal}`,
+      },
+      {
+        require: [newVal],
+        raw: keyId,
+        rawV2: `${keyId}:${newVal}`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: baseOnlyId,
+      head: headWithVal,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'must not suppress a multi-part finding when RawV2 is not present in base'
+  );
+
+  // Case 2: Both identifier and an older value exist at base, but commit range adds a distinct RawV2.
+  const baseWithOld = commitFile(
+    repo,
+    'src/cloud.ts',
+    `export const id = "${keyId}";\nexport const val = "${oldVal}";\n`,
+    'set old pair'
+  );
+  const headRotated = commitFile(
+    repo,
+    'src/cloud.ts',
+    `export const id = "${keyId}";\nexport const val = "${newVal}";\n`,
+    'replace with new value'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: baseWithOld,
+      head: headRotated,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'must not suppress when base has a different RawV2 for the same Raw identifier'
+  );
+});
+
+test('scanCommitRange never suppresses verified findings', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/app.ts', `export const current = ${SAMPLE_IDENT};\n`, 'init');
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const current = ${SAMPLE_IDENT};\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add duplicate identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    verified: true,
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'verified findings must still fail the scan'
+  );
+});
+
+test('scanCommitRange preserves non-183 error codes and signal exits even when findings match base', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/app.ts', `export const current = ${SAMPLE_IDENT};\n`, 'init');
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const current = ${SAMPLE_IDENT};\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add duplicate identifier'
+  );
+  const errorBin = fakeContentScannerBin(t, {
+    failExitCode: 2,
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: errorBin,
+    }),
+    2,
+    'non-183 exit code must not be converted to 0 when emitted findings are suppressed'
+  );
+
+  const signalBin = fakeContentScannerBin(t, {
+    failSignal: 'SIGKILL',
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: signalBin,
+    }),
+    1,
+    'signal termination must not be converted to 0 when emitted findings are suppressed'
+  );
+});
+
+test('scanCommitRange ignores non-blob tree entries at base when a directory is replaced by a file', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    `src/entry/${SAMPLE_IDENT}.txt`,
+    'export const nested = 1;\n',
+    'init directory'
+  );
+  rmSync(join(repo, 'src/entry'), { recursive: true, force: true });
+  const head = commitFile(
+    repo,
+    'src/entry',
+    `export const next = ${SAMPLE_IDENT};\n`,
+    'replace directory with file'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a tree object at baseSha must not be read as base file content'
+  );
+});
+
 test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM, secret deletion, commit message, anchored exclude)', t => {
-  const thBin = findRealTrufflehog();
+  const thBin = findRealTrufflehog(t);
   if (!thBin) {
+    if (process.env.GITHUB_ACTIONS === 'true') {
+      assert.fail('trufflehog binary must be available in GitHub Actions');
+    }
     t.skip('trufflehog binary not installed in this environment');
     return;
   }
@@ -221,5 +892,63 @@ test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM,
     }),
     183,
     'must catch secrets in commit messages including empty commits'
+  );
+
+  // 5. Pre-existing unverified GitLab identifier match at base is suppressed even though
+  // TruffleHog populates RawV2 with the default instance URL.
+  const glBase = commitFile(
+    repo,
+    `src/${GL_KEYWORD}-store.ts`,
+    `const provider = "${GL_KEYWORD}";\nconst table = ${SAMPLE_IDENT};\n`,
+    'add provider file'
+  );
+  const glHead = commitFile(
+    repo,
+    `src/${GL_KEYWORD}-store.ts`,
+    `const provider = "${GL_KEYWORD}";\nconst table = ${SAMPLE_IDENT};\nconst query = { provider: "${GL_KEYWORD}", table: ${SAMPLE_IDENT} };\n`,
+    'touch provider file'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: glBase,
+      head: glHead,
+      excludePaths: 'exclude.txt',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    0,
+    'pre-existing unverified GitLab match present in base must be suppressed'
+  );
+
+  // 6. Multi-part AWS finding where only the key ID existed at base and the commit range
+  // introduces the accompanying value MUST NOT be suppressed.
+  const awsKeyId = ['AKIA', 'Z7X9K2M4P6Q8R1S3'].join('');
+  const awsKeyVal = ['aB3cD4eF5gH6iJ7kL8mN', '9oP0qR1sT2uV3wX4yZ5+'].join('');
+  const awsBase = commitFile(
+    repo,
+    'src/aws-config.ts',
+    `export const awsAccessKeyId = "${awsKeyId}";\n`,
+    'add key id only'
+  );
+  const awsHead = commitFile(
+    repo,
+    'src/aws-config.ts',
+    `export const awsAccessKeyId = "${awsKeyId}";\nexport const awsAccessKeyIdCopy = "${awsKeyId}";\nexport const awsSecretAccessKey = "${awsKeyVal}";\n`,
+    'add accompanying aws value'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: awsBase,
+      head: awsHead,
+      excludePaths: 'exclude.txt',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    183,
+    'multi-part AWS finding with a new RawV2 value must still fail the scan'
   );
 });

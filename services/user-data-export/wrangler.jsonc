@@ -66,6 +66,13 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "user-data-export" },
     },
+    // Session Ingest serves v2 session transcripts for export reads over its STS-only
+    // `/internal/user-data-export/session-transcript` route. The caller mints the
+    // `session-ingest:user-data-export.read` scope over STS.
+    {
+      "binding": "SESSION_INGEST",
+      "service": "session-ingest",
+    },
   ],
   "triggers": {
     "crons": ["*/5 * * * *"],

@@ -27,6 +27,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   adminActionsFeedPayload,
@@ -34,7 +35,10 @@ import {
   type AdminActionsFeedInput,
   type AdminActionsFeedStepUp,
 } from '@kilocode/web-shared/lib/admin/admin-actions-feed';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  StepUpRequiredError,
+  type AdminStepUpState,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 
 /**
  * Durable, identity-attributed record of a platform admin action.
@@ -192,6 +196,49 @@ export async function recordAdminActions(
   if (entries.length === 0) return true;
   noteAdminAuditRecordCall();
   return writeAdminActions(ctx, entries, undefined, targetIdsResolved);
+}
+
+async function actionAuditWindowOpen(windowKey: string): Promise<boolean> {
+  try {
+    const redis = await getRedisClient();
+    return (await redis.get(windowKey)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+async function openActionAuditWindow(windowKey: string, windowMs: number): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.set(windowKey, '1', { px: windowMs });
+  } catch {
+    // The row is durable already; a lost window only records the next action again.
+  }
+}
+
+/**
+ * Records one entry unless the same action was recorded under `windowKey`
+ * inside `windowMs`, e.g. an admin page that refetches its data. A repeat
+ * inside the window writes nothing, feeds nothing, and still counts as
+ * recorded for an enclosing audit scope.
+ *
+ * The window opens only after the row is durable. Two overlapping requests
+ * therefore both audit, and a failed insert never leaves a window that would
+ * suppress its own retry; an unavailable store also records the row.
+ */
+export async function recordCoalescedAdminAction(
+  ctx: AdminActionContext,
+  entry: AdminActionEntry,
+  options: { windowKey: string; windowMs: number },
+  targetIdsResolved = false
+): Promise<boolean> {
+  if (await actionAuditWindowOpen(options.windowKey)) {
+    noteAdminAuditRecordCall();
+    return false;
+  }
+  const persisted = await recordAdminActions(ctx, [entry], targetIdsResolved);
+  if (persisted) await openActionAuditWindow(options.windowKey, options.windowMs);
+  return persisted;
 }
 
 /**
@@ -432,24 +479,49 @@ async function writeAdminActions(
   return insertedIds.length === entries.length;
 }
 
+function projectStepUpState(
+  state: AdminStepUpState,
+  actionClass: string | null
+): AdminActionsFeedStepUp {
+  return {
+    status: state.status,
+    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
+    actionClass,
+  };
+}
+
 /**
- * The step-up verdict a refusal measured: the guard's refusal code names why no
- * proof authorized the request, so the feed reports a refused step-up instead of
- * "not applicable". The class comes from the refusal itself; there is no
- * verification time because no proof was accepted.
+ * The step-up verdict a refusal measured: the guard carries the measured state
+ * when it evaluated one, and the refusal code is only the fallback for refusals
+ * that never measured a state. The class comes from the refusal itself.
  */
 function refusedStepUp(error: unknown): AdminActionsFeedStepUp | null {
   if (!(error instanceof Error)) return null;
   const cause = error.cause;
   if (!(cause instanceof StepUpRequiredError)) return null;
-  const status: AdminActionsFeedStepUp['status'] =
-    cause.code === 'MFA_EXPIRED'
-      ? 'expired'
-      : cause.code === 'NOT_ENROLLED'
-        ? 'not_enrolled'
-        : cause.code === 'SESSION_UNBOUND'
-          ? 'session_unbound'
-          : 'required';
+  if (cause.state !== null) return projectStepUpState(cause.state, cause.actionClass);
+  let status: AdminActionsFeedStepUp['status'];
+  switch (cause.code) {
+    case 'MFA_EXPIRED':
+      status = 'expired';
+      break;
+    case 'NOT_ENROLLED':
+      status = 'not_enrolled';
+      break;
+    case 'SESSION_UNBOUND':
+      status = 'session_unbound';
+      break;
+    case 'MFA_REQUIRED':
+    case 'BEARER_NOT_ALLOWED':
+    case 'REAUTH_REQUIRED':
+    case 'STEP_UP_UNAVAILABLE':
+      status = 'required';
+      break;
+    default: {
+      const unreachable: never = cause.code;
+      return unreachable;
+    }
+  }
   return { status, verifiedAt: null, actionClass: cause.actionClass };
 }
 
@@ -461,11 +533,7 @@ function refusedStepUp(error: unknown): AdminActionsFeedStepUp | null {
 function feedStepUp(ctx: AdminActionContext): AdminActionsFeedStepUp | null {
   const state = ctx.adminStepUpState;
   if (state === undefined) return null;
-  return {
-    status: state.status,
-    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
-    actionClass: ctx.adminStepUpDecision?.actionClass ?? null,
-  };
+  return projectStepUpState(state, ctx.adminStepUpDecision?.actionClass ?? null);
 }
 
 /** One stable code for the group, `null` when the group's failures differ. */

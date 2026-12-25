@@ -274,7 +274,7 @@ describe('todos ownership', () => {
       title: 'Private',
       doneAt: null,
       sessions: [],
-      list: { name: 'Mine', openCount: 1 },
+      list: { name: 'Mine', openCount: 1, totalCount: 1 },
     });
     expect(await readLinks()).toEqual([]);
   });
@@ -378,7 +378,25 @@ describe('todos ordering', () => {
       'Third',
       'Second',
     ]);
-    expect((await caller.lists.list({})).map(row => row.openCount)).toEqual([1]);
+    expect((await caller.lists.list({})).map(row => [row.openCount, row.totalCount])).toEqual([
+      [1, 3],
+    ]);
+    expect(await caller.lists.update({ id: list.id, name: 'Renamed' })).toMatchObject({
+      openCount: 1,
+      totalCount: 3,
+    });
+    expect(await caller.lists.move({ id: list.id, beforeId: null, afterId: null })).toMatchObject({
+      openCount: 1,
+      totalCount: 3,
+    });
+    expect((await caller.items.get({ id: first.id })).list).toMatchObject({
+      openCount: 1,
+      totalCount: 3,
+    });
+    expect(await caller.lists.create({ name: 'Empty' })).toMatchObject({
+      openCount: 0,
+      totalCount: 0,
+    });
 
     await caller.items.update({ id: third.id, done: false });
     expect(await openTitles(list.id)).toEqual(['Third', 'First']);
@@ -510,6 +528,70 @@ describe('todos session links', () => {
       ['General', 'General task', false],
       ['Other', 'Other task', false],
     ]);
+  });
+
+  it('returns only the narrow candidate fields without notes or session-link queries', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    await caller.items.create({
+      listId: list.id,
+      title: 'Cloud task',
+      notes: 'Up to ten kilobytes of notes that the picker never renders',
+    });
+    const session = await insertSession({ git_url: 'https://github.com/Kilo-Org/cloud.git' });
+
+    let candidates: Awaited<ReturnType<typeof caller.items.candidatesForSession>> = [];
+    const sqls = await captureSelectSql(async () => {
+      candidates = await caller.items.candidatesForSession({ sessionId: session.session_id });
+    });
+
+    expect(candidates).toHaveLength(1);
+    expect(Object.keys(candidates[0]!).sort()).toEqual([
+      'id',
+      'listId',
+      'listName',
+      'sameRepo',
+      'title',
+    ]);
+    const allSql = sqls.join('\n');
+    expect(allSql).not.toMatch(/\bnotes\b/);
+    expect(allSql).not.toMatch(/\btodo_item_sessions\b/);
+  });
+
+  it('caps candidates at 100 while keeping same-repo lists ahead of other lists', async () => {
+    const caller = callerFor();
+    const general = await caller.lists.create({ name: 'General' });
+    const repo = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    await db.insert(todo_items).values([
+      ...Array.from({ length: 101 }, (_, index) => ({
+        list_id: general.id,
+        kilo_user_id: USER_ID,
+        title: `General ${index}`,
+        position: String(index).padStart(4, '0'),
+      })),
+      ...Array.from({ length: 2 }, (_, index) => ({
+        list_id: repo.id,
+        kilo_user_id: USER_ID,
+        title: `Cloud ${index}`,
+        position: String(index).padStart(4, '0'),
+      })),
+    ]);
+    const session = await insertSession({ git_url: 'https://github.com/Kilo-Org/cloud.git' });
+
+    const candidates = await caller.items.candidatesForSession({ sessionId: session.session_id });
+
+    expect(candidates).toHaveLength(100);
+    expect(candidates.slice(0, 2).map(candidate => [candidate.title, candidate.sameRepo])).toEqual([
+      ['Cloud 0', true],
+      ['Cloud 1', true],
+    ]);
+    expect(candidates.slice(2, 5).map(candidate => candidate.title)).toEqual([
+      'General 0',
+      'General 1',
+      'General 2',
+    ]);
+    expect(candidates.every((candidate, index) => index < 2 || !candidate.sameRepo)).toBe(true);
+    expect(candidates.some(candidate => candidate.title === 'General 100')).toBe(false);
   });
 
   it('offers the lists of the session’s own organization, not the caller’s other scope', async () => {

@@ -38,6 +38,7 @@ import {
 import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { userDataExportApi } from './routes/user-data-export';
 import { readHostedShareTranscript } from './services/hosted-share';
 import { describeDbFailure, isDbFailureReported } from './util/db-failure';
 import {
@@ -298,6 +299,7 @@ app.use(
 );
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 app.route('/', securityAnalysisResultApi);
+app.route('/', userDataExportApi);
 
 /**
  * Resolve a public share token for a request. A database failure is answered as an unavailable
@@ -586,7 +588,9 @@ app.get(
     const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
     if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
 
-    const result = await getSessionExport(c.env, parsed.data, kiloUserId);
+    const result = await getSessionExport(c.env, parsed.data, kiloUserId, {
+      executionContext: requestContext(c),
+    });
     if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
 
     return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });

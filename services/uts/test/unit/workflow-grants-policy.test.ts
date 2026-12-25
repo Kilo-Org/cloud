@@ -241,6 +241,15 @@ describe('workflow grant scopes', () => {
     expect(refusal([accountScope], ORG)).toBe(accountScope);
   });
 
+  it('refuses a scope that forbids an organization binding when bound to an organization', () => {
+    const entry = utsScopeEntry(SCOPE);
+    if (entry === null) throw new Error('the test scope is not registered');
+    const registry = (scope: string) =>
+      scope === SCOPE ? { ...entry, forbidsOrgClaim: true as const } : utsScopeEntry(scope);
+    expect(workflowGrantScopeRefusal([SCOPE], ORG, registry)).toBe(SCOPE);
+    expect(workflowGrantScopeRefusal([SCOPE], null, registry)).toBeNull();
+  });
+
   it('refuses an unregistered scope', () => {
     expect(refusal(['cloud-agent-next:unknown'])).toBe('cloud-agent-next:unknown');
   });

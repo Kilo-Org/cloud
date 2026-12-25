@@ -17,6 +17,7 @@ import {
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
+import { errorDetails } from './error-diagnostics.js';
 import { CONTROL_PLANE_SESSION_PREFIX } from '../session-identity.js';
 import { retentionCutoff } from './report-store.js';
 
@@ -520,13 +521,14 @@ export async function runCloudAgentOutcomeCollection(
       retentionCutoff: retentionCutoffIso,
     });
     emitExecutionAggregate(aggregate, observedAt, window);
-  } catch {
+  } catch (error) {
     logger
       .withFields({
         metric: COLLECTION_METRIC,
         collector: AGENT_EXECUTION_METRIC,
         observedAt,
         status: 'failed',
+        ...errorDetails(error),
       })
       .error('Cloud Agent execution outcome collection failed');
   }

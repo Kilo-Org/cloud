@@ -166,6 +166,11 @@ export async function preloadDirectByokModelLists(
 
 type DirectByokModelCacheProvider = { models: () => Promise<ModelList> };
 
+/** Whether `models` reads a DB-backed cached model list rather than a static provider list. */
+export function isCachedDirectByokModelList(models: () => Promise<ModelList>): boolean {
+  return cachesByGetter.has(models);
+}
+
 /**
  * The cached model list of `providerId`, shared across concurrent reads and batched by
  * `preloadDirectByokModelLists`. Keeps the 10-minute TTL, 30-second failure backoff, last-known-good

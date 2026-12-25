@@ -31,6 +31,7 @@ import {
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_VERIFY_SCOPE,
   UTS_RECOVERY_CLEAR_SCOPE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
@@ -115,6 +116,8 @@ describe('shared service names', () => {
       expect(pair.scope).toBe(utsScope);
       expect(isRegisteredStsScope(pair.audience, pair.scope)).toBe(true);
     }
+    expect(UTS_RUNTIME_DELEGATION_ACTOR).toBe(leaf.UTS_RUNTIME_DELEGATION_ACTOR);
+    expect(UTS_RUNTIME_DELEGATION_ACTOR).toBe('cloud-agent-next');
     expect(UTS_FEED_AUDIENCE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.audience);
     expect(UTS_FEED_READ_SCOPE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.scope);
     expect(UTS_FEED_WIDGET_SCOPE).toBe(leaf.STS_UTS_FEED_WIDGET_READ.scope);

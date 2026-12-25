@@ -6,6 +6,7 @@ import {
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
 import { parentOrganizationsTable } from '@kilocode/worker-utils/organization-membership';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { and, eq } from 'drizzle-orm';
 
@@ -148,7 +149,7 @@ function evaluateIdentityRow(
   row: AttributionIdentityRow,
   claims: AttributionIdentityClaims
 ): { refusal: AttributionIdentityRefusal } | { organizationRole: OrganizationRole } {
-  if (row.blockedAt !== null || row.blockedReason !== null) {
+  if (isBlockedAccount(row)) {
     return { refusal: 'identity_blocked' };
   }
   if (

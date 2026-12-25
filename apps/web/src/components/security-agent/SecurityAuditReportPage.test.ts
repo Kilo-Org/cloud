@@ -8,6 +8,7 @@ import type {
 } from '@/lib/security-agent/db/security-audit-report';
 import {
   auditReportControlsReducer,
+  buildAuditReportQueryInput,
   buildAuditReportSearchParams,
   createAuditReportControlsState,
   filterSecurityAgentAuditReport,
@@ -17,10 +18,12 @@ import {
   getDefaultAuditReportDateRange,
   getAuditReportRepositoryHref,
   getAuditReportRepositoryOptions,
+  getStaleRepositoryCleanupDecision,
   hasSecurityAgentAuditReportOwnerContext,
   isAuditReportPermissionError,
   normalizeAuditReportRepositoryFilter,
   parseAuditReportFilters,
+  shouldRefetchAuditReportOnSubmit,
   shouldRetryAuditReportQuery,
 } from './SecurityAuditReportPage';
 
@@ -85,6 +88,8 @@ function report(findings: SecurityFindingAuditSection[]): SecurityAgentAuditRepo
     reliableCoverageStart: '2026-06-12T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: true,
+    totalFindingCount: findings.length,
+    availableRepositories: [],
     summary: {
       findingCount: findings.length,
       activityCount: findings.reduce((count, item) => count + item.events.length, 0),
@@ -197,6 +202,34 @@ describe('audit report control state', () => {
       from: new Date(2026, 4, 1),
       to: new Date(2026, 4, 31),
     });
+  });
+
+  it('clears a stale submitted repository filter without discarding other draft filters', () => {
+    const state = createAuditReportControlsState({
+      initialRange: { startDate: '2026-03-19', endDate: '2026-06-16' },
+      initialFilters: { severity: 'high', state: 'open', repository: 'legacy/renamed' },
+    });
+    const withDraftChanges = auditReportControlsReducer(
+      { ...state, draftFilters: { severity: 'low', state: 'fixed', repository: 'legacy/renamed' } },
+      { type: 'clear-stale-repository', repository: 'legacy/renamed' }
+    );
+
+    expect(withDraftChanges.submittedFilters).toEqual({
+      severity: 'high',
+      state: 'open',
+      repository: null,
+    });
+    expect(withDraftChanges.draftFilters).toEqual({
+      severity: 'low',
+      state: 'fixed',
+      repository: null,
+    });
+
+    const unrelatedRepository = auditReportControlsReducer(
+      { ...state, submittedFilters: { severity: 'high', state: 'open', repository: 'kilo/web' } },
+      { type: 'clear-stale-repository', repository: 'legacy/renamed' }
+    );
+    expect(unrelatedRepository.submittedFilters.repository).toBe('kilo/web');
   });
 
   it('synchronizes submitted controls when browser navigation changes the URL', () => {
@@ -435,6 +468,37 @@ describe('audit report filters', () => {
       validFilters
     );
   });
+
+  it('clears stale submitted repositories without rewriting a URL that already navigated away', () => {
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'legacy/renamed',
+        urlRepository: 'legacy/renamed',
+      })
+    ).toEqual({ clearSubmitted: true, rewriteUrl: true });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'legacy/renamed',
+        urlRepository: 'kilo/web',
+      })
+    ).toEqual({ clearSubmitted: true, rewriteUrl: false });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'kilo/web',
+        urlRepository: 'legacy/renamed',
+      })
+    ).toEqual({ clearSubmitted: false, rewriteUrl: false });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: null,
+        submittedRepository: null,
+        urlRepository: null,
+      })
+    ).toEqual({ clearSubmitted: false, rewriteUrl: false });
+  });
 });
 
 describe('audit report event presentation', () => {
@@ -569,5 +633,60 @@ describe('audit report event presentation', () => {
       { label: 'State', value: 'Dismissed', previousValue: 'Open' },
       { label: 'Reason', value: 'Advisory withdrawn on GitHub' },
     ]);
+  });
+});
+
+describe('audit report server query input and refetch gating', () => {
+  const range = { startDate: '2026-06-01', endDate: '2026-06-15' };
+
+  it('passes only active filters in the getAuditReport query input', () => {
+    expect(
+      buildAuditReportQueryInput(range, {
+        severity: 'high',
+        state: 'ignored',
+        repository: 'kilo/web',
+      })
+    ).toEqual({
+      startDate: '2026-06-01',
+      endDate: '2026-06-15',
+      severity: 'high',
+      state: 'ignored',
+      repoFullName: 'kilo/web',
+    });
+    expect(
+      buildAuditReportQueryInput(range, { severity: 'all', state: 'all', repository: null })
+    ).toEqual({
+      startDate: '2026-06-01',
+      endDate: '2026-06-15',
+    });
+  });
+
+  it('refetches on submit only when both the date range and filters are unchanged', () => {
+    const filters = { severity: 'high', state: 'ignored', repository: 'kilo/web' } as const;
+
+    expect(
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: range,
+        nextRange: range,
+        previousFilters: filters,
+        nextFilters: { ...filters },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: range,
+        nextRange: range,
+        previousFilters: filters,
+        nextFilters: { ...filters, severity: 'low' },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: range,
+        nextRange: { startDate: '2026-06-02', endDate: '2026-06-15' },
+        previousFilters: filters,
+        nextFilters: filters,
+      })
+    ).toBe(false);
   });
 });

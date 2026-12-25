@@ -17,11 +17,23 @@ import {
   PERSONAL_VIEW_PERSONAL_ONLY,
 } from '@/components/usage-analytics/dashboard-state';
 import { rootRouter } from '@/routers/root-router';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const USAGE_PAGE_PREFETCH_TIMEOUT_MS = 1500;
 
 type UsagePageSearchParams = Record<string, string | string[] | undefined>;
+
+function isExpectedPrefetchAbort(error: unknown): boolean {
+  if (error instanceof TRPCError && error.code === 'TIMEOUT') return true;
+  const candidate = error as { name?: unknown; message?: unknown } | null;
+  if (typeof candidate !== 'object' || candidate === null) return false;
+  return (
+    candidate.name === 'CancelledError' ||
+    candidate.name === 'AbortError' ||
+    candidate.message === 'CancelledError'
+  );
+}
 
 function reportPrefetchError(error: unknown) {
   // Auth refusals are expected for signed-out requests; the client handles its
@@ -29,6 +41,7 @@ function reportPrefetchError(error: unknown) {
   if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
     return;
   }
+  if (isExpectedPrefetchAbort(error)) return;
   Sentry.captureException(error);
 }
 
@@ -97,33 +110,63 @@ export default async function UsagePage({
   if (inputs) {
     const deadlineAt = Date.now() + USAGE_PAGE_PREFETCH_TIMEOUT_MS;
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
-      const prefetch = (async () => {
-        const ctx = await createTRPCContext();
-        if (Date.now() >= deadlineAt) return;
-        const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-        const results = await Promise.allSettled([
-          queryClient.query(trpc.usageAnalytics.getSummary.queryOptions(inputs.summary)),
-          queryClient.query(trpc.usageAnalytics.getTimeseries.queryOptions(inputs.timeseries)),
-          queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.featureBreakdown)),
-          queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.modelBreakdown)),
-          queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.projectBreakdown)),
-          queryClient.query(trpc.usageAnalytics.getTable.queryOptions(inputs.table)),
-        ]);
-        for (const result of results) {
-          if (result.status === 'rejected') reportPrefetchError(result.reason);
-        }
-      })();
+      const prefetch = withUsageReadScope(
+        async () => {
+          const ctx = await createTRPCContext();
+          if (Date.now() >= deadlineAt) return;
+          const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+          const results = await Promise.allSettled([
+            queryClient.query(trpc.usageAnalytics.getSummary.queryOptions(inputs.summary)),
+            queryClient.query(trpc.usageAnalytics.getTimeseries.queryOptions(inputs.timeseries)),
+            queryClient.query(
+              trpc.usageAnalytics.getBreakdown.queryOptions(inputs.featureBreakdown)
+            ),
+            queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.modelBreakdown)),
+            queryClient.query(
+              trpc.usageAnalytics.getBreakdown.queryOptions(inputs.projectBreakdown)
+            ),
+            queryClient.query(trpc.usageAnalytics.getTable.queryOptions(inputs.table)),
+          ]);
+          for (const result of results) {
+            if (
+              result.status === 'rejected' &&
+              !timedOut &&
+              Date.now() < deadlineAt &&
+              !isExpectedPrefetchAbort(result.reason)
+            ) {
+              reportPrefetchError(result.reason);
+            }
+          }
+        },
+        { deadlineAt }
+      );
+      // The prefetch may settle after the timeout below; keep its late
+      // rejection from surfacing as an unhandled rejection.
+      void prefetch.catch(() => undefined);
       await Promise.race([
         prefetch,
         new Promise<void>(resolve => {
-          timeout = setTimeout(resolve, USAGE_PAGE_PREFETCH_TIMEOUT_MS);
+          timeout = setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, USAGE_PAGE_PREFETCH_TIMEOUT_MS);
         }),
       ]);
     } catch (error) {
-      reportPrefetchError(error);
+      if (!timedOut) reportPrefetchError(error);
     } finally {
       clearTimeout(timeout);
+    }
+    if (timedOut) {
+      try {
+        // Stop in-flight prefetches before dehydrating so the client refetch is
+        // not raced by abandoned server work, while settled queries stay cached.
+        await queryClient.cancelQueries();
+      } catch (error) {
+        if (!isExpectedPrefetchAbort(error)) reportPrefetchError(error);
+      }
     }
   }
 

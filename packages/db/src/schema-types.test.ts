@@ -1,8 +1,16 @@
-import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  COUNCIL_MAX_SPECIALISTS,
+} from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
+import {
+  SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
+  securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
+} from '@kilocode/app-shared/security-agent';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -30,11 +38,15 @@ import * as schema from './schema';
 import {
   AUTO_ANALYSIS_FAILURE_CODES,
   AgentConfigSchema,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
+  CodeReviewCouncilResultSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
@@ -48,6 +60,14 @@ import {
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_PII_GROUPS,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT,
+  IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY,
+  ImpactAdvocateProgramKey,
+  ImpactReferralProduct,
+  getImpactAdvocateProgramKeyForProduct,
+  getImpactReferralProductForProgramKey,
+  resolveImpactAdvocateProgramKey,
+  resolveImpactReferralProduct,
   EnkryptInputDetectorsSchema,
   EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
@@ -77,6 +97,9 @@ import {
   normalizeOrganizationBrowserOrigin,
   SANDBOX_SUGGESTED_ACTIONS,
   SandboxSuggestedActionSchema,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
   SecurityFindingAnalysisSchema,
   SecurityFindingSandboxAnalysisSchema,
   SecurityFindingTriageSchema,
@@ -98,6 +121,48 @@ describe('security analysis queue failure code constraint', () => {
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
     expect(rendered).toBe(expected);
+  });
+});
+
+describe('security finding notification kind contract', () => {
+  it('re-exports the canonical kind object, tuple and schema by reference', () => {
+    expect(SecurityFindingNotificationKind).toBe(APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND);
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS
+    );
+    expect(securityFindingNotificationKindSchema).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA
+    );
+  });
+
+  it('preserves the stored kind keys, values and ordering', () => {
+    expect(SecurityFindingNotificationKind).toEqual({
+      NewFinding: 'new_finding',
+      SlaWarning: 'sla_warning',
+      SlaBreach: 'sla_breach',
+    });
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toEqual([
+      'new_finding',
+      'sla_warning',
+      'sla_breach',
+    ]);
+  });
+
+  it('accepts exactly the kinds rendered by the database check', () => {
+    const config = getTableConfig(schema.security_finding_notifications);
+    const constraint = config.checks.find(
+      check => check.name === 'security_finding_notifications_kind_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    for (const kind of SECURITY_FINDING_NOTIFICATION_KINDS) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(true);
+      expect(rendered).toContain(`'${kind}'`);
+    }
+    for (const kind of ['unknown', 'NewFinding', '']) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(false);
+    }
   });
 });
 
@@ -202,6 +267,40 @@ describe('CodeReviewCouncilConfigSchema', () => {
       specialists: [specialist('security'), specialist('security')],
     });
     expect(result.success).toBe(false);
+  });
+
+  it('accepts up to COUNCIL_MAX_SPECIALISTS specialists and rejects one more', () => {
+    const specialists = Array.from({ length: COUNCIL_MAX_SPECIALISTS }, (_, index) =>
+      specialist(`s${index}`)
+    );
+    expect(CodeReviewCouncilConfigSchema.safeParse({ specialists }).success).toBe(true);
+    const overflow = [...specialists, specialist('overflow')];
+    expect(CodeReviewCouncilConfigSchema.safeParse({ specialists: overflow }).success).toBe(false);
+  });
+});
+
+describe('CodeReviewCouncilResultSchema', () => {
+  const specialist = (id: string) => ({
+    id,
+    role: 'security' as const,
+    name: 'Security',
+    model: null,
+    thinkingEffort: null,
+    vote: 'pass' as const,
+    highestSeverity: null,
+    findings: [],
+  });
+
+  it('accepts up to COUNCIL_MAX_SPECIALISTS specialists and rejects one more', () => {
+    const specialists = Array.from({ length: COUNCIL_MAX_SPECIALISTS }, (_, index) =>
+      specialist(`s${index}`)
+    );
+    const base = { decision: 'pass', aggregationStrategy: 'unanimous' };
+    expect(CodeReviewCouncilResultSchema.safeParse({ ...base, specialists }).success).toBe(true);
+    const overflow = [...specialists, specialist('overflow')];
+    expect(
+      CodeReviewCouncilResultSchema.safeParse({ ...base, specialists: overflow }).success
+    ).toBe(false);
   });
 });
 
@@ -1641,6 +1740,9 @@ describe('CustomLlmDefinitionSchema partner', () => {
   });
 
   it('rejects an inference provider that is not a lowercase slug', () => {
+    expect(issuePaths({ partner: { inference_provider: 'virtual' }, pricing })).toEqual([
+      'partner.inference_provider',
+    ]);
     expect(issuePaths({ partner: { inference_provider: 'Acme AI' }, pricing })).toEqual([
       'partner.inference_provider',
     ]);
@@ -1735,6 +1837,17 @@ describe('CustomLlmApiConfigSchema remove_from_body', () => {
 });
 
 describe('ByokPrivateProviderIdSchema', () => {
+  it('derives the suffix source and alphabet from the canonical length and character class', () => {
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH).toBe(10);
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE).toBe('[a-z0-9]{10}');
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET).toBe('abcdefghijklmnopqrstuvwxyz0123456789');
+    for (const char of BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET) {
+      expect(new RegExp(`^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`).test(char.repeat(10))).toBe(
+        true
+      );
+    }
+  });
+
   it('accepts a private provider id and rejects arbitrary strings', () => {
     expect(ByokPrivateProviderIdSchema.safeParse('private-a1b2c3d4e5').success).toBe(true);
     expect(ByokPrivateProviderIdSchema.safeParse('venice').success).toBe(false);
@@ -1963,6 +2076,58 @@ describe('organization browser control contract', () => {
     for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
       expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
     }
+  });
+});
+
+describe('Impact referral product and advocate program mapping', () => {
+  it('maps every product to a program key and back exhaustively', () => {
+    expect(Object.keys(IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT).sort()).toEqual(
+      Object.values(ImpactReferralProduct).sort()
+    );
+    expect(Object.keys(IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY).sort()).toEqual(
+      Object.values(ImpactAdvocateProgramKey).sort()
+    );
+
+    for (const product of Object.values(ImpactReferralProduct)) {
+      const programKey = getImpactAdvocateProgramKeyForProduct(product);
+      expect(getImpactReferralProductForProgramKey(programKey)).toBe(product);
+    }
+    for (const programKey of Object.values(ImpactAdvocateProgramKey)) {
+      const product = getImpactReferralProductForProgramKey(programKey);
+      expect(getImpactAdvocateProgramKeyForProduct(product)).toBe(programKey);
+    }
+  });
+
+  it('resolves program keys with explicit program, then product, then Kilo Pass default', () => {
+    expect(
+      resolveImpactAdvocateProgramKey({
+        programKey: ImpactAdvocateProgramKey.KiloClaw,
+        product: ImpactReferralProduct.KiloPass,
+      })
+    ).toBe(ImpactAdvocateProgramKey.KiloClaw);
+    expect(resolveImpactAdvocateProgramKey({ product: ImpactReferralProduct.KiloClaw })).toBe(
+      ImpactAdvocateProgramKey.KiloClaw
+    );
+    expect(resolveImpactAdvocateProgramKey()).toBe(ImpactAdvocateProgramKey.KiloPass);
+    expect(resolveImpactAdvocateProgramKey({ product: null, programKey: null })).toBe(
+      ImpactAdvocateProgramKey.KiloPass
+    );
+  });
+
+  it('resolves referral products with explicit product, then mapped program, then Kilo Pass default', () => {
+    expect(
+      resolveImpactReferralProduct({
+        product: ImpactReferralProduct.KiloPass,
+        programKey: ImpactAdvocateProgramKey.KiloClaw,
+      })
+    ).toBe(ImpactReferralProduct.KiloPass);
+    expect(resolveImpactReferralProduct({ programKey: ImpactAdvocateProgramKey.KiloClaw })).toBe(
+      ImpactReferralProduct.KiloClaw
+    );
+    expect(resolveImpactReferralProduct()).toBe(ImpactReferralProduct.KiloPass);
+    expect(resolveImpactReferralProduct({ product: null, programKey: null })).toBe(
+      ImpactReferralProduct.KiloPass
+    );
   });
 });
 

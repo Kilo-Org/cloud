@@ -56,18 +56,9 @@ const AUTO_ROUTING_CONSTANTS: Readonly<Record<string, string>> = {
  */
 const GRANDFATHERED_PENDING_WEB_API_ROUTES: Readonly<Record<string, true>> = {
   '/api/defaults': true,
-  '/api/marketplace/agents': true,
-  '/api/marketplace/mcps': true,
-  '/api/marketplace/modes': true,
-  '/api/marketplace/plugins': true,
-  '/api/marketplace/skills': true,
   '/api/models/stats': true,
   '/api/models/stats/[slug]': true,
   '/api/organizations': true,
-  '/api/organizations/[id]/browser-policy': true,
-  '/api/organizations/[id]/defaults': true,
-  '/api/organizations/[id]/guardrails': true,
-  '/api/organizations/[id]/policy/permission': true,
   '/api/profile': true,
   '/api/profile/redeem-promocode': true,
   '/api/profile/usage': true,

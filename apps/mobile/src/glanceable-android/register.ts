@@ -1,3 +1,4 @@
+import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { AppState, Linking } from 'react-native';
 import {
   getWidgetInfo,
@@ -31,15 +32,12 @@ import {
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
-import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { glanceableTranslate } from '@/lib/glanceable/translate';
-import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
-import { getCurrentWidgetProps } from './widget-render';
-import { androidSink, handleAppStateActive, refreshPostedCardAction } from './android-sink';
+import { androidSink, handleAppStateActive } from './android-sink';
 import { formatGlanceableAgo, formatGlanceableClock, isWidgetRtl } from './count-format';
-import { getStoredWidgetSnapshot, isDeviceLocked, setWidgetSnapshot } from './live-update';
+import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
 import {
   type AndroidWidgetProps,
   buildCurrentWidgetProps,
@@ -109,6 +107,22 @@ subscribeLiveActivityEnabled(() => {
 
 const translate = glanceableTranslate;
 
+function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot): AndroidWidgetProps {
+  return buildCurrentWidgetProps(
+    snapshot,
+    translate,
+    formatGlanceableCount,
+    formatGlanceableAgo,
+    formatGlanceableClock,
+    getHomeWidgetDataForSnapshot(snapshot)
+  );
+}
+
+/** Native storage is authoritative; Home-only data covers an empty native widget. */
+function currentWidgetSnapshot(): GlanceableAgentsSnapshot | null {
+  return getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
+}
+
 /**
  * Switch i18n to the user's language before a headless render or press.
  *
@@ -124,74 +138,14 @@ export async function applyWidgetLanguage(): Promise<void> {
 }
 
 /**
- * The one custom click action the widget emits; New agent and the body are
- * `OPEN_URI` deep links the host handles without JS.
+ * A cached widget view can still dispatch the retired one-tap approve click
+ * action. Treat it as an ordinary tap on the widget: redraw without an approve
+ * control and open the app so the user can review the request there.
  */
-const APPROVE_CLICK_ACTION = 'approve';
+const LEGACY_APPROVE_CLICK_ACTION = 'approve';
 
-/** Where an Approve with nothing to answer lands: the agents list the body tap opens. */
+/** Where the retired approve action and the body tap land: the agents list. */
 const OPEN_AGENTS_URI = 'kiloapp:///cloud/sessions';
-
-/**
- * Run the in-place Approve and redraw the widget the user is looking at. The
- * request goes out with its progress line already drawn, and the redraw after
- * it re-reads native storage: a successful approve republishes the tray through
- * the sink, which writes the new snapshot there (see `runWidgetApprove`). A
- * custom clickAction itself never opens the app — it launches a headless task —
- * but an approve that cannot complete in place hands the user to the app
- * instead of dead-ending on the widget.
- */
-async function handleWidgetApprove(
-  task: Pick<WidgetTaskHandlerProps, 'renderWidget' | 'widgetInfo' | 'clickActionData'>,
-  currentProps: () => AndroidWidgetProps
-): Promise<void> {
-  const { renderWidget, widgetInfo } = task;
-  // A lock-screen tap must not run headless approval behind the keyguard. Hand
-  // it to the app instead, without flashing the Approving state or settling on
-  // a failure line; a host that cannot start the Activity stays settled.
-  if (isDeviceLocked()) {
-    try {
-      await Linking.openURL(OPEN_AGENTS_URI);
-    } catch {
-      // A host that cannot start the Activity leaves the settled widget on
-      // screen; the task itself must not fail on the open.
-    }
-    return;
-  }
-  const draw = () => {
-    renderWidget(renderActiveAgentsWidget(currentProps(), widgetInfo, isWidgetRtl()));
-  };
-  setSurfaceExtras({ ...getSurfaceExtras(), actionFeedback: 'approving' });
-  draw();
-  const approvalKey = task.clickActionData?.approvalKey;
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- untyped native click payload
-  const result = await runWidgetApprove(typeof approvalKey === 'string' ? approvalKey : null);
-  setSurfaceExtras({
-    ...getSurfaceExtras(),
-    // The failure line is Approve's own retry copy, and Approve stays offered;
-    // the body tap still opens Kilo.
-    actionFeedback: result.kind === 'failed' ? 'couldNotApprove' : null,
-  });
-  draw();
-  refreshPostedCardAction();
-  // Nothing to act on, the agent asked a free-form question the widget must
-  // never invent an answer to, or Biometric App Lock requires authenticating in
-  // the app: open the agents list. A failed call stays on the widget, whose
-  // retry row and body tap remain offered.
-  if (
-    result.kind === 'none' ||
-    result.kind === 'no-permission' ||
-    result.kind === 'stale' ||
-    result.kind === 'locked'
-  ) {
-    try {
-      await Linking.openURL(OPEN_AGENTS_URI);
-    } catch {
-      // A host that cannot start the Activity leaves the settled widget on
-      // screen; the task itself must not fail on the open.
-    }
-  }
-}
 
 /**
  * Redraw a placed widget. Registered from the app entry, which loads this
@@ -218,90 +172,47 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
   // queued this task when newer work or a privacy blank replaces its deadline.
   // The Home-only record is adopted for the signed-in scope only.
   const beforeRestore = getStoredWidgetSnapshot();
+  let stored = beforeRestore;
   if (beforeRestore !== null) {
     await restoreHomeWidgetData(await getAuthenticatedGlanceableScopeKey());
+    stored = getStoredWidgetSnapshot();
   }
-  const stored = getStoredWidgetSnapshot();
-  let snapshot = stored;
-  let props =
-    stored === null
-      ? getCurrentWidgetProps()
-      : buildCurrentWidgetProps(
-          stored,
-          translate,
-          formatGlanceableCount,
-          formatGlanceableAgo,
-          formatGlanceableClock,
-          getHomeWidgetDataForSnapshot(stored)
-        );
+  let props: AndroidWidgetProps | null = null;
+  if (stored !== null) {
+    props = buildPropsForSnapshot(stored);
+  } else {
+    const homeSnapshot = getLastHomeWidgetData()?.snapshot ?? null;
+    if (homeSnapshot !== null) {
+      props = buildPropsForSnapshot(homeSnapshot);
+    }
+  }
   if (props === null) {
     // Migrate the existing mirror when this installation has no native snapshot
     // yet. The restore above already adopted the Home-only record for the
     // signed-in scope, and the mirror record is drawn on the same scope.
     await restorePersistedGlanceable();
     const restored = getGlanceableSnapshotForSignedInScope();
-    if (restored !== null && getCurrentWidgetProps() === null) {
-      setWidgetSnapshot(restored);
-    }
-    const live = getCurrentWidgetProps();
-    if (live === null) {
-      snapshot = restored;
-      props =
-        restored === null
-          ? buildGenericWidgetProps(translate)
-          : buildCurrentWidgetProps(
-              restored,
-              translate,
-              formatGlanceableCount,
-              formatGlanceableAgo,
-              formatGlanceableClock,
-              getHomeWidgetDataForSnapshot(restored)
-            );
-    } else {
+    const liveSnapshot = currentWidgetSnapshot();
+    if (liveSnapshot !== null) {
       // A live publish during restoration owns the widget.
-      snapshot = null;
-      props = live;
+      props = buildPropsForSnapshot(liveSnapshot);
+    } else if (restored !== null) {
+      setWidgetSnapshot(restored);
+      props = buildPropsForSnapshot(restored);
+    } else {
+      props = buildGenericWidgetProps(translate);
     }
   }
 
-  // Redraw from native storage, which is authoritative even when an obsolete
-  // task was already queued. An in-place action republishes the tray through
-  // the sink, which writes the new snapshot there, so the redraw after it shows
-  // the new counts instead of the snapshot this task started with. `snapshot`
-  // and `props` are the fallback when native storage holds nothing.
-  const currentProps = (): AndroidWidgetProps => {
-    const latest = getStoredWidgetSnapshot();
-    if (latest !== null) {
-      return buildCurrentWidgetProps(
-        latest,
-        translate,
-        formatGlanceableCount,
-        formatGlanceableAgo,
-        formatGlanceableClock,
-        getHomeWidgetDataForSnapshot(latest)
-      );
+  renderWidget(renderActiveAgentsWidget(props, widgetInfo, isWidgetRtl()));
+  if (widgetAction === 'WIDGET_CLICK' && clickAction === LEGACY_APPROVE_CLICK_ACTION) {
+    try {
+      await Linking.openURL(OPEN_AGENTS_URI);
+    } catch {
+      // A host that cannot start the Activity leaves the settled widget on
+      // screen; the task itself must not fail on the open.
     }
-    // A live sink snapshot is rebuilt per draw so progress and failure feedback show.
-    const live = getCurrentWidgetProps();
-    if (live !== null) {
-      return live;
-    }
-    return snapshot === null
-      ? props
-      : buildCurrentWidgetProps(
-          snapshot,
-          translate,
-          formatGlanceableCount,
-          formatGlanceableAgo,
-          formatGlanceableClock,
-          getHomeWidgetDataForSnapshot(snapshot)
-        );
-  };
-  if (widgetAction === 'WIDGET_CLICK' && clickAction === APPROVE_CLICK_ACTION) {
-    await handleWidgetApprove(task, currentProps);
-    return;
   }
-  renderWidget(renderActiveAgentsWidget(currentProps(), widgetInfo, isWidgetRtl()));
 }
 
 /** The WorkManager payload; `response` stays raw for `applyHomeWidgetResponse` to decode. */
@@ -380,14 +291,7 @@ export async function handleHomeWidgetRefresh(rawPayload: unknown): Promise<void
               ? buildGenericWidgetProps(key =>
                   translate(key === 'glanceable.signedOut' ? 'glanceable.privacy' : key)
                 )
-              : buildCurrentWidgetProps(
-                  data.snapshot,
-                  translate,
-                  formatGlanceableCount,
-                  formatGlanceableAgo,
-                  formatGlanceableClock,
-                  getHomeWidgetDataForSnapshot(data.snapshot)
-                );
+              : buildPropsForSnapshot(data.snapshot);
           return renderActiveAgentsWidget(props, info, isWidgetRtl());
         },
       });

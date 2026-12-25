@@ -1,5 +1,6 @@
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { z } from 'zod';
+import { reasoningDetailSchema } from '../custom-llm/reasoning-details';
 import type { LlmProxyPath } from './llm-proxy-request';
 
 export const ISOLATED_INFERENCE_MODEL = 'anthropic/claude-sonnet-4.6';
@@ -74,16 +75,6 @@ const encodedImage = z.strictObject({
   media_type: z.enum(['image/jpeg', 'image/png', 'image/gif', 'image/webp']),
   data: z.string().regex(/^[A-Za-z0-9+/=]+$/),
 });
-const reasoningDetail = z.strictObject({
-  type: z.enum(['reasoning.encrypted', 'reasoning.text', 'reasoning.summary']),
-  id: z.string().nullish(),
-  format: z.string().nullish(),
-  index: z.number().optional(),
-  data: z.string().nullish(),
-  text: z.string().nullish(),
-  summary: z.string().nullish(),
-  signature: z.string().nullish(),
-});
 
 type LocalInput = string | null | LocalInput[] | Record<string, unknown>;
 const localInput: z.ZodType<LocalInput> = z.lazy(() =>
@@ -151,7 +142,7 @@ const localInput: z.ZodType<LocalInput> = z.lazy(() =>
           .optional(),
         tool_call_id: z.string().optional(),
         reasoning: z.string().nullish(),
-        reasoning_details: z.array(reasoningDetail).optional(),
+        reasoning_details: z.array(reasoningDetailSchema).optional(),
         refusal: z.string().nullish(),
         status: z.enum(['in_progress', 'completed', 'incomplete']).optional(),
         cache_control: cacheControl.optional(),

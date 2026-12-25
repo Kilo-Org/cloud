@@ -57,6 +57,27 @@
       "when": 1797998704061,
       "tag": "0007_task_documents_factory_api",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798118686995,
+      "tag": "0008_kfactory_handoffs_factory_api",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798129005846,
+      "tag": "0009_task_messages_factory_api",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798153618579,
+      "tag": "0010_workflow_transitions_factory_api",
+      "breakpoints": true
     }
   ]
 }

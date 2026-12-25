@@ -289,8 +289,21 @@ export async function getAuthorizedOrgContext(
       surface: auditSurface,
     });
     const browserSessionSsoRequired = restContext.browserSso !== undefined;
+    // Legacy Kilo API bearer tokens carry no browser-session provenance. Unless
+    // the credential is a verified non-interactive one, evaluate the target
+    // organization's live SSO policy with no SSO proof so the request fails
+    // closed instead of returning early.
+    const legacyHumanBearer =
+      auth.userBearerFamily !== 'uts' &&
+      restContext.browserSso === undefined &&
+      !user.is_bot &&
+      auth.botId === undefined &&
+      auth.cloudAgentAuthority === undefined &&
+      auth.internalApiUse !== true &&
+      auth.credential !== 'service_assertion';
+    const ssoContext = legacyHumanBearer ? { ...restContext, browserSso: {} } : restContext;
     try {
-      await assertOrganizationSso(restContext, targetOrganizationId, db);
+      await assertOrganizationSso(ssoContext, targetOrganizationId, db);
       return null;
     } catch (error) {
       if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
@@ -315,15 +328,25 @@ export async function getAuthorizedOrgContext(
 
   // A qualifying membership authorizes on its own, staff included, and never
   // reaches the staff admission.
-  const { memberRows, membershipSso } = options.includeMembershipSso
-    ? await db.transaction(tx => membershipSnapshot(tx, user.id, organizationId), {
+  let memberRows: Awaited<ReturnType<typeof loadEffectiveMembershipRowsWithOrganization>>;
+  let membershipSso: MembershipSso | undefined;
+  let concurrentRefusal: DataOrNextError<AuthorizedOrgData> | null | undefined;
+  if (options.includeMembershipSso) {
+    ({ memberRows, membershipSso } = await db.transaction(
+      tx => membershipSnapshot(tx, user.id, organizationId),
+      {
         isolationLevel: 'repeatable read',
         accessMode: 'read only',
-      })
-    : {
-        memberRows: await loadEffectiveMembershipRowsWithOrganization(user.id, organizationId),
-        membershipSso: undefined,
-      };
+      }
+    ));
+  } else {
+    const [rows, refusal] = await Promise.all([
+      loadEffectiveMembershipRowsWithOrganization(user.id, organizationId),
+      ssoRefusal(organizationId.toLowerCase()),
+    ]);
+    memberRows = rows;
+    concurrentRefusal = refusal;
+  }
   const memberRole = effectiveMembershipRole(memberRows, roles);
   if (memberRole) {
     const direct = memberRows.find(
@@ -331,7 +354,10 @@ export async function getAuthorizedOrgContext(
     );
     const membership = direct ?? memberRows.find(row => row.role === memberRole);
     if (membership) {
-      const refusal = await ssoRefusal(membership.organization.id);
+      const refusal =
+        concurrentRefusal !== undefined
+          ? concurrentRefusal
+          : await ssoRefusal(membership.organization.id);
       if (refusal !== null) return refusal;
       return successResult({
         data: {

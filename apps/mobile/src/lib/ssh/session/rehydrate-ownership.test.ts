@@ -101,7 +101,7 @@ vi.mock('../native', () => ({
 
 vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
 vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
-vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
+vi.mock('../forwards', () => ({ listForwards: () => [] }));
 vi.mock('../forwards-runtime', () => ({
   adoptForwards: () => undefined,
   resetSessionForwards: () => Promise.resolve(),
@@ -171,6 +171,31 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     expect(store.sessionList()).toEqual([]);
     expect(live.size).toBe(0);
     expect(state.disconnect).toHaveBeenCalledWith('unowned-native');
+  });
+
+  it('fails closed when a foreign session remains listed after teardown disconnects', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'foreign-native', appSessionId: 'foreign-app' })];
+    state.disconnect.mockImplementationOnce(() => Promise.resolve());
+    const { recordSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { live } = await import('./live');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
+
+    expect(result).toEqual({ adopted: 0, closed: 0, orphans: 0, unmatched: 0 });
+    expect(state.disconnect).toHaveBeenCalledWith('foreign-native');
+    expect(store.sessionList()).toEqual([]);
+    expect(live.size).toBe(0);
+    expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
   });
 
   it('serializes foreign-session disconnection onto the shared clear barrier', async () => {

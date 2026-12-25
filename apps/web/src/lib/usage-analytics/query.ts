@@ -1,6 +1,11 @@
 import { sql, type SQL } from 'drizzle-orm';
 
+import { USAGE_ROLLUP_COLUMNS, USAGE_ROLLUP_LIVE_TEXT_COLUMNS } from '@kilocode/db';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+} from '@kilocode/db/schema-types';
 import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { usageModelSql } from '@/lib/reported-model-sql';
@@ -9,16 +14,24 @@ import {
   rawFeatureNamesFor,
   UNKNOWN_FEATURE,
 } from '@/lib/usage-analytics/canonical-features';
+import {
+  CANONICAL_INFERENCE_PROVIDER_IDS,
+  canonicalInferenceProviderId,
+  PRIVATE_INFERENCE_PROVIDER,
+  UNKNOWN_INFERENCE_PROVIDER,
+} from '@/lib/public-inference-provider';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
-import type {
-  BreakdownDimension,
-  CostSource,
-  Granularity,
-  Metric,
-  UsageAnalyticsFilters,
+import {
+  DIMENSION_FILTER_FIELDS,
+  type BreakdownDimension,
+  type CostSource,
+  type Dimension,
+  type Granularity,
+  type Metric,
+  type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
 
 // ---------------------------------------------------------------------------
@@ -268,44 +281,14 @@ export async function loadDailyDays(
   return new Set(result.rows.map(row => row.day));
 }
 
-const ROLLUP_COLUMNS = sql.raw(
-  [
-    'user_numeric_id',
-    'organization_numeric_id',
-    'model_id',
-    'requested_model_id',
-    'auto_model_id',
-    'provider_id',
-    'inference_provider_id',
-    'feature_id',
-    'mode_id',
-    'project_id',
-    'is_user_byok',
-    'is_free',
-    'input_tokens',
-    'output_tokens',
-    'cache_write_tokens',
-    'cache_hit_tokens',
-    'cost_microdollars',
-    'market_cost_microdollars',
-    'latency_ms_sum',
-    'generation_time_ms_sum',
-    'request_count',
-    'error_count',
-    'cancelled_count',
-    'latency_count',
-    'generation_time_count',
-  ]
-    .map(column => `u.${column}`)
-    .join(', ')
-);
+const ROLLUP_COLUMNS = sql.raw(USAGE_ROLLUP_COLUMNS.map(column => `u.${column}`).join(', '));
 
 /**
  * The text dimensions of a live row, which a rollup row stores as lookup ids.
  * Every row source carries them after `ROLLUP_COLUMNS`, as NULL on rollup
  * rows, so rollup and live rows can be read as one union.
  */
-const LIVE_TEXT_COLUMNS = ['model', 'requested_model', 'provider', 'inference_provider', 'project'];
+const LIVE_TEXT_COLUMNS = USAGE_ROLLUP_LIVE_TEXT_COLUMNS;
 const NULL_LIVE_TEXT_COLUMNS = sql.raw(
   LIVE_TEXT_COLUMNS.map(column => `NULL::text AS ${column}`).join(', ')
 );
@@ -662,7 +645,7 @@ export type UsageDimensionRegistry<D extends string> = Readonly<Record<D, UsageD
  * How each API dimension maps onto `usage_hourly`. `model` is the requested
  * model, or the served one for routed models (see `usageModelSql`), and `provider` the
  * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
- * missing values to. Feature values are canonicalized.
+ * missing values to. Feature and inference provider values are canonicalized.
  */
 export const USAGE_DIMENSIONS = {
   feature: {
@@ -708,8 +691,9 @@ export const USAGE_DIMENSIONS = {
     table: 'usage_provider',
     tableId: 'usage_provider_id',
     tableValue: 'usage_provider',
-    placeholder: 'unknown',
+    placeholder: UNKNOWN_INFERENCE_PROVIDER,
     liveColumn: 'inference_provider',
+    canonicalValue: canonicalInferenceProviderSql,
   },
   project: {
     idColumn: 'project_id',
@@ -740,6 +724,18 @@ function canonicalFeatureSql(value: SQL): SQL {
   if (RENAMED_FEATURES.length === 0) return value;
   const branches = RENAMED_FEATURES.map(([raw, canonical]) => sql`WHEN ${raw} THEN ${canonical}`);
   return sql`CASE ${value} ${sql.join(branches, sql` `)} ELSE ${value} END`;
+}
+
+/** The SQL form of `canonicalInferenceProviderId`. */
+function canonicalInferenceProviderSql(value: SQL): SQL {
+  const ids = JSON.stringify(CANONICAL_INFERENCE_PROVIDER_IDS);
+  const privateId = `^\\s*${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}\\s*$`;
+  return sql`COALESCE(
+    CASE WHEN ${value} ~ ${privateId} THEN ${PRIVATE_INFERENCE_PROVIDER} END,
+    ${ids}::jsonb ->> regexp_replace(lower(${value}), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(${value}, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    ${UNKNOWN_INFERENCE_PROVIDER}
+  )`;
 }
 
 /** Raw lookup values an API filter value covers. */
@@ -850,11 +846,22 @@ function dimensionFilterSql(
     });
     return exclude ? sql`NOT ${matches}` : matches;
   }
-  const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
+  // Inference providers have open-ended raw spellings, so their stored values are canonicalized
+  // instead of expanding the filter to every raw value.
+  const isInferenceProvider = dimension === 'inferenceProvider';
+  const accepted = [
+    ...new Set(
+      isInferenceProvider
+        ? values.map(canonicalInferenceProviderId)
+        : values.flatMap(value => rawValuesFor(dimension, value))
+    ),
+  ];
+  const stored = (value: SQL) =>
+    isInferenceProvider ? canonicalInferenceProviderSql(value) : value;
   const matching = liveTextColumn(def, mode)
-    ? sql`${column} = ANY(${sql.param(raw)}::text[])`
-    : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${sql.raw(def.tableValue)} = ANY(${sql.param(raw)}::text[]))`;
-  const matchesMissing = values.includes(def.placeholder);
+    ? sql`${stored(column)} = ANY(${sql.param(accepted)}::text[])`
+    : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${stored(sql.raw(def.tableValue))} = ANY(${sql.param(accepted)}::text[]))`;
+  const matchesMissing = (isInferenceProvider ? accepted : values).includes(def.placeholder);
   if (exclude) {
     return matchesMissing
       ? sql`(${column} IS NOT NULL AND NOT (${matching}))`
@@ -863,19 +870,14 @@ function dimensionFilterSql(
   return matchesMissing ? sql`(${column} IS NULL OR ${matching})` : matching;
 }
 
-const FILTERED_DIMENSIONS = [
-  ['feature', 'features', 'excludedFeatures'],
-  ['model', 'models', 'excludedModels'],
-  ['autoModel', 'autoModels', 'excludedAutoModels'],
-  ['mode', 'modes', 'excludedModes'],
-  ['provider', 'providers', 'excludedProviders'],
-  ['inferenceProvider', 'inferenceProviders', 'excludedInferenceProviders'],
-  ['project', 'projects', 'excludedProjects'],
-] as const satisfies readonly (readonly [
-  BreakdownDimension,
-  keyof UsageAnalyticsFilters,
-  keyof UsageAnalyticsFilters,
-])[];
+// User filters are enforced by `scopeConditions`, which resolves and authorizes
+// user ids, so they are left out of the dimension filter conditions.
+const FILTERED_DIMENSIONS = (Object.keys(DIMENSION_FILTER_FIELDS) as Dimension[])
+  .filter((dimension): dimension is Exclude<Dimension, 'user'> => dimension !== 'user')
+  .map(dimension => {
+    const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+    return [dimension, include, exclude] as const;
+  });
 
 export function dimensionConditions(filters: UsageAnalyticsFilters, mode: UsageReadMode): SQL[] {
   const conditions: SQL[] = [];

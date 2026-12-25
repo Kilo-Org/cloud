@@ -1305,6 +1305,7 @@
       "replied": "Tá an freagra seolta",
       "empty": "Scríobh freagra agus ansin seol é.",
       "failed": "Níorbh fhéidir freagra a thabhairt. Tapáil arís chun iarracht eile a dhéanamh.",
+      "locked": "Oscail Kilo chun díghlasáil agus freagra a thabhairt.",
       "unavailable": "Níl an t-iarratas seo ag fanacht a thuilleadh."
     }
   },
@@ -3212,7 +3213,12 @@
       "discardReviewTitle": "An t-athbhreithniú seo a chur i leataobh?",
       "discardReviewMessage": "Caillfear do thráchtanna.",
       "readOnlyReason": "Níl aon Cloud Agent ag an seisiún seo, mar sin tá tráchtanna athbhreithnithe múchta.",
-      "noAgentModelReason": "Níl aon ghníomhaire ná samhail ag an seisiún seo chun athbhreithniú a fháil."
+      "noAgentModelReason": "Níl aon ghníomhaire ná samhail ag an seisiún seo chun athbhreithniú a fháil.",
+      "commentVerifying": "Ag seiceáil an trácht seo i gcoinne an diff is déanaí…",
+      "commentUnapplied": "Ní thagann an trácht seo leis an diff is déanaí a thuilleadh. Bain é nó nuashonraigh é sula seolann tú é.",
+      "commentUnverified": "Níorbh fhéidir an trácht seo a sheiceáil i gcoinne an diff is déanaí.",
+      "commentsNotApplied": "Bain nó nuashonraigh tráchtanna nach dtagann leis an diff is déanaí a thuilleadh sula seolann tú iad.",
+      "commentsUnverified": "Níorbh fhéidir gach trácht a sheiceáil i gcoinne an diff is déanaí. Bain triail as arís sula seolann tú iad."
     },
     "autoApprove": {
       "title": "Ceadaigh go huathoibríoch",
@@ -3482,7 +3488,8 @@
     "couldNotConnectToPlay": "Níorbh fhéidir ceangal le Google Play. Seiceáil do cheangal agus bain triail as arís.",
     "productsUnavailablePlay": "Táirgí Google Play gan fáil",
     "purchaseDifferentAccountPlay": "Níl an ceannach Google Play seo nasctha le do chuntas Kilo. Sínigh isteach leis an Google account a úsáideadh don cheannach, ansin bain triail as arís.",
-    "purchaseMissingPurchaseToken": "Ní raibh comhartha ceannaigh san áireamh i gceannach Google Play."
+    "purchaseMissingPurchaseToken": "Ní raibh comhartha ceannaigh san áireamh i gceannach Google Play.",
+    "shareReferral": "Comhroinn atreorú"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5636,6 +5643,7 @@
       "outputLimit": "Tháirg an t-ordú níos mó aschuir ná mar is féidir leis an aip a choinneáil. Atreoraigh an t-aschur chuig comhad nó cúngaigh scóip an ordaithe",
       "bindTaken": "Tá an seoladh sin á sheoladh cheana ag seoladh eile ar an óstach seo.",
       "invalidPort": "Úsáid port ó 1 go 65535",
+      "invalidCharacters": "Tá carachtair nach féidir a úsáid sa réimse seo.",
       "jumpCycle": "Léimeann an t-óstach sin tríd an gceann seo cheana."
     },
     "import": {
@@ -5861,6 +5869,7 @@
       "upload": "Uaslódáil",
       "fromFiles": "Roghnaigh comhaid",
       "fromPhotos": "Roghnaigh grianghraif",
+      "invalidFileName": "Ainm comhaid neamhbhailí.",
       "pickFailed": "Níorbh fhéidir an roghnóir a oscailt.",
       "share": "Comhroinn comhad",
       "shareFailed": "Níorbh fhéidir an comhad a chomhroinnt.",

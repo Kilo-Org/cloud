@@ -12,12 +12,17 @@ import {
 } from '../message-presentation';
 import {
   isAssistantMessage,
+  isCompactionPart,
   isMessageStreaming,
   isPartStreaming,
   type Part,
   type StoredMessage,
 } from '../types';
-import { groupAssistantParts, summarizeAgentWork } from '../shared-transcript-presentation';
+import {
+  groupAssistantParts,
+  groupConsecutiveAssistantMessages,
+  summarizeAgentWork,
+} from '../shared-transcript-presentation';
 import { getToolActivity } from '../toolCardUtils';
 import { reconcileGroupIdentities, type TranscriptGroupIdentity } from './group-identity';
 import type {
@@ -128,7 +133,10 @@ function adjustUnresolvedParent(
 }
 
 /** One projector per transcript. Cache rows, never canonical SDK state. */
-export function createCloudMessageProjector() {
+export function createCloudMessageProjector(options?: {
+  groupingMode?: CloudProjectionInput['groupingMode'];
+}) {
+  const defaultGroupingMode = options?.groupingMode;
   let previousGroups: CachedMessageGroup[] = [];
   let previousRows = new Map<string, CloudProjectedMessage>();
   let previousMessages: StoredMessage[] = [];
@@ -136,6 +144,7 @@ export function createCloudMessageProjector() {
   let previousUnresolvedParentIds = new Map<string, number>();
   let previousHasDuplicateIds = false;
   let previousHadExplicitGroups = false;
+  let previousGroupingMode: CloudProjectionInput['groupingMode'];
   let previousIsStreaming = false;
   let previousPreparations: ReadonlyMap<string, readonly PreparationAttempt[]> = noPreparations;
   let previousCommits: ReadonlyMap<string, readonly SessionCommit[]> = noCommits;
@@ -145,6 +154,7 @@ export function createCloudMessageProjector() {
   const partsCache = new WeakMap<Part, { streaming: boolean; content: ContentPart }>();
 
   return (input: CloudProjectionInput): readonly CloudProjectedMessage[] => {
+    const groupingMode = input.groupingMode ?? defaultGroupingMode;
     const preparations = input.preparationByMessageId ?? noPreparations;
     const commits = input.commitsAfterMessage ?? noCommits;
     const pending = input.pendingMessages ?? noPending;
@@ -204,6 +214,7 @@ export function createCloudMessageProjector() {
         messageIds: sources.map(source => source.info.id),
         sources,
         parts,
+        visibleParts: visible,
         segments: segments.map((segment, index) => {
           const id = segmentIds[index]?.id ?? '';
           const partIndices = segment.parts.map(part => {
@@ -263,7 +274,9 @@ export function createCloudMessageProjector() {
       const snapshot = [...input.messages];
       const groups = input.messageGroups
         ? input.messageGroups.map(group => [...group])
-        : groupConversationMessages([...input.messages], preparations, commits);
+        : groupingMode === 'consecutive-assistant'
+          ? groupConsecutiveAssistantMessages([...input.messages])
+          : groupConversationMessages([...input.messages], preparations, commits);
       const previousIdentities: TranscriptGroupIdentity[] = previousGroups.map(group => ({
         id: group.identityId,
         itemIds: group.itemIds,
@@ -320,6 +333,7 @@ export function createCloudMessageProjector() {
       previousUnresolvedParentIds = nextUnresolvedParentIds;
       previousHasDuplicateIds = hasDuplicateIds;
       previousHadExplicitGroups = input.messageGroups !== undefined;
+      previousGroupingMode = groupingMode;
       previousIsStreaming = input.isStreaming;
       previousPreparations = preparations;
       previousCommits = commits;
@@ -333,6 +347,7 @@ export function createCloudMessageProjector() {
       !hasPrevious ||
       previousHadExplicitGroups ||
       input.messageGroups !== undefined ||
+      groupingMode !== previousGroupingMode ||
       !sameLookup(preparations, previousPreparations) ||
       !sameLookup(commits, previousCommits) ||
       input.isStreaming !== previousIsStreaming ||
@@ -423,23 +438,26 @@ export function createCloudMessageProjector() {
 
     for (const id of addedIds) previousMessageIds.add(id);
 
+    const canGroupTail = (previousMessage: StoredMessage, message: StoredMessage) =>
+      groupingMode === 'consecutive-assistant'
+        ? isAssistantMessage(previousMessage.info) &&
+          isAssistantMessage(message.info) &&
+          !previousMessage.parts.some(isCompactionPart) &&
+          !message.parts.some(isCompactionPart)
+        : canGroupConversationMessages(
+            previousMessage,
+            message,
+            previousMessageIds,
+            preparations,
+            commits
+          );
     const tailGroups: StoredMessage[][] = [];
     for (let index = startIndex; index < newLength; index++) {
       const message = messages[index];
       if (!message) continue;
       const previousGroup = tailGroups.at(-1);
       const previousMessage = previousGroup?.at(-1);
-      if (
-        previousGroup &&
-        previousMessage &&
-        canGroupConversationMessages(
-          previousMessage,
-          message,
-          previousMessageIds,
-          preparations,
-          commits
-        )
-      ) {
+      if (previousGroup && previousMessage && canGroupTail(previousMessage, message)) {
         previousGroup.push(message);
       } else {
         tailGroups.push([message]);

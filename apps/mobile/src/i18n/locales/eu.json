@@ -1221,6 +1221,7 @@
       "replied": "Erantzuna bidali da",
       "empty": "Idatzi erantzun bat eta gero bidali.",
       "failed": "Ezin izan da erantzun. Ukitu berriro saiatzeko.",
+      "locked": "Ireki Kilo desblokeatzeko eta erantzuteko.",
       "unavailable": "Eskaera honek jada ez du itxaroten."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Berrikuspen hau baztertu?",
       "discardReviewMessage": "Zure iruzkinak galdu egingo dira.",
       "readOnlyReason": "Saio honek ez du Cloud Agent-ik; beraz, berrikuspen-iruzkinak desgaituta daude.",
-      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik."
+      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik.",
+      "commentVerifying": "Iruzkin hau azken diff-arekin egiaztatzen…",
+      "commentUnapplied": "Iruzkin honek jada ez du azken diff-arekin bat egiten. Kendu edo eguneratu bidali aurretik.",
+      "commentUnverified": "Ezin izan da iruzkin hau azken diff-arekin egiaztatu.",
+      "commentsNotApplied": "Kendu edo eguneratu jada azken diff-arekin bat egiten ez duten iruzkinak bidali aurretik.",
+      "commentsUnverified": "Ezin izan dira iruzkin guztiak azken diff-arekin egiaztatu. Saiatu berriro bidali aurretik."
     },
     "autoApprove": {
       "title": "Onespen automatikoa",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Ezin izan da Google Play-ra konektatu. Egiaztatu konexioa eta saiatu berriro.",
     "productsUnavailablePlay": "Google Play produktuak ez erabilgarri",
     "purchaseDifferentAccountPlay": "Google Play-ko erosketa hau ez dago zure Kilo kontuarekin lotuta. Hasi saioa erosketarako erabilitako Google kontuarekin, eta saiatu berriro.",
-    "purchaseMissingPurchaseToken": "Google Play erosketak ez du erosketa-token bat barne hartu."
+    "purchaseMissingPurchaseToken": "Google Play erosketak ez du erosketa-token bat barne hartu.",
+    "shareReferral": "Partekatu erreferentzia"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Komandoak aplikazioak memorian eduki dezakeena baino irteera gehiago sortu du. Birbideratu irteera fitxategi batera edo mugatu komandoa",
       "bindTaken": "Helbide hori dagoeneko ostalari honetako beste birbideratze batek birbideratuta dago.",
       "invalidPort": "Erabili 1etik 65535era bitarteko ataka bat",
+      "invalidCharacters": "Eremu honek erabili ezin diren karaktereak ditu.",
       "jumpCycle": "Ostalari horrek dagoeneko honen bidez egiten du jauzi."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Kargatu",
       "fromFiles": "Aukeratu fitxategiak",
       "fromPhotos": "Aukeratu argazkiak",
+      "invalidFileName": "Fitxategi-izen baliogabea.",
       "pickFailed": "Ezin izan da hautatzailea ireki.",
       "share": "Partekatu fitxategia",
       "shareFailed": "Ezin izan da fitxategia partekatu.",

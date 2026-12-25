@@ -16,11 +16,12 @@ import type * as OperationKeyModule from '@/lib/operation-key';
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import type * as ReactI18nextModule from 'react-i18next';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
-import { INFINITE_QUERY_MAX_PAGES } from '@/lib/query/infinite-retention';
+import { INFINITE_QUERY_MAX_PAGES, isLaterInfinitePageError } from '@/lib/query/infinite-retention';
 import { i18n } from '@/i18n';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { SECURITY_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/security-agent-ledger';
 import {
+  buildSecurityFindingsQueryKey,
   buildSecurityFindingsQueryOptions,
   dismissFindingIntentFingerprint,
   type ListFindingsFilters,
@@ -139,6 +140,8 @@ const personalDismissMutateMock = vi.fn();
 const orgDismissMutateMock = vi.fn();
 const personalStartAnalysisMutateMock = vi.fn();
 const orgStartAnalysisMutateMock = vi.fn();
+const personalListFindingsQueryMock = vi.fn();
+const orgListFindingsQueryMock = vi.fn();
 
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MutationOptions) => {
@@ -176,11 +179,13 @@ vi.mock('@/lib/trpc', () => ({
     securityAgent: {
       dismissFinding: { mutate: (vars: unknown) => personalDismissMutateMock(vars) },
       startAnalysis: { mutate: (vars: unknown) => personalStartAnalysisMutateMock(vars) },
+      listFindings: { query: (vars: unknown) => personalListFindingsQueryMock(vars) },
     },
     organizations: {
       securityAgent: {
         dismissFinding: { mutate: (vars: unknown) => orgDismissMutateMock(vars) },
         startAnalysis: { mutate: (vars: unknown) => orgStartAnalysisMutateMock(vars) },
+        listFindings: { query: (vars: unknown) => orgListFindingsQueryMock(vars) },
       },
     },
   },
@@ -441,6 +446,9 @@ describe('buildSecurityFindingsQueryOptions (retention bound)', () => {
     );
 
     expect(options.maxPages).toBe(INFINITE_QUERY_MAX_PAGES);
+    expect(buildSecurityFindingsQueryKey(createFindingsTrpcStub(), 'personal', filters)).toEqual(
+      options.queryKey
+    );
   });
 
   it('carries a numeric maxPages for an organization scope', () => {
@@ -448,6 +456,38 @@ describe('buildSecurityFindingsQueryOptions (retention bound)', () => {
     const options = buildSecurityFindingsQueryOptions(createFindingsTrpcStub(), ORG_ID, filters);
 
     expect(typeof options.maxPages).toBe('number');
+    expect(buildSecurityFindingsQueryKey(createFindingsTrpcStub(), ORG_ID, filters)).toEqual(
+      options.queryKey
+    );
+  });
+});
+
+describe('buildSecurityFindingsQueryOptions (page failure tagging)', () => {
+  const queryFnOf = (options: ReturnType<typeof buildSecurityFindingsQueryOptions>) =>
+    options.queryFn as (context: { pageParam: number }) => Promise<unknown>;
+
+  beforeEach(() => {
+    personalListFindingsQueryMock.mockReset();
+    orgListFindingsQueryMock.mockReset();
+  });
+
+  it('tags a later-page rejection so it differs from a page-one failure', async () => {
+    const failure = new Error('later page failed');
+    personalListFindingsQueryMock.mockRejectedValueOnce(failure);
+    const options = buildSecurityFindingsQueryOptions(createFindingsTrpcStub(), 'personal', {});
+
+    await expect(queryFnOf(options)({ pageParam: 50 })).rejects.toBe(failure);
+    expect(isLaterInfinitePageError(failure, 0)).toBe(true);
+  });
+
+  it('leaves a page-one rejection as a page-one failure', async () => {
+    const failure = new Error('page one failed');
+    orgListFindingsQueryMock.mockRejectedValueOnce(failure);
+    const options = buildSecurityFindingsQueryOptions(createFindingsTrpcStub(), ORG_ID, {});
+
+    await expect(queryFnOf(options)({ pageParam: 0 })).rejects.toBe(failure);
+    expect(isLaterInfinitePageError(failure, 0)).toBe(false);
+    expect(isLaterInfinitePageError('failed', 0)).toBe(false);
   });
 });
 

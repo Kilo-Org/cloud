@@ -14,6 +14,9 @@ jest.mock('@/components/integrations/BitbucketRepositoryCacheSection', () => ({
   BitbucketRepositoryCacheSection: () => null,
 }));
 
+const mockInvalidateQueries = jest.fn();
+let mockSelectWorkspaceOptions: { onSuccess?: () => void } | undefined;
+
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
@@ -24,14 +27,20 @@ jest.mock('@/lib/trpc/utils', () => ({
       cloudAgentNext: {
         listBitbucketRepositories: { queryKey: () => ['repositories'] },
       },
+      reviewAgent: {
+        getBitbucketReadiness: { queryKey: () => ['readiness'] },
+      },
     },
   }),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
   ...jest.requireActual('@tanstack/react-query'),
-  useMutation: () => ({ mutate: jest.fn(), reset: jest.fn(), isPending: false }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useMutation: (options: { onSuccess?: () => void }) => {
+    mockSelectWorkspaceOptions = options;
+    return { mutate: jest.fn(), reset: jest.fn(), isPending: false };
+  },
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
 
 type ManagedStatus = Parameters<typeof BitbucketConnectedManagement>[0]['status'];
@@ -68,6 +77,10 @@ function renderManagement(status: ManagedStatus) {
 }
 
 describe('BitbucketConnectedManagement workspace selection', () => {
+  beforeEach(() => {
+    mockInvalidateQueries.mockClear();
+    mockSelectWorkspaceOptions = undefined;
+  });
   it('tells other managers another user must choose the workspace', () => {
     const html = renderManagement(workspaceSelectionStatus());
 
@@ -103,5 +116,28 @@ describe('BitbucketConnectedManagement workspace selection', () => {
 
     expect(html).toContain('No Bitbucket workspaces available');
     expect(html).toContain('Disconnect Bitbucket, then connect OAuth again');
+  });
+
+  it('invalidates status, repository-list, and readiness queries after workspace selection', () => {
+    renderManagement(
+      workspaceSelectionStatus({
+        authorizingNickname: 'bucket-admin',
+        availableWorkspaces: [
+          {
+            uuid: '11111111-1111-4111-8111-111111111111',
+            slug: 'acme',
+            name: 'Acme Workspace',
+          },
+        ],
+        canSelectWorkspace: true,
+      })
+    );
+
+    mockSelectWorkspaceOptions?.onSuccess?.();
+
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['status'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['repositories'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['readiness'] });
   });
 });

@@ -12,14 +12,22 @@
 //    opt-in ids in the same save.
 
 import { createElement, type ReactNode } from 'react';
-import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import {
+  clearCouncilSaveSenders,
+  COUNCIL_SAVE_DEBOUNCE_MS,
+} from '@/lib/hooks/council-save-senders';
 import { CREATE_ORGANIZATION_HREF } from '@/lib/organization-navigation';
 import { billingHrefFor } from '@/lib/trial-refusal';
 import type * as TrialRefusal from '@/lib/trial-refusal';
 import { act } from '@/test/renderer';
-import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
+import {
+  createTestQueryClient,
+  renderWithProviders as renderWithProvidersBase,
+  type RenderWithProvidersResult,
+} from '@/test/render-with-providers';
 
 import CouncilRoute from './council';
 
@@ -38,12 +46,12 @@ type ChoiceProps = {
   onPress?: () => void;
 };
 
-type SaveMutation = { mutate: Mock; isPending: boolean };
-
 /** The one field the app's organization list answer carries for the switcher. */
 type OrganizationMembership = { organizationId: string };
 
 type SavedPatch = {
+  organizationId?: string;
+  platform?: string;
   council?: {
     enabled?: boolean;
     specialists: { id: string; enabled: boolean }[];
@@ -52,32 +60,28 @@ type SavedPatch = {
   councilEnabledRepositoryIds?: (number | string)[];
 };
 
-const state = vi.hoisted(() => {
-  const save: SaveMutation = { mutate: vi.fn(), isPending: false };
-
-  return {
-    scope: 'org-1',
-    platform: 'github' as 'github' | 'gitlab' | 'bitbucket',
-    gate: { allowed: true, pending: false },
-    configEnabled: [] as boolean[],
-    config: { data: null as unknown, isFetching: false, isError: false, refetch: vi.fn() },
-    save,
-    toastErrors: [] as string[],
-    toggleProps: [] as ToggleProps[],
-    choiceProps: [] as ChoiceProps[],
-    patches: [] as SavedPatch[],
-    routerPush: vi.fn(),
-    routerReplace: vi.fn(),
-    setOrganizationId: vi.fn(),
-    gateReason: null as string | null,
-    orgs: undefined as OrganizationMembership[] | undefined,
-    /** The entitlement retry the screen offers, and the read's busy state. */
-    retryEntitlement: vi.fn(),
-    entitlementFetching: false,
-    /** What the role read answers for the reader of this refusal. */
-    canManageBilling: false,
-  };
-});
+const state = vi.hoisted(() => ({
+  scope: 'org-1',
+  platform: 'github' as 'github' | 'gitlab' | 'bitbucket',
+  gate: { allowed: true, pending: false },
+  configEnabled: [] as boolean[],
+  config: { data: null as unknown, isFetching: false, isError: false, refetch: vi.fn() },
+  repositories: [{ id: 1, fullName: 'kilo/app' }],
+  toastErrors: [] as string[],
+  toggleProps: [] as ToggleProps[],
+  choiceProps: [] as ChoiceProps[],
+  patches: [] as SavedPatch[],
+  routerPush: vi.fn(),
+  routerReplace: vi.fn(),
+  setOrganizationId: vi.fn(),
+  gateReason: null as string | null,
+  orgs: undefined as OrganizationMembership[] | undefined,
+  /** The entitlement retry the screen offers, and the read's busy state. */
+  retryEntitlement: vi.fn(),
+  entitlementFetching: false,
+  /** What the role read answers for the reader of this refusal. */
+  canManageBilling: false,
+}));
 
 const specialists = vi.hoisted(() => [
   { id: 'security', role: 'security', name: 'Security', enabled: true, required: false, lens: '' },
@@ -97,6 +101,12 @@ const specialists = vi.hoisted(() => [
     required: false,
     lens: '',
   },
+]);
+
+const reviewConfigKey = vi.hoisted(() => (scope: string, platform: string): string[] => [
+  'reviewConfig',
+  scope,
+  platform,
 ]);
 
 vi.mock('react-native', () => ({
@@ -131,14 +141,22 @@ vi.mock('@/lib/hooks/use-reviewer-council', () => ({
     retryEntitlement: state.retryEntitlement,
     entitlementFetching: state.entitlementFetching,
   }),
-  defaultCouncilConfig: () => ({
-    enabled: false,
-    aggregation_strategy: 'advisory',
-    specialists: specialists.map(entry => ({ ...entry })),
-  }),
   enabledSpecialistCount: (council: { specialists: { enabled: boolean }[] }) =>
     council.specialists.filter(entry => entry.enabled).length,
 }));
+// The screen and the save hook both read the default council from this module;
+// mocking it here keeps the rendered roster and the saved roster identical.
+vi.mock('@/lib/code-reviewer-council', async importOriginal => {
+  const actual = await importOriginal<object>();
+  return {
+    ...actual,
+    defaultCouncilConfig: () => ({
+      enabled: false,
+      aggregation_strategy: 'advisory',
+      specialists: [...specialists],
+    }),
+  };
+});
 // The refusal reads the reader's billing role from the shared membership list;
 // the suite holds that answer in state so one case can be the role that may
 // change the plan and the next the member who cannot. `billingHrefFor` stays
@@ -153,6 +171,19 @@ vi.mock('@/lib/trpc', () => ({
       list: { queryOptions: () => ({ queryKey: ['organizations', 'list'] }) },
     },
   }),
+  trpcClient: {
+    organizations: {
+      reviewAgent: {
+        patchReviewConfig: {
+          // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+          mutate: (vars: SavedPatch) => {
+            state.patches.push(vars);
+            return Promise.resolve({ success: true });
+          },
+        },
+      },
+    },
+  },
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ setOrganizationId: vi.fn() }),
@@ -161,20 +192,46 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<object>();
   return { ...actual, useQuery: () => ({ data: state.orgs }) };
 });
-vi.mock('@/lib/hooks/use-code-reviewer', () => ({
-  isPersonal: (scope: string) => scope === 'personal',
-  useReviewConfig: (_scope: string, _platform: string, options?: { enabled?: boolean }) => {
-    state.configEnabled.push(options?.enabled ?? true);
-    return state.config;
-  },
-  useSaveReviewConfig: () => state.save,
-  useGitHubRepositories: () => ({
-    data: { repositories: [{ id: 1, fullName: 'kilo/app' }] },
-    isLoading: false,
-    isError: false,
-  }),
-  useGitLabRepositories: () => ({ data: { repositories: [] }, isLoading: false, isError: false }),
-}));
+vi.mock('@/lib/hooks/use-code-reviewer', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const { useQueryClient } = await import('@tanstack/react-query');
+  return {
+    isPersonal: (scope: string) => scope === 'personal',
+    useReviewConfigQueryKey: reviewConfigKey,
+    useReviewConfigCacheReader: (scope: string, platform: string) => {
+      // eslint-disable-next-line react-hooks/rules-of-hooks
+      const queryClient = useQueryClient();
+      return () => queryClient.getQueryData(reviewConfigKey(scope, platform));
+    },
+    useReviewConfig: (scope: string, platform: string, options?: { enabled?: boolean }) => {
+      state.configEnabled.push(options?.enabled ?? true);
+      // eslint-disable-next-line react-hooks/rules-of-hooks
+      const queryClient = useQueryClient();
+      const queryKey = reviewConfigKey(scope, platform);
+      // eslint-disable-next-line react-hooks/rules-of-hooks
+      useSyncExternalStore(
+        // eslint-disable-next-line promise/prefer-await-to-callbacks -- a cache subscription is callback-based by design
+        callback =>
+          queryClient.getQueryCache().subscribe(() => {
+            // eslint-disable-next-line promise/prefer-await-to-callbacks -- a cache subscription is callback-based by design
+            callback();
+          }),
+        () => queryClient.getQueryData(queryKey) ?? state.config.data
+      );
+      const data = queryClient.getQueryData(queryKey) ?? state.config.data;
+      return { ...state.config, data };
+    },
+    announceReviewerSaveFailure: (error: unknown, fallback: string) => {
+      state.toastErrors.push(error instanceof Error ? error.message : fallback);
+    },
+    useGitHubRepositories: () => ({
+      data: { repositories: state.repositories },
+      isLoading: false,
+      isError: false,
+    }),
+    useGitLabRepositories: () => ({ data: { repositories: [] }, isLoading: false, isError: false }),
+  };
+});
 vi.mock('@/lib/hooks/use-query-body-state', () => ({
   useQueryBodyState: () => ({ body: { status: 'ready' } }),
   queryBodyFailure: () => null,
@@ -275,6 +332,9 @@ const renderedTexts = (renderer: MountedRenderer) =>
 const specialistToggle = (title: string) =>
   state.toggleProps.findLast(props => props.title === title);
 
+const repositoryChoice = (label: string) =>
+  state.choiceProps.findLast(props => props.label === label);
+
 type LabelFieldProps = {
   value: string;
   onChangeText: (value: string) => void;
@@ -286,20 +346,42 @@ const labelField = (renderer: MountedRenderer) =>
     | LabelFieldProps
     | undefined;
 
+// eslint-disable-next-line typescript-eslint/promise-function-async -- test wrapper returns the provider render promise
+const renderWithProviders = (
+  ui: Parameters<typeof renderWithProvidersBase>[0]
+): Promise<RenderWithProvidersResult> => {
+  const queryClient = createTestQueryClient();
+  queryClient.setQueryData(reviewConfigKey(state.scope, state.platform), state.config.data);
+  return renderWithProvidersBase(ui, { queryClient });
+};
+
+const flushCouncilSave = async () => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(COUNCIL_SAVE_DEBOUNCE_MS);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- flush the chained save microtasks in order
+      await Promise.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- flush the settled mutation callbacks
+      await Promise.resolve();
+    }
+  });
+};
+
 beforeEach(() => {
+  vi.useFakeTimers();
   state.scope = 'org-1';
   state.platform = 'github';
   state.gate.allowed = true;
   state.gate.pending = false;
   state.configEnabled.length = 0;
   state.toggleProps.length = 0;
+  state.choiceProps.length = 0;
   state.toastErrors.length = 0;
-  state.save.mutate.mockReset();
-  state.save.mutate.mockImplementation((patch: SavedPatch) => {
-    state.patches.push(patch);
-  });
+  state.repositories = [{ id: 1, fullName: 'kilo/app' }];
   state.patches.length = 0;
-  state.save.isPending = false;
   state.routerPush.mockReset();
   state.routerReplace.mockReset();
   state.setOrganizationId.mockReset();
@@ -313,11 +395,17 @@ beforeEach(() => {
     council: {
       enabled: true,
       aggregation_strategy: 'advisory',
-      specialists: specialists.map(entry => ({ ...entry })),
+      specialists: [...specialists],
     },
     selectedRepositoryIds: [1],
     councilEnabledRepositoryIds: [],
   };
+});
+
+afterEach(() => {
+  clearCouncilSaveSenders();
+  vi.useRealTimers();
+  vi.clearAllMocks();
 });
 
 describe('council route gate', () => {
@@ -587,8 +675,9 @@ describe('council specialist minimum', () => {
     await act(() => {
       specialistToggle('Performance')?.onValueChange?.(false);
     });
+    await flushCouncilSave();
 
-    expect(state.save.mutate).not.toHaveBeenCalled();
+    expect(state.patches).toHaveLength(0);
     expect(state.toastErrors).toHaveLength(1);
     expect(state.toastErrors[0]).toContain('Select at least 2 specialists');
 
@@ -619,8 +708,9 @@ describe('council specialist minimum', () => {
     await act(() => {
       specialistToggle('Performance')?.onValueChange?.(false);
     });
+    await flushCouncilSave();
 
-    expect(state.save.mutate).toHaveBeenCalledTimes(1);
+    expect(state.patches).toHaveLength(1);
     expect(
       state.patches[0]?.council?.specialists.find(entry => entry.id === 'performance')?.enabled
     ).toBe(false);
@@ -663,10 +753,11 @@ describe('council unit of write', () => {
     await act(() => {
       specialistToggle('Council review')?.onValueChange?.(true);
     });
+    await flushCouncilSave();
 
-    expect(state.save.mutate).toHaveBeenCalledTimes(1);
+    expect(state.patches).toHaveLength(1);
     expect(state.patches[0]?.council?.enabled).toBe(true);
-    expect(state.patches[0]?.council?.specialists.length).toBeGreaterThan(0);
+    expect(state.patches[0]?.council?.specialists).toHaveLength(specialists.length);
 
     mounted.unmount();
   });
@@ -688,8 +779,9 @@ describe('council unit of write', () => {
     await act(() => {
       specialistToggle('Council review')?.onValueChange?.(false);
     });
+    await flushCouncilSave();
 
-    expect(state.save.mutate).toHaveBeenCalledTimes(1);
+    expect(state.patches).toHaveLength(1);
     expect(state.patches[0]?.council?.enabled).toBe(false);
     expect(state.patches[0]?.councilEnabledRepositoryIds).toEqual([]);
 
@@ -706,6 +798,7 @@ describe('council label gate', () => {
     await act(() => {
       labelField(renderer)?.onEndEditing();
     });
+    await flushCouncilSave();
   };
 
   it('saves a pasted list with spaces around the commas', async () => {
@@ -714,7 +807,7 @@ describe('council label gate', () => {
 
     await commitLabels(mounted, ' council , deep review ');
 
-    expect(state.save.mutate).toHaveBeenCalledTimes(1);
+    expect(state.patches).toHaveLength(1);
     expect(state.patches[0]?.council?.required_labels).toEqual(['council', 'deep review']);
     expect(state.toastErrors).toHaveLength(0);
 
@@ -727,7 +820,7 @@ describe('council label gate', () => {
 
     await commitLabels(mounted, ' council, deep review ');
 
-    expect(state.save.mutate).toHaveBeenCalledTimes(1);
+    expect(state.patches).toHaveLength(1);
     expect(state.patches[0]?.council?.required_labels).toEqual(['council', 'deep review']);
     expect(state.toastErrors).toHaveLength(0);
 
@@ -742,7 +835,7 @@ describe('council label gate', () => {
     const pasted = Array.from({ length: 21 }, (_, index) => `label-${index}`).join(', ');
     await commitLabels(mounted, pasted);
 
-    expect(state.save.mutate).not.toHaveBeenCalled();
+    expect(state.patches).toHaveLength(0);
     expect(state.toastErrors).toEqual(['Too many council labels. Use at most 20 labels.']);
     expect(labelField(renderer)?.value).toBe(pasted);
 
@@ -757,11 +850,69 @@ describe('council label gate', () => {
     const pasted = `ok, ${'a'.repeat(101)}`;
     await commitLabels(mounted, pasted);
 
-    expect(state.save.mutate).not.toHaveBeenCalled();
+    expect(state.patches).toHaveLength(0);
     expect(state.toastErrors).toEqual([
       'Council label too long. Each label must be 100 characters or fewer.',
     ]);
     expect(labelField(renderer)?.value).toBe(pasted);
+
+    mounted.unmount();
+  });
+
+  it('isolates label keystrokes from the repository, specialist, and strategy sections', async () => {
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+
+    const choiceRendersBefore = state.choiceProps.length;
+    const toggleRendersBefore = state.toggleProps.length;
+
+    await act(() => {
+      labelField(renderer)?.onChangeText('council');
+    });
+
+    expect(labelField(renderer)?.value).toBe('council');
+    expect(state.choiceProps.length).toBe(choiceRendersBefore);
+    expect(state.toggleProps.length).toBe(toggleRendersBefore);
+
+    mounted.unmount();
+  });
+});
+
+describe('council coalesced saves', () => {
+  it('coalesces rapid repository opt-ins into one patch and stays interactive', async () => {
+    state.repositories = [
+      { id: 1, fullName: 'kilo/app' },
+      { id: 2, fullName: 'kilo/web' },
+    ];
+    state.config.data = {
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory',
+        specialists: [...specialists],
+      },
+      selectedRepositoryIds: [1, 2],
+      councilEnabledRepositoryIds: [],
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    await act(() => {
+      repositoryChoice('kilo/app')?.onPress?.();
+    });
+    expect(repositoryChoice('kilo/web')?.disabled).toBe(false);
+    await act(() => {
+      repositoryChoice('kilo/web')?.onPress?.();
+    });
+
+    expect(state.patches).toHaveLength(0);
+
+    await flushCouncilSave();
+
+    expect(state.patches).toHaveLength(1);
+    expect(state.patches[0]?.councilEnabledRepositoryIds).toEqual([1, 2]);
+    expect(state.patches[0]?.council).toBeUndefined();
 
     mounted.unmount();
   });

@@ -97,17 +97,23 @@ function subscribeToCacheEvents(): { events: unknown[]; unsubscribe: () => void 
 type Deferred<T> = {
   promise: Promise<T>;
   resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
 };
 
 function deferred<T>(): Deferred<T> {
   const resolvers: ((value: T) => void)[] = [];
-  const promise = new Promise<T>(resolve => {
+  const rejectors: ((reason: unknown) => void)[] = [];
+  const promise = new Promise<T>((resolve, reject) => {
     resolvers.push(resolve);
+    rejectors.push(reject);
   });
   return {
     promise,
     resolve: value => {
       resolvers[0]?.(value);
+    },
+    reject: reason => {
+      rejectors[0]?.(reason);
     },
   };
 }
@@ -151,6 +157,7 @@ afterEach(() => {
   vi.useRealTimers();
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('useActiveSessionsFloorPoll', () => {
@@ -207,6 +214,86 @@ describe('useActiveSessionsFloorPoll', () => {
     expect(queryFn).not.toHaveBeenCalled();
     await render({ enabled: true, visible: true, connected: true, queryFn });
     expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the leading and interval ticks while an observer fetch for the key is pending', async () => {
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    const observerPending = deferred<CachedActiveSessionsData>();
+    const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const refetch = observer.refetch();
+    const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
+    expect(query?.state.fetchStatus).toBe('fetching');
+
+    const queryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    expect(queryFn).not.toHaveBeenCalled();
+    await advanceBy(30_000);
+    expect(queryFn).not.toHaveBeenCalled();
+
+    observerPending.resolve(payload('a', 'running'));
+    await act(async () => {
+      await refetch;
+    });
+    unsubscribe();
+  });
+
+  it('resumes polling on the next interval after the observer fetch settles', async () => {
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    const observerPending = deferred<CachedActiveSessionsData>();
+    const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const refetch = observer.refetch();
+
+    const queryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    await advanceBy(30_000);
+    expect(queryFn).not.toHaveBeenCalled();
+
+    observerPending.resolve(payload('a', 'running'));
+    await act(async () => {
+      await refetch;
+    });
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('polls while another query key is fetching', async () => {
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    const observerPending = deferred<CachedActiveSessionsData>();
+    const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const refetch = observer.refetch();
+    expect(client.getQueryState(ORG_KEY)?.fetchStatus).toBe('fetching');
+
+    const queryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    await render({ enabled: true, visible: false, connected: true, queryFn });
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    observerPending.resolve(payload('a', 'running'));
+    await act(async () => {
+      await refetch;
+    });
+    unsubscribe();
   });
 
   it('applies a changed payload on the leading tick, without waiting for the interval', async () => {
@@ -286,6 +373,21 @@ describe('useActiveSessionsFloorPoll', () => {
     await render({ enabled: true, visible: true, connected: true, queryFn });
     await advanceBy(30_000);
     expect(queryFn).not.toHaveBeenCalled();
+  });
+
+  it('does not poll while offline, then resumes on the next interval after reconnecting', async () => {
+    const cached = payload('a', 'running');
+    client.setQueryData(QUERY_KEY, cached);
+    const queryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    onlineManager.setOnline(false);
+    await render({ enabled: true, visible: false, connected: true, queryFn });
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+    await advanceBy(90_000);
+    expect(queryFn).not.toHaveBeenCalled();
+    expect(client.getQueryData(QUERY_KEY)).toEqual(cached);
+    onlineManager.setOnline(true);
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
   });
 
   it('swallows a rejected poll without writing or notifying', async () => {
@@ -465,9 +567,24 @@ describe('useActiveSessionsFloorPoll', () => {
   });
 
   it('ignores a refusal whose tick becomes stale while canceling a paused retryer', async () => {
-    onlineManager.setOnline(false);
     client.setQueryData(ORG_KEY, payload('a', 'running'));
     client.setQueryData(ORG_LIST_KEY, [{ organizationId: 'org-1' }]);
+    const pending = deferred<CachedActiveSessionsData>();
+    const forbidden = Object.assign(new Error('forbidden'), {
+      data: {
+        code: 'FORBIDDEN',
+        httpStatus: 403,
+        accountBlocked: true,
+        accountBlockedReason: 'account_blocked',
+      },
+    });
+    tagDispatchSession(forbidden);
+    const queryFn = vi.fn<QueryFn>().mockReturnValue(pending.promise);
+    await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    onlineManager.setOnline(false);
     const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(new Promise(() => undefined));
     const observer = new QueryObserver(client, {
       queryKey: ORG_KEY,
@@ -484,18 +601,7 @@ describe('useActiveSessionsFloorPoll', () => {
       state.authEpoch = currentAuthEpoch();
       await originalCancel(filters);
     });
-    const forbidden = Object.assign(new Error('forbidden'), {
-      data: {
-        code: 'FORBIDDEN',
-        httpStatus: 403,
-        accountBlocked: true,
-        accountBlockedReason: 'account_blocked',
-      },
-    });
-    tagDispatchSession(forbidden);
-    const queryFn = vi.fn<QueryFn>().mockRejectedValue(forbidden);
-    await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
-    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    pending.reject(forbidden);
     await settle();
 
     expect(cancelSpy).toHaveBeenCalledTimes(1);
@@ -512,8 +618,17 @@ describe('useActiveSessionsFloorPoll', () => {
     const unsubscribeRecheck = subscribeToForceUpdateRecheck(listener);
     try {
       client.setQueryData(ORG_KEY, payload('a', 'running'));
-      const pending = deferred<CachedActiveSessionsData>();
-      const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(pending.promise);
+      const pollPending = deferred<CachedActiveSessionsData>();
+      const updateRequired = Object.assign(new Error('update required'), {
+        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'app_update_required' },
+      });
+      const queryFn = vi.fn<QueryFn>().mockReturnValue(pollPending.promise);
+      await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+      await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      const observerPending = deferred<CachedActiveSessionsData>();
+      const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
       const observer = new QueryObserver(client, {
         queryKey: ORG_KEY,
         queryFn: observerQueryFn,
@@ -524,12 +639,7 @@ describe('useActiveSessionsFloorPoll', () => {
       const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
       expect(query?.state.fetchStatus).toBe('fetching');
 
-      const updateRequired = Object.assign(new Error('update required'), {
-        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'app_update_required' },
-      });
-      const queryFn = vi.fn<QueryFn>().mockRejectedValue(updateRequired);
-      await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
-      await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+      pollPending.reject(updateRequired);
       await settle();
 
       expect(queryFn).toHaveBeenCalledTimes(1);
@@ -538,7 +648,7 @@ describe('useActiveSessionsFloorPoll', () => {
       expect(observerQueryFn).toHaveBeenCalledTimes(1);
       expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'running'));
 
-      pending.resolve(payload('a', 'idle'));
+      observerPending.resolve(payload('a', 'idle'));
       await act(async () => {
         await refetch;
       });
@@ -621,6 +731,114 @@ describe('useActiveSessionsFloorPoll', () => {
     expect(client.getQueryData(QUERY_KEY)).toBe(initial);
     expect(events).toHaveLength(0);
     unsubscribe();
+  });
+
+  it('backs off repeated disconnected failures up to the 60s cap', async () => {
+    // Non-zero jitter values prove the delay includes Math.random() and that
+    // the full jittered delay is capped at 60s: 0.999 at the 60s ceiling gives
+    // 59.97s, where an uncapped 80s ceiling would give 79.96s and a jitter
+    // multiplied by the ceiling instead of half of it would give 89.94s.
+    vi.spyOn(Math, 'random')
+      .mockReturnValueOnce(0.5)
+      .mockReturnValueOnce(0.5)
+      .mockReturnValueOnce(0.999)
+      .mockReturnValue(0.999);
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(new Error('offline'));
+    await render({ enabled: true, visible: true, connected: false, queryFn });
+
+    await advanceBy(9_999);
+    expect(queryFn).toHaveBeenCalledTimes(0);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    // Failure 1: ceiling 20s, jitter 0.5 => 10s + 5s = 15s delay.
+    await advanceBy(14_999);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+
+    // Failure 2: ceiling 40s, jitter 0.5 => 20s + 10s = 30s delay.
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+
+    // Failure 3: ceiling capped at 60s, jitter 0.999 => 30s + 29.97s = 59.97s.
+    // The tick must not fire at the unjittered 30s floor.
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    await advanceBy(29_970);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(4);
+
+    // Subsequent failures stay at the 60s ceiling with the same jitter.
+    await advanceBy(59_969);
+    expect(queryFn).toHaveBeenCalledTimes(4);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(5);
+  });
+
+  it('restores the 10s disconnected cadence after a successful poll', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const queryFn = vi
+      .fn<QueryFn>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(payload('a', 'running'));
+    await render({ enabled: true, visible: true, connected: false, queryFn });
+
+    await advanceBy(10_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    // Failure 1 with jitter 0.5: ceiling 20s => 15s delay.
+    await advanceBy(14_999);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    // Failure 2 with jitter 0.5: ceiling 40s => 30s delay.
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+
+    // The success reset the failure count, so the next tick is 10s away.
+    await advanceBy(9_999);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps the 30s connected cadence across failures', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999);
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(new Error('offline'));
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops polling when hidden while a failing tick is in flight', async () => {
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const pending = deferred<CachedActiveSessionsData>();
+    const queryFn = vi.fn<QueryFn>().mockReturnValue(pending.promise);
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    await render({ enabled: true, visible: false, connected: true, queryFn });
+    pending.reject(new Error('offline'));
+    await settle();
+    await advanceBy(120_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
   });
 
   it('re-arms cleanly after an aborted in-flight tick', async () => {

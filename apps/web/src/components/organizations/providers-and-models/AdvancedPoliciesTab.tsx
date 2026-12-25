@@ -57,6 +57,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
         queryClient.invalidateQueries({
           queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
         }),
+        queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
       ]);
       toast.success('Advanced policies saved');
     },
@@ -264,9 +265,10 @@ function GatewayPoliciesCard({
           <div className="space-y-1">
             <h3 className="text-sm font-medium">Kilo Auto and custom routers</h3>
             <p className="text-muted-foreground text-sm">
-              To choose a model, these send the start of prompts to a classifier through OpenRouter.
-              If your policies don&apos;t allow that, they skip this step and may use a fallback
-              model.
+              To choose a model, these send the start of prompts to a classifier through OpenRouter,
+              or through the Vercel AI Gateway in your inference region if you select one. If no
+              classifier is available under your policies, they skip this step and may use a
+              fallback model.
             </p>
           </div>
 

@@ -123,6 +123,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useStyleSideInsets } from '@/lib/screen-insets';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { resolveMessageInputAppStateTransition } from '@/lib/message-input-app-state';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { createFrameCoalescer, type FrameCoalescer } from '@/lib/coalesce-frame';
 import { clearDraft as clearStoredDraft, saveDraft } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
@@ -399,6 +400,9 @@ export function ChatComposer({
   const inputFocusedRef = useRef(false);
   const restoreFocusOnActiveRef = useRef(false);
   const restoreFocusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const appUnlocked = useAppUnlocked();
+  const appUnlockedRef = useRef(appUnlocked);
+  appUnlockedRef.current = appUnlocked;
   const [hasText, setHasText] = useState(false);
   const keyboardHeight = useKeyboardState(state => state.height);
   // The provider's keyboard height caps the remaining space and keeps the
@@ -779,7 +783,9 @@ export function ChatComposer({
       selection: { start: value.length, end: value.length },
     });
     selectionRef.current = { start: value.length, end: value.length };
-    inputRef.current?.focus();
+    if (appUnlockedRef.current) {
+      inputRef.current?.focus();
+    }
     if (draftKey && userId) {
       saveDraft(userId, draftKey, value);
     }
@@ -1090,7 +1096,7 @@ export function ChatComposer({
         clearRestoreFocusTimeout();
         restoreFocusTimeoutRef.current = setTimeout(() => {
           restoreFocusTimeoutRef.current = null;
-          if (disabledRef.current || isSendingRef.current) {
+          if (!appUnlockedRef.current || disabledRef.current || isSendingRef.current) {
             return;
           }
           inputRef.current?.focus();
@@ -1103,6 +1109,18 @@ export function ChatComposer({
       clearRestoreFocusTimeout();
     };
   }, []);
+
+  useEffect(() => {
+    if (appUnlocked) {
+      return;
+    }
+    if (restoreFocusTimeoutRef.current !== null) {
+      clearTimeout(restoreFocusTimeoutRef.current);
+      restoreFocusTimeoutRef.current = null;
+    }
+    restoreFocusOnActiveRef.current = false;
+    inputRef.current?.blur();
+  }, [appUnlocked]);
 
   const inputScrollable = shouldEnableComposerInputScroll(measureHeight, inputMaxHeight);
   // Swipe down on the message field to dismiss the keyboard. The detector is

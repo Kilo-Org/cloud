@@ -28,6 +28,8 @@ export const SESSION_FILTERS_KEY = 'agent-session-filters';
 /** Filter record for the live sessions page. Separate: the pages filter separate lists. */
 export const LIVE_SESSION_FILTERS_KEY = 'live-session-filters';
 export const NOTIFICATION_PROMPT_SEEN_KEY = 'notification-prompt-seen';
+/** Versioned completion marker for the Android notification channel setup pass. */
+export const ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY = 'android-notification-channels-marker';
 /** The user chose Not now on the iOS install-attribution pre-prompt; do not ask again. */
 export const TRACKING_PROMPT_DISMISSED_KEY = 'tracking-prompt-dismissed';
 /** Last "Run on" destination on the new-agent screen. Empty means Cloud Agent. */
@@ -211,6 +213,15 @@ export const LAST_ROUTE_KEY = 'last-route';
  * `lib/code-reviewer-scope-name.ts`).
  */
 export const REVIEWER_SCOPE_NAMES_KEY = 'reviewer-scope-names';
+
+/**
+ * Lock-accessible marker for a preference whose clear could not delete its key.
+ * It records that the remaining stored value belongs to the cleared account, so
+ * the next load removes it instead of exposing it to the next account.
+ */
+export function pendingClearMarkerKey(key: string): string {
+  return `pending-clear-${key}`;
+}
 
 /**
  * Injective hex-encoding of a per-user storage key: reversible, alphanumeric,

@@ -169,6 +169,29 @@ function seedReviewConfigCache(ids: (number | string)[]) {
   reviewConfigCache = { selectedRepositoryIds: ids };
 }
 
+function countArrayIncludes(run: () => void): number {
+  const nativeIncludes = Array.prototype.includes;
+  let calls = 0;
+  const includesSpy = vi.spyOn(Array.prototype, 'includes');
+  includesSpy.mockImplementation(function countIncludes(
+    this: readonly unknown[],
+    searchElement: unknown,
+    fromIndex?: number
+  ): boolean {
+    // Only the large selection arrays: a per-element scan shows up here.
+    if (this.length >= 100) {
+      calls += 1;
+    }
+    return nativeIncludes.call(this, searchElement, fromIndex);
+  } as never);
+  try {
+    run();
+  } finally {
+    includesSpy.mockRestore();
+  }
+  return calls;
+}
+
 // Simulates a refetch response landing: the response first overwrites the
 // cache, then the query cache notifies subscribers (the refetch-sync hook).
 function fireRefetch(scope: string, selectedRepositoryIds: (number | string)[]) {
@@ -411,6 +434,68 @@ describe('useRepoSelectionToggle debounced delta sender', () => {
       optimisticSelection: [1, 2, 3, 4],
       authEpoch: currentAuthEpoch(),
     });
+  });
+
+  it('diffs a large selection without per-element includes scans and keeps delta order', () => {
+    vi.useFakeTimers();
+    const server = Array.from({ length: 300 }, (_, index) => index + 1);
+    seedReviewConfigCache(server);
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(2);
+    toggleRepo(6);
+    toggleRepo(4);
+    toggleRepo(301);
+    toggleRepo(303);
+    toggleRepo(302);
+
+    const fireIncludes = countArrayIncludes(() => {
+      vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    });
+
+    expect(fireIncludes).toBe(0);
+    expect(mutateMock).toHaveBeenCalledTimes(1);
+    const payload = mutateMock.mock.calls[0]?.[0] as {
+      add: (number | string)[];
+      remove: (number | string)[];
+      optimisticSelection: (number | string)[];
+    };
+    expect(payload.add).toEqual([301, 303, 302]);
+    expect(payload.remove).toEqual([2, 4, 6]);
+
+    const successIncludes = countArrayIncludes(() => {
+      deltaOptions.onSuccess?.({ success: true, webhookSync: null }, payload);
+    });
+    expect(successIncludes).toBe(0);
+  });
+
+  it('keeps the fetched selection and schedules nothing when a refetch reorders the pending selection', () => {
+    vi.useFakeTimers();
+    const server = Array.from({ length: 300 }, (_, index) => index + 1);
+    seedReviewConfigCache(server);
+    const { toggleRepo } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(301);
+    setQueryDataMock.mockClear();
+
+    const reordered = [301, ...server.toReversed()];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const resyncIncludes = countArrayIncludes(() => {
+        fireRefetch(PERSONAL_SCOPE, reordered);
+      });
+      expect(resyncIncludes).toBe(0);
+      // Rescheduling the debounced send would call setTimeout here.
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(reviewConfigCache?.selectedRepositoryIds).toEqual(reordered);
+
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).not.toHaveBeenCalled();
   });
 
   it('resyncs the baseline with a refetched server selection so an external edit toggles correctly', () => {

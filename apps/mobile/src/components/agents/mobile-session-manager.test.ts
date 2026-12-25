@@ -161,6 +161,43 @@ function withCode(code: string, message: string): Error {
   return Object.assign(new Error(message), { data: { code } });
 }
 
+function catalogRow(overrides: Record<string, unknown> = {}) {
+  return {
+    session_id: SESSION_ID,
+    title: 'Catalog title',
+    cloud_agent_session_id: 'agent_1',
+    cloud_agent_worktree_id: null,
+    profile_id: 'profile_1',
+    organization_id: ORGANIZATION_ID,
+    git_url: 'https://github.com/example/repo.git',
+    git_branch: 'main',
+    created_on_platform: 'mobile',
+    created_at: new Date('2026-01-01T00:00:00Z'),
+    updated_at: new Date('2026-01-01T00:00:00Z'),
+    version: 1,
+    total_cost_microdollars: 42,
+    latest_run_status: null,
+    latest_run_failure_kind: null,
+    latest_run_terminal_at: null,
+    pr_url: null,
+    pr_number: null,
+    pr_link_verified_at: null,
+    ...overrides,
+  };
+}
+
+function runtimeRow(overrides: Record<string, unknown> = {}) {
+  return {
+    ...catalogRow(),
+    title: 'Runtime title',
+    git_branch: 'feature',
+    total_cost_microdollars: 99,
+    runtimeState: null,
+    associatedPr: null,
+    ...overrides,
+  };
+}
+
 function withFakeFetch(response: Response) {
   const originalFetch = globalThis.fetch;
   const mock = vi.fn(async () => response);
@@ -1056,6 +1093,364 @@ describe('createMobileAgentSessionManager cold open', () => {
     getWithRuntimeStateQuery.mockReset();
     getSessionQuery.mockReset();
     getSessionMessagesPageQuery.mockReset();
+    activeSessionsListQuery.mockReset();
+  });
+
+  function setup() {
+    const options = { store: {}, userWebConnection: {} };
+    const manager = createMobileAgentSessionManager(options as never);
+    const config = configHolder.current;
+    if (config === null) {
+      throw new Error('createSessionManager did not capture a config');
+    }
+    return { config, manager };
+  }
+
+  it('requests only the resolved session from activeSessions.list', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({
+      sessions: [
+        {
+          id: SESSION_ID,
+          status: 'idle',
+          title: 'Remote session',
+          connectionId: 'cli-1',
+          capabilities: { attachments: true },
+        },
+      ],
+    });
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'remote',
+      kiloSessionId: SESSION_ID,
+      capabilities: { attachments: true },
+    });
+    expect(activeSessionsListQuery).toHaveBeenCalledWith({ sessionId: SESSION_ID });
+  });
+
+  it('reuses the catalog metadata from resolveSession for the following fetchSession', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: 'agent_1',
+    });
+    const fetched = await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(fetched).toMatchObject({
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId: 'agent_1',
+      title: 'Catalog title',
+      organizationId: ORGANIZATION_ID,
+      profileId: 'profile_1',
+      gitUrl: 'https://github.com/example/repo.git',
+      gitBranch: 'main',
+      createdOnPlatform: 'mobile',
+      totalCostMicrodollars: 42,
+      associatedPr: null,
+    });
+  });
+
+  it('shares one in-flight catalog lookup between concurrent resolve and fetch', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    getSessionQuery.mockReturnValue(pending.promise);
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config } = setup();
+
+    const resolved = config.resolveSession(SESSION_ID);
+    const fetched = config.fetchSession(SESSION_ID);
+    pending.resolve(catalogRow());
+
+    await expect(resolved).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: 'agent_1',
+    });
+    await expect(fetched).resolves.toMatchObject({
+      title: 'Catalog title',
+      cloudAgentSessionId: 'agent_1',
+    });
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'a verified PR link',
+      catalogRow({
+        pr_url: 'https://github.com/example/repo/pull/7',
+        pr_link_verified_at: '2026-01-01T00:00:00.000Z',
+      }),
+    ],
+    ['a worktree', catalogRow({ cloud_agent_worktree_id: '00000000-0000-4000-8000-000000000001' })],
+    ['a workspace session', catalogRow({ cloud_agent_session_id: 'workspace_0001' })],
+    ['an incomplete catalog row', catalogRow({ created_on_platform: undefined })],
+  ])('falls back to runtime state for %s', async (_label, row) => {
+    getSessionQuery.mockResolvedValue(row);
+    getWithRuntimeStateQuery.mockResolvedValue(
+      runtimeRow({ cloud_agent_session_id: row.cloud_agent_session_id })
+    );
+    const { config } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('consumes metadata once so the next fetch reads fresh runtime state', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads fresh catalog metadata on reopen instead of reusing consumed metadata', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+  });
+
+  it('expires the resolved catalog row after the TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow());
+      getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+      const { config } = setup();
+
+      await config.resolveSession(SESSION_ID);
+      vi.advanceTimersByTime(10 * 60 * 1000);
+      await config.fetchSession(SESSION_ID);
+
+      expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not repopulate metadata caches when a lookup settles after destroy', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    getSessionQuery.mockReturnValue(pending.promise);
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config, manager } = setup();
+
+    const resolved = config.resolveSession(SESSION_ID);
+    manager.destroy();
+    pending.resolve(catalogRow());
+
+    await expect(resolved).resolves.toMatchObject({ cloudAgentSessionId: 'agent_1' });
+    await config.fetchSession(SESSION_ID);
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates catalog lookup errors without caching the rejection', async () => {
+    getSessionQuery
+      .mockRejectedValueOnce(withCode('INTERNAL_SERVER_ERROR', 'catalog unavailable'))
+      .mockResolvedValueOnce(catalogRow());
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).rejects.toThrow('catalog unavailable');
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    expect(activeSessionsListQuery).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the catalog when the fetched metadata memo expires', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+      getSessionQuery.mockResolvedValue(catalogRow());
+      const { config } = setup();
+
+      await config.fetchSession(SESSION_ID);
+      vi.advanceTimersByTime(10 * 60 * 1000);
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'cloud-agent',
+        cloudAgentSessionId: 'agent_1',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('consumes fetched metadata on the first resolve so a repeat resolve reads catalog', async () => {
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    getSessionQuery.mockResolvedValue(catalogRow());
+    const { config } = setup();
+
+    await config.fetchSession(SESSION_ID);
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the runtime retry path when the shared catalog lookup rejects', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    getSessionQuery.mockReturnValue(pending.promise);
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config } = setup();
+
+    const resolved = config.resolveSession(SESSION_ID);
+    const fetched = config.fetchSession(SESSION_ID);
+    pending.reject(new Error('catalog unavailable'));
+
+    await expect(resolved).rejects.toThrow('catalog unavailable');
+    await expect(fetched).resolves.toMatchObject({
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId: 'agent_1',
+      title: 'Runtime title',
+    });
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses catalog metadata across repeated resolveSession calls before fetch', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses read-only metadata across watcher re-resolves without re-reading the catalog', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+    const fetched = await config.fetchSession(SESSION_ID);
+    expect(fetched).toMatchObject({ cloudAgentSessionId: null, title: 'Catalog title' });
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(activeSessionsListQuery).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not surface a transient catalog failure on a repeat read-only resolve', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+    const { config } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+    getSessionQuery.mockRejectedValue(new Error('catalog unavailable'));
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the next fetch on the catalog fast path after a cached read-only resolve', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+    const { config } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+  });
+
+  it('does not extend cached read-only metadata expiry across reopen cycles', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup();
+
+      await config.resolveSession(SESSION_ID);
+      await config.fetchSession(SESSION_ID);
+      vi.advanceTimersByTime(20_000);
+      await config.resolveSession(SESSION_ID);
+      await config.fetchSession(SESSION_ID);
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(20_000);
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'cloud-agent',
+        cloudAgentSessionId: 'agent_2',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires cached read-only metadata after the TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup();
+
+      await config.resolveSession(SESSION_ID);
+      vi.advanceTimersByTime(10 * 60 * 1000);
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'cloud-agent',
+        cloudAgentSessionId: 'agent_2',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('leaves the transcript empty while the live page has not landed', async () => {

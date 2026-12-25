@@ -65,6 +65,8 @@ export const salesDemoRouter = createTRPCRouter({
       } catch (error) {
         if (error instanceof Error && error.message === ALREADY_OWNS_DEMO) {
           const cause = error.cause as { organizationId: string; organizationName: string };
+          // Keep this colon-delimited format in sync with CreateDemoOrganizationDialog.tsx,
+          // which splits on the first colon after the prefix to recover both fields.
           throw new TRPCError({
             code: 'CONFLICT',
             message: `${ALREADY_OWNS_DEMO}:${cause.organizationId}:${cause.organizationName}`,

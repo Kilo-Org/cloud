@@ -7,9 +7,9 @@ import * as Sharing from 'expo-sharing';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
-import { registerTempFile } from './temp-file-registry';
+import { registerTempFile, replaceTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
-import { resolveAllowedRedirectTarget } from './url-authority';
+import { isPublicHttpsUrl, resolveAllowedRedirectTarget } from './url-authority';
 import { truncateUtf8, utf8ByteLength } from './utf8-utils';
 
 const MAX_CACHE_FILENAME_BYTES = 255;
@@ -17,7 +17,7 @@ const MAX_CACHE_FILENAME_BYTES = 255;
 /** Default cap for one materialized remote file: 25 MiB. */
 export const SHARE_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
 
-/** Redirect hops an allowlisted download follows before it is blocked. */
+/** Redirect hops a download follows before it is blocked. */
 const SHARE_MAX_REDIRECTS = 5;
 
 /**
@@ -163,8 +163,7 @@ function capWrites(sink: WritableStream<Uint8Array>, maxBytes: number): Writable
 }
 
 /**
- * Fetch `url`, following redirects only when an allowlist is present and each
- * hop stays allowed. A disallowed target or excessive redirect chain cancels
+ * Fetch `url`, following a redirect only while each hop stays allowed. A disallowed target or excessive redirect chain cancels
  * the response body and rejects as `download-url-blocked`.
  */
 async function fetchAllowedResponse({
@@ -175,16 +174,10 @@ async function fetchAllowedResponse({
 }: {
   url: string;
   init: RequestInit;
-  isAllowedUrl: ((url: string) => boolean) | undefined;
+  isAllowedUrl: (url: string) => boolean;
   hop?: number;
 }): Promise<Response> {
-  const response = await fetch(
-    url,
-    isAllowedUrl === undefined ? init : { ...init, redirect: 'manual' }
-  );
-  if (isAllowedUrl === undefined) {
-    return response;
-  }
+  const response = await fetch(url, { ...init, redirect: 'manual' });
   const isRedirect =
     response.status === 301 ||
     response.status === 302 ||
@@ -229,7 +222,7 @@ async function fetchIntoFile({
   target: File;
   signal: AbortSignal;
   maxBytes: number | null;
-  isAllowedUrl?: (url: string) => boolean;
+  isAllowedUrl: (url: string) => boolean;
 }): Promise<void> {
   const response = await fetchAllowedResponse({ url, init: { signal }, isAllowedUrl });
   if (!response.ok) {
@@ -283,13 +276,18 @@ function classifyDownloadError(error: unknown): ShareRemoteFileError {
   return new ShareRemoteFileError('download-network', { cause: error });
 }
 
+/**
+ * Download `url` into the cache. A caller that knows its origin passes
+ * `isAllowedUrl`; every other download is held to public HTTPS hosts. The
+ * check covers the first URL and every redirect hop.
+ */
 export async function downloadRemoteFile({
   url,
   cacheDirectoryName,
   cacheFilename,
   deadlineMs = SHARE_DOWNLOAD_DEADLINE_MS,
   maxBytes = SHARE_DOWNLOAD_MAX_BYTES,
-  isAllowedUrl,
+  isAllowedUrl = isPublicHttpsUrl,
   signal,
 }: {
   url: string;
@@ -300,7 +298,7 @@ export async function downloadRemoteFile({
   isAllowedUrl?: (url: string) => boolean;
   signal?: AbortSignal;
 }): Promise<MaterializedRemoteFile> {
-  if (isAllowedUrl !== undefined && !isAllowedUrl(url)) {
+  if (!isAllowedUrl(url)) {
     throw new ShareRemoteFileError('download-url-blocked');
   }
   const directory = new Directory(Paths.cache, cacheDirectoryName);
@@ -354,6 +352,10 @@ export async function downloadRemoteFile({
 
   try {
     await attempt.move(destination, { overwrite: true });
+    // Re-key the attempt's entry: it names a file that no longer exists, and
+    // the copy a caller previews without sharing needs one of its own to be
+    // reaped without leaving a dead `.part-` entry behind.
+    replaceTempFile(attempt.uri, destination.uri);
   } catch (error) {
     // Local work, not the transport: the fetched bytes are useless if they
     // cannot be placed, and the destination keeps whatever it held.

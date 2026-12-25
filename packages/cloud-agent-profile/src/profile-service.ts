@@ -20,6 +20,7 @@ import type {
   ProfileTransaction,
   ProfileOwner,
   ProfileMetadata,
+  ProfileOverview,
   ProfileSummary,
   ProfileResponse,
 } from './types';
@@ -159,6 +160,10 @@ function countForProfile(table: PgTable, profileId: AnyPgColumn) {
   return sql<number>`(select count(*)::int from ${table} where ${table}.${sql.identifier(profileId.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
 }
 
+const lastUsedAtForProfile = sql<
+  string | Date | null
+>`(select max(coalesce(${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.last_activity_at.name)}, ${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.created_at.name)})) from ${cli_sessions_v2} where ${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.profile_id.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
+
 /** The metadata and collection counts a list row and the Overview screen render. */
 const profileSummarySelection = {
   id: agent_environment_profiles.id,
@@ -232,6 +237,21 @@ function toProfileSummary(profile: ProfileSummaryRow): ProfileSummary {
   };
 }
 
+const profileOverviewSelection = {
+  ...profileSummarySelection,
+  lastUsedAt: lastUsedAtForProfile,
+};
+
+type ProfileOverviewRow = ProfileSummaryRow & { lastUsedAt: string | Date | null };
+
+/** Map one overview row, folding usage metadata into the single query result. */
+function toProfileOverview(profile: ProfileOverviewRow): ProfileOverview {
+  return {
+    ...toProfileSummary(profile),
+    lastUsedAt: profile.lastUsedAt ? new Date(profile.lastUsedAt).toISOString() : null,
+  };
+}
+
 /**
  * List an owner's profile metadata without counting child collections.
  *
@@ -282,9 +302,9 @@ export async function getProfileOverview(
   db: WorkerDb,
   profileId: string,
   owner: ProfileOwner
-): Promise<ProfileSummary> {
+): Promise<ProfileOverview> {
   const [profile] = await db
-    .select(profileSummarySelection)
+    .select(profileOverviewSelection)
     .from(agent_environment_profiles)
     .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
     .limit(1);
@@ -296,7 +316,7 @@ export async function getProfileOverview(
     });
   }
 
-  return toProfileSummary(profile);
+  return toProfileOverview(profile);
 }
 
 /**

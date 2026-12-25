@@ -15,7 +15,6 @@ import {
   UtsNativeEmailStartRequestSchema,
   UtsNativeTokenRequestSchema,
   audienceOfScope,
-  utsScopeEntry,
   type UtsNativeSignInError,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -385,18 +384,14 @@ export function scopeRefusal(
   if (accountOnlyRefusal(scopes, orgId, deps.scopes) !== null) {
     return refusal('invalid_scope', 'an account-only scope cannot be bound to an organization');
   }
-  // A personal-only scope cannot be minted for an organization. Refusing here keeps the
-  // native sign-in from storing a code that the token exchange must then discard.
-  if (orgId !== null && orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
+  // A personal-only scope cannot be minted for an organization, and an organization scope needs
+  // one. Refusing here keeps the native sign-in from storing a code the exchange must discard.
+  if (orgId === null) {
+    if (orgScopeRefusal(scopes, null, undefined, deps.scopes) !== null) {
+      return refusal('invalid_scope', 'a requested scope needs an organization');
+    }
+  } else if (orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
     return refusal('invalid_scope', 'a requested scope is personal only');
-  }
-  if (
-    scopes.some(scope => {
-      const entry = utsScopeEntry(scope);
-      return entry?.requiresOrgClaim === true && orgId === null;
-    })
-  ) {
-    return refusal('invalid_scope', 'a requested scope needs an organization');
   }
   let audiences: string[];
   if (body.resource !== undefined && body.resource.length > 0) {
@@ -513,8 +508,9 @@ async function settledCode(
           : 'the account cannot authorize this sign-in'
       );
     }
-  } catch {
+  } catch (error) {
     // The proof is already spent by the settlement above; a retried request cannot issue a code.
+    classifyFailure(error, 'native_sign_in');
     return refusal(
       'invalid_grant',
       'the sign-in was completed but its authorization code could not be issued; sign in again'
@@ -629,19 +625,16 @@ async function emailChallenge(deps: NativeSignInDeps): Promise<Response> {
 /** The passkey sign-in options the app's authenticator answers (the pages' own ceremony store). */
 async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   try {
-    const started = await deps.signIn(store =>
+    const options = await deps.signIn(store =>
       passkeySignInOptions(
         { config: deps.config, signIn: deps.signIn, methods: deps.methods },
         store
       )
     );
-    if (started.outcome !== 'options') {
-      return refusal('method_unavailable', 'a passkey sign-in cannot start here');
-    }
     return jsonResponse(
       {
         method: 'passkey',
-        options: started.options,
+        options,
         expires_in: UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
       },
       200

@@ -8,8 +8,9 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/opt/node/bin/node --max-old-space-size=160 /opt/github-app-relay/server.mjs
-Environment=RELAY_PUBLIC_URL=https://github-app-relay.kiloapps.io
-Environment=RELAY_PORT=8080
+Environment=RELAY_PUBLIC_URL={$RELAY_PUBLIC_URL}
+Environment=RELAY_LOOPBACK_HOST={$RELAY_LOOPBACK_HOST}
+Environment=RELAY_PORT={$RELAY_PORT}
 Environment=NODE_ENV=production
 Restart=always
 RestartSec=2

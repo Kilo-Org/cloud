@@ -113,6 +113,15 @@ vi.mock('@/components/agents/repo-selector', () => ({ RepoSelector: 'RepoSelecto
 vi.mock('@/lib/use-new-session-repos', () => ({
   useNewSessionRepos: () => ({ repositories: [], recents: [], groups: [] }),
 }));
+vi.mock('@/lib/hooks/use-organizations-list', () => ({
+  useOrganizationsList: () => ({
+    data: [{ organizationId: 'test-organization', organizationName: 'Test Organization' }],
+    isError: false,
+    isFetching: false,
+    isFetchedAfterMount: true,
+    refetch: vi.fn(),
+  }),
+}));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ models: [], isLoading: false }),
 }));
@@ -161,6 +170,7 @@ export const list: TodoList = {
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-01T00:00:00.000Z',
   openCount: 0,
+  totalCount: 0,
 };
 
 type HeaderProps = { onDone: () => void; disabled?: boolean; doneDisabled?: boolean };

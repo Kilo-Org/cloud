@@ -1171,6 +1171,43 @@ describe('fetchSessionDiff', () => {
     );
     expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
   });
+
+  it('returns missing for a permanently missing diff and null for a plain 404', async () => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    mockFetch
+      .mockResolvedValueOnce(
+        Response.json({ success: false, error: 'session_diff_missing' }, { status: 404 })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+      );
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toEqual({
+      kind: 'missing',
+    });
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toBeNull();
+  });
+
+  it('propagates ServiceFetchTimeoutError when reading a 404 body stalls', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetch.mockReset();
+      mockCaptureException.mockReset();
+      const stalledStream = new ReadableStream({
+        start() {},
+      });
+      mockFetch.mockResolvedValueOnce(new Response(stalledStream, { status: 404 }));
+
+      const pending = fetchSessionDiff('ses_abc123', { token: 'uts-token' }).catch(
+        (error: unknown) => error
+      );
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      await expect(pending).resolves.toBeInstanceOf(ServiceFetchTimeoutError);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('fetchSharedSession', () => {
@@ -1383,6 +1420,72 @@ describe('fetchSessionMessagesPage', () => {
       `https://ingest.test.example.com/api/session/${validSessionId}/messages?limit=50`
     );
     expect(init.headers.Authorization).toBe('Bearer mock-jwt-token');
+  });
+
+  it('returns a page whose assistant error names are ContentFilterError or not yet listed', async () => {
+    const assistantMessage = (id: string, error: unknown) => ({
+      info: {
+        id,
+        sessionID: validSessionId,
+        role: 'assistant',
+        time: { created: 1761000000100, completed: 1761000000200 },
+        parentID: 'msg_user_01',
+        modelID: 'claude',
+        providerID: 'anthropic',
+        mode: 'code',
+        agent: 'build',
+        path: { cwd: '/', root: '/' },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        error,
+      },
+      parts: [],
+    });
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          success: true,
+          kiloSessionId: validSessionId,
+          history: {
+            messages: [
+              assistantMessage('msg_asst_01', {
+                name: 'ContentFilterError',
+                data: { message: 'blocked by policy' },
+              }),
+              assistantMessage('msg_asst_02', {
+                name: 'FutureQuotaError',
+                data: { message: 'quota hit' },
+              }),
+            ],
+            nextCursor: null,
+            omittedItemCount: 0,
+          },
+        }),
+    });
+
+    const result = await fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 });
+
+    expect(result?.history).toMatchObject({
+      messages: [
+        {
+          info: {
+            error: { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+          },
+        },
+        {
+          info: {
+            error: {
+              name: 'UnknownError',
+              data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+            },
+          },
+        },
+      ],
+      omittedItemCount: 0,
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('forwards a continuation cursor in the query string', async () => {

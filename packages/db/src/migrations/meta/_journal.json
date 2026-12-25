@@ -3935,6 +3935,62 @@
       "when": 1798083062409,
       "tag": "0561_drop_uts_web_authority_sender_fences",
       "breakpoints": true
+    },
+    {
+      "idx": 562,
+      "version": "7",
+      "when": 1798126205006,
+      "tag": "0562_usage_v2_organization_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 563,
+      "version": "7",
+      "when": 1798135665047,
+      "tag": "0563_security_findings_fixed_at_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 564,
+      "version": "7",
+      "when": 1798140323417,
+      "tag": "0564_bot_requests_created_by_created_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 565,
+      "version": "7",
+      "when": 1798141000000,
+      "tag": "0565_org_mcp_connect_events_connection_list_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 566,
+      "version": "7",
+      "when": 1798150000000,
+      "tag": "0566_grant_session_sync_reader_service_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 567,
+      "version": "7",
+      "when": 1798155000000,
+      "tag": "0567_demote_invalid_personal_github_workflow_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 568,
+      "version": "7",
+      "when": 1798160000000,
+      "tag": "0568_cloud_agent_code_reviews_owner_created_at_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 569,
+      "version": "7",
+      "when": 1798210369270,
+      "tag": "0569_polite_gambit",
+      "breakpoints": true
     }
   ]
 }

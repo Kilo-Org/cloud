@@ -1323,6 +1323,7 @@
       "replied": "Reply sent",
       "empty": "Add an answer, then send.",
       "failed": "Couldn't answer. Tap again to retry.",
+      "locked": "Open Kilo to unlock and answer.",
       "unavailable": "This request is no longer waiting."
     }
   },
@@ -3155,6 +3156,11 @@
       "removeComment": "Remove comment",
       "reviewTitle": "Review ({{count}})",
       "reviewHint": "Sent to the agent as one message.",
+      "commentVerifying": "Checking this comment against the latest diff…",
+      "commentUnapplied": "This comment no longer matches the latest diff. Remove it or update it before sending.",
+      "commentUnverified": "Couldn't check this comment against the latest diff.",
+      "commentsNotApplied": "Remove or update comments that no longer match the latest diff before sending.",
+      "commentsUnverified": "Couldn't check all comments against the latest diff. Retry before sending.",
       "sendReview": "Send review",
       "reviewSent": "Review sent to the agent.",
       "discardReviewTitle": "Discard this review?",
@@ -3370,6 +3376,7 @@
       "scheduledChangeSummary": "{{plan}} on {{date}}"
     },
     "title": "Kilo Pass",
+    "shareReferral": "Share referral",
     "unavailable": "Couldn't load Kilo Pass.",
     "couldNotLoad": "Kilo Pass could not be loaded. Try again.",
     "retryLoading": "Retry loading Kilo Pass",
@@ -5354,6 +5361,7 @@
       "outputLimit": "The command produced more output than the app can hold. Redirect it to a file or narrow it",
       "bindTaken": "That address is already forwarded by another forward on this host.",
       "invalidPort": "Use a port from 1 to 65535",
+      "invalidCharacters": "This field contains characters that cannot be used.",
       "jumpCycle": "That host already jumps through this one."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Upload",
       "fromFiles": "Choose files",
       "fromPhotos": "Choose photos",
+      "invalidFileName": "Invalid file name.",
       "pickFailed": "The picker could not be opened.",
       "share": "Share file",
       "shareFailed": "The file could not be shared.",

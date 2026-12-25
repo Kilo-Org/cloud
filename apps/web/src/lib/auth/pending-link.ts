@@ -1,5 +1,5 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { cookies } from 'next/headers';
 import * as z from 'zod';
 import { and, eq, getTableColumns, isNull, sql } from 'drizzle-orm';
@@ -27,6 +27,8 @@ import {
   settleExpiredUtsAuthHandoffs,
 } from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
+import { createSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { PENDING_LINK_FAILURES, type PendingLinkFailureReason } from '@kilocode/app-shared/auth';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
@@ -80,6 +82,11 @@ function parseSecret(secret: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+/** Rows one expired pending-link delete statement removes at most. */
+export const PENDING_AUTH_LINK_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one expired-pending-link cleanup run issues at most. */
+export const PENDING_AUTH_LINK_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Deletes the rows no sign-in can use again: ones that lapsed more than a day
  * ago, so a completion in flight is never cut short.
@@ -90,9 +97,22 @@ function parseSecret(secret: unknown): string | null {
  * creation that only needed its own insert.
  */
 export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
-  const result = await db
-    .delete(pending_auth_links)
-    .where(sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`);
+  let deleted = 0;
+  for (let batch = 0; batch < PENDING_AUTH_LINK_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${pending_auth_links}
+      WHERE id = ANY (ARRAY(
+        SELECT id FROM ${pending_auth_links}
+        WHERE expires_at < NOW() - INTERVAL '1 day'
+        ORDER BY expires_at ASC
+        LIMIT ${PENDING_AUTH_LINK_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < PENDING_AUTH_LINK_CLEANUP_BATCH_SIZE) break;
+  }
   await settleExpiredUtsAuthHandoffs();
   // Expiring a receipt removes its staged data, not the last unresolved mailbox fence.
   // Keep only the newest expired fence per linked method until a newer proof supersedes it.
@@ -119,7 +139,7 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
     ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
   `);
 
-  return result.rowCount ?? 0;
+  return deleted;
 }
 
 export async function createPendingLink(params: {
@@ -210,7 +230,16 @@ export async function getPendingLinkMethods(
   kiloUserId: string,
   pendingProvider: AuthProviderId
 ): Promise<AuthProviderId[]> {
-  const providers = await getUserAuthProviders(kiloUserId);
+  const passkeyQuery =
+    pendingProvider === 'passkey'
+      ? Promise.resolve(null)
+      : db
+          .select({ id: passkey_credentials.id })
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
+          .limit(1)
+          .then(([passkey]) => passkey ?? null);
+  const [providers, passkey] = await Promise.all([getUserAuthProviders(kiloUserId), passkeyQuery]);
   const methods = new Set<AuthProviderId>();
   for (const row of providers) {
     if (row.provider === 'workos') continue;
@@ -218,11 +247,6 @@ export async function getPendingLinkMethods(
     if (row.provider === pendingProvider) continue;
     methods.add(row.provider);
   }
-  const [passkey] = await db
-    .select({ id: passkey_credentials.id })
-    .from(passkey_credentials)
-    .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-    .limit(1);
   if (passkey && pendingProvider !== 'passkey') methods.add('passkey');
   return [...methods];
 }
@@ -241,7 +265,8 @@ export function pendingLinkIdentity(row: PendingAuthLink): CreateOrUpdateUserArg
 
 export async function summarizePendingLink(
   row: PendingAuthLink,
-  proven: boolean
+  proven: boolean,
+  sessionUser?: { google_user_email?: string | null } | null
 ): Promise<PendingLinkSummary> {
   const base: PendingLinkSummaryBase = {
     provider: row.provider,
@@ -256,43 +281,73 @@ export async function summarizePendingLink(
   if (!proven) {
     return { ...base, proven: false };
   }
-  const account = await findUserById(row.kilo_user_id);
+  const suppliedEmail = sessionUser?.google_user_email;
+  if (suppliedEmail) {
+    return {
+      ...base,
+      proven: true,
+      accountEmail: suppliedEmail,
+      methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
+    };
+  }
+  const [account, methods] = await Promise.all([
+    findUserById(row.kilo_user_id),
+    getPendingLinkMethods(row.kilo_user_id, row.provider),
+  ]);
   return {
     ...base,
     proven: true,
     accountEmail: account?.google_user_email ?? row.email,
-    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
+    methods,
   };
 }
 
-export async function setPendingLinkEmailChallenge(
-  secret: string,
-  challengeId: string
-): Promise<void> {
-  await db
-    .update(pending_auth_links)
-    .set({ email_code_challenge_id: challengeId })
-    .where(eq(pending_auth_links.secret_hash, hashPendingLinkSecret(secret)));
-}
+export type IssuePendingLinkEmailCodeResult =
+  | { status: 'issued'; code: string; challengeId: string }
+  | { status: 'expired' }
+  | { status: 'too_many_codes' };
 
 /**
- * Atomically spends one of this row's email-code sends. Returns false when
- * the row is gone, no longer live, or already at the send cap.
+ * Atomically claims one email-code send, records its challenge, and issues the
+ * account_link code in one transaction. Locking the pending row before touching
+ * magic_link_tokens matches account recovery's lock order, so concurrent
+ * issuance serializes and a failed code creation rolls the send count back.
  */
-export async function claimEmailCodeSend(secret: string): Promise<boolean> {
-  const [claimed] = await db
-    .update(pending_auth_links)
-    .set({ email_code_send_count: sql`${pending_auth_links.email_code_send_count} + 1` })
-    .where(
-      and(
-        eq(pending_auth_links.secret_hash, hashPendingLinkSecret(secret)),
-        isNull(pending_auth_links.consumed_at),
-        sql`${pending_auth_links.expires_at} > NOW()`,
-        sql`${pending_auth_links.email_code_send_count} < ${MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK}`
+export async function issuePendingLinkEmailCode(
+  secret: string,
+  email: string
+): Promise<IssuePendingLinkEmailCodeResult> {
+  const secretHash = hashPendingLinkSecret(secret);
+  const challengeId = randomUUID();
+  return db.transaction(async tx => {
+    const [claimed] = await tx
+      .update(pending_auth_links)
+      .set({
+        email_code_send_count: sql`${pending_auth_links.email_code_send_count} + 1`,
+        email_code_challenge_id: challengeId,
+      })
+      .where(
+        and(
+          eq(pending_auth_links.secret_hash, secretHash),
+          isNull(pending_auth_links.consumed_at),
+          sql`${pending_auth_links.expires_at} > NOW()`,
+          sql`${pending_auth_links.email_code_send_count} < ${MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK}`
+        )
       )
-    )
-    .returning({ id: pending_auth_links.id });
-  return Boolean(claimed);
+      .returning({ id: pending_auth_links.id });
+
+    if (!claimed) {
+      const live = await getLivePendingLinkByHash(secretHash, tx);
+      return live ? { status: 'too_many_codes' } : { status: 'expired' };
+    }
+
+    const { code } = await createSignInCode(email, {
+      purpose: MAGIC_LINK_TOKEN_PURPOSE.accountLink,
+      tx,
+      challengeId,
+    });
+    return { status: 'issued', code, challengeId };
+  });
 }
 
 /** Returns a claimed send whose email never went out. */

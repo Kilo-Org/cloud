@@ -663,6 +663,7 @@
       "replied": "Odpowiedź wysłana",
       "empty": "Wpisz odpowiedź i ją wyślij.",
       "failed": "Nie udało się odpowiedzieć. Dotknij ponownie, aby spróbować.",
+      "locked": "Otwórz Kilo, aby odblokować i odpowiedzieć.",
       "unavailable": "To żądanie już nie oczekuje."
     }
   },
@@ -2538,7 +2539,12 @@
       "discardReviewTitle": "Odrzucić tę recenzję?",
       "discardReviewMessage": "Twoje komentarze zostaną utracone.",
       "readOnlyReason": "Ta sesja nie ma Cloud Agent, więc komentarze do recenzji są wyłączone.",
-      "noAgentModelReason": "Ta sesja nie ma agenta ani modelu, które mogłyby odebrać recenzję."
+      "noAgentModelReason": "Ta sesja nie ma agenta ani modelu, które mogłyby odebrać recenzję.",
+      "commentVerifying": "Sprawdzanie tego komentarza względem najnowszego diffu…",
+      "commentUnapplied": "Ten komentarz nie pasuje już do najnowszego diffu. Usuń go lub zaktualizuj przed wysłaniem.",
+      "commentUnverified": "Nie udało się sprawdzić tego komentarza względem najnowszego diffu.",
+      "commentsNotApplied": "Usuń lub zaktualizuj komentarze, które nie pasują już do najnowszego diffu, przed wysłaniem.",
+      "commentsUnverified": "Nie udało się sprawdzić wszystkich komentarzy względem najnowszego diffu. Ponów próbę przed wysłaniem."
     },
     "autoApprove": {
       "title": "Automatyczne zatwierdzanie",
@@ -2805,7 +2811,8 @@
     "couldNotConnectToPlay": "Nie udało się połączyć z Google Play. Sprawdź połączenie i spróbuj ponownie.",
     "productsUnavailablePlay": "Produkty Google Play niedostępne",
     "purchaseDifferentAccountPlay": "Ten zakup w Google Play nie jest powiązany z Twoim kontem Kilo. Zaloguj się na konto Google użyte do zakupu, a następnie spróbuj ponownie.",
-    "purchaseMissingPurchaseToken": "Zakup w Google Play nie zawierał tokenu zakupu."
+    "purchaseMissingPurchaseToken": "Zakup w Google Play nie zawierał tokenu zakupu.",
+    "shareReferral": "Udostępnij polecenie"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5542,6 +5549,7 @@
       "outputLimit": "Polecenie wygenerowało więcej danych wyjściowych, niż aplikacja może pomieścić w pamięci. Przekieruj je do pliku lub zawęź zakres polecenia",
       "bindTaken": "Ten adres nasłuchu jest już zajęty przez inne przekierowanie na tym hoście.",
       "invalidPort": "Użyj portu od 1 do 65535",
+      "invalidCharacters": "To pole zawiera znaki, których nie można użyć.",
       "jumpCycle": "Ten host już łączy się przez tego hosta."
     },
     "import": {
@@ -5767,6 +5775,7 @@
       "upload": "Prześlij",
       "fromFiles": "Wybierz pliki",
       "fromPhotos": "Wybierz zdjęcia",
+      "invalidFileName": "Nieprawidłowa nazwa pliku.",
       "pickFailed": "Nie udało się otworzyć selektora.",
       "share": "Udostępnij plik",
       "shareFailed": "Nie udało się udostępnić pliku.",

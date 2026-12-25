@@ -4,12 +4,12 @@
     "sessionsEmpty": "Još nema nativnih sesija",
     "hosts": "Hostovi na mreži",
     "hostsEmpty": "Nema hostova na mreži",
-    "directory": "Radni direktorij",
+    "directory": "Direktorij za pokretanje",
     "createSession": "Stvori nativnu sesiju",
     "queueIfOffline": "Stavi upit u red čekanja ako host nije na mreži",
     "prompt": "Upit ili /command",
     "localClear": "Očisti lokalni prikaz",
-    "abort": "Prekini potez",
+    "abort": "Prekini izvođenje",
     "failed": "Nativna udaljena radnja nije uspjela",
     "creationUnknown": "Ishod stvaranja nije poznat. Osvježi sesije prije ponovnog pokušaja.",
     "commandFailed": "Naredba pokretača nije uspjela",
@@ -247,7 +247,7 @@
     "passkeyCancelled": "Prijava pristupnim ključem je otkazana. Pokušaj ponovno.",
     "passkeyNotFound": "Za ovaj uređaj nije spremljen nijedan pristupni ključ. Prijavi se umjesto toga Apple, Google ili svojim e-mailom.",
     "passkeyUnsupported": "Pristupni ključevi nisu dostupni na ovom uređaju. Prijavi se umjesto toga Apple, Google ili svojim e-mailom.",
-    "passkeyFailed": "Prijava pristupnim ključem nije uspjela. Pokušaj ponovno.",
+    "passkeyFailed": "Prijava tim pristupnim ključem nije uspjela. Umjesto toga prijavi se putem Applea, Googlea ili svoje e-pošte.",
     "couldNotCompleteSignIn": "Nije moguće dovršiti prijavu. Pokušaj ponovno.",
     "sessionEnded": "Tvoja je sesija završila. Prijavi se ponovno.",
     "signInCodeExpired": "Tvoj je kôd za prijavu istekao. Pokušaj ponovno.",
@@ -433,10 +433,10 @@
       "secretAccessKey": "Tajni pristupni ključ",
       "project": "Google Cloud projekt",
       "location": "Vertex lokacija",
-      "clientEmail": "E-adresa računa usluge",
-      "privateKey": "Privatni ključ računa usluge",
+      "clientEmail": "E-adresa servisnog računa",
+      "privateKey": "Privatni ključ servisnog računa",
       "privateKeyBlockRequired": "Zalijepi cijeli blok ključa, od retka BEGIN do retka END.",
-      "privateKeyEncrypted": "Ovaj je blok ključa zaštićen pristupnom frazom. Zalijepi ključ računa usluge bez pristupne fraze.",
+      "privateKeyEncrypted": "Ovaj je blok ključa zaštićen pristupnom frazom. Zalijepi ključ servisnog računa bez pristupne fraze.",
       "names": {
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se ChatGPT računom)",
@@ -607,7 +607,7 @@
     "fileNavigator": {
       "couldNotLoadFiles": "Nije moguće učitati datoteke.",
       "retryLoadingFiles": "Pokušaj ponovno učitati datoteke",
-      "filterPlaceholder": "Putanja datoteke",
+      "filterPlaceholder": "Filtriraj datoteke po putanji",
       "viewedCount": "pregledano {{viewed}} od {{total}}",
       "viewedCount_one": "pregledano {{viewed}} od {{total}}",
       "viewedCount_few": "pregledano {{viewed}} od {{total}}",
@@ -1040,7 +1040,7 @@
       "partialPostedFresh_few": "Broj objavljenih komentara: {{displayFreshCount}}. ",
       "partialPostedFresh_other": "Broj objavljenih komentara: {{displayFreshCount}}. ",
       "partialPostedStale": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
-      "partialPostedStale_one": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
+      "partialPostedStale_one": "{{displayStaleCount}} komentar odnosi se na stariju reviziju i ostao je na čekanju.",
       "partialPostedStale_few": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
       "partialPostedStale_other": "Komentari koji se odnose na stariju reviziju ostali su na čekanju: {{displayStaleCount}}.",
       "pendingComment_few": "komentara na čekanju",
@@ -1071,7 +1071,7 @@
       "file_one": "datoteka",
       "file": "datoteka",
       "file_other": "datoteka",
-      "commit_few": "potvrde izmjena",
+      "commit_few": "zapisa izmjena",
       "file_few": "datoteke",
       "openedAgo": "Otvoreno {{time}}",
       "updatedAgo": "Ažurirano {{time}}",
@@ -1128,7 +1128,7 @@
       "truncationBanner_few": "Prikazuje se prvih {{limit}} od {{total}} izmijenjenih datoteka zbog ograničenja GitHub API-ja."
     },
     "linkPasteClipboardEmpty": "Međuspremnik je prazan.",
-    "linkPasteDenied": "Pristanak za lijepljenje odbijen je. Dopustite lijepljenje i pokušajte ponovno.",
+    "linkPasteDenied": "Dopuštenje za lijepljenje je odbijeno. Dopusti lijepljenje i pokušaj ponovno.",
     "linkPasteNotAPullRequest": "Ovo nije poveznica na zahtjev za spajanje",
     "announce": {
       "commentPosted": "Komentar objavljen",
@@ -1207,7 +1207,7 @@
     "previewGenericDescription": "Obavijesti samo javljaju da se nešto dogodilo. Otvori Kilo za prikaz sadržaja.",
     "channel": {
       "agentProgress": "Napredak agenata",
-      "balance": "Upozorenja o stanju računa",
+      "balance": "Upozorenja o saldu",
       "security": "Sigurnosni nalazi",
       "spend": "Upozorenja o potrošnji",
       "followedSessions": "Praćene sesije"
@@ -1234,7 +1234,7 @@
       "emptyTitle": "Još nema obavijesti",
       "emptyCategoryTitle": "Nema obavijesti u ovoj kategoriji",
       "emptyBody": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
-      "emptyBody_one": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
+      "emptyBody_one": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dan.",
       "emptyBody_few": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
       "emptyBody_other": "Obavijesti koje ovaj račun prima pojavljuju se ovdje. Čuvaju se {{days}} dana.",
       "capped": "Prikazuju se najnovije obavijesti.",
@@ -1249,6 +1249,7 @@
       "replied": "Odgovor je poslan",
       "empty": "Napišite odgovor i zatim ga pošaljite.",
       "failed": "Nije uspjelo odgovoriti. Dodirnite ponovo da biste pokušali.",
+      "locked": "Otvori Kilo da otključaš i odgovoriš.",
       "unavailable": "Ovaj zahtjev više ne čeka."
     }
   },
@@ -1450,7 +1451,7 @@
       "instructionsPlaceholder": "Posebne upute za pregled…",
       "starting": "Pokretanje pregleda…",
       "start": "Pokreni pregled",
-      "startNotFound": "Nije moguće pročitati taj {{requestNoun}} iz {{provider}}. Provjeri URL i je li repozitorij dostupan.",
+      "startNotFound": "Nije moguće pročitati taj {{requestNoun}} s platforme {{provider}}. Provjeri URL i je li repozitorij dostupan.",
       "startRateLimited": "{{provider}} trenutačno ograničava zahtjeve. Pokušaj ponovno za nekoliko minuta.",
       "startNotAllowed": "Nemaš dozvolu za pokretanje pregleda za taj {{requestNoun}}. Provjeri svoje dozvole i plan svoje organizacije.",
       "startProviderNeedsAttention": "Ručni pregledi zahtijevaju standardnu vezu s {{provider}}om. Poveži je i pokušaj ponovno.",
@@ -1523,7 +1524,7 @@
       "nSelected": "{{displayCount}} odabrano",
       "nSelected_one": "{{displayCount}} odabrano",
       "nSelected_other": "{{displayCount}} odabrano",
-      "nSelected_few": "{{displayCount}} odabrano",
+      "nSelected_few": "{{displayCount}} odabrana",
       "proposedReviewMdGuidance": "Predložene smjernice za REVIEW.md"
     },
     "decision": {
@@ -2074,7 +2075,7 @@
       "syncNoRepositories": "Nijedan repozitorij nije u opsegu sinkronizacije. Odaberite repozitorije koje Sigurnosni agent nadzire, zatim ponovno sinkronizirajte.",
       "syncNoRepositoriesNoManage": "Nijedan repozitorij nije u opsegu sinkronizacije. Vlasnik organizacije, administrator ili upravitelj naplate mora povezati repozitorije prije nego što se sinkronizacija može izvršiti.",
       "syncIntegrationInactive": "Veza s GitHubom za Sigurnosni agent nije aktivna. Ponovno povežite Kilo GitHub App, zatim ponovno sinkronizirajte.",
-      "syncMissingPermission": "Kilo GitHub App ne može čitati vulnerability alerts. Dodijeli to dopuštenje u GitHubu, pa ponovno sinkroniziraj.",
+      "syncMissingPermission": "Kilo GitHub App ne može čitati upozorenja o ranjivostima. Dodijeli to dopuštenje u GitHubu, pa ponovno sinkroniziraj.",
       "configConflict": "Postavke Sigurnosnog agenta promijenjene su negdje drugdje. Pregledaj najnovije postavke i ponovno spremi."
     },
     "analysisState": {
@@ -2364,7 +2365,7 @@
       "branchLoading": "Učitavanje grana",
       "branchInactive": "Odaberi repozitorij da bi se učitale njegove grane.",
       "branchLoadError": "Nije moguće učitati grane",
-      "branchUnavailable": "Grene nisu dostupne za ovaj repozitorij. Provjeri svoj pristup kod pružatelja usluge, pa odaberi drugi repozitorij.",
+      "branchUnavailable": "Grane nisu dostupne za ovaj repozitorij. Provjeri svoj pristup kod pružatelja usluge, pa odaberi drugi repozitorij.",
       "branchEmpty": "Nema dostupnih grana",
       "branchListIncomplete": "Prikazane su samo neke grane. Ovaj repozitorij ima više grana nego što ih ova lista može uključiti.",
       "branchPlaceholder": "Odaberi granu",
@@ -2797,7 +2798,7 @@
     "permissionCard": {
       "title": "Potrebno dopuštenje",
       "allowQuestion": "Dopustiti {{permission}}?",
-      "subjectExternalDirectory": "vanjski direktorij",
+      "subjectExternalDirectory": "pristup vanjskom direktoriju",
       "subjectDoomLoop": "ponavljanje istog poziva alata",
       "subjectAgentManager": "upravljanje podagentima",
       "subjectSandboxEscalation": "izvršavanje naredbe izvan izoliranog okruženja",
@@ -2976,9 +2977,9 @@
       "discardAttachmentsTitle": "Odbaciti privitke?",
       "charactersRemaining": "Preostalo znakova: {{count}}",
       "insertNewline": "Umetni novi redak",
-      "charactersRemaining_one": "Preostalo znak: {{count}}",
+      "charactersRemaining_one": "Preostalo: {{count}} znak",
       "charactersRemaining_other": "Preostalo znakova: {{count}}",
-      "charactersRemaining_few": "Preostalo znaka: {{count}}"
+      "charactersRemaining_few": "Preostalo: {{count}} znaka"
     },
     "chatLink": {
       "linkCopied": "Poveznica kopirana",
@@ -3013,7 +3014,7 @@
       "exitSession": "Zatvori sesiju",
       "clearSession": "Završi ovu sesiju i započni novu",
       "compactDescription": "sažmi kontekst trenutačne sesije",
-      "goalDescription": "Nastavi raditi prema cilju sesije. /goal <objective> ili pause, resume, clear",
+      "goalDescription": "Nastavi raditi prema cilju sesije. /goal <objective> ili pause, resume, clear. Cilj može čekati zakazano buđenje, cron zadatak ili pozadinski proces: čekanje obustavlja cilj dok se ne aktivira, nakon čega se cilj sam nastavlja; /goal pause i /goal clear otkazuju njegove aktivne mjerače vremena. Ako je cilj čekati objavu, izgradnju ili CI zadatak, odmah zakaži to čekanje; nemoj prvo istraživati repozitorij.",
       "initDescription": "vođeno postavljanje AGENTS.md",
       "resumeClaudeDescription": "uvezi transkript sesije Claude Code",
       "resumeCodexDescription": "uvezi transkript sesije OpenAI Codex",
@@ -3091,8 +3092,13 @@
       "reviewSent": "Pregled je poslan agentu.",
       "discardReviewTitle": "Odbaciti ovaj pregled?",
       "discardReviewMessage": "Komentari će biti izgubljeni.",
-      "readOnlyReason": "Ova sesija nema Cloud Agent pa su komentari pregleda isključeni.",
-      "noAgentModelReason": "Ova sesija nema agenta i model koji bi primili pregled."
+      "readOnlyReason": "Ova sesija nema Cloud Agenta pa su komentari pregleda isključeni.",
+      "noAgentModelReason": "Ova sesija nema agenta ni modela koji bi primili pregled.",
+      "commentVerifying": "Provjerava se ovaj komentar u odnosu na najnoviji diff…",
+      "commentUnapplied": "Ovaj komentar više ne odgovara najnovijem diffu. Ukloni ga ili ažuriraj prije slanja.",
+      "commentUnverified": "Nije bilo moguće provjeriti ovaj komentar u odnosu na najnoviji diff.",
+      "commentsNotApplied": "Prije slanja ukloni ili ažuriraj komentare koji više ne odgovaraju najnovijem diffu.",
+      "commentsUnverified": "Nije bilo moguće provjeriti sve komentare u odnosu na najnoviji diff. Pokušaj ponovno prije slanja."
     },
     "autoApprove": {
       "title": "Automatsko odobravanje",
@@ -3249,7 +3255,7 @@
     "busy": "Glasovni unos je zauzet. Pokušaj ponovno.",
     "stopped": "Glasovni unos je zaustavljen. Dodirni mikrofon za ponovni pokušaj.",
     "unavailableDevice": "Glasovni unos nije dostupan na ovom uređaju.",
-    "unavailableLanguage": "Glasovni unos nije dostupan za jezik ovog uređaja.",
+    "unavailableLanguage": "Glasovni unos nije dostupan za jezik ovog uređaja. Instaliraj datoteke govora za izvanmrežni rad ili upotrijebi drugi jezik aplikacije.",
     "languageNotInstalledTitle": "Glasovni unos za {{language}} još nije spreman",
     "languageNotInstalledMessage": "Datoteke govora za izvanmrežni rad za {{language}} nisu instalirane, a transkribiranje putem interneta je isključeno. Preuzmi datoteke ili ponovno uključi transkribiranje putem interneta da bi mogao koristiti glasovni unos.",
     "downloadOfflineModel": "Preuzmi",
@@ -3356,7 +3362,8 @@
     "couldNotConnectToPlay": "Nije moguće povezati se s Google Playom. Provjerite svoju vezu i pokušajte ponovno.",
     "productsUnavailablePlay": "Google Play proizvodi nisu dostupni",
     "purchaseDifferentAccountPlay": "Ova kupnja na Google Playu nije povezana s vašim Kilo računom. Prijavite se na Google račun korišten za kupnju, a zatim pokušajte ponovno.",
-    "purchaseMissingPurchaseToken": "Kupnja na Google Playu nije uključivala token kupnje."
+    "purchaseMissingPurchaseToken": "Kupnja na Google Playu nije uključivala token kupnje.",
+    "shareReferral": "Podijeli preporuku"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3471,7 +3478,7 @@
         "memberChangeRole": "Uloga člana promijenjena",
         "memberAdminAdd": "Administrator dodan",
         "memberAutoJoin": "Član se automatski pridružio",
-        "ssoAutoProvision": "Korisnik osiguran putem SSO",
+        "ssoAutoProvision": "Korisnički račun stvoren putem SSO-a",
         "ssoSetDomain": "SSO domena dodana",
         "ssoRemoveDomain": "SSO domena uklonjena",
         "domainClaimCreate": "Zahtjev za domenu stvoren",
@@ -3717,7 +3724,7 @@
       "emailError": "Unesi valjanu adresu e-pošte.",
       "emailPlaceholder": "ime@tvrtka.com",
       "permissionDenied": "Nemaš dopuštenje za pozivanje članova.",
-      "roleMember": "Dodijeljena je uloga člana.",
+      "roleMember": "Uloga: Član",
       "sendInvite": "Pošalji pozivnicu",
       "title": "Pozovi člana",
       "alreadyInvited": "Taj je korisnik već pozvan ili je već član.",
@@ -3976,7 +3983,7 @@
     "title": "Pouzdani poslužitelji",
     "subtitle": "Poslužitelji čije se poveznice otvaraju bez potvrde",
     "emptyTitle": "Nema pouzdanih poslužitelja",
-    "emptyDescription": "Kad označiš poslužitelj pouzdanim, njegove se poveznice otvaraju bez ponovne potvrde.",
+    "emptyDescription": "Kad označiš poslužitelj pouzdanim, njegove se poveznice ili slike otvaraju bez ponovne potvrde.",
     "imagesSectionTitle": "Pouzdani poslužitelji za slike",
     "imagesSectionDescription": "Slike s ovih poslužitelja učitavaju se bez ponovnog pitanja.",
     "imagesSectionEmpty": "Nema pouzdanih poslužitelja za slike",
@@ -4099,7 +4106,7 @@
     "offlineFailure": "Ovaj model zahtijeva internetsku vezu. Povežite se i pokušajte ponovno ili prijeđite na model na ovom uređaju.",
     "connectionLost": "Veza s modelom je prekinuta. Provjeri vezu i pokušaj ponovno.",
     "empty": {
-      "title": "Započnite chat",
+      "title": "Započni razgovor",
       "description": "Pošaljite poruku za razgovor s modelom."
     },
     "list": {
@@ -4353,7 +4360,7 @@
       "loadingModel": "Učitavanje pojedinosti o modelu",
       "couldNotLoadModel": "Učitavanje ovog modela nije uspjelo",
       "noFiles": "Nema datoteka koje ova aplikacija može pokrenuti",
-      "noFilesDescription": "Ova aplikacija pokreće modele koji se sastoje od jedne GGUF datoteke.",
+      "noFilesDescription": "Ova aplikacija pokreće modele koji se sastoje od jedne cjelovite GGUF datoteke, a ovaj repozitorij ne nudi nijedan.",
       "tooLargeTitle": "Ovaj model možda neće raditi",
       "tooLargeMessage": "{{name}} vjerojatno treba više memorije nego što ovaj uređaj ima. Aplikacija se može zatvoriti dok model odgovara. Svejedno preuzeti?",
       "downloadAnyway": "Svejedno preuzmi"
@@ -4503,7 +4510,7 @@
     "deleteMessage": "Ovo trajno uklanja profil i njegove postavke. Ovo se ne može poništiti.",
     "deleteConfirm": "Obriši ovaj profil",
     "deleteFailed": "Nije moguće izbrisati profil",
-    "deleteBlocked": "Ovaj profil koristi okidač web-dojavnika. Najprije ga uklonite s tih okidača.",
+    "deleteBlocked": "Webhook okidač koristi ovaj profil. Najprije ga ukloni s tih okidača.",
     "deletedToast": "Profil \"{{name}}\" izbrisan",
     "variablesTitle": "Varijable okoline",
     "addVariable": "Dodaj varijablu",
@@ -4553,7 +4560,7 @@
     "skillSourceCustom": "Prilagođeno",
     "skillSourceMarketplace": "Trgovina",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Zalijepite SKILL.md i popunite njegovo ime; dodajte vještinu sa svog telefona bez povlačenja i ispuštanja.",
+    "skillsHint": "Zalijepi SKILL.md i naziv se sam popuni; dodaj vještinu s telefona bez povlačenja i ispuštanja.",
     "skillEditTitle": "Uredi vještinu",
     "skillEdit": "Uredi vještinu {{name}}",
     "skillDelete": "Obriši vještinu {{name}}",
@@ -4614,7 +4621,7 @@
       "urlRequired": "Unesite URL",
       "urlInvalid": "Unesite važeći URL",
       "urlTooLong": "URL može imati najviše 2048 znakova",
-      "jsonInvalid": "Unesite važeći JSON — objekt vrijednosti niza",
+      "jsonInvalid": "Unesi valjani JSON — objekt čije su vrijednosti znakovni nizovi",
       "jsonTooLarge": "Koristite najviše 50 unosa, ključevi do 128 i vrijednosti do 4096 znakova",
       "timeoutInvalid": "Istek mora biti cijeli broj milisekundi",
       "edit": "Uredi MCP poslužitelj {{name}}",
@@ -4697,7 +4704,7 @@
       "duplicateName": "Naredba s ovim imenom već postoji u ovom profilu"
     },
     "repoBindings": {
-      "title": "Zadani profili za Repos",
+      "title": "Zadani profili za repozitorije",
       "entryLabel": "Zadani profili",
       "add": "Dodaj zadano",
       "empty": "Nisu konfigurirane zadane postavke",
@@ -5198,7 +5205,7 @@
       "authHeaderLabel": "Naziv zaglavlja",
       "authSecretLabel": "Dijeljena tajna",
       "authSecretKeep": "Ostavite prazno da zadržite spremljenu tajnu.",
-      "authSecretSet": "Obavezno. Odaberite jaku slučajnu nizu.",
+      "authSecretSet": "Obavezno. Odaberi jak slučajni niz.",
       "authSecretCreator": "Upotrijebite najmanje 16 znakova kad se okidač pokreće kao njegov autor.",
       "autoCommit": "Potvrdi promjene kad se pokretanje završi",
       "condenseOnComplete": "Sažmi kontekst kad se pokretanje završi",
@@ -5290,7 +5297,7 @@
     "statusSaved": "Spremljeno",
     "statusFailed": "Spremanje nije uspjelo.",
     "inputTitle": "Ulazne zaštitne mjere",
-    "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata. Kada Enkrypt nije dostupan, zahtjevi se šalju bez skeniranja umjesto da budu odbijeni.",
+    "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata kao što su čitanje datoteka i izlaz naredbi. Kada Enkrypt nije dostupan, zahtjevi se šalju bez skeniranja umjesto da budu odbijeni.",
     "detectorsHint": "Blokiranje odbija označeni zahtjev. Samo evidentiranje ga bilježi bez odgađanja zahtjeva.",
     "blockingDelayNotice": "Enkrypt ima ograničenja brzine i kapaciteta, pa skeniranje uz blokiranje može odgoditi velike zahtjeve ili zahtjeve poslane u razdobljima velikog opterećenja.",
     "choiceLog": "Samo evidentiranje",
@@ -5350,7 +5357,7 @@
     "openrouter": "OpenRouter",
     "openrouterNote": "Zahtjevi kroz OpenRouter nisu vezani uz regiju.",
     "inferenceRegion": "Regija zaključivanja",
-    "inferenceRegionDescription": "Veže zahtjeve kroz Vercel AI Gateway za ovu regiju. Model koji tamo nije dostupan ne uspijeva.",
+    "inferenceRegionDescription": "Veže zahtjeve kroz Vercel AI Gateway za ovu regiju. Zahtjevi za model koji nije dostupan u toj regiji završavaju pogreškom.",
     "disableOpenrouterNote": "Ako onemogućite OpenRouter, također se blokiraju BYOK ključevi koji usmjeravaju zahtjeve kroz njega.",
     "emptyModelList": "Ostavite barem jedan model uključen. Ako odbijete sve modele, članovi neće imati što koristiti.",
     "catalogUnavailable": "Puni katalog modela nije se učitao, pa se prikazuju samo vaši spremljeni popisi. Pokušajte ponovno da biste učitali sve modele.",
@@ -5448,6 +5455,7 @@
       "outputLimit": "Naredba je proizvela više izlaznih podataka nego što aplikacija može pohraniti u memoriju. Preusmjerite izlaz u datoteku ili suzite opseg naredbe",
       "bindTaken": "Tu adresu već prosljeđuje drugo prosljeđivanje na ovom hostu.",
       "invalidPort": "Koristite port od 1 do 65535",
+      "invalidCharacters": "Ovo polje sadrži znakove koji se ne mogu koristiti.",
       "jumpCycle": "Taj host već ide preko ovog hosta."
     },
     "import": {
@@ -5600,15 +5608,15 @@
       "nothingNew": "Sve u ovoj sigurnosnoj kopiji već je na ovom uređaju."
     },
     "keyBar": {
-      "title": "Traka ključeva",
-      "subtitle": "Povucite ključ da ga premjestite ili ga isključite da biste ga sakrili.",
-      "editHint": "Dugo pritisnite za odabir i promjenu redoslijeda ključeva",
+      "title": "Traka tipki",
+      "subtitle": "Povuci tipku da je premjestiš ili je isključi da je sakriješ.",
+      "editHint": "Dugo pritisni za odabir i promjenu redoslijeda tipki",
       "restoreDefault": "Vrati zadano",
       "moveUp": "Pomakni {{label}} gore",
       "moveDown": "Pomakni {{label}} dolje",
       "show": "Prikaži {{label}}",
-      "keepOne": "Barem jedan ključ ostaje na traci.",
-      "loadFailed": "Traku ključeva nije bilo moguće učitati."
+      "keepOne": "Barem jedna tipka ostaje na traci.",
+      "loadFailed": "Traku tipki nije bilo moguće učitati."
     },
     "sandbox": {
       "title": "Terminal",
@@ -5673,6 +5681,7 @@
       "upload": "Prenesi",
       "fromFiles": "Odaberi datoteke",
       "fromPhotos": "Odaberi fotografije",
+      "invalidFileName": "Nevažeći naziv datoteke.",
       "pickFailed": "Birač nije bilo moguće otvoriti.",
       "share": "Podijeli datoteku",
       "shareFailed": "Datoteku nije bilo moguće podijeliti.",

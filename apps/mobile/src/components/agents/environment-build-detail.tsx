@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { randomUUID } from 'expo-crypto';
 import { toast } from 'sonner-native';
+import { z } from 'zod';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { Text } from '@/components/ui/text';
@@ -25,6 +26,30 @@ import {
 } from './environment-build-detail-parts';
 
 const BUILD_POLL_MS = 3_000;
+
+const batchStatusInputSchema = z.object({
+  environmentIds: z.array(z.string()),
+  organizationId: z.string().optional(),
+});
+
+type BatchStatusInput = z.infer<typeof batchStatusInputSchema>;
+
+const batchStatusWrappedInputSchema = z.object({ input: batchStatusInputSchema });
+
+/** The input of a `cloudEnvironments.buildStatuses` query key, whatever shape the key takes. */
+function batchInputFromQueryKey(queryKey: readonly unknown[]): BatchStatusInput | null {
+  for (const part of queryKey) {
+    const direct = batchStatusInputSchema.safeParse(part);
+    if (direct.success) {
+      return direct.data;
+    }
+    const wrapped = batchStatusWrappedInputSchema.safeParse(part);
+    if (wrapped.success) {
+      return wrapped.data.input;
+    }
+  }
+  return null;
+}
 
 /** A server rejection names itself; an empty one falls back to the action's copy. */
 function failureToast(message: string, fallback: string): string {
@@ -71,13 +96,36 @@ export function EnvironmentBuildDetail({
   const canManageQuery = useQuery(trpc.cloudAgentSettings.canManage.queryOptions(scope));
   const canManage = canManageQuery.data?.canManage ?? false;
   const buildId = status?.activeBuild?.buildId ?? status?.latestBuild?.buildId ?? null;
+  const invalidateBuildStatus = (variables: { environmentId: string; organizationId?: string }) => {
+    const mutationScope = variables.organizationId
+      ? { organizationId: variables.organizationId }
+      : {};
+    void queryClient.invalidateQueries({
+      queryKey: trpc.cloudEnvironments.buildStatus.queryKey({
+        environmentId: variables.environmentId,
+        ...mutationScope,
+      }),
+      exact: true,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.cloudEnvironments.buildStatuses.queryKey(),
+      predicate: query => {
+        const input = batchInputFromQueryKey(query.queryKey);
+        if (input === null) {
+          return false;
+        }
+        return (
+          input.organizationId === variables.organizationId &&
+          input.environmentIds.includes(variables.environmentId)
+        );
+      },
+    });
+  };
   const requestBuild = useMutation(
     trpc.cloudEnvironments.build.mutationOptions({
       onSuccess: (result, variables) => {
         requestIds.answered(variables.environmentId, variables.expectedRevision);
-        void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
-        });
+        invalidateBuildStatus(variables);
         if (result.status === 'accepted') {
           toast.success(t('agentChat.environment.buildStarted'));
         } else {
@@ -91,12 +139,18 @@ export function EnvironmentBuildDetail({
   );
   const cancelBuild = useMutation(
     trpc.cloudEnvironments.cancelBuild.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_result, variables) => {
+        const mutationScope = variables.organizationId
+          ? { organizationId: variables.organizationId }
+          : {};
+        invalidateBuildStatus(variables);
         void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
-        });
-        void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildLogs.queryKey(),
+          queryKey: trpc.cloudEnvironments.buildLogs.queryKey({
+            environmentId: variables.environmentId,
+            buildId: variables.buildId,
+            ...mutationScope,
+          }),
+          exact: true,
         });
         toast.success(t('agentChat.environment.buildCanceled'));
       },

@@ -101,4 +101,18 @@ describe('agent message queue', () => {
       })
     ).toBe('ignore');
   });
+
+  it('ignores a submit while the conversation is still hydrating', () => {
+    expect(
+      resolveSendAction({
+        hasModel: true,
+        hasTargetTab: true,
+        isCompacting: false,
+        isConversationHydrated: false,
+        isRunning: false,
+        isStoreLoaded: true,
+        text: 'go',
+      })
+    ).toBe('ignore');
+  });
 });

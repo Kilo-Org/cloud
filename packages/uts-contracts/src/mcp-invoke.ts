@@ -1,17 +1,26 @@
 import { z } from 'zod';
 
+// Kilo-admin procedures inside mixed namespaces, matched by exact name. The admin
+// edge network policy re-exports this list, so the MCP guard and edge policy share
+// one registry. `stepUp.getStatus` is deliberately not included: edge policy must
+// allow step-up bootstrap requests even though the MCP issuer guards them.
+export const ADMIN_ONLY_TRPC_PROCEDURES = [
+  'organizations.reviewAgent.triggerBitbucketCodeReview',
+  'organizations.seatPurchases',
+  'organizations.sso.addSsoDomain',
+  'organizations.sso.createConfig',
+  'organizations.sso.deleteConfig',
+  'organizations.sso.generateAdminPortalLink',
+  'organizations.sso.removeSsoDomain',
+  'organizations.updatePlan',
+  'organizations.updateSeatsRequired',
+  'test.adminHello',
+] as const;
+
 // Staff-guarded paths without an admin prefix. The Web router checks the guard middleware
 // independently; its catalog parity test also checks that the issuer refuses these paths.
 const GUARDED_MCP_TARGETS: Record<string, true> = {
-  'organizations.reviewAgent.triggerBitbucketCodeReview': true,
-  'organizations.seatPurchases': true,
-  'organizations.sso.addSsoDomain': true,
-  'organizations.sso.createConfig': true,
-  'organizations.sso.deleteConfig': true,
-  'organizations.sso.generateAdminPortalLink': true,
-  'organizations.sso.removeSsoDomain': true,
-  'organizations.updatePlan': true,
-  'organizations.updateSeatsRequired': true,
+  ...Object.fromEntries(ADMIN_ONLY_TRPC_PROCEDURES.map(name => [name, true] as const)),
   'stepUp.getStatus': true,
   // Credentials usable outside the delegated call, and account-wide credential changes.
   // Legacy/native callers keep their existing paths.
@@ -259,6 +268,11 @@ const RESOURCE_TARGETS: Record<string, true> = {
   'publicReports.getLeaderboardModelUsage': true,
   'publicReports.getLeaderboardProviderRace': true,
   'publicReports.listOssSponsors': true,
+  'marketplace.listAgents': true,
+  'marketplace.listMcps': true,
+  'marketplace.listModes': true,
+  'marketplace.listPlugins': true,
+  'marketplace.listSkills': true,
   'codeReviews.get': true,
   'codeReviews.getReviewStreamInfo': true,
   'codeReviews.getSessionMessages': true,

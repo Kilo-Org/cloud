@@ -162,8 +162,13 @@ export function end(): void {
   nativeModule?.end();
 }
 
+let widgetSnapshotWriteEpoch = 0;
+let lastWrittenWidgetSnapshot: GlanceableAgentsSnapshot | null = null;
+
 /** Persist before rendering; the native receiver owns the single future expiry. */
 export function setWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
+  widgetSnapshotWriteEpoch += 1;
+  lastWrittenWidgetSnapshot = snapshot;
   const expiresAt = Date.parse(snapshot.expiresAt);
   const needsExpiry =
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
@@ -171,6 +176,16 @@ export function setWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
     Number.isFinite(expiresAt) &&
     expiresAt > Date.now();
   nativeModule?.setWidgetSnapshot(JSON.stringify(snapshot), needsExpiry ? expiresAt : 0);
+}
+
+/** Monotonic write counter: every snapshot write invalidates cached widget props. */
+export function getWidgetSnapshotWriteEpoch(): number {
+  return widgetSnapshotWriteEpoch;
+}
+
+/** The snapshot most recently handed to native storage, by reference. */
+export function getLastWrittenWidgetSnapshot(): GlanceableAgentsSnapshot | null {
+  return lastWrittenWidgetSnapshot;
 }
 
 /** Native storage is authoritative even when an obsolete headless task was already queued. */

@@ -28,11 +28,38 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
+
+      - name: Check self-serve resource diff
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The second parent proves that this is the merge commit of the pull request, so HEAD^1 is
+          # the main commit it was merged into. The recorded base SHA can be older than that commit.
+          if [ "$(git rev-parse --verify "HEAD^2^{commit}")" != "$HEAD_SHA" ]; then
+            echo "::error::The checkout is not the merge commit of this pull request. Push a new commit, or close and reopen the pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          base_file="$RUNNER_TEMP/self-serve-base.tfvars.json"
+          if git cat-file -e "HEAD^1:infra/self-serve/resources.auto.tfvars.json" 2>/dev/null; then
+            git show "HEAD^1:infra/self-serve/resources.auto.tfvars.json" > "$base_file"
+          else
+            printf '{}\n' > "$base_file"
+          fi
+          echo '### Self-serve resources diff' >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          node infra/scripts/check-self-serve-diff.mjs "$base_file" infra/self-serve/resources.auto.tfvars.json 2>&1 | tee "$RUNNER_TEMP/self-serve-diff.txt"
+          status=${PIPESTATUS[0]}
+          set -e
+          sed 's/^/    /' "$RUNNER_TEMP/self-serve-diff.txt" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       - name: Install OpenTofu 1.9.1 (SHA256 verified)
         run: |
@@ -55,10 +82,23 @@ jobs:
       - name: Validate configuration (all roots)
         run: |
           set -euo pipefail
-          for dir in infra infra/gcp infra/vercel infra/supabase infra/github; do
+          for dir in infra infra/gcp infra/vercel infra/github infra/self-serve; do
             echo "=== Validating $dir ==="
             (cd "$dir" && tofu init -backend=false -input=false -lockfile=readonly && tofu validate)
           done
 
-      - name: Run plan-guard unit tests
-        run: node --test infra/scripts/check-plan-no-destroy.test.mjs
+      - name: Run plan-guard and plan-report unit tests
+        run: node --test infra/scripts/*.test.mjs
+
+      - name: Run credential-free self-serve plan test (mocked Cloudflare provider)
+        if: github.event_name == 'pull_request'
+        working-directory: infra/self-serve
+        run: |
+          set -euo pipefail
+          echo '### Self-serve mocked plan (tofu test)' >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          tofu test -verbose -no-color -var-file=resources.auto.tfvars.json 2>&1 | tee "$RUNNER_TEMP/self-serve-test.txt"
+          status=${PIPESTATUS[0]}
+          set -e
+          sed 's/^/    /' "$RUNNER_TEMP/self-serve-test.txt" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

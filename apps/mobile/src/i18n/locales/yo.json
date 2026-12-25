@@ -1199,6 +1199,7 @@
       "replied": "Ìfèsì ti ránṣẹ́",
       "empty": "Kọ ìdáhùn kí o sì ránṣẹ́.",
       "failed": "Kò lè fèsì. Tẹ lẹ́ẹ̀kansi láti gbìyànjú lẹ́ẹ̀kansi.",
+      "locked": "Ṣí Kilo láti ṣí títìpa kí o sì fèsì.",
       "unavailable": "Ìbéèrè yìí kì í retí mọ́."
     }
   },
@@ -2984,7 +2985,12 @@
       "discardReviewTitle": "Pa àyẹ̀wò yìí tì?",
       "discardReviewMessage": "Àwọn àsọyé rẹ yóò sọnù.",
       "readOnlyReason": "Ìjíròrò yìí kò ní Cloud Agent, nítorí náà àsọyé àyẹ̀wò kò ṣiṣẹ́.",
-      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò."
+      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò.",
+      "commentVerifying": "Ń ṣàyẹ̀wò ọ̀rọ̀ ìtọ́ni yìí pẹ̀lú ìyàtọ̀ tuntun…",
+      "commentUnapplied": "Ọ̀rọ̀ ìtọ́ni yìí kò bá ìyàtọ̀ tuntun mu mọ́. Yọ ọ́ kúrò tàbí ṣe ìmúdójú rẹ̀ kí o tó ránṣẹ́.",
+      "commentUnverified": "A kò lè ṣàyẹ̀wò ọ̀rọ̀ ìtọ́ni yìí pẹ̀lú ìyàtọ̀ tuntun.",
+      "commentsNotApplied": "Yọ àwọn ọ̀rọ̀ ìtọ́ni tí kò bá ìyàtọ̀ tuntun mu mọ́ kúrò tàbí ṣe ìmúdójú wọn kí o tó ránṣẹ́.",
+      "commentsUnverified": "A kò lè ṣàyẹ̀wò gbogbo àwọn ọ̀rọ̀ ìtọ́ni pẹ̀lú ìyàtọ̀ tuntun. Gbìyànjú lẹ́ẹ̀kan sí i kí o tó ránṣẹ́."
     },
     "autoApprove": {
       "title": "Ìfọwọ́sí aládàáṣiṣẹ́",
@@ -3242,7 +3248,8 @@
     "couldNotConnectToPlay": "A ko le sopọ si Google Play. Ṣayẹwo asopọ rẹ ki o gbiyanju lẹẹkansi.",
     "productsUnavailablePlay": "Awọn ọja Google Play ko si",
     "purchaseDifferentAccountPlay": "Rírà Google Play yìí kò ní ìsopọ̀ sí àkọọ́lẹ̀ Kilo rẹ. Wọlé sí Google àkọọ́lẹ̀ tí a lò fún rírà náà, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
-    "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token."
+    "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token.",
+    "shareReferral": "Pín ìtọ́ka"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5274,6 +5281,7 @@
       "outputLimit": "Àṣẹ náà ṣe àgbéjáde àbájáde tó pọ̀ ju ohun tí ìṣàfilọ́lẹ̀ náà lè gbà lọ. Darí àbájáde náà sínú fáìlì kan tàbí dín ìwọ̀n àṣẹ náà kù",
       "bindTaken": "A ti ń gbé àdírẹ́sì ìgbọ́ yẹn lọ síwájú nípasẹ̀ ìtẹ̀síwájú mìíràn lórí ẹ̀rọ yìí.",
       "invalidPort": "Lo port láti 1 sí 65535",
+      "invalidCharacters": "Pápá yìí ní àwọn lẹ́tà tí a kò lè lò.",
       "jumpCycle": "Sáfà yẹn ti ń fò nípasẹ̀ ẹyí."
     },
     "import": {
@@ -5499,6 +5507,7 @@
       "upload": "Gbé sókè",
       "fromFiles": "Yan àwọn fáìlì",
       "fromPhotos": "Yan àwọn fọ́tò",
+      "invalidFileName": "Orukọ fáìlì kò tọ́.",
       "pickFailed": "A kò lè ṣí olùyan náà.",
       "share": "Pín fáìlì",
       "shareFailed": "A kò lè pín fáìlì náà.",

@@ -22,6 +22,11 @@ import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
+import type * as OrganizationMemberSearch from '@/lib/organizations/organization-member-search';
+import {
+  findOrganizationMembers,
+  isDirectOrganizationMember,
+} from '@/lib/organizations/organization-member-search';
 import {
   verifyServiceToken,
   webStsDeployment,
@@ -47,11 +52,23 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   );
   return { ...actual, assertOrganizationSso: jest.fn(actual.assertOrganizationSso) };
 });
+jest.mock('@/lib/organizations/organization-member-search', () => {
+  const actual = jest.requireActual<typeof OrganizationMemberSearch>(
+    '@/lib/organizations/organization-member-search'
+  );
+  return {
+    ...actual,
+    findOrganizationMembers: jest.fn(actual.findOrganizationMembers),
+    isDirectOrganizationMember: jest.fn(actual.isDirectOrganizationMember),
+  };
+});
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockCaptureMessage = jest.mocked(captureMessage);
 const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
+const mockFindOrganizationMembers = jest.mocked(findOrganizationMembers);
+const mockIsDirectOrganizationMember = jest.mocked(isDirectOrganizationMember);
 
 /** The production Pages deployment. */
 const PAGES_PROD = 'pages';
@@ -427,6 +444,22 @@ describe('POST /api/pages-auth/organization-members', () => {
     );
   });
 
+  test('rethrows a rejected searcher domain lookup instead of allowing the search', async () => {
+    mockIsUserBlacklistedByDomain.mockRejectedValueOnce(new Error('domain lookup exploded'));
+
+    await expect(call(await searchBody())).rejects.toThrow('domain lookup exploded');
+  });
+
+  test('returns account_unavailable ahead of a concurrently rejecting member lookup', async () => {
+    mockIsUserBlacklistedByDomain.mockResolvedValueOnce(true);
+    mockFindOrganizationMembers.mockRejectedValueOnce(new Error('member lookup exploded'));
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'account_unavailable' });
+  });
+
   describe('organization SSO policy', () => {
     test('admits a UTS proof whose amr records SSO without an sso_org claim', async () => {
       const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
@@ -563,7 +596,7 @@ describe('POST /api/pages-auth/organization-members', () => {
       expect(admitted.status).toBe(200);
     });
 
-    test('refuses a non-member with not_a_member before reading SSO policy', async () => {
+    test('refuses a non-member with not_a_member even when concurrently reading its SSO policy refuses', async () => {
       const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
       const outsider = await insertTestUser({ google_user_name: 'Olivia Outsider' });
 
@@ -580,7 +613,57 @@ describe('POST /api/pages-auth/organization-members', () => {
 
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'not_a_member' });
-      expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+      expect(mockAssertOrganizationSso).toHaveBeenCalled();
+    });
+
+    test('refuses a non-member with not_a_member ahead of temporarily_unavailable SSO policy', async () => {
+      const outsider = await insertTestUser({ google_user_name: 'Tina Outsider' });
+      mockAssertOrganizationSso.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Organization SSO policy is unavailable',
+        })
+      );
+
+      const response = await call(
+        await searchBody({
+          searcher_id: outsider.id,
+          proof: await createPagesMemberSearchProof({
+            userId: outsider.id,
+            audience: PAGES_DEV,
+          }),
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'not_a_member' });
+    });
+
+    test('returns account_unavailable ahead of membership and SSO refusals', async () => {
+      const outsider = await insertTestUser({ google_user_name: 'Uma Outsider' });
+      mockIsUserBlacklistedByDomain.mockResolvedValueOnce(true);
+      mockAssertOrganizationSso.mockRejectedValueOnce(
+        new TRPCError({ code: 'FORBIDDEN', message: 'SSO required' })
+      );
+
+      const response = await call(
+        await searchBody({
+          searcher_id: outsider.id,
+          proof: await createPagesMemberSearchProof({
+            userId: outsider.id,
+            audience: PAGES_DEV,
+          }),
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'account_unavailable' });
+    });
+
+    test('rethrows an unexpected SSO policy error after higher-precedence checks pass', async () => {
+      mockAssertOrganizationSso.mockRejectedValueOnce(new Error('sso lookup exploded'));
+
+      await expect(call(await searchBody())).rejects.toThrow('sso lookup exploded');
     });
 
     test('admits a legacy proof in a non-SSO organization', async () => {
@@ -631,6 +714,36 @@ describe('POST /api/pages-auth/organization-members', () => {
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
     });
+  });
+
+  test('starts searcher, SSO, and member lookups concurrently and checks membership once', async () => {
+    const calls: string[] = [];
+    let ssoStarted = false;
+    let membersStarted = false;
+    mockAssertOrganizationSso.mockImplementationOnce(async () => {
+      ssoStarted = true;
+      calls.push('sso');
+    });
+    mockFindOrganizationMembers.mockImplementationOnce(async () => {
+      membersStarted = true;
+      calls.push('members');
+      return [];
+    });
+    mockIsUserBlacklistedByDomain.mockImplementationOnce(async () => {
+      expect(ssoStarted).toBe(true);
+      expect(membersStarted).toBe(true);
+      calls.push('blacklist');
+      return false;
+    });
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ members: [] });
+    expect(calls.slice(0, 2).sort()).toEqual(['members', 'sso']);
+    expect(calls).toContain('blacklist');
+    expect(mockFindOrganizationMembers).toHaveBeenCalledTimes(1);
+    expect(mockIsDirectOrganizationMember).not.toHaveBeenCalled();
   });
 
   test('counts per searcher on the deployment, then per deployment', async () => {

@@ -48,6 +48,8 @@ import { z } from 'zod';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
+import { toolPartInput } from './tool-part-input';
+
 const PATCH_FILE_CAP = 50;
 const PATCH_FILE_LINE_CAP = 500;
 const PATCH_TOTAL_LINE_CAP = 2000;
@@ -75,6 +77,74 @@ export type ToolPatchFile = {
 export type ToolPatchModel = { files: ToolPatchFile[]; truncated: boolean };
 
 /**
+ * Rows (file headers plus diff lines) `ToolPatchPreview` mounts in its first
+ * commit. A patch can retain up to `PATCH_TOTAL_LINE_CAP` rows across 50 files,
+ * and every `DiffLine` mounts native views and highlights its line on mount, so
+ * opening a large preview mounts only a screen-sized front first and appends
+ * the rest in bounded batches (see `ToolPatchPreview`).
+ */
+export const PATCH_FIRST_PAINT_ROWS = 60;
+
+/** Rows appended per bounded batch after the first paint. */
+export const PATCH_MOUNT_BATCH_ROWS = 60;
+
+/** One file section visible at the current mounted-row budget. */
+export type ToolPatchVisibleFile = {
+  file: ToolPatchFile;
+  fileIndex: number;
+  lines: readonly ParsedDiffLine[];
+};
+
+/** Total mount rows: one header per file plus every retained diff line. */
+export function countPatchRows(files: readonly ToolPatchFile[]): number {
+  let total = 0;
+  for (const file of files) {
+    total += 1 + file.lines.length;
+  }
+  return total;
+}
+
+/** The mount count after one more bounded batch, never past `totalRows`. */
+export function nextPatchRowMountCount(mountedRows: number, totalRows: number): number {
+  return Math.min(mountedRows + PATCH_MOUNT_BATCH_ROWS, totalRows);
+}
+
+/**
+ * Slice the model's files to the rows visible at `rowLimit`, preserving file
+ * and line order. A file's header takes one row and up to the remaining rows of
+ * its lines follow; later files are omitted until the budget grows. A file that
+ * fits wholly keeps its original `lines` array so its memoized section (and the
+ * memoized `DiffLine`s below it) keep their identities across batches.
+ */
+export function slicePatchFiles(
+  files: readonly ToolPatchFile[],
+  rowLimit: number
+): ToolPatchVisibleFile[] {
+  let remaining = Math.max(rowLimit, 0);
+  const visible: ToolPatchVisibleFile[] = [];
+  for (let fileIndex = 0; fileIndex < files.length && remaining > 0; fileIndex += 1) {
+    const file = files[fileIndex];
+    if (!file) {
+      break;
+    }
+    remaining -= 1;
+    const lines = file.lines;
+    if (lines.length <= remaining) {
+      visible.push({ file, fileIndex, lines });
+      remaining -= lines.length;
+    } else {
+      visible.push({
+        file,
+        fileIndex,
+        lines: remaining > 0 ? lines.slice(0, remaining) : [],
+      });
+      remaining = 0;
+    }
+  }
+  return visible;
+}
+
+/**
  * Header scan for the transcript row label. Requires the Begin/End envelope
  * (else `[]`), then lists every `*** <Op> File:` path inside the envelope in
  * order; headers outside the envelope are ignored. This is a label authority
@@ -82,38 +152,40 @@ export type ToolPatchModel = { files: ToolPatchFile[]; truncated: boolean };
  * and a corrupt chunk still names its files.
  */
 export function listPatchFilePaths(patchText: string): string[] {
-  const normalized = patchText.replaceAll('\r\n', '\n');
-  const lines = normalized.split('\n');
+  const paths: string[] = [];
+  let inEnvelope = false;
+  let pos = 0;
 
-  let beginIndex = -1;
-  let endIndex = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i]?.trim() === '*** Begin Patch') {
-      beginIndex = i;
-      break;
+  while (pos <= patchText.length) {
+    const markerIndex = patchText.indexOf('***', pos);
+    if (markerIndex === -1) {
+      return [];
     }
-  }
-  if (beginIndex !== -1) {
-    for (let i = beginIndex + 1; i < lines.length; i += 1) {
-      if (lines[i]?.trim() === '*** End Patch') {
-        endIndex = i;
-        break;
+
+    const lineStart = patchText.lastIndexOf('\n', markerIndex - 1) + 1;
+    const nextNewline = patchText.indexOf('\n', markerIndex);
+    const lineEnd = nextNewline === -1 ? patchText.length : nextNewline;
+    const line = patchText.slice(lineStart, lineEnd);
+    pos = nextNewline === -1 ? patchText.length + 1 : nextNewline + 1;
+
+    const marker = line.trim();
+    if (marker === '*** Begin Patch') {
+      inEnvelope = true;
+    } else if (inEnvelope) {
+      if (marker === '*** End Patch') {
+        return paths;
+      }
+
+      for (const match of line.matchAll(PATCH_FILE_HEADER_RE)) {
+        const path = match[1]?.trim() ?? '';
+        if (path) {
+          paths.push(path);
+        }
       }
     }
   }
-  if (beginIndex === -1 || endIndex === -1) {
-    return [];
-  }
 
-  const paths: string[] = [];
-  const envelope = lines.slice(beginIndex + 1, endIndex).join('\n');
-  for (const match of envelope.matchAll(PATCH_FILE_HEADER_RE)) {
-    const path = match[1]?.trim() ?? '';
-    if (path) {
-      paths.push(path);
-    }
-  }
-  return paths;
+  return [];
 }
 
 /**
@@ -125,7 +197,7 @@ export function buildToolPatchModel(part: ToolPart): ToolPatchModel | null {
   if (part.tool !== 'patch' && part.tool !== 'apply_patch') {
     return null;
   }
-  const patchText = optionalStringSchema.safeParse(part.state.input.patchText).data ?? '';
+  const patchText = optionalStringSchema.safeParse(toolPartInput(part).patchText).data ?? '';
   if (!patchText) {
     return null;
   }

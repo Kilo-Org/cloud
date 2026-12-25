@@ -16,10 +16,15 @@ import {
 import type { KiloGatewayToolDefinition } from './kilo-api-client';
 
 /*
- * The model-facing browser tool set: the vendored Playwright MCP contract,
- * emitted in upstream order under the `kilo_` name prefix. Safe mode exposes
- * only the entries the upstream server marks read-only; danger mode exposes
- * every entry. No other browser definition is ever returned.
+ * The model-facing browser tool set: entries in upstream order under the
+ * `kilo_` name prefix. Safe mode exposes only the entries the upstream server
+ * marks read-only; danger mode exposes every entry. No other browser definition
+ * is ever returned.
+ *
+ * Descriptions and input schemas come from `publishedBrowserToolDescription`
+ * and `publishedBrowserToolInputSchema`, which correct `browser_webmcp_list`
+ * wording and narrow `browser_drop` and `browser_webmcp_call` against the rules
+ * their handlers enforce; the vendored contract file itself stays verbatim.
  *
  * Some upstream descriptions name sibling tools by their bare `browser_*`
  * names ("use browser_snapshot for actions"). Those names are never exposed, so
@@ -47,9 +52,9 @@ const prefixToolNameReferences = (text: string): string =>
   text.replace(BROWSER_TOOL_NAME_REFERENCE, match => toKiloBrowserToolName(match));
 
 /*
- * Rewrite every `description` string in the emitted JSON schema — property,
- * nested item and nested property descriptions included — and leave the schema
- * structure, types and constraints exactly as vendored.
+ * Rewrite every `description` string in the published input schema — property,
+ * nested item and nested property descriptions included — and leave that
+ * schema's structure, types and constraints unchanged.
  */
 // oxlint-disable-next-line anti-slop/no-unknown-returns -- mirrors the untyped JSON-schema value it walks
 const prefixDescriptionReferences = (value: unknown): unknown => {

@@ -95,6 +95,17 @@ describe('securityAuditLog shows an account its own log with staff actors masked
     expect(csv.data).not.toContain('"engineer@kilocode.ai"');
   });
 
+  it('never confirms a masked staff address through the actor filter', async () => {
+    const user = await insertUserWithEntries({ google_user_email: 'filter-viewer@example.test' });
+    const caller = await createSessionCallerForUser(user.id);
+    const resources = async (actorEmail: string) =>
+      (await caller.securityAuditLog.list({ actorEmail })).logs.map(log => log.resource_id);
+
+    expect(await resources(STAFF_ACTOR.actor_email)).toEqual([]);
+    expect(await resources(MASKED_ACTOR.actor_email)).toEqual(['staff-resource']);
+    expect(await resources(CUSTOMER_ACTOR.actor_email)).toEqual(['customer-resource']);
+  });
+
   it('masks staff actors for a staff bearer caller without running the guard', async () => {
     const admin = await insertUserWithEntries({
       google_user_email: 'administrator-bearer@example.test',

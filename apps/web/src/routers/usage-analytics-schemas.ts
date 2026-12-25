@@ -41,19 +41,27 @@ export type Granularity = z.infer<typeof GranularitySchema>;
 export const CostSourceSchema = z.enum(['cost', 'market']);
 export type CostSource = z.infer<typeof CostSourceSchema>;
 
-export const DimensionSchema = z.enum([
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'provider',
-  'project',
-  'autoModel',
-  'inferenceProvider',
-]);
+/** Published wherever a request can group by these dimensions; an enum value cannot carry `deprecated`. */
+export const PROVIDER_DIMENSION_DESCRIPTION =
+  '`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it.';
+
+export const DimensionSchema = z
+  .enum([
+    'feature',
+    'model',
+    'mode',
+    'user',
+    'provider',
+    'project',
+    'autoModel',
+    'inferenceProvider',
+  ])
+  .describe(PROVIDER_DIMENSION_DESCRIPTION);
 export type Dimension = z.infer<typeof DimensionSchema>;
 
-export const BreakdownDimensionSchema = z.enum([...DimensionSchema.options, 'organization']);
+export const BreakdownDimensionSchema = z
+  .enum([...DimensionSchema.options, 'organization'])
+  .describe(PROVIDER_DIMENSION_DESCRIPTION);
 export type BreakdownDimension = z.infer<typeof BreakdownDimensionSchema>;
 
 export const MetricSchema = z.enum([
@@ -81,6 +89,13 @@ const FilterValuesSchema = z
   .array(z.string().max(MAX_FILTER_VALUE_LENGTH))
   .max(MAX_FILTER_VALUES)
   .optional();
+
+/** Filters on the gateway that relayed a request, kept for released mobile apps and API clients. */
+const GatewayProviderFilterSchema = FilterValuesSchema.meta({
+  deprecated: true,
+  description:
+    'Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.',
+});
 
 /**
  * One organization id, canonical lowercase. Query and row keys come from the
@@ -113,7 +128,7 @@ const FiltersShape = {
   autoModels: FilterValuesSchema,
   modes: FilterValuesSchema,
   userIds: FilterValuesSchema,
-  providers: FilterValuesSchema,
+  providers: GatewayProviderFilterSchema,
   inferenceProviders: FilterValuesSchema,
   projects: FilterValuesSchema,
   /**
@@ -140,10 +155,35 @@ const FiltersShape = {
   excludedAutoModels: FilterValuesSchema,
   excludedModes: FilterValuesSchema,
   excludedUserIds: FilterValuesSchema,
-  excludedProviders: FilterValuesSchema,
+  excludedProviders: GatewayProviderFilterSchema,
   excludedInferenceProviders: FilterValuesSchema,
   excludedProjects: FilterValuesSchema,
 } as const;
+
+/**
+ * The include/exclude filter field names on `UsageAnalyticsFiltersSchema` for
+ * every router dimension. Readers and writers of usage filters derive their
+ * keys from this mapping so a new dimension cannot leave one surface behind.
+ */
+export const DIMENSION_FILTER_FIELDS = {
+  feature: { include: 'features', exclude: 'excludedFeatures' },
+  model: { include: 'models', exclude: 'excludedModels' },
+  autoModel: { include: 'autoModels', exclude: 'excludedAutoModels' },
+  mode: { include: 'modes', exclude: 'excludedModes' },
+  provider: { include: 'providers', exclude: 'excludedProviders' },
+  inferenceProvider: {
+    include: 'inferenceProviders',
+    exclude: 'excludedInferenceProviders',
+  },
+  project: { include: 'projects', exclude: 'excludedProjects' },
+  user: { include: 'userIds', exclude: 'excludedUserIds' },
+} as const satisfies Record<
+  Dimension,
+  {
+    include: keyof typeof FiltersShape;
+    exclude: keyof typeof FiltersShape;
+  }
+>;
 
 /** Half-open window refinement shared by every filters-derived input. */
 export const refineUsageWindow = <T extends z.ZodType<{ startDate: string; endDate: string }>>(
@@ -201,10 +241,32 @@ export const SummaryOutputSchema = z.object({
 });
 export type SummaryOutput = z.infer<typeof SummaryOutputSchema>;
 
-export const TimeseriesInputSchema = UsageAnalyticsFiltersSchema.extend({
-  metric: MetricSchema,
-  splitBy: DimensionSchema.optional(),
-});
+/** Longest window per granularity. Buckets grow with the span, so finer ones get shorter windows. */
+const MAX_TIMESERIES_SPAN_DAYS: Record<Granularity, number> = {
+  hour: 93,
+  day: 3 * 366,
+  week: 10 * 366,
+  month: 10 * 366,
+};
+
+export const refineTimeseriesSpan = <
+  T extends z.ZodType<{ startDate: string; endDate: string; granularity: Granularity }>,
+>(
+  schema: T
+) =>
+  schema.refine(
+    input =>
+      Date.parse(input.endDate) - Date.parse(input.startDate) <=
+      MAX_TIMESERIES_SPAN_DAYS[input.granularity] * 86_400_000,
+    { message: 'Date range is too long for this granularity', path: ['endDate'] }
+  );
+
+export const TimeseriesInputSchema = refineTimeseriesSpan(
+  UsageAnalyticsFiltersSchema.extend({
+    metric: MetricSchema,
+    splitBy: DimensionSchema.optional(),
+  })
+);
 
 const TimeseriesPointSchema = z.object({
   datetime: z.string(),

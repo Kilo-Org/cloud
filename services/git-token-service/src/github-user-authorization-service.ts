@@ -15,12 +15,20 @@ import {
 import { and, eq, exists, getTableColumns, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { buildGitHubRepositoryApiUrl, resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 import {
+  claimRefreshLease,
+  newGitHubDisconnectReservationId,
+  releaseRefreshLease,
+} from './lib/oauth-refresh-lease.js';
+import {
+  GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
   GitHubAppCredentialLifecycle,
   CredentialSelectionError,
   GitHubCredentialTemporaryError,
   type AuthorizationRow,
+  type GitHubAppCredentials,
   type GitHubUserAuthorizationEnv,
 } from './github-app-credential-lifecycle.js';
 import {
@@ -105,7 +113,6 @@ export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
-const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS = 60_000;
 const RepositoryAccessSchema = z.object({
@@ -298,9 +305,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       // empty override counts as unset — `.dev.vars.example` ships
       // `GITHUB_API_BASE_URL=`, and `??` would keep it, making the probe target
       // a relative URL.
-      const apiBaseUrl = (
-        this.env.GITHUB_API_BASE_URL?.trim() || DEFAULT_GITHUB_API_BASE_URL
-      ).replace(/\/+$/, '');
+      const apiBaseUrl = resolveGitHubApiBaseUrl(this.env.GITHUB_API_BASE_URL);
       const pushPermissionCache = this.repoPushPermissionCache();
       const pushPermissionCacheKey = JSON.stringify([
         apiBaseUrl,
@@ -315,7 +320,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (pushPermissionCache.get(pushPermissionCacheKey)) {
         probedRepository = pushPermissionCache.getRepository(pushPermissionCacheKey);
       } else {
-        const endpoint = `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+        const endpoint = buildGitHubRepositoryApiUrl(owner, repo, apiBaseUrl);
         let response: Response;
         try {
           response = await fetch(endpoint, {
@@ -760,15 +765,165 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     };
   }
 
+  private async deleteAuthorizationUnderLocks(
+    db: WorkerDb,
+    kiloUserId: string,
+    expected: GitHubIdentityPrecondition
+  ): Promise<void> {
+    await db.transaction(async tx => {
+      let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      if (!authorization) return;
+      await lockGitHubGrant(tx, authorization.github_user_id);
+      authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      if (!authorization) throw new GitHubIdentityConflictError();
+      await this.deleteCurrentAuthorization(tx, authorization);
+    });
+  }
+
+  private async releaseRevocationReservation(
+    db: WorkerDb,
+    authorizationId: string,
+    attemptId: string
+  ): Promise<void> {
+    await db.transaction(tx =>
+      releaseRefreshLease(tx, {
+        kind: 'user-github-app-token',
+        credentialId: authorizationId,
+        attemptId,
+      })
+    );
+  }
+
+  /**
+   * Commits a bounded reservation on the credential row before any provider
+   * revocation request. Competing identity writers reject while it is live, so
+   * a sign-in cannot commit a credential for a grant that is being revoked.
+   */
+  private async claimRevocationReservation(
+    db: WorkerDb,
+    kiloUserId: string,
+    expected: GitHubIdentityPrecondition
+  ): Promise<
+    | { status: 'claimed'; authorization: AuthorizationRow; attemptId: string }
+    | { status: 'deleted' }
+    | { status: 'busy' }
+  > {
+    const attemptId = newGitHubDisconnectReservationId();
+    return db.transaction(async tx => {
+      let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      if (!authorization) return { status: 'deleted' } as const;
+      await lockGitHubGrant(tx, authorization.github_user_id);
+      authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+      if (!authorization) throw new GitHubIdentityConflictError();
+      if (authorization.credential_source === 'provided_token' || authorization.revoked_at) {
+        await this.deleteCurrentAuthorization(tx, authorization);
+        return { status: 'deleted' } as const;
+      }
+      const claimed = await claimRefreshLease(tx, {
+        kind: 'user-github-app-token',
+        credentialId: authorization.id,
+        attemptId,
+        providerRequestBudgetMs: GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS,
+        commitWaitBudgetMs: GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
+      });
+      if (!claimed) return { status: 'busy' } as const;
+      return { status: 'claimed', authorization, attemptId } as const;
+    });
+  }
+
+  private async finalizeDisconnectRevocation(
+    db: WorkerDb,
+    kiloUserId: string,
+    reservation: { authorization: AuthorizationRow; attemptId: string }
+  ): Promise<'deleted' | 'conflict' | 'lease_lost'> {
+    const expected = {
+      authorizationId: reservation.authorization.id,
+      credentialVersion: reservation.authorization.credential_version,
+    };
+    const lease = {
+      kind: 'user-github-app-token' as const,
+      credentialId: reservation.authorization.id,
+      attemptId: reservation.attemptId,
+    };
+    return db.transaction(async tx => {
+      let authorization: AuthorizationRow | undefined;
+      try {
+        const initial = await lockGitHubIdentity(tx, kiloUserId, expected);
+        if (initial) {
+          await lockGitHubGrant(tx, initial.github_user_id);
+          authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
+        }
+      } catch (error) {
+        if (!(error instanceof GitHubIdentityConflictError)) throw error;
+        await releaseRefreshLease(tx, lease);
+        return 'conflict';
+      }
+      if (
+        !authorization ||
+        authorization.github_user_id !== reservation.authorization.github_user_id
+      ) {
+        await releaseRefreshLease(tx, lease);
+        return 'conflict';
+      }
+      const holdsLease = await releaseRefreshLease(tx, lease);
+      if (!holdsLease) return 'lease_lost';
+      await this.deleteCurrentAuthorization(tx, authorization);
+      return 'deleted';
+    });
+  }
+
+  private async revokeReservedAuthorization(
+    db: WorkerDb,
+    kiloUserId: string,
+    reservation: { authorization: AuthorizationRow; attemptId: string },
+    accessToken: string,
+    credentials: GitHubAppCredentials
+  ): Promise<'revoked' | 'token_invalid'> {
+    let result: 'revoked' | 'token_invalid';
+    try {
+      result = await this.revokeAuthorizationOnGitHub(accessToken, credentials);
+    } catch (error) {
+      await this.releaseRevocationReservation(
+        db,
+        reservation.authorization.id,
+        reservation.attemptId
+      ).catch(() => undefined);
+      throw error;
+    }
+    if (result !== 'revoked') {
+      await this.releaseRevocationReservation(
+        db,
+        reservation.authorization.id,
+        reservation.attemptId
+      );
+      return result;
+    }
+    let finalized: 'deleted' | 'conflict' | 'lease_lost';
+    try {
+      finalized = await this.finalizeDisconnectRevocation(db, kiloUserId, reservation);
+    } catch (error) {
+      await this.releaseRevocationReservation(
+        db,
+        reservation.authorization.id,
+        reservation.attemptId
+      ).catch(() => undefined);
+      throw error;
+    }
+    if (finalized === 'deleted') return 'revoked';
+    if (finalized === 'conflict') throw new GitHubIdentityConflictError();
+    throw new Error('GitHub authorization grant could not be revoked');
+  }
+
   async disconnectUserAuthorization(
     kiloUserId: string,
     expected: GitHubIdentityPrecondition
   ): Promise<void> {
     const db = this.getDatabase();
-    // Every Cloud KMS call of a disconnect runs before its transaction, from an unlocked
-    // read: wrapping the DEKs for the refresh of an expired grant, and unwrapping the
-    // stored access and refresh tokens. Under the identity and grant locks the locked
-    // row is matched against them; only a row that changed since is opened again.
+    // Every Cloud KMS call of a disconnect runs before its transactions, from an
+    // unlocked read: wrapping the DEKs for the refresh of an expired grant, and
+    // unwrapping the stored access and refresh tokens. Under the identity and grant
+    // locks the locked row is matched against them; only a row that changed since is
+    // opened again, outside any transaction.
     const [observed] = await db
       .select()
       .from(user_github_app_tokens)
@@ -787,9 +942,16 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
             this.preopenCredential(observed, 'refresh'),
           ])
         : ([null, null, null] as const);
-    let refreshed: { authorization: AuthorizationRow; accessToken: string | null } | null;
+    let refreshed: { authorization: AuthorizationRow; accessToken: string } | null;
+    let credentialsPromise: Promise<GitHubAppCredentials> | undefined;
+    const loadCredentials = (): Promise<GitHubAppCredentials> => {
+      credentialsPromise ??= this.requireGitHubAppCredentials();
+      return credentialsPromise;
+    };
     try {
-      refreshed = await db.transaction(async tx => {
+      // Short locked transaction: validate the precondition and delete local-only
+      // grants, but never hold the locks across provider or KMS calls.
+      const validated = await db.transaction(async tx => {
         let authorization = await lockGitHubIdentity(tx, kiloUserId, expected);
         if (!authorization) return null;
         await lockGitHubGrant(tx, authorization.github_user_id);
@@ -799,59 +961,72 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           await this.deleteCurrentAuthorization(tx, authorization);
           return null;
         }
-        const accessTokenExpired =
-          new Date(authorization.access_token_expires_at ?? 0).getTime() <= Date.now();
-        if (
-          !accessTokenExpired &&
-          (await this.revokeAuthorizationOnGitHub(
-            await this.openPreopened(preopenedAccess, authorization, 'access')
-          )) === 'revoked'
-        ) {
-          await this.deleteCurrentAuthorization(tx, authorization);
-          return null;
-        }
-        const result = await this.refreshAuthorizationForDisconnect(
-          tx,
-          authorization,
-          prepared,
-          preopenedRefresh
-        );
-        if (result === 'terminal_refresh_token' && accessTokenExpired) {
-          await this.deleteCurrentAuthorization(tx, authorization);
-          return null;
-        }
-        if (!result || result === 'terminal_refresh_token') {
-          throw new Error('GitHub authorization grant could not be revoked');
-        }
-        return result;
+        return authorization;
       });
+      if (!validated) return;
+      let authorization = validated;
+      const accessTokenExpired =
+        new Date(authorization.access_token_expires_at ?? 0).getTime() <= Date.now();
+      if (!accessTokenExpired) {
+        const accessToken = await this.openPreopened(preopenedAccess, authorization, 'access');
+        // Resolve the App credentials before the reservation is claimed, so a
+        // cold STS read cannot outlast the lease it protects.
+        const credentials = await loadCredentials();
+        const reservation = await this.claimRevocationReservation(db, kiloUserId, expected);
+        if (reservation.status === 'deleted') return;
+        if (reservation.status === 'busy') throw new GitHubIdentityConflictError();
+        const revocation = await this.revokeReservedAuthorization(
+          db,
+          kiloUserId,
+          reservation,
+          accessToken,
+          credentials
+        );
+        if (revocation === 'revoked') return;
+        // The provider rejected the access token without revoking the grant, so
+        // continue with the refresh path using the locked row it was claimed for.
+        authorization = reservation.authorization;
+      }
+      const result = await this.refreshAuthorizationForDisconnect(
+        db,
+        authorization,
+        prepared,
+        preopenedRefresh,
+        await loadCredentials()
+      );
+      if (result === 'already_removed') return;
+      if (result === 'busy') throw new GitHubIdentityConflictError();
+      if (result === 'terminal_refresh_token' && accessTokenExpired) {
+        await this.deleteAuthorizationUnderLocks(db, kiloUserId, expected);
+        return;
+      }
+      if (!result || result === 'terminal_refresh_token') {
+        throw new Error('GitHub authorization grant could not be revoked');
+      }
+      refreshed = result;
     } finally {
       if (prepared?.status === 'prepared') prepared.writer.wipe();
     }
     if (!refreshed) return;
     const rotated = refreshed;
-    // Commit rotated secrets before revocation. A provider failure must not roll
-    // back to the refresh token that GitHub already consumed.
-    await db.transaction(async tx => {
-      const refreshedExpected = {
-        authorizationId: rotated.authorization.id,
-        credentialVersion: rotated.authorization.credential_version,
-      };
-      let authorization = await lockGitHubIdentity(tx, kiloUserId, refreshedExpected);
-      await lockGitHubGrant(tx, rotated.authorization.github_user_id);
-      authorization = await lockGitHubIdentity(tx, kiloUserId, refreshedExpected);
-      if (!authorization) throw new GitHubIdentityConflictError();
-      // The refresh above holds the new access token in plaintext; only a generation
-      // another writer stored instead is unwrapped here.
-      const accessToken =
-        rotated.accessToken !== null &&
-        authorization.access_token_encrypted === rotated.authorization.access_token_encrypted
-          ? rotated.accessToken
-          : await this.decryptCredential(authorization, 'access');
-      if ((await this.revokeAuthorizationOnGitHub(accessToken)) !== 'revoked') {
-        throw new Error('GitHub authorization grant could not be revoked');
-      }
-      await this.deleteCurrentAuthorization(tx, authorization);
+    const credentials = await loadCredentials();
+    // Rotated secrets were committed before this provider call. A revocation
+    // failure must not roll back to the refresh token GitHub already consumed.
+    const reservation = await this.claimRevocationReservation(db, kiloUserId, {
+      authorizationId: rotated.authorization.id,
+      credentialVersion: rotated.authorization.credential_version,
     });
+    if (reservation.status === 'deleted') return;
+    if (reservation.status === 'busy') throw new GitHubIdentityConflictError();
+    const revocation = await this.revokeReservedAuthorization(
+      db,
+      kiloUserId,
+      reservation,
+      rotated.accessToken,
+      credentials
+    );
+    if (revocation !== 'revoked') {
+      throw new Error('GitHub authorization grant could not be revoked');
+    }
   }
 }

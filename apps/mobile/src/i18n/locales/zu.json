@@ -1221,6 +1221,7 @@
       "replied": "Impendulo ithunyelwe",
       "empty": "Faka impendulo, bese uyithumela.",
       "failed": "Ayikwazanga ukuphendula. Thepha kabusha ukuze uzame kabusha.",
+      "locked": "Vula i-Kilo ukuze uvule bese uphendula.",
       "unavailable": "Lesi sicelo asisalindile."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Lahla lokhu kubuyekeza?",
       "discardReviewMessage": "Amazwana akho azolahleka.",
       "readOnlyReason": "Le seshini ayinayo i-Cloud Agent, ngakho-ke amazwana okubuyekeza avaliwe.",
-      "noAgentModelReason": "Le seshini ayinayo i-agent nemodeli yokwamukela ukubuyekeza."
+      "noAgentModelReason": "Le seshini ayinayo i-agent nemodeli yokwamukela ukubuyekeza.",
+      "commentVerifying": "Kuhlolwa le khamentsi ngokumelene ne-diff yakamuva…",
+      "commentUnapplied": "Le khamentsi ayisafani ne-diff yakamuva. Yisuse noma uyibuyekeze ngaphambi kokuthumela.",
+      "commentUnverified": "Asikwazanga ukuhlola le khamentsi ngokumelene ne-diff yakamuva.",
+      "commentsNotApplied": "Susa noma buyekeza amakhamentsi angasafani ne-diff yakamuva ngaphambi kokuthumela.",
+      "commentsUnverified": "Asikwazanga ukuhlola wonke amakhamentsi ngokumelene ne-diff yakamuva. Zama futhi ngaphambi kokuthumela."
     },
     "autoApprove": {
       "title": "Ukuvumela okuzenzakalelayo",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Ayikwazanga ukuxhuma ku-Google Play. Bheka ukuxhumana kwakho bese uzama futhi.",
     "productsUnavailablePlay": "Imikhiqizo ye-Google Play ayitholakali",
     "purchaseDifferentAccountPlay": "Lokhu kuthengwa kwe-Google Play akuxhunyiwe ku-akhawunti yakho ye-Kilo. Ngena nge-Google Account esetshenziselwe ukuthenga, bese uzama futhi.",
-    "purchaseMissingPurchaseToken": "Ukuthenga kwe-Google Play akufakanga i-purchase token."
+    "purchaseMissingPurchaseToken": "Ukuthenga kwe-Google Play akufakanga i-purchase token.",
+    "shareReferral": "Yabelana ngesimemo"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Umyalo ukhiqize umphumela omningi kunalowo uhlelo lokusebenza olungawugcina. Qondisa umphumela efayeleni noma unciphise ububanzi bomyalo",
       "bindTaken": "Lelo kheli selivele lifowodwa ngenye ifowodi kule hosthi.",
       "invalidPort": "Sebenzisa iphothi esukela ku-1 kuya ku-65535",
+      "invalidCharacters": "Le nkambu kuna izinhlamvu ezingasebenziseki.",
       "jumpCycle": "Leyo hosthi isivele igxuma ngalena."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Layisha",
       "fromFiles": "Khetha amafayela",
       "fromPhotos": "Khetha izithombe",
+      "invalidFileName": "Igama lefayela alilungile.",
       "pickFailed": "Isikhethi asikwazanga ukuvulwa.",
       "share": "Yabelana ngefayela",
       "shareFailed": "Akukwazekanga ukwabelana ngefayela.",

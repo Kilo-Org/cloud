@@ -1221,6 +1221,7 @@
       "replied": "Svar sent",
       "empty": "Skrifaðu svar og sendu það.",
       "failed": "Ekki tókst að svara. Ýttu aftur til að reyna aftur.",
+      "locked": "Opnaðu Kilo til að aflæsa og svara.",
       "unavailable": "Þessi beiðni bíður ekki lengur."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Henda þessari yfirferð?",
       "discardReviewMessage": "Athugasemdirnar þínar glatast.",
       "readOnlyReason": "Þessi lota hefur engan Cloud Agent, svo athugasemdir við yfirferð eru óvirkar.",
-      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð."
+      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð.",
+      "commentVerifying": "Athuga þessa athugasemd miðað við nýjasta diffið…",
+      "commentUnapplied": "Þessi athugasemd passar ekki lengur við nýjasta diffið. Fjarlægðu hana eða uppfærðu hana áður en þú sendir.",
+      "commentUnverified": "Ekki tókst að athuga þessa athugasemd miðað við nýjasta diffið.",
+      "commentsNotApplied": "Fjarlægðu eða uppfærðu athugasemdir sem passa ekki lengur við nýjasta diffið áður en þú sendir.",
+      "commentsUnverified": "Ekki tókst að athuga allar athugasemdir miðað við nýjasta diffið. Reyndu aftur áður en þú sendir."
     },
     "autoApprove": {
       "title": "Sjálfvirk samþykkt",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Ekki tókst að tengjast Google Play. Athugaðu tenginguna og reyndu aftur.",
     "productsUnavailablePlay": "Google Play-vörur ótiltækar",
     "purchaseDifferentAccountPlay": "Þessi Google Play-kaup eru ekki tengd Kilo-reikningnum þínum. Skráðu þig inn á Google-reikninginn sem notaður var við kaupin, og reyndu svo aftur.",
-    "purchaseMissingPurchaseToken": "Google Play-kaup innihéldu ekki kauplykil."
+    "purchaseMissingPurchaseToken": "Google Play-kaup innihéldu ekki kauplykil.",
+    "shareReferral": "Deila tilvísun"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Skipunin skilaði meira úttaki en forritið getur geymt í minni. Beindu úttakinu í skrá eða takmarkaðu umfang skipunarinnar",
       "bindTaken": "Þetta heimilisfang er þegar framsent af annarri framsendingu á þessum hýsli.",
       "invalidPort": "Notaðu gátt frá 1 til 65535",
+      "invalidCharacters": "Þessi reitur inniheldur stafi sem ekki er hægt að nota.",
       "jumpCycle": "Sá netþjónn fer þegar í gegnum þennan."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Hlaða upp",
       "fromFiles": "Velja skrár",
       "fromPhotos": "Velja myndir",
+      "invalidFileName": "Ógilt skráarnafn.",
       "pickFailed": "Ekki tókst að opna valgluggann.",
       "share": "Deila skrá",
       "shareFailed": "Ekki tókst að deila skránni.",

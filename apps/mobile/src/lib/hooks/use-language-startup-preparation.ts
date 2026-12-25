@@ -139,21 +139,20 @@ export function useLanguageStartupPreparation(options: {
       // The target rides in a ref: the read is one-shot, so the navigation
       // cannot re-read it — the deferred effect below navigates once the root
       // navigator's mount effects have run (navigationReady).
-      let returnTarget: LanguageReturnTarget | null = null;
-      if (!reloadFailed) {
+      // The read and catalog activation are independent, so they run together:
+      // a slow SecureStore read must not delay the language catalog. On a
+      // failed reload the read is skipped so the marker stays for Retry.
+      const readReturnTarget = async (): Promise<LanguageReturnTarget | null> => {
+        if (reloadFailed) {
+          return null;
+        }
         try {
-          returnTarget = await readLanguageReturnTarget();
+          return await readLanguageReturnTarget();
         } catch {
           // Failed read: fall through so the splash still hides.
+          return null;
         }
-      }
-      if (returnTarget !== null) {
-        languageReturnTargetRef.current = returnTarget;
-        setLanguageReturnEpoch(epoch => epoch + 1);
-        if (navigationReadyRef.current) {
-          runLanguageReturnNavigation();
-        }
-      }
+      };
       // Applies the language in place: `activateLanguage` warms the
       // plural-rules polyfill before the change (so the first render in the new
       // language already has its formatters), and the returned outcome is the
@@ -161,7 +160,17 @@ export function useLanguageStartupPreparation(options: {
       // recovered once inside it. Only an unrecoverable failure falls back to
       // English, and it is reported: `changeLanguage` never rejects, so without
       // this report a failed catalog would mean a silently English process.
-      const activation = await activateLanguage(resolved);
+      const [returnTarget, activation] = await Promise.all([
+        readReturnTarget(),
+        activateLanguage(resolved),
+      ]);
+      if (returnTarget !== null) {
+        languageReturnTargetRef.current = returnTarget;
+        setLanguageReturnEpoch(epoch => epoch + 1);
+        if (navigationReadyRef.current) {
+          runLanguageReturnNavigation();
+        }
+      }
       if (activation === 'failed') {
         await activateLanguage('en');
         Sentry.captureException(new Error(`Language catalog failed: ${resolved}`), {

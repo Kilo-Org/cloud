@@ -15,6 +15,8 @@ import {
   NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
   StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
   StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
@@ -26,6 +28,9 @@ import {
 import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   BotKeyRecordSchema,
+  CLOUD_AGENT_NEXT_AUDIENCE as CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE,
+  KILO_API_AUDIENCE as CANONICAL_KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE as CANONICAL_KILO_GATEWAY_AUDIENCE,
   PatRecordSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
@@ -33,6 +38,7 @@ import {
   UTS_SERVICE_NAME_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from './work-grants';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -64,14 +70,17 @@ import {
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
 } from './clients';
 import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
-import { UTS_REGISTRATION_PATH } from './oauth';
+import { UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER, UTS_REGISTRATION_PATH } from './oauth';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
 } from './attestation';
 import {
   UTS_NATIVE_CHALLENGE_METHODS,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_ERRORS,
   UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartRequestSchema,
@@ -159,6 +168,7 @@ import {
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
   FeedListHashesSchema,
+  FeedListHashSchema,
   FeedReaderHeadSchema,
   FeedReaderListsSchema,
   FeedReadsHeadSchema,
@@ -207,6 +217,8 @@ import {
   CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
   cloudAgentEntryTicketScopeAndAudience,
   ticketMappingOfAudience,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_TICKET_SCOPE_MAPPING,
 } from './signin';
 import {
@@ -259,6 +271,7 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   OAuthErrorSchema,
   resourceOriginOf,
+  UTS_RESOURCE_ORIGINS,
   TokenResponseSchema,
 } from './oauth';
 import {
@@ -304,6 +317,7 @@ import {
   UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
+  UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
 } from './browser-sessions';
@@ -445,6 +459,13 @@ describe('UTS endpoints', () => {
   it('rejects the removed staging environment', () => {
     expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
   });
+
+  it('aliases the private-key JWT client assertion type onto the canonical oauth URN', () => {
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER);
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(
+      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+    );
+  });
 });
 
 describe('the device list contract', () => {
@@ -556,6 +577,17 @@ describe('the AI gateway resource', () => {
   });
 });
 
+describe('the canonical service audiences', () => {
+  it('re-exports the audience identifiers defined once in sts-contracts', () => {
+    expect(KILO_API_AUDIENCE).toBe(CANONICAL_KILO_API_AUDIENCE);
+    expect(KILO_API_AUDIENCE).toBe('kilo-api');
+    expect(KILO_GATEWAY_AUDIENCE).toBe(CANONICAL_KILO_GATEWAY_AUDIENCE);
+    expect(KILO_GATEWAY_AUDIENCE).toBe('kilo-gateway');
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe(CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE);
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe('cloud-agent-next');
+  });
+});
+
 describe('the AI attribution resource', () => {
   it('keeps the audience, scopes and origins on one canonical audience value', () => {
     expect(AI_ATTRIBUTION_AUDIENCE).toBe('ai-attribution');
@@ -596,6 +628,29 @@ describe('the account-wide instance roster scope', () => {
       consentText: null,
     });
     expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
+  });
+});
+
+describe('the session-sync resource origin', () => {
+  it('keys the session-sync audience by the canonical production origin', () => {
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+    expect(UTS_RESOURCE_ORIGINS.production[SESSION_SYNC_PRODUCTION_ORIGIN]).toBe('session-sync');
+    expect(resourceOriginOf('production', 'session-sync')).toBe('https://session-sync.kiloapps.io');
+  });
+});
+
+describe('the git-token-service resource origin', () => {
+  it('keys the git-token-service audience by the canonical production origin', () => {
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+    expect(UTS_RESOURCE_ORIGINS.production[GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]).toBe(
+      'git-token-service'
+    );
+    const developmentIssuer = new URL(UTS_ENDPOINTS.development.issuer);
+    const developmentOrigin = `${developmentIssuer.protocol}//${developmentIssuer.hostname}:8802`;
+    expect(UTS_RESOURCE_ORIGINS.development[developmentOrigin]).toBe('git-token-service');
+    expect(resourceOriginOf('production', 'git-token-service')).toBe(
+      'https://git-token-service.kilosessions.ai'
+    );
   });
 });
 
@@ -948,6 +1003,15 @@ describe('revocation feed shapes', () => {
         shards: [...shards.slice(1), 'x'],
       }).success
     ).toBe(false);
+  });
+
+  it('refuses unknown keys on producer schemas and weakened canonical constraints', () => {
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, extra: true }).success
+    ).toBe(false);
+    expect(RevocationListWireSchema.safeParse({ ...list, extra: true }).success).toBe(false);
+    expect(FeedListHashSchema.safeParse('A'.repeat(42)).success).toBe(false);
+    expect(FeedListHashSchema.safeParse('A'.repeat(43)).success).toBe(true);
   });
 
   it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {
@@ -3082,6 +3146,17 @@ describe('the native email start', () => {
       expires_in: UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
     });
     expect(parsed.method).toBe('email');
+  });
+
+  it('derives the native challenge lifetimes from the shared sign-in contracts', () => {
+    expect(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS).toBe(600);
+    expect(UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS).toBe(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(
+      UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS
+    );
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_CODE_LIFETIME_SECONDS).toBe(60);
   });
 
   it('requires the challenge pair, and one key id only for App Attest', () => {

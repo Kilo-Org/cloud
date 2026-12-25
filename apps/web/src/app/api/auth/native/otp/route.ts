@@ -10,8 +10,11 @@ import {
   checkEmailSignInEligibility,
   isSendBudgetRefused,
 } from '@/lib/auth/email-signin-eligibility';
-import { ADMISSION_REQUIRED, countAdmissionCondition } from '@/lib/auth/native-admission';
-import { evaluateNativeAdmission } from '@/lib/auth/native-admission-gate';
+import { countAdmissionCondition } from '@/lib/auth/native-admission';
+import {
+  evaluateNativeAdmission,
+  nativeAdmissionRefusalResponse,
+} from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
@@ -46,11 +49,15 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
  * beside the resend action. EMAIL-SIGNUP-DISABLED still delivers the code so
  * the exchange can return the sign-up step-up to shipped apps.
  *
- * The response diverges only where the client must act on the outcome: 400
+ * The response diverges only where the client must act on the outcome: 413
+ * PAYLOAD_TOO_LARGE when the request body exceeds the 64 KiB bound, 400
  * INVALID_REQUEST when the body carries no valid email, 429 when the address
- * or the caller is rate limited, 403 with ssoOrganizationId (or 503 when the
- * domain's SSO is misconfigured) when the domain requires SSO, and 500
- * EMAIL_DELIVERY_FAILED for an eligible address whose email cannot be sent.
+ * or the caller is rate limited, 403 ADMISSION_REQUIRED when a supplied
+ * admission proof is malformed or refused, 503 ADMISSION_UNAVAILABLE when
+ * admission verification or its decode budget is unavailable, 403 with
+ * ssoOrganizationId (or 503 when the domain's SSO is misconfigured) when the
+ * domain requires SSO, and 500 EMAIL_DELIVERY_FAILED for an eligible address
+ * whose email cannot be sent.
  */
 export const POST = withRestTiming('/api/auth/native/otp', async (request: Request) => {
   const startTime = Date.now();
@@ -93,7 +100,10 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   );
   if (admissionEvaluation.kind === 'refused') {
     await enforceResponseFloor(startTime);
-    return NextResponse.json({ success: false, error: ADMISSION_REQUIRED }, { status: 403 });
+    return nativeAdmissionRefusalResponse({
+      errorCode: admissionEvaluation.errorCode,
+      includeSuccess: true,
+    });
   }
   if (admissionEvaluation.kind === 'rate_limited') {
     await enforceResponseFloor(startTime);

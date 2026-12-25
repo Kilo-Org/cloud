@@ -1,4 +1,4 @@
-# Exhaustive Cloudflare Queues across account e115e769bcdd4c3d66af59d3332cb394 (all 59 live queues).
+# Exhaustive Cloudflare Queues across account e115e769bcdd4c3d66af59d3332cb394.
 # Every queue is imported by its live Cloudflare UUID and keeps `lifecycle { prevent_destroy = true }`.
 
 locals {
@@ -75,7 +75,21 @@ locals {
     "llm-gateway-background-tasks"          = "f40f67ebde5543ff8555703600635118"
     "llm-gateway-background-tasks-dlq"      = "958133d2dd114c7496ff3a53a4322193"
     "supermassive-black-hole-scrub"         = "63ed9b3e8df04b2e8a0e34f6388a440d"
+    "factory-dispatch"                      = "c66cc27a9f0646b4a9bd292b9eef3347"
   }
+
+  # Queues that keep messages for 14 days. Every other queue uses 4 days.
+  long_retention_queues = toset([
+    "kilo-audit",
+    "kilo-audit-dlq",
+    "kilo-audit-internal-read-proxy",
+    "kilo-audit-internal-read-proxy-dlq",
+    "kilo-audit-uts",
+    "kilo-audit-uts-dlq",
+    "usage-ingest-enkrypt-dlq-eu",
+    "usage-ingest-processing-dlq",
+    "usage-ingest-processing-dlq-eu",
+  ])
 }
 
 import {
@@ -85,9 +99,15 @@ import {
 }
 
 resource "cloudflare_queue" "all" {
-  for_each   = local.production_queues
-  account_id = var.cloudflare_account_id
-  queue_name = each.key
+  for_each     = local.production_queues
+  account_id   = var.cloudflare_account_id
+  queue_name   = each.key
+  jurisdiction = endswith(each.key, "-eu") ? "eu" : null
+
+  settings = {
+    delivery_delay           = 0
+    message_retention_period = contains(local.long_retention_queues, each.key) ? 1209600 : 345600
+  }
 
   lifecycle {
     prevent_destroy = true

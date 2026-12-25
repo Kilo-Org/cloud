@@ -172,4 +172,35 @@ describe('remote MCP tools', () => {
       value: JSON.stringify({ value: 'x'.repeat(70 * 1024) }).slice(0, 64 * 1024),
     });
   });
+
+  it('leaves under-cap tool results untouched', () => {
+    const result = { value: 'small' };
+
+    expect(capRemoteMcpToolResult(result)).toBe(result);
+    const noValue: unknown = undefined;
+    expect(capRemoteMcpToolResult(noValue)).toBe(noValue);
+  });
+
+  it('does not read properties past the result character budget', () => {
+    let lateRead = false;
+    const data: Record<string, unknown> = {
+      first: 'x'.repeat(70 * 1024),
+      keep: 'small',
+    };
+    Object.defineProperty(data, 'late', {
+      enumerable: true,
+      get() {
+        lateRead = true;
+        return 'never read';
+      },
+    });
+
+    const result = capRemoteMcpToolResult(data);
+
+    expect(result).toStrictEqual({
+      truncated: true,
+      value: JSON.stringify({ first: 'x'.repeat(70 * 1024), keep: 'small' }).slice(0, 64 * 1024),
+    });
+    expect(lateRead).toBe(false);
+  });
 });

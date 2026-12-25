@@ -558,7 +558,6 @@ describe('/api/auto-routing/mode', () => {
   >([
     ['a bot account', { credential: 'human_bearer', botUser: true }],
     ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
-    ['a delegated workload', { credential: 'delegated_workload' }],
     ['a service assertion', { credential: 'service_assertion' }],
     ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
   ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {
@@ -582,6 +581,43 @@ describe('/api/auto-routing/mode', () => {
     expect((await GET(request(query))).status).toBe(200);
     expect((await PUT(request(query, { mode: 'best_accuracy' }))).status).toBe(200);
     expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a derived delegated workload', { credential: 'delegated_workload' as const }],
+    [
+      'a workflow token source',
+      { credential: 'delegated_workload' as const, tokenSource: 'cloud-agent' },
+    ],
+    ['a chat token source', { authViaToken: true, tokenSource: 'kilo-chat' }],
+  ])('refuses %s on an SSO-required organization', async (_label, authFields) => {
+    const organization = await createTestOrganization('Refused derived workload mode', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: organization.id,
+      ...authFields,
+    } as never);
+    mockResolveSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['example.com'],
+    });
+    const query = `?organizationId=${organization.id}`;
+
+    for (const response of [
+      await GET(request(query)),
+      await PUT(request(query, { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        error: 'This organization requires SSO sign-in',
+      });
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
   });
 
   test('lets ordinary members read organization modes but not change them', async () => {

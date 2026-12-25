@@ -1,4 +1,5 @@
 import {
+  GITHUB_RELAY_AUTHORIZATION_HEADER,
   GITHUB_RELAY_ERROR_HEADER,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
@@ -10,24 +11,23 @@ import {
   MAX_STS_MINT_BODY_BYTES,
   forwardStsGithubAppRequest,
   isGithubInstallationAuthorization,
-  isStsAppAssertion,
   matchStsGithubAppTarget,
   parseStsAccessTokensBody,
-  stsAppAssertionInstallation,
+  validateStsAppAssertion,
   type AccessTokenValidationDetail,
   type ParsedAccessTokensRequest,
 } from './sts-github-app';
 
 /**
- * Single-purpose relay forwarding Kilo STS's pinned GitHub App token calls for the Kilo
- * Maintainer and read-only KWF Apps (installation lookup, token creation, and token
- * revocation) through an IP on the Kilo-Org GitHub IP allow list. Holds no GitHub key and
- * stores no token.
+ * Single-purpose relay forwarding Kilo STS's pinned GitHub App token calls (installation
+ * lookup, token creation, and token revocation) for every App configured in
+ * `STS_GITHUB_APP_RELAY_INSTALLATIONS` (some of them write-capable) through an IP on the
+ * Kilo-Org GitHub IP allow list. Holds no GitHub key and stores no token.
  */
 
 export const GITHUB_ORIGIN = 'https://api.github.com';
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
-export const RELAY_AUTHORIZATION_HEADER = 'kilo-relay-authorization';
+export const RELAY_AUTHORIZATION_HEADER = GITHUB_RELAY_AUTHORIZATION_HEADER;
 /** Under the caller's 30 s per GitHub call. */
 export const UPSTREAM_TIMEOUT_MS = 25_000;
 /** An e2-micro holds this many open GitHub calls comfortably; more waits for a retry. */
@@ -177,12 +177,13 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       );
     }
     const githubAuthorization = request.headers.get('authorization');
+    const appInstallationName =
+      route.name === 'sts-revoke' ? null : validateStsAppAssertion(githubAuthorization, now());
     const validGithubAuth =
       route.name === 'sts-revoke'
         ? isGithubInstallationAuthorization(githubAuthorization)
-        : isStsAppAssertion(githubAuthorization, now()) &&
-          (route.installationName === null ||
-            stsAppAssertionInstallation(githubAuthorization) === route.installationName);
+        : appInstallationName !== null &&
+          (route.installationName === null || appInstallationName === route.installationName);
     if (!validGithubAuth || githubAuthorization === null) {
       return finish(
         stsRefusal(400, 'invalid_request', 'github_authorization_invalid'),
@@ -237,6 +238,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         route,
         githubOrigin: GITHUB_ORIGIN,
         githubAuthorization,
+        appInstallationName,
         mintRequest,
         fetch: deps.fetch,
         signal: stop.signal,

@@ -50,6 +50,40 @@ describe('readLlmProxyHeaders trace context', () => {
   });
 });
 
+describe('readLlmProxyHeaders session id fallback', () => {
+  function sessionId(values: Record<string, string>) {
+    return readLlmProxyHeaders({
+      headers: {
+        get: (name: string) => values[name] ?? null,
+      },
+    } as never).sessionId;
+  }
+
+  test.each<[string, Record<string, string>, string]>([
+    [
+      'the Kilo task id over both session headers',
+      {
+        'x-kilocode-taskid': 'task-1',
+        'x-kilo-session': 'kilo-session-1',
+        'x-session-id': 'session-1',
+      },
+      'task-1',
+    ],
+    [
+      'x-kilo-session over x-session-id',
+      { 'x-kilo-session': 'kilo-session-1', 'x-session-id': 'session-1' },
+      'kilo-session-1',
+    ],
+    ['x-session-id without a Kilo session header', { 'x-session-id': 'session-1' }, 'session-1'],
+  ])('prefers %s', (_description, headerValues, expected) => {
+    expect(sessionId(headerValues)).toBe(expected);
+  });
+
+  test('leaves the session id unset when no session header is present', () => {
+    expect(sessionId({})).toBeNull();
+  });
+});
+
 function parse(pathAndQuery: string) {
   return parseLlmProxyPath(new URL(`http://localhost:3000${pathAndQuery}`));
 }
@@ -496,5 +530,51 @@ describe('createFailoverRequestCloner', () => {
     const clonedBody = cloned.body as unknown as { messages: unknown[] };
     clonedBody.messages.push({ role: 'assistant', content: 'later' });
     expect(cloneRequest().body).toEqual(expected);
+  });
+});
+
+describe('readLlmProxyHeaders session id fallback', () => {
+  function sessionId(values: Record<string, string>) {
+    return readLlmProxyHeaders({
+      headers: {
+        get: (name: string) => values[name] ?? null,
+      },
+    } as Parameters<typeof readLlmProxyHeaders>[0]).sessionId;
+  }
+
+  test.each<[string, Record<string, string>, string]>([
+    [
+      'x-kilocode-taskid over all fallback headers',
+      {
+        'x-kilocode-taskid': 'task-1',
+        'x-kilo-session': 'kilo-1',
+        'x-session-id': 'sess-1',
+        'x-session-affinity': 'aff-1',
+        'x-claude-code-session-id': 'cc-1',
+      },
+      'task-1',
+    ],
+    [
+      'x-kilo-session over x-session-id',
+      { 'x-kilo-session': 'kilo-1', 'x-session-id': 'sess-1' },
+      'kilo-1',
+    ],
+    [
+      'x-session-id over x-session-affinity',
+      { 'x-session-id': 'sess-1', 'x-session-affinity': 'aff-1' },
+      'sess-1',
+    ],
+    [
+      'x-session-affinity over x-claude-code-session-id',
+      { 'x-session-affinity': 'aff-1', 'x-claude-code-session-id': 'cc-1' },
+      'aff-1',
+    ],
+    ['x-claude-code-session-id alone', { 'x-claude-code-session-id': 'cc-1' }, 'cc-1'],
+  ])('prefers %s', (_desc, values, expected) => {
+    expect(sessionId(values)).toBe(expected);
+  });
+
+  test('returns null when no session header is present', () => {
+    expect(sessionId({})).toBeNull();
   });
 });

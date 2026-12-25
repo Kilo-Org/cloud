@@ -1,5 +1,8 @@
 import { isIP } from 'node:net';
 import * as z from 'zod';
+import { ADMIN_ONLY_TRPC_PROCEDURES } from '@kilocode/uts-contracts';
+
+export { ADMIN_ONLY_TRPC_PROCEDURES };
 
 /**
  * The admin network allowlist: one environment value, one parser, one set of
@@ -202,24 +205,8 @@ export const ADMIN_ONLY_TRPC_NAMESPACES = [
   'debug.',
 ] as const;
 
-/**
- * Kilo-admin procedures inside mixed namespaces, matched by exact name. Each
- * is called only by a Kilo admin, from admin UI or an admin-only control, and
- * never batched with a non-admin call. `privileged-inventory.test.ts` checks
- * both lists against the router in both directions.
- */
-export const ADMIN_ONLY_TRPC_PROCEDURES = [
-  'organizations.reviewAgent.triggerBitbucketCodeReview',
-  'organizations.seatPurchases',
-  'organizations.sso.addSsoDomain',
-  'organizations.sso.createConfig',
-  'organizations.sso.deleteConfig',
-  'organizations.sso.generateAdminPortalLink',
-  'organizations.sso.removeSsoDomain',
-  'organizations.updatePlan',
-  'organizations.updateSeatsRequired',
-  'test.adminHello',
-] as const;
+// `ADMIN_ONLY_TRPC_PROCEDURES` is re-exported from `@kilocode/uts-contracts` above;
+// `privileged-inventory.test.ts` checks these lists against the router in both directions.
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -316,6 +303,9 @@ export type AdminPathCanonicalization =
   | { kind: 'malformed' };
 
 export function canonicalAdminPath(rawPathname: string): AdminPathCanonicalization {
+  if (!rawPathname.includes('%') && !rawPathname.includes('\\') && !rawPathname.includes('//')) {
+    return { kind: 'canonical', pathname: rawPathname, encoded: false };
+  }
   if (MALFORMED_PERCENT.test(rawPathname)) return { kind: 'malformed' };
   if (LEGACY_OAUTH_USER_PATH.test(rawPathname)) {
     return { kind: 'canonical', pathname: rawPathname, encoded: false };
@@ -369,11 +359,19 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
   const wirePathname = withoutQuery(rawPathname);
   const canonical = canonicalAdminPath(wirePathname);
   if (canonical.kind === 'malformed') return { kind: 'malformed' };
+  if (canonical.pathname === wirePathname) {
+    const lower = wirePathname.toLowerCase();
+    const isAdmin = lower.startsWith('/admin')
+      ? isAdminPagePath(wirePathname)
+      : lower.startsWith(ADMIN_TRPC_PATH_PREFIX)
+        ? isAdminTrpcPath(wirePathname)
+        : false;
+    return isAdmin ? { kind: 'plain-admin' } : { kind: 'other' };
+  }
   const wireIsAdmin = isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname);
   const canonicalIsAdmin =
     isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname);
   if (!wireIsAdmin && !canonicalIsAdmin) return { kind: 'other' };
-  if (canonical.pathname === wirePathname) return { kind: 'plain-admin' };
   // A spelling whose canonical form differs only in the separators it names
   // (`/admin//api/…`, `/admin/api/%2e%2e/…`, a backslash or an encoded `/`)
   // would miss the privileged inventory's exact route match and fall back

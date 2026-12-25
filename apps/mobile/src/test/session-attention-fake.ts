@@ -80,6 +80,33 @@ export const sessionAttentionKvFake = {
     kvCells.set(kvKey(scope, key), value);
     return Promise.resolve();
   },
+  listEntryValues: async (
+    scope: string
+  ): Promise<{ readonly k: string; readonly v: string; readonly updatedAt: number }[]> => {
+    const gate = readGate;
+    if (gate !== null) {
+      await gate.promise;
+    }
+    const prefix = `${scope}\u0000`;
+    return [...kvCells]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, value]) => ({ k: key.slice(prefix.length), v: value, updatedAt: 0 }));
+  },
+  setItems: (
+    scope: string,
+    items: readonly { readonly k: string; readonly value: string }[]
+  ): Promise<void> => {
+    for (const item of items) {
+      kvCells.set(kvKey(scope, item.k), item.value);
+    }
+    return Promise.resolve();
+  },
+  removeItems: (scope: string, keys: readonly string[]): Promise<void> => {
+    for (const key of keys) {
+      kvCells.delete(kvKey(scope, key));
+    }
+    return Promise.resolve();
+  },
   clearScope: (scope: string): Promise<void> => {
     for (const key of kvCells.keys()) {
       if (key.startsWith(`${scope}\u0000`)) {

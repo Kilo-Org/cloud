@@ -370,6 +370,24 @@ function pendingRequest(overrides: Partial<MockRequest> = {}): MockRequest {
   };
 }
 
+describe('secret creation attestation helpers', () => {
+  it('derives length and confirmation from the checklist', async () => {
+    // Import after the module-level mocks so the component test uses the mocked Checkbox.
+    const {
+      allSecretCreationAttestationsConfirmed,
+      emptySecretCreationAttestation,
+      SECRET_CREATION_ATTESTATIONS,
+    } = await import('./SecretCreationGuidance');
+    expect(emptySecretCreationAttestation()).toHaveLength(SECRET_CREATION_ATTESTATIONS.length);
+    expect(emptySecretCreationAttestation().every(value => value === false)).toBe(true);
+    expect(allSecretCreationAttestationsConfirmed([])).toBe(false);
+    expect(allSecretCreationAttestationsConfirmed(emptySecretCreationAttestation())).toBe(false);
+    const complete = emptySecretCreationAttestation().map(() => true);
+    expect(allSecretCreationAttestationsConfirmed(complete)).toBe(true);
+    expect(allSecretCreationAttestationsConfirmed(complete.slice(0, -1))).toBe(false);
+  });
+});
+
 describe('AdminSecretsPage production creation guidance', () => {
   let container: HTMLElement;
   let root: Root | undefined;
@@ -723,6 +741,41 @@ describe('AdminSecretsPage production creation guidance', () => {
     const audit = sectionByHeading('Audit history').textContent ?? '';
     expect(audit).toContain('Requested by sub-ghost');
     expect(audit).toContain('Approved by sub-missing');
+  });
+
+  it('partitions every lifecycle status into pending approvals or audit history exclusively', () => {
+    const statuses = [
+      'pending_approvals',
+      'approved_awaiting_write',
+      'executing',
+      'executed',
+      'expired',
+      'rejected',
+      'failed',
+    ] as const;
+    const active = new Set(['pending_approvals', 'approved_awaiting_write', 'executing']);
+    mockRequests = statuses.map((status, index) =>
+      pendingRequest({
+        id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+        key: `STATUS_${status.toUpperCase()}`,
+        status,
+      })
+    );
+    renderPage();
+    goProduction();
+
+    const pending = sectionByHeading('Pending approvals').textContent ?? '';
+    const history = sectionByHeading('Audit history').textContent ?? '';
+    for (const status of statuses) {
+      const key = `STATUS_${status.toUpperCase()}`;
+      if (active.has(status)) {
+        expect(pending).toContain(key);
+        expect(history).not.toContain(key);
+      } else {
+        expect(history).toContain(key);
+        expect(pending).not.toContain(key);
+      }
+    }
   });
 
   it('shows Rejected by in audit history for a request rejected while pending, with raw-sub fallback', () => {

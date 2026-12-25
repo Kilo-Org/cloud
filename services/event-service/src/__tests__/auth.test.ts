@@ -15,7 +15,12 @@ import {
   fixtureScopeRegistry,
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
-import { type AuthEnv, authenticateBearer, authenticateToken } from '../auth';
+import {
+  AccountLookupTimeoutError,
+  type AuthEnv,
+  authenticateBearer,
+  authenticateToken,
+} from '../auth';
 import {
   resetStsReadMarkerForTest,
   SECRET_UNAVAILABLE_EVENT,
@@ -368,6 +373,10 @@ describe('authenticateBearer', () => {
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   async function authenticate(token: string | null, lookup: typeof getUserPepper = getUserPepper) {
     const { feed } = await fixture;
     const pending: Promise<unknown>[] = [];
@@ -470,6 +479,57 @@ describe('authenticateBearer', () => {
     expect(result.outcome === 'refused' && result.response.status).toBe(503);
     expect(result.outcome === 'refused' && result.response.headers.get('retry-after')).toBe('5');
   });
+
+  it.each<[string, unknown, string, string | undefined]>([
+    [
+      'a generic database failure',
+      new Error('connection failed for user-uts-1'),
+      'Error',
+      undefined,
+    ],
+    [
+      'an account query timeout',
+      new AccountLookupTimeoutError('account_query_timeout'),
+      'AccountLookupTimeoutError',
+      'account_query_timeout',
+    ],
+    [
+      'an account connect timeout',
+      Object.assign(new Error('timeout exceeded when trying to connect'), { code: 'ETIMEDOUT' }),
+      'Error',
+      'account_connect_timeout',
+    ],
+  ])(
+    'logs bounded structured attribution for %s and keeps the 503 response',
+    async (_name, failure, errorClass, reason) => {
+      const token = await mint();
+      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const result = await authenticate(token, async () => Promise.reject(failure));
+        expect(result.outcome === 'refused' && result.response.status).toBe(503);
+        expect(result.outcome === 'refused' && result.response.headers.get('retry-after')).toBe(
+          '5'
+        );
+        expect(result.outcome === 'refused' && result.response.headers.get('cache-control')).toBe(
+          'no-store'
+        );
+        expect(errorLog.mock.calls).toHaveLength(1);
+        const line = JSON.parse(errorLog.mock.calls[0]![0] as string) as Record<string, unknown>;
+        expect(line).toEqual({
+          event: 'account_check_failed',
+          receiver: 'event-service',
+          stage: 'uts_account',
+          errorClass,
+          ...(reason !== undefined ? { reason } : {}),
+        });
+        expect(JSON.stringify(line)).not.toContain('connection failed');
+        expect(JSON.stringify(line)).not.toContain('user-uts-1');
+        expect(JSON.stringify(line)).not.toContain(token);
+      } finally {
+        errorLog.mockRestore();
+      }
+    }
+  );
 
   it('observes verified UTS and legacy bearers and emits nothing for invalid legacy bearers', async () => {
     resetUserAuthObservation();

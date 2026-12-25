@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  EXTRA_TEST_INPUTS,
   LINT_GROUPS,
   expandWorkspacePattern,
   isModuleSpecifier,
@@ -52,6 +53,7 @@ const noTests = {
   test_only_packages: [],
   test_only_files: [],
   own_test_only_dirs: [],
+  config_test_dirs: [],
 };
 
 test('a leaf change selects only the leaf', () => {
@@ -64,6 +66,22 @@ test('a leaf change selects only the leaf', () => {
     packages: ['leaf'],
     ...noTests,
   });
+});
+
+test('every EXTRA_TEST_INPUTS test file exists in the repository', () => {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  for (const [, , files] of EXTRA_TEST_INPUTS) {
+    for (const file of files) assert.ok(existsSync(join(root, file)), file);
+  }
+  // The environment-build-status scan reads only non-test web sources.
+  const [webScan] = EXTRA_TEST_INPUTS.filter(
+    ([, reader]) => reader === 'services/cloud-agent-next'
+  );
+  assert.ok(webScan[0].test('apps/web/src/app/page.tsx'));
+  assert.ok(webScan[0].test('apps/web/src/lib/cloud-agent-next/client.ts'));
+  assert.ok(!webScan[0].test('apps/web/src/lib/foo.test.ts'));
+  assert.ok(!webScan[0].test('apps/web/src/lib/foo.spec.tsx'));
+  assert.ok(!webScan[0].test('apps/web/src/components/panel.test.tsx'));
 });
 
 test('a web .env change selects ai-gateway, which builds with those files', () => {
@@ -191,7 +209,7 @@ test('the dev scripts the web typecheck reads select the web workspace', () => {
         dirs: selection.dirs,
         packages: selection.packages,
       }),
-      { typecheck_groups: ['web'], lint_groups: ['web'] },
+      { typecheck_groups: ['web'], lint_groups: ['web-1', 'web-2'] },
       file
     );
   }
@@ -313,7 +331,7 @@ test('a lint-only input lints every workspace and typechecks none', () => {
       selectGroups(result),
       {
         typecheck_groups: [],
-        lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+        lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
       },
       file
     );
@@ -380,7 +398,7 @@ test('a selection that affects the extension leaves both trpc rows out', () => {
   };
   assert.deepEqual(groups(reachedFromMobile), {
     typecheck_groups: ['web'],
-    lint_groups: ['web', 'packages'],
+    lint_groups: ['web-1', 'web-2', 'packages'],
   });
   assert.deepEqual(
     groups({
@@ -408,7 +426,7 @@ test('a full check keeps every group, including both trpc rows', () => {
         'packages-3',
         'packages-4',
       ],
-      lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+      lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
     }
   );
 });
@@ -428,14 +446,14 @@ test('a check-script change keeps that check full and leaves the other quiet', (
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
     typecheck_groups: [],
-    lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+    lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
   });
 });
 
 test('a partial selection keeps only the groups its workspaces need', () => {
   assert.deepEqual(groups({ packages: ['web'], dirs: ['apps/web'] }), {
     typecheck_groups: ['web'],
-    lint_groups: ['web'],
+    lint_groups: ['web-1', 'web-2'],
   });
   assert.deepEqual(groups({ packages: ['@kilocode/storybook'], dirs: ['apps/storybook'] }), {
     typecheck_groups: ['storybook'],
@@ -473,21 +491,24 @@ test('a partial selection keeps only the groups its workspaces need', () => {
 });
 
 test('the lint groups cover every workspace exactly once', () => {
-  assert.deepEqual(LINT_GROUPS, ['trpc', 'web', 'packages', 'services-1', 'services-2']);
+  assert.deepEqual(LINT_GROUPS, ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2']);
   const dirs = [...items.map(item => item.dir), 'apps/extension', 'apps/storybook'];
   const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
   for (const dir of dirs) {
-    const group = lintGroupForWorkspace(dir);
-    assert.ok(LINT_GROUPS.includes(group), `${dir} belongs to a lint group`);
-    byGroup.get(group).push(dir);
+    const groups = dir === 'apps/web' ? ['web-1', 'web-2'] : [lintGroupForWorkspace(dir)];
+    for (const group of groups) {
+      assert.ok(LINT_GROUPS.includes(group), `${dir} belongs to a lint group`);
+      byGroup.get(group).push(dir);
+    }
   }
   assert.deepEqual(
-    [...byGroup.values()].flat().sort(),
+    [...new Set([...byGroup.values()].flat())].sort(),
     [...dirs].sort(),
     'the groups cover every workspace once with no gap'
   );
   assert.deepEqual(byGroup.get('trpc'), ['apps/mobile', 'apps/extension']);
-  assert.deepEqual(byGroup.get('web'), ['apps/web']);
+  assert.deepEqual(byGroup.get('web-1'), ['apps/web']);
+  assert.deepEqual(byGroup.get('web-2'), ['apps/web']);
   assert.ok(byGroup.get('packages').every(dir => !dir.startsWith('services/')));
   assert.ok(byGroup.get('services-1').every(dir => dir.startsWith('services/')));
   assert.ok(byGroup.get('services-2').every(dir => dir.startsWith('services/')));
@@ -521,7 +542,7 @@ test('the groups mode prints the groups for a selection on standard input', () =
       'packages-3',
       'packages-4',
     ],
-    lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+    lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
   });
 });
 
@@ -762,14 +783,15 @@ test('a test-only change does not run a reader test that reads other files', () 
   assert.deepEqual(testOnly.dirs, ['apps/mobile']);
   assert.deepEqual(testOnly.test_only_dirs, []);
   assert.deepEqual(testOnly.own_test_only_dirs, ['apps/mobile']);
-  // The workspace-level read rule stays for a change that is not test-only.
+  // A source change outside the read target scopes the same way: the data
+  // the test reads (`en.json`) did not change.
   const source = selectAffected({
     items: dataItems,
     changedFiles: ['apps/mobile/src/app/index.tsx'],
     dependencyDirs: [],
     references,
   });
-  assert.deepEqual(source.test_only_dirs, ['services/leaf']);
+  assert.deepEqual(source.test_only_dirs, []);
 });
 
 test('a test-only change runs a reader test that reads the changed file', () => {
@@ -813,7 +835,8 @@ test('a test that reads another workspace as data runs only its tests', () => {
   const references = [
     ['services/leaf/src/slash-commands.test.ts', 'apps/mobile/src/i18n/en.json', true],
   ];
-  assert.deepEqual(selectData(['apps/mobile/src/app/index.tsx'], references), {
+  // A change to the exact data file runs only the reading test.
+  assert.deepEqual(selectData(['apps/mobile/src/i18n/en.json'], references), {
     full: false,
     reasons: [],
     full_checks: [],
@@ -825,7 +848,11 @@ test('a test that reads another workspace as data runs only its tests', () => {
     test_only_files: ['services/leaf/src/slash-commands.test.ts'],
     // apps/mobile changed a source file, so it is not a test-only workspace.
     own_test_only_dirs: [],
+    config_test_dirs: [],
   });
+  // A change elsewhere in the read workspace leaves the data unchanged, so
+  // the reading test does not run.
+  assert.deepEqual(selectData(['apps/mobile/src/app/index.tsx'], references).test_only_dirs, []);
   for (const file of ['services/leaf/src/__tests__/copy.ts', 'services/leaf/src/copy.spec.tsx']) {
     const result = selectData(['apps/mobile/README.md'], [[file, 'apps/mobile/README.md', true]]);
     assert.deepEqual(result.dirs, [], file);
@@ -853,6 +880,188 @@ test('a test that reads a root path as data runs only its tests', () => {
   assert.equal(result.full, false);
   assert.deepEqual(result.dirs, []);
   assert.deepEqual(result.test_only_dirs, ['services/leaf']);
+});
+
+test('test data reads scope by exact file, directory, and code closure', () => {
+  const latencyItems = [...dataItems, workspace('latency-ingest', 'services/latency-ingest')];
+  const references = [
+    ['services/latency-ingest/src/ingest.test.ts', 'apps/mobile/app.config.ts', true],
+    [
+      'services/latency-ingest/src/latency-ingest-config.test.ts',
+      'apps/mobile/.env.local.example',
+      true,
+    ],
+  ];
+  const closures = {
+    'apps/mobile/app.config.ts': {
+      files: ['apps/mobile/app.config.ts', 'apps/mobile/lib/config-base.ts'],
+      workspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: latencyItems,
+      changedFiles,
+      dependencyDirs: [],
+      references,
+      targetClosures: closures,
+    });
+  // An unrelated mobile source change selects neither latency-ingest test.
+  assert.deepEqual(
+    run(['apps/mobile/src/components/detail-screen.tsx']).test_only_dirs,
+    [],
+    'detail-screen'
+  );
+  // The exact code target runs only the test that reads it as data.
+  const config = run(['apps/mobile/app.config.ts']);
+  assert.deepEqual(config.test_only_dirs, ['services/latency-ingest'], 'app.config.ts');
+  assert.deepEqual(
+    config.test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'app.config.ts files'
+  );
+  // A sibling the code target's closure imports still runs that test: a test
+  // may execute the target, so closure files stay selected.
+  assert.deepEqual(
+    run(['apps/mobile/lib/config-base.ts']).test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'closure sibling'
+  );
+  // The exact data file runs only the config test.
+  const env = run(['apps/mobile/.env.local.example']);
+  assert.deepEqual(env.test_only_dirs, ['services/latency-ingest'], '.env.local.example');
+  assert.deepEqual(
+    env.test_only_files,
+    ['services/latency-ingest/src/latency-ingest-config.test.ts'],
+    '.env.local.example files'
+  );
+  // Without a collected closure a code target stays workspace-wide, so a test
+  // that executes it through a variable never loses its run.
+  const unscoped = selectAffected({
+    items: latencyItems,
+    changedFiles: ['apps/mobile/src/components/detail-screen.tsx'],
+    dependencyDirs: [],
+    references,
+  });
+  assert.deepEqual(unscoped.test_only_files, ['services/latency-ingest/src/ingest.test.ts']);
+  // A directory target still runs its reader for any file under the directory,
+  // and for a sibling outside it that a module in the directory imports.
+  const dirRefs = [['services/leaf/src/a.test.ts', 'apps/mobile/src', true]];
+  const dirRun = changedFiles =>
+    selectAffected({
+      items: dataItems,
+      changedFiles,
+      dependencyDirs: [],
+      references: dirRefs,
+      targetClosures: {
+        'apps/mobile/src': {
+          files: ['apps/mobile/src/index.ts', 'apps/mobile/lib/shared.ts'],
+          workspaces: [],
+        },
+      },
+    });
+  assert.deepEqual(dirRun(['apps/mobile/src/components/detail-screen.tsx']).test_only_dirs, [
+    'services/leaf',
+  ]);
+  assert.deepEqual(dirRun(['apps/mobile/lib/shared.ts']).test_only_dirs, ['services/leaf']);
+  assert.deepEqual(dirRun(['apps/mobile/app.config.ts']).test_only_dirs, []);
+  // A directory target with no collected closure stays workspace-wide.
+  assert.deepEqual(selectData(['apps/mobile/app.config.ts'], dirRefs).test_only_dirs, [
+    'services/leaf',
+  ]);
+});
+
+test('opaque, directory, extensionless, and nested test reads never narrow unsafely', () => {
+  const run = ({ references, changedFiles, closures, deletedFiles }) =>
+    selectAffected({
+      items: dataItems,
+      changedFiles,
+      ...(deletedFiles ? { deletedFiles } : {}),
+      dependencyDirs: [],
+      references,
+      ...(closures ? { targetClosures: closures } : {}),
+    });
+  // Shell and Python targets: the module closure returns only the script
+  // itself, so a sourced sibling still runs the reader even with a closure.
+  const leaf = 'services/leaf/src/a.test.ts';
+  for (const target of ['apps/mobile/scripts/deploy.sh', 'apps/mobile/tools/check.py']) {
+    const result = run({
+      references: [[leaf, target, true]],
+      changedFiles: ['apps/mobile/scripts/sibling.sh'],
+      closures: { [target]: { files: [target], workspaces: [] } },
+    });
+    assert.deepEqual(result.test_only_dirs, ['services/leaf'], target);
+  }
+  // An extensionless module path resolves through its closure (`mod` ->
+  // `mod.ts` plus imports); without a closure it stays workspace-wide.
+  const modRefs = [[leaf, 'apps/mobile/src/lib/mod', true]];
+  const modClosures = {
+    'apps/mobile/src/lib/mod': {
+      files: ['apps/mobile/src/lib/mod.ts', 'apps/mobile/src/lib/helper.ts'],
+      workspaces: [],
+    },
+  };
+  assert.deepEqual(
+    run({
+      references: modRefs,
+      changedFiles: ['apps/mobile/src/lib/helper.ts'],
+      closures: modClosures,
+    }).test_only_dirs,
+    ['services/leaf']
+  );
+  assert.deepEqual(
+    run({
+      references: modRefs,
+      changedFiles: ['apps/mobile/src/other.ts'],
+      closures: modClosures,
+    }).test_only_dirs,
+    []
+  );
+  assert.deepEqual(
+    run({ references: modRefs, changedFiles: ['apps/mobile/src/other.ts'] }).test_only_dirs,
+    ['services/leaf']
+  );
+  // A nested workspace in the closure's workspaces still runs the reader,
+  // and a deletion in the target's owning workspace fails closed even when
+  // the changed file belongs to the nested workspace.
+  const nestedRefs = [[leaf, 'services/agent/src/mod.ts', true]];
+  assert.deepEqual(
+    run({
+      references: nestedRefs,
+      changedFiles: ['services/agent/wrapper/src/main.ts'],
+      closures: {
+        'services/agent/src/mod.ts': {
+          files: ['services/agent/src/mod.ts'],
+          workspaces: ['services/agent/wrapper'],
+        },
+      },
+    }).test_only_dirs,
+    ['services/leaf']
+  );
+  assert.deepEqual(
+    run({
+      references: nestedRefs,
+      changedFiles: ['services/agent/wrapper/src/main.ts'],
+      closures: {
+        'services/agent/src/mod.ts': { files: ['services/agent/src/mod.ts'], workspaces: [] },
+      },
+      deletedFiles: ['services/agent/src/gone.ts'],
+    }).test_only_dirs,
+    ['services/leaf']
+  );
+  assert.deepEqual(
+    run({
+      references: nestedRefs,
+      changedFiles: ['services/agent/src/unrelated.ts'],
+      closures: {
+        'services/agent/src/mod.ts': {
+          files: ['services/agent/src/mod.ts'],
+          workspaces: ['services/agent/wrapper'],
+        },
+      },
+    }).test_only_dirs,
+    []
+  );
 });
 
 test('a module import or a non-test path read stays a full edge', () => {
@@ -1094,6 +1303,7 @@ test('scoped relative references trigger only on their target closure', () => {
   const secret = graphSelect(['apps/web/src/production-secret-names.ts']);
   assert.ok(secret.dirs.includes('apps/web'));
   assert.ok(secret.dirs.includes('services/sts'));
+  assert.ok(secret.test_only_files.includes('services/sts/test/worker/policy.test.ts'));
   assert.ok(!secret.dirs.includes('services/uts'));
   assert.ok(!secret.dirs.includes('services/kilo-chat'));
   assert.ok(!secret.dirs.includes('services/session-sync'));
@@ -1102,6 +1312,7 @@ test('scoped relative references trigger only on their target closure', () => {
   const utsSecret = graphSelect(['services/uts/src/secret-names.ts']);
   assert.ok(utsSecret.dirs.includes('services/uts'));
   assert.ok(utsSecret.dirs.includes('services/sts'));
+  assert.ok(utsSecret.test_only_files.includes('services/sts/test/worker/uts-policy.test.ts'));
   assert.ok(!utsSecret.dirs.includes('services/kilo-chat'));
   assert.ok(!utsSecret.dirs.includes('services/session-sync'));
   assert.ok(!utsSecret.deploy_dirs.includes('services/sts'));
@@ -1109,6 +1320,7 @@ test('scoped relative references trigger only on their target closure', () => {
   const origins = graphSelect(['apps/web/src/lib/auth/webauthn-related-origins.ts']);
   assert.ok(origins.dirs.includes('apps/web'));
   assert.ok(origins.dirs.includes('services/uts'));
+  assert.ok(origins.test_only_files.includes('services/uts/test/repo/worker-configs.test.ts'));
   assert.ok(!origins.dirs.includes('services/sts'));
 });
 
@@ -1141,17 +1353,262 @@ test('an unrelated web edit does not reach cloud-agent-next while its active-ses
   assert.deepEqual(page.dirs, ['apps/web']);
   assert.deepEqual(page.deploy_dirs, ['apps/web']);
   assert.ok(!page.dirs.includes('services/cloud-agent-next'));
-  assert.ok(!page.test_only_dirs.includes('services/cloud-agent-next'));
+  // The environment-build-status suite readdir-scans every apps/web/src
+  // source file, so it alone runs for an unrelated web edit.
+  assert.deepEqual(page.test_only_files, [
+    'services/cloud-agent-next/src/shared/environment-build-status.test.ts',
+  ]);
 
-  for (const file of [
-    'apps/web/src/lib/active-sessions-list.ts',
-    'apps/web/src/lib/bounded-service-fetch.ts',
-    'apps/web/src/lib/session-associated-pr.ts',
-  ]) {
-    const result = graphSelect([file]);
+  // The active-sessions query itself reaches cloud-agent-next only through
+  // the report-consumer test's own attributed reference: no config alias
+  // names it, so no config-level trigger fires for the reader.
+  const active = graphSelect(['apps/web/src/lib/active-sessions-list.ts']);
+  assert.ok(active.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!active.config_test_dirs.includes('services/cloud-agent-next'));
+  assert.deepEqual(active.deploy_dirs, ['apps/web']);
+  assert.ok(
+    active.test_only_files.includes(
+      'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+    )
+  );
+  assert.ok(
+    active.test_only_files.includes(
+      'services/cloud-agent-next/src/shared/environment-build-status.test.ts'
+    )
+  );
+
+  // Files the vitest config aliases still trigger the config-level edge: the
+  // bounded-service-fetch alias has no reading test file of its own.
+  const bounded = graphSelect(['apps/web/src/lib/bounded-service-fetch.ts']);
+  assert.ok(bounded.dirs.includes('services/cloud-agent-next'));
+  assert.ok(bounded.config_test_dirs.includes('services/cloud-agent-next'));
+  assert.ok(!bounded.deploy_dirs.includes('services/cloud-agent-next'));
+  assert.ok(
+    bounded.test_only_files.includes(
+      'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+    )
+  );
+
+  // A closure file with no config alias behaves like the query itself.
+  const associated = graphSelect(['apps/web/src/lib/session-associated-pr.ts']);
+  assert.ok(associated.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!associated.config_test_dirs.includes('services/cloud-agent-next'));
+  assert.ok(
+    associated.test_only_files.includes(
+      'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+    )
+  );
+});
+
+test('a test closure dep file scopes web-shared changes to the reading test', () => {
+  const depClosures = {
+    ...graphClosures,
+    'apps/web/src/lib/bounded-service-fetch': {
+      files: ['apps/web/src/lib/bounded-service-fetch.ts'],
+      workspaces: ['packages/web-shared'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+    'apps/web/src/lib/active-sessions-list': {
+      ...graphClosures['apps/web/src/lib/active-sessions-list'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: [...graphItems, workspace('@kilocode/web-shared', 'packages/web-shared')],
+      changedFiles,
+      dependencyDirs: [],
+      references: graphReferences,
+      targetClosures: depClosures,
+    });
+
+  const unrelated = run(['packages/web-shared/src/lib/organizations/organization-models.ts']);
+  assert.ok(!unrelated.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!unrelated.packages.includes('cloud-agent-next'));
+  assert.ok(!unrelated.test_only_dirs.includes('services/cloud-agent-next'));
+
+  const dep = run(['packages/web-shared/src/lib/service-fetch-timeout.ts']);
+  assert.ok(dep.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!dep.deploy_dirs.includes('services/cloud-agent-next'));
+  assert.ok(
+    dep.test_only_files.includes(
+      'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+    )
+  );
+});
+
+test('a mixed web and web-shared diff attributes the transitive dep test', () => {
+  // session-ingest-web-request -> service-sender-auth -> sts-deployment: the
+  // sts file is a transitive depFile of the active-sessions closure, beside
+  // the direct service-fetch-timeout depFile.
+  const stsDepFiles = [
+    'packages/web-shared/src/lib/service-fetch-timeout.ts',
+    'packages/web-shared/src/lib/sts-deployment.ts',
+  ];
+  const closures = {
+    ...graphClosures,
+    'apps/web/src/lib/bounded-service-fetch': {
+      files: ['apps/web/src/lib/bounded-service-fetch.ts'],
+      workspaces: ['packages/web-shared'],
+      depFiles: stsDepFiles,
+      depWorkspaces: [],
+    },
+    'apps/web/src/lib/active-sessions-list': {
+      ...graphClosures['apps/web/src/lib/active-sessions-list'],
+      depFiles: stsDepFiles,
+      depWorkspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: [...graphItems, workspace('@kilocode/web-shared', 'packages/web-shared')],
+      changedFiles,
+      dependencyDirs: [],
+      references: graphReferences,
+      targetClosures: closures,
+    });
+
+  const mixed = run(['apps/web/src/app/page.tsx', 'packages/web-shared/src/lib/sts-deployment.ts']);
+  assert.ok(mixed.dirs.includes('services/cloud-agent-next'));
+  assert.ok(mixed.config_test_dirs.includes('services/cloud-agent-next'));
+  assert.ok(!mixed.deploy_dirs.includes('services/cloud-agent-next'));
+  assert.ok(
+    mixed.test_only_files.includes(
+      'services/cloud-agent-next/src/shared/environment-build-status.test.ts'
+    )
+  );
+  assert.ok(
+    mixed.test_only_files.includes(
+      'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+    )
+  );
+});
+
+test('attributed cross-workspace test imports still select their readers', () => {
+  // Each case mirrors a production edge an attributed test-only reference
+  // carries: the reader must stay in dirs/packages (its check rows run) and
+  // name the reading test, with no config-level trigger.
+  const cases = [
+    {
+      label: 'session-ingest reads security-auto-analysis callbacks',
+      items: [
+        workspace('cloudflare-session-ingest', 'services/session-ingest'),
+        workspace('security-auto-analysis', 'services/security-auto-analysis'),
+      ],
+      readerDir: 'services/session-ingest',
+      readerName: 'cloudflare-session-ingest',
+      readerTest: 'services/session-ingest/src/callbacks.test.ts',
+      providerFile: 'services/security-auto-analysis/src/callbacks.ts',
+      providerTarget: 'services/security-auto-analysis/src/callbacks',
+    },
+    {
+      label: 'ai-gateway reads cloud-agent-next model validation',
+      items: [
+        workspace('ai-gateway', 'apps/ai-gateway'),
+        workspace('cloud-agent-next', 'services/cloud-agent-next'),
+      ],
+      readerDir: 'apps/ai-gateway',
+      readerName: 'ai-gateway',
+      readerTest: 'apps/ai-gateway/src/model-validation.test.ts',
+      providerFile: 'services/cloud-agent-next/src/model-validation.ts',
+      providerTarget: 'services/cloud-agent-next/src/model-validation',
+    },
+    {
+      label: 'sts reads web production secret names',
+      items: [workspace('cloudflare-sts', 'services/sts'), workspace('web', 'apps/web')],
+      readerDir: 'services/sts',
+      readerName: 'cloudflare-sts',
+      readerTest: 'services/sts/test/worker/policy.test.ts',
+      providerFile: 'apps/web/src/production-secret-names.ts',
+      providerTarget: 'apps/web/src/production-secret-names',
+    },
+    {
+      label: 'web reads git-token-service index',
+      items: [
+        workspace('web', 'apps/web'),
+        workspace('cloudflare-git-token-service', 'services/git-token-service'),
+      ],
+      readerDir: 'apps/web',
+      readerName: 'web',
+      readerTest: 'apps/web/src/git-token.test.ts',
+      providerFile: 'services/git-token-service/src/index.ts',
+      providerTarget: 'services/git-token-service/src/index',
+    },
+  ];
+  for (const testCase of cases) {
+    const { label, items, readerDir, readerName, readerTest, providerFile, providerTarget } =
+      testCase;
+    const result = selectAffected({
+      items,
+      changedFiles: [providerFile],
+      dependencyDirs: [],
+      references: [[readerTest, providerTarget, false]],
+      targetClosures: { [providerTarget]: closure([providerFile]) },
+    });
+    assert.ok(result.dirs.includes(readerDir), label);
+    assert.ok(result.packages.includes(readerName), label);
+    assert.ok(result.test_only_files.includes(readerTest), label);
+    assert.ok(!result.config_test_dirs.includes(readerDir), label);
+    assert.ok(!result.deploy_dirs.includes(readerDir), label);
+  }
+});
+
+test('a dependency workspace manifest or tsconfig change reaches reading tests', () => {
+  const closures = {
+    ...graphClosures,
+    'apps/web/src/lib/bounded-service-fetch': {
+      files: ['apps/web/src/lib/bounded-service-fetch.ts'],
+      workspaces: ['packages/web-shared'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+    'apps/web/src/lib/active-sessions-list': {
+      ...graphClosures['apps/web/src/lib/active-sessions-list'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: [...graphItems, workspace('@kilocode/web-shared', 'packages/web-shared')],
+      changedFiles,
+      dependencyDirs: [],
+      references: graphReferences,
+      targetClosures: closures,
+    });
+
+  for (const file of ['packages/web-shared/package.json', 'packages/web-shared/tsconfig.json']) {
+    const result = run([file]);
     assert.ok(result.dirs.includes('services/cloud-agent-next'), file);
     assert.ok(!result.deploy_dirs.includes('services/cloud-agent-next'), file);
+    assert.ok(
+      result.test_only_files.includes(
+        'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+      ),
+      file
+    );
   }
+});
+
+test('a same-workspace test import attributes no test-only files', () => {
+  // The changed file is itself a test file, so the provider is check-affected
+  // through the narrowed path but not deploy-affected: only the
+  // cross-workspace guard keeps its own test files out of test_only_files.
+  const result = selectAffected({
+    items: [workspace('provider', 'services/provider')],
+    changedFiles: ['services/provider/src/entry.test.ts'],
+    dependencyDirs: [],
+    references: [['services/provider/src/a.test.ts', 'services/provider/src/entry', false]],
+    targetClosures: {
+      'services/provider/src/entry': closure(['services/provider/src/entry.test.ts']),
+    },
+  });
+  assert.deepEqual(result.dirs, ['services/provider']);
+  assert.deepEqual(result.deploy_dirs, []);
+  assert.deepEqual(result.test_only_files, []);
+  assert.deepEqual(result.test_only_dirs, []);
 });
 
 test('a vitest alias closure resolves tsconfig path aliases across web files', t => {
@@ -1209,6 +1666,216 @@ test('a vitest alias closure resolves tsconfig path aliases across web files', t
   const helper = select(pageBase);
   assert.deepEqual(helper.dirs, ['apps/web', 'services/svc']);
   assert.deepEqual(helper.deploy_dirs, ['apps/web']);
+});
+
+test('a blacksmith dependency keyed to a test file runs only that test', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-blacksmith-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "services/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n');
+  write('apps/web/tsconfig.json', '{}\n');
+  write('apps/web/src/app/page.ts', 'export const page = 1;\n');
+  write('apps/web/src/components/panel.ts', 'export const panel = 1;\n');
+  write(
+    'services/svc/package.json',
+    '{"name":"svc","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'services/svc/vitest.config.ts',
+    "import blacksmith from '@useblacksmith/vitest';\n" +
+      'export default { plugins: [blacksmith({ dependencies: { ' +
+      "'src/env.test.ts': ['../../apps/web/src/components/**'] } })] };\n"
+  );
+  write('services/svc/src/env.test.ts', 'export const env = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = from =>
+    JSON.parse(execFileSync(process.execPath, [detector, from], { cwd: dir, encoding: 'utf8' }));
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/components/panel.ts', 'export const panel = 2;\n');
+  commit('panel edit');
+  const panel = select(base);
+  assert.deepEqual(panel.dirs, ['apps/web']);
+  assert.deepEqual(panel.test_only_dirs, ['services/svc']);
+  assert.deepEqual(panel.test_only_files, ['services/svc/src/env.test.ts']);
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/app/page.ts', 'export const page = 2;\n');
+  commit('page edit');
+  const page = select(base);
+  assert.deepEqual(page.dirs, ['apps/web']);
+  assert.deepEqual(page.test_only_dirs, []);
+  assert.deepEqual(page.test_only_files, []);
+});
+
+test('a blacksmith glob dependency key stays on the config', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-blacksmith-glob-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "services/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n');
+  write('apps/web/tsconfig.json', '{}\n');
+  write('apps/web/src/components/panel.ts', 'export const panel = 1;\n');
+  write(
+    'services/svc/package.json',
+    '{"name":"svc","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'services/svc/vitest.config.ts',
+    "import blacksmith from '@useblacksmith/vitest';\n" +
+      'export default { plugins: [blacksmith({ dependencies: { ' +
+      "'test/runtime/**/*.test.ts': ['../../apps/web/src/components/**'] } })] };\n"
+  );
+  write('services/svc/test/runtime/env.test.ts', 'export const env = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/components/panel.ts', 'export const panel = 2;\n');
+  commit('panel edit');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const panel = JSON.parse(
+    execFileSync(process.execPath, [detector, base], { cwd: dir, encoding: 'utf8' })
+  );
+  // The glob key fails closed onto the config: the workspace is check-selected
+  // and no single test file is attributed.
+  assert.deepEqual(panel.dirs, ['apps/web', 'services/svc']);
+  assert.deepEqual(panel.test_only_files, []);
+});
+
+test('expo/tsconfig.base.json stays alias-free for the no-node_modules skip', t => {
+  const basePath = fileURLToPath(
+    new URL('../apps/mobile/node_modules/expo/tsconfig.base.json', import.meta.url)
+  );
+  if (!existsSync(basePath)) {
+    t.skip(
+      'apps/mobile node_modules not installed; enforced in apps/mobile/src/lib/expo-tsconfig-contract.test.ts'
+    );
+    return;
+  }
+  const parsed = JSON.parse(readFileSync(basePath, 'utf8'));
+  assert.equal(parsed.extends, undefined);
+  assert.equal(parsed.compilerOptions?.baseUrl, undefined);
+  assert.equal(parsed.compilerOptions?.paths, undefined);
+});
+
+test('a mobile-only edit does not trigger latency-ingest without node_modules', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-mobile-latency-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "services/*"\n');
+  write(
+    'apps/mobile/package.json',
+    '{"name":"kilo-app","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'apps/mobile/tsconfig.json',
+    '{"extends":"expo/tsconfig.base.json","compilerOptions":{"paths":{"@/*":["./src/*"]}}}\n'
+  );
+  write(
+    'apps/mobile/app.config.ts',
+    "import type { ExpoConfig } from 'expo/config';\n" +
+      "import { ENV_KEYS } from './src/lib/env-keys';\n" +
+      "export const config: ExpoConfig = { name: 'fixture', slug: 'fixture', version: '1', extra: ENV_KEYS };\n"
+  );
+  write('apps/mobile/src/lib/env-keys.js', 'export const ENV_KEYS = {};\n');
+  write('apps/mobile/src/screens/foo.ts', 'export const foo = 1;\n');
+  write(
+    'services/latency-ingest/package.json',
+    '{"name":"latency-ingest","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'services/latency-ingest/src/ingest.test.ts',
+    "import { readFileSync } from 'node:fs';\n" +
+      "import { fileURLToPath } from 'node:url';\n" +
+      "const APP_CONFIG_TS = fileURLToPath(new URL('../../../apps/mobile/app.config.ts', import.meta.url));\n" +
+      "export const readAppConfig = () => readFileSync(APP_CONFIG_TS, 'utf8');\n"
+  );
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = from =>
+    JSON.parse(execFileSync(process.execPath, [detector, from], { cwd: dir, encoding: 'utf8' }));
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('apps/mobile/src/screens/foo.ts', 'export const foo = 2;\n');
+  commit('unrelated mobile edit');
+  const unrelated = select(base);
+  assert.deepEqual(unrelated.test_only_dirs, [], 'unrelated mobile file');
+  assert.ok(!unrelated.test_only_files.includes('services/latency-ingest/src/ingest.test.ts'));
+
+  base = git('rev-parse', 'HEAD').trim();
+  write(
+    'apps/mobile/app.config.ts',
+    "import type { ExpoConfig } from 'expo/config';\n" +
+      "import { ENV_KEYS } from './src/lib/env-keys';\n" +
+      "export const config: ExpoConfig = { name: 'fixture', slug: 'fixture', version: '2', extra: ENV_KEYS };\n"
+  );
+  commit('app config edit');
+  const config = select(base);
+  assert.deepEqual(config.test_only_dirs, ['services/latency-ingest'], 'app.config.ts');
+  assert.deepEqual(
+    config.test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'app.config.ts files'
+  );
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/mobile/src/lib/env-keys.js', 'export const ENV_KEYS = { changed: true };\n');
+  commit('env keys edit');
+  const envKeys = select(base);
+  assert.deepEqual(envKeys.test_only_dirs, ['services/latency-ingest'], 'env-keys.js');
+  assert.deepEqual(
+    envKeys.test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'env-keys.js files'
+  );
+
+  // An unallowlisted non-relative `extends` with no node_modules still fails
+  // closed to the whole mobile workspace.
+  write(
+    'apps/mobile/tsconfig.json',
+    '{"extends":"unknown-pkg/tsconfig.json","compilerOptions":{"paths":{"@/*":["./src/*"]}}}\n'
+  );
+  commit('unknown extends');
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/mobile/src/screens/foo.ts', 'export const foo = 3;\n');
+  commit('unrelated mobile edit under unknown extends');
+  const failedClosed = select(base);
+  assert.deepEqual(
+    failedClosed.test_only_dirs,
+    ['services/latency-ingest'],
+    'unknown extends fails closed'
+  );
 });
 
 test('an unrelated cloud-agent-next file does not reach its shared readers', () => {
@@ -1269,6 +1936,7 @@ test('an unresolved test-only reference keeps its workspace narrow', () => {
   });
   assert.deepEqual(result.dirs, ['services/provider', 'services/specs']);
   assert.deepEqual(result.deploy_dirs, ['services/provider']);
+  assert.deepEqual(result.test_only_files, ['services/specs/src/dep.test.ts']);
   assert.ok(!result.dirs.includes('services/specs-reader'));
 });
 
@@ -1311,6 +1979,7 @@ test('deleted files, manifests, and test-named closure files trigger scoped edge
     },
   });
   assert.deepEqual(fixtureResult.dirs, ['services/consumer', 'services/provider']);
+  assert.deepEqual(fixtureResult.test_only_files, ['services/consumer/src/a.test.ts']);
 });
 
 test('unknown-closure fallback propagates cross-workspace test-named edits without breaking same-workspace test-only narrowing', () => {

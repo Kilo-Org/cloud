@@ -1221,6 +1221,7 @@
       "replied": "Svar skickat",
       "empty": "Skriv ett svar och skicka det sedan.",
       "failed": "Kunde inte svara. Tryck igen för att försöka igen.",
+      "locked": "Öppna Kilo för att låsa upp och svara.",
       "unavailable": "Denna begäran väntar inte längre."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Vill du förkasta granskningen?",
       "discardReviewMessage": "Dina kommentarer går förlorade.",
       "readOnlyReason": "Den här sessionen har ingen Cloud Agent, så granskningskommentarer är avstängda.",
-      "noAgentModelReason": "Den här sessionen har ingen agent och modell som kan ta emot en granskning."
+      "noAgentModelReason": "Den här sessionen har ingen agent och modell som kan ta emot en granskning.",
+      "commentVerifying": "Kontrollerar den här kommentaren mot den senaste diffen…",
+      "commentUnapplied": "Den här kommentaren matchar inte längre den senaste diffen. Ta bort den eller uppdatera den innan du skickar.",
+      "commentUnverified": "Det gick inte att kontrollera den här kommentaren mot den senaste diffen.",
+      "commentsNotApplied": "Ta bort eller uppdatera kommentarer som inte längre matchar den senaste diffen innan du skickar.",
+      "commentsUnverified": "Det gick inte att kontrollera alla kommentarer mot den senaste diffen. Försök igen innan du skickar."
     },
     "autoApprove": {
       "title": "Automatiskt godkännande",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Det gick inte att ansluta till Google Play. Kontrollera din anslutning och försök igen.",
     "productsUnavailablePlay": "Google Play-produkter är inte tillgängliga",
     "purchaseDifferentAccountPlay": "Detta Google Play-köp är inte kopplat till ditt Kilo-konto. Logga in på Google-kontot som användes för köpet och försök igen.",
-    "purchaseMissingPurchaseToken": "Google Play-köpet innehöll ingen köptoken."
+    "purchaseMissingPurchaseToken": "Google Play-köpet innehöll ingen köptoken.",
+    "shareReferral": "Dela värvning"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Kommandot genererade mer utdata än appen kan hantera. Omdirigera utdata till en fil eller begränsa kommandot",
       "bindTaken": "Den adressen vidarebefordras redan av en annan vidarebefordran på den här värden.",
       "invalidPort": "Använd en port från 1 till 65535",
+      "invalidCharacters": "Det här fältet innehåller tecken som inte kan användas.",
       "jumpCycle": "Den värden hoppar redan via den här."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Ladda upp",
       "fromFiles": "Välj filer",
       "fromPhotos": "Välj foton",
+      "invalidFileName": "Ogiltigt filnamn.",
       "pickFailed": "Väljaren kunde inte öppnas.",
       "share": "Dela fil",
       "shareFailed": "Filen kunde inte delas.",

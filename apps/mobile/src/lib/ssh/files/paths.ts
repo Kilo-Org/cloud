@@ -2,12 +2,37 @@ import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
 
 /** The largest file the text preview opens; larger files are shared, not read. */
 export const MAX_PREVIEW_BYTES = 1024 * 1024;
+/** The largest image the preview decodes. */
+export const MAX_IMAGE_PREVIEW_BYTES = 25 * 1024 * 1024;
 
 export function joinRemotePath(directory: string, name: string): string {
   if (directory === '/' || directory === '') {
     return `/${name}`;
   }
   return `${directory.replace(/\/+$/, '')}/${name}`;
+}
+
+/**
+ * A picker display name reduced to one remote file name, or null when it names
+ * no file at all. Non-printing characters are dropped before the last path
+ * segment is taken, so either separator style yields only the final segment.
+ */
+export function pickerFileName(name: string): string | null {
+  let withoutNonPrinting = '';
+  for (const char of name) {
+    const code = char.codePointAt(0) ?? 0;
+    const c1 = code >= 128 && code <= 159;
+    if (code >= 32 && code !== 127 && !c1) {
+      withoutNonPrinting += char;
+    }
+  }
+  const segments = withoutNonPrinting.split(/[\\/]/);
+  const segment = segments.at(-1) ?? '';
+  const trimmed = segment.trim();
+  if (trimmed === '' || trimmed === '.' || trimmed === '..') {
+    return null;
+  }
+  return trimmed;
 }
 
 /** The directory above `path`; the filesystem root is its own parent. */
@@ -137,13 +162,21 @@ export function previewKindOf(
     return null;
   }
   const extension = extensionOf(entry.name);
+  let kind: PreviewKind | null = null;
   if (IMAGE_EXTENSIONS.has(extension)) {
-    return 'image';
+    kind = 'image';
+  } else if (TEXT_EXTENSIONS.has(extension)) {
+    kind = 'text';
   }
-  if (TEXT_EXTENSIONS.has(extension) && entry.size <= MAX_PREVIEW_BYTES) {
-    return 'text';
-  }
-  return null;
+  return kind !== null && entry.size <= previewByteLimit(kind) ? kind : null;
+}
+
+/**
+ * The bytes a preview of this kind may hold. The listing's size is the server's
+ * claim, so the download is held to the same limit.
+ */
+export function previewByteLimit(kind: PreviewKind): number {
+  return kind === 'image' ? MAX_IMAGE_PREVIEW_BYTES : MAX_PREVIEW_BYTES;
 }
 
 function extensionOf(name: string): string {

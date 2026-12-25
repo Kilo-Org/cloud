@@ -1,9 +1,11 @@
-import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
+/* eslint-disable max-lines -- retention helpers and page-one reconcile behaviors share one observer harness. */
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   hasRetentionBudget,
   INFINITE_QUERY_MAX_PAGES,
+  isReconcilableInfiniteQuery,
   reconcileFirstPage,
   stoppedAtRetentionBound,
   withInfiniteRetention,
@@ -162,6 +164,8 @@ describe('reconcileFirstPage', () => {
     // `maxPages: 2` evicts page one, so index 0 is now page two's cursor.
     await observer.fetchNextPage();
     expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+    const retained = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true });
+    expect(retained && isReconcilableInfiniteQuery(retained)).toBe(true);
 
     calls.length = 0;
     await reconcileFirstPage(queryClient, prefix);
@@ -308,11 +312,13 @@ describe('reconcileFirstPage', () => {
     // The rows stay for the screen that is about to show them.
     expect(queryClient.getQueryData(fullKey)).toEqual(seeded);
     expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    const plain = queryClient.getQueryCache().find({ queryKey: otherKey, exact: true });
+    expect(plain && isReconcilableInfiniteQuery(plain)).toBe(false);
 
     unsubscribe();
   });
 
-  it('leaves a non-infinite entry under the same prefix untouched', async () => {
+  it('leaves an unmounted non-infinite entry under the same prefix cached and stale', async () => {
     const queryClient = new QueryClient();
     const nonInfiniteKey = [...prefix, { input: { organizationId: 'org-2' } }];
     const nonInfinite = { repos: [{ name: 'r' }] };
@@ -321,6 +327,30 @@ describe('reconcileFirstPage', () => {
     await reconcileFirstPage(queryClient, prefix);
 
     expect(queryClient.getQueryData(nonInfiniteKey)).toBe(nonInfinite);
+    expect(queryClient.getQueryState(nonInfiniteKey)?.isInvalidated).toBe(true);
+  });
+
+  it('refetches a mounted finite entry under the same prefix', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const nonInfiniteKey = [...prefix, { input: { status: 'open', limit: 1 } }];
+    let calls = 0;
+    const observer = new QueryObserver(queryClient, {
+      queryKey: nonInfiniteKey,
+      queryFn: () => {
+        calls += 1;
+        return Promise.resolve({ rows: [{ id: 'r1' }] });
+      },
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    calls = 0;
+    await reconcileFirstPage(queryClient, prefix);
+
+    expect(calls).toBe(1);
+    expect(queryClient.getQueryState(nonInfiniteKey)?.isInvalidated).toBe(false);
+    unsubscribe();
   });
 
   it('resolves when nothing is cached under the prefix', async () => {

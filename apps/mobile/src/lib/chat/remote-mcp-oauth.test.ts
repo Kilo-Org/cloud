@@ -4,6 +4,10 @@ import { authorizationCodeOf, signInRemoteMcpServer } from './remote-mcp-oauth';
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import { type StoredRemoteMcpServer } from './remote-mcp-store';
 
+const authEpoch = vi.hoisted(() => ({ value: 0, signOutActive: false }));
+vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => authEpoch.value }));
+vi.mock('@/lib/auth/sign-out-state', () => ({ isSignOutActive: () => authEpoch.signOutActive }));
+
 const {
   expoFetchMock,
   globalFetchMock,
@@ -74,6 +78,8 @@ function oauthEndpointResponse(pathname: string): Response {
 }
 
 beforeEach(() => {
+  authEpoch.value = 0;
+  authEpoch.signOutActive = false;
   expoFetchMock.mockReset();
   globalFetchMock.mockReset();
   vi.stubGlobal('fetch', globalFetchMock);
@@ -289,6 +295,38 @@ describe('the provider for an inactive server', () => {
     loadGate.resolve();
 
     expect(await pending).toEqual(stored.tokens);
+  });
+
+  it('stops reading and saving credentials after the auth epoch changes', async () => {
+    listRemoteMcpServers.mockReturnValue([SIGN_IN_SERVER]);
+    readRemoteMcpOAuth.mockResolvedValue(stored);
+    const provider = remoteMcpOAuthProvider(SERVER);
+
+    expect(await provider.tokens()).toEqual(stored.tokens);
+
+    authEpoch.value += 1;
+    expect(await provider.tokens()).toBeUndefined();
+    expect(await provider.clientInformation()).toBeUndefined();
+    await expect(provider.codeVerifier()).rejects.toThrow('No PKCE verifier is saved');
+    writeRemoteMcpOAuth.mockClear();
+    await provider.saveTokens({ access_token: 'new', token_type: 'Bearer' });
+    expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
+  });
+
+  it('stops reading and saving credentials once sign-out starts before the auth epoch changes', async () => {
+    listRemoteMcpServers.mockReturnValue([SIGN_IN_SERVER]);
+    readRemoteMcpOAuth.mockResolvedValue(stored);
+    const provider = remoteMcpOAuthProvider(SERVER);
+
+    expect(await provider.tokens()).toEqual(stored.tokens);
+
+    authEpoch.signOutActive = true;
+    expect(await provider.tokens()).toBeUndefined();
+    expect(await provider.clientInformation()).toBeUndefined();
+    await expect(provider.codeVerifier()).rejects.toThrow('No PKCE verifier is saved');
+    writeRemoteMcpOAuth.mockClear();
+    await provider.saveTokens({ access_token: 'new', token_type: 'Bearer' });
+    expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
   });
 
   it('reads and saves credentials for an enabled OAuth server at the same endpoint', async () => {

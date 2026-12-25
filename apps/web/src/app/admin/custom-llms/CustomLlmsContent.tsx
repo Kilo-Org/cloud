@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import {
   useCustomLlms,
+  useProviderSlugs,
   useCopyCustomLlm,
   useUpsertCustomLlm,
   useDeleteCustomLlm,
@@ -47,10 +48,21 @@ import type { CustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/sch
 import { deepStrict } from '@/lib/zod/deep-strict';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 import { toast } from 'sonner';
-import { ChevronRight, Copy as CopyIcon, Globe, Handshake, Lock, Plus, Pencil } from 'lucide-react';
+import {
+  ChevronRight,
+  Copy as CopyIcon,
+  Globe,
+  Handshake,
+  Lock,
+  Plus,
+  Pencil,
+  TriangleAlert,
+} from 'lucide-react';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import Editor, { type EditorProps } from '@monaco-editor/react';
+import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
 const StrictCustomLlmCredentialsSchema = deepStrict(CustomLlmCredentialsSchema);
@@ -201,6 +213,7 @@ const initialEditorState: EditorState = {
 
 export function CustomLlmsContent() {
   const { data, isLoading } = useCustomLlms();
+  const { data: providerSlugs } = useProviderSlugs();
   const upsertMutation = useUpsertCustomLlm();
   const copyMutation = useCopyCustomLlm();
   const deleteMutation = useDeleteCustomLlm();
@@ -208,6 +221,11 @@ export function CustomLlmsContent() {
   const [editor, setEditor] = useState<EditorState>(initialEditorState);
   const [copy, setCopy] = useState<CopyState | null>(null);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
+
+  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = checkDraftProviders(
+    editor.definitionJson,
+    providerSlugs
+  );
 
   const openCreate = useCallback(() => {
     setEditor({
@@ -735,7 +753,7 @@ export function CustomLlmsContent() {
                     and uses the catalog model ID it serves as its public ID. It needs{' '}
                     <code>pricing</code> and must not set grants, <code>public</code>, or{' '}
                     <code>country_deny_list</code>. Kilo-paid requests try it first and fall back to
-                    the gateway on an error.
+                    the gateway on an error. The provider sync lists the model under that provider.
                   </li>
                   <li>
                     Grant access with <code>organization_ids</code> or <code>group_ids</code>, or
@@ -772,6 +790,42 @@ export function CustomLlmsContent() {
                 </ul>
               </details>
             </div>
+
+            {byokOnlyProviders.length > 0 && (
+              <Alert variant="destructive">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>Custom LLMs cannot use BYOK-only providers</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    <code className="font-mono">{byokOnlyProviders.join(', ')}</code> serves only
+                    users&apos; own keys. Enter another provider slug.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {providersToCreate.length > 0 && (
+              <Alert variant="warning">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>
+                  {providersToCreate.length === 1
+                    ? 'This provider does not exist'
+                    : 'These providers do not exist'}
+                </AlertTitle>
+                <AlertDescription>
+                  <p>
+                    If the model is available, the next provider sync will create{' '}
+                    {providersToCreate.map((slug, index) => (
+                      <Fragment key={slug}>
+                        {index > 0 && ', '}
+                        <code className="font-mono">{slug}</code>
+                      </Fragment>
+                    ))}
+                    . To use an existing provider, check the slug for typos.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {editor.validationError && (
               <pre className="bg-destructive/10 text-destructive rounded-md p-3 text-sm whitespace-pre-wrap">

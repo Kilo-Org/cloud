@@ -20,6 +20,7 @@ import { ByokConnectionRow, connectionActionClass } from './ByokConnections';
 import { formatByokDate } from '@/lib/byok/format-date';
 import type { ClaudeBillingOwnerInput } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
+import { CLAUDE_BILLING_REFUSALS } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/refusal';
 import { claudeBillingOutcomeParam } from '@/lib/claude-billing/constants';
 
 const LINKED_PLATFORMS_URL = 'https://platform.claude.com/linked-platforms';
@@ -112,12 +113,12 @@ function refusalMessage(status: ClaudeBillingStatus) {
     return 'Claude billing is unavailable. The link may have ended, the Claude organization may be ineligible, or Kilo may have an authentication problem. Check Linked platforms in Claude Console, link it again if needed, or contact Kilo support.';
   }
   switch (status.lastRefusalCode) {
-    case 'linked_organization_spend_limit_reached':
+    case CLAUDE_BILLING_REFUSALS.spendingLimit:
       return 'A Claude spend limit was reached, or your Claude organization has no credit that can pay. Check the spend limit for Kilo and your organization’s monthly spend limit under Linked platforms in Claude Console, and check your balance.';
-    case 'linked_organization_billing_unavailable':
-    case 'billing_error':
+    case CLAUDE_BILLING_REFUSALS.billingUnavailable:
+    case CLAUDE_BILLING_REFUSALS.paymentRequiredWithoutCode:
       return 'Anthropic cannot bill your Claude organization. Check its spend limits, balance, and account in Claude Console.';
-    case 'permission_error':
+    case CLAUDE_BILLING_REFUSALS.forbiddenWithoutCode:
       return 'Claude refused the request. Check model access and billing in Claude Console, or contact Kilo support.';
     default:
       return null;
@@ -367,6 +368,7 @@ function ClaudeBillingCardContent({
     Promise.all([
       queryClient.invalidateQueries(trpc.claudeBilling.status.pathFilter()),
       queryClient.invalidateQueries(trpc.byok.previewRouting.pathFilter()),
+      queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
       ...(scope === 'personal' ? [queryClient.invalidateQueries(trpc.byok.list.pathFilter())] : []),
     ]);
   const shareMutation = useMutation(

@@ -2,6 +2,7 @@ import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
 import { eq, and, isNull, inArray, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
@@ -49,11 +50,6 @@ async function selectUserById(id: string): Promise<User | undefined> {
   return user;
 }
 
-/** A bot is unusable while either blocked column is set. */
-function isBlockedBotUser(user: Pick<User, 'blocked_at' | 'blocked_reason'>): boolean {
-  return user.blocked_at !== null || user.blocked_reason !== null;
-}
-
 /**
  * Get the user ID of a bot for an organization
  * Returns null if bot user doesn't exist
@@ -85,7 +81,7 @@ export async function getUnblockedBotUserForOrg(
       and(
         eq(kilocode_users.id, botId),
         eq(kilocode_users.is_bot, true),
-        // Mirrors isBlockedBotUser: the row is usable only while both blocked
+        // Mirrors isBlockedAccount: the row is usable only while both blocked
         // columns are null.
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason)
@@ -138,7 +134,7 @@ export async function getBotUserStatusesForOrgs(
     const organizationId = botIdByOrgId.get(row.botUser.id);
     if (!organizationId) continue;
 
-    if (isBlockedBotUser(row.botUser)) {
+    if (isBlockedAccount(row.botUser)) {
       statuses.set(organizationId, { status: 'blocked', botUserId: row.botUser.id });
       continue;
     }
@@ -291,7 +287,7 @@ export async function ensureBotUserForOrg(organizationId: string, botType: BotTy
       selectBotUserById
     );
 
-    if (isBlockedBotUser(botUser)) {
+    if (isBlockedAccount(botUser)) {
       throw new Error(`Cannot use blocked bot user ${botId}`);
     }
 
@@ -323,6 +319,10 @@ function internalBotUnusableMessage(id: string, issue: InternalBotAccountIssue):
       return `Bot user ${id} is blocked`;
     case 'missing-api-token-pepper':
       return `Bot user ${id} has no API token pepper`;
+    case 'staff':
+      return `Bot user ${id} is staff`;
+    case 'wrong-email':
+      return `Bot user ${id} has a different email`;
   }
 }
 
@@ -369,12 +369,6 @@ export async function ensureInternalBotUser(input: {
     const accountIssue = internalBotAccountIssue(user);
     if (accountIssue !== null) {
       throw new InternalBotUnusableError(internalBotUnusableMessage(id, accountIssue));
-    }
-    if (user.is_admin || user.is_super_admin) {
-      throw new InternalBotUnusableError(`Bot user ${id} is staff`);
-    }
-    if (user.google_user_email !== internalBotUserEmail(input.slug)) {
-      throw new InternalBotUnusableError(`Bot user ${id} has a different email`);
     }
 
     await ensureBotIsOrgMember(user.id, input.organizationId, true, tx);

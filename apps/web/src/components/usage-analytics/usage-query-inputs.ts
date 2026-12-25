@@ -1,35 +1,41 @@
+import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
 import type { DateRange } from './date-range';
-import type { AccountFilter, CostSource, Dimension, Granularity, MetricKey } from './types';
+import {
+  USAGE_DIMENSIONS,
+  type AccountFilter,
+  type CostSource,
+  type Dimension,
+  type FilterDirection,
+  type Granularity,
+  type MetricKey,
+} from './types';
 
-export type UsageFilters = {
-  features: string[];
-  excludedFeatures: string[];
-  models: string[];
-  excludedModels: string[];
-  modes: string[];
-  excludedModes: string[];
-  userIds: string[];
-  excludedUserIds: string[];
-  providers: string[];
-  excludedProviders: string[];
-  projects: string[];
-  excludedProjects: string[];
-};
+export type UsageFilterKey = {
+  [D in Dimension]:
+    | (typeof DIMENSION_FILTER_FIELDS)[D]['include']
+    | (typeof DIMENSION_FILTER_FIELDS)[D]['exclude'];
+}[Dimension];
 
-export const EMPTY_FILTERS: UsageFilters = {
-  features: [],
-  excludedFeatures: [],
-  models: [],
-  excludedModels: [],
-  modes: [],
-  excludedModes: [],
-  userIds: [],
-  excludedUserIds: [],
-  providers: [],
-  excludedProviders: [],
-  projects: [],
-  excludedProjects: [],
-};
+export type UsageFilters = { [K in UsageFilterKey]: string[] };
+
+export const EMPTY_FILTERS: UsageFilters = Object.fromEntries(
+  USAGE_DIMENSIONS.flatMap((dimension): [UsageFilterKey, string[]][] => {
+    const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+    return [
+      [include, []],
+      [exclude, []],
+    ];
+  })
+) as UsageFilters;
+
+/** The filter key a dimension and direction read or write. */
+export function filterKeyForDimension(
+  dimension: Dimension,
+  direction: FilterDirection
+): UsageFilterKey {
+  const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+  return direction === 'include' ? include : exclude;
+}
 
 export type PersonalScope = 'personal-only' | 'include-orgs';
 
@@ -82,22 +88,18 @@ export function accountTypeOf(filter: AccountFilter | undefined) {
   return filter === undefined || filter === 'all' ? undefined : filter;
 }
 
-function pickFiltersInput(filters: UsageFilters) {
+/** The non-empty filter lists in the shape the usageAnalytics inputs accept. */
+export function pickFiltersInput(filters: UsageFilters) {
   const nonEmpty = (arr: string[]) => (arr.length > 0 ? arr : undefined);
-  return {
-    features: nonEmpty(filters.features),
-    models: nonEmpty(filters.models),
-    modes: nonEmpty(filters.modes),
-    providers: nonEmpty(filters.providers),
-    projects: nonEmpty(filters.projects),
-    userIds: nonEmpty(filters.userIds),
-    excludedFeatures: nonEmpty(filters.excludedFeatures),
-    excludedModels: nonEmpty(filters.excludedModels),
-    excludedModes: nonEmpty(filters.excludedModes),
-    excludedProviders: nonEmpty(filters.excludedProviders),
-    excludedProjects: nonEmpty(filters.excludedProjects),
-    excludedUserIds: nonEmpty(filters.excludedUserIds),
-  };
+  return Object.fromEntries(
+    USAGE_DIMENSIONS.flatMap((dimension): [UsageFilterKey, string[] | undefined][] => {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      return [
+        [include, nonEmpty(filters[include])],
+        [exclude, nonEmpty(filters[exclude])],
+      ];
+    })
+  ) as { [K in UsageFilterKey]?: string[] };
 }
 
 /**

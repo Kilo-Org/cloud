@@ -459,7 +459,7 @@ function scanRedirectAssignments(
 function applyRedirectAssignments(
   sourceCode: SourceCode,
   variable: Variable,
-  call: ESTree.CallExpression,
+  call: ESTree.Node,
   initialRefused: boolean
 ): boolean {
   const owner = enclosingFunctionOrProgram(call);
@@ -493,7 +493,7 @@ type OptionsStatus = 'none' | 'valid' | 'missing';
 function analyzeOptions(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
-  call: ESTree.CallExpression,
+  call: ESTree.Node,
   seen: Set<object>
 ): OptionsStatus {
   const target = unwrap(expression);
@@ -564,28 +564,85 @@ function isFetchCallee(callee: ESTree.Expression): boolean {
   );
 }
 
+function isFetchWithTimeoutCallee(callee: ESTree.Expression): boolean {
+  const target = unwrap(callee);
+  if (target.type === 'Identifier') return target.name === 'fetchWithTimeout';
+  return (
+    target.type === 'MemberExpression' &&
+    !target.computed &&
+    target.property.type === 'Identifier' &&
+    target.property.name === 'fetchWithTimeout'
+  );
+}
+
+function isRequestCallee(callee: ESTree.Expression): boolean {
+  const target = unwrap(callee);
+  if (target.type === 'Identifier') return target.name === 'Request';
+  return (
+    target.type === 'MemberExpression' &&
+    !target.computed &&
+    target.property.type === 'Identifier' &&
+    target.property.name === 'Request'
+  );
+}
+
+function optionsArgumentMissing(
+  sourceCode: SourceCode,
+  node: ESTree.Node,
+  options: ESTree.Expression | ESTree.SpreadElement | undefined
+): boolean {
+  if (options === undefined || options.type === 'SpreadElement') return false;
+  return analyzeOptions(sourceCode, options, node, new Set()) === 'missing';
+}
+
 /** Require credentialed fetch calls to refuse redirects before sending credentials. */
 export const requireRedirectRefusalRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Require credentialed fetch calls to set an explicit redirect refusal so credentials are not replayed across a redirect.',
+        'Require credentialed fetch, fetchWithTimeout, and Request calls to set an explicit redirect refusal so credentials are not replayed across a redirect.',
     },
     messages: {
       requireRedirectRefusal:
-        "Add redirect: 'manual' (or redirect: 'error' in Node/browser-only code; Cloudflare Workers throw on 'error' without fetch_redirect_error) to this credentialed fetch call so a redirect cannot replay credentials to another origin.",
+        "Add redirect: 'manual' (or redirect: 'error' in Node/browser-only code; Cloudflare Workers throw on 'error' without fetch_redirect_error) to this credentialed request so a redirect cannot replay credentials to another origin.",
     },
   },
   createOnce(context) {
+    const reportIfMissing = (
+      node: ESTree.Node,
+      options: (ESTree.Expression | ESTree.SpreadElement)[]
+    ) => {
+      if (options.every(option => !optionsArgumentMissing(context.sourceCode, node, option))) {
+        return;
+      }
+      context.report({ node, messageId: 'requireRedirectRefusal' });
+    };
     return {
       CallExpression(node) {
-        if (!isFetchCallee(node.callee)) return;
+        if (isFetchCallee(node.callee)) {
+          const options = node.arguments[1];
+          reportIfMissing(node, options ? [options] : []);
+          return;
+        }
+        if (isFetchWithTimeoutCallee(node.callee)) {
+          // Both `fetchWithTimeout(url, init, ...)` and
+          // `fetchWithTimeout(fetchImpl, url, init, ...)` place the options
+          // argument in one of these two positions.
+          reportIfMissing(
+            node,
+            [node.arguments[1], node.arguments[2]].filter(
+              (argument): argument is ESTree.Expression | ESTree.SpreadElement =>
+                argument !== undefined
+            )
+          );
+        }
+      },
+      NewExpression(node) {
+        if (!isRequestCallee(node.callee)) return;
         const options = node.arguments[1];
-        if (options === undefined || options.type === 'SpreadElement') return;
-        const status = analyzeOptions(context.sourceCode, options, node, new Set());
-        if (status !== 'missing') return;
-        context.report({ node, messageId: 'requireRedirectRefusal' });
+        if (options === undefined) return;
+        reportIfMissing(node, [options]);
       },
     };
   },

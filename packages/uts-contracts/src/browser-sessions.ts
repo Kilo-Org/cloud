@@ -12,7 +12,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
-import { IssuedTokenSchema } from './oauth';
+import { IssuedTokenSchema, UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER } from './oauth';
 import { TicketResponseSchema } from './signin';
 import { SubjectSchema } from './subjects';
 
@@ -163,7 +163,7 @@ export const UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER = 'x-uts-end-all-replay
 export const UTS_DEVICE_REVOKE_PATH = '/account/devices/revoke';
 
 /** RFC 7523 section 2.2: the `client_assertion_type` of a private-key JWT. */
-export const UTS_CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+export const UTS_CLIENT_ASSERTION_TYPE = UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER;
 
 /** A `kilo-web` key id: the prefix and the RFC 7638 SHA-256 thumbprint of the public key. */
 export const KILO_WEB_KID_PREFIX = 'kilo-web-';

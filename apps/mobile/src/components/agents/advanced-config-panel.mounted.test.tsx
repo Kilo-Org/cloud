@@ -379,6 +379,16 @@ describe('AdvancedConfigPanel', () => {
     expect(buttonByText(renderer, 'Save as profile')).toBeUndefined();
   });
 
+  it('defers the profile list query until the disclosure expands', () => {
+    const renderer = mount();
+
+    expect(listMock.useAgentProfileList).toHaveBeenCalledWith(undefined, { enabled: false });
+
+    press(byLabel(renderer, 'Advanced Configuration'));
+
+    expect(listMock.useAgentProfileList).toHaveBeenLastCalledWith(undefined, { enabled: true });
+  });
+
   it('expands to both manual editors and the summary', () => {
     const renderer = mount();
     press(byLabel(renderer, 'Advanced Configuration'));

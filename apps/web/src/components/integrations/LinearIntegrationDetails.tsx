@@ -90,14 +90,8 @@ export function LinearIntegrationDetails({
     );
   }, [openRouterModels]);
 
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const displayedModel = installationData?.installation?.modelSlug ?? '';
   const [isStartingLinearConnection, setIsStartingLinearConnection] = useState(false);
-
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
 
   const uninstallApp = useMutation(
     trpc.linear.uninstallApp.mutationOptions({
@@ -191,7 +185,6 @@ export function LinearIntegrationDetails({
   };
 
   const handleModelChange = (modelSlug: string) => {
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId },
       {
@@ -335,7 +328,7 @@ export function LinearIntegrationDetails({
                   label="AI Model"
                   helperText="Select the AI model to use when responding to Linear issues"
                   models={modelOptions}
-                  value={selectedModel}
+                  value={displayedModel}
                   onValueChange={handleModelChange}
                   isLoading={isLoadingModels}
                   placeholder="Select a model"

@@ -1277,6 +1277,7 @@
       "replied": "Atsakymas išsiųstas",
       "empty": "Įrašykite atsakymą, tada jį siųskite.",
       "failed": "Nepavyko atsakyti. Bakstelėkite dar kartą, kad pabandytumėte.",
+      "locked": "Atidarykite Kilo, kad atrakintumėte ir atsakytumėte.",
       "unavailable": "Šios užklausos nebelaukiama."
     }
   },
@@ -3152,7 +3153,12 @@
       "discardReviewTitle": "Atmesti šį review?",
       "discardReviewMessage": "Jūsų komentarai bus prarasti.",
       "readOnlyReason": "Šioje sesijoje nėra Cloud Agent, todėl review komentarai išjungti.",
-      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review."
+      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review.",
+      "commentVerifying": "Tikrinama, ar šis komentaras atitinka naujausius pakeitimus…",
+      "commentUnapplied": "Šis komentaras nebeatitinka naujausių pakeitimų. Prieš siųsdami pašalinkite jį arba atnaujinkite.",
+      "commentUnverified": "Nepavyko patikrinti, ar šis komentaras atitinka naujausius pakeitimus.",
+      "commentsNotApplied": "Prieš siųsdami pašalinkite arba atnaujinkite komentarus, kurie nebeatitinka naujausių pakeitimų.",
+      "commentsUnverified": "Nepavyko patikrinti, ar visi komentarai atitinka naujausius pakeitimus. Prieš siųsdami bandykite dar kartą."
     },
     "autoApprove": {
       "title": "Automatinis tvirtinimas",
@@ -3419,7 +3425,8 @@
     "couldNotConnectToPlay": "Nepavyko prisijungti prie Google Play. Patikrinkite ryšį ir bandykite dar kartą.",
     "productsUnavailablePlay": "Google Play produktai nepasiekiami",
     "purchaseDifferentAccountPlay": "Šis Google Play pirkinys nesusietas su jūsų Kilo paskyra. Prisijunkite prie Google paskyros, naudotos pirkinį atlikti, tada bandykite dar kartą.",
-    "purchaseMissingPurchaseToken": "Google Play pirkinys neapėmė pirkimo ženklo."
+    "purchaseMissingPurchaseToken": "Google Play pirkinys neapėmė pirkimo ženklo.",
+    "shareReferral": "Bendrinti rekomendaciją"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5542,6 +5549,7 @@
       "outputLimit": "Komanda sugeneravo daugiau išvesties, nei programa gali sutalpinti atmintyje. Nukreipkite išvestį į failą arba susiaurinkite komandos apimtį",
       "bindTaken": "Šis adresas jau peradresuojamas kitu šio hosto peradresavimu.",
       "invalidPort": "Naudokite prievadą nuo 1 iki 65535",
+      "invalidCharacters": "Šiame lauke yra simbolių, kurių negalima naudoti.",
       "jumpCycle": "Tas hostas jau jungiasi per šį."
     },
     "import": {
@@ -5767,6 +5775,7 @@
       "upload": "Įkelti",
       "fromFiles": "Pasirinkti failus",
       "fromPhotos": "Pasirinkti nuotraukas",
+      "invalidFileName": "Neteisingas failo pavadinimas.",
       "pickFailed": "Nepavyko atidaryti parinkiklio.",
       "share": "Bendrinti failą",
       "shareFailed": "Nepavyko bendrinti failo.",

@@ -4,8 +4,10 @@ import {
   createWorkerBrokerProof,
   createWorkerSecretReader,
   secretRefusalLabel,
+  secretsSource as selectSecretsSource,
   type BundleBinding,
   type SecretUnavailableReason,
+  type SecretsSource,
 } from '@kilocode/secrets-client';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; WORKER_ENV?: string };
@@ -63,27 +65,25 @@ export type NotificationsSecretsEnv = StsBrokerEnv &
     STS?: BundleBinding;
   };
 
-export type NotificationsSecretsSource = 'secrets-store' | 'sts';
+export type NotificationsSecretsSource = SecretsSource;
 
 /** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */
 export type SecretsSourceLabel = NotificationsSecretsSource | 'invalid';
 
-/** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
+/**
+ * The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in.
+ * Delegates to the shared selector once `WORKER_ENV` is present so a Worker without an
+ * environment selector still refuses even when `SECRETS_SOURCE` is set.
+ */
 export function secretsSource(
   env: Pick<NotificationsSecretsEnv, 'WORKER_ENV' | 'SECRETS_SOURCE'>
 ): NotificationsSecretsSource | undefined {
-  switch (env.WORKER_ENV) {
-    case 'production':
-      return 'sts';
-    case 'development':
-      return env.SECRETS_SOURCE === 'sts' ? 'sts' : 'secrets-store';
-    default:
-      return undefined;
-  }
+  if (env.WORKER_ENV === undefined) return undefined;
+  return selectSecretsSource(env);
 }
 
 export function secretsSourceLabel(
-  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV'>
+  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV' | 'SECRETS_SOURCE'>
 ): SecretsSourceLabel {
   return secretsSource(env) ?? 'invalid';
 }

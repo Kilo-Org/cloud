@@ -1,12 +1,16 @@
 'use client';
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { useSignInHint, type SignInHint } from '@/hooks/useSignInHint';
-import { emailSchema, validateMagicLinkSignupEmail } from '@/lib/schemas/email';
+import {
+  emailSchema,
+  MAGIC_LINK_EMAIL_ERRORS,
+  validateMagicLinkSignupEmail,
+} from '@/lib/schemas/email';
 import { sendMagicLink } from '@/lib/auth/send-magic-link';
 import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
@@ -24,21 +28,9 @@ const REDIRECT_TURNSTILE_REUSE_WINDOW_MS = (TURNSTILE_VERIFICATION_TTL_SECONDS -
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
 
-const callbackAuthErrors = new Set([
-  'BLOCKED',
-  'DIFFERENT-OAUTH',
-  PENDING_LINK_FAILURES.accountAlreadyLinked,
-  PENDING_LINK_FAILURES.providerAlreadyLinked,
-  PENDING_LINK_FAILURES.linkingFailed,
-  'SIGNUP-RATE-LIMITED',
-  'SIGNUP-STEP-UP',
-  'SIGNUP-UNAVAILABLE',
-  'EMAIL-ALREADY-USED',
-  'EMAIL-SIGNUP-DISABLED',
-  'EMAIL-INVALID-FORMAT',
-  'EMAIL-MUST-BE-LOWERCASE',
-  'EMAIL-CANNOT-CONTAIN-PLUS',
-  'EMAIL-REQUIRED',
+export const callbackAuthErrors: ReadonlySet<string> = new Set([
+  ...AUTH_ERROR_CODES,
+  ...Object.values(MAGIC_LINK_EMAIL_ERRORS),
 ]);
 
 function getInitialCallbackError(error: string | undefined): string {

@@ -2,7 +2,7 @@
 
 import type { OrganizationGroupModelAccessPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
 import { ProvidersTab } from '@/components/organizations/providers-and-models/ProvidersTab';
 import { buildProviderRows } from '@/components/organizations/providers-and-models/providerRows';
@@ -236,6 +236,25 @@ export function ModelAccessPolicyEditor({
     return counts;
   }, [providerGrants, providerRows, providers, selectedModels, selectedProviders]);
 
+  const onToggleModelAllowed = useCallback((modelId: string, selected: boolean) => {
+    setModelIds(current =>
+      selected
+        ? sortUniqueStrings([...current, modelId])
+        : current.filter(value => normalizeModelId(value) !== modelId)
+    );
+  }, []);
+
+  const onSetModelsAllowed = useCallback((modelIds: string[], enabled: boolean) => {
+    const affectedIds = new Set(modelIds);
+    setModelIds(current =>
+      enabled
+        ? sortUniqueStrings([...current, ...affectedIds])
+        : current.filter(value => !affectedIds.has(normalizeModelId(value)))
+    );
+  }, []);
+
+  const onOpenModelDetails = useCallback(() => undefined, []);
+
   function save() {
     onSave({
       type: 'model_access',
@@ -292,22 +311,9 @@ export function ModelAccessPolicyEditor({
               providerGrantsByModelId={providerGrants}
               enabledProviderSlugs={listedProviders}
               filteredModelRows={filteredModels}
-              onToggleModelAllowed={(modelId, selected) =>
-                setModelIds(current =>
-                  selected
-                    ? sortUniqueStrings([...current, modelId])
-                    : current.filter(value => normalizeModelId(value) !== modelId)
-                )
-              }
-              onSetModelsAllowed={(modelIds, enabled) => {
-                const affectedIds = new Set(modelIds);
-                setModelIds(current =>
-                  enabled
-                    ? sortUniqueStrings([...current, ...affectedIds])
-                    : current.filter(value => !affectedIds.has(normalizeModelId(value)))
-                );
-              }}
-              onOpenModelDetails={() => undefined}
+              onToggleModelAllowed={onToggleModelAllowed}
+              onSetModelsAllowed={onSetModelsAllowed}
+              onOpenModelDetails={onOpenModelDetails}
             />
           </TabsContent>
           <TabsContent value="providers" className="mt-4">

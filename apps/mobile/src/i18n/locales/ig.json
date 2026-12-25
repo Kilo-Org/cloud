@@ -1198,6 +1198,7 @@
       "replied": "Eziterela azịza",
       "empty": "Dee azịza wee zipu ya.",
       "failed": "Enweghị ike izaghachi. Pịa ọzọ ka ị nwaa ọzọ.",
+      "locked": "Mepee Kilo iji mepee mkpọchi wee zaghachi.",
       "unavailable": "Arịrịọ a anaghịzi eche."
     }
   },
@@ -2981,7 +2982,12 @@
       "discardReviewTitle": "Tufuo nyocha a?",
       "discardReviewMessage": "Nkọwa gị ga-efu.",
       "readOnlyReason": "Nnọkọ a enweghị Cloud Agent, ya mere agbanyụrụ nkọwa nyocha.",
-      "noAgentModelReason": "Nnọkọ a enweghị agent na model ga-anata nyocha."
+      "noAgentModelReason": "Nnọkọ a enweghị agent na model ga-anata nyocha.",
+      "commentVerifying": "Na-enyocha nkwupụta a megide ọdịiche kachasị ọhụrụ…",
+      "commentUnapplied": "Nkwupụta a adịkwaghị kwekọrọ na ọdịiche kachasị ọhụrụ. Wepụ ya ma ọ bụ melite ya tupu izipu.",
+      "commentUnverified": "Enweghị ike inyocha nkwupụta a megide ọdịiche kachasị ọhụrụ.",
+      "commentsNotApplied": "Wepụ ma ọ bụ melite nkwupụta ndị adịkwaghị kwekọrọ na ọdịiche kachasị ọhụrụ tupu izipu.",
+      "commentsUnverified": "Enweghị ike inyocha nkwupụta niile megide ọdịiche kachasị ọhụrụ. Nwaa ọzọ tupu izipu."
     },
     "autoApprove": {
       "title": "Nkwenye akpaka",
@@ -3239,7 +3245,8 @@
     "couldNotConnectToPlay": "Enweghị ike ijikọ na Google Play. Lelee njikọ gị wee nwaa ọzọ.",
     "productsUnavailablePlay": "Ngwaahịa Google Play adịghị",
     "purchaseDifferentAccountPlay": "Ịzụrụ Google Play a ejikọghị na akaụntụ Kilo gị. Banye na akaụntụ Google e ji zụọ ya, wee nwaa ọzọ.",
-    "purchaseMissingPurchaseToken": "Ịzụrụ Google Play agụnyeghị token ịzụrụ."
+    "purchaseMissingPurchaseToken": "Ịzụrụ Google Play agụnyeghị token ịzụrụ.",
+    "shareReferral": "Kesaa ntụnye"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5272,6 +5279,7 @@
       "outputLimit": "Iwu ahụ wepụtara nsonaazụ karịrị ihe ebe nchekwa ngwa ahụ nwere ike ịnabata. Ziga nsonaazụ ahụ na faịlụ ma ọ bụ belata oke ihe iwu ahụ na-eme",
       "bindTaken": "Adreesị ahụ na-esi na nbuga ọzọ na host a agafe ugbua.",
       "invalidPort": "Jiri port site na 1 ruo 65535",
+      "invalidCharacters": "Ubi a nwere mkpụrụedemede a na-apụghị iji mee ihe.",
       "jumpCycle": "Host ahụ na-esi na nke a agafe ugbua."
     },
     "import": {
@@ -5497,6 +5505,7 @@
       "upload": "Bulite",
       "fromFiles": "Họrọ faịlụ",
       "fromPhotos": "Họrọ foto",
+      "invalidFileName": "Aha faịlụ adịghị mma.",
       "pickFailed": "Enweghị ike imepe ihe nhọrọ ahụ.",
       "share": "Kekọrịta faịlụ",
       "shareFailed": "Enweghị ike ịkekọrịta faịlụ ahụ.",

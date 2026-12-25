@@ -16,6 +16,7 @@ import { getTenantStub } from '../dos/SessionSyncTenantDO';
 import { getPresenceStub } from '../dos/SessionPresenceDO';
 import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
+import { failureCause, isRetryableDurableObjectFailure } from '../overload';
 import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
 import { readRequestJson } from '../request-body';
@@ -270,11 +271,27 @@ live.post('/presence/instances/:instanceID/commands', async c => {
     honoExecutionCtx(c)
   );
   try {
-    return await getPresenceStub(c.env, auth.principal.userID).command({
-      ticket,
-      command: { ...parsed.data, channel: 'commands', instanceID: instanceID.data },
+    return await phase(
+      c.env,
+      'presenceCommand',
+      'rpc',
+      () =>
+        getPresenceStub(c.env, auth.principal.userID).command({
+          ticket,
+          command: { ...parsed.data, channel: 'commands', instanceID: instanceID.data },
+        }),
+      auth.principal.tenant.type
+    );
+  } catch (err) {
+    console.warn({
+      event: 'session_sync_presence_command_failed',
+      operation: 'presenceCommand',
+      stage: 'rpc',
+      tenant: auth.principal.tenant.type,
+      cause: failureCause(err),
+      errorClass: err instanceof Error ? err.name : typeof err,
+      retryable: isRetryableDurableObjectFailure(err),
     });
-  } catch {
     return json(
       {
         commandID: parsed.data.commandID,

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { ProfileDetailPane } from '@/components/cloud-agent/profile-editor/ProfileDetailPane';
-import type { ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
+import type { ProfileMetadataWithOwner } from '@/hooks/useCloudAgentProfiles';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 import type { CloudAgentSettingsDialog as CloudAgentSettingsDialogComponent } from './CloudAgentSettingsDialog';
 
@@ -17,7 +17,10 @@ jest.mock('./AwsComputeSettings', () => ({
 }));
 const mockCombinedProfiles = jest.fn<
   () => {
-    data: { orgProfiles: ProfileSummaryWithOwner[]; personalProfiles: ProfileSummaryWithOwner[] };
+    data: {
+      orgProfiles: ProfileMetadataWithOwner[];
+      personalProfiles: ProfileMetadataWithOwner[];
+    };
   }
 >();
 const mockCreateProfile = jest.fn<() => Promise<{ id: string }>>();
@@ -72,6 +75,8 @@ jest.mock('@kilocode/cloud-agent-profile', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfileMetadata: () => mockCombinedProfiles(),
+  useProfileMetadata: () => ({ data: [] }),
   useCombinedProfiles: () => mockCombinedProfiles(),
   useProfiles: () => ({ data: [] }),
   useCombinedProfileMutations: () => ({
@@ -386,7 +391,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
   );
 
   it('does not reselect a deleted initial profile after switching tabs', async () => {
-    const profile: ProfileSummaryWithOwner = {
+    const profile: ProfileMetadataWithOwner = {
       id: 'initial-profile',
       name: 'Shared profile',
       ownerType: 'organization',
@@ -394,13 +399,6 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       isDefault: false,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
-      varCount: 0,
-      commandCount: 0,
-      mcpServerCount: 0,
-      skillCount: 0,
-      agentCount: 0,
-      kiloCommandCount: 0,
-      instructionCount: 0,
     };
     const remaining = { ...profile, id: 'remaining-profile', name: 'Remaining profile' };
     mockCombinedProfiles.mockReturnValue({

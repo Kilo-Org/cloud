@@ -1987,4 +1987,137 @@ describe('batched owner-locked credit adjustments', () => {
       statements.filter(statement => /insert\s+into\s+"credit_transactions"/i.test(statement))
     ).toHaveLength(3);
   });
+
+  it('reuses complete pre-locked owner states for credit lot transfers', async () => {
+    const { user: sourceOwner } = await ownerWithLots(0, {
+      source: {
+        amount_microdollars: 100,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+    });
+    const target = await insertTestUser({
+      total_microdollars_acquired: 0,
+      microdollars_used: 0,
+    });
+    const from = { type: 'user' as const, id: sourceOwner.id };
+    const to = { type: 'user' as const, id: target.id };
+    const transferParams = {
+      to,
+      amountMicrodollars: 40,
+      outgoingCategory: 'locked-transfer-out',
+      incomingCategory: 'locked-transfer-in',
+      outgoingDescription: 'Outgoing transfer',
+      incomingDescription: 'Incoming transfer',
+    };
+    const { countingDb, statements } = createQueryCountingDb();
+
+    await countingDb.transaction(async tx => {
+      const txDb = tx as DrizzleTransaction;
+      const lockedOwnerStates = await lockCreditOwners(txDb, [from, to], beforeDeadline);
+      await transferCreditLotsBatch(txDb, {
+        from,
+        actorId: sourceOwner.id,
+        transfers: [transferParams],
+        now: beforeDeadline,
+        lockedOwnerStates,
+      });
+    });
+
+    expect(await balance(sourceOwner.id)).toBe(60);
+    expect(await balance(target.id)).toBe(40);
+    expect(statements.filter(statement => /for no key update/i.test(statement))).toHaveLength(1);
+    const expiringLotScans = statements.filter(
+      statement =>
+        /from\s+"credit_transactions"/i.test(statement) &&
+        /"reconcile_expiration_closures"/i.test(statement) &&
+        /"credit_transactions"\."expiry_date"\s+is not null/i.test(statement)
+    );
+    expect(expiringLotScans).toHaveLength(1);
+  });
+
+  it('relocks owners when pre-locked owner states are incomplete', async () => {
+    const { user: sourceOwner } = await ownerWithLots(0, {
+      source: {
+        amount_microdollars: 100,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+    });
+    const target = await insertTestUser({
+      total_microdollars_acquired: 0,
+      microdollars_used: 0,
+    });
+    const from = { type: 'user' as const, id: sourceOwner.id };
+    const to = { type: 'user' as const, id: target.id };
+    const { countingDb, statements } = createQueryCountingDb();
+
+    await countingDb.transaction(async tx => {
+      const txDb = tx as DrizzleTransaction;
+      const partialStates = await lockCreditOwners(txDb, [from], beforeDeadline);
+      await transferCreditLotsBatch(txDb, {
+        from,
+        actorId: sourceOwner.id,
+        transfers: [
+          {
+            to,
+            amountMicrodollars: 40,
+            outgoingCategory: 'partial-locked-out',
+            incomingCategory: 'partial-locked-in',
+            outgoingDescription: 'Outgoing transfer',
+            incomingDescription: 'Incoming transfer',
+          },
+        ],
+        now: beforeDeadline,
+        lockedOwnerStates: partialStates,
+      });
+    });
+
+    expect(await balance(sourceOwner.id)).toBe(60);
+    expect(await balance(target.id)).toBe(40);
+    expect(statements.filter(statement => /for no key update/i.test(statement))).toHaveLength(2);
+  });
+
+  it('locks owners when pre-locked owner states are omitted', async () => {
+    const { user: sourceOwner } = await ownerWithLots(0, {
+      source: {
+        amount_microdollars: 100,
+        expiry_date: deadline,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        is_free: false,
+      },
+    });
+    const target = await insertTestUser({
+      total_microdollars_acquired: 0,
+      microdollars_used: 0,
+    });
+    const { countingDb, statements } = createQueryCountingDb();
+
+    await countingDb.transaction(tx =>
+      transferCreditLotsBatch(tx as DrizzleTransaction, {
+        from: { type: 'user', id: sourceOwner.id },
+        actorId: sourceOwner.id,
+        transfers: [
+          {
+            to: { type: 'user', id: target.id },
+            amountMicrodollars: 40,
+            outgoingCategory: 'unlocked-out',
+            incomingCategory: 'unlocked-in',
+            outgoingDescription: 'Outgoing transfer',
+            incomingDescription: 'Incoming transfer',
+          },
+        ],
+        now: beforeDeadline,
+      })
+    );
+
+    expect(await balance(sourceOwner.id)).toBe(60);
+    expect(await balance(target.id)).toBe(40);
+    expect(statements.filter(statement => /for no key update/i.test(statement))).toHaveLength(1);
+  });
 });

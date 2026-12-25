@@ -26,8 +26,8 @@ export function getAgentSessionPath(
   ].filter(Boolean);
   return (
     params.length > 0
-      ? `/(app)/agent-chat/${kiloSessionId}?${params.join('&')}`
-      : `/(app)/agent-chat/${kiloSessionId}`
+      ? `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}?${params.join('&')}`
+      : `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}`
   ) as Href;
 }
 

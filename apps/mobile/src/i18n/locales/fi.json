@@ -1221,6 +1221,7 @@
       "replied": "Vastaus lähetetty",
       "empty": "Kirjoita vastaus ja lähetä se.",
       "failed": "Vastaaminen ei onnistunut. Yritä uudelleen napauttamalla.",
+      "locked": "Avaa Kilo avataksesi lukituksen ja vastataksesi.",
       "unavailable": "Tämä pyyntö ei ole enää odottamassa."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Hylätäänkö tämä katselmointi?",
       "discardReviewMessage": "Kommenttisi menetetään.",
       "readOnlyReason": "Tällä istunnolla ei ole Cloud Agentia, joten katselmointikommentit eivät ole käytössä.",
-      "noAgentModelReason": "Tällä istunnolla ei ole agenttia ja mallia, jotka voisivat vastaanottaa katselmoinnin."
+      "noAgentModelReason": "Tällä istunnolla ei ole agenttia ja mallia, jotka voisivat vastaanottaa katselmoinnin.",
+      "commentVerifying": "Tarkistetaan tätä kommenttia uusinta diffiä vasten…",
+      "commentUnapplied": "Tämä kommentti ei enää vastaa uusinta diffiä. Poista se tai päivitä se ennen lähettämistä.",
+      "commentUnverified": "Tämän kommentin tarkistus uusinta diffiä vasten epäonnistui.",
+      "commentsNotApplied": "Poista tai päivitä kommentit, jotka eivät enää vastaa uusinta diffiä, ennen lähettämistä.",
+      "commentsUnverified": "Kaikkien kommenttien tarkistus uusinta diffiä vasten epäonnistui. Yritä uudelleen ennen lähettämistä."
     },
     "autoApprove": {
       "title": "Automaattinen hyväksyntä",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Google Playhin ei voitu muodostaa yhteyttä. Tarkista yhteys ja yritä uudelleen.",
     "productsUnavailablePlay": "Google Play -tuotteet eivät ole saatavilla",
     "purchaseDifferentAccountPlay": "Tämä Google Play -osto ei ole liitetty Kilo-tiliisi. Kirjaudu sisään ostoon käytetylle Google-tilille ja yritä uudelleen.",
-    "purchaseMissingPurchaseToken": "Google Play -osto ei sisältänyt ostotunnusta."
+    "purchaseMissingPurchaseToken": "Google Play -osto ei sisältänyt ostotunnusta.",
+    "shareReferral": "Jaa suosittelu"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Komento tuotti enemmän tulostetta kuin sovelluksen muistiin mahtuu. Ohjaa tuloste tiedostoon tai rajaa komentoa",
       "bindTaken": "Tuon osoitteen välittää jo toinen tällä isännällä oleva ohjaus.",
       "invalidPort": "Käytä porttia väliltä 1–65535",
+      "invalidCharacters": "Tämä kenttä sisältää merkkejä, joita ei voi käyttää.",
       "jumpCycle": "Tuo isäntä hyppää jo tämän kautta."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Lataa",
       "fromFiles": "Valitse tiedostot",
       "fromPhotos": "Valitse kuvat",
+      "invalidFileName": "Virheellinen tiedostonimi.",
       "pickFailed": "Valitsinta ei voitu avata.",
       "share": "Jaa tiedosto",
       "shareFailed": "Tiedostoa ei voitu jakaa.",

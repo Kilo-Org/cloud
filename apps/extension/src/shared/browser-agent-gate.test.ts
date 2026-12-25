@@ -1833,6 +1833,33 @@ describe('sensitive steps', () => {
 
     expect(result.ok).toBe(true);
   });
+
+  it('classifies browser_type with submit inside a card form even on a plain input', async () => {
+    const probe = { fields: [], inPaymentForm: true, paymentFormSubmit: false };
+    const result = await run({
+      args: { submit: true, target: 'e12', text: 'goran' },
+      probe,
+      toolName: 'browser_type',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.cardFormSubmit);
+
+    const withoutSubmit = await run({
+      args: { target: 'e12', text: 'goran' },
+      probe,
+      toolName: 'browser_type',
+    });
+
+    expect(withoutSubmit.ok).toBe(true);
+
+    const outsideForm = await run({
+      args: { submit: true, target: 'e12', text: 'goran' },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+      toolName: 'browser_type',
+    });
+
+    expect(outsideForm.ok).toBe(true);
+  });
 });
 
 describe('script calls', () => {

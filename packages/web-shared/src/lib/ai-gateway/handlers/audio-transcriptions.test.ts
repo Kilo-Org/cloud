@@ -1500,7 +1500,12 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       ) as never
     );
     expect(response.status).toBe(200);
-    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith('openrouter', model, undefined);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      model,
+      undefined,
+      undefined
+    );
     const form = mockedFetch.mock.calls[0][1]?.body as FormData;
     expect(form.get('provider')).toBe(JSON.stringify({ data_collection: 'deny' }));
   });

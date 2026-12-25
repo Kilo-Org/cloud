@@ -21,16 +21,17 @@ import {
   type MintHooks,
 } from './client';
 import type { HeldServiceTokens } from './types';
+import { DEFAULT_SETTINGS } from './vercel/shared-token';
 
 /** One mint request: STS's signer deadline plus transit. */
 const REQUEST_TIMEOUT_MS = TOKEN_SIGNER_DEADLINE_MS + 5_000;
 /**
- * The client's attempt timeout. The identity step can take up to 20 s on a cold Vercel wave (the
- * shared exchange, design 4.4), then the mint request itself. Both tries of an attempt, the retry
- * with a fresh identity token after a refusal included, end within it: a caller that waits this
- * long always gets the attempt's own answer.
+ * The client's attempt timeout. The identity step can take up to the shared Vercel identity
+ * deadline on a cold wave (design 4.4), then the mint request itself. Both tries of an attempt, the
+ * retry with a fresh identity token after a refusal included, end within it: a caller that waits
+ * this long always gets the attempt's own answer.
  */
-export const HTTP_ATTEMPT_TIMEOUT_MS = 20_000 + REQUEST_TIMEOUT_MS;
+export const HTTP_ATTEMPT_TIMEOUT_MS = DEFAULT_SETTINGS.deadlineMs + REQUEST_TIMEOUT_MS;
 /** The tries end this long before the client's timeout, which starts at the read, not the call. */
 const ATTEMPT_DEADLINE_MARGIN_MS = 500;
 /**
@@ -155,9 +156,21 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           inFlightInvalidations.set(token, active);
         }
         active.add(pending.promise);
+        const clearUnconfirmed = () => {
+          const current = rejectedTokens.get(token);
+          if (
+            myRecord !== undefined &&
+            current === myRecord &&
+            !myRecord.confirmedDrop &&
+            !inFlightInvalidations.has(token)
+          ) {
+            rejectedTokens.delete(token);
+          }
+        };
         // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline.
         const release = () => {
           removeInFlight(token, pending.promise);
+          clearUnconfirmed();
           pending.resolve();
         };
         const expiry = clearableTimeout(deadline - Date.now());
@@ -166,18 +179,19 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           const dropped = await sourceInvalidate.call(identity, token);
           const current = rejectedTokens.get(token);
           if (dropped) {
-            if (current !== undefined) current.confirmedDrop = true;
-          } else if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
+            if (current !== undefined) {
+              current.confirmedDrop = true;
+            } else if (myRecord !== undefined) {
+              storeRejectedToken(token, myRecord.generation, true);
+            }
+          } else {
             removeInFlight(token, pending.promise);
-            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
+            clearUnconfirmed();
           }
           return dropped;
         } catch (cause) {
-          const current = rejectedTokens.get(token);
-          if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
-            removeInFlight(token, pending.promise);
-            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
-          }
+          removeInFlight(token, pending.promise);
+          clearUnconfirmed();
           throw cause;
         } finally {
           expiry.signal.removeEventListener('abort', release);
@@ -233,18 +247,23 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     return { token, generation };
   }
 
-  function recordRejectedToken(token: string, generation: number | undefined): void {
-    if (sourceInvalidate === undefined || generation === undefined) return;
+  function storeRejectedToken(token: string, generation: number, confirmedDrop: boolean): void {
     const existing = rejectedTokens.get(token);
     if (existing !== undefined) {
       if (generation < existing.generation) existing.generation = generation;
+      if (confirmedDrop) existing.confirmedDrop = true;
       return;
     }
     if (rejectedTokens.size >= MAX_REJECTED_TOKENS) {
       const oldest = rejectedTokens.keys().next().value;
       if (oldest !== undefined) rejectedTokens.delete(oldest);
     }
-    rejectedTokens.set(token, { generation, confirmedDrop: false });
+    rejectedTokens.set(token, { generation, confirmedDrop });
+  }
+
+  function recordRejectedToken(token: string, generation: number | undefined): void {
+    if (sourceInvalidate === undefined || generation === undefined) return;
+    storeRejectedToken(token, generation, false);
   }
 
   function effectiveGeneration(token: string, captured: number | undefined): number | undefined {

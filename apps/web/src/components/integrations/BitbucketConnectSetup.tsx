@@ -23,18 +23,16 @@ import { SecretTokenInput } from '@/components/ui/secret-token-input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
+import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  getBitbucketIntegrationQueryKeys,
+  invalidateBitbucketIntegrationQueries,
+} from './bitbucket-integration-queries';
 
 const CREATE_WORKSPACE_TOKEN_URL =
   'https://support.atlassian.com/bitbucket-cloud/docs/create-a-workspace-access-token/';
 const BITBUCKET_CONNECT_RETURN_PATH = (organizationId: string) =>
   `/organizations/${organizationId}/integrations/bitbucket`;
-const REQUIRED_PERMISSIONS = [
-  'Account Read',
-  'Repository Read',
-  'Repository Write',
-  'Pull request Read',
-  'Webhooks Read and Write',
-];
 
 type BitbucketConnectSetupProps = {
   organizationId: string;
@@ -102,15 +100,11 @@ export function BitbucketConnectSetup({
   const [accessToken, setAccessToken] = useState('');
   const [connectError, setConnectError] = useState<string | null>(null);
   const mutationResetRef = useRef<() => void>(() => undefined);
-  const statusInput = { organizationId };
-  const statusQueryKey = trpc.organizations.bitbucket.getStatus.queryKey(statusInput);
-  const repositoryQueryKey =
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(statusInput);
+  const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
+  const statusQueryKey = queryKeys.status;
   const oauthConnectHref = `/api/integrations/bitbucket/connect?organizationId=${encodeURIComponent(
     organizationId
   )}&returnTo=${encodeURIComponent(BITBUCKET_CONNECT_RETURN_PATH(organizationId))}`;
-  const readinessQueryKey =
-    trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey(statusInput);
 
   const connectMutation = useMutation(
     trpc.organizations.bitbucket.connect.mutationOptions({
@@ -122,11 +116,7 @@ export function BitbucketConnectSetup({
           statusQueryKey,
           buildConnectedWorkspaceAccessTokenStatus(result, canManage)
         );
-        void Promise.all([
-          queryClient.invalidateQueries({ queryKey: statusQueryKey }),
-          queryClient.invalidateQueries({ queryKey: repositoryQueryKey }),
-          queryClient.invalidateQueries({ queryKey: readinessQueryKey }),
-        ]);
+        void invalidateBitbucketIntegrationQueries(queryClient, queryKeys);
         toast.success('Bitbucket workspace connected');
       },
       onError: error => {
@@ -247,9 +237,11 @@ export function BitbucketConnectSetup({
                   <div className="border-border space-y-2 rounded-lg border p-4">
                     <p className="text-sm font-medium">Required permissions</p>
                     <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
-                      {REQUIRED_PERMISSIONS.map(permission => (
-                        <li key={permission}>{permission}</li>
-                      ))}
+                      {BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS.map(
+                        permission => (
+                          <li key={permission}>{permission}</li>
+                        )
+                      )}
                     </ul>
                   </div>
                 </section>

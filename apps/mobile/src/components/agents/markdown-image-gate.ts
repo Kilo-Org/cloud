@@ -1,17 +1,18 @@
+/* oxlint-disable max-lines -- image discovery, bounded caching, incremental tail state, and gating share one module */
 import { type TFunction } from 'i18next';
 import { marked, type Token, type Tokens, type TokensList } from 'marked';
 
 import { formatTrustedImageHost } from '@/lib/hooks/use-trusted-image-hosts';
 
 import { isMarkdownImageLoadAllowed } from './markdown-image-confirm';
-import { lexMarkdown } from './markdown-parse-cache';
-
-/**
- * Destination of the "Load" link that stands in for a gated image. The native
- * markdown view never fetches it; `MarkdownEnriched` turns a press on it into
- * the image-trust dialog.
- */
-const IMAGE_LOAD_SCHEME = 'kilo-image-load:';
+import {
+  hrefsRewriteIndependently,
+  IMAGE_LOAD_SCHEME,
+  locateOccurrences,
+  occurrences,
+  substituteImageLoadLinks,
+} from './markdown-image-occurrences';
+import { lexMarkdown, registerMarkdownParseCacheClearer } from './markdown-parse-cache';
 
 export type MarkdownImageRef = {
   href: string;
@@ -22,31 +23,531 @@ export type MarkdownImageRef = {
   inLink: boolean;
 };
 
+/** Bounded module-level cache for whole-value image discovery. */
+export const MARKDOWN_IMAGE_CACHE_MAX_ENTRIES = 64;
+export const MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS = 500_000;
+export const MARKDOWN_IMAGE_CACHE_TTL_MS = 60_000;
+
+type CachedMarkdownImages = { images: MarkdownImageRef[]; storedAt: number };
+
+const imageDiscoveryCache = new Map<string, CachedMarkdownImages>();
+let imageDiscoveryWeight = 0;
+
+/** Drop every cached image discovery, for tests and explicit invalidation. */
+export function clearMarkdownImageDiscoveryCache(): void {
+  imageDiscoveryCache.clear();
+  imageDiscoveryWeight = 0;
+}
+
+registerMarkdownParseCacheClearer(clearMarkdownImageDiscoveryCache);
+
+function cachedMarkdownImages(value: string): MarkdownImageRef[] | undefined {
+  const entry = imageDiscoveryCache.get(value);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (Date.now() - entry.storedAt > MARKDOWN_IMAGE_CACHE_TTL_MS) {
+    imageDiscoveryCache.delete(value);
+    imageDiscoveryWeight -= value.length;
+    return undefined;
+  }
+  // Refresh LRU order.
+  imageDiscoveryCache.delete(value);
+  imageDiscoveryCache.set(value, entry);
+  return entry.images;
+}
+
+function cacheMarkdownImages(value: string, images: MarkdownImageRef[]): void {
+  if (value.length > MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS) {
+    return;
+  }
+  const existing = imageDiscoveryCache.get(value);
+  if (existing !== undefined) {
+    imageDiscoveryCache.delete(value);
+    imageDiscoveryWeight -= value.length;
+  }
+  imageDiscoveryCache.set(value, { images, storedAt: Date.now() });
+  imageDiscoveryWeight += value.length;
+  while (
+    imageDiscoveryCache.size > MARKDOWN_IMAGE_CACHE_MAX_ENTRIES ||
+    imageDiscoveryWeight > MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS
+  ) {
+    const oldest = imageDiscoveryCache.keys().next();
+    if (oldest.done === true) {
+      break;
+    }
+    imageDiscoveryCache.delete(oldest.value);
+    imageDiscoveryWeight -= oldest.value.length;
+  }
+}
+
 /**
  * Every image in `value` (GFM, as `marked` lexes it), in document order,
  * including images in lists, quotes, links, and table cells. A value with no
- * `![` cannot hold an image, so streaming text skips the lex.
+ * `![` cannot hold an image, so streaming text skips the lex. Results are
+ * memoized in a bounded, TTL-expiring cache.
  */
 export function findMarkdownImages(value: string): MarkdownImageRef[] {
-  return value.includes('![') ? collectImages(lexMarkdown(value)) : [];
+  const cached = cachedMarkdownImages(value);
+  if (cached !== undefined) {
+    return [...cached];
+  }
+  const images = value.includes('![') ? collectImages(marked.lexer(value, { gfm: true })) : [];
+  cacheMarkdownImages(value, images);
+  return [...images];
 }
 
-function collectImages(tokens: TokensList): MarkdownImageRef[] {
-  const linked = new Set<Token>();
-  const images: MarkdownImageRef[] = [];
-  // `walkTokens` returns the async-extension promises; none are registered.
-  void marked.walkTokens(tokens, token => {
-    if (token.type === 'link') {
-      void marked.walkTokens((token as Tokens.Link).tokens, child => {
-        linked.add(child);
+/**
+ * The prefix state `findMarkdownImagesIncremental` reuses on a streaming
+ * append. `tailStart` is the source offset where re-lexing begins: tokens
+ * before it are committed in `headImages`, and the last unstable block run
+ * stays in the tail because an append can still change it.
+ */
+export type MarkdownImagesSnapshot = {
+  value: string;
+  tailStart: number;
+  headImages: MarkdownImageRef[];
+  images: MarkdownImageRef[];
+  hasDefinition: boolean;
+  hasCarriageReturn: boolean;
+  tailSyntax: boolean;
+};
+
+type MarkdownImagesIncrementalResult = MarkdownImageRef[] & {
+  readonly images: MarkdownImageRef[];
+  readonly snapshot: MarkdownImagesSnapshot;
+};
+
+// Every image or link reference definition needs a `[`, including definitions
+// inside list items and blockquotes whose marker precedes the bracket. Treating
+// any bracket as syntax keeps the fast path sound without parsing the suffix.
+function hasImageOrDefinitionSyntax(raw: string): boolean {
+  return raw.includes('[');
+}
+
+function appendedIntroducesSyntax(appended: string): boolean {
+  return appended.includes('[');
+}
+
+function incrementalImageResult(
+  images: readonly MarkdownImageRef[],
+  snapshot: MarkdownImagesSnapshot
+): MarkdownImagesIncrementalResult {
+  const result = [...images];
+  Object.defineProperty(result, 'images', { value: result, enumerable: false });
+  Object.defineProperty(result, 'snapshot', { value: snapshot, enumerable: false });
+  return result as MarkdownImagesIncrementalResult;
+}
+
+type MarkdownImagesDiscovery = {
+  images: MarkdownImageRef[];
+  snapshot: MarkdownImagesSnapshot;
+};
+
+// Block types that absorb a following block across a blank line. A stable head
+// cannot include one that the next append might still pull into the tail.
+const ABSORBING_BLOCK_TYPES = new Set(['list', 'blockquote']);
+
+// A space token ends the block before it only when it holds nothing but spaces
+// and newlines; a tab can still be pulled back into the preceding paragraph.
+const STABLE_SEPARATOR = /^ *\n+$/;
+
+function isStableSeparator(token: Token | undefined): boolean {
+  return token?.type === 'space' && STABLE_SEPARATOR.test(token.raw);
+}
+
+/**
+ * The index of the first token a later append can still change. The last block
+ * run stays in the tail, and so does a list or blockquote that only a stable
+ * separator divides from that run, because it can absorb the run once more
+ * text arrives. The returned boundary is 0 or directly preceded by a stable
+ * separator.
+ */
+function tailBoundaryIndex(tokens: readonly Token[]): number {
+  let lastNonSpace = -1;
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    if (tokens[index]?.type !== 'space') {
+      lastNonSpace = index;
+      break;
+    }
+  }
+  if (lastNonSpace === -1) {
+    return 0;
+  }
+  let start = 0;
+  for (let index = lastNonSpace - 1; index >= 0; index -= 1) {
+    if (isStableSeparator(tokens[index])) {
+      start = index + 1;
+      break;
+    }
+  }
+  let backedUp = true;
+  while (backedUp) {
+    while (start > 0 && !isStableSeparator(tokens[start - 1])) {
+      start -= 1;
+    }
+    const absorbed =
+      start >= 2 &&
+      isStableSeparator(tokens[start - 1]) &&
+      ABSORBING_BLOCK_TYPES.has(tokens[start - 2]?.type ?? '');
+    backedUp = absorbed;
+    if (absorbed) {
+      start -= 2;
+    }
+  }
+  return Math.min(start, lastNonSpace);
+}
+
+/**
+ * Source offset after committing the first `boundary` tokens, or null when
+ * their raws do not tile the source at `from` (marked may drop text for a
+ * duplicate definition, so a raw-length sum is only usable after verification).
+ */
+function tiledTailStart(value: string, committed: readonly Token[], from: number): number | null {
+  let offset = from;
+  for (const token of committed) {
+    if (offset > value.length || !value.startsWith(token.raw, offset)) {
+      return null;
+    }
+    offset += token.raw.length;
+  }
+  return offset;
+}
+
+function imagesSnapshotFromTokens(
+  value: string,
+  tokens: TokensList,
+  hasCarriageReturn: boolean
+): MarkdownImagesDiscovery {
+  const hasDefinition = tokensHaveDefinitions(tokens);
+  if (hasDefinition || hasCarriageReturn) {
+    const images = collectImagesFromTokens(tokens);
+    return {
+      images,
+      snapshot: {
+        value,
+        tailStart: value.length,
+        headImages: images,
+        images,
+        hasDefinition,
+        hasCarriageReturn,
+        tailSyntax: hasImageOrDefinitionSyntax(value),
+      },
+    };
+  }
+
+  const boundary = tailBoundaryIndex(tokens);
+  const committed = boundary === 0 ? [] : tokens.slice(0, boundary);
+  const tailStart = tiledTailStart(value, committed, 0);
+  if (tailStart === null) {
+    // Tokens did not tile the source as expected; fall back to a full tail.
+    const images = collectImagesFromTokens(tokens);
+    return {
+      images,
+      snapshot: {
+        value,
+        tailStart: 0,
+        headImages: [],
+        images,
+        hasDefinition: false,
+        hasCarriageReturn: false,
+        tailSyntax: hasImageOrDefinitionSyntax(value),
+      },
+    };
+  }
+  const tail = tokens.slice(boundary);
+  const committedImages = collectImagesFromTokens(committed);
+  const tailImages = collectImagesFromTokens(tail);
+  const headImages = committedImages;
+  const images = [...headImages, ...tailImages];
+  return {
+    images,
+    snapshot: {
+      value,
+      tailStart,
+      headImages,
+      images,
+      hasDefinition: false,
+      hasCarriageReturn: false,
+      tailSyntax: hasImageOrDefinitionSyntax(value.slice(tailStart)),
+    },
+  };
+}
+
+function fullImagesSnapshot(
+  value: string,
+  forceLex = false,
+  hasCarriageReturn = value.includes('\r')
+): MarkdownImagesDiscovery {
+  if (!forceLex && !hasImageOrDefinitionSyntax(value)) {
+    const images: MarkdownImageRef[] = [];
+    return {
+      images,
+      snapshot: {
+        value,
+        tailStart: 0,
+        headImages: [],
+        images,
+        hasDefinition: false,
+        hasCarriageReturn,
+        tailSyntax: false,
+      },
+    };
+  }
+  return imagesSnapshotFromTokens(value, lexMarkdown(value), hasCarriageReturn);
+}
+
+/**
+ * The streaming form of `findMarkdownImages`. Results are identical to a full
+ * marked lex of `value`, while a streaming append re-lexes only the tail from
+ * the previous stable block boundary. When the tail holds no image or
+ * definition syntax, a cheap scan of the appended text skips lexing altogether.
+ */
+export function findMarkdownImagesIncremental(
+  value: string,
+  previous?: MarkdownImagesSnapshot
+): MarkdownImagesIncrementalResult {
+  if (previous?.value === value) {
+    return incrementalImageResult(previous.images, previous);
+  }
+  const canAppend =
+    previous !== undefined &&
+    value.length > previous.value.length &&
+    value.startsWith(previous.value);
+  const appended = canAppend ? value.slice(previous.value.length) : null;
+  const appendedHasCarriageReturn = appended?.includes('\r') ?? false;
+
+  if (canAppend && !previous.hasDefinition && appended !== null) {
+    if (!previous.tailSyntax && !appendedIntroducesSyntax(appended)) {
+      return incrementalImageResult(previous.images, {
+        ...previous,
+        value,
+        hasCarriageReturn: previous.hasCarriageReturn || appendedHasCarriageReturn,
       });
     }
+    if (
+      !previous.hasCarriageReturn &&
+      !appendedHasCarriageReturn &&
+      previous.tailStart <= previous.value.length &&
+      previous.tailStart >= 0
+    ) {
+      const suffix = value.slice(previous.tailStart);
+      const tokens = lexMarkdown(suffix);
+      if (!tokensHaveDefinitions(tokens)) {
+        const boundary = tailBoundaryIndex(tokens);
+        const committed = boundary === 0 ? [] : tokens.slice(0, boundary);
+        const tailStart = tiledTailStart(value, committed, previous.tailStart);
+        if (tailStart !== null) {
+          const tail = tokens.slice(boundary);
+          const committedImages = collectImagesFromTokens(committed);
+          const tailImages = collectImagesFromTokens(tail);
+          const headImages = [...previous.headImages, ...committedImages];
+          const images = [...headImages, ...tailImages];
+          return incrementalImageResult(images, {
+            value,
+            tailStart,
+            headImages,
+            images,
+            hasDefinition: false,
+            hasCarriageReturn: false,
+            tailSyntax: hasImageOrDefinitionSyntax(value.slice(tailStart)),
+          });
+        }
+      }
+    }
+  }
+
+  const knownCarriageReturn = canAppend
+    ? previous.hasCarriageReturn || appendedHasCarriageReturn
+    : undefined;
+  const forceLex = canAppend && (previous.hasDefinition || previous.hasCarriageReturn);
+  const full = fullImagesSnapshot(value, forceLex, knownCarriageReturn);
+  return incrementalImageResult(full.images, full.snapshot);
+}
+
+/** One whole HTML image tag, or an unfinished one that runs to the end. */
+const HTML_IMAGE_TAG = /<img\b(?:[^>"']|"[^"]*"|'[^']*')*(?:>|$)/gi;
+
+/** An HTTPS URL that a markdown destination holds with no escaping. */
+const PLAIN_HTTPS_URL = /^https:\/\/[^\s()<>\\|]+$/;
+
+/** One complete HTML image tag on one line, the most a table cell can hold. */
+const TABLE_IMAGE_TAG = /<img\b(?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*>/gi;
+
+function htmlAttribute(tag: string, name: 'alt' | 'src'): string {
+  const match = new RegExp(
+    String.raw`\s${name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`,
+    'i'
+  ).exec(tag);
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
+}
+
+/** The uses of one tag in source order, true where it is HTML and false in code. */
+type TagUses = { inOrder: boolean[]; hasHtml: boolean };
+
+/**
+ * The image tags of a table that hold a `|`, and whether each is HTML. A table
+ * escapes every `|` in its source, code included, so a code span is found by that
+ * spelling, and a tag inside one is a copy in code.
+ */
+function pipedTableTags(table: Token): { tag: string; isHtml: boolean }[] {
+  const tags = [...table.raw.matchAll(TABLE_IMAGE_TAG)].filter(([tag]) => tag.includes('|'));
+  if (tags.length === 0) {
+    return [];
+  }
+  const spans: { start: number; end: number }[] = [];
+  let from = 0;
+  walkTokenTree([table], token => {
+    if (token.type === 'codespan') {
+      const spelled = token.raw.replaceAll('|', String.raw`\|`);
+      const start = table.raw.indexOf(spelled, from);
+      if (start !== -1) {
+        from = start + spelled.length;
+        spans.push({ start, end: from });
+      }
+    }
+  });
+  // Both lists run in source order, so one walk over each is enough.
+  let next = 0;
+  return tags.map(match => {
+    while ((spans[next]?.end ?? Number.POSITIVE_INFINITY) <= match.index) {
+      next += 1;
+    }
+    const start = spans[next]?.start ?? Number.POSITIVE_INFINITY;
+    return { tag: match[0], isHtml: start > match.index };
+  });
+}
+
+/**
+ * How `marked` reads every `<img>` it meets, by the tag's own text. `marked` ends
+ * a table cell at a `|` inside a tag and reads the halves as text, while another
+ * parser can read the tag whole, so such a tag counts as HTML too.
+ */
+function htmlImageTagUses(value: string): Map<string, TagUses> {
+  const uses = new Map<string, TagUses>();
+  const note = (tag: string, isHtml: boolean): void => {
+    const known = uses.get(tag) ?? { inOrder: [], hasHtml: false };
+    known.inOrder.push(isHtml);
+    known.hasHtml ||= isHtml;
+    uses.set(tag, known);
+  };
+  walkTokenTree(lexMarkdown(value), token => {
+    if (token.type === 'html' || token.type === 'code' || token.type === 'codespan') {
+      for (const [tag] of token.raw.matchAll(HTML_IMAGE_TAG)) {
+        note(tag, token.type === 'html');
+      }
+    }
+    if (token.type === 'table') {
+      for (const { tag, isHtml } of pipedTableTags(token)) {
+        note(tag, isHtml);
+      }
+    }
+  });
+  return uses;
+}
+
+/** The markdown image an HTML tag names, or its alt text without a plain HTTPS source. */
+function markdownForHtmlImage(tag: string): string {
+  // A `|` would end a table cell here too, so the alt text goes without it.
+  const alt = escapeMarkdownText(htmlAttribute(tag, 'alt').replaceAll(/\\?\|/g, ' '));
+  const src = htmlAttribute(tag, 'src');
+  return PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt;
+}
+
+/**
+ * Rewrites the HTML images left in a markdown run as markdown images, so the
+ * gate below sees them. A table or a plain list keeps its HTML on this path, and
+ * the native view gets no chance to fetch an image the reader never allowed. An
+ * image with no plain HTTPS source leaves its alt text. A copy in code stays as
+ * it is, and when an image cannot be told from its copies or cannot be located in
+ * the source, every tag is rewritten or escaped.
+ */
+export function htmlImagesToMarkdown(value: string): string {
+  if (!/<img\b/i.test(value)) {
+    return value;
+  }
+  const uses = htmlImageTagUses(value);
+  const copies = new Map<string, number>();
+  for (const [tag] of value.matchAll(HTML_IMAGE_TAG)) {
+    copies.set(tag, (copies.get(tag) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  // One pass over the source, however many tags it holds.
+  const rewritten = value.replaceAll(HTML_IMAGE_TAG, tag => {
+    const use = uses.get(tag);
+    if (use?.hasHtml !== true) {
+      return tag;
+    }
+    const index = seen.get(tag) ?? 0;
+    seen.set(tag, index + 1);
+    const isCode = copies.get(tag) === use.inOrder.length && use.inOrder[index] === false;
+    return isCode ? tag : markdownForHtmlImage(tag);
+  });
+  return [...htmlImageTagUses(rewritten).values()].some(use => use.hasHtml)
+    ? rewritten.replaceAll(/<(?=img\b)/gi, '&lt;')
+    : rewritten;
+}
+
+/**
+ * One recursive pass over marked's token tree. It visits a token before its
+ * children, in source order, and carries whether an ancestor link wraps the
+ * current token so an image inside a link is marked without a second walk or a
+ * per-token Set.
+ */
+function walkTokenTree(
+  tokens: readonly Token[] | undefined,
+  visit: (token: Token, inLink: boolean) => void,
+  inLink = false
+): void {
+  if (tokens === undefined) {
+    return;
+  }
+  for (const token of tokens) {
+    visit(token, inLink);
+    const childInLink = inLink || token.type === 'link';
+    if (token.type === 'list') {
+      for (const item of (token as Tokens.List).items) {
+        walkTokenTree([item], visit, childInLink);
+      }
+    } else if (token.type === 'table') {
+      const table = token as Tokens.Table;
+      for (const cell of table.header) {
+        walkTokenTree(cell.tokens, visit, childInLink);
+      }
+      for (const row of table.rows) {
+        for (const cell of row) {
+          walkTokenTree(cell.tokens, visit, childInLink);
+        }
+      }
+    } else {
+      const childTokens = (token as { tokens?: Token[] }).tokens;
+      if (Array.isArray(childTokens)) {
+        walkTokenTree(childTokens, visit, childInLink);
+      }
+    }
+  }
+}
+
+function tokensHaveDefinitions(tokens: TokensList): boolean {
+  if (Object.keys(tokens.links).length > 0) {
+    return true;
+  }
+  return tokens.some(token => token.type === 'def');
+}
+
+function collectImagesFromTokens(tokens: readonly Token[]): MarkdownImageRef[] {
+  const images: MarkdownImageRef[] = [];
+  walkTokenTree(tokens, (token, inLink) => {
     if (token.type === 'image') {
       const image = token as Tokens.Image;
-      images.push({ href: image.href, alt: image.text, raw: image.raw, inLink: linked.has(token) });
+      images.push({ href: image.href, alt: image.text, raw: image.raw, inLink });
     }
   });
   return images;
+}
+
+function collectImages(tokens: TokensList): MarkdownImageRef[] {
+  return collectImagesFromTokens(tokens);
 }
 
 /**
@@ -118,177 +619,37 @@ function gatedImageMarkdown(image: MarkdownImageRef, t: TFunction): string {
  */
 const MAX_IMAGE_PROBES = 8;
 
-/** One character per edge; `raw` marks the end of the key spelled by the path. */
-type TrieNode = { children: Map<string, TrieNode>; raw: string | null };
-
-function buildTrie(keys: readonly string[]): TrieNode {
-  const root: TrieNode = { children: new Map(), raw: null };
-  for (const key of keys) {
-    let node = root;
-    // Code units, not code points: the walk over the value reads single units.
-    for (let index = 0; index < key.length; index += 1) {
-      const char = key.charAt(index);
-      let child = node.children.get(char);
-      if (child === undefined) {
-        child = { children: new Map(), raw: null };
-        node.children.set(char, child);
-      }
-      node = child;
-    }
-    node.raw = key;
-  }
-  return root;
-}
-
 /**
- * Every occurrence of every key in `value`, overlapping ones included, from one
- * left-to-right traversal: a bucket per key, ascending, with a restart per key
- * avoided. A key that ends inside a longer key's path still gets its own hits.
+ * The rewrite, once no blocked image is left in it. An image `marked` spells
+ * differently from the source (a decoded escape in its URL) survives a textual
+ * replacement, and then every image in the value is written out as text. An
+ * image whose href is not one the original value held (nor a load scheme) is
+ * also written out as text, since a replacement can reshape a URL into a new
+ * fetchable one.
  */
-function locateOccurrences(value: string, keys: readonly string[]): Map<string, number[]> {
-  const buckets = new Map<string, number[]>();
-  for (const key of keys) {
-    buckets.set(key, []);
+function withoutBlockedImages(
+  value: string,
+  rewritten: string,
+  blocked: readonly MarkdownImageRef[]
+): string {
+  if (!rewritten.includes('![')) {
+    return rewritten;
   }
-  const root = buildTrie(keys);
-  for (let start = 0; start < value.length; start += 1) {
-    let node = root.children.get(value.charAt(start));
-    let end = start;
-    while (node !== undefined) {
-      const key = node.raw;
-      if (key !== null) {
-        buckets.get(key)?.push(start);
-      }
-      end += 1;
-      node = node.children.get(value.charAt(end));
+  const hrefs = new Set(blocked.map(image => image.href));
+  const remaining = collectImages(marked.lexer(rewritten, { gfm: true }));
+  if (remaining.some(image => hrefs.has(image.href))) {
+    return rewritten.replaceAll('![', String.raw`!\[`);
+  }
+  const needsAllowCheck = remaining.some(image => !image.href.startsWith(IMAGE_LOAD_SCHEME));
+  if (needsAllowCheck) {
+    const allowed = new Set(collectImages(lexMarkdown(value)).map(image => image.href));
+    if (
+      remaining.some(image => !image.href.startsWith(IMAGE_LOAD_SCHEME) && !allowed.has(image.href))
+    ) {
+      return rewritten.replaceAll('![', String.raw`!\[`);
     }
   }
-  return buckets;
-}
-
-/**
- * `indexOf` restarts at the end of the copy it just kept, so a candidate that
- * overlaps it is skipped: keep only the hits at or past the previous copy's end.
- */
-function occurrences(candidates: readonly number[], length: number): number[] {
-  const found: number[] = [];
-  let cursor = 0;
-  for (const at of candidates) {
-    if (at >= cursor) {
-      found.push(at);
-      cursor = at + length;
-    }
-  }
-  return found;
-}
-
-/**
- * Whether a match of `href` can only exist across an emitted load scheme: its
- * last characters are the scheme's first ones, or its first characters are the
- * scheme's last ones, so the copy spans the seam the replacement makes.
- */
-function crossesImageLoadScheme(href: string): boolean {
-  for (let length = 1; length < href.length && length <= IMAGE_LOAD_SCHEME.length; length += 1) {
-    if (IMAGE_LOAD_SCHEME.startsWith(href.slice(href.length - length))) {
-      return true;
-    }
-    if (IMAGE_LOAD_SCHEME.endsWith(href.slice(0, length))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Whether the hrefs can share one left-to-right pass. Replacing them one at a
- * time differs whenever a pass changes what a later href still sees: one href
- * occurring inside another, a copy that only exists across an emitted scheme,
- * or two hrefs matching the same characters. Those keep the sequential loop;
- * everything else is independent of the order.
- *
- * A copy that only exists across an emitted scheme is any href that overlaps
- * the scheme text: inside it, crossing either end of it, or spanning the whole
- * of it — two adjacent replacements can spell out a href that holds the scheme
- * twice.
- */
-function hrefsRewriteIndependently(hrefs: readonly string[]): boolean {
-  if (
-    hrefs.some(
-      href =>
-        IMAGE_LOAD_SCHEME.includes(href) ||
-        href.includes(IMAGE_LOAD_SCHEME) ||
-        crossesImageLoadScheme(href)
-    )
-  ) {
-    return false;
-  }
-  // One href inside another is a trie walk, not a rescan per pair: the trie
-  // holds every href, so walking an href from each of its starts meets a
-  // terminal only where another href begins inside it.
-  const root = buildTrie(hrefs);
-  return !hrefs.some(href => holdsAnotherHref(href, root));
-}
-
-/** Whether `href` spells a different href starting at any of its characters. */
-function holdsAnotherHref(href: string, root: TrieNode): boolean {
-  for (let start = 0; start < href.length; start += 1) {
-    let node = root.children.get(href.charAt(start));
-    let end = start;
-    while (node !== undefined) {
-      // At the walk's first character only a shorter prefix href closes here;
-      // from any later character, every terminal is another href inside this one.
-      if (node.raw !== null && (node.raw !== href || start > 0)) {
-        return true;
-      }
-      end += 1;
-      node = node.children.get(href.charAt(end));
-    }
-  }
-  return false;
-}
-
-/** The href spelled at `at`, or null; independent hrefs allow no other choice. */
-function hrefAt(value: string, at: number, root: TrieNode): string | null {
-  let node = root.children.get(value.charAt(at));
-  let end = at;
-  while (node?.raw === null) {
-    end += 1;
-    node = node.children.get(value.charAt(end));
-  }
-  return node === undefined ? null : node.raw;
-}
-
-/**
- * One pass that stands in for a `replaceAll` per href: where an href starts,
- * emit the load scheme in its place. Null when a copy of another href overlaps
- * one already taken, which only the order of the sequential loop can settle.
- */
-function substituteImageLoadLinks(value: string, hrefs: readonly string[]): string | null {
-  const root = buildTrie(hrefs);
-  const parts: string[] = [];
-  let copied = 0;
-  let at = 0;
-  let covered = 0;
-  let covering: string | null = null;
-  while (at < value.length) {
-    const match = hrefAt(value, at, root);
-    // `replaceAll` skips a copy overlapping the one it already replaced, but a
-    // copy of another href leaves the outcome to the order of the sequential
-    // loop.
-    if (match !== null && at < covered && match !== covering) {
-      return null;
-    }
-    if (match !== null && at >= covered) {
-      parts.push(value.slice(copied, at), IMAGE_LOAD_SCHEME);
-      covered = at + match.length;
-      copied = covered;
-      covering = match;
-    }
-    // One character at a time: another href may start inside the copy just taken.
-    at += 1;
-  }
-  parts.push(value.slice(copied));
-  return parts.join('');
+  return rewritten;
 }
 
 /**
@@ -362,12 +723,12 @@ export function gateMarkdownImages(
   // One href can go unfound many times; its first appearance decides its place.
   const hrefs = [...new Set(unfoundHrefs)];
   if (hrefs.length === 0) {
-    return rewritten;
+    return withoutBlockedImages(value, rewritten, blocked);
   }
   if (hrefsRewriteIndependently(hrefs)) {
     const onePass = substituteImageLoadLinks(rewritten, hrefs);
     if (onePass !== null) {
-      return onePass;
+      return withoutBlockedImages(value, onePass, blocked);
     }
   }
   // The guarded path keeps one pass per report, duplicates included: an href
@@ -376,5 +737,5 @@ export function gateMarkdownImages(
   for (const href of unfoundHrefs) {
     rewritten = rewritten.replaceAll(href, IMAGE_LOAD_SCHEME);
   }
-  return rewritten;
+  return withoutBlockedImages(value, rewritten, blocked);
 }

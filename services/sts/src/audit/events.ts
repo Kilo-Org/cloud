@@ -2,6 +2,7 @@ import {
   AuditEventSchema,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
+  auditProducerStreamPrefix,
   stsSource,
   type AuditEvent,
   type DbMigrationLeaseTarget,
@@ -11,14 +12,18 @@ import {
 } from '@kilocode/sts-contracts';
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { BuildAttribution } from '../env';
+import { formatSharedRefSource, UNKNOWN_SECRET_SOURCE, type SecretSource } from '../types';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
 import {
   denialOperation,
+  withDenialKind,
   type BundleDenial,
-  type Denial,
   type DbMigrationLeaseDenial,
+  type Denial,
+  type DenialByKind,
+  type DenialKind,
   type DeployTokenDenial,
   type GithubAppTokenDenial,
   type TokenDenial,
@@ -43,6 +48,26 @@ export { stsSource };
 
 /** The audit event type of one delivered bundle, shared by producers and delete-gate queries. */
 export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
+
+/** The canonical `sts:<environment>:bundle:` prefix shared by bundle stream names and delete-gate queries. */
+export function bundleAuditStreamPrefix(environment: StsEnvironment): string {
+  return `${auditProducerStreamPrefix('sts', environment)}bundle:`;
+}
+
+/** The canonical audit stream name of one workload's bundle deliveries. */
+export function bundleAuditStream(environment: StsEnvironment, workload: string): string {
+  return `${bundleAuditStreamPrefix(environment)}${workload}`;
+}
+
+/** The audit `sources[i]` entry for one delivered secret's provenance. */
+export function bundleDeliveredSource(secret: {
+  source?: SecretSource;
+  sharedTarget?: SecretName;
+}): string {
+  return secret.sharedTarget === undefined
+    ? (secret.source ?? UNKNOWN_SECRET_SOURCE)
+    : formatSharedRefSource(secret.sharedTarget);
+}
 
 const validatedAuditEvents = new WeakSet<AuditEvent>();
 
@@ -70,22 +95,68 @@ function stsEvent(
   return event;
 }
 
-export function bundleDeliveredEvent(input: {
+/** One secret as a delivery audit row names it: name and version, never the value. */
+export type BundleDeliveredSecret = {
+  name: SecretName;
+  version: number;
+  source?: SecretSource;
+  sharedTarget?: SecretName;
+};
+
+/** The encoded `bundle.delivered` secret attributes, shared by the event and its key projection. */
+export type BundleDeliveredSecretAttributes = {
+  readonly secretCount: number;
+  readonly secrets: readonly string[];
+  readonly sources: readonly string[];
+};
+
+/** Pre-encodes delivered secrets once into the audit attributes `bundle.delivered` carries. */
+export function encodeBundleDeliveredSecretAttributes(
+  secrets: readonly BundleDeliveredSecret[]
+): BundleDeliveredSecretAttributes {
+  return Object.freeze({
+    secretCount: secrets.length,
+    secrets: Object.freeze(secrets.map(secret => `${secret.name}:${secret.version}`)),
+    sources: Object.freeze(secrets.map(bundleDeliveredSource)),
+  });
+}
+
+const bundleDeliveredSecretAttributesByEvent = new WeakMap<
+  AuditEvent,
+  BundleDeliveredSecretAttributes
+>();
+
+/** The encoded secret attributes a `bundle.delivered` event was built from, when produced here. */
+export function bundleDeliveredSecretAttributesOf(
+  event: AuditEvent
+): BundleDeliveredSecretAttributes | undefined {
+  return bundleDeliveredSecretAttributesByEvent.get(event);
+}
+
+export type BundleDeliveredEventInput = {
   environment: StsEnvironment;
   workload: WorkloadName;
   etag: string;
   stale: boolean;
-  secrets: {
-    name: SecretName;
-    version: number;
-    source?: 'own' | 'shared' | 'group';
-    sharedTarget?: SecretName;
-  }[];
   missing: SecretName[];
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
-}): AuditEvent {
-  return stsEvent(input.environment, BUNDLE_DELIVERED_EVENT_TYPE, {
+} & (
+  | {
+      /** Attributes pre-encoded once by `encodeBundleDeliveredSecretAttributes`. */
+      encodedSecrets: BundleDeliveredSecretAttributes;
+    }
+  | {
+      secrets: readonly BundleDeliveredSecret[];
+    }
+);
+
+export function bundleDeliveredEvent(input: BundleDeliveredEventInput): AuditEvent {
+  const encodedSecrets =
+    'encodedSecrets' in input
+      ? input.encodedSecrets
+      : encodeBundleDeliveredSecretAttributes(input.secrets);
+  const event = stsEvent(input.environment, BUNDLE_DELIVERED_EVENT_TYPE, {
     classUid: OCSF_CLASS.apiActivity,
     activityId: OCSF_API_ACTIVITY.read,
     outcome: 'success',
@@ -95,17 +166,15 @@ export function bundleDeliveredEvent(input: {
       environment: input.environment,
       etag: input.etag,
       stale: input.stale,
-      secretCount: input.secrets.length,
-      secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
+      secretCount: encodedSecrets.secretCount,
+      secrets: [...encodedSecrets.secrets],
       missing: [...input.missing],
-      sources: input.secrets.map(secret =>
-        secret.sharedTarget === undefined
-          ? (secret.source ?? 'unknown')
-          : `ref:/shared/${secret.sharedTarget}`
-      ),
+      sources: [...encodedSecrets.sources],
       ...runAttributes(input.run),
     },
   });
+  bundleDeliveredSecretAttributesByEvent.set(event, encodedSecrets);
+  return event;
 }
 
 /** The denials STS merges per minute, by the row kind `DenialDO` writes. */
@@ -114,14 +183,6 @@ type DenialWindow = {
   count: number;
   windowStart: string;
   overflow: boolean;
-};
-
-type DenialKinds = {
-  bundle: BundleDenial;
-  token: TokenDenial;
-  deploy_token: DeployTokenDenial;
-  github_app_token: GithubAppTokenDenial;
-  db_migration_lease: DbMigrationLeaseDenial;
 };
 
 /** What one denied-event type adds beyond the attributes every denial row carries. */
@@ -190,7 +251,7 @@ const DENIED_KINDS = {
       return attributes;
     },
   },
-} satisfies { [K in keyof DenialKinds]: DeniedKind<DenialKinds[K]> };
+} satisfies { [K in DenialKind]: DeniedKind<DenialByKind[K]> };
 
 function denialClaims(denial: Denial): string[] {
   return Object.keys(denial.claims)
@@ -229,18 +290,13 @@ function deniedFor<D extends Denial>(
  * activity, actor kind and extra attributes, so every refusal audits through one shape.
  */
 export function deniedEvent(window: DenialWindow, denial: Denial): AuditEvent {
-  switch (denial.kind) {
-    case 'token':
-      return deniedFor(DENIED_KINDS.token, window, denial);
-    case 'deploy_token':
-      return deniedFor(DENIED_KINDS.deploy_token, window, denial);
-    case 'github_app_token':
-      return deniedFor(DENIED_KINDS.github_app_token, window, denial);
-    case 'db_migration_lease':
-      return deniedFor(DENIED_KINDS.db_migration_lease, window, denial);
-    default:
-      return deniedFor(DENIED_KINDS.bundle, window, denial);
-  }
+  return withDenialKind<AuditEvent>(denial, {
+    bundle: value => deniedFor(DENIED_KINDS.bundle, window, value),
+    token: value => deniedFor(DENIED_KINDS.token, window, value),
+    deploy_token: value => deniedFor(DENIED_KINDS.deploy_token, window, value),
+    github_app_token: value => deniedFor(DENIED_KINDS.github_app_token, window, value),
+    db_migration_lease: value => deniedFor(DENIED_KINDS.db_migration_lease, window, value),
+  });
 }
 
 /**
@@ -922,15 +978,25 @@ export function githubAppTokenMintFailedEvent(input: {
 export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
 /** Why STS drops a CI DB migration login. */
-export type DbMigrationLeaseDropCause =
-  | 'caller'
-  | 'expired'
-  | 'late'
-  | 'audit_failed'
-  | 'grant_withdrawn';
+export const DB_MIGRATION_LEASE_DROP_CAUSES = [
+  'caller',
+  'expired',
+  'late',
+  'audit_failed',
+  'grant_withdrawn',
+] as const;
+export type DbMigrationLeaseDropCause = (typeof DB_MIGRATION_LEASE_DROP_CAUSES)[number];
+
+/** Outcomes where Postgres confirmed the login is gone and only the audit row may remain. */
+export const DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS = ['dropped', 'gone'] as const;
 
 /** Outcome of dropping a CI DB migration login. */
-export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';
+export const DB_MIGRATION_LEASE_DROP_RESULTS = [
+  ...DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS,
+  'drop_failed',
+  'unconfirmed',
+] as const;
+export type DbMigrationLeaseDropResult = (typeof DB_MIGRATION_LEASE_DROP_RESULTS)[number];
 
 /**
  * One CI DB migration login STS handed to its caller: target, lease id, role name, lifetime and

@@ -1,6 +1,11 @@
 import { beforeAll, describe, expect, it } from '@jest/globals';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import {
+  isPartnerCustomLlm,
+  type PartnerCustomLlm,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { partnerCustomLlmDefinition } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import type {
   NormalizedOpenRouterResponse,
@@ -370,6 +375,46 @@ describe('createModelsByProviderIndexLoader', () => {
     await expect(getProviderSlugsForModel(alias)).resolves.toEqual(
       new Set(['deepinfra', 'coreweave'])
     );
+  });
+
+  it('keeps a listed partner that no gateway endpoint names, only for the model it serves', async () => {
+    const alias = '~vendor/latest';
+    const snapshot = makeSnapshot();
+    snapshot.providers[0].models.push(snapshotModel(alias, 'standard'));
+    snapshot.providers.push({
+      ...snapshot.providers[0],
+      slug: 'acme',
+      models: [snapshotModel(MODEL, 'standard'), snapshotModel(alias, 'standard')],
+    });
+    const partner = {
+      public_id: MODEL,
+      encrypted_api_key: null,
+      definition: partnerCustomLlmDefinition('acme'),
+    };
+    if (!isPartnerCustomLlm(partner)) throw new Error('Expected a partner');
+    const lookup = (partners: ReadonlyMap<string, PartnerCustomLlm>) =>
+      createModelsByProviderIndexLoader({
+        fetchSnapshot: async () => snapshot,
+        fetchOpenRouterModels: async () => ({
+          ...storedModels,
+          [alias]: { ...storedModel(alias, []), alias_target: { slug: MODEL } },
+        }),
+        fetchVercelModels: async () => ({}),
+        fetchPartners: async () => partners,
+        ttlMs: 60_000,
+        nowMs: () => 0,
+      }).getProviderSlugsForModels([MODEL, alias, FREE_MODEL]);
+
+    await expect(lookup(new Map([[MODEL, partner]]))).resolves.toEqual(
+      new Map([
+        [MODEL, new Set(['deepinfra', 'coreweave', 'acme'])],
+        [alias, new Set(['deepinfra', 'acme'])],
+        [FREE_MODEL, new Set(['nvidia'])],
+      ])
+    );
+    const withoutPartners = await lookup(new Map());
+    expect(withoutPartners.get(MODEL)).toEqual(new Set(['deepinfra', 'coreweave']));
+    expect(withoutPartners.get(alias)).toEqual(new Set(['deepinfra']));
   });
 
   it('keeps the collapsed providers when no endpoint metadata is stored', async () => {

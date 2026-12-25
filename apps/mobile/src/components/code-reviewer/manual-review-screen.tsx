@@ -109,6 +109,70 @@ const FORM_EDGE_GAP = 16;
 // which the sentence stating the limit says instead.
 const INSTRUCTIONS_COUNTER_VISIBLE_REMAINING = 1_000;
 
+/**
+ * The instructions box and its length feedback. Keeping the thresholded
+ * remaining-character state here means ordinary typing and repeated edits at
+ * the bound do not re-render the screen or re-run its data hooks.
+ */
+function ManualReviewInstructionsSection({
+  instructionsRef,
+  onEdit,
+  placeholderTextColor,
+}: Readonly<{
+  instructionsRef: { current: string };
+  onEdit: () => void;
+  placeholderTextColor: string;
+}>) {
+  const { t } = useTranslation();
+  const [counterRemaining, setCounterRemaining] = useState<number | null>(null);
+  return (
+    <>
+      <Input
+        // The route caps this at the same constant (its zod schema), and
+        // the native input clips a longer value (a paste) at `maxLength`
+        // before the change reaches JS, so the form cannot produce the
+        // request the route would answer with its generic "can't be
+        // reviewed" line.
+        maxLength={MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH}
+        // The visible heading above is a separate `Text`, so without an
+        // explicit label a screen reader names this multiline field with
+        // the draft it contains. The name comes from the same catalog key
+        // the heading renders, like the URL field's does.
+        accessibilityLabel={formFieldA11y({
+          label: t('codeReviewer.manualReview.instructions'),
+        })}
+        className="h-24 rounded-md border border-input bg-background p-3 text-sm text-foreground focus:border-ring"
+        multiline
+        textAlignVertical="top"
+        placeholder={t('codeReviewer.manualReview.instructionsPlaceholder')}
+        placeholderTextColor={placeholderTextColor}
+        onChangeText={value => {
+          instructionsRef.current = value;
+          const remaining = MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH - value.length;
+          setCounterRemaining(
+            remaining > INSTRUCTIONS_COUNTER_VISIBLE_REMAINING ? null : Math.max(0, remaining)
+          );
+          onEdit();
+        }}
+      />
+      {/* One line at a time: the room left while the draft nears the
+          bound, the bound itself once it is reached. */}
+      {counterRemaining !== null && counterRemaining > 0 ? (
+        <RemainingCharactersCounter remaining={counterRemaining} />
+      ) : null}
+      {counterRemaining === 0 ? (
+        <AccessibleStatus
+          message={t('codeReviewer.manualReview.instructionsAtLimit', {
+            max: MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
+          })}
+          tone="status"
+          className="text-xs"
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const stackSafeRouter = useStackSafeReplace();
   const pushOnce = useSinglePushRoute();
@@ -150,11 +214,11 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const urlSectionY = useRef(0);
   const [urlError, setUrlError] = useState<string | null>(null);
-  // The instructions box stays uncontrolled (its text lives in the ref), but
-  // the counter under it has to re-render on every edit.
-  const [instructionsLength, setInstructionsLength] = useState(0);
-  const instructionsRemaining = MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH - instructionsLength;
-  const config = useReviewConfig(scope, platform);
+  // A disabled config query can still expose cached placeholder data, so the
+  // screen reads the config only while the query is enabled.
+  const configEnabled = !statusesLoading && isConnected(platform);
+  const config = useReviewConfig(scope, platform, { enabled: configEnabled });
+  const configData = configEnabled ? config.data : undefined;
   // The screen renders the create's failure inline (stall or settled error),
   // so the hook's toast stays off for it. The watchdog fires at the
   // control-plane deadline while the request is still pending, releases the
@@ -189,7 +253,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
         return false;
       }
       setUrlError(null);
-      if (!config.data) {
+      if (!configData) {
         return false;
       }
       const instructions = instructionsRef.current.trim() || undefined;
@@ -265,16 +329,19 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
       return true;
     }
   );
-  const reviewerModels = useReviewerModels(scope);
+  const reviewerModels = useReviewerModels(scope, {
+    enabled: !statusesLoading && firstConnected !== undefined,
+  });
   const [modelChoice, setModelChoice] = useState<ModelChoice | null>(null);
   const effectiveModel = modelChoice ?? {
-    modelSlug: config.data?.modelSlug ?? '',
-    thinkingEffort: config.data?.thinkingEffort ?? null,
+    modelSlug: configData?.modelSlug ?? '',
+    thinkingEffort: configData?.thinkingEffort ?? null,
   };
 
   const onSubmit = () => {
     start.begin();
   };
+  const handleInstructionsEdit = start.reset;
 
   if (statusesLoading) {
     // Neither state can be rendered yet: the status decides between the
@@ -428,46 +495,11 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
           </View>
 
           <Section label={t('codeReviewer.manualReview.instructions')}>
-            <Input
-              // The route caps this at the same constant (its zod schema), and
-              // the native input clips a longer value (a paste) at `maxLength`
-              // before the change reaches JS, so the form cannot produce the
-              // request the route would answer with its generic "can't be
-              // reviewed" line.
-              maxLength={MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH}
-              // The visible heading above is a separate `Text`, so without an
-              // explicit label a screen reader names this multiline field with
-              // the draft it contains. The name comes from the same catalog key
-              // the heading renders, like the URL field's does.
-              accessibilityLabel={formFieldA11y({
-                label: t('codeReviewer.manualReview.instructions'),
-              })}
-              className="h-24 rounded-md border border-input bg-background p-3 text-sm text-foreground focus:border-ring"
-              multiline
-              textAlignVertical="top"
-              placeholder={t('codeReviewer.manualReview.instructionsPlaceholder')}
+            <ManualReviewInstructionsSection
+              instructionsRef={instructionsRef}
+              onEdit={handleInstructionsEdit}
               placeholderTextColor={colors.mutedForeground}
-              onChangeText={value => {
-                instructionsRef.current = value;
-                setInstructionsLength(value.length);
-                start.reset();
-              }}
             />
-            {/* One line at a time: the room left while the draft nears the
-                bound, the bound itself once it is reached. */}
-            {instructionsRemaining > 0 &&
-            instructionsRemaining <= INSTRUCTIONS_COUNTER_VISIBLE_REMAINING ? (
-              <RemainingCharactersCounter remaining={instructionsRemaining} />
-            ) : null}
-            {instructionsRemaining <= 0 ? (
-              <AccessibleStatus
-                message={t('codeReviewer.manualReview.instructionsAtLimit', {
-                  max: MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
-                })}
-                tone="status"
-                className="text-xs"
-              />
-            ) : null}
           </Section>
 
           <Section label={t('common.model')}>
@@ -508,7 +540,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
           />
           <Button
             loading={start.isPending}
-            disabled={!config.data || !isConnected(platform)}
+            disabled={!configData || !isConnected(platform)}
             onPress={onSubmit}
           >
             <Text>

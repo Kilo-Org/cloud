@@ -29,9 +29,22 @@ import {
   baseRestackWorktreeBranchNextSchema,
   baseCreatePreviewNextSchema,
   basePreviewOptionsNextSchema,
+  baseCreateTerminalNextSchema,
+  baseResizeTerminalNextSchema,
+  baseCloseTerminalNextSchema,
+  baseCreateTerminalNextOutputSchema,
+  baseResizeTerminalNextOutputSchema,
+  baseCloseTerminalNextOutputSchema,
+  cloudAgentTerminalPtyIdSchema,
+  cloudAgentTerminalSizeSchema,
+  cloudAgentTerminalPtySchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
+import {
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentMessageResultStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -1599,6 +1612,99 @@ describe('baseGetMessageResultNextOutputSchema', () => {
         createdAt: 1,
         completionSource,
       }).success
+    ).toBe(true);
+  });
+
+  it('reuses the canonical message result status schema', () => {
+    expect(baseGetMessageResultNextOutputSchema.shape.status).toBe(
+      CloudAgentMessageResultStatusSchema
+    );
+  });
+
+  it.each(CLOUD_AGENT_MESSAGE_RESULT_STATUSES)(
+    'accepts canonical %s result statuses and rejects unknown ones',
+    status => {
+      const result = {
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status,
+        createdAt: 1,
+      };
+      expect(baseGetMessageResultNextOutputSchema.safeParse(result).success).toBe(true);
+      expect(
+        baseGetMessageResultNextOutputSchema.safeParse({ ...result, status: 'canceled' }).success
+      ).toBe(false);
+    }
+  );
+});
+
+describe('terminal PTY schemas', () => {
+  const sessionId = 'workspace_00000000-0000-4000-8000-000000000001';
+
+  it('validates PTY ids with the shared 1..128 character pattern', () => {
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty-01_A').success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('a'.repeat(128)).success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('').success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('a'.repeat(129)).success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('bad id').success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('bad/id').success).toBe(false);
+  });
+
+  it('enforces the shared terminal dimension bounds', () => {
+    expect(cloudAgentTerminalSizeSchema.safeParse({ cols: 2, rows: 2 }).success).toBe(true);
+    expect(cloudAgentTerminalSizeSchema.safeParse({ cols: 500, rows: 200 }).success).toBe(true);
+    for (const invalid of [
+      { cols: 1, rows: 2 },
+      { cols: 501, rows: 2 },
+      { cols: 2, rows: 1 },
+      { cols: 2, rows: 201 },
+      { cols: 80.5, rows: 24 },
+      { cols: 80, rows: 24.5 },
+    ]) {
+      expect(cloudAgentTerminalSizeSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('requires cols and rows together on create and resize inputs', () => {
+    const base = { cloudAgentSessionId: sessionId };
+    expect(baseCreateTerminalNextSchema.safeParse(base).success).toBe(true);
+    expect(baseCreateTerminalNextSchema.safeParse({ ...base, cols: 80, rows: 24 }).success).toBe(
+      true
+    );
+    const colsOnly = baseCreateTerminalNextSchema.safeParse({ ...base, cols: 80 });
+    expect(colsOnly.success).toBe(false);
+    expect(colsOnly.error?.issues[0]?.message).toBe('cols and rows must be provided together');
+    expect(baseCreateTerminalNextSchema.safeParse({ ...base, rows: 24 }).success).toBe(false);
+    expect(
+      baseResizeTerminalNextSchema.safeParse({ ...base, ptyId: 'pty-1', cols: 80 }).success
+    ).toBe(false);
+    expect(baseCloseTerminalNextSchema.safeParse({ ...base, ptyId: 'bad id' }).success).toBe(false);
+  });
+
+  it('validates PTY descriptors and non-strict terminal result outputs', () => {
+    const base = { cloudAgentSessionId: sessionId };
+    const pty = {
+      id: 'pty-1',
+      title: 'Terminal',
+      command: 'bash',
+      args: [],
+      cwd: '/workspace',
+      status: 'running',
+      pid: 123,
+    };
+    expect(cloudAgentTerminalPtySchema.safeParse(pty).success).toBe(true);
+    expect(cloudAgentTerminalPtySchema.safeParse({ ...pty, status: 'paused' }).success).toBe(false);
+    expect(
+      baseCreateTerminalNextOutputSchema.safeParse({
+        ...base,
+        pty,
+        ptyId: pty.id,
+        extraFromNewerWorker: true,
+      }).success
+    ).toBe(true);
+    expect(baseResizeTerminalNextOutputSchema.safeParse({ pty, extra: true }).success).toBe(true);
+    expect(
+      baseCloseTerminalNextOutputSchema.safeParse({ success: true, extra: true }).success
     ).toBe(true);
   });
 });

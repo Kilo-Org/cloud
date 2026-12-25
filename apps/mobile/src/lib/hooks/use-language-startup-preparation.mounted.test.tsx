@@ -127,4 +127,52 @@ describe('useLanguageStartupPreparation', () => {
     expect(mocks.setLanguageReady).toHaveBeenCalledTimes(1);
     renderer.unmount();
   });
+
+  it('starts language activation before the return-target read resolves', async () => {
+    const readDeferred: { resolve: ((target: null) => void) | null } = { resolve: null };
+    const pendingRead = new Promise<null>(resolve => {
+      readDeferred.resolve = resolve;
+    });
+    mocks.readLanguageReturnTarget.mockReturnValueOnce(pendingRead);
+
+    const ref: { current?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      ref.current = TestRenderer.create(createElement(Harness, { navigationReady: false }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.activateLanguage).toHaveBeenCalledTimes(1);
+    expect(mocks.setLanguageReady).not.toHaveBeenCalled();
+
+    readDeferred.resolve?.(null);
+    await flushMicrotasks();
+    expect(mocks.setLanguageReady).toHaveBeenCalledWith(true);
+    ref.current?.unmount();
+  });
+
+  it('still activates the language and hides the splash when the return-target read rejects', async () => {
+    mocks.readLanguageReturnTarget.mockRejectedValueOnce(new Error('keychain unavailable'));
+
+    const renderer = await mountHarness(false);
+
+    expect(mocks.activateLanguage).toHaveBeenCalledTimes(1);
+    expect(mocks.renameAndroidNotificationChannels).toHaveBeenCalledTimes(1);
+    expect(mocks.registerNeedsInputCategories).toHaveBeenCalledTimes(1);
+    expect(mocks.setLanguageReady).toHaveBeenCalledWith(true);
+    renderer.unmount();
+  });
+
+  it('keeps the return target for Retry when the reload failed', async () => {
+    mocks.runLanguageStartupDirectionGuardedAsync.mockResolvedValueOnce('retry');
+
+    const renderer = await mountHarness(false);
+
+    expect(mocks.readLanguageReturnTarget).not.toHaveBeenCalled();
+    expect(mocks.activateLanguage).toHaveBeenCalledTimes(1);
+    expect(mocks.setLanguageReady).toHaveBeenCalledWith(true);
+    renderer.unmount();
+  });
 });

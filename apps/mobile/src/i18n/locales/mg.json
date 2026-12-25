@@ -1221,6 +1221,7 @@
       "replied": "Nalefa ny valiny",
       "empty": "Soraty ny valiny, dia alefaso.",
       "failed": "Tsy nahavaly. Tsindrio indray mba hanandrama.",
+      "locked": "Sokafy ny Kilo hanokatra ny hidy sy hamaly.",
       "unavailable": "Tsy miandry intsony ity fangatahana ity."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Hariana ve ity fanamarinana ity?",
       "discardReviewMessage": "Ho very ny hevitrao.",
       "readOnlyReason": "Tsy manana Cloud Agent ity fotoam-piasana ity, ka tsy azo atao ny maneho hevitra amin'ny fanamarinana.",
-      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity."
+      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity.",
+      "commentVerifying": "Mampitaha ity fanehoan-kevitra ity amin'ny diff farany…",
+      "commentUnapplied": "Tsy mifanaraka amin'ny diff farany intsony ity fanehoan-kevitra ity. Esory na havaozy izy alohan'ny handefasana.",
+      "commentUnverified": "Tsy voamarina tamin'ny diff farany ity fanehoan-kevitra ity.",
+      "commentsNotApplied": "Esory na havaozy ny fanehoan-kevitra tsy mifanaraka amin'ny diff farany intsony alohan'ny handefasana.",
+      "commentsUnverified": "Tsy voamarina tamin'ny diff farany ny fanehoan-kevitra rehetra. Andramo indray alohan'ny handefasana."
     },
     "autoApprove": {
       "title": "Fankatoavana ho azy",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Tsy afaka nifandray tamin'ny Google Play. Jereo ny fifandraisanao ary andramo indray.",
     "productsUnavailablePlay": "Tsy misy ny vokatra Google Play",
     "purchaseDifferentAccountPlay": "Ity fividianana Google Play ity dia tsy mifandray amin'ny kaonty Kilo anao. Midira amin'ny kaonty Google nampiasaina tamin'ny fividianana, avy eo andramo indray.",
-    "purchaseMissingPurchaseToken": "Tsy nampidirina ny purchase token tamin'ny fividianana Google Play."
+    "purchaseMissingPurchaseToken": "Tsy nampidirina ny purchase token tamin'ny fividianana Google Play.",
+    "shareReferral": "Zarao ny fanondroana"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Namoaka vokatra betsaka noho izay zakan'ny rindranasa ilay baiko. Alefaso any anaty rakitra ny vokatra na ferano ny sahan'ilay baiko",
       "bindTaken": "Efa alefan'ny fandefasana hafa ao amin'ity host ity io adiresy io.",
       "invalidPort": "Ampiasao ny port 1 ka hatramin'ny 65535",
+      "invalidCharacters": "Ity saha ity dia misy tarehintsoratra tsy azo ampiasaina.",
       "jumpCycle": "Efa mamakivaky ity iray ity io host io."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Ampakatra",
       "fromFiles": "Safidio ny rakitra",
       "fromPhotos": "Safidio ny sary",
+      "invalidFileName": "Tsy manan-kery ny anaran'ny rakitra.",
       "pickFailed": "Tsy afaka nosokafana ny mpifidy.",
       "share": "Zarao ny rakitra",
       "shareFailed": "Tsy afaka nozaraina ny rakitra.",

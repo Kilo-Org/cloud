@@ -1221,6 +1221,7 @@
       "replied": "Svar sendt",
       "empty": "Skriv et svar og send det.",
       "failed": "Kunne ikke svare. Trykk på nytt for å prøve igjen.",
+      "locked": "Åpne Kilo for å låse opp og svare.",
       "unavailable": "Denne forespørselen venter ikke lenger."
     }
   },
@@ -3032,7 +3033,12 @@
       "discardReviewTitle": "Forkaste denne gjennomgangen?",
       "discardReviewMessage": "Kommentarene dine går tapt.",
       "readOnlyReason": "Denne økten har ingen Cloud Agent, så kommentarer i gjennomgangen er slått av.",
-      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang."
+      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang.",
+      "commentVerifying": "Sjekker denne kommentaren mot den nyeste diffen …",
+      "commentUnapplied": "Denne kommentaren samsvarer ikke lenger med den nyeste diffen. Fjern eller oppdater den før du sender.",
+      "commentUnverified": "Kunne ikke sjekke denne kommentaren mot den nyeste diffen.",
+      "commentsNotApplied": "Fjern eller oppdater kommentarer som ikke lenger samsvarer med den nyeste diffen, før du sender.",
+      "commentsUnverified": "Kunne ikke sjekke alle kommentarene mot den nyeste diffen. Prøv igjen før du sender."
     },
     "autoApprove": {
       "title": "Automatisk godkjenning",
@@ -3293,7 +3299,8 @@
     "couldNotConnectToPlay": "Kunne ikke koble til Google Play. Sjekk tilkoblingen og prøv igjen.",
     "productsUnavailablePlay": "Google Play-produkter utilgjengelig",
     "purchaseDifferentAccountPlay": "Dette Google Play-kjøpet er ikke knyttet til Kilo-kontoen din. Logg inn på Google-kontoen som ble brukt til kjøpet, og prøv igjen.",
-    "purchaseMissingPurchaseToken": "Google Play-kjøpet inneholdt ikke et purchase token."
+    "purchaseMissingPurchaseToken": "Google Play-kjøpet inneholdt ikke et purchase token.",
+    "shareReferral": "Del henvisning"
   },
   "consent": {
     "kilo": "Kilo",
@@ -5354,6 +5361,7 @@
       "outputLimit": "Kommandoen produserte mer utdata enn appen har plass til i minnet. Omdiriger utdataene til en fil eller avgrens kommandoen",
       "bindTaken": "Denne adressen videresendes allerede av en annen videresending på denne verten.",
       "invalidPort": "Bruk en port fra 1 til 65535",
+      "invalidCharacters": "Dette feltet inneholder tegn som ikke kan brukes.",
       "jumpCycle": "Den verten hopper allerede via denne."
     },
     "import": {
@@ -5579,6 +5587,7 @@
       "upload": "Last opp",
       "fromFiles": "Velg filer",
       "fromPhotos": "Velg bilder",
+      "invalidFileName": "Ugyldig filnavn.",
       "pickFailed": "Velgeren kunne ikke åpnes.",
       "share": "Del fil",
       "shareFailed": "Filen kunne ikke deles.",

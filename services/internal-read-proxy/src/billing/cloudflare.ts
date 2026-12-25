@@ -5,13 +5,12 @@ import {
   type InternalReadProxyBillingCloudflareUsageRequest,
   type InternalReadProxyBillingCloudflareUsageResult,
 } from '@kilocode/sts-contracts';
-import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { encodeRouteOutput, type RouteExecutionOutput } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
-  mapUpstreamStatus,
-  readBoundedResponse,
+  fetchBoundedUpstream,
+  fetchBoundedUpstreamWithTimeout,
   redactSensitive,
 } from '../upstream';
 import {
@@ -28,6 +27,7 @@ const MAX_UPSTREAM_BYTES = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const DECODER = new TextDecoder();
+const BILLING_UPSTREAM_ROW_LIMIT = INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1;
 
 const cloudflareBillingCache = new BillingResultCache({
   ttlMs: BILLING_RESULT_CACHE_TTL_MS,
@@ -144,7 +144,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: workersInvocationsAdaptive(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -163,7 +163,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: durableObjectsInvocationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -181,7 +181,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: kvOperationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -199,7 +199,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: r2OperationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -217,7 +217,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: d1AnalyticsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_rowsRead_DESC]
               ) {
@@ -235,7 +235,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: queueMessageOperationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_billableOperations_DESC]
               ) {
@@ -253,7 +253,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: containersUsageAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_cpuTimeSec_DESC]
               ) {
@@ -403,97 +403,112 @@ export async function executeCloudflareBilling(args: {
       : `${kind}:${args.body.startDate}:${args.body.endDate}`;
   const cached = cloudflareBillingCache.get(cacheKey, startedAtMs);
   if (cached !== undefined) return cached;
-  const timeoutMs = Math.min(TIMEOUT_MS, args.hardDeadlineMs - startedAtMs - 1);
-  if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
-  const deadlineMs = startedAtMs + timeoutMs;
-  return await withTimeoutSignal(timeoutMs, async signal => {
-    const url =
-      billableWindow !== undefined
-        ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(billableWindow.from)}&to=${encodeURIComponent(billableWindow.to)}`
-        : CF_GRAPHQL_URL;
-    const init: RequestInit =
-      kind === 'billable'
-        ? {
-            method: 'GET',
-            redirect: 'manual',
-            headers: {
-              Authorization: `Bearer ${args.token}`,
-              'User-Agent': 'kilo-internal-read-proxy/1.0',
-              Accept: 'application/json',
+  const url =
+    billableWindow !== undefined
+      ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(billableWindow.from)}&to=${encodeURIComponent(billableWindow.to)}`
+      : CF_GRAPHQL_URL;
+  const init: Omit<RequestInit, 'signal'> =
+    kind === 'billable'
+      ? {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${args.token}`,
+            'User-Agent': 'kilo-internal-read-proxy/1.0',
+            Accept: 'application/json',
+          },
+        }
+      : {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${args.token}`,
+            'User-Agent': 'kilo-internal-read-proxy/1.0',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(buildGraphqlRequest(kind, args.body.startDate, args.body.endDate)),
+        };
+  return await fetchBoundedUpstreamWithTimeout({
+    timeoutMs: TIMEOUT_MS,
+    hardDeadlineMs: args.hardDeadlineMs,
+    timeoutValue: () => encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES),
+    run: async ({ signal, deadlineMs }) => {
+      const fetched = await fetchBoundedUpstream({
+        fetchImpl: args.fetchImpl,
+        url,
+        init,
+        signal,
+        maxBytes: MAX_UPSTREAM_BYTES,
+        deadlineMs,
+      });
+      if (!fetched.ok) return encodeRouteOutput(fetched.error, MAX_RESPONSE_BYTES);
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(DECODER.decode(fetched.bytes));
+      } catch {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
+      if (kind === 'billable') {
+        const envelope = BillableEnvelopeSchema.safeParse(parsedJson);
+        if (!envelope.success) {
+          return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+        }
+        if (envelope.data.success === false) {
+          return encodeRouteOutput(
+            {
+              status: 'query_error',
+              code: 'cloudflare_billable_error',
+              message: redactSensitive(
+                envelope.data.errors?.[0]?.message ?? 'Cloudflare billable usage query failed'
+              ).slice(0, 256),
             },
-            signal,
-          }
-        : {
-            method: 'POST',
-            redirect: 'manual',
-            headers: {
-              Authorization: `Bearer ${args.token}`,
-              'User-Agent': 'kilo-internal-read-proxy/1.0',
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(buildGraphqlRequest(kind, args.body.startDate, args.body.endDate)),
-            signal,
-          };
-    // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is `args`.
-    const { fetchImpl } = args;
-    let response: Response;
-    try {
-      response = await fetchImpl(url, init);
-    } catch {
-      return encodeRouteOutput(
-        signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-        MAX_RESPONSE_BYTES
-      );
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      return encodeRouteOutput(
-        mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-        MAX_RESPONSE_BYTES
-      );
-    }
-    const read = await readBoundedResponse(response, MAX_UPSTREAM_BYTES, deadlineMs);
-    if (!read.ok) {
-      return encodeRouteOutput(
-        read.kind === 'unavailable' && signal.aborted
-          ? { status: 'timeout' }
-          : read.kind === 'unavailable'
-            ? UPSTREAM_UNAVAILABLE
-            : { status: read.kind },
-        MAX_RESPONSE_BYTES
-      );
-    }
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(DECODER.decode(read.bytes));
-    } catch {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-    }
-    if (kind === 'billable') {
-      const envelope = BillableEnvelopeSchema.safeParse(parsedJson);
+            MAX_RESPONSE_BYTES
+          );
+        }
+        const allRows = aggregateBillableRows(envelope.data.result ?? []);
+        const truncated = allRows.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
+        const rows = allRows.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
+        const result: InternalReadProxyBillingCloudflareUsageResult = {
+          status: 'ok',
+          kind: 'billable',
+          effectiveStartDate: billableWindow?.from,
+          effectiveEndDate: billableWindow?.to,
+          rows,
+          rowCount: rows.length,
+          truncated,
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+        };
+        const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+        if (output.status === 'ok') {
+          cloudflareBillingCache.set(cacheKey, output);
+        }
+        return output;
+      }
+
+      const envelope = GraphqlEnvelopeSchema.safeParse(parsedJson);
       if (!envelope.success) {
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
       }
-      if (envelope.data.success === false) {
+      if (envelope.data.errors && envelope.data.errors.length > 0) {
         return encodeRouteOutput(
           {
             status: 'query_error',
-            code: 'cloudflare_billable_error',
+            code: 'cloudflare_graphql_error',
             message: redactSensitive(
-              envelope.data.errors?.[0]?.message ?? 'Cloudflare billable usage query failed'
+              envelope.data.errors[0]?.message ?? 'Cloudflare GraphQL query failed'
             ).slice(0, 256),
           },
           MAX_RESPONSE_BYTES
         );
       }
-      const allRows = aggregateBillableRows(envelope.data.result ?? []);
-      const truncated = allRows.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
-      const rows = allRows.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
+      const rawRows = extractGraphqlRows(envelope.data);
+      if (rawRows === null) {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
+      const normalized = rawRows.map(item => normalizeGraphqlRow(kind, item));
+      const truncated = normalized.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
+      const rows = normalized.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
       const result: InternalReadProxyBillingCloudflareUsageResult = {
         status: 'ok',
-        kind: 'billable',
-        effectiveStartDate: billableWindow?.from,
-        effectiveEndDate: billableWindow?.to,
+        kind,
         rows,
         rowCount: rows.length,
         truncated,
@@ -504,43 +519,6 @@ export async function executeCloudflareBilling(args: {
         cloudflareBillingCache.set(cacheKey, output);
       }
       return output;
-    }
-
-    const envelope = GraphqlEnvelopeSchema.safeParse(parsedJson);
-    if (!envelope.success) {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-    }
-    if (envelope.data.errors && envelope.data.errors.length > 0) {
-      return encodeRouteOutput(
-        {
-          status: 'query_error',
-          code: 'cloudflare_graphql_error',
-          message: redactSensitive(
-            envelope.data.errors[0]?.message ?? 'Cloudflare GraphQL query failed'
-          ).slice(0, 256),
-        },
-        MAX_RESPONSE_BYTES
-      );
-    }
-    const rawRows = extractGraphqlRows(envelope.data);
-    if (rawRows === null) {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-    }
-    const normalized = rawRows.map(item => normalizeGraphqlRow(kind, item));
-    const truncated = normalized.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
-    const rows = normalized.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
-    const result: InternalReadProxyBillingCloudflareUsageResult = {
-      status: 'ok',
-      kind,
-      rows,
-      rowCount: rows.length,
-      truncated,
-      durationMs: Math.max(0, Date.now() - startedAtMs),
-    };
-    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
-    if (output.status === 'ok') {
-      cloudflareBillingCache.set(cacheKey, output);
-    }
-    return output;
+    },
   });
 }

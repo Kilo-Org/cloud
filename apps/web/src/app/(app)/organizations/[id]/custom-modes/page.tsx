@@ -13,8 +13,8 @@ import { CustomModesLayout } from '@/components/organizations/custom-modes/Custo
 const CUSTOM_MODES_PAGE_PREFETCH_TIMEOUT_MS = 1500;
 
 function reportPrefetchError(error: unknown) {
-  // Auth refusals are expected for signed-out requests; the client handles its
-  // own sign-in redirect.
+  // OrganizationByPageLayout redirects signed-out requests to sign-in before this
+  // prefetch runs. Auth refusals from the prefetch itself are not reported.
   if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
     return;
   }

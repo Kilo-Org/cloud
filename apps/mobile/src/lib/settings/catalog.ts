@@ -5,6 +5,7 @@ import {
 } from '@kilocode/notifications';
 import { Effect } from 'effect';
 
+import { i18n } from '@/i18n';
 import {
   getCondenseToolCalls,
   setCondenseToolCalls,
@@ -16,10 +17,6 @@ import {
   getLiveActivityEnabled,
   setLiveActivityEnabled,
 } from '@/lib/hooks/use-live-activity-preference';
-import {
-  getStoredModelPreference,
-  setDefaultModelForContext,
-} from '@/lib/hooks/use-persisted-agent-model';
 import { getPrReviewFooter, setPrReviewFooter } from '@/lib/hooks/use-pr-review-footer-preference';
 import { getAutoExpandThinking, setAutoExpandThinking } from '@/lib/hooks/use-reasoning-preference';
 import {
@@ -36,20 +33,12 @@ import { queryClient } from '@/lib/query-client';
 import { trpcClient } from '@/lib/trpc';
 import {
   isToolSummaryTranslationEnabled,
-  readToolSummaryTranslationModel,
   setToolSummaryTranslationEnabled,
-  writeToolSummaryTranslationModel,
 } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
 import {
   isGatewayTranscriptionEnabled,
-  readGatewayTranscriptionModel,
   setGatewayTranscriptionEnabled,
-  writeGatewayTranscriptionModel,
 } from '@/lib/voice-input/gateway/gateway-transcription-preference';
-import {
-  readVoiceInputLanguage,
-  writeVoiceInputLanguage,
-} from '@/lib/voice-input/voice-input-language-preference';
 
 import {
   booleanSetting,
@@ -60,11 +49,11 @@ import {
   listSetting,
   NOTIFICATION_PREFERENCES_QUERY_KEY,
   readNotificationPreferences,
-  stringSetting,
 } from './bindings';
-import { guardedChangeSummary } from './confirm';
+import { confirmSettingChange, guardedChangeSummary } from './confirm';
 import { languageEntry } from './language-catalog';
 import { notificationToggleEntries } from './notification-catalog';
+import { stringSettingEntries } from './string-catalog';
 import { type AppSettingEntry } from './types';
 
 /**
@@ -73,7 +62,8 @@ import { type AppSettingEntry } from './types';
  * second copy, so a manual change and an agent change are the same change.
  *
  * Some settings ask the person before one direction of the change: hiding the
- * balances and turning off the alert channels named in `guardedChangeSummary`.
+ * balances, turning off the alert channels named in `guardedChangeSummary`, and
+ * showing full notification previews.
  * The guarded direction shows the confirm dialog and writes nothing on Cancel;
  * the other direction writes at once.
  *
@@ -150,12 +140,14 @@ const BOOLEAN_TOGGLES: readonly BooleanToggle[] = [
     description: 'Transcribe voice input through the Kilo gateway instead of on device.',
     read: isGatewayTranscriptionEnabled,
     write: setGatewayTranscriptionEnabled,
+    confirmWhen: value => guardedChangeSummary('gatewayTranscription', value),
   },
   {
     name: 'toolSummaryTranslation',
     description: 'Translate tool summaries in the transcript to the app language.',
     read: isToolSummaryTranslationEnabled,
     write: setToolSummaryTranslationEnabled,
+    confirmWhen: value => guardedChangeSummary('toolSummaryTranslation', value),
   },
 ];
 
@@ -207,7 +199,7 @@ export const ENTRIES: readonly AppSettingEntry[] = [
           );
         }
         const preview = parsed.data;
-        return Effect.tryPromise({
+        const write = Effect.tryPromise({
           try: async () => {
             await trpcClient.user.setNotificationPreferences.mutate({
               notificationPreviews: preview,
@@ -217,80 +209,25 @@ export const ENTRIES: readonly AppSettingEntry[] = [
           },
           catch: error => failure(`Could not change notifications.previews: ${String(error)}`),
         });
+        if (preview !== 'full') {
+          return write;
+        }
+        // Full previews put message text on the lock screen, so an agent's tool
+        // call asks first. Hiding the content never does.
+        const summary = `${i18n.t('notifications.showFullPreviews')} (notifications.previews = ${preview})`;
+        return Effect.flatMap(confirmSettingChange(summary), confirmed =>
+          confirmed
+            ? write
+            : Effect.fail(
+                failure(
+                  'The person did not confirm the change to notifications.previews. Nothing was changed.'
+                )
+              )
+        );
       },
     }),
   },
-  {
-    name: 'defaultModel',
-    description: 'The default model id for new chats in this organization context.',
-    kind: 'string',
-    bind: organizationId =>
-      stringSetting(
-        'defaultModel',
-        () => getStoredModelPreference(organizationId)?.model ?? '',
-        value => {
-          setDefaultModelForContext(organizationId, {
-            model: value,
-            variant: getStoredModelPreference(organizationId)?.variant ?? '',
-          });
-        }
-      ),
-  },
-  {
-    name: 'defaultVariant',
-    description: 'The default model variant/reasoning effort for new chats.',
-    kind: 'string',
-    bind: organizationId =>
-      stringSetting(
-        'defaultVariant',
-        () => getStoredModelPreference(organizationId)?.variant ?? '',
-        value => {
-          setDefaultModelForContext(organizationId, {
-            model: getStoredModelPreference(organizationId)?.model ?? '',
-            variant: value,
-          });
-        }
-      ),
-  },
-  {
-    name: 'transcriptionModel',
-    description: 'The gateway transcription model id. Empty keeps the model unchosen.',
-    kind: 'string',
-    bind: () =>
-      stringSetting(
-        'transcriptionModel',
-        () => readGatewayTranscriptionModel()?.id ?? '',
-        value => {
-          writeGatewayTranscriptionModel(value === '' ? null : { id: value, name: value });
-        }
-      ),
-  },
-  {
-    name: 'toolSummaryTranslationModel',
-    description: 'The tool-summary translation model id.',
-    kind: 'string',
-    bind: () =>
-      stringSetting(
-        'toolSummaryTranslationModel',
-        () => readToolSummaryTranslationModel().id,
-        value => {
-          writeToolSummaryTranslationModel({ id: value, name: value });
-        }
-      ),
-  },
-  {
-    name: 'voiceInputLanguage',
-    description: 'The voice-input language tag. Empty means auto.',
-    kind: 'string',
-    bind: () =>
-      stringSetting(
-        'voiceInputLanguage',
-        () => readVoiceInputLanguage() ?? '',
-        value => {
-          writeVoiceInputLanguage(value === '' ? null : value);
-        }
-      ),
-  },
+  ...stringSettingEntries,
   {
     name: 'trustedHosts',
     description: 'Hosts whose links open without a confirmation prompt. Replaces the whole list.',

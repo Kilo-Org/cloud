@@ -196,6 +196,14 @@ describe('saved file tabs', () => {
     }
   });
 
+  it('resolves expanded only when full content can expand', () => {
+    expect(getWorktreeFileViewMode(savedFile, 'expanded')).toBe('expanded');
+    expect(getWorktreeFileViewMode(savedFile, 'expanded', true)).toBe('expanded');
+    expect(getWorktreeFileViewMode(savedFile, 'expanded', false)).toBe('diff');
+    expect(getWorktreeFileViewMode(savedFile, 'preview')).toBe('preview');
+    expect(getWorktreeFileViewMode({ ...savedFile, path: 'src/main.ts' }, 'preview')).toBe('diff');
+  });
+
   it('preserves exact paths and deduplicates only identical paths', () => {
     const paths = [
       'src/index.ts',

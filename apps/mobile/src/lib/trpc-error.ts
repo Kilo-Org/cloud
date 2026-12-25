@@ -1,11 +1,16 @@
-import { z } from 'zod';
-
 import {
-  ACCOUNT_BLOCKED_REFUSAL_REASONS,
   accountBlockedRefusalReason,
   type AccountBlockedRefusalReason,
 } from '@kilocode/app-shared/auth';
-import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
+import { z } from 'zod';
+import {
+  CONTROL_PLANE_TIMEOUT_MESSAGE,
+  hasTrpcErrorEnvelope,
+  parseTrpcErrorEnvelope,
+  readTrpcErrorEnvelopeData,
+  readTrpcErrorEnvelopeField,
+  readTrpcErrorTopLevelCode,
+} from '@kilocode/app-shared/control-plane';
 
 import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 
@@ -13,26 +18,14 @@ import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 // `data.message` / `data.upstreamCode`; server-shaped errors expose the same
 // under `shape.data`. Anything else is treated as an unknown transient error.
 
-const DirectErrorSchema = z.looseObject({
-  data: z.looseObject({
-    code: z.string().optional(),
-    message: z.string().optional(),
-    upstreamCode: z.string().optional(),
-    zodError: z.unknown().optional(),
-  }),
-});
-const ShapedErrorSchema = z.looseObject({
-  shape: z.looseObject({
-    data: z.looseObject({
-      code: z.string().optional(),
-      message: z.string().optional(),
-      upstreamCode: z.string().optional(),
-      zodError: z.unknown().optional(),
-    }),
-  }),
-});
-const TopLevelCodeSchema = z.looseObject({ code: z.string() });
 const NamedErrorSchema = z.looseObject({ name: z.string() });
+const StringSchema = z.string();
+const EnvelopeRecordSchema = z.record(z.string(), z.unknown());
+
+function namedError(error: unknown): string | undefined {
+  const parsed = NamedErrorSchema.safeParse(error);
+  return parsed.success ? parsed.data.name : undefined;
+}
 
 /**
  * True when the error is a tRPC client error: one named `TRPCClientError`, or
@@ -41,12 +34,7 @@ const NamedErrorSchema = z.looseObject({ name: z.string() });
  * that acts on a server verdict must not read it from an unrelated error.
  */
 export function isTrpcClientError(error: unknown): boolean {
-  const named = NamedErrorSchema.safeParse(error);
-  return (
-    (named.success && named.data.name === 'TRPCClientError') ||
-    DirectErrorSchema.safeParse(error).success ||
-    ShapedErrorSchema.safeParse(error).success
-  );
+  return namedError(error) === 'TRPCClientError' || hasTrpcErrorEnvelope(error);
 }
 
 /**
@@ -59,24 +47,39 @@ export function readTrpcErrorField(
   error: unknown,
   field: 'code' | 'message' | 'upstreamCode'
 ): string | undefined {
-  const direct = DirectErrorSchema.safeParse(error);
-  if (direct.success && direct.data.data[field] !== undefined) {
-    return direct.data.data[field];
-  }
-  const shaped = ShapedErrorSchema.safeParse(error);
-  if (shaped.success && shaped.data.shape.data[field] !== undefined) {
-    return shaped.data.shape.data[field];
+  const value = StringSchema.safeParse(readTrpcErrorEnvelopeField(error, field));
+  if (value.success) {
+    return value.data;
   }
   if (field === 'code') {
-    const top = TopLevelCodeSchema.safeParse(error);
-    if (top.success) {
-      return top.data.code;
-    }
+    return readTrpcErrorTopLevelCode(error);
   }
   if (field === 'message' && error instanceof Error) {
     return error.message;
   }
   return undefined;
+}
+
+const ErrorMessageSchema = z.looseObject({ message: z.string() });
+
+/**
+ * Whether the failure is tRPC's own answer for a procedure path the server
+ * does not define.
+ *
+ * `@trpc/server` rejects an unknown path with `NOT_FOUND` and the message
+ * `No "query"-procedure on path "…"`; that message is the signal that tells
+ * it apart from every other `NOT_FOUND`, which must keep surfacing. The
+ * message travels on the error itself (or a plain-object carrier), and under
+ * the serialized envelope for a shaped error.
+ */
+export function isMissingQueryProcedureError(error: unknown): boolean {
+  if (readTrpcErrorField(error, 'code') !== 'NOT_FOUND') {
+    return false;
+  }
+  const carrier = ErrorMessageSchema.safeParse(error);
+  const message =
+    readTrpcErrorField(error, 'message') ?? (carrier.success ? carrier.data.message : undefined);
+  return message?.includes('No "query"-procedure') === true;
 }
 
 /**
@@ -127,6 +130,11 @@ function isAuthoredRefusal(code: string | undefined, zodError: unknown): boolean
   return true;
 }
 
+function envelopeDataRecord(value: unknown): Record<string, unknown> | undefined {
+  const parsed = EnvelopeRecordSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /**
  * The sentence a tRPC SERVER answered with, or undefined when this error is not
  * a refusal the application wrote for a person.
@@ -140,20 +148,28 @@ function isAuthoredRefusal(code: string | undefined, zodError: unknown): boolean
  * it yields no sentence either.
  */
 export function readTrpcServerMessage(error: unknown): string | undefined {
-  const direct = DirectErrorSchema.safeParse(error);
-  if (direct.success) {
-    const { code, zodError } = direct.data.data;
-    if (!isAuthoredRefusal(code, zodError)) {
+  const envelope = parseTrpcErrorEnvelope(error);
+  if (!envelope) {
+    return undefined;
+  }
+  const directData = envelopeDataRecord(envelope.data);
+  if (directData !== undefined) {
+    const code = StringSchema.safeParse(directData.code);
+    if (!isAuthoredRefusal(code.success ? code.data : undefined, directData.zodError)) {
       return undefined;
     }
     return error instanceof Error ? error.message : undefined;
   }
-  const shaped = ShapedErrorSchema.safeParse(error);
-  if (shaped.success) {
-    const { code, message, zodError } = shaped.data.shape.data;
-    return isAuthoredRefusal(code, zodError) ? message : undefined;
+  const shapedData = envelopeDataRecord(envelope.shape?.data);
+  if (shapedData === undefined) {
+    return undefined;
   }
-  return undefined;
+  const code = StringSchema.safeParse(shapedData.code);
+  const message = StringSchema.safeParse(shapedData.message);
+  return isAuthoredRefusal(code.success ? code.data : undefined, shapedData.zodError) &&
+    message.success
+    ? message.data
+    : undefined;
 }
 
 const TERMINAL_TRPC_CODES = [
@@ -249,42 +265,9 @@ export function trpcErrorVariant(error: unknown): TrpcErrorVariant {
   return 'server';
 }
 
-type TrpcErrorData = {
-  code?: string;
-  authRequired?: boolean;
-  accountBlocked?: boolean;
-  accountBlockedReason?: AccountBlockedRefusalReason;
-};
-
-const TrpcErrorDataSchema = z.looseObject({
-  code: z.string().optional(),
-  authRequired: z.boolean().optional(),
-  accountBlocked: z.boolean().optional(),
-  // The shared reader drops a value this build does not know, so one unknown
-  // field cannot fail the whole parse and hide a refusal's other fields from
-  // `isAccountBlockedTrpcError` / `isPermissionDeniedError`.
-  accountBlockedReason: z.preprocess(
-    (value: unknown) => accountBlockedRefusalReason(value) ?? undefined,
-    z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional()
-  ),
-});
-const TrpcErrorEnvelopeSchema = z.looseObject({
-  data: z.unknown().optional(),
-  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
-});
-
 /** The serialized tRPC error data, from either the direct or shaped variant. */
-function readTrpcErrorData(error: unknown): TrpcErrorData | undefined {
-  const parsedError = TrpcErrorEnvelopeSchema.safeParse(error);
-  if (!parsedError.success) {
-    return undefined;
-  }
-  const direct = TrpcErrorDataSchema.safeParse(parsedError.data.data);
-  if (direct.success) {
-    return direct.data;
-  }
-  const shaped = TrpcErrorDataSchema.safeParse(parsedError.data.shape?.data);
-  return shaped.success ? shaped.data : undefined;
+function readTrpcErrorData(error: unknown) {
+  return readTrpcErrorEnvelopeData(error);
 }
 
 /**

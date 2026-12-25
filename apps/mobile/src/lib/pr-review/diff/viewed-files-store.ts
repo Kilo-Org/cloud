@@ -44,6 +44,8 @@ type ViewedFilesEntry = {
   ref: ViewedFilesRef;
   headSha: string;
   snapshot: ViewedFilesSnapshot;
+  /** O(1) lookup for per-path row subscriptions. */
+  viewedPaths: ReadonlySet<string>;
   listeners: Set<() => void>;
   /** The first read for this entry has been started. */
   started: boolean;
@@ -54,6 +56,7 @@ type ViewedFilesEntry = {
 };
 
 const entries = new Map<string, ViewedFilesEntry>();
+const EMPTY_PATHS: ReadonlySet<string> = new Set();
 
 function storeKey(ref: ViewedFilesRef, headSha: string): string {
   return `${viewedFilesKey(ref)}|${headSha}`;
@@ -63,11 +66,29 @@ export function getViewedFilesSnapshot(ref: ViewedFilesRef, headSha: string): Vi
   return entries.get(storeKey(ref, headSha))?.snapshot ?? PENDING;
 }
 
+/** One path's viewed flag for a mounted row; O(1), referentially stable boolean. */
+export function isViewedFileSnapshot(ref: ViewedFilesRef, headSha: string, path: string): boolean {
+  return entries.get(storeKey(ref, headSha))?.viewedPaths.has(path) ?? false;
+}
+
 function publish(entry: ViewedFilesEntry, snapshot: ViewedFilesSnapshot): void {
   entry.snapshot = snapshot;
+  entry.viewedPaths = new Set(snapshot.paths);
   for (const listener of entry.listeners) {
     listener();
   }
+}
+
+function pathsMatch(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Read one entry's durable set; a failed read renders as an empty viewed set. */
@@ -97,6 +118,10 @@ async function loadViewedFiles(key: string, entry: ViewedFilesEntry): Promise<vo
   if (entry.writes > 0) {
     return;
   }
+  const current = entry.snapshot;
+  if (!current.isLoading && pathsMatch(current.paths, paths)) {
+    return;
+  }
   publish(entry, Object.freeze({ paths: Object.freeze([...paths]), isLoading: false }));
 }
 
@@ -117,6 +142,7 @@ export function subscribeViewedFiles(
       ref,
       headSha,
       snapshot: PENDING,
+      viewedPaths: EMPTY_PATHS,
       listeners: new Set(),
       started: false,
       readSeq: 0,

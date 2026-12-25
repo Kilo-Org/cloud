@@ -132,7 +132,7 @@ export function narrow(f: Frame): ReactNode[] {
   if (phase === 'locked') {
     const block = narrowLocked(f);
     const laid = stack({ blocks: [block], design: NARROW_DESIGN, edges, tailShrink: 1 });
-    return [...brand, ...laid.nodes];
+    return [...brand, ...laid.draw()];
   }
   const actions = roundActions(f, { ...NARROW_HEADER, create: canCreate(f) });
   const foot = narrowFoot(f);
@@ -160,7 +160,7 @@ export function narrow(f: Frame): ReactNode[] {
   if (laid.slack < 0 && foot !== null) {
     laid = layout([first]);
   }
-  return [...brand, ...actions, ...laid.nodes];
+  return [...brand, ...actions, ...laid.draw()];
 }
 
 /** Landscape's action glyphs: 32dp, inside a 34dp band at the 62dp height. */

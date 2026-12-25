@@ -70,6 +70,10 @@ function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
       delete: unexpectedBindingCall,
       list: unexpectedBindingCall,
     } as unknown as R2Bucket,
+    SESSION_INGEST: {
+      fetch: unexpectedBindingCall,
+      connect: unexpectedBindingCall,
+    } as unknown as Fetcher,
     R2_ACCOUNT_ID: 'synthetic-export',
     R2_BUCKET_NAME: 'fixture-export',
     ...overrides,

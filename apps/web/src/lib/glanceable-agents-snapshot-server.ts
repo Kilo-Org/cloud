@@ -117,7 +117,9 @@ async function readApproval(
   signal: AbortSignal | undefined
 ): Promise<{ approvalKey: string | null; command: string | null }> {
   try {
-    const cloudAgentSessionId = await readCloudAgentSessionId(scope, front.id);
+    const cloudAgentSessionId = front.cloudAgentSessionId
+      ? front.cloudAgentSessionId
+      : await readCloudAgentSessionId(scope, front.id);
     return await readApprovalForKey(scope, front.id, cloudAgentSessionId, signal);
   } catch (error) {
     logApprovalIdentityUnavailable(error);
@@ -324,7 +326,12 @@ async function readSessionCards(
           ? { approvalKey: null, command: null }
           : row === read.front
             ? read.frontApproval
-            : await readApprovalForKey(scope, row.id, kept?.cloudAgentSessionId, signal);
+            : await readApprovalForKey(
+                scope,
+                row.id,
+                row.cloudAgentSessionId ?? kept?.cloudAgentSessionId,
+                signal
+              );
       return {
         sessionId,
         row: {

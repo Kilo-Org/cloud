@@ -48,7 +48,6 @@ export function usePrMergeSubmit({
   titleRef,
   messageRef,
   clearMergeDraft,
-  onRefetch,
   onDismiss,
 }: Readonly<{
   owner: string;
@@ -65,7 +64,6 @@ export function usePrMergeSubmit({
   titleRef: RefObject<string>;
   messageRef: RefObject<string>;
   clearMergeDraft: () => void;
-  onRefetch: () => Promise<void>;
   onDismiss: () => void;
 }>) {
   const { t } = useTranslation();
@@ -194,7 +192,6 @@ export function usePrMergeSubmit({
       }
       if (celebrate) {
         notificationHaptic(Haptics.NotificationFeedbackType.Success);
-        await onRefetch();
         clearMergeDraft();
         onDismiss();
       }

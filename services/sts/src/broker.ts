@@ -2,6 +2,7 @@ import {
   BundleRequestSchema,
   SecretCrudChallengeLookupRequestSchema,
   WorkloadNameSchema,
+  type BrokerMethod,
   type BundleRequest,
   type BundleResult,
   type MintRequest,
@@ -80,39 +81,57 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     this.#authority = new.target.mintAuthority;
   }
 
-  async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
+  async #verifyCaller(
+    method: BrokerMethod,
+    proof: unknown,
+    args: readonly unknown[],
+    options: { allowedCaller?: string; warning?: string; denialKind?: 'bundle' | 'token' }
+  ): Promise<{ config: StsConfig; caller: string } | null> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success) {
-      // No caller name to audit: a binding without valid props is a deploy error.
-      console.warn('sts: bundle call refused: the binding carries no valid props.caller');
-      return { status: 'denied', reason: 'identity_rejected' };
+    if (
+      !props.success ||
+      (options.allowedCaller !== undefined && props.data.caller !== options.allowedCaller)
+    ) {
+      if (options.warning !== undefined) console.warn(options.warning);
+      return null;
     }
     const callerVerdict = await verifyBrokerCaller(
       this.env,
       config,
-      'getBundle',
+      method,
       props.data.caller,
       proof,
       Date.now(),
-      [request]
+      args
     );
     if (callerVerdict.mode === 'refused') {
-      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
-        kind: 'bundle',
-        channel: 'worker-binding',
-        reason: 'identity_rejected',
-        actor: props.data.caller,
-        claims: {},
-      });
-      return { status: 'denied', reason: 'identity_rejected' };
+      if (options.denialKind !== undefined) {
+        recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
+          kind: options.denialKind,
+          channel: 'worker-binding',
+          reason: 'identity_rejected',
+          actor: props.data.caller,
+          claims: {},
+        });
+      }
+      return null;
     }
+    return { config, caller: props.data.caller };
+  }
+
+  async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
     // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
     // refusal, so an unauthorized caller's malformed body is still a denial, audited as one.
+    const caller = await this.#verifyCaller('getBundle', proof, [request], {
+      warning: 'sts: bundle call refused: the binding carries no valid props.caller',
+      denialKind: 'bundle',
+    });
+    if (caller === null) return { status: 'denied', reason: 'identity_rejected' };
     return await serveWorkerCall(
       this.env,
-      config,
-      props.data.caller,
+      caller.config,
+      caller.caller,
       request,
       promise => this.ctx.waitUntil(promise),
       'worker_rpc',
@@ -125,35 +144,15 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    * or denied each by policy. One token-signer hop for the whole call.
    */
   async mintTokens(request: MintRequest, proof?: unknown): Promise<MintResult> {
-    const config = readConfig(this.env);
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success) {
-      console.warn('sts: mint call refused: the binding carries no valid props.caller');
-      return { status: 'identity_rejected' };
-    }
-    const callerVerdict = await verifyBrokerCaller(
-      this.env,
-      config,
-      'mintTokens',
-      props.data.caller,
-      proof,
-      Date.now(),
-      [request]
-    );
-    if (callerVerdict.mode === 'refused') {
-      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
-        kind: 'token',
-        channel: 'worker-binding',
-        reason: 'identity_rejected',
-        actor: props.data.caller,
-        claims: {},
-      });
-      return { status: 'identity_rejected' };
-    }
+    const caller = await this.#verifyCaller('mintTokens', proof, [request], {
+      warning: 'sts: mint call refused: the binding carries no valid props.caller',
+      denialKind: 'token',
+    });
+    if (caller === null) return { status: 'identity_rejected' };
     return await serveWorkerMint(
       this.env,
-      config,
-      props.data.caller,
+      caller.config,
+      caller.caller,
       request,
       promise => this.ctx.waitUntil(promise),
       this.#authority
@@ -172,26 +171,17 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     options?: unknown,
     proof?: unknown
   ): Promise<SecretCrudChallengeLookupResult> {
-    const config = readConfig(this.env);
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success || props.data.caller !== 'uts') return null;
-    const callerVerdict = await verifyBrokerCaller(
-      this.env,
-      config,
-      'secretCrudChallenge',
-      props.data.caller,
-      proof,
-      Date.now(),
-      [request, options]
-    );
-    if (callerVerdict.mode === 'refused') return null;
+    const caller = await this.#verifyCaller('secretCrudChallenge', proof, [request, options], {
+      allowedCaller: 'uts',
+    });
+    if (caller === null) return null;
     const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
     if (!parsed.success) return null;
     const parsedOptions = SecretCrudChallengeOptionsSchema.safeParse(options ?? {});
     const includeContext = parsedOptions.success && parsedOptions.data.includeContext === true;
     const outcome = await callWithDeadline(
       async () =>
-        await getSecretCrudStub(this.env, config).challengeView(
+        await getSecretCrudStub(this.env, caller.config).challengeView(
           {
             requestId: parsed.data.requestId,
             nonceHash: parsed.data.nonceHash,
@@ -202,7 +192,7 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
             this.env,
             'SecretCrudDO',
             'challengeView',
-            secretCrudObjectName(config)
+            secretCrudObjectName(caller.config)
           )
         ),
       SECRET_CRUD_CHALLENGE_DEADLINE_MS

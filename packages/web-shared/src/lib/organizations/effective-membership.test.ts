@@ -11,13 +11,17 @@ type CapturedSelection = Record<string, unknown>;
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
   const orderByCalls: unknown[][] = [];
+  const whereConditions: unknown[][] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
       selections.push(selection);
       const branch = {
         from: jest.fn(() => branch),
         innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        where: jest.fn((...args: unknown[]) => {
+          whereConditions.push(args);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,7 +32,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, orderByCalls, whereConditions };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -62,6 +66,23 @@ describe('loadEffectiveMembershipRowsForUser', () => {
     for (const row of rows) {
       expect(row).not.toHaveProperty('sourceOrder');
     }
+  });
+
+  it('excludes suspended or soft-deleted service accounts on the direct branch', async () => {
+    const { reader, whereConditions } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRowsForUser('user-1', reader as never);
+
+    expect(whereConditions).toHaveLength(2);
+    const directWhereSql = new PgDialect().sqlToQuery(
+      whereConditions[0]?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    ).sql;
+    expect(directWhereSql).toContain('NOT EXISTS (');
+    expect(directWhereSql).toContain(
+      `"organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id"`
+    );
+    expect(directWhereSql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+    expect(directWhereSql).toContain(`"organization_service_accounts"."deleted_at" IS NOT NULL`);
   });
 });
 

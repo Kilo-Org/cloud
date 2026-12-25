@@ -3288,12 +3288,13 @@ export const microdollar_usage_v2 = pgTable(
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),
-    // Organization request logs use a leaf-local (organization_numeric_id, created_at)
-    // index so existing partitions can be indexed concurrently. See usage-partitions.ts.
     index('IDX_microdollar_usage_v2_created_at').using('brin', table.created_at),
     index('IDX_microdollar_usage_v2_user_created_at')
       .on(table.user_numeric_id, table.created_at)
       .where(isNotNull(table.user_numeric_id)),
+    index('IDX_microdollar_usage_v2_org_numeric_created_at')
+      .on(table.organization_numeric_id, table.created_at)
+      .where(isNotNull(table.organization_numeric_id)),
     index('IDX_microdollar_usage_v2_session')
       .on(table.session_numeric_id)
       .where(isNotNull(table.session_numeric_id)),
@@ -3330,8 +3331,7 @@ export const microdollar_usage_v2_backfill = pgTable(
   ]
 );
 
-const hourlyUsageColumns = () => ({
-  hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+const sharedUsageRollupColumns = () => ({
   input_tokens: bigint({ mode: 'number' }).notNull(),
   output_tokens: bigint({ mode: 'number' }).notNull(),
   cache_write_tokens: bigint({ mode: 'number' }).notNull(),
@@ -3360,6 +3360,16 @@ const hourlyUsageColumns = () => ({
   generation_time_count: integer().notNull(),
 });
 
+const generalUsageRollupFlagColumns = () => ({
+  is_user_byok: boolean().notNull(),
+  is_free: boolean().notNull(),
+});
+
+const hourlyUsageColumns = () => ({
+  hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  ...sharedUsageRollupColumns(),
+});
+
 // One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
 // organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
 // hour holds roughly 80k rows, about 40-45M rows a month.
@@ -3379,8 +3389,7 @@ export const usage_hourly = pgTable(
   'usage_hourly',
   {
     ...hourlyUsageColumns(),
-    is_user_byok: boolean().notNull(),
-    is_free: boolean().notNull(),
+    ...generalUsageRollupFlagColumns(),
   },
   table => [
     // Each hour's rows are inserted together, so a BRIN index on `hour` stays tight and tiny.
@@ -3562,33 +3571,8 @@ export const usage_daily = pgTable(
   'usage_daily',
   {
     day: date({ mode: 'string' }).notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    latency_ms_sum: bigint({ mode: 'number' }).notNull(),
-    generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
-    // NULL as in `usage_hourly`: usage without an account.
-    user_numeric_id: integer(),
-    // NULL is personal usage.
-    organization_numeric_id: integer(),
-    model_id: integer(),
-    requested_model_id: integer(),
-    auto_model_id: integer(),
-    provider_id: integer(),
-    inference_provider_id: integer(),
-    feature_id: integer(),
-    mode_id: integer(),
-    project_id: integer(),
-    request_count: integer().notNull(),
-    error_count: integer().notNull(),
-    cancelled_count: integer().notNull(),
-    latency_count: integer().notNull(),
-    generation_time_count: integer().notNull(),
-    is_user_byok: boolean().notNull(),
-    is_free: boolean().notNull(),
+    ...sharedUsageRollupColumns(),
+    ...generalUsageRollupFlagColumns(),
   },
   table => [
     // Each day's rows are inserted together, so a BRIN index on `day` stays tight and tiny.
@@ -5151,6 +5135,18 @@ export const organization_mcp_connect_events = pgTable(
     ),
     index('IDX_org_mcp_connect_events_org_created').on(table.organization_id, table.created_at),
     index('IDX_org_mcp_connect_events_created_at').on(table.created_at),
+    index('IDX_org_mcp_connect_events_org_identity_decision_client_user')
+      .on(
+        table.organization_id,
+        table.identity_key,
+        table.decision,
+        table.client,
+        table.kilo_user_id
+      )
+      .concurrently(),
+    index('IDX_org_mcp_connect_events_org_identity_decision_client_created')
+      .on(table.organization_id, table.identity_key, table.decision, table.client, table.created_at)
+      .concurrently(),
     check(
       'organization_mcp_connect_events_decision_check',
       sql`${table.decision} IN ('allowed', 'denied')`
@@ -7876,6 +7872,18 @@ export const cloud_agent_code_reviews = pgTable(
       .where(
         sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
       ),
+    // Partial owner-scoped ordered indexes: review analytics and listings
+    // filter one owner branch and a created_at window or descending order, so
+    // the composite index serves the predicate and ordering (with early LIMIT
+    // stop) without scanning rows for the other owner branch.
+    index('idx_cloud_agent_code_reviews_org_created_at')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_user_created_at')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),
@@ -8498,6 +8506,21 @@ export const shared_cloud_agent_sessions = pgTable(
 
 export type SharedCloudAgentSession = typeof shared_cloud_agent_sessions.$inferSelect;
 
+/**
+ * Live-recency timestamp for a cloud-agent session: recorded activity, or the
+ * idle-status transition when the session is warm `idle`. The partial index
+ * `IDX_cli_sessions_v2_user_cloud_agent_live_recency` indexes this expression
+ * so the active-sessions candidate query can bound recency without scanning
+ * stale cloud-session history.
+ */
+export function cloudAgentLiveRecencyAt(t: {
+  last_activity_at: AnyPgColumn;
+  status: AnyPgColumn;
+  status_updated_at: AnyPgColumn;
+}) {
+  return sql`greatest(${t.last_activity_at}, CASE WHEN ${t.status} = 'idle' THEN ${t.status_updated_at} END)`;
+}
+
 export const cli_sessions_v2 = pgTable(
   'cli_sessions_v2',
   {
@@ -8705,6 +8728,19 @@ export const cli_sessions_v2 = pgTable(
     // `cli_sessions_v2` is large.
     index('IDX_cli_sessions_v2_user_cloud_agent_created')
       .on(table.kilo_user_id, table.created_at.desc().nullsFirst())
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports the bounded liveness prefilter of the active-sessions
+    // cloud-agent candidate query (`cloudCandidateQuery`), whose recency
+    // branch tests `cloudAgentLiveRecencyAt(...) > now() - interval '15
+    // minutes'` for one user. The open-run branch is bounded through the open
+    // runs' `cloud_agent_session_id`, so the candidate scan no longer walks the
+    // user's stale cloud history. Built concurrently — `cli_sessions_v2` is
+    // large.
+    index('IDX_cli_sessions_v2_user_cloud_agent_live_recency')
+      .on(table.kilo_user_id, cloudAgentLiveRecencyAt(table))
       .where(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
@@ -10112,6 +10148,18 @@ export const security_findings = pgTable(
     index('idx_security_findings_status').on(table.status),
     index('idx_security_findings_package').on(table.package_name),
     index('idx_security_findings_sla_due_at').on(table.sla_due_at),
+    index('idx_security_findings_org_fixed_at')
+      .on(table.owned_by_organization_id, table.fixed_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.status} = 'fixed' AND ${table.fixed_at} IS NOT NULL AND ${table.owned_by_organization_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_user_fixed_at')
+      .on(table.owned_by_user_id, table.fixed_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.status} = 'fixed' AND ${table.fixed_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
+      ),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),
@@ -12952,6 +13000,9 @@ export const bot_requests = pgTable(
     index('IDX_bot_requests_organization_id').on(table.organization_id),
     index('IDX_bot_requests_platform_integration_id').on(table.platform_integration_id),
     index('IDX_bot_requests_status').on(table.status),
+    index('IDX_bot_requests_created_by_created_at')
+      .on(table.created_by, table.created_at)
+      .concurrently(),
   ]
 );
 
@@ -15317,13 +15368,45 @@ export type NewAutoRoutingCustomRouter = typeof auto_routing_custom_routers.$inf
  */
 export type SupportAccessActionClass = 'support_read' | 'support_write';
 export type SupportAccessGrantKind = 'standard' | 'emergency';
-export type SupportAccessGrantStatus =
-  | 'pending'
-  | 'active'
-  | 'expired'
-  | 'denied'
-  | 'revoked'
-  | 'cancelled';
+export const SUPPORT_ACCESS_GRANT_STATUSES = [
+  'pending',
+  'active',
+  'expired',
+  'denied',
+  'revoked',
+  'cancelled',
+] as const;
+export type SupportAccessGrantStatus = (typeof SUPPORT_ACCESS_GRANT_STATUSES)[number];
+export const OPEN_SUPPORT_ACCESS_GRANT_STATUSES = [
+  'pending',
+  'active',
+] as const satisfies readonly SupportAccessGrantStatus[];
+
+const SUPPORT_ACCESS_GRANT_STATUS_SET: ReadonlySet<SupportAccessGrantStatus> = new Set(
+  SUPPORT_ACCESS_GRANT_STATUSES
+);
+
+function supportAccessGrantStatusLiterals(statuses: readonly SupportAccessGrantStatus[]): string {
+  if (statuses.length === 0) {
+    throw new Error('Support access grant status list must not be empty');
+  }
+  return statuses
+    .map(status => {
+      if (!SUPPORT_ACCESS_GRANT_STATUS_SET.has(status)) {
+        throw new Error(`Unknown support access grant status: ${String(status)}`);
+      }
+      return `'${status.replaceAll("'", "''")}'`;
+    })
+    .join(', ');
+}
+
+/** Emits a validated literal IN predicate so PostgreSQL can match partial indexes. */
+export function supportAccessGrantStatusInSql(
+  column: AnyPgColumn,
+  statuses: readonly SupportAccessGrantStatus[]
+): SQL {
+  return sql`${column} IN (${sql.raw(supportAccessGrantStatusLiterals(statuses))})`;
+}
 
 export const support_access_grants = pgTable(
   'support_access_grants',
@@ -15372,7 +15455,7 @@ export const support_access_grants = pgTable(
     ),
     check(
       'support_access_grants_status_check',
-      sql`${table.status} IN ('pending', 'active', 'expired', 'denied', 'revoked', 'cancelled')`
+      supportAccessGrantStatusInSql(table.status, SUPPORT_ACCESS_GRANT_STATUSES)
     ),
     check(
       'support_access_grants_reason_length_check',
@@ -15429,7 +15512,7 @@ export const support_access_grants = pgTable(
     ),
     uniqueIndex('UQ_support_access_grants_open')
       .on(table.actor_kilo_user_id, table.organization_id, table.action_class)
-      .where(sql`${table.status} IN ('pending', 'active')`),
+      .where(supportAccessGrantStatusInSql(table.status, OPEN_SUPPORT_ACCESS_GRANT_STATUSES)),
     index('IDX_support_access_grants_actor_org_expires')
       .on(table.actor_kilo_user_id, table.organization_id, table.expires_at)
       .where(sql`${table.status} = 'active'`),

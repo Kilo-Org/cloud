@@ -121,6 +121,27 @@ describe('impact advocate', () => {
     }
   });
 
+  it('re-exports the canonical product mapping and defaults scope resolution to Kilo Pass', async () => {
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'shared-secret';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+
+    const advocate = await import('@/lib/impact/advocate');
+    const schemaTypes = await import('@kilocode/db/schema-types');
+    const kiloClawScope = { product: schemaTypes.ImpactReferralProduct.KiloClaw };
+
+    expect(advocate.getImpactAdvocateProgramKeyForProduct).toBe(
+      schemaTypes.getImpactAdvocateProgramKeyForProduct
+    );
+    expect(advocate.getImpactAdvocateProgramKeyForProduct(kiloClawScope.product)).toBe(
+      schemaTypes.ImpactAdvocateProgramKey.KiloClaw
+    );
+    expect(advocate.isImpactAdvocateConfigured()).toBe(true);
+    expect(advocate.isImpactAdvocateConfigured(kiloClawScope)).toBe(false);
+  });
+
   it('uses Kilo Pass-scoped program and widget config for token issuance', async () => {
     process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
     process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'shared-secret';

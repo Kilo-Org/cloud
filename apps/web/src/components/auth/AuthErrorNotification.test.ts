@@ -1,7 +1,9 @@
 import { describe, expect, test } from '@jest/globals';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AuthErrorNotification } from './AuthErrorNotification';
+import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
+import { AuthErrorNotification, MAGIC_LINK_EMAIL_ERROR_COPY } from './AuthErrorNotification';
 
 // The component's JSX compiles to `React.createElement`, and Next supplies the
 // binding its own build; here it comes from the test.
@@ -62,6 +64,57 @@ describe('AuthErrorNotification', () => {
     expect(html).toContain('Sign in again to change your sign-in methods.');
     expect(html).not.toContain('>Sign in again</button>');
   });
+
+  test.each(AUTH_ERROR_CODES.filter(code => code !== 'BLOCKED'))(
+    'renders specific copy for shared auth error %s',
+    error => {
+      const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error }));
+
+      expect(html).not.toContain('Oops! Something went wrong trying to log in.');
+    }
+  );
+
+  test('explains when an organization requires single sign-on', () => {
+    const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error: 'SSO_ERROR' }));
+
+    expect(html).toContain('Single Sign-on Required');
+    expect(html).toContain('single sign-on');
+  });
+
+  test('does not tell a web sign-in to sign in on the web when device verification fails', () => {
+    const html = renderToStaticMarkup(
+      createElement(AuthErrorNotification, { error: 'ADMISSION_REQUIRED' })
+    );
+
+    expect(html).toContain('Device Verification Required');
+    expect(html).toContain('another device');
+    expect(html).not.toContain('on the web');
+  });
+
+  test('points the app shell to a web browser on another device when device verification fails', () => {
+    const html = renderToStaticMarkup(
+      createElement(AuthErrorNotification, { error: 'ADMISSION_REQUIRED', shell: true })
+    );
+
+    expect(html).toContain('web browser');
+    expect(html).toContain('another device');
+  });
+
+  test('keys magic-link email error copy by every canonical code', () => {
+    expect(Object.keys(MAGIC_LINK_EMAIL_ERROR_COPY).sort()).toEqual(
+      Object.values(MAGIC_LINK_EMAIL_ERRORS).sort()
+    );
+  });
+
+  test.each(Object.values(MAGIC_LINK_EMAIL_ERRORS))(
+    'renders the invalid-email notice for %s',
+    error => {
+      const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error }));
+
+      expect(html).toContain('Invalid Email');
+      expect(html).not.toContain('Oops! Something went wrong trying to log in.');
+    }
+  );
 
   test.each([
     ['SIGN-OUT-REQUIRED', 'Error'],

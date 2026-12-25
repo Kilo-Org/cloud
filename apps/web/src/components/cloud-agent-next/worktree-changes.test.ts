@@ -21,6 +21,8 @@ import {
   matchesWorktreeChangesQueryKey,
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
+  shouldRefreshWorktreeChangesOnOpen,
+  WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
   worktreeChangesMessages,
   type WorktreeChangesFile,
   type WorktreeChangesTreeNode,
@@ -1131,6 +1133,95 @@ describe('buildWorktreeChangesTree', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('shouldRefreshWorktreeChangesOnOpen', () => {
+  const now = Date.parse('2026-08-26T12:00:00.000Z');
+  const freshSnapshot = { ...snapshot, capturedAt: new Date(now).toISOString() };
+  const base = {
+    snapshot: freshSnapshot,
+    savedReadFailed: false,
+    refreshSignal: null,
+    cloudAgentSessionId: 'workspace_1',
+    now,
+  };
+
+  it('keeps a fresh snapshot without refreshing', () => {
+    expect(shouldRefreshWorktreeChangesOnOpen(base)).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1', revision: snapshot.revision },
+      })
+    ).toBe(false);
+  });
+
+  it('refreshes when the saved read failed or no snapshot exists', () => {
+    expect(shouldRefreshWorktreeChangesOnOpen({ ...base, savedReadFailed: true })).toBe(true);
+    expect(shouldRefreshWorktreeChangesOnOpen({ ...base, snapshot: null })).toBe(true);
+    expect(shouldRefreshWorktreeChangesOnOpen({ ...base, snapshot: undefined })).toBe(true);
+  });
+
+  it('refreshes only for a newer revision announced for the same session', () => {
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1', revision: snapshot.revision + 1 },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1', revision: snapshot.revision - 1 },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_2', revision: snapshot.revision + 100 },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1' },
+      })
+    ).toBe(false);
+  });
+
+  it('refreshes when the capture time is missing, malformed, stale, or far ahead', () => {
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: 'not-a-date' },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: '2026-08-26T11:59:29.999Z' },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: '2026-08-26T12:00:30.000Z' },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: '2026-08-26T12:00:29.999Z' },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        maxAgeMs: WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
+        snapshot: { ...freshSnapshot, capturedAt: new Date(now - 1).toISOString() },
+      })
+    ).toBe(false);
   });
 });
 

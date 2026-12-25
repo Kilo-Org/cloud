@@ -73,6 +73,16 @@ export function writeGatewayTranscriptionModel(model: GatewayTranscriptionModel 
   modelStore.set(model);
 }
 
+/**
+ * Drops the opt-in and the model choice at the account boundary. Gateway
+ * transcription sends recordings to the Kilo gateway under the signed-in
+ * account, so the next account must opt in itself.
+ */
+export function clearGatewayTranscriptionPreference(): void {
+  enabledStore.clear();
+  modelStore.clear();
+}
+
 /** Settings UI binding for the gateway-transcription switch. */
 export function useGatewayTranscriptionPreference() {
   const gatewayTranscriptionEnabled = useSyncExternalStore(

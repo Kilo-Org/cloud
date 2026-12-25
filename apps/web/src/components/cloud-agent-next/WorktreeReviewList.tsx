@@ -1,7 +1,10 @@
 'use client';
 
 import React, { type ReactNode } from 'react';
-import { WorktreeReviewCommentForm } from './WorktreeReviewCommentForm';
+import {
+  WorktreeReviewCommentForm,
+  type WorktreeReviewCommentFormControls,
+} from './WorktreeReviewCommentForm';
 import { type WorktreeReviewComment } from './worktree-review';
 import { formatWorktreeReviewRange, type WorktreeReviewEditor } from './worktree-review-bindings';
 
@@ -15,6 +18,7 @@ export type WorktreeReviewListProps = {
   onEditorChange?: (editor: WorktreeReviewEditor | null) => void;
   onSaveEditor?: () => void;
   onOpenComment?: (comment: WorktreeReviewComment) => void;
+  editorControls?: { current: WorktreeReviewCommentFormControls | null };
   compact?: boolean;
 };
 
@@ -43,12 +47,16 @@ function ReviewEditorRow({
   disabled,
   onChange,
   onSave,
+  controls,
+  activeEditor,
 }: {
   editor: WorktreeReviewEditor;
   error?: string;
   disabled: boolean;
   onChange: (editor: WorktreeReviewEditor | null) => void;
   onSave: () => void;
+  controls?: { current: WorktreeReviewCommentFormControls | null };
+  activeEditor: { current: WorktreeReviewEditor | null };
 }) {
   return (
     <article className="space-y-3" aria-label="Unsaved review comment">
@@ -58,6 +66,8 @@ function ReviewEditorRow({
         disabled={disabled}
         onChange={onChange}
         onSave={onSave}
+        controls={controls}
+        activeEditor={activeEditor}
         containerClassName="space-y-3"
         formClassName="space-y-2"
         header={
@@ -83,8 +93,11 @@ export function WorktreeReviewList({
   onEditorChange,
   onSaveEditor,
   onOpenComment,
+  editorControls,
   compact = false,
 }: WorktreeReviewListProps) {
+  const editorRef = React.useRef<WorktreeReviewEditor | null>(editor ?? null);
+  editorRef.current = editor ?? null;
   const listSpacing = compact ? 'space-y-4' : 'space-y-5';
   const renderEditor =
     editor && onEditorChange && onSaveEditor ? (
@@ -95,6 +108,8 @@ export function WorktreeReviewList({
         disabled={editorDisabled}
         onChange={onEditorChange}
         onSave={onSaveEditor}
+        controls={editorControls}
+        activeEditor={editorRef}
       />
     ) : null;
   const groups = groupCommentsByPath(comments);

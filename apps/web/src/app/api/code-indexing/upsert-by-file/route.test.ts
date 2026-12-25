@@ -58,15 +58,35 @@ function upload(
   organizationId: string | null = ORGANIZATION_ID,
   content = 'export const a = 1;\n'
 ): NextRequest {
-  const form = new FormData();
-  form.set('file', new File([content], 'a.ts'));
-  if (organizationId !== null) form.set('organizationId', organizationId);
-  form.set('projectId', 'acme/app');
-  form.set('filePath', 'src/a.ts');
-  form.set('fileHash', 'hash-1');
+  // Build the multipart bytes directly instead of passing FormData: cancelling a FormData-backed
+  // Request body mid-stream raises an asynchronous stream-controller error in Node 24.
+  const boundary = '----kilo-upsert-by-file-test';
+  const fields: [string, string][] = [];
+  if (organizationId !== null) fields.push(['organizationId', organizationId]);
+  fields.push(['projectId', 'acme/app'], ['filePath', 'src/a.ts'], ['fileHash', 'hash-1']);
+  const encoder = new TextEncoder();
+  const parts = fields.map(line =>
+    encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${line[0]}"\r\n\r\n${line[1]}\r\n`
+    )
+  );
+  parts.push(
+    encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.ts"\r\nContent-Type: application/octet-stream\r\n\r\n`
+    ),
+    encoder.encode(content),
+    encoder.encode(`\r\n--${boundary}--\r\n`)
+  );
+  const body = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) {
+    body.set(part, offset);
+    offset += part.byteLength;
+  }
   return new NextRequest('http://localhost:3000/api/code-indexing/upsert-by-file', {
     method: 'PUT',
-    body: form,
+    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    body,
   });
 }
 

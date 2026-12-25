@@ -1,5 +1,5 @@
 import { autoFreeStickyModelRedisKey, type RedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import { isUpstreamStreamRateLimitError } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-codes';
 import type { StreamObserver } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import {
   readSessionCache,
@@ -35,18 +35,6 @@ export async function readAutoFreeStickyModel(key: RedisKey): Promise<string | n
   );
 }
 
-function isStreamRateLimit(error: unknown): boolean {
-  if (!isRecord(error)) return false;
-  return [error.code, error.type, error.status, error.error_type].some(
-    code =>
-      code === 429 ||
-      code === '429' ||
-      code === 'rate_limit_exceeded' ||
-      code === 'rate_limit_error' ||
-      code === 'RESOURCE_EXHAUSTED'
-  );
-}
-
 // A concurrent request may already have pinned a different model by the time this failure arrives.
 const FORGET_FAILED_MODEL = `
   if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -64,7 +52,7 @@ export function createAutoFreePinLifecycle(
   let streamFailure: 'forget' | 'keep' | undefined;
   const streamObserver: StreamObserver = {
     onError(error) {
-      streamFailure ??= isStreamRateLimit(error) ? 'keep' : 'forget';
+      streamFailure ??= isUpstreamStreamRateLimitError(error) ? 'keep' : 'forget';
     },
     onReadError() {
       streamFailure ??= signal.aborted ? 'keep' : 'forget';

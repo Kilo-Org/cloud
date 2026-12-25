@@ -1550,7 +1550,13 @@ type SensitiveFieldKind = BrowserSensitiveField['kind'];
 
 interface SensitiveProbePayload {
   readonly fields: readonly { readonly kind: SensitiveFieldKind }[];
+  readonly inPaymentForm?: boolean | undefined;
   readonly paymentFormSubmit: boolean;
+}
+
+interface ClassifyProbeOptions {
+  /** The call submits the target's owning form, e.g. `browser_type` with `submit: true`. */
+  readonly submitsForm?: boolean | undefined;
 }
 
 const SENSITIVE_FIELD_KINDS: ReadonlySet<string> = new Set([
@@ -1566,7 +1572,8 @@ const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value =
   if (
     !isRecord(value) ||
     !Array.isArray(value['fields']) ||
-    !isBoolean(value['paymentFormSubmit'])
+    !isBoolean(value['paymentFormSubmit']) ||
+    (value['inPaymentForm'] !== undefined && !isBoolean(value['inPaymentForm']))
   ) {
     return;
   }
@@ -1581,13 +1588,20 @@ const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value =
     fields.push({ kind: field['kind'] });
   }
 
-  return { fields, paymentFormSubmit: value['paymentFormSubmit'] };
+  return {
+    fields,
+    ...(isBoolean(value['inPaymentForm']) ? { inPaymentForm: value['inPaymentForm'] } : {}),
+    paymentFormSubmit: value['paymentFormSubmit'],
+  };
 };
 
 /**
  * The one sensitive-step classification. `plain` is only returned for a fully
  * parsed, schema-valid probe that positively says the element is an ordinary
- * field; every other outcome is `unknown` and its caller treats it as sensitive.
+ * field; `sensitive` is returned for classified sensitive fields or card-form
+ * submissions (with optional frame identifiers and a `reason`); `unknown`
+ * carries a `cause` when the probe payload or submission state could not be
+ * understood. Callers treat both `sensitive` and `unknown` as sensitive.
  */
 export type SensitiveVerdict =
   | { readonly kind: 'plain' }
@@ -1607,7 +1621,10 @@ const classifyField = (kind: SensitiveFieldKind): SensitiveVerdict => ({
 });
 
 /** Classifies a decoded probe payload; anything not fully understood is unknown. */
-const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
+const classifyProbePayload = (
+  parsed: unknown,
+  options?: ClassifyProbeOptions
+): SensitiveVerdict => {
   const payload = parseSensitiveProbePayload(parsed);
 
   if (payload === undefined) {
@@ -1616,6 +1633,16 @@ const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
 
   if (payload.paymentFormSubmit) {
     return { kind: 'sensitive', reason: SENSITIVE_REASON.cardFormSubmit };
+  }
+
+  if (options?.submitsForm === true) {
+    if (payload.inPaymentForm === undefined) {
+      return { cause: 'the probe did not report payment form membership', kind: 'unknown' };
+    }
+
+    if (payload.inPaymentForm) {
+      return { kind: 'sensitive', reason: SENSITIVE_REASON.cardFormSubmit };
+    }
   }
 
   const [field] = payload.fields;
@@ -1628,7 +1655,10 @@ const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
 };
 
 /** Classifies one probe payload; anything not fully understood is unknown. */
-export const classifyProbeValue = (value: unknown): SensitiveVerdict => {
+export const classifyProbeValue = (
+  value: unknown,
+  options?: ClassifyProbeOptions
+): SensitiveVerdict => {
   if (!isString(value)) {
     return { cause: 'the probe returned no text', kind: 'unknown' };
   }
@@ -1641,7 +1671,7 @@ export const classifyProbeValue = (value: unknown): SensitiveVerdict => {
     return { cause: 'the probe returned malformed JSON', kind: 'unknown' };
   }
 
-  return classifyProbePayload(parsed);
+  return classifyProbePayload(parsed, options);
 };
 
 /** Releases a remote handle after its last use; cleanup failures never change a verdict. */
@@ -1657,18 +1687,22 @@ const releaseObject = async (
 };
 
 /** Classifies one `Runtime.callFunctionOn` reply carrying the target probe payload. */
-const classifyCallFunctionResponse = (response: unknown): SensitiveVerdict => {
+const classifyCallFunctionResponse = (
+  response: unknown,
+  options?: ClassifyProbeOptions
+): SensitiveVerdict => {
   const value = evaluateValueOf(response);
 
   return value === undefined
     ? { cause: 'the probe call returned no value', kind: 'unknown' }
-    : classifyProbeValue(value.value);
+    : classifyProbeValue(value.value, options);
 };
 
 /** Classifies an element held as a remote object; a failed call is unknown. */
 const classifyObject = async (
   session: ProbeSession,
-  objectId: string
+  objectId: string,
+  options?: ClassifyProbeOptions
 ): Promise<SensitiveVerdict> => {
   try {
     return classifyCallFunctionResponse(
@@ -1676,7 +1710,8 @@ const classifyObject = async (
         functionDeclaration: SENSITIVE_TARGET_PROBE_FUNCTION,
         objectId,
         returnByValue: true,
-      })
+      }),
+      options
     );
   } catch {
     return { cause: 'the probe call failed', kind: 'unknown' };
@@ -1901,7 +1936,8 @@ export const classifyTargetElement = async (
   target: string,
   frameId?: string,
   resolvedTarget?: ClassifiableTarget,
-  readTargetProbe?: () => Promise<IsolatedTargetProbeAnswer | undefined>
+  readTargetProbe?: () => Promise<IsolatedTargetProbeAnswer | undefined>,
+  options?: ClassifyProbeOptions
 ): Promise<SensitiveVerdict> => {
   try {
     if (session.isolatedProbe !== undefined) {
@@ -1929,7 +1965,7 @@ export const classifyTargetElement = async (
             )
           : await readTargetProbe();
 
-      return classifyProbePayload(answer?.probe);
+      return classifyProbePayload(answer?.probe, options);
     }
 
     if (resolvedTarget?.kind === 'ref' && resolvedTarget.objectId !== undefined) {
@@ -1940,7 +1976,8 @@ export const classifyTargetElement = async (
             functionDeclaration: SENSITIVE_TARGET_PROBE_FUNCTION,
             objectId: resolvedTarget.objectId,
             returnByValue: true,
-          })
+          }),
+          options
         );
       } catch {
         // A stale or missing handle falls through to DOM.resolveNode and its fresh-world retry below.
@@ -2070,7 +2107,7 @@ export const classifyTargetElement = async (
       return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
     }
 
-    return await classifyObject(session, objectId);
+    return await classifyObject(session, objectId, options);
   } catch {
     return { cause: 'the target could not be inspected', kind: 'unknown' };
   }
@@ -2136,8 +2173,12 @@ const TARGETED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The targets a call will type into or click. `browser_fill_form` carries one
- * target per field; every other targeted tool has a single `element`.
+ * The targets a call will type into or click. For targeted tools this collects
+ * the non-empty `target`, legacy `ref`/`selector`, and `startTarget`/`endTarget`
+ * arguments (the last two used by `browser_drag`), plus one `target` per
+ * `browser_fill_form` field, deduplicated in argument order. `browser_press_key`
+ * declares no target, so it returns an empty list and the gate probes the
+ * focused element instead.
  */
 export const sensitiveTargetsOf = (
   toolName: string,

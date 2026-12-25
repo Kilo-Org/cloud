@@ -5,10 +5,12 @@ import {
   getGitHubRuntimeAssociationRejectionReason,
   GitHubRuntimeAuthorizationError,
   isGitHubRuntimeAssociationAuthorized,
+  revalidateGitHubInstallationRuntimeAuthorized,
   type GitHubInstallationHolderState,
 } from './runtime-authorization';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { runWithGitHubRuntimeAuthorizationScope } from './runtime-authorization-scope';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
 
@@ -773,5 +775,158 @@ describe('runtime rejection diagnostics', () => {
     await expect(
       assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite')
     ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+  });
+
+  it('memoizes identical runtime authorization checks within a request scope', async () => {
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([association]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await runWithGitHubRuntimeAuthorizationScope(async () => {
+      await assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'workflow'
+      );
+      await assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'workflow'
+      );
+      await assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'workflow'
+      );
+    });
+
+    expect(query.limit).toHaveBeenCalledTimes(1);
+  });
+
+  it('bypasses the request-scoped memo when revalidating deferred work', async () => {
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValueOnce([association]).mockResolvedValueOnce([]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await runWithGitHubRuntimeAuthorizationScope(async () => {
+      await assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'workflow'
+      );
+      await expect(
+        revalidateGitHubInstallationRuntimeAuthorized(
+          'installation-1',
+          'lite',
+          'integration-1',
+          'workflow'
+        )
+      ).rejects.toMatchObject({ reason: 'missing_association' });
+    });
+
+    expect(query.limit).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps authorization denials memoized within a request scope', async () => {
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await runWithGitHubRuntimeAuthorizationScope(async () => {
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite', 'integration-1')
+      ).rejects.toBeInstanceOf(GitHubRuntimeAuthorizationError);
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite', 'integration-1')
+      ).rejects.toBeInstanceOf(GitHubRuntimeAuthorizationError);
+    });
+
+    expect(query.limit).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts transient authorization failures within a request scope so a later attempt can retry', async () => {
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest
+        .fn()
+        .mockRejectedValueOnce(new Error('database unavailable'))
+        .mockResolvedValueOnce([association]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await runWithGitHubRuntimeAuthorizationScope(async () => {
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite', 'integration-1')
+      ).rejects.toThrow('database unavailable');
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite', 'integration-1')
+      ).resolves.toBeUndefined();
+    });
+
+    expect(query.limit).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares request-scoped memoization with batched authorization filtering', async () => {
+    const outerQuery = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockResolvedValue([association]),
+    };
+    const subQuery = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnValue({}),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValueOnce(outerQuery as never)
+      .mockReturnValueOnce(subQuery as never);
+
+    await runWithGitHubRuntimeAuthorizationScope(async () => {
+      await expect(
+        filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
+          'integration-1',
+          'integration-1',
+        ])
+      ).resolves.toEqual(['integration-1']);
+      await expect(
+        filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
+          'integration-1',
+          'integration-1',
+        ])
+      ).resolves.toEqual(['integration-1']);
+    });
+
+    expect(db.select).toHaveBeenCalledTimes(2);
   });
 });

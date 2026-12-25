@@ -1,8 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+/* eslint-disable max-lines -- the invalidation prune and polling suites share one mounted harness and query mock. */
+import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useBriefingInvalidation } from '@/lib/agent-briefing';
+import { useBriefingInvalidation, useBriefings } from '@/lib/agent-briefing';
 import { readCacheScope } from '@/lib/persist/cache-scope';
 import { act, TestRenderer } from '@/test/renderer';
 
@@ -10,15 +11,23 @@ import { act, TestRenderer } from '@/test/renderer';
 // are the query cache and the one persisted read-cache blob: the suite mounts a
 // probe over a real QueryClient and asserts on both.
 const USER_ID = 'user-1';
+// Mounted tests run without a DOM, so TanStack Query treats this project as a
+// server and never schedules refetch intervals unless the suite opts out.
+const isServerAtImport = environmentManager.isServer();
 
 type Membership = { organizationId: string; role: string };
 type MembershipsRead = { isSuccess: boolean; data: Membership[] | undefined };
 
 const state = vi.hoisted(() => {
-  const seeded: { memberships: MembershipsRead } = {
-    memberships: { isSuccess: true, data: [{ organizationId: 'allowed', role: 'member' }] },
+  const memberships: MembershipsRead = {
+    isSuccess: true,
+    data: [{ organizationId: 'allowed', role: 'member' }],
   };
-  return seeded;
+  return {
+    memberships,
+    routeFocused: true,
+    listRequest: vi.fn<() => Promise<unknown>>(),
+  };
 });
 
 const storage = vi.hoisted(() => {
@@ -36,6 +45,36 @@ const storage = vi.hoisted(() => {
     removeItem: vi.fn(async (scope: string, key: string) => {
       values.delete(`${scope}/${key}`);
       await Promise.resolve();
+    }),
+    getItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      await Promise.resolve();
+      const found = new Map<string, string>();
+      for (const key of keys) {
+        const value = values.get(`${scope}/${key}`);
+        if (value !== undefined) {
+          found.set(key, value);
+        }
+      }
+      return found;
+    }),
+    setItems: vi.fn(async (scope: string, items: readonly { k: string; value: string }[]) => {
+      await Promise.resolve();
+      for (const item of items) {
+        values.set(`${scope}/${item.k}`, item.value);
+      }
+    }),
+    removeItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      await Promise.resolve();
+      for (const key of keys) {
+        values.delete(`${scope}/${key}`);
+      }
+    }),
+    listEntries: vi.fn(async (scope: string) => {
+      await Promise.resolve();
+      const prefix = `${scope}/`;
+      return [...values.keys()]
+        .filter(key => key.startsWith(prefix))
+        .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
     }),
   };
 });
@@ -57,7 +96,7 @@ vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } })
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/lib/auth/auth-context', () => ({
   // The epoch the app starts at, which is the one the publication fence accepts.
-  useAuth: () => ({ authEpoch: 0, isSigningOut: false }),
+  useAuth: () => ({ authEpoch: 0, hasSession: true, isSigningOut: false }),
 }));
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => state.memberships,
@@ -65,8 +104,21 @@ vi.mock('@/lib/hooks/use-organizations-list', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'user-1' }),
 }));
+vi.mock('@/lib/navigation/route-focus', () => ({
+  useRouteFocused: () => state.routeFocused,
+}));
 vi.mock('@/lib/trpc', () => ({
-  useTRPC: () => ({ agentBriefing: { pathKey: () => ['agentBriefing'] } }),
+  useTRPC: () => ({
+    agentBriefing: {
+      pathKey: () => ['agentBriefing'],
+      list: {
+        queryOptions: (input: unknown) => ({
+          queryKey: [['agentBriefing', 'list'], { type: 'query', input }],
+          queryFn: state.listRequest,
+        }),
+      },
+    },
+  }),
 }));
 
 const USER_KEY = [['user', 'getMe'], { type: 'query' }] as const;
@@ -166,6 +218,59 @@ async function flushEffect(): Promise<void> {
 
 const forbidden = { data: { code: 'FORBIDDEN' } };
 
+function briefingReport(status: string, organizationId: string | null = null) {
+  return {
+    id: `report-${status}`,
+    context: { organizationId },
+    summary: { status },
+  };
+}
+
+function BriefingsProbe({ organizationId }: { organizationId: string | null }) {
+  useBriefings(organizationId);
+  return null;
+}
+
+async function mountBriefings(client: QueryClient, organizationId: string | null = null) {
+  const element = () =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(BriefingsProbe, { organizationId })
+    );
+  const pending: { renderer: TestRenderer.ReactTestRenderer | undefined } = {
+    renderer: undefined,
+  };
+  await act(async () => {
+    pending.renderer = TestRenderer.create(element());
+    await Promise.resolve();
+  });
+  const renderer = pending.renderer;
+  if (!renderer) {
+    throw new Error('The briefings probe did not mount');
+  }
+  return {
+    update: async () => {
+      await act(async () => {
+        renderer.update(element());
+        await Promise.resolve();
+      });
+    },
+    unmount: () => {
+      act(() => {
+        renderer.unmount();
+      });
+      client.clear();
+    },
+  };
+}
+
+async function advanceBy(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
 describe('useBriefingInvalidation', () => {
   beforeEach(() => {
     storage.values.clear();
@@ -181,18 +286,22 @@ describe('useBriefingInvalidation', () => {
     const mounted = await mount(client, forbidden);
 
     await flushEffect();
-    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
     // A prune that changes anything re-persists the remaining snapshot, which is
     // how the hook's off-render work announces it finished.
     await vi.waitFor(() => {
-      expect(storage.setItem).toHaveBeenCalled();
+      expect(storage.setItems).toHaveBeenCalled();
     });
 
     expect(client.getQueryData(LIST_KEY)).toEqual(seededList);
     expect(client.getQueryData(PERSONAL_REPORT_KEY)).toEqual(PERSONAL_REPORT);
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toBeUndefined();
-    const persisted = storage.values.get(`${readCacheScope(USER_ID)}/read-cache`);
+    const scopePrefix = `${readCacheScope(USER_ID)}/`;
+    const persisted = [...storage.values.entries()]
+      .filter(([key]) => key.startsWith(scopePrefix))
+      .map(([, value]) => value)
+      .join('\n');
     expect(persisted).toContain('personal-report-private-summary');
     mounted.unmount();
   });
@@ -210,8 +319,8 @@ describe('useBriefingInvalidation', () => {
     expect(client.getQueryData(PERSONAL_REPORT_KEY)).toEqual(PERSONAL_REPORT);
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toEqual(seededDeniedList);
-    expect(storage.removeItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     mounted.unmount();
   });
 
@@ -227,8 +336,126 @@ describe('useBriefingInvalidation', () => {
     expect(client.getQueryData(PERSONAL_REPORT_KEY)).toEqual(PERSONAL_REPORT);
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toEqual(seededDeniedList);
-    expect(storage.removeItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+});
+
+function freshClient(): QueryClient {
+  return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+}
+
+describe('useBriefings polling', () => {
+  beforeEach(() => {
+    environmentManager.setIsServer(() => false);
+    vi.useFakeTimers();
+    storage.values.clear();
+    vi.clearAllMocks();
+    state.memberships = {
+      isSuccess: true,
+      data: [{ organizationId: 'allowed', role: 'member' }],
+    };
+    state.routeFocused = true;
+    state.listRequest.mockReset();
+  });
+
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    environmentManager.setIsServer(() => isServerAtImport);
+  });
+
+  it('polls every 30 seconds while a summary is in flight and stops once ready', async () => {
+    state.listRequest
+      .mockResolvedValueOnce({ reports: [briefingReport('pending')], nextCursor: null })
+      .mockResolvedValueOnce({ reports: [briefingReport('running')], nextCursor: null })
+      .mockResolvedValueOnce({ reports: [briefingReport('ready')], nextCursor: null });
+    const mounted = await mountBriefings(freshClient());
+
+    await advanceBy(0);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    await advanceBy(29_999);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    await advanceBy(1);
+    expect(state.listRequest).toHaveBeenCalledTimes(2);
+    await advanceBy(30_000);
+    expect(state.listRequest).toHaveBeenCalledTimes(3);
+    await advanceBy(60_000);
+    expect(state.listRequest).toHaveBeenCalledTimes(3);
+    mounted.unmount();
+  });
+
+  it.each(['ready', 'failed', 'unavailable', 'disabled'] as const)(
+    'does not poll once the summary is %s',
+    async status => {
+      state.listRequest.mockResolvedValue({
+        reports: [briefingReport(status)],
+        nextCursor: null,
+      });
+      const mounted = await mountBriefings(freshClient());
+
+      await advanceBy(0);
+      expect(state.listRequest).toHaveBeenCalledTimes(1);
+      await advanceBy(60_000);
+      expect(state.listRequest).toHaveBeenCalledTimes(1);
+      mounted.unmount();
+    }
+  );
+
+  it('does not poll when no current reports are returned', async () => {
+    state.listRequest.mockResolvedValue({ reports: [], nextCursor: null });
+    const mounted = await mountBriefings(freshClient());
+
+    await advanceBy(0);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    await advanceBy(60_000);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    mounted.unmount();
+  });
+
+  it('does not poll before the list data is available', async () => {
+    state.listRequest.mockReturnValue(new Promise(() => undefined));
+    const mounted = await mountBriefings(freshClient());
+
+    await advanceBy(0);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    await advanceBy(60_000);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    mounted.unmount();
+  });
+
+  it('stops polling when the route loses focus', async () => {
+    state.listRequest.mockResolvedValue({
+      reports: [briefingReport('pending')],
+      nextCursor: null,
+    });
+    const mounted = await mountBriefings(freshClient());
+
+    await advanceBy(0);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    await advanceBy(30_000);
+    expect(state.listRequest).toHaveBeenCalledTimes(2);
+
+    state.routeFocused = false;
+    await mounted.update();
+    await advanceBy(60_000);
+    expect(state.listRequest).toHaveBeenCalledTimes(2);
+    mounted.unmount();
+  });
+
+  it('does not poll while the route is unfocused', async () => {
+    state.routeFocused = false;
+    state.listRequest.mockResolvedValue({
+      reports: [briefingReport('pending')],
+      nextCursor: null,
+    });
+    const mounted = await mountBriefings(freshClient());
+
+    await advanceBy(0);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
+    await advanceBy(60_000);
+    expect(state.listRequest).toHaveBeenCalledTimes(1);
     mounted.unmount();
   });
 });

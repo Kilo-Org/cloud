@@ -63,20 +63,29 @@ function rewritePath(path) {
   return undefined;
 }
 
-function resolveAppRoute(appDir, path) {
-  let dir = appDir;
-  for (const segment of path.split('/').filter(Boolean)) {
-    const entries = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory());
-    const next =
-      entries.find(entry => entry.name === segment) ??
-      entries.find(entry => /^\[[^.]+\]$/.test(entry.name)) ??
-      entries.find(entry => entry.name.startsWith('[...'));
-    if (!next) return undefined;
-    dir = join(dir, next.name);
-    if (next.name.startsWith('[...')) break;
+function resolveAppRouteSegments(dir, segments, index) {
+  if (index === segments.length) {
+    const routeFile = join(dir, 'route.ts');
+    return existsSync(routeFile) ? routeFile : undefined;
   }
-  const routeFile = join(dir, 'route.ts');
+  const segment = segments[index];
+  const entries = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory());
+  const candidates = [
+    entries.find(entry => entry.name === segment),
+    entries.find(entry => /^\[[^.]+\]$/.test(entry.name)),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    const match = resolveAppRouteSegments(join(dir, candidate.name), segments, index + 1);
+    if (match) return match;
+  }
+  const catchAll = entries.find(entry => entry.name.startsWith('[...'));
+  if (!catchAll) return undefined;
+  const routeFile = join(dir, catchAll.name, 'route.ts');
   return existsSync(routeFile) ? routeFile : undefined;
+}
+
+function resolveAppRoute(appDir, path) {
+  return resolveAppRouteSegments(appDir, path.split('/').filter(Boolean), 0);
 }
 
 test('rewrites to the production gateway on Vercel production', () => {

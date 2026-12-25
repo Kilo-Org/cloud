@@ -4669,7 +4669,7 @@ describe('createSessionWithLedger admission ladder', () => {
         expect(admit).toHaveBeenCalledOnce();
         await vi.advanceTimersByTimeAsync(76);
         expect(admit).toHaveBeenCalledTimes(2);
-        await vi.advanceTimersByTimeAsync(350);
+        await vi.advanceTimersByTimeAsync(1_850);
         expect(markReconcilePendingMock).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(50);
         expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {

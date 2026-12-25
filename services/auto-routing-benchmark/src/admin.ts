@@ -10,6 +10,7 @@ import {
   CustomRouterEpochRequestSchema,
   CustomRouterEpochResponseSchema,
   CustomRouterStatusBatchRequestSchema,
+  CustomRouterStatusRequestSchema,
   CustomRouterTableVersionResponseSchema,
   PlatformMeasurementsResponseSchema,
   type AutoRouter,
@@ -1095,7 +1096,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   app.on(
     routes.customRouterStatusPost.method,
     routes.customRouterStatusPost.path,
-    zodJsonValidator(CustomRouterBenchmarkContextSchema, {
+    zodJsonValidator(CustomRouterStatusRequestSchema, {
       errorMessage: 'Invalid custom router status request',
     }),
     async c => {

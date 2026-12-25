@@ -1,3 +1,4 @@
+import { type AuthErrorType } from '@kilocode/app-shared/auth';
 import { i18n } from '@/i18n';
 import type en from '@/i18n/locales/en.json';
 
@@ -22,19 +23,39 @@ export type AuthErrorMessageKey = `authErrors.${keyof AuthErrorsSection & string
 export const ADMISSION_RECOVERY_FAILED = 'ADMISSION_RECOVERY_FAILED';
 
 /**
- * Server error code to catalog key. The map holds keys, never English: a code
- * that reaches the user must read in the user's language, and the copy lives
- * in one place with every other string.
+ * Shared server error code to catalog key. Exhaustive over `AuthErrorType`, so
+ * a shared code added to the canonical tuple must choose its copy here.
  */
-const AUTH_ERROR_KEYS = {
+export const SHARED_AUTH_ERROR_KEYS = {
   'EMAIL-ALREADY-USED': 'authErrors.differentOauth',
   'DIFFERENT-OAUTH': 'authErrors.differentOauth',
+  'ACCOUNT-ALREADY-LINKED': 'authErrors.default',
+  'PROVIDER-ALREADY-LINKED': 'authErrors.default',
+  'LINKING-FAILED': 'authErrors.default',
+  'USER-NOT-FOUND': 'authErrors.default',
+  'UNKNOWN-ERROR': 'authErrors.default',
+  TURNSTILE_REQUIRED: 'authErrors.default',
+  SYSTEM_ERROR: 'authErrors.default',
+  INVALID_VERIFICATION: 'authErrors.default',
+  IP_MISMATCH: 'authErrors.default',
   SSO_ERROR: 'authErrors.ssoError',
   // Only surfaced by Apple/Google paths; the email-OTP request returns opaque 200 for blocked domains
   BLOCKED: 'authErrors.blocked',
   'SIGNUP-RATE-LIMITED': 'authErrors.signupRateLimited',
   // Without the methods or a matching button, the browser sign-in offers Google and Apple.
   'SIGNUP-STEP-UP': 'authErrors.signupStepUp',
+  'SIGNUP-UNAVAILABLE': 'authErrors.default',
+  'EMAIL-SIGNUP-DISABLED': 'authErrors.default',
+  'EMAIL-REQUIRED': 'authErrors.default',
+  // Admission: server refuses the device under enforce mode — non-retryable.
+  ADMISSION_REQUIRED: 'authErrors.admissionRequired',
+  // The page error for a refused account-linking change, not a sign-in SSO prompt:
+  // it has no "More sign-in options" CTA to point at, so it keeps generic copy.
+  'SIGN-IN-METHOD-SSO-REQUIRED': 'authErrors.default',
+} satisfies Record<AuthErrorType, AuthErrorMessageKey>;
+
+/** Mobile-only server and client error codes, keeping their existing copy. */
+const MOBILE_AUTH_ERROR_KEYS = {
   INVALID_CODE: 'authErrors.invalidCode',
   CODE_IN_PROGRESS: 'authErrors.codeInProgress',
   TOO_MANY_ATTEMPTS: 'authErrors.tooManyAttempts',
@@ -46,10 +67,18 @@ const AUTH_ERROR_KEYS = {
   EMAIL_DELIVERY_FAILED: 'authErrors.emailDeliveryFailed',
   // Client-side: the bounded auth POST aborted before the server answered.
   TIMEOUT: 'authErrors.signInTimedOut',
-  // Admission: server refuses the device under enforce mode — non-retryable.
-  ADMISSION_REQUIRED: 'authErrors.admissionRequired',
   // Client-side: the unknown-key refusal's fresh proof could not be built.
   ADMISSION_RECOVERY_FAILED: 'authErrors.retryableAdmission',
+} satisfies Record<string, AuthErrorMessageKey>;
+
+/**
+ * Server error code to catalog key. The map holds keys, never English: a code
+ * that reaches the user must read in the user's language, and the copy lives
+ * in one place with every other string.
+ */
+const AUTH_ERROR_KEYS = {
+  ...SHARED_AUTH_ERROR_KEYS,
+  ...MOBILE_AUTH_ERROR_KEYS,
 } satisfies Record<string, AuthErrorMessageKey>;
 
 /** The message shown when no code matched, in the active language. */

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the scoped per-server pass shares the cache, generation fence and snapshot state of the unscoped pass. */
 import { Effect } from 'effect';
 import { type Tool } from '@kilocode/harness-sdk';
 import {
@@ -10,17 +11,23 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
 
 import { forgetCallResults, rememberCallResult } from './remote-mcp-call-results';
 import {
+  armCooldown,
   attempts,
+  beginAttempt,
+  clearCooldown,
   configOf,
   type DiscoveryAttempt,
   forgetCache,
+  isCoolingDown,
   observedConfigs,
   reconcile,
+  revisionOf,
 } from './remote-mcp-cache';
 import { credentialDeps, serverValue } from './remote-mcp-credentials';
 import {
@@ -34,6 +41,8 @@ import {
   remoteServerViewsFor,
 } from './remote-mcp-state';
 import {
+  forgetViewDocuments,
+  forgetViewDocumentsFor,
   openViewBridge,
   readViewDocument,
   type RemoteMcpViewDocument,
@@ -43,6 +52,7 @@ import {
   getRemoteMcpServersHasLoaded,
   listRemoteMcpServers,
   type StoredRemoteMcpServer,
+  subscribeRemoteMcpServerMutations,
   subscribeRemoteMcpServers,
   whenRemoteMcpServersLoaded,
 } from './remote-mcp-store';
@@ -77,6 +87,12 @@ import { type ChatPlace } from './scope';
  */
 export type RemoteMcpRequest = {
   readonly retry?: boolean;
+  /**
+   * The one server a person's action is about. When present, only that enabled
+   * server is discovered and waited on, so an action on one row never fans out
+   * to unrelated rows.
+   */
+  readonly serverId?: string;
 };
 
 const AUTOMATIC_TIMEOUT_MS = 4000;
@@ -106,6 +122,12 @@ let scopeKey: string | undefined = undefined;
 /** The discovery already running for one key, so two callers do not both connect. */
 let inFlight: { readonly key: string; readonly promise: Promise<void> } | undefined = undefined;
 
+/** The discovery running for each server, so a scoped ask waits only on its own server. */
+const inFlightByServer = new Map<string, Promise<void>>();
+
+/** The open MCP App bridges, keyed by server id, so revocation can close them. */
+const openApps = new Map<string, Set<RemoteMcpApp>>();
+
 /**
  * Bumped by `forgetRemoteMcp` and by an account or place change, so a discovery
  * that outlived either cannot publish over the state that now holds. A change
@@ -131,12 +153,46 @@ function depsFor(
   timeoutMs: number,
   attempt: DiscoveryAttempt
 ): RemoteMcpClientDeps {
+  const epoch = currentAuthEpoch();
+  const revision = revisionOf(server.id);
+  const active = (): boolean => {
+    if (
+      isSignOutActive() ||
+      currentAuthEpoch() !== epoch ||
+      attempt.generation !== generation ||
+      revisionOf(server.id) !== revision
+    ) {
+      return false;
+    }
+    const current = listRemoteMcpServers().find(entry => entry.id === server.id);
+    return current !== undefined && current.enabled && configOf(current) === attempt.config;
+  };
+  const unavailable = (): RemoteMcpError =>
+    new RemoteMcpError({
+      serverId: server.id,
+      kind: 'unauthorized',
+      cause: 'the server is no longer active',
+    });
+  const marked: RemoteMcpClientDeps['fetch'] = withRemoteMcpFetchMarking(fetch, server.url);
+  const credentials = credentialDeps(server);
+  const read = credentials.token;
+  const token =
+    read === undefined ? undefined : () => (active() ? read() : Effect.fail(unavailable()));
   return {
-    fetch: withRemoteMcpFetchMarking(fetch, server.url),
+    ...credentials,
+    ...(token === undefined ? {} : { token }),
+    fetch: (url, init) => (active() ? marked(url, init) : Promise.reject(unavailable())),
     discoverTimeoutMs: timeoutMs,
-    onCallFailure: lostConnection(server, attempt),
-    onCallResult: rememberCallResult,
-    ...credentialDeps(server),
+    onCallFailure: error => {
+      if (active()) {
+        lostConnection(server, attempt)(error);
+      }
+    },
+    onCallResult: answered => {
+      if (active()) {
+        rememberCallResult(answered);
+      }
+    },
   };
 }
 
@@ -165,6 +221,7 @@ function lostConnection(
     if (attempt.generation !== generation || observedConfigs.get(server.id) !== attempt.config) {
       return;
     }
+    armCooldown(server.id);
     discovered.set(server.id, failureOf(server, error));
     publish();
   };
@@ -197,6 +254,11 @@ async function discover(
     return;
   }
   attempts.delete(server.id);
+  if (outcome.ok && outcome.tools.length > 0) {
+    clearCooldown(server.id);
+  } else {
+    armCooldown(server.id);
+  }
   discovered.set(
     server.id,
     outcome.ok ? discoveryOf(server.id, outcome.tools) : failureOf(server, outcome.error)
@@ -228,6 +290,47 @@ function publish(): void {
 function dropStaleAnswers(): void {
   for (const id of reconcile(listRemoteMcpServers())) {
     discovered.delete(id);
+    closeAppsFor(id);
+    inFlightByServer.delete(id);
+    forgetViewDocumentsFor(id);
+  }
+}
+
+async function closeApp(app: RemoteMcpApp): Promise<void> {
+  try {
+    await app.close();
+  } catch {
+    // Closing is best-effort: the bridge is already gone from the tracked set.
+  }
+}
+
+/** Closes one server's open bridges, removing them from the tracked set. */
+function closeAppsFor(id: string): void {
+  const apps = openApps.get(id);
+  if (apps === undefined) {
+    return;
+  }
+  openApps.delete(id);
+  for (const app of apps) {
+    void closeApp(app);
+  }
+}
+
+/** Closes every open bridge, as forgetRemoteMcp and a scope change do. */
+function closeAllApps(): void {
+  for (const id of openApps.keys()) {
+    closeAppsFor(id);
+  }
+}
+
+function unregisterApp(id: string, app: RemoteMcpApp): void {
+  const apps = openApps.get(id);
+  if (apps === undefined) {
+    return;
+  }
+  apps.delete(app);
+  if (apps.size === 0) {
+    openApps.delete(id);
   }
 }
 
@@ -235,14 +338,17 @@ function dropStaleAnswers(): void {
  * Whether an entry is the answer a later ask may reuse.
  *
  * A server that named tools keeps them for the config and the account, so the
- * next chat does not open a second connection for the same list. A server that
- * answered with none is asked again: a catalog that was mid-deploy when the
- * first chat asked would otherwise leave every chat after it on no tools until
- * the app was restarted. The next ask reconnects and says what the server
- * offers now.
+ * next chat does not open a second connection for the same list. A failed or
+ * empty discovery is reused only during its cooldown, so an automatic open
+ * stops paying the discovery timeout on every chat while the next ask after
+ * the cooldown still recovers from a transient outage or a mid-deploy catalog.
+ * A person's Retry ignores the cooldown immediately.
  */
-function reusable(found: RemoteMcpDiscovery | undefined): boolean {
-  return found !== undefined && found.failed !== true && found.tools.length > 0;
+function reusable(id: string, found: RemoteMcpDiscovery | undefined, retry: boolean): boolean {
+  return (
+    found !== undefined &&
+    ((found.failed !== true && found.tools.length > 0) || (!retry && isCoolingDown(id)))
+  );
 }
 
 /**
@@ -260,6 +366,22 @@ function failOffline(servers: readonly StoredRemoteMcpServer[]): readonly Remote
   }
   publish();
   return snapshot;
+}
+
+/** Tracks one server's running discovery and clears only its own entry when it settles. */
+function trackServerDiscovery(id: string, discovery: Promise<void>): Promise<void> {
+  let tracked: Promise<void> = Promise.resolve();
+  tracked = (async () => {
+    try {
+      await discovery;
+    } finally {
+      if (inFlightByServer.get(id) === tracked) {
+        inFlightByServer.delete(id);
+      }
+    }
+  })();
+  inFlightByServer.set(id, tracked);
+  return tracked;
 }
 
 /**
@@ -289,7 +411,7 @@ async function ensurePass(
   }
   const missing = listRemoteMcpServers()
     .filter(server => server.enabled)
-    .filter(server => !reusable(discovered.get(server.id)))
+    .filter(server => !reusable(server.id, discovered.get(server.id), request.retry === true))
     .filter(server => !attempts.has(server.id));
   if (missing.length === 0) {
     return snapshot;
@@ -301,12 +423,13 @@ async function ensurePass(
   const planned = missing.map(server => {
     const attempt = { generation: started, config: configOf(server) };
     discovered.delete(server.id);
-    attempts.set(server.id, attempt);
+    clearCooldown(server.id);
+    beginAttempt(server.id, attempt);
     return { server, attempt };
   });
   publish();
   const discoveries = planned.map(({ server, attempt }) =>
-    discover(server, deadlineFor(request), attempt)
+    trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt))
   );
   const promise = (async () => {
     await Promise.all(discoveries);
@@ -324,12 +447,49 @@ async function ensurePass(
 }
 
 /**
+ * The pass a scoped ask gets: only the named server, wait for that server's
+ * running discovery if there is one, and never touching the unscoped pass state.
+ */
+async function ensureServerPass(
+  scope: string,
+  serverId: string,
+  request: RemoteMcpRequest
+): Promise<readonly RemoteMcpServerState[]> {
+  const running = inFlightByServer.get(serverId);
+  if (running !== undefined) {
+    await running;
+    if (scope !== scopeKey) {
+      return snapshot;
+    }
+    return request.retry === true ? ensureServerPass(scope, serverId, request) : snapshot;
+  }
+  const server = listRemoteMcpServers().find(entry => entry.id === serverId && entry.enabled);
+  if (server === undefined) {
+    return snapshot;
+  }
+  if (reusable(server.id, discovered.get(server.id), request.retry === true)) {
+    return snapshot;
+  }
+  if (request.retry !== true && connectionRefusesWrites()) {
+    return failOffline([server]);
+  }
+  const attempt = { generation, config: configOf(server) };
+  discovered.delete(server.id);
+  clearCooldown(server.id);
+  beginAttempt(server.id, attempt);
+  publish();
+  await trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt));
+  return snapshot;
+}
+
+/**
  * Discovers the enabled servers' tools, reusing the answers already made for the
  * same config and account.
  *
- * A discovery that failed is not an answer: asking again reconnects, which is
- * what a Retry and the next chat both are. Neither is an answer with no tools in
- * it, because the next ask is what makes a transient empty catalog recoverable.
+ * A failed discovery or one with no tools is reused during its bounded cooldown,
+ * so automatic opens do not repeat the discovery timeout on every chat; a
+ * person's Retry ignores the cooldown immediately, and the next automatic ask
+ * after the cooldown reconnects so a transient outage or empty catalog recovers.
  * One discovery pass runs per key at a time: an automatic ask made while one is
  * running joins it rather than opening a second connection, while a person's
  * Retry waits for it to settle and then asks again for whatever is still
@@ -364,10 +524,16 @@ export async function ensureRemoteMcp(
     forgetCache();
     discovered = new Map();
     forgetCallResults();
+    forgetViewDocuments();
     inFlight = undefined;
+    inFlightByServer.clear();
+    closeAllApps();
     publish();
   }
   dropStaleAnswers();
+  if (request.serverId !== undefined) {
+    return ensureServerPass(scope, request.serverId, request);
+  }
   return ensurePass(scope, keyFor(place), request);
 }
 
@@ -432,7 +598,24 @@ export function openRemoteMcpApp(
   options: { readonly context?: RemoteMcpAppContext; readonly openLink?: (uri: string) => void }
 ): RemoteMcpApp | undefined {
   const source = viewSourceOf(view);
-  return source === undefined ? undefined : openViewBridge(source, options);
+  if (source === undefined) {
+    return undefined;
+  }
+  const app = openViewBridge(source, options);
+  const held: RemoteMcpApp = {
+    ...app,
+    close: async () => {
+      unregisterApp(source.server.id, held);
+      await app.close();
+    },
+  };
+  const apps = openApps.get(source.server.id);
+  if (apps === undefined) {
+    openApps.set(source.server.id, new Set([held]));
+  } else {
+    apps.add(held);
+  }
+  return held;
 }
 
 /** Watches the snapshot, the way a screen subscribes to a chat. */
@@ -453,12 +636,21 @@ export function forgetRemoteMcp(): void {
   forgetCache();
   discovered = new Map();
   forgetCallResults();
+  forgetViewDocuments();
   inFlight = undefined;
+  inFlightByServer.clear();
+  closeAllApps();
   publish();
 }
 
-subscribeRemoteMcpServers(() => {
+function syncWithStore(): void {
   dropStaleAnswers();
   publish();
-});
+}
+
+/* A change to the stored list is reconciled as it is requested, so every
+   intermediate state is answered even when two writes coalesce before either
+   lands, and again when the write lands so the durable list stays in step. */
+subscribeRemoteMcpServerMutations(syncWithStore);
+subscribeRemoteMcpServers(syncWithStore);
 publish();

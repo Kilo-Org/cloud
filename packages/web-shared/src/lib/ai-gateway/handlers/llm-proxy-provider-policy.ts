@@ -1,4 +1,5 @@
 import type { NextResponse as NextResponseType } from 'next/server';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import type { User } from '@kilocode/db';
 import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
@@ -93,7 +94,7 @@ import { ISOLATED_INFERENCE_MODEL } from './isolated-inference';
  */
 const DELEGATED_ROUTE_POLICY_PROVIDER_ID: Partial<Record<ProviderType, string>> = {
   'claude-billing': 'anthropic',
-  'openai-chatgpt': 'openai',
+  [OPENAI_CHATGPT_PROVIDER_ID]: 'openai',
 };
 
 type ProviderPolicyInput = {
@@ -274,6 +275,7 @@ export async function resolveProviderAndPolicy(
         isDirectByokProviderAllowed: isDirectByokServingAllowed,
         kiloIgnoredProviders,
         openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
+        dataRegion: organizationGatewaySettings.dataRegion,
         managedRoutesOnly: input.managedRoutesOnly,
         onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
         loadStoredByokKeys: input.loadStoredByokKeys,

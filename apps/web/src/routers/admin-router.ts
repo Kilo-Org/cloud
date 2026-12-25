@@ -27,7 +27,6 @@ import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
 import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
@@ -56,7 +55,10 @@ import {
   isRetiredInternalBotBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
+import {
+  manifestContainsSessionValue,
+  readWorktreeSessionManifest,
+} from '@/lib/cloud-agent/worktree-session-manifest';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
 import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
@@ -146,8 +148,10 @@ import {
   inArray,
   min,
   max,
+  getTableColumns,
 } from 'drizzle-orm';
 import type { InferColumnsDataTypes } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   findUsersByIds,
@@ -168,6 +172,7 @@ import {
 import { scheduleSecurityNotice, supportSecurityNoticeRequest } from '@/lib/security-notices';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { lockPrimaryMailbox, primaryMailboxMatch } from '@kilocode/web-shared/lib/mailbox-claim';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { toNonNullish } from '@/lib/utils';
 import { TRPCError } from '@trpc/server';
@@ -219,6 +224,7 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
   recordAdminAction,
+  recordCoalescedAdminAction,
   redactEmailAddressesInAuditText,
   setAdminAuditFailureAction,
   setAdminAuditTarget,
@@ -435,6 +441,7 @@ const ReleaseEmailAddressSchema = z.object({
 });
 
 const RELEASED_EMAIL_DOMAIN = 'released.invalid';
+const conflictingUser = alias(kilocode_users, 'conflicting_user');
 
 const UpdateUserBlockStatusSchema = z.object({
   userId: z.string(),
@@ -659,47 +666,7 @@ const sessionViewReasonSchema = z
 // is not recorded again. The key names the stored session, so opening a second
 // session always records, and a view that carries a `reason` is never
 // coalesced: the admin stated a new justification.
-//
-// The window opens only after the row is durable. Two requests that overlap
-// therefore both audit, and a failed insert never leaves a window that would
-// suppress its own retry; a concurrent duplicate is far safer than a skipped
-// durable row. A Redis failure reads as "not coalesced", so the audit is
-// attempted.
 const SESSION_VIEW_AUDIT_WINDOW_MS = 60_000;
-
-async function sessionViewAuditWindowOpen(
-  ctx: AdminActionContext,
-  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  sessionId: string
-): Promise<boolean> {
-  try {
-    const redis = await getRedisClient();
-    return (
-      (await redis.get(
-        adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId })
-      )) !== null
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function openSessionViewAuditWindow(
-  ctx: AdminActionContext,
-  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  sessionId: string
-): Promise<void> {
-  try {
-    const redis = await getRedisClient();
-    await redis.set(
-      adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
-      '1',
-      { px: SESSION_VIEW_AUDIT_WINDOW_MS }
-    );
-  } catch {
-    // The row is durable already; a lost window only records the next view again.
-  }
-}
 
 // Viewing a session's conversation exposes customer content, so each content
 // view is recorded against the session owner. It records before the transcript
@@ -717,8 +684,7 @@ async function recordSessionContentView(
   }: { sessionId: string; ownerKiloUserId: string; reason?: string }
 ) {
   const reason = rawReason === undefined ? undefined : redactEmailAddressesInAuditText(rawReason);
-  if (reason === undefined && (await sessionViewAuditWindowOpen(ctx, action, sessionId))) return;
-  const persisted = await recordAdminAction(ctx, {
+  const entry = {
     action,
     target: userActionTarget(ownerKiloUserId),
     message:
@@ -726,8 +692,15 @@ async function recordSessionContentView(
         ? 'Viewed session messages'
         : 'Viewed session API conversation history',
     metadata: { sessionId, ...(reason === undefined ? {} : { reason }) },
+  };
+  if (reason !== undefined) {
+    await recordAdminAction(ctx, entry);
+    return;
+  }
+  await recordCoalescedAdminAction(ctx, entry, {
+    windowKey: adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
+    windowMs: SESSION_VIEW_AUDIT_WINDOW_MS,
   });
-  if (persisted && reason === undefined) await openSessionViewAuditWindow(ctx, action, sessionId);
 }
 
 export const adminRouter = createTRPCRouter({
@@ -1265,9 +1238,7 @@ export const adminRouter = createTRPCRouter({
         }
 
         await withWebAuthorityWriter(async tx => {
-          await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtextextended(${`release-email:${normalizeEmail(input.expectedEmail)}`}, 0))`
-          );
+          await lockPrimaryMailbox(tx, normalizeEmail(input.expectedEmail));
 
           const [user] = await tx
             .select({
@@ -1383,13 +1354,7 @@ export const adminRouter = createTRPCRouter({
                   UNION ALL
                   SELECT 1 FROM ${kilocode_users} AS conflicting_user
                   WHERE conflicting_user.id <> ${user.id}
-                    AND (
-                      conflicting_user.normalized_email = ${normalizeEmail(user.googleUserEmail)}
-                      OR (
-                        conflicting_user.normalized_email IS NULL
-                        AND lower(conflicting_user.google_user_email) = lower(${user.googleUserEmail})
-                      )
-                    )
+                    AND ${primaryMailboxMatch(user.googleUserEmail, conflictingUser)}
                 )`
               )
             )
@@ -3433,9 +3398,15 @@ export const adminRouter = createTRPCRouter({
       .input(z.object({ session_id: sessionIdSchema }))
       .query(async ({ input }) => {
         if (isNewSession(input.session_id)) {
-          // V2 session — query cli_sessions_v2
+          // V2 session — query cli_sessions_v2. The generated briefing and live summary quote
+          // the conversation, whose reads are audited content views, so metadata leaves them out.
+          const {
+            briefing_excerpt: _briefingExcerpt,
+            live_summary: _liveSummary,
+            ...metadataColumns
+          } = getTableColumns(cli_sessions_v2);
           const [session] = await db
-            .select()
+            .select(metadataColumns)
             .from(cli_sessions_v2)
             .where(eq(cli_sessions_v2.session_id, input.session_id))
             .limit(1);
@@ -3545,10 +3516,7 @@ export const adminRouter = createTRPCRouter({
               and(
                 isNull(cloud_agent_worktrees.deletion_started_at),
                 isNull(cloud_agent_worktrees.deletion_completed_at),
-                sql`EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-                  WHERE entry->>'sessionId' = ${input.session_id}
-                )`
+                manifestContainsSessionValue('sessionId', input.session_id)
               )
             )
             .limit(1);

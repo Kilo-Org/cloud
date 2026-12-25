@@ -356,6 +356,20 @@ function makeDbFakes() {
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () => {
+      const manifestRows = await selectResult();
+      const legacyRows = await selectResult();
+      return [
+        ...manifestRows.map(row => ({
+          sourcePriority: 0,
+          ...(row as Record<string, unknown>),
+        })),
+        ...legacyRows.map(row => ({
+          sourcePriority: 1,
+          ...(row as Record<string, unknown>),
+        })),
+      ];
+    }),
     for: vi.fn(() => select),
     then: vi.fn((resolve: (v: unknown) => unknown) =>
       resolve(selectedTable === cli_session_retirements ? retirementResult() : selectResult())
@@ -1501,10 +1515,14 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(env, {
-      kiloUserId: 'usr_test',
-      kiloSessionId: 'ses_12345678901234567890123456',
-    });
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+      env,
+      {
+        kiloUserId: 'usr_test',
+        kiloSessionId: 'ses_12345678901234567890123456',
+      },
+      undefined
+    );
     expect(env.SESSION_INGEST_R2.put).toHaveBeenCalledTimes(1);
     expect(env.INGEST_QUEUE.send).toHaveBeenCalledTimes(1);
 
@@ -3076,6 +3094,33 @@ describe('api routes', () => {
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 
+  it('GET /session/:sessionId/diff returns 404 when the stored diff is missing', async () => {
+    const ingestStub = {
+      readSessionDiff: vi.fn(async () => ({ kind: 'missing' as const })),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/diff', { method: 'GET' }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ success: false, error: 'session_diff_missing' });
+      expect(log).toHaveBeenCalledWith({
+        event: 'session_diff_read',
+        sessionId: 'ses_12345678901234567890123456',
+        outcome: 'missing',
+        fileCount: 0,
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('GET /session/:sessionId/export passes an upToMessageId cut to the DO export', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -3739,6 +3784,81 @@ describe('api routes', () => {
     const logged = JSON.stringify(log.mock.calls);
     expect(logged).not.toContain('do-not-log-model-value');
     expect(logged).not.toContain('do-not-log-part-text');
+    log.mockRestore();
+  });
+
+  it('serves a page whose assistant errors are ContentFilterError or a name this contract does not list', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+
+    const assistantMessage = (id: string, error: unknown) => ({
+      info: {
+        id,
+        sessionID: 'ses_12345678901234567890123456',
+        role: 'assistant',
+        time: { created: 1761000000100, completed: 1761000000200 },
+        parentID: 'msg_user_01',
+        modelID: 'claude',
+        providerID: 'anthropic',
+        mode: 'code',
+        agent: 'build',
+        path: { cwd: '/', root: '/' },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        error,
+      },
+      parts: [],
+    });
+    const readKiloSdkMessages = vi.fn(async () => ({
+      messages: [
+        assistantMessage('msg_asst_01', {
+          name: 'ContentFilterError',
+          data: { message: 'blocked by policy' },
+        }),
+        assistantMessage('msg_asst_02', {
+          name: 'FutureQuotaError',
+          data: { message: 'quota hit' },
+        }),
+      ],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+        method: 'GET',
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      success: true,
+      history: {
+        messages: [
+          {
+            info: {
+              error: { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+            },
+          },
+          {
+            info: {
+              error: {
+                name: 'UnknownError',
+                data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: 'invalid_data' }));
+    expect(JSON.stringify(log.mock.calls)).not.toContain('invalid_data');
     log.mockRestore();
   });
 
@@ -6528,6 +6648,42 @@ describe('api routes', () => {
     await expect(outcome).resolves.toBe(controller.signal.reason);
   });
 
+  it('GET /sessions/active?sessionId targets one session through getActiveSession', async () => {
+    const session = {
+      id: 'ses_12345678901234567890123456',
+      status: 'active',
+      title: 'My Session',
+      connectionId: 'conn-1',
+    };
+    const connectionStub = {
+      getActiveSessions: vi.fn(async () => [session]),
+      getActiveSession: vi.fn(async (sessionId: string) =>
+        sessionId === session.id ? session : null
+      ),
+    };
+    vi.mocked(getUserConnectionDO).mockReturnValue(
+      connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
+    );
+
+    const app = makeApiApp();
+    const res = await app.fetch(
+      new Request(`http://local/sessions/active?sessionId=${session.id}`, { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+
+    expect(res.status).toBe(200);
+    expect(connectionStub.getActiveSession).toHaveBeenCalledWith(session.id);
+    expect(connectionStub.getActiveSessions).not.toHaveBeenCalled();
+    expect(await res.json()).toEqual({ sessions: [session] });
+
+    const missing = await app.fetch(
+      new Request('http://local/sessions/active?sessionId=ses_missing', { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+    expect(missing.status).toBe(200);
+    expect(await missing.json()).toEqual({ sessions: [] });
+  });
+
   it('GET /sessions/active returns sessions from UserConnectionDO', async () => {
     const connectionStub = {
       getActiveSessions: vi.fn(async () => [
@@ -7045,7 +7201,8 @@ describe('api routes', () => {
       // Authorization is resolved for exactly the primary tenant (personal), not the cache.
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ expectedOrganizationId: null })
+        expect.objectContaining({ expectedOrganizationId: null }),
+        undefined
       );
       expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
@@ -7104,7 +7261,8 @@ describe('api routes', () => {
       expect(response.status).toBe(200);
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ expectedOrganizationId: 'org_current' })
+        expect.objectContaining({ expectedOrganizationId: 'org_current' }),
+        undefined
       );
       expect(notifyOrganizationSessionRenamed).toHaveBeenCalledWith(
         'usr_test',
@@ -7198,7 +7356,8 @@ describe('api routes', () => {
       expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith('usr_test', sessionId, 'From Web');
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId })
+        expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId }),
+        undefined
       );
     });
 

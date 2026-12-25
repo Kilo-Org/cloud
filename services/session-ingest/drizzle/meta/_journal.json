@@ -71,6 +71,13 @@
       "when": 1797796990835,
       "tag": "0009_ingest_items_inline_message_id_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797800000000,
+      "tag": "0010_ingest_items_message_paging_idx",
+      "breakpoints": true
     }
   ]
 }

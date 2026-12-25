@@ -237,6 +237,8 @@ jest.mock('./CloudAgentTerminalDock', () => ({
   },
 }));
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfileMetadata: () => ({}),
+  useProfileMetadata: () => ({}),
   useCombinedProfiles: () => ({}),
   useProfiles: () => ({}),
   useProfile: () => ({}),

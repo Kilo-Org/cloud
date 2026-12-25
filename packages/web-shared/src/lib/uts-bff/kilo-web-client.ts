@@ -53,6 +53,7 @@ import {
   UTS_TOKEN_PATH,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
   type UtsEnvironment,
   type UtsOAuthProvider,
   audienceOfScope,
@@ -134,11 +135,11 @@ type ResponseParser<T> = (
   headers: Headers
 ) => { success: true; data: T } | { success: false };
 
-export { USER_DATA_EXPORT_DISPATCH_SCOPE, USER_DATA_EXPORT_DOWNLOAD_SCOPE };
-
-/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
-export const BITBUCKET_REPOSITORIES_READ_SCOPE =
-  'git-token-service:bitbucket.repositories.read' as const;
+export {
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+};
 
 /**
  * One access token for the browser session's subject: the exact registered scope, the
@@ -231,7 +232,7 @@ export type KiloWebClient = {
    */
   endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number; replayed?: boolean }>>;
   /** Lists the caller's active first-party device grants (most recently used first). */
-  listDevices(handle: string): Promise<KiloWebOutcome<DeviceGrant[]>>;
+  listDevices(handle: string, signal?: AbortSignal): Promise<KiloWebOutcome<DeviceGrant[]>>;
   /** Ends one first-party device grant or device session of the subject. Safe to repeat. */
   revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
@@ -730,14 +731,14 @@ export function createKiloWebClient(config: {
         })
       ),
 
-    listDevices: handle =>
+    listDevices: (handle, signal) =>
       onHandle(handle, async () => {
         const answer = await call(
           UTS_DEVICE_LIST_PATH,
           { session_handle: handle },
           DeviceListSchema,
           undefined,
-          undefined,
+          signal,
           DEVICE_LIST_MAX_RESPONSE_BYTES
         );
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.devices } : answer;

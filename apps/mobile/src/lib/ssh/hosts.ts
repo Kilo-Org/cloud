@@ -8,10 +8,13 @@ import {
   portSchema,
   readRow,
   readRows,
+  requireAccountId,
   type SshDatabase,
   updateRow,
 } from './database';
 import { newId } from './id';
+import { getKey } from './keys';
+import { hasControlChars } from './shell-quote';
 
 const COLUMNS = `
   id, label, hostname, port, username, auth_method as authMethod, password,
@@ -50,7 +53,10 @@ const hostFields = {
   keyId: z.string().nullable(),
   jumpHostId: z.string().nullable(),
   tmuxAttach: z.boolean(),
-  tmuxSessionName: z.string().nullable(),
+  tmuxSessionName: z
+    .string()
+    .refine(value => !hasControlChars(value))
+    .nullable(),
   sortOrder: z.number().int(),
   lastConnectedAt: z.number().nullable(),
 };
@@ -79,9 +85,11 @@ const hostPatchSchema = z
 export type SshHostPatch = z.input<typeof hostPatchSchema>;
 
 export function listHosts(db: SshDatabase): SshHost[] {
+  const accountId = requireAccountId(db);
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_hosts order by sort_order, label`,
+    source: `select ${COLUMNS} from ssh_hosts where account_id = ? order by sort_order, label`,
+    params: [accountId],
     schema: hostRowSchema,
   });
 }
@@ -97,6 +105,9 @@ export class SshJumpHostCycleError extends Error {
  * route through hosts that each wait on the next one.
  */
 function assertJumpHostAcyclic(db: SshDatabase, id: string, jumpHostId: string | null): void {
+  if (jumpHostId !== null && getHost(db, jumpHostId) === null) {
+    throw new Error(`ssh_hosts: jump host ${jumpHostId} is not stored for this account`);
+  }
   const seen = new Set<string>();
   let current = jumpHostId;
   while (current !== null && !seen.has(current)) {
@@ -108,26 +119,36 @@ function assertJumpHostAcyclic(db: SshDatabase, id: string, jumpHostId: string |
   }
 }
 
+function assertKeyInAccount(db: SshDatabase, keyId: string | null): void {
+  if (keyId !== null && getKey(db, keyId) === null) {
+    throw new Error(`ssh_hosts: key ${keyId} is not stored for this account`);
+  }
+}
+
 export function getHost(db: SshDatabase, id: string): SshHost | null {
+  const accountId = requireAccountId(db);
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_hosts where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_hosts where id = ? and account_id = ?`,
+    params: [id, accountId],
     schema: hostRowSchema,
   });
 }
 
 export function createHost(db: SshDatabase, input: SshHostInput, at: number = Date.now()): SshHost {
+  const accountId = requireAccountId(db);
   const host = hostInputSchema.parse(input);
   const id = newId();
+  assertKeyInAccount(db, host.keyId);
   assertJumpHostAcyclic(db, id, host.jumpHostId);
   db.runSync(
-    `insert into ssh_hosts (id, label, hostname, port, username, auth_method, password,
+    `insert into ssh_hosts (id, account_id, label, hostname, port, username, auth_method, password,
        key_id, jump_host_id, tmux_attach, tmux_session_name, sort_order,
        created_at, updated_at, last_connected_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
+      accountId,
       host.label,
       host.hostname,
       host.port,
@@ -152,7 +173,11 @@ export function createHost(db: SshDatabase, input: SshHostInput, at: number = Da
 }
 
 export function updateHost(db: SshDatabase, id: string, patch: SshHostPatch): SshHost | null {
+  requireAccountId(db);
   const host = hostPatchSchema.parse(patch);
+  if (host.keyId !== undefined) {
+    assertKeyInAccount(db, host.keyId);
+  }
   if (host.jumpHostId !== undefined) {
     assertJumpHostAcyclic(db, id, host.jumpHostId);
   }
@@ -180,5 +205,6 @@ export function updateHost(db: SshDatabase, id: string, patch: SshHostPatch): Ss
 }
 
 export function deleteHost(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_hosts where id = ?', [id]);
+  const accountId = requireAccountId(db);
+  db.runSync('delete from ssh_hosts where id = ? and account_id = ?', [id, accountId]);
 }

@@ -32,6 +32,7 @@ import {
 import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_FEED_STOP_PATH } from '../src/dev-paths';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
@@ -42,7 +43,7 @@ const readerUrl = z.url().parse(process.env.UTS_E2E_READER_URL);
 const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 /**
  * The feed Worker serves no head older than the shared bound: its `iat` is the object's last good
@@ -151,7 +152,7 @@ async function revoke(refreshToken: string): Promise<number> {
 }
 
 async function stopFeed(feed: number, seconds: number): Promise<number> {
-  const response = await fetch(new URL('__dev/feed/stop', base), {
+  const response = await fetch(new URL(DEV_FEED_STOP_PATH, base), {
     method: 'POST',
     body: JSON.stringify({ feed, seconds }),
   });

@@ -1,3 +1,6 @@
+# The hosted factory Worker (Kilo-Org/factory). FACTORY_GITHUB_APP_PRIVATE_KEY signs as the
+# kilo-factory GitHub App. It is local-only because no other workload may hold it, so it must
+# resolve from /workloads/factory and never from /shared.
 workload: factory
 environments:
   - production
@@ -5,5 +8,6 @@ identity:
   kind: worker-binding
 secrets:
   - FACTORY_CSRF_KEY
+localOnlySecrets: [FACTORY_GITHUB_APP_PRIVATE_KEY]
 scopes:
   - github-egress-rest:factory

@@ -69,6 +69,9 @@ describe('GET /pages-auth', () => {
       expect(response.headers.get('referrer-policy')).toBe('strict-origin');
       expect(response.headers.get('x-frame-options')).toBe('DENY');
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('server-timing')).toMatch(
+        /^auth;dur=\d+, code;dur=\d+, total;dur=\d+$/
+      );
 
       const html = await response.text();
       const { action, code, state, script } = parseFormPost(html);
@@ -77,7 +80,8 @@ describe('GET /pages-auth', () => {
       expect(actionUrl.pathname).toBe('/api/auth/kilo/callback');
       expect(actionUrl.search).toBe('');
       expect(state).toBe(STATE);
-      expect(html).toContain('<button type="submit">Continue</button>');
+      expect(html).toContain('<noscript><button type="submit">Continue</button></noscript>');
+      expect(html).toContain('<svg class="mark"');
 
       const expectedHash = createHash('sha256').update(script).digest('base64');
       const csp = response.headers.get('content-security-policy') ?? '';

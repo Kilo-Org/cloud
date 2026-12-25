@@ -33,7 +33,7 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => 
 // import; mock it the same way as the client so this suite stays native-free.
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
@@ -450,7 +450,7 @@ describe('FixedPartRow tool-summary translation', () => {
     });
   });
 
-  it('shows the localized failure badge once the retry budget is spent and clears it on resolution', async () => {
+  it('shows the localized failure badge once the retry budget is spent and stops retrying', async () => {
     // Every batch fails: three consecutive outcomes exhaust the budget. The
     // row's own path to a second and third batch is the shared backed-off
     // retry, so this case drives the fake clock like the hook suite does.
@@ -486,12 +486,13 @@ describe('FixedPartRow tool-summary translation', () => {
         'Exhausted summary tool, completed, Translation failed'
       );
 
-      // The gateway recovers: the next resolution clears the badge.
+      // The failure cap is hard: the shared retry is disarmed and no fourth
+      // request goes out even if the gateway would now answer.
       requestMock.mockResolvedValue(['Résumé épuisé']);
       await advanceClock(4 * TOOL_SUMMARY_TRANSLATION_RETRY_MS + BATCH_WINDOW_SETTLE_MS);
-      expect(rowLabel(renderer)).toBe('Résumé épuisé');
-      expect(textWithContent(renderer.root, 'Translation failed')).toHaveLength(0);
-      expect(rowAccessibilityLabel(renderer)).toBe('Résumé épuisé tool, completed');
+      expect(requestMock).toHaveBeenCalledTimes(3);
+      expect(rowLabel(renderer)).toBe('Exhausted summary');
+      expect(textWithContent(renderer.root, 'Translation failed')).toHaveLength(1);
       act(() => {
         renderer.unmount();
       });

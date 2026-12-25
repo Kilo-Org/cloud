@@ -1,5 +1,8 @@
 import 'server-only';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+} from '@kilocode/app-shared/auth';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { cookies, headers } from 'next/headers';
 
@@ -25,6 +28,7 @@ import {
   utsAuthMethodReceipt,
   utsAuthReceiptHandoffId,
 } from '@/lib/auth/uts-account-import';
+import { adminTierFor } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { claimAfterSignInAttributionProofUser } from '@/lib/auth/after-sign-in-attribution-proof';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
@@ -1581,7 +1585,7 @@ const baseAuthOptions = {
               change: 'link',
               provider: accountInfo.provider,
             });
-            linkRefusal = authorization.refusal ? 'SIGN-IN-METHOD-SSO-REQUIRED' : null;
+            linkRefusal = authorization.refusal ? SIGN_IN_METHOD_SSO_REQUIRED_ERROR : null;
             linkSsoAuthority = authorization.ssoAuthority;
           }
           if (linkRefusal) {
@@ -2498,7 +2502,7 @@ const baseAuthOptions = {
               kiloUserId: existingUser.id,
               email: existingUser.google_user_email,
               provider: accountInfo.provider,
-              adminTier: existingUser.is_super_admin ? 'super_admin' : 'platform_admin',
+              adminTier: adminTierFor(existingUser),
             })
           );
         }

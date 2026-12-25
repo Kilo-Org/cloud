@@ -16,7 +16,10 @@ import {
   reportAttestedKeyCollision,
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  nativeAdmissionRefusalResponse,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   checkNativeTokenUserRateLimit,
@@ -165,7 +168,7 @@ async function exchangeForDeviceSession(
   if (verification.existingKeyUserId && verification.existingKeyUserId !== auth.user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+    return nativeAdmissionRefusalResponse();
   }
 
   // Android verification and the non-production sentinel carry no key id, so
@@ -188,7 +191,7 @@ async function exchangeForDeviceSession(
     } catch (error) {
       if (error instanceof KeyCollisionError) {
         reportAttestedKeyCollision();
-        return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+        return nativeAdmissionRefusalResponse();
       }
       if (error instanceof DeviceSessionOwnerUnavailableError) {
         return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });

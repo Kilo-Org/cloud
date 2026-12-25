@@ -1,3 +1,4 @@
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { canonicalAuthErrorCode, classifyAuthError } from './auth-error-classification';
 
 describe('classifyAuthError', () => {
@@ -59,6 +60,25 @@ describe('classifyAuthError', () => {
         specificGuidance: false,
         retryable: true,
       });
+    }
+  );
+
+  test.each(['SIGN-IN-METHOD-SSO-REQUIRED', 'sign-in-method-sso-required'])(
+    'gives %s the non-retryable SSO-required guidance',
+    code => {
+      expect(canonicalAuthErrorCode(code)).toBe('SIGN-IN-METHOD-SSO-REQUIRED');
+      expect(classifyAuthError(code)).toEqual({
+        kind: 'failed',
+        specificGuidance: true,
+        retryable: false,
+      });
+    }
+  );
+
+  test.each(AUTH_ERROR_CODES.filter(code => code !== 'BLOCKED'))(
+    'gives shared auth error %s specific guidance',
+    code => {
+      expect(classifyAuthError(code)).toMatchObject({ kind: 'failed', specificGuidance: true });
     }
   );
 

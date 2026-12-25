@@ -53,6 +53,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/chat/hf-catalog.ts': 'SPDX id lookup key',
   'lib/chat/hf-quant-size.ts': 'quantization-family normalization for a size table',
   'lib/credits/store-products-loader.ts': 'store failure report token normalization',
+  'lib/auth/logout-reconciliation.ts': 'APNs hex token comparison key',
   'lib/auth/use-native-auth.ts': 'email normalization',
   'lib/telemetry/install-error-reporting.ts': 'hostname comparison',
   'lib/telemetry/mcp-sse-probe.ts': 'HTTP header-name and media-type comparison',
@@ -62,6 +63,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/pr-review/merge/merge-result-banner-store.ts': 'review-key composition',
   'lib/pr-review/viewed-files.ts': 'viewed-file key composition',
   'lib/pr-review/provider-pr-url.ts': 'URL scheme/host comparison',
+  'components/account/blocked-people-screen.tsx': 'login comparison',
   'components/login/idle-auth.tsx': 'email normalization',
   'components/login-screen-state.ts': 'SSO domain hint normalization',
   'components/organization/invite-member-sheet.tsx': 'email normalization',
@@ -79,6 +81,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'components/agents/new-session-repository-state.ts': 'repository host comparison',
   'components/agents/new-session-prefill.ts': 'repo full-name comparison',
   'components/agents/repo-sections.ts': 'repo key normalization',
+  'components/agents/session-preview-polling.ts': 'terminal session status comparison',
   'components/agents/session-terminal-error.ts': 'service-message classification',
   'components/agents/tool-card-image-cache.ts': 'mime-subtype normalization',
   'components/agents/tool-list-model.ts': 'status-note comparison',
@@ -86,7 +89,9 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'components/profiles/profile-agents-model.ts': 'agent-slug comparison',
   'components/profiles/kilo-command-form-sheet.tsx': 'slash-command name normalization',
   'components/profiles/repo-bindings-model.ts': 'repository full-name search and comparison',
+  'lib/share-payload.ts': 'share source path and authority comparison',
   'lib/url-authority.ts': 'URL scheme and hostname normalization',
+  'lib/system-search-families.ts': 'URL scheme comparison',
   'lib/code-reviewer-council.ts': 'council label dedupe comparison',
 };
 

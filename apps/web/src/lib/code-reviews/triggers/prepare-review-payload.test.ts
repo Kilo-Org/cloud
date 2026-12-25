@@ -249,7 +249,7 @@ describe('prepareReviewPayload', () => {
           repository_access: 'selected',
           repositories: [
             {
-              id: BITBUCKET_REPOSITORY_UUID,
+              id: BITBUCKET_REPOSITORY_UUID.toUpperCase(),
               name: 'Review repository',
               full_name: BITBUCKET_REPO,
               private: true,
@@ -869,6 +869,68 @@ describe('prepareReviewPayload', () => {
     expect(payload.reviewAgents.agents[0].thinkingEffort).toBe(payload.sessionInput.variant);
   });
 
+  it('forwards council specialist model and thinking-effort fallback exactly like runtime dispatch', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, gitlabIntegration.id, {
+          platform: 'gitlab',
+          platform_project_id: 456,
+          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
+          review_type: 'council',
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: {
+        config: {
+          ...baseAgentConfig,
+          thinking_effort: 'high',
+          council: {
+            enabled: true,
+            aggregation_strategy: 'advisory' as const,
+            specialists: [
+              {
+                id: 'security',
+                role: 'security',
+                name: 'Security',
+                enabled: true,
+                required: false,
+                lens: 'security',
+                model_slug: 'anthropic/x',
+              },
+              {
+                id: 'performance',
+                role: 'performance',
+                name: 'Performance',
+                enabled: true,
+                required: false,
+                lens: 'performance',
+              },
+            ],
+          },
+        },
+      },
+      platform: 'gitlab',
+    });
+
+    expect(payload.reviewAgents).toEqual({
+      reviewType: 'council',
+      aggregationStrategy: 'advisory',
+      agents: [
+        { role: 'security', model: 'anthropic/x', thinkingEffort: null },
+        { role: 'performance', model: 'test-model', thinkingEffort: 'high' },
+      ],
+    });
+    const runtimeAgents = payload.sessionInput.runtimeAgents ?? [];
+    expect(runtimeAgents[0]?.config).toMatchObject({ model: 'anthropic/x' });
+    expect(runtimeAgents[0]?.config).not.toHaveProperty('variant');
+    expect(runtimeAgents[1]?.config).toMatchObject({ model: 'test-model', variant: 'high' });
+  });
+
   it('refuses a historical GitLab review whose canonical MR URL belongs to the previous instance', async () => {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
@@ -1096,7 +1158,7 @@ describe('prepareReviewPayload', () => {
     const bitbucketConfig = {
       ...baseAgentConfig,
       repository_selection_mode: 'selected' as const,
-      selected_repository_ids: [BITBUCKET_REPOSITORY_UUID],
+      selected_repository_ids: [BITBUCKET_REPOSITORY_UUID.toUpperCase()],
       gate_threshold: 'critical' as const,
       disable_review_md: false,
       review_memory_enabled: true,

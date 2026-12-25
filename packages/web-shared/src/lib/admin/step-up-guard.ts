@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/step-up-binding';
 import { evaluateStepUp } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
+import { isFreshPasskeyAuthTimeMs } from '@kilocode/uts-contracts';
 
 export type RunStepUpGuardParams = {
   userId: string;
@@ -45,8 +46,6 @@ export type RunStepUpGuardParams = {
   surface: StepUpSurface;
 };
 
-const UTS_PASSKEY_CLOCK_SKEW_MS = 60_000;
-
 /**
  * Projects a UTS browser session's own passkey verification into a fresh session-class
  * `AdminStepUpState`, or `null` when absent, stale, or for an operation-class action.
@@ -61,9 +60,7 @@ export function freshUtsSessionStepUpState(
   const verifiedMs = utsPasskeyVerifiedAt.getTime();
   if (!Number.isFinite(verifiedMs)) return null;
   const policy = stepUpPolicyFor(actionClass);
-  const nowMs = now.getTime();
-  if (verifiedMs > nowMs + UTS_PASSKEY_CLOCK_SKEW_MS) return null;
-  if (nowMs - verifiedMs > policy.maxAgeMs) return null;
+  if (!isFreshPasskeyAuthTimeMs(verifiedMs, policy.maxAgeMs, now.getTime())) return null;
   return {
     status: 'fresh',
     method: 'webauthn_uv',
@@ -167,6 +164,8 @@ type StepUpRefusalParams = {
   actionClass: PrivilegedActionClass;
   /** The operation a retry must name, when the refusal can name one. */
   operation: StepUpOperation | null;
+  /** The measured step-up state when an evaluation produced the refusal. */
+  state?: AdminStepUpState | null;
 };
 
 /**
@@ -184,6 +183,7 @@ export function stepUpRequirement(params: StepUpRefusalParams): StepUpRequiredEr
       params.operation && isOperationStepUpClass(params.actionClass)
         ? refusalBinding(params.actionClass, params.operation)
         : null,
+    state: params.state ?? null,
   });
 }
 
@@ -276,6 +276,7 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
       code: stepUpErrorCodeForState(state),
       actionClass: params.actionClass,
       operation,
+      state,
       message: 'MFA is required for this action',
     });
   }

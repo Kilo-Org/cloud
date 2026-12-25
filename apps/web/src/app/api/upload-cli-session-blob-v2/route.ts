@@ -64,7 +64,6 @@ function isNonInteractiveCredential(authenticated: AuthenticatedRequest): boolea
     authenticated.botId !== undefined ||
     authenticated.cloudAgentAuthority !== undefined ||
     authenticated.internalApiUse === true ||
-    authenticated.credential === 'delegated_workload' ||
     authenticated.credential === 'service_assertion'
   );
 }
@@ -160,47 +159,41 @@ export async function POST(request: NextRequest) {
 
   const blobKey = getBlobKey(session_id, 'sessions', blob_type);
 
-  const result = await db.transaction(async tx => {
-    const [updatedSession] = await tx
-      .update(cliSessions)
-      .set({ [`${blob_type}_blob_url`]: blobKey })
-      .where(
-        and(
-          eq(cliSessions.session_id, session_id),
-          eq(cliSessions.kilo_user_id, user.id),
-          organizationId === null
-            ? isNull(cliSessions.organization_id)
-            : and(
-                eq(cliSessions.organization_id, organizationId),
-                activeOrganizationAccessSql(cliSessions.organization_id, user.id)
-              )
-        )
+  const { signedUrl } = await generateSignedUploadUrl(
+    session_id,
+    user.id,
+    'sessions',
+    blob_type,
+    content_length
+  );
+
+  const [updatedSession] = await db
+    .update(cliSessions)
+    .set({ [`${blob_type}_blob_url`]: blobKey })
+    .where(
+      and(
+        eq(cliSessions.session_id, session_id),
+        eq(cliSessions.kilo_user_id, user.id),
+        organizationId === null
+          ? isNull(cliSessions.organization_id)
+          : and(
+              eq(cliSessions.organization_id, organizationId),
+              activeOrganizationAccessSql(cliSessions.organization_id, user.id)
+            )
       )
-      .returning({
-        session_id: cliSessions.session_id,
-        updated_at: cliSessions.updated_at,
-      });
+    )
+    .returning({
+      session_id: cliSessions.session_id,
+      updated_at: cliSessions.updated_at,
+    });
 
-    if (!updatedSession) return null;
-
-    const { signedUrl } = await generateSignedUploadUrl(
-      session_id,
-      user.id,
-      'sessions',
-      blob_type,
-      content_length
-    );
-
-    return { updatedSession, signedUrl };
-  });
-
-  if (!result) {
+  if (!updatedSession) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
   return NextResponse.json({
-    signed_url: result.signedUrl,
-    session_id: result.updatedSession.session_id,
-    updated_at: result.updatedSession.updated_at,
+    signed_url: signedUrl,
+    session_id: updatedSession.session_id,
+    updated_at: updatedSession.updated_at,
   });
 }

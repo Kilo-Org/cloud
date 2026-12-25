@@ -28,6 +28,8 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
     mockRepoBindingsOptions = options;
     return mockRepoBindingsResult;
   },
+  useProfileMetadata: () => mockProfilesResult,
+  useCombinedProfileMetadata: () => mockCombinedResult,
   useProfiles: () => mockProfilesResult,
   useCombinedProfiles: () => mockCombinedResult,
   useProfile: (profileId: string) => {

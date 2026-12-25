@@ -115,6 +115,18 @@ export const AdminAttributionsQueryParams = z.object({
   branch: z.string().min(1).optional(),
 });
 
+export type AdminDebugDataCursor = z.infer<typeof AdminDebugDataCursor>;
+export const AdminDebugDataCursor = z.object({
+  created_at: z.string().min(1),
+  id: z.number().int(),
+});
+
+export type AdminDebugDataQueryParams = z.infer<typeof AdminDebugDataQueryParams>;
+export const AdminDebugDataQueryParams = AdminAttributionsQueryParams.extend({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  cursor: AdminDebugDataCursor.optional(),
+});
+
 export type AttributionEventResponse = z.infer<typeof AttributionEventResponse>;
 export const AttributionEventResponse = z.object({
   id: z.number(),

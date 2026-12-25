@@ -1,11 +1,18 @@
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
-import { type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  createIdentityStoreSession,
+  type IdentityStore,
+  identityStoreForSession,
+  SHARED_OPERATION_DEADLINE_MS,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import { accounts, signInMethods } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { fetchIssuerJwksWithStatus } from '../oidc-exchange/ssrf-jwks';
-import { subjectDeps } from '../subjects/deps';
-import type { OperationRow } from '../subjects/store';
+import { subjectDeps, subjectSsoAuthority } from '../subjects/deps';
+import { identityStoreSubjects } from '../subjects/store';
 import type { Window } from '../windows';
 import type { SsfTransmitter } from './config';
 import type { SsfDeps, SubjectLookup } from './receiver';
@@ -22,9 +29,13 @@ const refusals = new Map<string, Window>();
  * can carry no verified email; such a method matches the account's primary email instead, which
  * stays inside the transmitter's own connection because the method must still belong to it.
  */
-export function lookupSsfAccounts(connectionString: string, context: WaitUntil) {
-  return (transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]> =>
-    withIdentityStore(connectionString, context, store =>
+export function lookupSsfAccounts(
+  connectionString: string,
+  context: WaitUntil,
+  sharedStore?: IdentityStore
+) {
+  return (transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]> => {
+    const lookUp = (store: IdentityStore) =>
       store.drizzle(async db => {
         const m = signInMethods;
         const provider = eq(m.provider, transmitter.provider);
@@ -75,8 +86,11 @@ export function lookupSsfAccounts(connectionString: string, context: WaitUntil) 
               )
           );
         return rows.map(row => row.id).sort((left, right) => left.localeCompare(right));
-      })
-    );
+      });
+    return sharedStore === undefined
+      ? withIdentityStore(connectionString, context, lookUp)
+      : lookUp(sharedStore);
+  };
 }
 
 /** The receiver over this environment's issuer, key fetch, and identity store. */
@@ -88,25 +102,36 @@ export function ssfDeps(
 ): SsfDeps {
   const binding = identityStoreBinding(env);
   const subjects = subjectDeps(env, context, config);
+  if (binding.kind === 'unprovisioned' || subjects === null) {
+    return {
+      environment: config.environment,
+      audience: config.endpoints.issuer,
+      transmitters,
+      jwks: (issuer, forceRefresh) =>
+        fetchIssuerJwksWithStatus(issuer, { forceRefresh, metadata: 'ssf-configuration' }),
+      store: null,
+      refusals,
+    };
+  }
+  const session = createIdentityStoreSession(binding.connectionString, context, {
+    operationDeadlineMillis: SHARED_OPERATION_DEADLINE_MS,
+  });
+  const sharedStore = identityStoreForSession(session);
+  const subjectStore = identityStoreSubjects(sharedStore, undefined, undefined, true, {
+    sso: subjectSsoAuthority(env, config, context),
+  });
   return {
     environment: config.environment,
     audience: config.endpoints.issuer,
     transmitters,
     jwks: (issuer, forceRefresh) =>
       fetchIssuerJwksWithStatus(issuer, { forceRefresh, metadata: 'ssf-configuration' }),
-    store:
-      binding.kind === 'unprovisioned' || subjects === null
-        ? null
-        : {
-            accounts: lookupSsfAccounts(binding.connectionString, context),
-            applyOperations: inputs =>
-              subjects.subjects(async store => {
-                const rows: OperationRow[] = [];
-                for (const input of inputs) rows.push(await store.applyOperation(input));
-                return rows;
-              }),
-            publish: subjects.publish,
-          },
+    store: {
+      accounts: lookupSsfAccounts(binding.connectionString, context, sharedStore),
+      applyOperations: inputs => subjectStore.applyOperations(inputs),
+      scope: work => session.scope(work),
+      publish: subjects.publish,
+    },
     refusals,
   };
 }

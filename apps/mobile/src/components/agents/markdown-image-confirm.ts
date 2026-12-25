@@ -1,4 +1,5 @@
 import { Alert } from 'react-native';
+import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import {
@@ -85,11 +86,9 @@ export function isMarkdownImageLoadAllowed(uri: string): boolean {
 export function requestMarkdownImageTrust(uri: string): void {
   const host = formatTrustedImageHost(uri);
   if (host === null) {
-    // A URL that parses to no hostname has no host to name in the dialog and
-    // nothing to add to the trusted list. Fall back to the per-URI one-time
-    // confirmation so an otherwise-valid HTTPS image stays loadable instead of
-    // stranding the Load control.
-    confirmMarkdownImage(uri);
+    // A URL that parses to no hostname has no host to name in the dialog, so the
+    // person cannot be asked about it, and an image never loads without asking.
+    toast.error(i18n.t('agentChat.markdownLink.invalidLink'));
     return;
   }
   Alert.alert(

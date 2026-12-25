@@ -107,6 +107,26 @@ describe('writing a remote MCP server OAuth state', () => {
     expect(setItemAsync).not.toHaveBeenCalled();
   });
 
+  it('drops a write once sign-out starts before the auth epoch changes', async () => {
+    const answer = heldDiskRead(null);
+    const { store, epoch } = await fresh();
+    const write = store.writeRemoteMcpOAuth(
+      { ...SERVER, epoch: epoch.currentAuthEpoch() },
+      { tokens: TOKENS }
+    );
+    const signOut = await import('@/lib/auth/sign-out-state');
+    signOut.setSignOutActive(true);
+    try {
+      answer();
+      await write;
+
+      expect(await store.readRemoteMcpOAuth(SERVER.id, SERVER.url)).toBeUndefined();
+      expect(setItemAsync).not.toHaveBeenCalled();
+    } finally {
+      signOut.setSignOutActive(false);
+    }
+  });
+
   it('drops a write made for the account before a sign-out', async () => {
     const { store, epoch } = await fresh();
     heldDiskRead(null)();

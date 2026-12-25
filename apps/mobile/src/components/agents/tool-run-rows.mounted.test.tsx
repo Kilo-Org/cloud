@@ -1,5 +1,5 @@
 /* eslint-disable typescript-eslint/no-deprecated -- react-test-renderer is the DOM-free renderer used to mount React/RN trees under vitest (same pattern as src/test/renderer.tsx) */
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
@@ -8,13 +8,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 
 import { findHost, textWithContent } from './fixed-part-row.mounted.test-helpers';
+import type * as SessionToolRun from './session-tool-run';
 import { CondensedToolRunRow } from './tool-run-rows';
 
-const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
+const { requestMock, readMock, writeMock, buildToolRunRowsSpy } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
+  buildToolRunRowsSpy: vi.fn(),
 }));
+
+vi.mock('./session-tool-run', async importOriginal => {
+  const actual = await importOriginal<typeof SessionToolRun>();
+  return {
+    ...actual,
+    buildToolRunRows: (parts: readonly ToolPart[], language?: string) => {
+      buildToolRunRowsSpy();
+      return actual.buildToolRunRows(parts, language);
+    },
+  };
+});
 
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
   requestToolSummaryTranslations: requestMock,
@@ -24,7 +37,7 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => 
 // hydration settles before the batch window closes.
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
@@ -252,5 +265,40 @@ describe('CondensedToolRunRow label', () => {
     expect(textWithContent(renderer.root, '2 items; Read plan')).toHaveLength(1);
     expect(requestMock).not.toHaveBeenCalled();
     renderer.unmount();
+  });
+});
+
+describe('CondensedToolRunRow memoization', () => {
+  it('skips rebuilding rows on re-renders with the same parts and language', async () => {
+    const parts = runOf('memo.ts');
+    buildToolRunRowsSpy.mockClear();
+    const renderer = renderCondensed(parts);
+    expect(buildToolRunRowsSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.update(createElement(CondensedToolRunRow, { parts }));
+    });
+    expect(buildToolRunRowsSpy).toHaveBeenCalledTimes(1);
+
+    const newPartsArray = [...parts];
+    act(() => {
+      renderer.update(createElement(CondensedToolRunRow, { parts: newPartsArray }));
+    });
+    expect(buildToolRunRowsSpy).toHaveBeenCalledTimes(2);
+
+    try {
+      await act(async () => {
+        await i18n.changeLanguage('fr');
+      });
+      act(() => {
+        renderer.update(createElement(CondensedToolRunRow, { parts: newPartsArray }));
+      });
+      expect(buildToolRunRowsSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      renderer.unmount();
+    }
   });
 });

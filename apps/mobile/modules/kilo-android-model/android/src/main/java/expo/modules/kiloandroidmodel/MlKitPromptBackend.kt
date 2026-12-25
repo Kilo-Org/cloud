@@ -76,14 +76,22 @@ internal class MlKitPromptBackend : PromptBackend {
     }
     var completed = false
     var total = 0L
+    var lastPercent = NO_PROGRESS
     model.download().collect { status ->
       currentCoroutineContext().ensureActive()
       when (status) {
         is DownloadStatus.DownloadStarted -> {
           total = status.bytesToDownload
+          lastPercent = displayedPercent(0L, total)
           emit(progress(0L, total))
         }
-        is DownloadStatus.DownloadProgress -> emit(progress(status.totalBytesDownloaded, total))
+        is DownloadStatus.DownloadProgress -> {
+          val percent = displayedPercent(status.totalBytesDownloaded, total)
+          if (percent != lastPercent) {
+            lastPercent = percent
+            emit(progress(status.totalBytesDownloaded, total))
+          }
+        }
         DownloadStatus.DownloadCompleted -> {
           completed = true
           emit(mapOf("status" to "available"))
@@ -195,6 +203,13 @@ internal class MlKitPromptBackend : PromptBackend {
     }.build()
   }
 
+  private fun displayedPercent(downloaded: Long, total: Long): Int =
+    if (total <= 0) {
+      NO_PROGRESS
+    } else {
+      (downloaded.coerceIn(0L, total) * 100 / total).toInt().coerceIn(0, 100)
+    }
+
   private fun progress(downloaded: Long, total: Long): Map<String, Any> =
     if (total > 0) {
       mapOf("status" to "downloading", "bytesDownloaded" to downloaded, "bytesToDownload" to total)
@@ -240,5 +255,7 @@ internal class MlKitPromptBackend : PromptBackend {
     // beta2 GenerateContentRequest.Builder takes at most one ImagePart. Multiple
     // images in one request need beta3 (release notes, July 14, 2026).
     private const val MAX_IMAGES = 1
+    // Sentinel for indeterminate progress; real displayed percentages are 0..100.
+    private const val NO_PROGRESS = -1
   }
 }

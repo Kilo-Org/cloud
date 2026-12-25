@@ -4,9 +4,10 @@ import {
   type SshBackup,
   type SshBackupCollection,
 } from './backup-payload';
-import { type SshDatabase } from './database';
+import { requireAccountId, type SshDatabase } from './database';
 import { createForward } from './forwards';
 import { createHost, updateHost } from './hosts';
+import { jumpChainsEnd } from './import-limits';
 import { createKey } from './keys';
 import { trustHostKey } from './known-hosts';
 import { createSnippet } from './snippets';
@@ -107,35 +108,32 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
     }),
   };
   const incomingById = new Map(incoming.hosts.map(host => [host.id, host]));
-  const addedByIdentity = new Map(additions.hosts.map(host => [hostIdentity(host), host]));
-  const keptIdentities = new Set(existing.hosts.map(host => hostIdentity(host)));
+  // The chain runs through identities, because two rows with one identity become
+  // one stored host. A host already on this device is named by its id, and its own
+  // jumps count toward the depth.
+  const keptIds = new Map(existing.hosts.map(host => [hostIdentity(host), host.id]));
+  const jumps = new Map(existing.hosts.map(host => [host.id, host.jumpHostId]));
+  const added = additions.hosts.map(host => hostIdentity(host));
   for (const host of additions.hosts) {
-    const seen = new Set([hostIdentity(host)]);
-    let current = host;
-    while (current.jumpHostId !== null) {
-      const next = incomingById.get(current.jumpHostId);
+    if (host.jumpHostId === null) {
+      jumps.set(hostIdentity(host), null);
+    } else {
+      const next = incomingById.get(host.jumpHostId);
       if (next === undefined) {
         throw new InvalidSshExportError();
       }
       const nextIdentity = hostIdentity(next);
-      if (keptIdentities.has(nextIdentity)) {
-        break;
-      }
-      if (seen.has(nextIdentity)) {
-        throw new InvalidSshExportError();
-      }
-      seen.add(nextIdentity);
-      const added = addedByIdentity.get(nextIdentity);
-      if (added === undefined) {
-        throw new InvalidSshExportError();
-      }
-      current = added;
+      jumps.set(hostIdentity(host), keptIds.get(nextIdentity) ?? nextIdentity);
     }
+  }
+  if (!jumpChainsEnd(jumps, added)) {
+    throw new InvalidSshExportError();
   }
   return { incoming, additions, conflicts };
 }
 
 export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupPlan {
+  const accountId = requireAccountId(db);
   const existing = readSshBackup(db);
   const plan = planSshBackupMerge(incoming, existing);
   db.withTransactionSync(() => {
@@ -168,9 +166,10 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
           jumpHostId: requiredId(hostIds, host.jumpHostId),
         });
       }
-      db.runSync('update ssh_hosts set updated_at = ? where id = ?', [
+      db.runSync('update ssh_hosts set updated_at = ? where id = ? and account_id = ?', [
         host.updatedAt,
         requiredId(hostIds, host.id),
+        accountId,
       ]);
     }
     for (const host of plan.additions.knownHosts) {
@@ -185,9 +184,10 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
         },
         snippet.createdAt
       );
-      db.runSync('update ssh_snippets set updated_at = ? where id = ?', [
+      db.runSync('update ssh_snippets set updated_at = ? where id = ? and account_id = ?', [
         snippet.updatedAt,
         created.id,
+        accountId,
       ]);
     }
     for (const forward of plan.additions.forwards) {

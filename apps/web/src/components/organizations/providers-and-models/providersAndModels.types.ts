@@ -69,7 +69,10 @@ export type ProviderModelRow = OfferingPricing & {
   kiloByokOnly: boolean;
   openRouterRequired: boolean;
   inferenceRegions: OrganizationDataRegion[];
+  /** The base model ID, which policy applies to. Rows for variants of one model share it. */
   modelId: string;
+  /** The exact ID the offering is served as, such as `vendor/model:free`. */
+  variantId: string;
   modelName: string;
   preferredIndex: number | undefined;
   noTraining: boolean;

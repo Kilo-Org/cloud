@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'vitest';
 import {
+  combinedProfileMetadataResultSchema,
   combinedProfilesResultSchema,
   profileAgentResponseSchema,
   profileMcpServerResponseSchema,
+  profileMetadataSchema,
+  profileMetadataWithOwnerSchema,
   profileResponseSchema,
   profileResponseWithOwnerSchema,
   profileSummarySchema,
@@ -27,6 +30,15 @@ const summary = {
   agentCount: 5,
   kiloCommandCount: 6,
   instructionCount: 7,
+};
+
+const metadata = {
+  id: ID,
+  name: 'Default',
+  description: null,
+  isDefault: false,
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
 };
 
 const profile = {
@@ -191,6 +203,51 @@ describe('profileAgentResponseSchema', () => {
       options: { entries: Array.from({ length: 3_000 }, () => null) },
     };
     expect(profileAgentResponseSchema.safeParse({ ...base, config }).success).toBe(true);
+  });
+});
+
+describe('profileMetadataSchema', () => {
+  test('accepts metadata without collection counts', () => {
+    expect(profileMetadataSchema.parse(metadata)).toEqual(metadata);
+  });
+
+  test('strips collection counts from metadata-shaped input', () => {
+    expect(profileMetadataSchema.parse(summary)).toEqual(metadata);
+  });
+
+  test('requires owner type on metadata with owner', () => {
+    expect(profileMetadataWithOwnerSchema.parse({ ...metadata, ownerType: 'user' })).toEqual({
+      ...metadata,
+      ownerType: 'user',
+    });
+    expect(profileMetadataWithOwnerSchema.safeParse(metadata).success).toBe(false);
+  });
+});
+
+describe('combinedProfileMetadataResultSchema', () => {
+  test('groups org and personal metadata with a nullable effective default', () => {
+    const withOwner = { ...metadata, ownerType: 'organization' as const };
+    expect(
+      combinedProfileMetadataResultSchema.parse({
+        orgProfiles: [withOwner],
+        personalProfiles: [],
+        effectiveDefaultId: null,
+      })
+    ).toEqual({
+      orgProfiles: [withOwner],
+      personalProfiles: [],
+      effectiveDefaultId: null,
+    });
+  });
+
+  test('requires owner types on each profile', () => {
+    expect(
+      combinedProfileMetadataResultSchema.safeParse({
+        orgProfiles: [metadata],
+        personalProfiles: [],
+        effectiveDefaultId: null,
+      }).success
+    ).toBe(false);
   });
 });
 

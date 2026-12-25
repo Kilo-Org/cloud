@@ -4,13 +4,21 @@ import { View } from 'react-native';
 import { i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 
 type Props = {
   children: ReactNode;
+  /**
+   * Resets the error state when this value changes. Recycled list cells can
+   * reuse the boundary instance for a different item, so a recovered cell must
+   * clear a previous item's failure instead of staying on the fallback tile.
+   */
+  resetKey?: unknown;
 };
 
 type State = {
   hasError: boolean;
+  resetKey: unknown;
 };
 
 /**
@@ -19,9 +27,6 @@ type State = {
  */
 const MAX_COMPONENT_STACK_LENGTH = 2000;
 
-/** Fallback fingerprint part for a throw that carries no name or message. */
-const UNKNOWN_FINGERPRINT_PART = 'unknown';
-
 function truncateComponentStack(componentStack: string): string {
   if (componentStack.length <= MAX_COMPONENT_STACK_LENGTH) {
     return componentStack;
@@ -29,35 +34,23 @@ function truncateComponentStack(componentStack: string): string {
   return `${componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH)}…`;
 }
 
-/**
- * Fingerprint parts for whatever the child threw. React hands
- * `componentDidCatch` the raw thrown value, which is not necessarily an
- * `Error`: `error.name` throws on a `null` throw (dropping the event entirely)
- * and reads `undefined` on a string one (an unusable fingerprint). A non-Error
- * throw groups under one stable signature; the raw value still rides on the
- * event.
- */
-function fingerprintName(error: unknown): string {
-  if (error instanceof Error && error.name.length > 0) {
-    return error.name;
-  }
-  return UNKNOWN_FINGERPRINT_PART;
-}
-
-function fingerprintMessage(error: unknown): string {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message;
-  }
-  return UNKNOWN_FINGERPRINT_PART;
-}
-
 export class MessageErrorBoundary extends Component<Props, State> {
   constructor(props: Props) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, resetKey: props.resetKey };
   }
 
-  static getDerivedStateFromError(): State {
+  static getDerivedStateFromProps(
+    nextProps: Readonly<{ resetKey?: unknown }>,
+    state: State
+  ): Partial<State> | null {
+    if (nextProps.resetKey === state.resetKey) {
+      return null;
+    }
+    return { hasError: false, resetKey: nextProps.resetKey };
+  }
+
+  static getDerivedStateFromError(): Partial<State> {
     return { hasError: true };
   }
 
@@ -80,12 +73,7 @@ export class MessageErrorBoundary extends Component<Props, State> {
         ...(componentStack.length > 0
           ? { extra: { componentStack: truncateComponentStack(componentStack) } }
           : {}),
-        fingerprint: [
-          'agent-message-render',
-          'render_part',
-          fingerprintName(error),
-          fingerprintMessage(error),
-        ],
+        fingerprint: ['agent-message-render', 'render_part', ...errorFingerprintParts(error)],
       });
     } catch {
       // Telemetry must never throw into the render path.

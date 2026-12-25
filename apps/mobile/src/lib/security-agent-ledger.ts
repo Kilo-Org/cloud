@@ -169,6 +169,10 @@ const SECURITY_SYNC_PRECONDITION_COPY_KEYS = {
   noRepositories: 'securityAgent.mutations.syncNoRepositories',
   integrationInactive: 'securityAgent.mutations.syncIntegrationInactive',
   missingPermission: 'securityAgent.mutations.syncMissingPermission',
+  // A repository outside the GitHub integration reuses the existing
+  // repository-access sentence instead of adding a key that every catalog
+  // would have to translate for one code.
+  repositoryNotFound: 'securityAgent.commandFailure.repositoryUnavailable',
 } as const satisfies Record<SecuritySyncPrecondition, string>;
 
 /**

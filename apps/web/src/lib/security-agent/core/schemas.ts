@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { SECURITY_FINDING_ANALYSIS_STATUSES } from './types';
 import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
 import {
   OUTCOME_FILTERS,
@@ -135,13 +136,17 @@ export const GetFindingInputSchema = z.object({
   id: z.string().uuid(),
 });
 
+export const GetFindingStatusesInputSchema = z.object({
+  findingIds: z.array(z.string().uuid()).min(1).max(50),
+});
+
 export const SetEnabledInputSchema = z.object({
   isEnabled: z.boolean(),
   repositorySelectionMode: RepositorySelectionModeSchema.optional(),
   selectedRepositoryIds: z.array(z.number().int()).optional(),
 });
 
-export const AnalysisStatusSchema = z.enum(['pending', 'running', 'completed', 'failed']);
+export const AnalysisStatusSchema = z.enum(SECURITY_FINDING_ANALYSIS_STATUSES);
 
 export const AnalysisResponseSchema = SecurityFindingAnalysisSchema;
 
@@ -203,6 +208,7 @@ export type ListFindingsInput = z.infer<typeof ListFindingsInputSchema>;
 export type TriggerSyncInput = z.infer<typeof TriggerSyncInputSchema>;
 export type DismissFindingInput = z.infer<typeof DismissFindingInputSchema>;
 export type GetFindingInput = z.infer<typeof GetFindingInputSchema>;
+export type GetFindingStatusesInput = z.infer<typeof GetFindingStatusesInputSchema>;
 export type SetEnabledInput = z.infer<typeof SetEnabledInputSchema>;
 export type AnalysisResponse = z.infer<typeof AnalysisResponseSchema>;
 export type AnalysisResponseLegacy = z.infer<typeof AnalysisResponseLegacySchema>;

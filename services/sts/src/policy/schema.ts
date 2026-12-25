@@ -2204,12 +2204,14 @@ function cloudflareDeployProblems(
     }
   }
   const stsZoneId = pins.namedZones[CLOUDFLARE_STS_ZONE];
-  if (entry.zones.length > 0 && stsZoneId === undefined) {
-    problems.push(
-      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no ${CLOUDFLARE_STS_ZONE} zone; cannot enforce its reservation`
-    );
-  }
   const planOnlyZoneId = pins.namedZones[CLOUDFLARE_PLAN_ONLY_ZONE];
+  for (const name of [CLOUDFLARE_STS_ZONE, CLOUDFLARE_PLAN_ONLY_ZONE]) {
+    if (entry.zones.length > 0 && pins.namedZones[name] === undefined) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no ${name} zone; cannot enforce its reservation`
+      );
+    }
+  }
   for (const zone of entry.zones) {
     if (zone === planOnlyZoneId && !infraPlan) {
       problems.push(

@@ -5,7 +5,7 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 // vitest'd in node env (same reasoning as save-chain.ts). The two auth modules
 // it reads are dependency-free for the same reason.
 
-/** How long an idle key stays valid before it is swept. */
+/** How long an idle key is kept before a later write sweeps it. */
 export const MUTATION_GENERATION_TTL_MS = 10 * 60 * 1000;
 /** The most keys kept before the least recently written entry is evicted. */
 export const MUTATION_GENERATION_MAX_ENTRIES = 256;
@@ -76,16 +76,17 @@ export function nextMutationGeneration(key: string): number {
  * every account on the device, so a rollback that settles after a sign-out or an
  * account switch would write the previous account's snapshot into the next
  * account's cache.
+ *
+ * Validity is not time-based: an in-flight mutation can outlive the TTL while
+ * it is backgrounded or stalled, and its rollback must still own the key. TTL
+ * only bounds map retention, swept by a later write.
  */
 function isLatestGenerationForCurrentAccount(key: string, generation: number): boolean {
   const latest = generations.get(key);
   if (latest === undefined || latest.generation !== generation) {
     return false;
   }
-  if (!isCurrentAuthEpoch(latest.epoch)) {
-    return false;
-  }
-  return Date.now() - latest.writtenAt < MUTATION_GENERATION_TTL_MS;
+  return isCurrentAuthEpoch(latest.epoch);
 }
 
 export function isLatestMutationGeneration(key: string, generation: number): boolean {

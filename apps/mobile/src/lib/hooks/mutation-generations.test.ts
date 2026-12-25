@@ -62,7 +62,7 @@ describe('mutation-generations', () => {
     expect(isLatestMutationGeneration('sign-out', generation)).toBe(false);
   });
 
-  it('expires a generation after the TTL and advances the counter on the next write', () => {
+  it('keeps an in-flight generation valid past the TTL and sweeps it on a later write', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const generation = nextMutationGeneration('ttl-key');
@@ -70,6 +70,9 @@ describe('mutation-generations', () => {
     expect(isLatestMutationGeneration('ttl-key', generation)).toBe(true);
 
     vi.advanceTimersByTime(2);
+    expect(isLatestMutationGeneration('ttl-key', generation)).toBe(true);
+
+    nextMutationGeneration('sweeper');
     expect(isLatestMutationGeneration('ttl-key', generation)).toBe(false);
     const renewed = nextMutationGeneration('ttl-key');
     expect(renewed).toBeGreaterThan(generation);

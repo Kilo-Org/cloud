@@ -15,6 +15,7 @@ import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import { requestContext } from '../request-context';
 import { readSessionIngestSecret } from '../secrets';
 import { readInterruptFence } from '../services/live-roster';
+import { describeDbFailure } from '../util/db-failure';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';
@@ -35,6 +36,22 @@ const interruptRequestSchema = z.strictObject({
 });
 
 type InterruptContext = Context<{ Bindings: Env; Variables: KiloJwtAuthVariables }>;
+
+type InterruptFailureStage =
+  | 'resolve_selection'
+  | 'read_signing_secret'
+  | 'mint_ticket'
+  | 'resolve_ticket'
+  | 'consume_ticket'
+  | 'dispatch_interrupt';
+
+function reportInterruptFailure(stage: InterruptFailureStage, error: unknown): void {
+  console.error({
+    event: 'tenant_interrupt_unavailable',
+    stage,
+    ...describeDbFailure(error),
+  });
+}
 
 async function resolveInterruptSelection(c: InterruptContext, selection: RosterSelection) {
   const session = c.get('utsSession');
@@ -82,15 +99,18 @@ tenantInterruptApi.post(ticketPath, interruptBodyLimit, async c => {
     return c.json({ error: 'Unauthorized' }, 403);
   }
   const userId = c.get('user_id');
+  let stage: InterruptFailureStage = 'resolve_selection';
   try {
     const resolved = await resolveInterruptSelection(c, selection);
     if (!resolved) return c.json({ error: 'Roster selection is stale' }, 409);
+    stage = 'read_signing_secret';
     const signingSecret = await readSessionIngestSecret(
       c.env,
       'NEXTAUTH_SECRET',
       requestContext(c)
     );
     if (signingSecret === '') throw new Error('NEXTAUTH_SECRET is not configured');
+    stage = 'mint_ticket';
     const { ticket, secret, getStub } = await createConnectionTicket(
       c.env.CONNECTION_TICKET_DO,
       signingSecret,
@@ -103,7 +123,8 @@ tenantInterruptApi.post(ticketPath, interruptBodyLimit, async c => {
       target: { ...selection, instanceId: resolved.instanceId },
     });
     return c.json({ ticket }, 201);
-  } catch {
+  } catch (error) {
+    reportInterruptFailure(stage, error);
     return c.json({ error: 'Roster unavailable' }, 503);
   }
 });
@@ -125,11 +146,13 @@ tenantInterruptApi.post(dispatchPath, interruptBodyLimit, async c => {
     return c.json({ error: 'Unauthorized' }, 403);
   }
   const userId = c.get('user_id');
+  let stage: InterruptFailureStage = 'resolve_selection';
   try {
     if (selectionParsed.success) {
       const selection = selectionParsed.data;
       const resolved = await resolveInterruptSelection(c, selection);
       if (!resolved) return c.json({ error: 'Roster selection is stale' }, 409);
+      stage = 'dispatch_interrupt';
       const result = await resolved.connection.dispatchInterrupt({
         expiresAt: resolved.expiresAt,
         grant: { ...session, sub: userId, organizationId: selection.organizationId },
@@ -143,17 +166,20 @@ tenantInterruptApi.post(dispatchPath, interruptBodyLimit, async c => {
     if (!ticketParts || ticketParts.expiresAt <= Date.now()) {
       return c.json({ error: 'Invalid or expired interrupt ticket' }, 403);
     }
+    stage = 'read_signing_secret';
     const signingSecret = await readSessionIngestSecret(
       c.env,
       'NEXTAUTH_SECRET',
       requestContext(c)
     );
     if (signingSecret === '') throw new Error('NEXTAUTH_SECRET is not configured');
+    stage = 'resolve_ticket';
     const resolved = await resolveConnectionTicket(
       c.env.CONNECTION_TICKET_DO,
       parsed.data.ticket,
       signingSecret
     );
+    stage = 'consume_ticket';
     const ticket = resolved ? await resolved.stub.consumeInterrupt(resolved.secret) : null;
     if (
       !ticket ||
@@ -163,13 +189,15 @@ tenantInterruptApi.post(dispatchPath, interruptBodyLimit, async c => {
     ) {
       return c.json({ error: 'Invalid or expired interrupt ticket' }, 403);
     }
+    stage = 'dispatch_interrupt';
     const result = await getTenantConnection(
       c.env,
       ticket.grant.sub,
       ticket.target.organizationId
     ).dispatchInterrupt(ticket);
     return respondToDispatch(c, result);
-  } catch {
+  } catch (error) {
+    reportInterruptFailure(stage, error);
     return c.json({ error: 'Roster unavailable' }, 503);
   }
 });

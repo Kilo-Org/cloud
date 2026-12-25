@@ -494,10 +494,12 @@ REVOKE ALL ON TABLE kilo_mig_lease.lease_role FROM PUBLIC;
 -- the default PUBLIC EXECUTE grant (a function may be created after the last setup run). TEMP is
 -- revoked from PUBLIC and `kilo_lease_issuer` so lease helpers cannot create temp objects that
 -- shadow catalog names or be reassigned to `migration_role`; the owner role and operator logins
--- receive explicit TEMP grants instead.
+-- receive explicit TEMP grants instead. Tracked operator logins are granted again on setup rerun
+-- so leases issued before this grant keep their temporary-object access.
 DO $$
 DECLARE
   fn record;
+  lease record;
   mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
 BEGIN
   EXECUTE 'REVOKE ALL ON SCHEMA drizzle FROM PUBLIC';
@@ -508,6 +510,17 @@ BEGIN
     pg_catalog.current_database());
   EXECUTE pg_catalog.format('GRANT TEMP ON DATABASE %I TO %I',
     pg_catalog.current_database(), mig_role);
+
+  FOR lease IN
+    SELECT r.rolname
+    FROM kilo_mig_lease.lease_role l
+    JOIN pg_catalog.pg_roles r ON r.oid = l.role
+    WHERE l.target IN ('app-readonly', 'app-dml')
+    ORDER BY r.rolname
+  LOOP
+    EXECUTE pg_catalog.format('GRANT TEMP ON DATABASE %I TO %I',
+      pg_catalog.current_database(), lease.rolname);
+  END LOOP;
 
   FOR fn IN
     SELECT p.oid::regprocedure AS sig
@@ -1189,6 +1202,10 @@ BEGIN
             SELECT t.typowner, n.nspname
             FROM pg_catalog.pg_type t
             JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+            UNION ALL
+            SELECT st.stxowner, n.nspname
+            FROM pg_catalog.pg_statistic_ext st
+            JOIN pg_catalog.pg_namespace n ON n.oid = st.stxnamespace
             UNION ALL
             SELECT o.oprowner, n.nspname
             FROM pg_catalog.pg_operator o

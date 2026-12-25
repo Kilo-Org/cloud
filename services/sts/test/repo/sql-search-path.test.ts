@@ -30,6 +30,55 @@ function linesOf(name: string): string[] {
   return readFileSync(join(serviceRoot, 'sql', name), 'utf8').split('\n');
 }
 
+function statementOutsideBodies(sql: string): string {
+  let clauses = '';
+  let index = 0;
+  while (index < sql.length) {
+    const char = sql[index];
+    if (char === ';') break;
+    if (char === '-' && sql[index + 1] === '-') {
+      const newline = sql.indexOf('\n', index);
+      if (newline === -1) break;
+      clauses += '\n';
+      index = newline + 1;
+      continue;
+    }
+    if (char === '/' && sql[index + 1] === '*') {
+      const close = sql.indexOf('*/', index + 2);
+      if (close === -1) break;
+      clauses += ' ';
+      index = close + 2;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      const quote = char;
+      index++;
+      while (index < sql.length) {
+        if (sql[index] === quote && sql[index + 1] === quote) index += 2;
+        else if (sql[index] === quote) {
+          index++;
+          break;
+        } else index++;
+      }
+      clauses += ' ';
+      continue;
+    }
+    if (char === '$') {
+      const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(index))?.[0];
+      if (tag) {
+        const close = sql.indexOf(tag, index + tag.length);
+        if (close === -1) break;
+        clauses += ' ';
+        index = close + tag.length;
+        continue;
+      }
+    }
+    clauses += char;
+    index++;
+  }
+  return clauses;
+}
+
 const PGSODIUM_ALLOWLIST_SCRIPTS = [
   'harden-runtime-db-roles.sql',
   'setup-internal-read-proxy.sql',
@@ -108,25 +157,61 @@ describe('operator SQL search_path pins', () => {
       .find(candidate => candidate.trim() !== '' && !candidate.trim().startsWith('--'));
     expect(beginPin?.trim()).toBe('SET LOCAL search_path = pg_catalog, pg_temp;');
 
-    const helperPins = lines.filter(
-      line => line.includes('LANGUAGE plpgsql') && line.includes('SET search_path = ')
-    );
-    expect(helperPins.length).toBeGreaterThanOrEqual(8);
-    for (const line of helperPins) {
-      expect(line).toContain('SET search_path = pg_catalog, pg_temp AS $$');
+    const sql = lines.join('\n');
+    const definitions = [...sql.matchAll(/^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b/gim)];
+    expect(definitions.length).toBeGreaterThanOrEqual(8);
+    const unpinned: string[] = [];
+    for (const match of definitions) {
+      const start = match.index ?? 0;
+      const clauses = statementOutsideBodies(sql.slice(start));
+      if (!/\bSET\s+search_path\s*=\s*pg_catalog,\s*pg_temp\b/i.test(clauses)) {
+        const lineEnd = sql.indexOf('\n', start);
+        unpinned.push(sql.slice(start, lineEnd === -1 ? undefined : lineEnd));
+      }
     }
+    expect(unpinned).toEqual([]);
   });
 
   it('setup-lease-issuer-app.sql casts regrole operands in pg_auth_members lookups', () => {
     const sql = linesOf('setup-lease-issuer-app.sql').join('\n');
-    const blocks = [...sql.matchAll(/FROM pg_catalog\.pg_auth_members([\s\S]*?)(?:;|\))/g)].map(
-      match => match[1] ?? ''
-    );
+    const marker = 'FROM pg_catalog.pg_auth_members';
+    const blocks: string[] = [];
+    let cursor = 0;
+    while (true) {
+      const start = sql.indexOf(marker, cursor);
+      if (start === -1) break;
+      let depth = 0;
+      let end = sql.length;
+      for (let index = start + marker.length; index < sql.length; index++) {
+        const char = sql[index];
+        if (char === "'") {
+          index++;
+          while (index < sql.length) {
+            if (sql[index] === "'" && sql[index + 1] === "'") index += 2;
+            else if (sql[index] === "'") break;
+            else index++;
+          }
+        } else if (char === '(') {
+          depth++;
+        } else if (char === ')') {
+          if (depth === 0) {
+            end = index;
+            break;
+          }
+          depth--;
+        } else if (char === ';' && depth === 0) {
+          end = index;
+          break;
+        }
+      }
+      blocks.push(sql.slice(start + marker.length, end));
+      cursor = end + 1;
+    }
     expect(blocks.length).toBeGreaterThan(0);
     const offenders: string[] = [];
     for (const block of blocks) {
       for (const comparison of block.matchAll(
-        /\b(?:roleid|member|grantor)\s*=\s*([^\n;)]*?)(?=\s+AND\b|\s*$)/gm
+        /\b(?:roleid|member|grantor)\s*=\s*([^\n;]*?)(?=\s+(?:AND|OR)\b|\s*$)/gim
       )) {
         const operand = comparison[1]?.trim() ?? '';
         if (/::pg_catalog\.oid$/.test(operand) || /^(?:tracked\.role|mig_oid)$/.test(operand)) {
@@ -136,6 +221,57 @@ describe('operator SQL search_path pins', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('setup-lease-issuer-app.sql restores TEMP for tracked operator logins on rerun', () => {
+    const sql = linesOf('setup-lease-issuer-app.sql').join('\n');
+    const revokeAt = sql.indexOf('REVOKE TEMP ON DATABASE %I FROM PUBLIC');
+    expect(revokeAt).toBeGreaterThanOrEqual(0);
+    const blockStart = sql.lastIndexOf('DO $$', revokeAt);
+    const blockEnd = sql.indexOf('$$;', revokeAt);
+    expect(blockStart).toBeGreaterThanOrEqual(0);
+    expect(blockEnd).toBeGreaterThan(revokeAt);
+    const hygiene = sql.slice(blockStart, blockEnd);
+    const operatorLoop = [
+      ...hygiene.matchAll(/FOR\s+(\w+)\s+IN\s+([\s\S]*?)LOOP([\s\S]*?)END LOOP/g),
+    ].find(match => match[2]?.includes('kilo_mig_lease.lease_role'));
+    expect(operatorLoop).toBeDefined();
+    const variable = operatorLoop?.[1] ?? '';
+    const query = operatorLoop?.[2] ?? '';
+    const body = operatorLoop?.[3] ?? '';
+    expect(query).toMatch(/JOIN\s+pg_catalog\.pg_roles\s+\w+\s+ON\s+\w+\.oid\s*=\s*\w+\.role/);
+    expect(query).toMatch(/\btarget\s+IN\s*\(\s*'app-readonly'\s*,\s*'app-dml'\s*\)/);
+    expect(body).toMatch(/EXECUTE\s+pg_catalog\.format\('GRANT TEMP ON DATABASE %I TO %I',/);
+    expect(body).toContain(`${variable}.rolname`);
+  });
+
+  it('setup-lease-issuer-app.sql checks extended statistics ownership before reassigning', () => {
+    const sql = linesOf('setup-lease-issuer-app.sql').join('\n');
+    const guardEnd = sql.indexOf('refusing REASSIGN OWNED');
+    expect(guardEnd).toBeGreaterThanOrEqual(0);
+    const guardStart = sql.lastIndexOf('IF EXISTS (', guardEnd);
+    expect(guardStart).toBeGreaterThanOrEqual(0);
+    const guard = sql.slice(guardStart, guardEnd);
+    expect(guard).toContain('starts_with(owned.nspname');
+    expect(guard).toMatch(/owned\.objowner\s*=\s*\w+\.role/);
+    for (const catalog of [
+      'pg_class',
+      'pg_proc',
+      'pg_type',
+      'pg_statistic_ext',
+      'pg_operator',
+      'pg_opclass',
+      'pg_opfamily',
+      'pg_conversion',
+      'pg_collation',
+      'pg_ts_config',
+      'pg_ts_dict',
+    ]) {
+      expect(guard).toContain(`pg_catalog.${catalog}`);
+    }
+    expect(guard).toMatch(
+      /SELECT\s+st\.stxowner,\s*\w+\.nspname\s+FROM\s+pg_catalog\.pg_statistic_ext\s+st\s+JOIN\s+pg_catalog\.pg_namespace\s+\w+\s+ON\s+\w+\.oid\s*=\s*st\.stxnamespace/
+    );
   });
 
   it.each([

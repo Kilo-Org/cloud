@@ -20,15 +20,19 @@ function containsUnsafeReturnPathCharacter(candidate: string): boolean {
 }
 
 function returnPathHasTraversal(candidate: string): boolean {
-  let decoded: string;
+  let decodedPath: string;
   try {
-    decoded = decodeURIComponent(candidate);
+    // Reject malformed percent-encoding anywhere in the value.
+    decodeURIComponent(candidate);
+    // Split the raw query/fragment delimiters before decoding so percent-encoded
+    // `?`/`#` in the path cannot hide dot segments from the URL normalizer.
+    const rawPath = candidate.split(/[?#]/, 1)[0] ?? '';
+    decodedPath = decodeURIComponent(rawPath);
   } catch {
     // Malformed percent-encoding is rejected by the strict profile.
     return true;
   }
-  const pathOnly = decoded.split('?')[0] ?? '';
-  return pathOnly.split('/').some(segment => segment === '..' || segment === '.');
+  return decodedPath.split('/').some(segment => segment === '..' || segment === '.');
 }
 
 export function validateReturnPath(
@@ -39,7 +43,13 @@ export function validateReturnPath(
 
   if (maxLength !== undefined && candidate.length > maxLength) return null;
   if (!allowFragment && candidate.includes('#')) return null;
-  if (!candidate.startsWith('/') || containsUnsafeReturnPathCharacter(candidate)) return null;
+  if (
+    !candidate.startsWith('/') ||
+    candidate.startsWith('//') ||
+    containsUnsafeReturnPathCharacter(candidate)
+  ) {
+    return null;
+  }
   if (rejectPathTraversal && returnPathHasTraversal(candidate)) return null;
 
   try {

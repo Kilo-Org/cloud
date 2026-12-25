@@ -101,6 +101,18 @@ describe('validateReturnPath', () => {
       expect(strict('/foo?q=%')).toBeNull();
     });
 
+    it('rejects protocol-relative paths targeting the validation origin', () => {
+      expect(strict('//return-path.invalid/foo')).toBeNull();
+      expect(strict('///return-path.invalid/foo')).toBeNull();
+      expect(strict('//RETURN-PATH.INVALID/foo')).toBeNull();
+    });
+
+    it('rejects dot segments hidden behind percent-encoded query delimiters', () => {
+      expect(strict('/foo%3F/../admin')).toBeNull();
+      expect(strict('/foo%23/../admin')).toBeNull();
+      expect(strict('/foo%3F/./admin')).toBeNull();
+    });
+
     it('rejects values longer than 2048 characters', () => {
       expect(strict(`/${'a'.repeat(2048)}`)).toBeNull();
       expect(strict(`/${'a'.repeat(2047)}`)).toBe(`/${'a'.repeat(2047)}`);

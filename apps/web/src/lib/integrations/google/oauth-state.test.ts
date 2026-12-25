@@ -73,6 +73,8 @@ describe('google oauth state', () => {
     expect(isSafeGoogleOAuthReturnTo('/integrations/google/../admin')).toBe(false);
     expect(isSafeGoogleOAuthReturnTo('/integrations/google/%2e%2e/admin')).toBe(false);
     expect(isSafeGoogleOAuthReturnTo('//evil.example/path')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('//return-path.invalid/path')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('/integrations/google%3F/../admin')).toBe(false);
     expect(isSafeGoogleOAuthReturnTo('/integrations/google?q=%')).toBe(false);
 
     const basePayload = {

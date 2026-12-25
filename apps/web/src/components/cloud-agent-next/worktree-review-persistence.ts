@@ -28,6 +28,8 @@ const persistedEditorSchema = z
   })
   .strict();
 
+export const WORKTREE_REVIEW_DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 const persistedDraftSchema = z
   .object({
     version: z.literal(1),
@@ -36,8 +38,11 @@ const persistedDraftSchema = z
     overall: z.string().max(MAX_WORKTREE_REVIEW_COMMENT_LENGTH),
     destinationKiloSessionId: z.string().min(1).max(1_024).nullable(),
     allowOlderCapture: z.boolean(),
+    savedAt: z.number().int().nonnegative().optional(),
   })
   .strict();
+
+type StoredWorktreeReviewDraft = PersistedWorktreeReviewDraft & { savedAt?: number };
 
 const persistenceScopeKeySchema = z.tuple([
   z.string().min(1).max(1_024),
@@ -71,12 +76,15 @@ function normalizeAnchor(anchor: z.infer<typeof worktreeReviewAnchorSchema>): Wo
 
 function normalizeDraft(draft: z.infer<typeof persistedDraftSchema>): PersistedWorktreeReviewDraft {
   return {
-    ...draft,
+    version: draft.version,
     comments: draft.comments.map(comment => ({
       ...comment,
       anchor: normalizeAnchor(comment.anchor),
     })),
     editor: draft.editor ? { ...draft.editor, anchor: normalizeAnchor(draft.editor.anchor) } : null,
+    overall: draft.overall,
+    destinationKiloSessionId: draft.destinationKiloSessionId,
+    allowOlderCapture: draft.allowOlderCapture,
   };
 }
 
@@ -84,6 +92,7 @@ export type WorktreeReviewPersistenceOptions = {
   timeoutMs?: number;
   createDb?: () => MiniDb<PersistedWorktreeReviewDraft>;
   store?: ReturnType<typeof createStore>;
+  now?: () => number;
 };
 
 function createNoopPersistence(): WorktreeReviewPersistence {
@@ -124,6 +133,7 @@ export function createWorktreeReviewPersistence(
   if (typeof window === 'undefined') return createNoopPersistence();
 
   const timeoutMs = options.timeoutMs ?? WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS;
+  const now = options.now ?? Date.now;
   const atomStore = options.store ?? createStore();
   let failed = false;
   let failureLogged = false;
@@ -146,7 +156,7 @@ export function createWorktreeReviewPersistence(
     return createNoopPersistence();
   }
 
-  const initialization = withTimeout(
+  const initialized = withTimeout(
     () =>
       new Promise<void>((resolve, reject) => {
         let unsubscribe = () => {};
@@ -186,6 +196,39 @@ export function createWorktreeReviewPersistence(
     }
   );
 
+  const initialization = initialized.then(async ready => {
+    if (!ready) return false;
+    try {
+      const entries = atomStore.get(database.items) ?? {};
+      const nowMs = now();
+      for (const [key, value] of Object.entries(entries)) {
+        const parsed = persistedDraftSchema.safeParse(value);
+        if (!parsed.success) {
+          await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
+          continue;
+        }
+        if (parsed.data.savedAt === undefined) {
+          await withTimeout(
+            () =>
+              atomStore.set(database.set, key, {
+                ...parsed.data,
+                savedAt: nowMs,
+              } as StoredWorktreeReviewDraft),
+            timeoutMs
+          );
+          continue;
+        }
+        if (nowMs - parsed.data.savedAt >= WORKTREE_REVIEW_DRAFT_RETENTION_MS) {
+          await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
+        }
+      }
+      return true;
+    } catch {
+      fail();
+      return false;
+    }
+  });
+
   async function run<T>(operation: () => PromiseLike<T> | T): Promise<T | undefined> {
     if (failed || !(await initialization)) return undefined;
     try {
@@ -202,6 +245,13 @@ export function createWorktreeReviewPersistence(
       if (value === undefined) return null;
       const parsed = persistedDraftSchema.safeParse(value);
       if (!parsed.success) {
+        await run(() => atomStore.set(database.delete, key));
+        return null;
+      }
+      if (
+        parsed.data.savedAt !== undefined &&
+        now() - parsed.data.savedAt >= WORKTREE_REVIEW_DRAFT_RETENTION_MS
+      ) {
         await run(() => atomStore.set(database.delete, key));
         return null;
       }
@@ -224,7 +274,9 @@ export function createWorktreeReviewPersistence(
       return normalized;
     },
     async save(key, value) {
-      await run(() => atomStore.set(database.set, key, value));
+      await run(() =>
+        atomStore.set(database.set, key, { ...value, savedAt: now() } as StoredWorktreeReviewDraft)
+      );
     },
     async clear(key) {
       await run(() => atomStore.set(database.delete, key));

@@ -10,6 +10,7 @@ import { AppShellSkipLink } from '@/components/AppShellSkipLink';
 import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';
 import { LegacySessionDatabasePurge } from '@/components/LegacySessionDatabasePurge';
+import { WorktreeReviewDraftPurge } from '@/components/WorktreeReviewDraftPurge';
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
 import { MaintenanceBanner } from './components/MaintenanceBanner';
 import { kfactoryEnabled } from '@/lib/kfactory/runtime';
@@ -20,6 +21,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <EventServiceProvider>
           <PlatformPresenceMount />
           <LegacySessionDatabasePurge />
+          <WorktreeReviewDraftPurge />
           {/*
             The SSR-resolved user is seeded here so every consumer that renders
             during hydration (the sidebar footer and the customer-source survey)

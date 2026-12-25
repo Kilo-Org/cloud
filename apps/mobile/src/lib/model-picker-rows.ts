@@ -217,7 +217,7 @@ function getPreparedCatalog(models: SessionModelOption[]): PreparedCatalog {
 }
 
 function prepareCatalog(models: SessionModelOption[], language: string): PreparedCatalog {
-  const groups = new Map<string, GroupDescriptor>();
+  const titles = new Map<string, string>();
   return {
     language,
     favoritesTitle: i18n.t('agentChat.modelPicker.favorites'),
@@ -226,7 +226,7 @@ function prepareCatalog(models: SessionModelOption[], language: string): Prepare
       key: `model:${model.id}`,
       searchText: searchableText(model),
       favoriteKeys: favoriteKeysForOption(model),
-      group: groupForModel(model, language, groups),
+      group: groupForModel(model, language, titles),
     })),
   };
 }
@@ -254,25 +254,28 @@ function searchableText(model: SessionModelOption): string {
 function groupForModel(
   model: SessionModelOption,
   language: string,
-  groups: Map<string, GroupDescriptor>
+  titles: Map<string, string>
 ): GroupDescriptor {
   let key = 'all';
   let namesProvider = false;
+  let titleKey = 'all';
   if (model.provider) {
     key = `provider:${model.provider.id}`;
     namesProvider = true;
+    // Options sharing a provider id can carry different names, so cache the
+    // title per name rather than per provider key.
+    titleKey = `provider:${model.provider.name}`;
   } else if (model.isPreferred) {
     key = 'recommended';
+    titleKey = 'recommended';
   }
 
-  const existing = groups.get(key);
-  if (existing) {
-    return existing;
+  let title = titles.get(titleKey);
+  if (title === undefined) {
+    title = groupTitle(model, language);
+    titles.set(titleKey, title);
   }
-
-  const descriptor = { key, namesProvider, title: groupTitle(model, language) };
-  groups.set(key, descriptor);
-  return descriptor;
+  return { key, namesProvider, title };
 }
 
 function groupTitle(model: SessionModelOption, language: string): string {

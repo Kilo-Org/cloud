@@ -392,6 +392,64 @@ describe('buildModelPickerRows', () => {
     ]);
   });
 
+  it('titles a provider group from its first visible non-favorite model', () => {
+    // An unavailable selection row carries the provider id as its display
+    // name, while catalog rows for the same provider carry its display name.
+    const unavailable: SessionModelOption = {
+      id: 'remote-unavailable-model',
+      name: 'Another Model',
+      displayId: 'another-model',
+      variants: [],
+      isPreferred: false,
+      provider: { id: 'custom-openai', name: 'custom-openai' },
+      modelRef: { providerID: 'custom-openai', modelID: 'another-model' },
+      overrideSource: 'cli-catalog',
+      showGatewayMetadata: false,
+      unavailable: true,
+    };
+    const models = [unavailable, remoteInternalDeployment];
+
+    const favorited = buildModelPickerRows({
+      models,
+      search: '',
+      favoriteIds: new Set(['remote:custom-openai:another-model']),
+    });
+    expect(favorited).toEqual([
+      { key: 'favorites', title: 'Favorites', type: 'header' },
+      {
+        key: 'model:remote-unavailable-model',
+        model: unavailable,
+        isFavorite: true,
+        showsProvider: true,
+        type: 'model',
+      },
+      { key: 'provider:custom-openai', title: 'CUSTOM OPENAI', type: 'header' },
+      {
+        key: 'model:remote-model-1',
+        model: remoteInternalDeployment,
+        isFavorite: false,
+        showsProvider: false,
+        type: 'model',
+      },
+    ]);
+
+    const filtered = buildModelPickerRows({
+      models,
+      search: 'Internal Deployment',
+      favoriteIds: noFavorites,
+    });
+    expect(filtered).toEqual([
+      { key: 'provider:custom-openai', title: 'CUSTOM OPENAI', type: 'header' },
+      {
+        key: 'model:remote-model-1',
+        model: remoteInternalDeployment,
+        isFavorite: false,
+        showsProvider: false,
+        type: 'model',
+      },
+    ]);
+  });
+
   it('matches remote favorites by CLI identity even when catalog order changes', () => {
     const favoriteIds = new Set(['remote:custom-openai:shared/model.id']);
     // Same catalog, reordered: the favorited model now sits at index 0 and

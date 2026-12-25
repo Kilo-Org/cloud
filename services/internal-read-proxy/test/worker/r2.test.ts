@@ -1,6 +1,7 @@
 import {
   AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
   InternalReadProxyManageResultSchema,
   InternalReadProxyR2GetResultSchema,
   InternalReadProxyR2HeadResultSchema,
@@ -554,6 +555,41 @@ describe('R2 read proxy', () => {
       requestSha256: await sha256Hex(auditPayload),
     });
     expect(JSON.stringify(events)).not.toContain('path &/');
+  });
+
+  it('uses the shared default list limit when omitted', async () => {
+    const { token, summary } = await mint([ARCHIVE]);
+    const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const { url } = signedRequest(
+        input,
+        'GET',
+        `${ACCOUNT}.r2.cloudflarestorage.com`,
+        `/${ARCHIVE}`
+      );
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        'list-type': '2',
+        'max-keys': String(INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT),
+      });
+      return listResponse('<IsTruncated>false</IsTruncated>');
+    });
+    const response = await post(PATHS.r2List, { bucket: ARCHIVE }, { token, fetchImpl });
+    expect(response.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const events = await auditEvents(summary.tokenId);
+    const admitted = events.find(event => event.type.endsWith('.query.admitted'));
+    const auditPayload = JSON.stringify({
+      operation: 'list',
+      bucket: ARCHIVE,
+      maxKeys: INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
+      hasPrefix: false,
+      hasCursor: false,
+    });
+    expect(admitted?.data.attributes).toMatchObject({
+      target: ARCHIVE,
+      requestPreview: `r2.list bucket=${ARCHIVE} maxKeys=${INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT}`,
+      requestLength: auditPayload.length,
+      requestSha256: await sha256Hex(auditPayload),
+    });
   });
 
   it('returns only selected HEAD metadata and GET bytes, and never audits data or credentials', async () => {

@@ -7,6 +7,8 @@ export * from './internal-read-proxy-r2-buckets';
 
 export const INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH =
   internalReadProxyCliContract.bounds.r2.defaultGetLength;
+export const INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT =
+  internalReadProxyCliContract.bounds.r2.defaultListLimit;
 export const INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH =
   internalReadProxyCliContract.bounds.r2.maxGetLength;
 

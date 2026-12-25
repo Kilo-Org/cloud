@@ -114,6 +114,23 @@ function batchQueryOptions(scope: 'personal' | 'org'): QueryOptions | undefined 
   return matches.at(-1);
 }
 
+function isActiveListKey(key: unknown, scope: 'personal' | 'org'): boolean {
+  if (!Array.isArray(key)) {
+    return false;
+  }
+  if (scope === 'personal') {
+    return key[0] === 'securityAgent' && key[1] === 'listActiveCommands';
+  }
+  return (
+    key[0] === 'organizations' && key[1] === 'securityAgent' && key[2] === 'listActiveCommands'
+  );
+}
+
+function activeListQueryOptions(scope: 'personal' | 'org'): QueryOptions | undefined {
+  const matches = useQueryOptions.filter(opts => isActiveListKey(opts.queryKey, scope));
+  return matches.at(-1);
+}
+
 function Probe({ scope }: Readonly<{ scope: string }>) {
   useSecurityAgentCommands(scope);
   return null;
@@ -192,6 +209,34 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     const batch = batchQueryOptions('personal');
     expect(batch?.refetchOnReconnect).not.toBe(false);
     expect(batch?.refetchOnMount).not.toBe(false);
+  });
+
+  it('does not interval-poll listActiveCommands for personal or organization scopes', () => {
+    trackedIdsFixture = makeIds(2);
+    mount('personal');
+
+    expect(activeListQueryOptions('personal')?.enabled).toBe(true);
+    expect(activeListQueryOptions('org')?.enabled).toBe(false);
+    expect(activeListQueryOptions('personal')?.refetchInterval).toBe(false);
+    expect(activeListQueryOptions('org')?.refetchInterval).toBe(false);
+    expect(
+      batchQueryOptions('personal')?.refetchInterval?.({
+        state: { data: [{ status: 'accepted' }] },
+      })
+    ).toBe(3000);
+
+    useQueryOptions.length = 0;
+    mount(ORG_ID);
+
+    expect(activeListQueryOptions('personal')?.enabled).toBe(false);
+    expect(activeListQueryOptions('org')?.enabled).toBe(true);
+    expect(activeListQueryOptions('personal')?.refetchInterval).toBe(false);
+    expect(activeListQueryOptions('org')?.refetchInterval).toBe(false);
+    expect(
+      batchQueryOptions('org')?.refetchInterval?.({
+        state: { data: [{ status: 'accepted' }] },
+      })
+    ).toBe(3000);
   });
 
   it('polls the batch only while a returned command is active', () => {

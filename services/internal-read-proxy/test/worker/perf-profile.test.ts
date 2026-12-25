@@ -1397,7 +1397,7 @@ describe('projectSentrySpans redaction memoization', () => {
     expect(counts.get('span-a')).toBe(1);
   });
 
-  it('falls back to direct redaction for keys longer than the memo cap', () => {
+  it('memoizes long field keys within the shared character budget', () => {
     const { redact, counts } = trackedRedactor();
     const longName = `op-${'x'.repeat(300)}`;
     const payload = {
@@ -1407,7 +1407,7 @@ describe('projectSentrySpans redaction memoization', () => {
     };
     const result = projectSentrySpans([payload], allowed, redact);
     expect(result).not.toBeNull();
-    expect(counts.get(longName)).toBe(3);
+    expect(counts.get(longName)).toBe(1);
   });
 
   it('does not retain memoized redactions across calls', () => {

@@ -17,6 +17,7 @@ import {
   admitPasskeyManagementCaller,
   createPasskeyManagementSsoRequest,
 } from '@/lib/auth/passkey-management';
+import { buildPasskeyApprovalUrl } from '@/lib/auth/passkey-management-approval';
 
 const START_PATH = '/api/auth/passkey/management/sso/start';
 const MAX_START_BODY_BYTES = 64 * 1024;
@@ -88,13 +89,12 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
     ssoOrganizationId: authority.sourceOrganizationId,
   });
 
-  const approvalUrl = new URL('/passkey-approval', NEXTAUTH_URL);
-  approvalUrl.searchParams.set('request', pending.requestId);
+  const approvalUrl = buildPasskeyApprovalUrl(NEXTAUTH_URL, pending.requestId);
 
   return NextResponse.json(
     {
       requestId: pending.requestId,
-      approvalUrl: approvalUrl.toString(),
+      approvalUrl,
       expiresIn: pending.expiresIn,
     },
     { headers: { 'Cache-Control': 'no-store' } }

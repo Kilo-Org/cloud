@@ -123,21 +123,54 @@ enum HomeWidgetRefreshStore {
     }
   }
 
+  static let revocationConcurrency = 4
+
   static func revokeRetired(limit: Int = Int.max) async {
     guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
     let now = HomeWidgetUts.now
     var attempted = 0
+    var batch: [(id: String, grant: [String: Any])] = []
     for (id, grant) in queue {
       if attempted >= limit { break }
       if let heldUntil = grant["heldUntil"] as? Double, heldUntil > now { continue }
       attempted += 1
-      guard await HomeWidgetUts.revoke(grant) else { continue }
-      try? locked { _ in
-        guard var remaining = try protectedJSON(revocationQuery) else { return }
-        remaining.removeValue(forKey: id)
-        if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
-        else { try writeProtected(revocationQuery, remaining) }
+      batch.append((id, grant))
+    }
+    guard !batch.isEmpty else { return }
+    let revoked: [(id: String, token: String)] = await withTaskGroup(of: (id: String, token: String)?.self) { group in
+      var next = 0
+      var active = 0
+      var results: [(id: String, token: String)] = []
+      while next < batch.count || active > 0 {
+        while active < revocationConcurrency && next < batch.count {
+          let (id, grant) = batch[next]
+          next += 1
+          active += 1
+          group.addTask {
+            guard await HomeWidgetUts.revoke(grant) else { return nil }
+            return (id, grant["refreshToken"] as? String ?? "")
+          }
+        }
+        if let result = await group.next() {
+          active -= 1
+          if let result { results.append(result) }
+        }
       }
+      return results
+    }
+    guard !revoked.isEmpty else { return }
+    try? locked { _ in
+      guard var remaining = try protectedJSON(revocationQuery) else { return }
+      var changed = false
+      for (id, token) in revoked {
+        guard let stored = remaining[id] as? [String: Any],
+              stored["refreshToken"] as? String == token else { continue }
+        remaining.removeValue(forKey: id)
+        changed = true
+      }
+      guard changed else { return }
+      if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
+      else { try writeProtected(revocationQuery, remaining) }
     }
   }
 

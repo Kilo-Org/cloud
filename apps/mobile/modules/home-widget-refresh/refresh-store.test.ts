@@ -18,6 +18,13 @@ const MODULE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshModule.swift', import.meta.url),
   'utf8'
 );
+const ANDROID_STORE_SOURCE = readFileSync(
+  new URL(
+    'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt',
+    import.meta.url
+  ),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -194,6 +201,26 @@ it('holds a cleared grant revocation until its push-token unregister finishes', 
   expect(releaseBody).toContain('writeProtected(revocationQuery, queue)');
 });
 
+it('batches Android widget revocations behind a bounded pool with one commit', () => {
+  const revokeBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun revokeRetired(');
+  const invokeAll = revokeBody.indexOf('invokeAll(');
+
+  // Concurrent revocations use a fixed pool bounded by the concurrency constant,
+  // and the pool is always torn down.
+  expect(revokeBody).toMatch(
+    /Executors\.newFixedThreadPool\(\s*minOf\(\s*grants\.size\s*,\s*REVOCATION_CONCURRENCY\s*\)\s*\)/
+  );
+  expect(ANDROID_STORE_SOURCE).toMatch(/private const val REVOCATION_CONCURRENCY = 4\b/);
+  expect(invokeAll).toBeGreaterThanOrEqual(0);
+  expect(revokeBody).toContain('shutdown()');
+
+  // The queue is re-encrypted and committed once, only after all requests finish.
+  expect(revokeBody.match(/\bprotect\(/g) ?? []).toHaveLength(1);
+  expect(revokeBody.indexOf('protect(')).toBeGreaterThan(invokeAll);
+  expect(revokeBody.match(/\.commit\(\)/g) ?? []).toHaveLength(1);
+  expect(revokeBody.indexOf('.commit()')).toBeGreaterThan(invokeAll);
+});
+
 it('invalidates persisted DPoP nonces on clear, retirement and background disable', () => {
   const clearWidgetData = swiftBlock(STORE_SOURCE, 'private static func clearWidgetDataLocked(');
   const disableBackground = swiftBlock(STORE_SOURCE, 'static func disableBackground()');
@@ -206,4 +233,26 @@ it('invalidates persisted DPoP nonces on clear, retirement and background disabl
   expect(prepare).toContain('clearLocked(defaults)');
   expect(retire).toContain('clearWidgetDataLocked(defaults)');
   expect(UTS_SOURCE).toContain('static func clearServerNoncesLocked(_ defaults: UserDefaults)');
+});
+
+it('revokes queued grants concurrently and rewrites the queue once per batch', () => {
+  const revokeBody = swiftBlock(STORE_SOURCE, 'static func revokeRetired(');
+  const groupBody = swiftBlock(revokeBody, 'withTaskGroup(');
+
+  // The batch runs under structured concurrency with a fixed concurrency bound.
+  expect(revokeBody).toContain('withTaskGroup');
+  expect(revokeBody).toContain('revocationConcurrency');
+  expect(STORE_SOURCE).toMatch(/static let revocationConcurrency = [0-9]+/);
+
+  // No cross-process lock, keychain rewrite or deletion happens per revoked item
+  // inside the task group.
+  expect(groupBody).not.toMatch(/\blocked\b/);
+  expect(groupBody).not.toContain('writeProtected');
+  expect(groupBody).not.toContain('SecItemDelete');
+
+  // The queue is re-read under the lock and written once after the group ends.
+  const groupEnd = revokeBody.indexOf(groupBody) + groupBody.length;
+  const writeIndex = revokeBody.indexOf('writeProtected(revocationQuery');
+  expect(writeIndex).toBeGreaterThan(groupEnd);
+  expect(revokeBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
 });

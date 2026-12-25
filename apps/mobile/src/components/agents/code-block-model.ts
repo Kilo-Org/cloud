@@ -53,7 +53,7 @@ const FENCE_PREFIX_ANCHOR_COUNT = 5;
 const FENCE_PREFIX_ANCHOR_CHARS = FENCE_PREFIX_FINGERPRINT_MAX_CHARS / FENCE_PREFIX_ANCHOR_COUNT;
 
 /** One fixed-length window of a fence's prefix at its source offset. */
-export type FencePrefixAnchor = {
+type FencePrefixAnchor = {
   readonly offset: number;
   readonly slice: string;
 };
@@ -63,7 +63,7 @@ export type FencePrefixAnchor = {
  * is the recorded text's length; `anchors` hold at most
  * `FENCE_PREFIX_FINGERPRINT_MAX_CHARS` code units in total.
  */
-export type FencePrefixFingerprint = {
+type FencePrefixFingerprint = {
   readonly length: number;
   readonly anchors: readonly FencePrefixAnchor[];
 };

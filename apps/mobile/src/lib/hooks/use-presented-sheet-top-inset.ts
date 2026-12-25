@@ -22,16 +22,29 @@ import {
  */
 const PRESENT_SAMPLE_MS = [0, 120, 280, 500, 750, 1000];
 
-/** Delays between consecutive samples, scheduled one timer at a time. */
-const PRESENT_SAMPLE_DELAY_MS = PRESENT_SAMPLE_MS.map((at, index) =>
-  index === 0 ? at : at - (PRESENT_SAMPLE_MS[index - 1] ?? at)
-);
-
 /** Layout values arrive in pixels that can carry fractional rounding. */
 const LAYOUT_EPSILON = 0.5;
 
 function sameLayoutValue(a: number, b: number): boolean {
   return Math.abs(a - b) <= LAYOUT_EPSILON;
+}
+
+/**
+ * Whether a layout height change represents a clearance change this hook
+ * committed. Pending commits are kept in order, so one layout event may report
+ * a single commit or several coalesced commits; consume only the prefix the
+ * event accounts for.
+ */
+function consumeClearanceDeltas(deltas: number[], heightDelta: number): boolean {
+  let expected = 0;
+  for (let index = 0; index < deltas.length; index += 1) {
+    expected += deltas[index] ?? 0;
+    if (sameLayoutValue(heightDelta, expected)) {
+      deltas.splice(0, index + 1);
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -113,7 +126,7 @@ export function usePresentedSheetTopClearance(input: {
   } | null>(null);
   // Clearance changes this hook committed since the last observed layout.
   const committedClearanceRef = useRef<number | null>(null);
-  const pendingClearanceDeltaRef = useRef(0);
+  const pendingClearanceDeltasRef = useRef<number[]>([]);
   // Whether this surface can use an origin at all. The rule reads the same
   // predicate, so a mode whose answer would be discarded — `never`,
   // `ios-page-sheet`, an Android surface, a window with no top inset — never
@@ -164,17 +177,23 @@ export function usePresentedSheetTopClearance(input: {
     const burst = burstRef.current + 1;
     burstRef.current = burst;
     burstActiveRef.current = true;
+    const startedAt = Date.now();
     let step = 0;
     const scheduleNext = () => {
       if (burstRef.current !== burst) {
         return;
       }
-      const delayMs = PRESENT_SAMPLE_DELAY_MS[step];
-      if (delayMs === undefined) {
+      const at = PRESENT_SAMPLE_MS[step];
+      if (at === undefined) {
         timerRef.current = null;
         burstActiveRef.current = false;
         return;
       }
+      // Anchor each step to the burst start rather than the previous callback:
+      // a late timer (a JS-thread stall while the route mounts) must not add
+      // its delay to every later sample and push the settled clearance commit
+      // past the presentation window.
+      const delayMs = Math.max(0, at - (Date.now() - startedAt));
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         if (burstRef.current !== burst) {
@@ -210,7 +229,7 @@ export function usePresentedSheetTopClearance(input: {
       }
       const layout = event?.nativeEvent.layout;
       if (layout === undefined) {
-        pendingClearanceDeltaRef.current = 0;
+        pendingClearanceDeltasRef.current = [];
         followPresentation();
         return;
       }
@@ -224,29 +243,27 @@ export function usePresentedSheetTopClearance(input: {
           width: layout.width,
           height: layout.height,
         };
-        pendingClearanceDeltaRef.current = 0;
+        pendingClearanceDeltasRef.current = [];
         if (!burstActiveRef.current) {
           followPresentation();
         }
         return;
       }
-      const pendingDelta = pendingClearanceDeltaRef.current;
       const isOwnClearanceCommit =
-        pendingDelta !== 0 &&
         sameLayoutValue(layout.x, previous.x) &&
         sameLayoutValue(layout.y, previous.y) &&
         sameLayoutValue(layout.width, previous.width) &&
-        sameLayoutValue(layout.height, previous.height + pendingDelta);
+        consumeClearanceDeltas(pendingClearanceDeltasRef.current, layout.height - previous.height);
       lastLayoutRef.current = {
         x: layout.x,
         y: layout.y,
         width: layout.width,
         height: layout.height,
       };
-      pendingClearanceDeltaRef.current = 0;
       if (isOwnClearanceCommit) {
         return;
       }
+      pendingClearanceDeltasRef.current = [];
       followPresentation();
     },
     [readable, followPresentation]
@@ -261,16 +278,22 @@ export function usePresentedSheetTopClearance(input: {
   });
 
   useLayoutEffect(() => {
+    if (!readable) {
+      lastLayoutRef.current = null;
+      committedClearanceRef.current = null;
+      pendingClearanceDeltasRef.current = [];
+      return;
+    }
     const previous = committedClearanceRef.current;
     if (previous === null) {
       committedClearanceRef.current = resolvedClearance;
       return;
     }
     if (previous !== resolvedClearance) {
-      pendingClearanceDeltaRef.current += resolvedClearance - previous;
+      pendingClearanceDeltasRef.current.push(resolvedClearance - previous);
       committedClearanceRef.current = resolvedClearance;
     }
-  }, [resolvedClearance]);
+  }, [readable, resolvedClearance]);
 
   return {
     clearance: resolvedClearance,

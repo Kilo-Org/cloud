@@ -57,12 +57,20 @@ const surfaceRef: RefObject<ViewInstance | null> = { current: surface as ViewIns
 async function mount(input: {
   topInset?: SheetHeaderTopInset | undefined;
   clearance?: number;
-}): Promise<{ read: () => Read; rerender: () => Promise<void>; unmount: () => void }> {
+}): Promise<{
+  read: () => Read;
+  rerender: (overrides?: { clearance?: number }) => Promise<void>;
+  unmount: () => void;
+}> {
+  const current: { topInset: SheetHeaderTopInset | undefined; clearance: number } = {
+    topInset: 'topInset' in input ? input.topInset : 'bottom-form-sheet',
+    clearance: input.clearance ?? 0,
+  };
   let latest: Read | undefined = undefined;
   function Probe() {
     latest = usePresentedSheetTopClearance({
-      topInset: 'topInset' in input ? input.topInset : 'bottom-form-sheet',
-      clearance: input.clearance ?? 0,
+      topInset: current.topInset,
+      clearance: current.clearance,
       surfaceRef,
     });
     return null;
@@ -78,7 +86,10 @@ async function mount(input: {
     // The harness reads the mocked safe-area provider at render, so a re-render
     // is how a provider that answered late (0 before it measures) reaches the
     // hook — the same way the real provider's update does.
-    rerender: async () => {
+    rerender: async overrides => {
+      if (overrides?.clearance !== undefined) {
+        current.clearance = overrides.clearance;
+      }
       await act(async () => {
         mounted.renderer.update(createElement(Probe));
         await Promise.resolve();
@@ -357,17 +368,26 @@ describe('usePresentedSheetTopClearance sampling lifecycle', () => {
     native.queued = [40, 30, 20, 10, 0, 0];
     const mounted = await mount({ clearance: 0 });
 
-    // The mount burst is already active; its first layout only sets the
-    // baseline geometry and must not start a second burst.
+    // Let the mount burst get underway before the first layout reports its
+    // baseline geometry, so a restart here would shift the remaining samples.
+    await advance(100);
     await act(async () => {
       mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 100 }));
       await Promise.resolve();
     });
+    expect(native.read).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(1);
+
+    // The next sample is still owed at the burst's original 120ms offset; a
+    // restarted burst would instead fire a fresh 0ms sample.
+    await advance(19);
+    expect(native.read).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(native.read).toHaveBeenCalledTimes(2);
 
     // Four samples run up to 500ms; the sample at 500ms sets clearance to 10,
     // which grows the header from 100 to 110.
-    await advance(500);
+    await advance(380);
     expect(mounted.read().clearance).toBe(10);
     expect(vi.getTimerCount()).toBe(1);
     await act(async () => {
@@ -388,6 +408,71 @@ describe('usePresentedSheetTopClearance sampling lifecycle', () => {
     await advance(700);
     expect(native.read).toHaveBeenCalledTimes(6);
     expect(vi.getTimerCount()).toBe(0);
+    mounted.unmount();
+  });
+
+  it('consumes one pending clearance delta per layout when commits arrive together', async () => {
+    native.insetTop = 20;
+    native.queued = [40, 30, 20, 10, 0, 0];
+    const mounted = await mount({ clearance: 0 });
+    await advance(100);
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 100 }));
+      await Promise.resolve();
+    });
+
+    // Let both clearance commits land before any layout reports either: the
+    // first event accounts for the 500ms commit, the second for the 750ms one.
+    // Advance to each commit separately so React flushes its layout effect for
+    // each, rather than coalescing both into one delta.
+    await advance(400);
+    expect(mounted.read().clearance).toBe(10);
+    await advance(250);
+    expect(mounted.read().clearance).toBe(20);
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 110 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 120 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await advance(250);
+    expect(native.read).toHaveBeenCalledTimes(6);
+    expect(vi.getTimerCount()).toBe(0);
+    mounted.unmount();
+  });
+
+  it('drops pending clearance tracking when the surface stops being readable', async () => {
+    native.origin = 62;
+    const mounted = await mount({ clearance: 0 });
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 100 }));
+      await Promise.resolve();
+    });
+    await settleBurst();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // The window reports no inset, so the surface cannot sample, and a
+    // clearance change while unreadable must not be queued as a pending commit.
+    native.insetTop = 0;
+    await mounted.rerender();
+    await mounted.rerender({ clearance: 30 });
+    native.insetTop = 20;
+    await mounted.rerender();
+    await settleBurst();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // An external height change equal to the unreadable delta must still start
+    // a fresh burst now that the surface is readable again.
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 130 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
     mounted.unmount();
   });
 

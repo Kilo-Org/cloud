@@ -228,11 +228,23 @@ describe('SheetHeader presented top clearance', () => {
   it('does not restart sampling when its own clearance commit lays out the header', async () => {
     native.origin = 40;
     const renderer = await mountHeader();
+
+    // Let the mount burst get underway before the first layout reports its
+    // baseline geometry, so a restart here would shift the remaining samples.
+    await advance(100);
     await fireHeaderLayout(renderer, { x: 0, y: 0, width: 320, height: 100 });
+    expect(native.read).toHaveBeenCalledTimes(1);
+
+    // The next sample is still owed at the burst's original 120ms offset; a
+    // restarted burst would instead fire a fresh 0ms sample.
+    await advance(19);
+    expect(native.read).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(native.read).toHaveBeenCalledTimes(2);
 
     // Three samples have read the standard-phone origin; the sample at 500ms
     // sees the sheet at the window top and commits the 20pt clearance band.
-    await advance(499);
+    await advance(379);
     expect(native.read).toHaveBeenCalledTimes(3);
     native.origin = 0;
     await advance(1);

@@ -99,7 +99,6 @@ export async function invalidateTodoQueries(
   target: TodoInvalidationTarget
 ) {
   const lists = trpc.todos.lists.list;
-  const items = trpc.todos.items;
   const filters: TodoQueryFilter[] = [];
   const add = (filter: TodoQueryFilter) => filters.push(filter);
   const addLists = (organizationId: string | null) => {
@@ -109,13 +108,13 @@ export async function invalidateTodoQueries(
     add({ queryKey: lists.queryKey({ organizationId, includeArchived: false }) });
     add({ queryKey: lists.queryKey({ organizationId }) });
   };
-  const addList = (listId: string) => add({ queryKey: items.list.queryKey({ listId }) });
-  const addItem = (id: string) => add({ queryKey: items.get.queryKey({ id }) });
+  const addList = (listId: string) => add({ queryKey: trpc.todos.items.list.queryKey({ listId }) });
+  const addItem = (id: string) => add({ queryKey: trpc.todos.items.get.queryKey({ id }) });
   const addSession = (sessionId: string) =>
-    add({ queryKey: items.forSession.queryKey({ sessionId }) });
+    add({ queryKey: trpc.todos.items.forSession.queryKey({ sessionId }) });
   const addAllLists = () => add(lists.pathFilter());
-  const addUpNext = () => add(items.upNext.pathFilter());
-  const addCandidates = () => add(items.candidatesForSession.pathFilter());
+  const addUpNext = () => add(trpc.todos.items.upNext.pathFilter());
+  const addCandidates = () => add(trpc.todos.items.candidatesForSession.pathFilter());
 
   switch (target.kind) {
     case 'lists.create': {
@@ -125,7 +124,7 @@ export async function invalidateTodoQueries(
     case 'lists.update': {
       addLists(target.organizationId);
       if (target.nameChanged) {
-        add(items.forSession.pathFilter());
+        add(trpc.todos.items.forSession.pathFilter());
       }
       if (target.nameChanged || target.archivedChanged || target.emojiChanged) {
         addUpNext();
@@ -146,7 +145,7 @@ export async function invalidateTodoQueries(
       addList(target.listId);
       addUpNext();
       addCandidates();
-      add(items.forSession.pathFilter());
+      add(trpc.todos.items.forSession.pathFilter());
       break;
     }
     case 'items.create': {
@@ -163,7 +162,7 @@ export async function invalidateTodoQueries(
         addAllLists();
       }
       if (target.titleChanged) {
-        add(items.forSession.pathFilter());
+        add(trpc.todos.items.forSession.pathFilter());
       }
       if (target.doneChanged || target.titleChanged || target.notesChanged) {
         addUpNext();
@@ -193,7 +192,7 @@ export async function invalidateTodoQueries(
     }
     case 'items.linkSession': {
       const previous = queryClient.getQueryData<SessionTodoRef>(
-        items.forSession.queryKey({ sessionId: target.sessionId })
+        trpc.todos.items.forSession.queryKey({ sessionId: target.sessionId })
       );
       if (target.listId) {
         addList(target.listId);
@@ -205,8 +204,8 @@ export async function invalidateTodoQueries(
         // The session's previous link was never cached (linking from the
         // to-do detail reads sessions from the stored session list), so the
         // move can leave any cached to-do list or detail stale.
-        add(items.list.pathFilter());
-        add(items.get.pathFilter());
+        add(trpc.todos.items.list.pathFilter());
+        add(trpc.todos.items.get.pathFilter());
       } else if (previous && previous.id !== target.itemId) {
         addList(previous.listId);
         addItem(previous.id);

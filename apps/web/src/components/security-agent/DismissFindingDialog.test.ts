@@ -79,4 +79,20 @@ describe('getDismissFindingFormDefaults', () => {
     expect(defaults.comment).toHaveLength(280);
     expect(defaults.comment).toBe(`${'x'.repeat(279)}…`);
   });
+
+  it('preserves generated comments at the 280-character boundary', () => {
+    const exact = 'z'.repeat(280);
+    const boundaryAnalysis = {
+      ...sandboxNotExploitableAnalysis,
+      sandboxAnalysis: {
+        ...sandboxNotExploitableAnalysis.sandboxAnalysis,
+        exploitabilityReasoning: exact,
+      },
+    } satisfies SecurityFindingAnalysis;
+
+    expect(getDismissFindingFormDefaults(boundaryAnalysis)).toEqual({
+      reason: 'not_used',
+      comment: exact,
+    });
+  });
 });

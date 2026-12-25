@@ -582,4 +582,73 @@ describe('dependabot-api', () => {
       }
     });
   });
+
+  describe('dismissal comment truncation', () => {
+    beforeEach(async () => {
+      const { invalidateDependabotDismissTokenCache } = await import('./dependabot-api');
+      invalidateDependabotDismissTokenCache();
+      mockUpdateAlert.mockResolvedValue({});
+      mockRequest.mockResolvedValue({});
+    });
+
+    it('truncates over-limit comments for both dismissal paths', async () => {
+      const { dismissDependabotAlert, dismissDependabotAlertByRepositoryId } =
+        await import('./dependabot-api');
+      const expected = `${'x'.repeat(279)}…`;
+
+      await dismissDependabotAlert(
+        'truncate-installation',
+        'acme',
+        'widgets',
+        1,
+        'not_used',
+        'x'.repeat(300)
+      );
+      await dismissDependabotAlertByRepositoryId(
+        'truncate-installation',
+        401,
+        2,
+        'not_used',
+        'x'.repeat(300)
+      );
+
+      expect(mockUpdateAlert).toHaveBeenCalledWith(
+        expect.objectContaining({ dismissed_comment: expected })
+      );
+      expect(mockRequest).toHaveBeenCalledWith(
+        'PATCH /repositories/{repository_id}/dependabot/alerts/{alert_number}',
+        expect.objectContaining({ dismissed_comment: expected })
+      );
+    });
+
+    it('preserves comments at the 280-character boundary for both dismissal paths', async () => {
+      const { dismissDependabotAlert, dismissDependabotAlertByRepositoryId } =
+        await import('./dependabot-api');
+      const exact = 'y'.repeat(280);
+
+      await dismissDependabotAlert(
+        'boundary-installation',
+        'acme',
+        'widgets',
+        1,
+        'not_used',
+        exact
+      );
+      await dismissDependabotAlertByRepositoryId(
+        'boundary-installation',
+        402,
+        2,
+        'not_used',
+        exact
+      );
+
+      expect(mockUpdateAlert).toHaveBeenCalledWith(
+        expect.objectContaining({ dismissed_comment: exact })
+      );
+      expect(mockRequest).toHaveBeenCalledWith(
+        'PATCH /repositories/{repository_id}/dependabot/alerts/{alert_number}',
+        expect.objectContaining({ dismissed_comment: exact })
+      );
+    });
+  });
 });

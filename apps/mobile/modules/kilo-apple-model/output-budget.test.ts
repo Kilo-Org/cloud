@@ -75,13 +75,19 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(inferSource).toContain('AppleModelBudget.reusableInputTokens');
   expect(inferSource).toContain('responseLimit.inputTokens');
   expect(inferSource).toContain('responseLimit.inputEntryCount');
+  const inferDefer = /defer \{[^}]*\}/.exec(inferSource)?.[0] ?? '';
+  expect(inferDefer).toContain('abandonRound(token)');
+  expect(inferDefer).toContain('retry = AppleModelRetry()');
+  expect(inferDefer).toContain('toolCallCache.reset()');
 
   const answerSource = swiftFunctionSource('answer');
   expect(answerSource).toContain('open.index.claim(name: name, arguments: arguments)');
   expect(answerSource).toContain('newestCalls(in: reference)');
+  expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) fileprivate func answer\(/);
 
   const newestCallsSource = swiftFunctionSource('newestCalls');
   expect(newestCallsSource).toContain('toolCallCache.newest(in: session.transcript');
+  expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) private func newestCalls\(/);
 
   const streamDeltaSource = readFileSync(
     new URL('ios/AppleModelStreamDelta.swift', import.meta.url),

@@ -274,6 +274,7 @@ private actor AppleModelEngine {
 
   /// The newest tool-call entry of the session, scanned incrementally so a
   /// multi-call round inspects and serializes the transcript at most once.
+  @available(iOS 26.0, *)
   private func newestCalls(in reference: SessionReference) -> AppleModelNewestToolCall? {
     guard let session = reference.session else { return nil }
     return toolCallCache.newest(in: session.transcript, history: reference.history) { entry in
@@ -289,6 +290,7 @@ private actor AppleModelEngine {
 
   /// One tool call from the model. The first call of a turn reports every call
   /// of that turn to JavaScript; each call then waits for its own result.
+  @available(iOS 26.0, *)
   fileprivate func answer(
     token: UUID,
     name: String,
@@ -365,6 +367,7 @@ private actor AppleModelEngine {
     defer {
       abandonRound(token)
       retry = AppleModelRetry()
+      toolCallCache.reset()
     }
     try Task.checkCancellation()
     let reference = SessionReference()

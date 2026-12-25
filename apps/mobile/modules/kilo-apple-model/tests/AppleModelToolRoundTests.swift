@@ -64,6 +64,19 @@ private struct TestEntry {
     precondition(inspected == 6)
     precondition(serialized == 3)
 
+    // An explicit reset drops the retained newest entry and rescans from history.
+    var cleared = AppleModelNewestToolCallCache()
+    precondition(cleared.newest(in: [TestEntry(calls: first)], history: 0) { $0.calls } == first)
+    cleared.reset()
+    var rescanned = 0
+    precondition(
+      cleared.newest(in: [TestEntry(calls: nil)], history: 0) { entry in
+        rescanned += 1
+        return entry.calls
+      } == nil
+    )
+    precondition(rescanned == 1)
+
     // Entries before the history cursor are ignored entirely.
     var fresh = AppleModelNewestToolCallCache()
     var skipped = 0

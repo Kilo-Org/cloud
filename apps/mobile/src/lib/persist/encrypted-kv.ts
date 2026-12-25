@@ -1141,3 +1141,18 @@ export async function listValues(scope: string): Promise<string[]> {
     .all()
     .map(row => row.v);
 }
+
+/**
+ * Lists one scope's entries with their stored values oldest-first in one
+ * statement, for callers that restore per-entry state from both key and value.
+ */
+export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt), asc(kv.k))
+    .all();
+}

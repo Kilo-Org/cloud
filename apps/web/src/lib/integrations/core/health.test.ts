@@ -1,3 +1,4 @@
+import { GITHUB_INTEGRATION_UNAVAILABLE_REASONS } from './constants';
 import {
   GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
   getGitHubIntegrationUnavailableReason,
@@ -11,6 +12,17 @@ const healthyIntegration = {
   suspended_at: null,
   auth_invalid_at: null,
 };
+
+describe('GITHUB_INTEGRATION_UNAVAILABLE_REASONS', () => {
+  it('keeps the shared reason tuple in its wire order', () => {
+    expect(GITHUB_INTEGRATION_UNAVAILABLE_REASONS).toEqual([
+      'suspended',
+      'disconnected',
+      'reauth_required',
+      'not_configured',
+    ]);
+  });
+});
 
 describe('isPlatformIntegrationHealthy', () => {
   it('accepts only an active integration with valid authentication', () => {

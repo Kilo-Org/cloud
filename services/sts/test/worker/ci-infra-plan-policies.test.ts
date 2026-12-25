@@ -23,6 +23,51 @@ const SOURCES: Record<string, string> = {
   'ci-infra-bouncer-apply': ciInfraBouncerApply,
 };
 
+/** The exact Cloudflare read grant of each plan: an added group or zone must change this table. */
+const READ_GRANTS: Record<
+  (typeof INFRA_PLAN_POLICIES)[number]['workload'],
+  { groups: string[]; zones: string[] }
+> = {
+  'ci-infra-cloud-apply': {
+    groups: [
+      'Access: Apps and Policies Read',
+      'D1 Read',
+      'Hyperdrive Read',
+      'Queues Read',
+      'Workers KV Storage Read',
+      'Workers R2 Storage Read',
+      'Zone Read',
+    ],
+    zones: [
+      '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
+      '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai
+      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
+      '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
+      'c37507f74abf24160449831e998a03cc', // kilousercontent.com
+    ],
+  },
+  'ci-infra-bouncer-apply': {
+    groups: [
+      'Access: Apps and Policies Read',
+      'Access: Identity Providers Read',
+      'Zone Read',
+      'DNS Read',
+      'Zone Settings Read',
+      'Zone WAF Read',
+      'Dynamic URL Redirects Read',
+    ],
+    zones: [
+      '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
+      '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai
+      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
+      '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
+      'c37507f74abf24160449831e998a03cc', // kilousercontent.com
+      '9015982a6cbafaed20fc9ed84b5fdaca', // kilo-sts.dev
+      '8db00ed640f6e40ff82a16a44fe664e6', // pinchbench.com
+    ],
+  },
+};
+
 function claims(
   workload: (typeof INFRA_PLAN_POLICIES)[number],
   overrides: {
@@ -59,6 +104,11 @@ function claims(
   };
 }
 
+/** The policy source without its top-level `field` list, so a test can append its own. */
+function withoutList(source: string, field: string): string {
+  return source.replace(new RegExp(`^${field}:.*\\n(?: {2}- .*\\n)*`, 'm'), '');
+}
+
 async function fixture(): Promise<{
   verify: (body: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
@@ -93,33 +143,43 @@ describe('shipped infra plan policies', () => {
         directWorkflow: true,
         requireRefProtected: true,
       });
+      expect(policy.secrets).toEqual(workload.secrets);
       expect(policyIndex.get('development', workload.workload)).toBeNull();
     }
   );
 
-  it('declares the expanded bouncer cloudflare-private read grant', () => {
-    const policy = policyIndex.get(PRODUCTION, 'ci-infra-bouncer-apply');
-    expect(policy?.dynamic).toHaveLength(1);
-    const grant = policy?.dynamic[0];
-    if (grant?.grant !== 'cloudflare-deploy') throw new Error('missing deploy grant');
-    expect(grant.zones).toEqual([
-      '9f7103cbcadbe93a052c120f231e8507',
-      '1417bcc629d528e478b1da6615ea3799',
-      '3edc43fcb932d0f7678af035a2dc1faf',
-      '947a49e543b03ac79e48ac4d37159165',
-      'c37507f74abf24160449831e998a03cc',
-      '9015982a6cbafaed20fc9ed84b5fdaca',
-      '8db00ed640f6e40ff82a16a44fe664e6',
-    ]);
-    expect(grant.permissionGroups.map(group => group.name)).toEqual([
-      'Access: Apps and Policies Read',
-      'Access: Identity Providers Read',
-      'Zone Read',
-      'DNS Read',
-      'Zone Settings Read',
-      'Zone WAF Read',
-      'Dynamic URL Redirects Read',
-    ]);
+  it.each(INFRA_PLAN_POLICIES)('$workload loader refuses an unlisted secret', workload => {
+    const source = SOURCES[workload.workload];
+    if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
+    for (const [field, names] of [
+      ['secrets', ['EXTRA_SECRET']],
+      ['localOnlySecrets', [...workload.secrets, 'EXTRA_SECRET']],
+    ] as const) {
+      const extra = `${withoutList(source, field)}${field}: [${names.join(', ')}]\n`;
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: extra }), field).toThrow(
+        /infra plan policy must match/
+      );
+    }
+  });
+
+  it('refuses a bouncer key that could fall back to /shared', () => {
+    const source = SOURCES['ci-infra-bouncer-apply'];
+    if (source === undefined) throw new Error('missing bouncer source');
+    const shared = source.replace(/^localOnlySecrets:$/m, 'secrets:');
+    expect(shared).not.toBe(source);
+    expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': shared })).toThrow(
+      /infra plan policy must match/
+    );
+  });
+
+  it.each(INFRA_PLAN_POLICIES)('$workload grants exactly its read groups and zones', plan => {
+    const policy = policyIndex.get(PRODUCTION, plan.workload);
+    if (policy === null) throw new Error(`${plan.workload} is not served in production`);
+    const grant = cloudflareDeployGrant(policy);
+    expect({
+      groups: grant?.permissionGroups.map(group => group.name),
+      zones: grant?.zones,
+    }).toEqual(READ_GRANTS[plan.workload]);
   });
 
   it('refuses a write group in a pinned infra plan policy on kilo-sts.dev', () => {

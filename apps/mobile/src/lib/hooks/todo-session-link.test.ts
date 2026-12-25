@@ -49,7 +49,7 @@ function input(title: string | undefined = 'Buy milk') {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.linkSession.mockResolvedValue(undefined);
+  mocks.linkSession.mockResolvedValue({ listId: 'list-1' });
   mocks.rename.mockResolvedValue(undefined);
   mocks.invalidateTodoQueries.mockResolvedValue(undefined);
   mocks.invalidateAgentSessionQueries.mockResolvedValue(undefined);
@@ -81,10 +81,15 @@ describe('linkStartedTodoSession', () => {
     expect(mocks.invalidateAgentSessionQueries).toHaveBeenCalledWith(queryClient, trpc);
   });
 
-  it('refreshes todos without renaming when the title is blank', async () => {
+  it('refreshes the linked list and session without renaming when the title is blank', async () => {
     await linkStartedTodoSession(input('   '));
 
-    expect(mocks.invalidateTodoQueries).toHaveBeenCalledWith(queryClient, trpc);
+    expect(mocks.invalidateTodoQueries).toHaveBeenCalledWith(queryClient, trpc, {
+      kind: 'items.linkSession',
+      listId: 'list-1',
+      itemId: 'todo-1',
+      sessionId: 'session-1',
+    });
     expect(mocks.rename).not.toHaveBeenCalled();
     expect(mocks.rememberUserSessionTitle).not.toHaveBeenCalled();
   });

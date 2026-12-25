@@ -1770,10 +1770,15 @@ const redirectFocusIntoShadow = ({
 describe('agentInteractGuard target binding and pre-dispatch sensitivity re-check', () => {
   const createGuardedSession = ({
     nodes,
+    onCommand,
     onKeyUp,
     onResolveTarget,
   }: {
     readonly nodes: Record<string, Element>;
+    readonly onCommand?: (
+      method: string,
+      params: Record<string, unknown> | undefined
+    ) => Promise<void> | void;
     readonly onKeyUp?: () => void;
     readonly onResolveTarget?: () => void;
   }) => {
@@ -1787,6 +1792,7 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
       },
       send: async (method, params) => {
         commands.push({ method, params });
+        await onCommand?.(method, params);
 
         if (method === 'Page.createIsolatedWorld') {
           return { executionContextId: 3 };
@@ -2120,6 +2126,131 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
     expect(typed.ok).toBe(false);
     expect([dateInput.value, events]).toEqual(['', []]);
     expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
+  });
+
+  it('probes the focused element while the post-focus target probe is still pending', async () => {
+    const field = attachedField();
+
+    let isolatedResolves = 0;
+    let focusIssuedWhileTargetPending = false;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field },
+      onCommand: async (method, params) => {
+        if (method !== 'DOM.resolveNode' || params?.['executionContextId'] === undefined) {
+          return;
+        }
+
+        isolatedResolves += 1;
+
+        if (isolatedResolves !== 2) {
+          return;
+        }
+
+        const settled = Promise.withResolvers<void>();
+        setTimeout(settled.resolve, 0);
+        await settled.promise;
+        focusIssuedWhileTargetPending = commands.some(
+          command => command.method === 'Runtime.evaluate'
+        );
+      },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'hello' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(true);
+    expect(isolatedResolves).toBe(2);
+    expect(focusIssuedWhileTargetPending).toBe(true);
+  });
+
+  it('reports the target error when both the target and focus become sensitive after focusing', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+    decoy.addEventListener('focus', () => {
+      decoy.type = 'password';
+      secret.focus();
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#decoy', text: 'hunter2' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed).toEqual({
+      error:
+        'The target element changed into a sensitive field before the action ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+      )
+    ).toBe(false);
+  });
+
+  it('reports the focus error when only the focused element becomes sensitive after focusing', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+    decoy.addEventListener('focus', () => {
+      secret.focus();
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#decoy', text: 'hunter2' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed).toEqual({
+      error:
+        'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+      )
+    ).toBe(false);
   });
 
   it('commits direct-fill browser_type on a date input that remains plain after focus', async () => {

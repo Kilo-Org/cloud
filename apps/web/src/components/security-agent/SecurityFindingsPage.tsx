@@ -7,7 +7,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { isStatusImplyingOutcome } from '@kilocode/app-shared/security-agent';
+import {
+  isStatusImplyingOutcome,
+  type SecurityFindingSortBy,
+} from '@kilocode/app-shared/security-agent';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   OutcomeFilterSchema,
@@ -41,12 +44,10 @@ type Filters = {
   overdue?: boolean;
 };
 
-type SortBy = 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
-
 type PageState = {
   page: number;
   filters: Filters;
-  sortBy: SortBy;
+  sortBy: SecurityFindingSortBy;
   selectedFinding: SecurityFindingWithRemediation | null;
   detailDialogOpen: boolean;
   dismissDialogOpen: boolean;
@@ -56,7 +57,7 @@ type PageState = {
 type PageAction =
   | { type: 'set-page'; page: number }
   | { type: 'set-filters'; filters: Filters }
-  | { type: 'set-sort'; sortBy: SortBy }
+  | { type: 'set-sort'; sortBy: SecurityFindingSortBy }
   | { type: 'open-detail'; finding: SecurityFindingWithRemediation }
   | { type: 'open-deep-link' }
   | { type: 'set-detail-open'; open: boolean }
@@ -374,7 +375,7 @@ export function SecurityFindingsPage() {
     dispatch({ type: 'set-filters', filters });
   };
 
-  const handleSortByChange = (sortBy: SortBy) => {
+  const handleSortByChange = (sortBy: SecurityFindingSortBy) => {
     trackUiInteraction('findings_filtered');
     dispatch({ type: 'set-sort', sortBy });
   };

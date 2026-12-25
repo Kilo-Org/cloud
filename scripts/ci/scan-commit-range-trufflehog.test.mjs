@@ -120,21 +120,50 @@ test('scanCommitRange exits 0 without invoking trufflehog when base equals head'
 });
 
 /** Main moved on and was merged into the branch, so a depth of 2 cuts off the branch commit. */
-function makeShallowClone(t) {
+function makeShallowClone(
+  t,
+  { oldCommits = 0, mainCommits = 1, featureCommits = 1, merged = true } = {}
+) {
   const origin = makeRepo(t);
   const run = (...args) =>
     execFileSync('git', ['-C', origin, ...args], { encoding: 'utf8' }).trim();
+  for (let index = 0; index < oldCommits; index += 1) {
+    commitFile(origin, 'old/history.ts', `export const old = ${index};\n`, `old ${index}`);
+  }
   const start = commitFile(origin, 'old/untouched.ts', 'export const old = 1;\n', 'init');
-  const base = commitFile(origin, 'src/main.ts', 'export const main = 1;\n', 'main');
+  let base = start;
+  for (let index = 0; index < mainCommits; index += 1) {
+    base = commitFile(
+      origin,
+      'src/main.ts',
+      `export const main = ${index + 1};\n`,
+      index === 0 ? 'main' : `main ${index + 1}`
+    );
+  }
   run('checkout', '-q', '-b', 'feature', start);
-  commitFile(origin, 'src/feature.ts', 'export const feature = 1;\n', 'feature');
-  run('merge', '-q', '--no-ff', '-m', 'merge main', base);
+  for (let index = 0; index < featureCommits; index += 1) {
+    commitFile(
+      origin,
+      'src/feature.ts',
+      `export const feature = ${index + 1};\n`,
+      index === 0 ? 'feature' : `feature ${index + 1}`
+    );
+  }
+  if (merged) run('merge', '-q', '--no-ff', '-m', 'merge main', base);
   const head = run('rev-parse', 'HEAD');
 
   const dir = mkdtempSync(join(tmpdir(), 'th-shallow-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const clone = join(dir, 'clone');
-  execFileSync('git', ['clone', '-q', '--depth=2', '--branch=feature', `file://${origin}`, clone]);
+  execFileSync('git', [
+    'clone',
+    '-q',
+    '--depth=2',
+    '--branch=feature',
+    ...(merged ? [] : ['--no-single-branch']),
+    `file://${origin}`,
+    clone,
+  ]);
   const scanned = join(dir, 'scanned.txt');
   const trufflehogBin = join(dir, 'fake-trufflehog');
   writeFileSync(trufflehogBin, `#!/bin/sh\nfind . -type f | sort >> "${scanned}"\n`);
@@ -159,10 +188,163 @@ test('scanCommitRange scans only the range when a shallow clone cuts off a commi
   assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
 });
 
+test('scanCommitRange deepens only the history needed to complete a shallow range', t => {
+  const { origin, clone, args, scanned } = makeShallowClone(t, { oldCommits: 90 });
+  const fullCount = Number(
+    execFileSync('git', ['-C', origin, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim()
+  );
+  assert.equal(scanCommitRange(args), 0);
+  assert.equal(
+    execFileSync('git', ['-C', clone, 'rev-parse', '--is-shallow-repository'], {
+      encoding: 'utf8',
+    }).trim(),
+    'true',
+    'the scan unshallowed the full repository instead of deepening the needed history'
+  );
+  const deepenedCount = Number(
+    execFileSync('git', ['-C', clone, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim()
+  );
+  assert.ok(
+    deepenedCount < fullCount,
+    `the scan fetched the full history (${deepenedCount} of ${fullCount} commits)`
+  );
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange deepens repeatedly across more than 64 branch commits', t => {
+  const { args, scanned } = makeShallowClone(t, { oldCommits: 5, featureCommits: 70 });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange deepens a long base history when the branch reaches the root', t => {
+  const { args, scanned } = makeShallowClone(t, { oldCommits: 5, mainCommits: 70 });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(files.includes('./src/main.ts'));
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange deepens both endpoints for an unmerged branch', t => {
+  const { args, scanned } = makeShallowClone(t, {
+    oldCommits: 5,
+    mainCommits: 70,
+    merged: false,
+  });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./src/main.ts'), 'base branch files are outside the range');
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
 test('scanCommitRange fails when it cannot complete a shallow range', t => {
   const { origin, args } = makeShallowClone(t);
   rmSync(origin, { recursive: true, force: true });
   assert.throws(() => scanCommitRange(args));
+});
+
+/**
+ * Main advances 100 commits and merges a one-commit side branch forked from
+ * `start`. The feature branch forks from an older main commit and either stays
+ * unmerged or merges main's tip, so a depth-2 clone plus a 64-commit deepen
+ * leaves main's boundary hidden behind a shorter merge-diamond side path.
+ */
+function makeShallowDiamondClone(t, { merged }) {
+  const origin = makeRepo(t);
+  const run = (...args) =>
+    execFileSync('git', ['-C', origin, ...args], { encoding: 'utf8' }).trim();
+  for (let index = 0; index < 100; index += 1) {
+    commitFile(origin, 'old/history.ts', `export const old = ${index};\n`, `old ${index}`);
+  }
+  const start = commitFile(origin, 'old/untouched.ts', 'export const old = 1;\n', 'init');
+  let mainHead = start;
+  let forkPoint = start;
+  for (let index = 1; index <= 100; index += 1) {
+    if (index <= 35) {
+      mkdirSync(join(origin, 'src'), { recursive: true });
+      writeFileSync(join(origin, 'src/history-only.ts'), `export const history = ${index};\n`);
+    } else if (index === 36) {
+      rmSync(join(origin, 'src/history-only.ts'));
+    }
+    mainHead = commitFile(
+      origin,
+      'src/main.ts',
+      `export const main = ${index};\n`,
+      `main ${index}`
+    );
+    if (index === 35) forkPoint = mainHead;
+  }
+  run('checkout', '-q', '-b', 'side', start);
+  commitFile(origin, 'src/side.ts', 'export const side = 1;\n', 'side');
+  run('checkout', '-q', '-');
+  run('merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+  const base = run('rev-parse', 'HEAD');
+
+  run('checkout', '-q', '-b', 'feature', forkPoint);
+  commitFile(origin, 'src/feature.ts', 'export const feature = 1;\n', 'feature');
+  if (merged) run('merge', '-q', '--no-ff', '-m', 'merge main', base);
+  const head = run('rev-parse', 'HEAD');
+
+  const dir = mkdtempSync(join(tmpdir(), 'th-shallow-diamond-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clone = join(dir, 'clone');
+  execFileSync('git', [
+    'clone',
+    '-q',
+    '--depth=2',
+    '--branch=feature',
+    '--no-single-branch',
+    `file://${origin}`,
+    clone,
+  ]);
+  const scanned = join(dir, 'scanned.txt');
+  const trufflehogBin = join(dir, 'fake-trufflehog');
+  writeFileSync(trufflehogBin, `#!/bin/sh\nfind . -type f | sort >> "${scanned}"\n`);
+  chmodSync(trufflehogBin, 0o755);
+  return {
+    args: {
+      repoDir: clone,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin,
+    },
+    scanned,
+  };
+}
+
+test('scanCommitRange excludes historical main commits behind a merge-diamond base boundary', t => {
+  const { args, scanned } = makeShallowDiamondClone(t, { merged: false });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./src/history-only.ts'), 'historical main commits were scanned');
+  assert.ok(!files.includes('./src/main.ts'), 'historical main commits were scanned');
+  assert.ok(!files.includes('./src/side.ts'), 'side branch commits were scanned');
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange excludes historical main commits when feature merges the base merge commit', t => {
+  const { args, scanned } = makeShallowDiamondClone(t, { merged: true });
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./src/history-only.ts'), 'historical main commits were scanned');
+  assert.ok(!files.includes('./old/history.ts'), 'pre-fork history was scanned');
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
 });
 
 test('scanCommitRange flushes batches on file/dir collisions and repeat binary overwrites', t => {

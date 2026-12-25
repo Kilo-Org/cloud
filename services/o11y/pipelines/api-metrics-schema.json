@@ -16,6 +16,15 @@
     { "name": "mode", "type": "string", "required": false },
     { "name": "is_streaming", "type": "bool", "required": false },
     { "name": "is_anonymous", "type": "bool", "required": false },
-    { "name": "stream_outcome", "type": "string", "required": false }
+    { "name": "stream_outcome", "type": "string", "required": false },
+    { "name": "tools_available", "type": "string", "required": false },
+    { "name": "tools_used", "type": "string", "required": false },
+    { "name": "tools_available_count", "type": "int32", "required": false },
+    { "name": "tools_used_count", "type": "int32", "required": false },
+    { "name": "input_tokens", "type": "int64", "required": false },
+    { "name": "output_tokens", "type": "int64", "required": false },
+    { "name": "cache_write_tokens", "type": "int64", "required": false },
+    { "name": "cache_hit_tokens", "type": "int64", "required": false },
+    { "name": "total_tokens", "type": "int64", "required": false }
   ]
 }

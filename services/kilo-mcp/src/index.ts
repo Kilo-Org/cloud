@@ -1460,7 +1460,7 @@ async function handleRpcMessage(
   const feedbackSuffix = feedbackAvailable ? ` ${FEEDBACK_TOOL_POINTER}` : '';
   const rpcStartedAt = performance.now();
   const analyticsMethod = PUBLISHED_RPC_METHODS.has(method) ? method : 'unknown';
-  const logNonToolTrace = (success: boolean) => {
+  const logNonToolTrace = (success: boolean, errorType?: string) => {
     if (trace && method !== 'tools/call') {
       logTracedMcpOperation({
         trace,
@@ -1468,6 +1468,7 @@ async function handleRpcMessage(
         protocolVersion: effectiveProtocolVersion,
         success,
         durationMs: performance.now() - rpcStartedAt,
+        ...(errorType !== undefined ? { errorType } : {}),
       });
     }
   };
@@ -1482,7 +1483,7 @@ async function handleRpcMessage(
             METHOD_NOT_FOUND,
             'Unknown method "server/discover" in legacy protocol version.'
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         analytics.sessionStarted({
@@ -1527,7 +1528,7 @@ async function handleRpcMessage(
             undefined,
             404
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         const parsed = initializeParamsSchema.safeParse(message.params ?? {});
@@ -1581,7 +1582,7 @@ async function handleRpcMessage(
             undefined,
             404
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         response = jsonRpcResult(id, {});
@@ -1842,7 +1843,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         const parsed = tasksListParamsSchema.safeParse(message.params);
@@ -1875,7 +1876,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
@@ -1908,7 +1909,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         const parsed = taskUpdateParamsSchema.safeParse(message.params);
@@ -1942,7 +1943,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
@@ -1977,7 +1978,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false);
+          logNonToolTrace(false, 'method_not_found');
           return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
@@ -2132,6 +2133,7 @@ async function handleRpcMessage(
           return jsonRpcResult(id, wrapResultForVersion(result, isModern, SERVER_INFO));
         } catch (error) {
           const durationMs = performance.now() - startedAt;
+          const errorClass = classifyToolError(error);
           if (trace) {
             logTracedMcpOperation({
               trace,
@@ -2140,9 +2142,9 @@ async function handleRpcMessage(
               toolName: analyticsTool,
               success: false,
               durationMs,
+              errorType: errorClass,
             });
           }
-          const errorClass = classifyToolError(error);
           const schemaLocations = extractSchemaLocationsFromError(error);
           analytics.toolCalled({
             identity: callerIdentity,
@@ -2198,11 +2200,11 @@ async function handleRpcMessage(
           undefined,
           isModern ? 404 : 200
         );
-        logNonToolTrace(false);
+        logNonToolTrace(false, 'method_not_found');
         return response;
     }
   } catch (error) {
-    logNonToolTrace(false);
+    logNonToolTrace(false, classifyToolError(error));
     if (error instanceof JsonRpcFailure) {
       return jsonRpcError(id, error.code, error.message, error.data);
     }

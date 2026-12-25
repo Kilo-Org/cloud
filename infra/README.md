@@ -97,7 +97,7 @@ Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONME
 |**GitHub** (`Kilo-Org/cloud`, BYOC environments, OIDC trust)|`integrations/github`|Partner|Repo settings, branch rulesets, environment protection rules, org/team membership, Actions permissions|Actions vars (`config/env/github.yaml`), secrets (Infisical), workflow YAML|
 |**GCP** (`kilocode` project `1000529458754`: WIF pools, SAs, GCS state, Pub/Sub RTDN)|`hashicorp/google`|Official|WIF pools/providers, service accounts + IAM bindings, GCS buckets, Pub/Sub topics/subscriptions|SA keys (use WIF only), ephemeral dev VMs|
 |**AWS (Kilo-owned)** (accounts `481448018896` BYOC release, `098250135336` egress CI bootstrap)|`hashicorp/aws`|Official|IAM roles/instance profiles, S3 release/staging buckets, KMS keys/grants, bake SG/subnet refs|Customer-delivered BYOC CloudFormation templates (shipped product)|
-|**Supabase** (primary Postgres + US/EU replicas)|`supabase/supabase`|Beta (official)|Import-only project settings: pooler, PITR/backups, network restrictions|Schema, tables, RLS, migrations (Drizzle), credentials (Infisical/STS)|
+|**Supabase** (primary Postgres + US/EU replicas)|`supabase/supabase`|Beta (official)|Import-only project settings, in the private `Kilo-Org/bouncer` root `infra/supabase`|Schema, tables, RLS, migrations (Drizzle), credentials (Infisical/STS), pooler and backups (the provider does not support them)|
 |**Infisical EU** (project `kilo`)|`Infisical/infisical`|Official|Optional structure only (projects, environments, machine identities)|Secret values (never in tfstate)|
 |**PostHog / Axiom / Sentry / Upstash / Stytch**|Official (`PostHog/posthog`, `axiomhq/axiom`, `upstash/upstash`, `stytchauth/stytch`) & Sentry-sponsored (`jianyuan/sentry`)|Official / Sponsored|Optional later: project/dataset/alert-rule/database settings|API keys/tokens (Infisical), product flags/insights, release uploads|
 |**Stripe**|`stripe/stripe`|Partner (young v0.4.x)|Optional later: webhook endpoints|Catalog/pricing (dashboard + `vercel.yaml`), keys (Infisical)|
@@ -109,4 +109,4 @@ Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONME
 1. **Phase 1 (this setup):** Cloudflare (`cloudflare/cloudflare` v5) + Vercel (`vercel/vercel`) — start with `pages-auth`, `pages-usage`, `pages-assets` imported with `prevent_destroy = true`.
 2. **Phase 2:** GitHub governance (`integrations/github`) — rulesets, repo settings, environment protection rules.
 3. **Phase 3:** Identity/bootstrap plane (`hashicorp/google` + `hashicorp/aws`) — import GCP WIF pools/SAs and Kilo-owned AWS BYOC/egress bootstrap roles, S3 buckets, and KMS keys.
-4. **Phase 4:** Supabase project-level settings (`supabase/supabase`, import-only) — pooler, PITR, network restrictions (Drizzle keeps schema).
+4. **Phase 4:** Supabase project-level settings (`supabase/supabase`, import-only) — in the private `Kilo-Org/bouncer` repository (Drizzle keeps schema).

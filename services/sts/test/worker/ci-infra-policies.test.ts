@@ -4,7 +4,7 @@ import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
 
-// The daily OpenTofu drift jobs: infra-apply.yml on main, environment production.
+// The OpenTofu plan and daily drift jobs: infra-apply.yml on main, environment production.
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const OWNER_ID = '201822503';
@@ -13,10 +13,18 @@ const UNLISTED_REPOSITORY = { name: 'infra-fixture', id: '999999999' };
 
 const POLICIES = [
   {
+    workload: 'ci-infra-cloud-apply',
+    repository: { name: 'cloud', id: '1145038391' },
+    events: ['schedule', 'workflow_dispatch'],
+    secrets: [],
+    cloudflareGrants: 1,
+  },
+  {
     workload: 'ci-infra-byok-apply',
     repository: { name: 'byok_lambda', id: '1437566158' },
     events: ['schedule'],
     secrets: [WEBHOOK],
+    cloudflareGrants: 0,
   },
 ];
 
@@ -60,13 +68,15 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
   return verifier.verify(await signToken(github, body));
 }
 
-describe.each(POLICIES)('shipped $workload policy', ({ workload, repository, events, secrets }) => {
-  it('grants only the listed secrets, in production', () => {
+describe.each(POLICIES)('shipped $workload policy', shipped => {
+  const { workload, repository, events, secrets, cloudflareGrants } = shipped;
+  it('grants only the listed secrets and Cloudflare grant, in production', () => {
     const policy = policyIndex.get('production', workload);
     if (policy === null) throw new Error(`${workload} is not served in production`);
     expect(policy.secrets).toEqual(secrets);
     expect(policy.scopes).toEqual([]);
-    expect(policy.dynamic).toEqual([]);
+    // ci-infra-plan-policies.test.ts pins the groups and zones of each Cloudflare grant.
+    expect(policy.dynamic).toHaveLength(cloudflareGrants);
     expect(bundleFolder(policy).path).toBe(`/ci/${workload}`);
     expect(policyIndex.get('development', workload)).toBeNull();
   });

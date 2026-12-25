@@ -168,27 +168,20 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
 
   // Half detent (~0.5) vs full: hide delete-branch + tighten message so
   // Merge/Cancel stay above the closed-sheet limit without scrolling.
-  // The raw viewport height changes on every drag frame, so keep it in a ref
-  // and commit only the boolean classification the form actually consumes.
+  // The raw viewport height changes on every drag frame, so keep it in a ref;
+  // derive the boolean the form consumes during render and force a render only
+  // when a layout frame moves it across the threshold. Deriving on render also
+  // applies a window-height change on that same render.
   const scrollViewportHeightRef = useRef(0);
-  const committedHalfDetentRef = useRef(false);
-  const [isHalfDetent, setIsHalfDetent] = useState(false);
-  function syncHalfDetent(viewportHeight: number, height: number) {
-    const next = isHalfDetentFor(viewportHeight, height);
-    if (next === committedHalfDetentRef.current) {
+  const [, setHalfDetentVersion] = useState(0);
+  const isHalfDetent = isHalfDetentFor(scrollViewportHeightRef.current, windowHeight);
+  function syncHalfDetent(viewportHeight: number) {
+    scrollViewportHeightRef.current = viewportHeight;
+    if (isHalfDetentFor(viewportHeight, windowHeight) === isHalfDetent) {
       return;
     }
-    committedHalfDetentRef.current = next;
-    setIsHalfDetent(next);
+    setHalfDetentVersion(version => version + 1);
   }
-  useEffect(() => {
-    const next = isHalfDetentFor(scrollViewportHeightRef.current, windowHeight);
-    if (next === committedHalfDetentRef.current) {
-      return;
-    }
-    committedHalfDetentRef.current = next;
-    setIsHalfDetent(next);
-  }, [windowHeight]);
   const noMethodsAllowed = methodOptions.length === 0;
   const {
     isMutating,
@@ -244,9 +237,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
         automaticallyAdjustKeyboardInsets
         keyboardDismissMode="interactive"
         onLayout={event => {
-          const viewportHeight = event.nativeEvent.layout.height;
-          scrollViewportHeightRef.current = viewportHeight;
-          syncHalfDetent(viewportHeight, windowHeight);
+          syncHalfDetent(event.nativeEvent.layout.height);
         }}
       >
         {settled ? (

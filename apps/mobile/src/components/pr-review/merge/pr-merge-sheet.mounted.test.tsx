@@ -194,7 +194,7 @@ describe('PrMergeSheet half-detent layout', () => {
     expect(hosts(renderer, 'Switch')).toHaveLength(1);
   });
 
-  it('reconciles the last measured height when the window height changes', async () => {
+  it('derives the half-detent layout from the last measured height when window height changes', async () => {
     const renderer = await mount();
     await layout(renderer, 400);
     expect(hosts(renderer, 'Switch')).toHaveLength(0);
@@ -207,10 +207,10 @@ describe('PrMergeSheet half-detent layout', () => {
     expect(hosts(renderer, 'Switch')).toHaveLength(0);
 
     const beforeHalfWindow = renderCount();
-    // 400 >= 600 * 0.65 = 390, classification flips.
+    // 400 >= 600 * 0.65 = 390, classification flips in this same render.
     state.windowHeight = 600;
     await update(renderer);
-    expect(renderCount()).toBe(beforeHalfWindow + 2);
+    expect(renderCount()).toBe(beforeHalfWindow + 1);
     expect(hosts(renderer, 'Switch')).toHaveLength(1);
 
     const beforeStableWindow = renderCount();

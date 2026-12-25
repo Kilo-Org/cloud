@@ -51,12 +51,16 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { ContributorChampionTier } from '@kilocode/db/schema-types';
-import { TIER_CREDIT_USD } from '@/lib/contributor-champions/constants';
+import type { ContributorChampionTier } from '@kilocode/db/schema-types';
+import {
+  CONTRIBUTOR_TIER_ORDER,
+  CONTRIBUTOR_TIER_VALUES,
+  parseContributorTier,
+  TIER_CREDIT_USD,
+} from '@/lib/contributor-champions/constants';
 import { partitionContributorLeaderboard } from '@/lib/contributor-champions/leaderboard';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 
-const contributorTiers = Object.values(ContributorChampionTier);
 type ContributorTier = ContributorChampionTier;
 type DrillInWindow = 'all_time' | 'rolling_30_days';
 
@@ -159,21 +163,10 @@ function tierCreditDisplay(tier: ContributorTier): string {
   return usd > 0 ? `$${usd}/month in Kilo Credits` : 'No monthly credits';
 }
 
-function normalizeTier(value: string): ContributorTier | null {
-  if (value === 'contributor' || value === 'ambassador' || value === 'champion') {
-    return value;
-  }
-  return null;
-}
-
-const TIER_ORDER: Record<ContributorTier, number> = {
-  contributor: 0,
-  ambassador: 1,
-  champion: 2,
-};
-
 function higherTiersFor(current: ContributorTier): ContributorTier[] {
-  return contributorTiers.filter(t => TIER_ORDER[t] > TIER_ORDER[current]);
+  return CONTRIBUTOR_TIER_VALUES.filter(
+    t => CONTRIBUTOR_TIER_ORDER[t] > CONTRIBUTOR_TIER_ORDER[current]
+  );
 }
 
 function TierDisplay({ tier }: { tier: ContributorTier | null }) {
@@ -671,7 +664,7 @@ export default function ContributorChampionsAdminPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__all__">All tiers</SelectItem>
-                  {contributorTiers.map(tier => (
+                  {CONTRIBUTOR_TIER_VALUES.map(tier => (
                     <SelectItem key={tier} value={tier}>
                       {tier}
                     </SelectItem>
@@ -849,7 +842,7 @@ export default function ContributorChampionsAdminPage() {
                               value={upgradeSelections[row.contributorId] ?? '__none__'}
                               disabled={!canManageContributorCredits}
                               onValueChange={value => {
-                                const parsed = normalizeTier(value);
+                                const parsed = parseContributorTier(value);
                                 if (!parsed) return;
                                 setUpgradeSelections(prev => ({
                                   ...prev,
@@ -974,7 +967,7 @@ export default function ContributorChampionsAdminPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__all__">All tiers</SelectItem>
-                  {contributorTiers.map(tier => (
+                  {CONTRIBUTOR_TIER_VALUES.map(tier => (
                     <SelectItem key={tier} value={tier}>
                       {tier}
                     </SelectItem>
@@ -1123,7 +1116,7 @@ export default function ContributorChampionsAdminPage() {
                             <Select
                               value={effectiveTier ?? '__none__'}
                               onValueChange={nextValue => {
-                                const parsed = normalizeTier(nextValue);
+                                const parsed = parseContributorTier(nextValue);
                                 if (!parsed) return;
                                 void setSelectedTierMutation.mutateAsync({
                                   contributorId: row.contributorId,
@@ -1138,7 +1131,7 @@ export default function ContributorChampionsAdminPage() {
                                 <SelectItem value="__none__" disabled>
                                   Choose tier…
                                 </SelectItem>
-                                {contributorTiers.map(tier => (
+                                {CONTRIBUTOR_TIER_VALUES.map(tier => (
                                   <SelectItem key={tier} value={tier}>
                                     {tier}
                                   </SelectItem>
@@ -1148,9 +1141,9 @@ export default function ContributorChampionsAdminPage() {
                             {effectiveTier ? (
                               <span className="text-muted-foreground text-xs">
                                 →{' '}
-                                {effectiveTier === 'contributor'
-                                  ? 'no credits'
-                                  : `$${effectiveTier === 'ambassador' ? '50' : '150'}/mo`}
+                                {TIER_CREDIT_USD[effectiveTier] > 0
+                                  ? `$${TIER_CREDIT_USD[effectiveTier]}/mo`
+                                  : 'no credits'}
                               </span>
                             ) : null}
                           </div>
@@ -1511,7 +1504,7 @@ export default function ContributorChampionsAdminPage() {
               <Select
                 value={manualTier}
                 onValueChange={value => {
-                  const parsed = normalizeTier(value);
+                  const parsed = parseContributorTier(value);
                   if (parsed) setManualTier(parsed);
                 }}
               >
@@ -1519,7 +1512,7 @@ export default function ContributorChampionsAdminPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {contributorTiers.map(tier => (
+                  {CONTRIBUTOR_TIER_VALUES.map(tier => (
                     <SelectItem key={tier} value={tier}>
                       {tier}
                       {TIER_CREDIT_USD[tier] > 0

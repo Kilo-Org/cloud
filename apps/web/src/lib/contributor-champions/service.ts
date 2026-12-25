@@ -60,21 +60,8 @@ const REPO_OWNER = 'Kilo-Org';
 const REPO_NAME = 'kilocode';
 const REPO_FULL_NAME = `${REPO_OWNER}/${REPO_NAME}`;
 
-const CONTRIBUTOR_TIERS = {
-  contributor: 'contributor',
-  ambassador: 'ambassador',
-  champion: 'champion',
-} as const;
-
-const CONTRIBUTOR_TIER_SCHEMA = z.enum([
-  CONTRIBUTOR_TIERS.contributor,
-  CONTRIBUTOR_TIERS.ambassador,
-  CONTRIBUTOR_TIERS.champion,
-]);
-
-type ContributorTier = (typeof CONTRIBUTOR_TIERS)[keyof typeof CONTRIBUTOR_TIERS];
-
-import { TIER_CREDIT_USD } from './constants';
+import { ContributorChampionTier } from '@kilocode/db/schema-types';
+import { parseContributorTier, TIER_CREDIT_USD } from './constants';
 import { isEnrolledContributorRow, isReviewQueueContributorRow } from './leaderboard';
 
 const CREDIT_EXPIRY_HOURS = 30 * 24; // 30 days
@@ -194,8 +181,8 @@ async function grantContributorChampionCredit(
 
 async function enrollContributorMembershipWithCredit(input: {
   contributorId: string;
-  selectedTier: ContributorTier;
-  enrolledTier: ContributorTier;
+  selectedTier: ContributorChampionTier;
+  enrolledTier: ContributorChampionTier;
   creditAmountMicrodollars: number;
   linkedKiloUserId: string | null;
 }): Promise<boolean> {
@@ -328,9 +315,9 @@ type LeaderboardRow = {
   contributionsAllTime: number;
   contributions30d: number;
   contributions90d: number;
-  suggestedTier: ContributorTier | null;
-  selectedTier: ContributorTier | null;
-  enrolledTier: ContributorTier | null;
+  suggestedTier: ContributorChampionTier | null;
+  selectedTier: ContributorChampionTier | null;
+  enrolledTier: ContributorChampionTier | null;
   enrolledAt: string | null;
   creditAmountUsd: number | null;
   creditsLastGrantedAt: string | null;
@@ -362,7 +349,7 @@ type SyncSummary = {
 };
 
 type ContributorChampionProfileBadge = {
-  tier: ContributorTier;
+  tier: ContributorChampionTier;
   enrolledAt: string;
 };
 
@@ -379,13 +366,13 @@ type AutoUpgradeSummary = {
   upgrades: Array<{
     contributorId: string;
     githubLogin: string;
-    fromTier: ContributorTier;
-    toTier: ContributorTier;
+    fromTier: ContributorChampionTier;
+    toTier: ContributorChampionTier;
   }>;
 };
 
 type EnrollResult = {
-  enrolledTier: ContributorTier;
+  enrolledTier: ContributorChampionTier;
   creditAmountUsd: number;
   creditGranted: boolean;
   /** The Kilo account the membership credits, null when none is linked. */
@@ -395,17 +382,11 @@ type EnrollResult = {
 function getContributorTierSuggestion(input: {
   contributionsAllTime: number;
   contributions90d: number;
-}): ContributorTier | null {
-  if (input.contributionsAllTime >= 15) return CONTRIBUTOR_TIERS.champion;
-  if (input.contributions90d >= 5) return CONTRIBUTOR_TIERS.ambassador;
-  if (input.contributions90d >= 1) return CONTRIBUTOR_TIERS.contributor;
+}): ContributorChampionTier | null {
+  if (input.contributionsAllTime >= 15) return ContributorChampionTier.Champion;
+  if (input.contributions90d >= 5) return ContributorChampionTier.Ambassador;
+  if (input.contributions90d >= 1) return ContributorChampionTier.Contributor;
   return null;
-}
-
-function parseContributorTier(value: string | null): ContributorTier | null {
-  if (value === null) return null;
-  const result = CONTRIBUTOR_TIER_SCHEMA.safeParse(value);
-  return result.success ? result.data : null;
 }
 
 async function githubRequest(url: string, init?: RequestInit): Promise<Response> {
@@ -1055,7 +1036,7 @@ export async function getContributorContributionDrillIn(input: {
 
 export async function upsertContributorSelectedTier(input: {
   contributorId: string;
-  selectedTier: ContributorTier;
+  selectedTier: ContributorChampionTier;
 }): Promise<void> {
   await db
     .insert(contributor_champion_memberships)
@@ -1079,7 +1060,7 @@ export async function getContributorChampionReviewQueue(): Promise<LeaderboardRo
 
 export async function enrollContributorChampion(input: {
   contributorId: string;
-  tier: ContributorTier | null;
+  tier: ContributorChampionTier | null;
 }): Promise<EnrollResult> {
   const leaderboard = await getContributorChampionLeaderboard();
   const row = leaderboard.find(value => value.contributorId === input.contributorId);
@@ -1115,7 +1096,7 @@ export async function enrollContributorChampion(input: {
 }
 
 type UpgradeResult = {
-  upgradedTier: ContributorTier;
+  upgradedTier: ContributorChampionTier;
   creditGrantedUsd: number;
   /** Amount still due inside the current window, with no Kilo account linked. */
   creditPendingUsd: number;
@@ -1125,7 +1106,7 @@ type UpgradeResult = {
 
 export async function upgradeContributorChampionTier(input: {
   contributorId: string;
-  newTier: ContributorTier;
+  newTier: ContributorChampionTier;
 }): Promise<UpgradeResult> {
   const leaderboard = await getContributorChampionLeaderboard();
   const row = leaderboard.find(value => value.contributorId === input.contributorId);
@@ -1328,7 +1309,7 @@ export async function processAutoTierUpgrades(): Promise<AutoUpgradeSummary> {
       const currentTier = parseContributorTier(row.enrolledTier);
       if (!currentTier) continue;
 
-      let newTier: ContributorTier | null = null;
+      let newTier: ContributorChampionTier | null = null;
 
       // Auto-upgrade uses all-time PR count (not 90-day rolling window).
       // This intentionally differs from getContributorTierSuggestion() which uses 90d.
@@ -1447,7 +1428,7 @@ export async function searchKiloUsersByEmail(query: string): Promise<KiloUserSea
 export async function manualEnrollContributor(input: {
   email: string;
   githubLogin: string | null;
-  tier: ContributorTier;
+  tier: ContributorChampionTier;
   kiloUserId: string | null;
 }): Promise<EnrollResult> {
   const resolvedTier = input.tier;
@@ -1546,7 +1527,7 @@ export async function manualEnrollContributor(input: {
 }
 
 export type {
-  ContributorTier,
+  ContributorChampionTier,
   DrillInWindow,
   LeaderboardRow,
   ContributionDrillInRow,

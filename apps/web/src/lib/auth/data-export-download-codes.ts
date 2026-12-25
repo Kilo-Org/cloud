@@ -47,7 +47,7 @@ function challengeFilter(challengeId: string) {
 }
 
 export type CreateDownloadCodeResult =
-  | { status: 'created'; code: string; challengeId: string }
+  | { status: 'created'; code: string; challengeId: string; expiresAt: string }
   | { status: 'cooldown' };
 
 /**
@@ -93,15 +93,23 @@ export async function createDataExportDownloadCode(
           eq(magic_link_tokens.purpose, DOWNLOAD_CODE_PURPOSE)
         )
       );
-    await tx.insert(magic_link_tokens).values({
-      token_hash: await hashDownloadCode(normalizedEmail, exportId, code),
-      email: normalizedEmail,
-      expires_at: new Date(Date.now() + DOWNLOAD_CODE_EXPIRY_MINUTES * 60 * 1000).toISOString(),
-      purpose: DOWNLOAD_CODE_PURPOSE,
-      challenge_id: challengeId,
-    });
+    const [inserted] = await tx
+      .insert(magic_link_tokens)
+      .values({
+        token_hash: await hashDownloadCode(normalizedEmail, exportId, code),
+        email: normalizedEmail,
+        expires_at: sql`NOW() + interval '${sql.raw(String(DOWNLOAD_CODE_EXPIRY_MINUTES))} minutes'`,
+        purpose: DOWNLOAD_CODE_PURPOSE,
+        challenge_id: challengeId,
+      })
+      .returning({ expires_at: magic_link_tokens.expires_at });
 
-    return { status: 'created', code, challengeId };
+    return {
+      status: 'created',
+      code,
+      challengeId,
+      expiresAt: new Date(inserted.expires_at).toISOString(),
+    };
   });
 }
 

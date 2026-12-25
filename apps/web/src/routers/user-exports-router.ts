@@ -678,6 +678,7 @@ export const userExportsRouter = createTRPCRouter({
       return {
         challengeId: created.challengeId,
         expiresInMinutes: DOWNLOAD_CODE_EXPIRY_MINUTES,
+        expiresAt: created.expiresAt,
       };
     }),
 

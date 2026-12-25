@@ -791,6 +791,12 @@ describe('user exports router guards and serialization', () => {
       expiresInMinutes: 10,
     });
     expect(JSON.stringify(result)).not.toContain(lastEmailedCode());
+
+    const [row] = await db
+      .select({ expires_at: magic_link_tokens.expires_at })
+      .from(magic_link_tokens)
+      .where(eq(magic_link_tokens.challenge_id, result.challengeId));
+    expect(result.expiresAt).toBe(new Date(row.expires_at).toISOString());
   });
 
   it('stops emailing codes to a rate-limited account', async () => {

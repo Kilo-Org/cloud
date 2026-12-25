@@ -45,9 +45,12 @@ are two execution paths:
   database through cluster-wide `pg_stat_activity`. An object it created there survives the
   `DROP OWNED BY` of the application database, so `drop_lease` returns `kept` and STS records
   `unconfirmed` instead of falsely claiming the role was dropped.
-- The DB-lease STS policies `ci-prod-operator-read` / `ci-prod-operator-write` allow only
-  `workflow_dispatch`, `refs/heads/main`, the workflow ref, and their exact target. Both leases
-  default to 1800 seconds and clamp `statementTimeoutMs` to 120000..1800000 ms.
+- The STS policies `ci-prod-operator-read` / `ci-prod-operator-write` serve both lanes and allow
+  only `workflow_dispatch`, `refs/heads/main`, the workflow ref, and their exact target. They also
+  declare the HTTP operator scopes `web:operator.read` / `web:operator.write`, which is how
+  `run-http-read` / `run-http-write` mint their STS tokens for the operator routes. For the
+  DB-lease lane, both leases default to 1800 seconds and clamp `statementTimeoutMs` to
+  120000..1800000 ms.
 - Both protected GitHub environments are a **mandatory fail-closed prerequisite before the
   operator policies merge**: `production-operator-scripts-read` and
   `production-operator-scripts-write`, each `main`-only, `can_admins_bypass: false`,
@@ -66,7 +69,10 @@ Runnable IDs come from two allowlists:
 
 Workflow `script_id` choices are `SCRIPT_IDS` followed by `HTTP_OP_IDS`, in order. The HTTP job
 `if` JSON arrays must match `HTTP_OP_IDS` (for `run-http-read`) and the `allowApply` subset (for
-`run-http-write`). `scripts/prod-operator-runner.test.mjs` asserts these matches.
+`run-http-write`), and the `run-read-only` / `run-write` exclusion arrays must contain all of
+`HTTP_OP_IDS`. `scripts/prod-operator-runner.test.mjs` asserts these matches; it does not assert
+`reject-unsupported-http-apply`'s hardcoded `["health-check"]` array, so keep that array in sync
+when adding a dry-run-only HTTP op.
 
 The initial DB-lease allowlist has six counts-only scripts:
 
@@ -123,9 +129,11 @@ it in a `finally` block.
 ## Authoring a DB-lease script
 
 To add an HTTP operator op instead, register it in `scripts/prod-operator/http-ops.mjs`, add it to
-the workflow's `script_id` choices, and add it to the matching HTTP job `if` JSON arrays
-(`run-http-read`, plus `run-http-write` when `allowApply` is true). The runner test asserts those
-lists match.
+the workflow's `script_id` choices, the matching HTTP job `if` JSON arrays (`run-http-read`, plus
+`run-http-write` when `allowApply` is true), and the `run-read-only` / `run-write` exclusion
+arrays. When `allowApply` is false, also add it to `reject-unsupported-http-apply`'s hardcoded
+`["health-check"]` array; otherwise a dry-run-only op dispatched with `mode: apply` is silently
+skipped instead of rejected. The runner test asserts the HTTP and exclusion arrays match.
 
 1. Keep it a pure database script that reads `POSTGRES_URL` (and `POSTGRES_SCRIPT_URL` for
    `apps/web` scripts); the runner sets both from the lease.
@@ -158,7 +166,10 @@ A registry or HTTP allowlist change is a security change. Reviewers check:
 1. **Dry run first.** Dispatch `prod-operator-script.yml` with:
    - `script_id`;
    - `mode: dry-run`;
-   - `args_json` (a JSON array, e.g. `["--as-of","2026-12-01T00:00:00Z"]`);
+   - `args_json`: DB-lease jobs take a JSON array, e.g. `["--as-of","2026-12-01T00:00:00Z"]`;
+     HTTP jobs take a JSON object validated by the route's Zod schema, e.g.
+     `{"organizationId":"<uuid>"}` for `backfill-workos-display-names` (only an empty `[]` is also
+     accepted, as empty args);
    - `statement_timeout_ms` (default `120000`, used by DB-lease jobs);
    - `lease_ttl_seconds` (default `1800`, used by DB-lease jobs);
    - `reason` (why now).

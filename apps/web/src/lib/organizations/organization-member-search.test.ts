@@ -27,6 +27,27 @@ async function organizationWithOwner(): Promise<{ organization: Organization; ow
 
 const names = (members: { name: string }[] | null) => members?.map(member => member.name);
 
+function mockSelectResult(result: () => Promise<unknown>) {
+  const chain = {
+    from: () => chain,
+    innerJoin: () => chain,
+    where: () => chain,
+    orderBy: () => chain,
+    limit: result,
+  };
+  return chain as unknown as ReturnType<typeof db.select>;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('findOrganizationMembers', () => {
   describe('who may search', () => {
     it('lets a direct member search', async () => {
@@ -90,6 +111,84 @@ describe('findOrganizationMembers', () => {
         .where(eq(organizations.id, organization.id));
 
       expect(await findOrganizationMembers(owner.id, organization.id, { query: 'ol' })).toBe(null);
+    });
+
+    it('prefers the membership error when both queries reject and member rows reject first', async () => {
+      const membership = deferred<boolean>();
+      const rows = deferred<unknown[]>();
+      const selectSpy = jest
+        .spyOn(db, 'select')
+        .mockImplementationOnce(() =>
+          mockSelectResult(() => membership.promise as Promise<unknown>)
+        )
+        .mockImplementationOnce(() => mockSelectResult(() => rows.promise));
+      try {
+        const result = findOrganizationMembers('searcher-1', 'org-1', { query: 'ol' });
+        rows.reject(new Error('member rows failed'));
+        await Promise.resolve();
+        membership.reject(new Error('membership check failed'));
+
+        await expect(result).rejects.toThrow('membership check failed');
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+
+    it('returns null for a non-member even when the member rows query rejects first', async () => {
+      const membership = deferred<unknown[]>();
+      const rows = deferred<unknown[]>();
+      const selectSpy = jest
+        .spyOn(db, 'select')
+        .mockImplementationOnce(() =>
+          mockSelectResult(() => membership.promise as Promise<unknown>)
+        )
+        .mockImplementationOnce(() => mockSelectResult(() => rows.promise));
+      try {
+        const result = findOrganizationMembers('searcher-1', 'org-1', { query: 'ol' });
+        rows.reject(new Error('member rows failed'));
+        await Promise.resolve();
+        membership.resolve([]);
+
+        await expect(result).resolves.toBe(null);
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+
+    it('rethrows the membership error when member rows succeed', async () => {
+      const selectSpy = jest
+        .spyOn(db, 'select')
+        .mockImplementationOnce(() =>
+          mockSelectResult(() => Promise.reject(new Error('membership check failed')))
+        )
+        .mockImplementationOnce(() => mockSelectResult(() => Promise.resolve([])));
+      try {
+        await expect(
+          findOrganizationMembers('searcher-1', 'org-1', { query: 'ol' })
+        ).rejects.toThrow('membership check failed');
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+
+    it('rethrows the member rows error when the searcher is an active member', async () => {
+      const membership = deferred<unknown[]>();
+      const selectSpy = jest
+        .spyOn(db, 'select')
+        .mockImplementationOnce(() =>
+          mockSelectResult(() => membership.promise as Promise<unknown>)
+        )
+        .mockImplementationOnce(() =>
+          mockSelectResult(() => Promise.reject(new Error('member rows failed')))
+        );
+      try {
+        const result = findOrganizationMembers('searcher-1', 'org-1', { query: 'ol' });
+        membership.resolve([{ id: 'membership-1' }]);
+
+        await expect(result).rejects.toThrow('member rows failed');
+      } finally {
+        selectSpy.mockRestore();
+      }
     });
   });
 

@@ -62,9 +62,11 @@ import {
   endExtra,
   endingActivities,
   endOtherVisible,
+  type NativeActivitySnapshot,
   readEndingToken,
   scheduleEnd,
   settleEnds,
+  snapshotInstances,
 } from './ending-activities';
 import { liveActivitiesAllowedBySystem } from './system-switch';
 import { ActiveAgentsWidget } from './active-agents-widget';
@@ -188,12 +190,20 @@ function isActivityKitDenied(): boolean {
 
 type LiveCard = {
   instance: Activity;
+  /** Native id, or null until the handle read recovers after answering no info. */
+  id: string | null;
   revision: number;
   lastProps: GlanceableLiveActivityProps | null;
   pendingUpdate: Promise<void> | null;
   reportedUpdateFailures: Set<string> | null;
 };
 let liveCard: LiveCard | null = null;
+
+/** Resolve the cached card's native id once a previously failing read recovers. */
+function ensureLiveCardId(card: LiveCard): string {
+  card.id ??= card.instance.getInfo().id;
+  return card.id;
+}
 
 function translate(key: string): string {
   return i18n.t(key);
@@ -248,6 +258,25 @@ function retireLiveCard(card: LiveCard): void {
   if (liveCard === card) {
     liveCard = null;
     getGlanceableDelivery().cleanupTokens('activity', readEndingToken(card.instance));
+  }
+}
+
+/**
+ * Retire the cached card when its own handle already reports it inactive.
+ * Called on a failed refresh so a card that ended remotely still releases its
+ * token even when native discovery could not complete.
+ */
+function retireInactiveLiveCard(): void {
+  if (liveCard === null) {
+    return;
+  }
+  try {
+    const { state } = liveCard.instance.getInfo();
+    if (state !== 'active' && state !== 'stale') {
+      retireLiveCard(liveCard);
+    }
+  } catch {
+    // The cached handle is unreadable too; keep it for a later refresh.
   }
 }
 
@@ -336,12 +365,16 @@ function cancelPendingStart(): void {
 function startCard(
   contentState: GlanceableLiveActivityProps,
   snapshot: GlanceableAgentsSnapshot,
-  ctx: GlanceableSinkContext
+  {
+    ctx,
+    prefetched,
+  }: { ctx: GlanceableSinkContext; prefetched?: readonly NativeActivitySnapshot[] }
 ): void {
   try {
     // Adopt a card that appeared while we waited. A second start stacks Lock
     // Screen cards that Activity.activities cannot see after process death.
-    if (!refreshActivity()) {
+    const refreshed = refreshActivity(prefetched);
+    if (refreshed === null) {
       return;
     }
     if (liveCard !== null) {
@@ -355,9 +388,7 @@ function startCard(
       submitLiveCardUpdate(liveCard, contentState, snapshot);
       return;
     }
-    const remaining = getActiveAgentsLiveActivity()
-      .getInstances(true)
-      .filter(instance => instance.getInfo().state !== 'dismissed');
+    const remaining = refreshed.filter(instance => instance.state !== 'dismissed');
     if (remaining.length > 0) {
       return;
     }
@@ -374,13 +405,17 @@ function startCard(
     );
     liveCard = {
       instance: started,
+      id: null,
       pendingUpdate: null,
       lastProps: contentState,
       revision: snapshot.revision,
       reportedUpdateFailures: null,
     };
     getGlanceableDelivery().registerTokens(snapshot, ctx.organizationId, ctx.userId, started);
-    endOtherVisible(started.getInfo().id, getActiveAgentsLiveActivity().getInstances(true));
+    // Read the id only after retaining the handle and registering its token, so
+    // a failing native read cannot leave the started card untracked.
+    const startedId = ensureLiveCardId(liveCard);
+    endOtherVisible(startedId, snapshotInstances(getActiveAgentsLiveActivity().getInstances(true)));
   } catch (error) {
     // Only ActivityKit unavailability is permanent; transient starts retry later.
     if (isActivityKitUnavailable(error)) {
@@ -389,31 +424,37 @@ function startCard(
   }
 }
 
-/** Recheck native state even when JavaScript missed the remote terminal snapshot. */
-function refreshActivity(): boolean {
+/**
+ * Recheck native state even when JavaScript missed the remote terminal snapshot.
+ * Returns the materialized instance snapshot so callers can reuse it without a
+ * second native enumeration, or null when the native read failed.
+ */
+function refreshActivity(
+  prefetched?: readonly NativeActivitySnapshot[]
+): readonly NativeActivitySnapshot[] | null {
   try {
+    const instances = prefetched ?? [
+      ...snapshotInstances(getActiveAgentsLiveActivity().getInstances(true)),
+    ];
     if (liveCard !== null) {
-      const { state } = liveCard.instance.getInfo();
+      const liveId = ensureLiveCardId(liveCard);
+      const live = instances.find(item => item.id === liveId);
+      const state = live?.state ?? liveCard.instance.getInfo().state;
       if (state !== 'active' && state !== 'stale') {
         retireLiveCard(liveCard);
       }
     }
     // Wrappers change on discovery; only native IDs identify pending ends.
     // Include ended-but-visible cards so a later start cannot stack beside them.
-    const visible = getActiveAgentsLiveActivity()
-      .getInstances(true)
-      .filter(instance => {
-        const info = instance.getInfo();
-        return info.state !== 'dismissed' && !endingActivities.has(info.id);
-      });
-    const live = visible.filter(instance => {
-      const state = instance.getInfo().state;
-      return state === 'active' || state === 'stale';
-    });
+    const visible = instances.filter(
+      item => item.state !== 'dismissed' && !endingActivities.has(item.id)
+    );
+    const live = visible.filter(item => item.state === 'active' || item.state === 'stale');
     const latest = live.at(-1);
     if (liveCard === null && latest !== undefined) {
       liveCard = {
-        instance: latest,
+        instance: latest.instance,
+        id: latest.id,
         pendingUpdate: null,
         lastProps: null,
         revision: 0,
@@ -421,20 +462,20 @@ function refreshActivity(): boolean {
       };
     }
     // Exactly one card may ever be on screen. Retire every other instance here.
-    const keptId = liveCard?.instance.getInfo().id;
-    for (const instance of visible) {
-      const id = instance.getInfo().id;
+    const keptId = liveCard?.id ?? undefined;
+    for (const { instance, id } of visible) {
       if (id !== keptId) {
         endExtra(instance, id);
       }
     }
-    return true;
+    return instances;
   } catch (error) {
     if (isActivityKitUnavailable(error)) {
       activityKitDeniedState = true;
     }
+    retireInactiveLiveCard();
     // Do not update an unverified cached handle or start a duplicate on a read failure.
-    return false;
+    return null;
   }
 }
 
@@ -449,28 +490,54 @@ function refreshActivity(): boolean {
 function endNow(
   dismissMs: number | null = null,
   props: GlanceableLiveActivityProps | null = liveCard?.lastProps ?? null,
-  reachEnded = dismissMs === null
+  {
+    reachEnded = dismissMs === null,
+    prefetched,
+  }: { reachEnded?: boolean; prefetched?: readonly NativeActivitySnapshot[] } = {}
 ): Promise<void> | null {
   cancelPendingStart();
   const targets = new Map<string, Activity>();
+  let discoveredAll = false;
   if (reachEnded) {
     try {
       // Privacy must include terminal content, even after JS state was discarded.
-      for (const instance of getActiveAgentsLiveActivity().getInstances(true)) {
-        targets.set(instance.getInfo().id, instance);
+      const instances =
+        prefetched ?? snapshotInstances(getActiveAgentsLiveActivity().getInstances(true));
+      for (const { instance, id } of instances) {
+        targets.set(id, instance);
       }
+      discoveredAll = true;
     } catch (error) {
       if (isActivityKitUnavailable(error)) {
         activityKitDeniedState = true;
       }
     }
-  } else if (!refreshActivity()) {
+  } else if (refreshActivity() === null) {
     return null;
   }
-  const currentId = liveCard?.instance.getInfo().id;
-  if (liveCard !== null && currentId !== undefined) {
-    targets.set(currentId, liveCard.instance);
+  let retainedLiveCard: LiveCard | null = null;
+  if (liveCard !== null) {
+    let liveId = liveCard.id;
+    if (liveId === null) {
+      try {
+        liveId = ensureLiveCardId(liveCard);
+      } catch (error) {
+        if (isActivityKitUnavailable(error)) {
+          activityKitDeniedState = true;
+        }
+      }
+    }
+    if (liveId !== null) {
+      targets.set(liveId, liveCard.instance);
+    } else if (!discoveredAll) {
+      // Neither native discovery nor the cached handle resolved an id, so
+      // nothing above targets this card. Keep the handle and its token so a
+      // later end can resolve the id and a publish can still update it; the
+      // token is cleaned once the end lands or a refresh retires the card.
+      retainedLiveCard = liveCard;
+    }
   }
+  const currentId = liveCard?.id ?? undefined;
   for (const [id, instance] of targets) {
     if (!endingActivities.has(id)) {
       const token = readEndingToken(instance);
@@ -486,7 +553,7 @@ function endNow(
       });
     }
   }
-  liveCard = null;
+  liveCard = retainedLiveCard;
   const pending: Promise<void>[] = [];
   for (const ending of endingActivities.values()) {
     const submitted = ending.intent.dismissMs;
@@ -502,7 +569,7 @@ function endNow(
     }
     pending.push(scheduleEnd(ending));
   }
-  if (dismissMs === null && endingActivities.size === 0) {
+  if (dismissMs === null && endingActivities.size === 0 && liveCard === null) {
     getGlanceableDelivery().cleanupTokens('activity');
   }
   return pending.length === 0 ? null : settleEnds(pending);
@@ -519,7 +586,7 @@ export function adoptNativeActivity(
   snapshot: GlanceableAgentsSnapshot,
   ctx: GlanceableSinkContext
 ): void {
-  if (!getLiveActivityEnabled() || isActivityKitDenied() || !refreshActivity()) {
+  if (!getLiveActivityEnabled() || isActivityKitDenied() || refreshActivity() === null) {
     return;
   }
   if (liveCard !== null) {
@@ -750,7 +817,7 @@ function updateLiveActivityFromSnapshot(
     // `reachEnded`: work can go empty while an idle card is already counting
     // down its 10 minute window. That card is still on screen and still shows
     // the idle counts, so the terminal window has to reach it.
-    void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, true);
+    void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, { reachEnded: true });
     return;
   }
   if (
@@ -763,17 +830,128 @@ function updateLiveActivityFromSnapshot(
     cancelPendingStart();
   }
   // Recheck cached native work and preserve update/end ordering.
-  if (refreshActivity() && liveCard !== null) {
+  const instances = refreshActivity();
+  if (instances !== null && liveCard !== null) {
     submitLiveCardUpdate(liveCard, contentState, card);
     return;
   }
-  // No live card. A follow change can make the reduced card startable again
-  // with no tray update behind it, so raise the card here when the caller
-  // carries a context; `startOrUpdate` owns the replacement of a card that is
-  // still waiting out its dismissal.
+  // No live card, or the native read failed. A follow change can make the
+  // reduced card startable again with no tray update behind it, so raise the
+  // card here when the caller carries a context; `startOrUpdateCard` owns the
+  // replacement of a card that is still waiting out its dismissal, and retries
+  // the native read when this one failed.
   if (ctx !== undefined && isStartableGlanceableWork(card)) {
-    iosSink.startOrUpdate(snapshot, ctx);
+    startOrUpdateCard(card, ctx, instances ?? undefined);
   }
+}
+
+/**
+ * Start or update the aggregate card from an already-reconciled snapshot.
+ * `prefetched` carries the native instances read earlier in the same
+ * synchronous publish so the start path does not enumerate them again.
+ */
+function startOrUpdateCard(
+  snapshot: GlanceableAgentsSnapshot,
+  ctx: GlanceableSinkContext,
+  prefetched?: readonly NativeActivitySnapshot[]
+): void {
+  lastSinkContext = ctx;
+  // The in-app switch and the system Live Activities switch are checked
+  // first: they cost no native call. ActivityKit's own switch still decides
+  // the rest, and `start` remains the authority on it.
+  if (!getLiveActivityEnabled() || isActivityKitDenied()) {
+    cancelPendingStart();
+    return;
+  }
+  // The content state is built only where it is applied: building it prunes
+  // the notice, and a snapshot this call discards (an older revision, or one
+  // that cannot start) must not clear the line a live card carries.
+
+  if (pendingStart !== null) {
+    // A start is already waiting on a dismissal. There is no card to update
+    // yet, and raising a second one is the duplicate this sink exists to stop.
+    // Hand the waiting start the newer counts so it does not open stale; idle-only
+    // work must not raise a card, so drop the waiting start instead.
+    if (snapshot.revision >= pendingStartAt) {
+      if (isStartableGlanceableWork(snapshot)) {
+        pendingStartInput = { contentState: liveActivityContentState(snapshot), snapshot, ctx };
+        pendingStartAt = snapshot.revision;
+      } else {
+        cancelPendingStart();
+      }
+    }
+    return;
+  }
+
+  if (!isEligibleGlanceableWork(snapshot)) {
+    return;
+  }
+
+  const refreshed = refreshActivity(prefetched);
+  if (refreshed === null) {
+    return;
+  }
+
+  if (liveCard === null) {
+    // Idle work never raises a card. It keeps one alive once real work put it
+    // there, and `publish` hands ActivityKit the idle dismissal date.
+    if (!isStartableGlanceableWork(snapshot)) {
+      return;
+    }
+    const contentState = liveActivityContentState(snapshot);
+    // Work resumed inside an idle window, so the card it replaces is already
+    // `ended` and waiting out its dismissal date. Native discovery hides an
+    // ended card, and only a second, immediate end removes it: dismiss it
+    // here, keeping its own content, so two cards never share the screen.
+    const dismissal = endNow(null, null, { reachEnded: true, prefetched: refreshed });
+    if (dismissal !== null) {
+      // ActivityKit keeps the ended card on screen until the dismissal lands.
+      // Starting before then puts two cards up, so the replacement waits.
+      pendingStartInput = { contentState, snapshot, ctx };
+      pendingStartAt = snapshot.revision;
+      const generation = pendingStartGeneration;
+      pendingStart = (async () => {
+        await dismissal;
+        try {
+          if (
+            generation !== pendingStartGeneration ||
+            !getLiveActivityEnabled() ||
+            isActivityKitDenied()
+          ) {
+            return;
+          }
+          const input = pendingStartInput;
+          startCard(input.contentState, input.snapshot, { ctx: input.ctx });
+        } finally {
+          if (generation === pendingStartGeneration) {
+            pendingStart = null;
+            pendingStartInput = null;
+            pendingStartAt = 0;
+          }
+        }
+      })();
+      return;
+    }
+    startCard(contentState, snapshot, { ctx, prefetched: refreshed });
+    return;
+  }
+
+  // publish can adopt an activity before this method sees it. Bind its token
+  // listener here too; delivery deduplicates the sink's stable native handle.
+  getGlanceableDelivery().registerTokens(
+    snapshot,
+    ctx.organizationId,
+    ctx.userId,
+    liveCard.instance
+  );
+  // The publisher coalesces and guards revisions, but keep the sink monotonic
+  // so a late or replayed emit can never move the surface backwards.
+  if (snapshot.revision <= liveCard.revision) {
+    return;
+  }
+  const contentState = liveActivityContentState(snapshot);
+  liveCard.revision = snapshot.revision;
+  submitLiveCardUpdate(liveCard, contentState, snapshot);
 }
 
 export const iosSink: GlanceableSink = {
@@ -827,104 +1005,8 @@ export const iosSink: GlanceableSink = {
   },
 
   startOrUpdate(rawSnapshot, ctx) {
-    lastSinkContext = ctx;
     // The Live Activity counts only the sessions this device does not follow.
-    const snapshot = withoutFollowedSessions(rawSnapshot);
-    // The in-app switch and the system Live Activities switch are checked
-    // first: they cost no native call. ActivityKit's own switch still decides
-    // the rest, and `start` remains the authority on it.
-    if (!getLiveActivityEnabled() || isActivityKitDenied()) {
-      cancelPendingStart();
-      return;
-    }
-    // The content state is built only where it is applied: building it prunes
-    // the notice, and a snapshot this call discards (an older revision, or one
-    // that cannot start) must not clear the line a live card carries.
-
-    if (pendingStart !== null) {
-      // A start is already waiting on a dismissal. There is no card to update
-      // yet, and raising a second one is the duplicate this sink exists to stop.
-      // Hand the waiting start the newer counts so it does not open stale; idle-only
-      // work must not raise a card, so drop the waiting start instead.
-      if (snapshot.revision >= pendingStartAt) {
-        if (isStartableGlanceableWork(snapshot)) {
-          pendingStartInput = { contentState: liveActivityContentState(snapshot), snapshot, ctx };
-          pendingStartAt = snapshot.revision;
-        } else {
-          cancelPendingStart();
-        }
-      }
-      return;
-    }
-
-    if (!isEligibleGlanceableWork(snapshot)) {
-      return;
-    }
-
-    if (!refreshActivity()) {
-      return;
-    }
-
-    if (liveCard === null) {
-      // Idle work never raises a card. It keeps one alive once real work put it
-      // there, and `publish` hands ActivityKit the idle dismissal date.
-      if (!isStartableGlanceableWork(snapshot)) {
-        return;
-      }
-      const contentState = liveActivityContentState(snapshot);
-      // Work resumed inside an idle window, so the card it replaces is already
-      // `ended` and waiting out its dismissal date. Native discovery hides an
-      // ended card, and only a second, immediate end removes it: dismiss it
-      // here, keeping its own content, so two cards never share the screen.
-      const dismissal = endNow(null, null);
-      if (dismissal !== null) {
-        // ActivityKit keeps the ended card on screen until the dismissal lands.
-        // Starting before then puts two cards up, so the replacement waits.
-        pendingStartInput = { contentState, snapshot, ctx };
-        pendingStartAt = snapshot.revision;
-        const generation = pendingStartGeneration;
-        pendingStart = (async () => {
-          await dismissal;
-          try {
-            if (
-              generation !== pendingStartGeneration ||
-              !getLiveActivityEnabled() ||
-              isActivityKitDenied()
-            ) {
-              return;
-            }
-            const input = pendingStartInput;
-            startCard(input.contentState, input.snapshot, input.ctx);
-          } finally {
-            if (generation === pendingStartGeneration) {
-              pendingStart = null;
-              pendingStartInput = null;
-              pendingStartAt = 0;
-            }
-          }
-        })();
-        return;
-      }
-      startCard(contentState, snapshot, ctx);
-      return;
-    }
-
-    // publish can adopt an activity before this method sees it. Bind its token
-    // listener here too; delivery deduplicates the sink's stable native handle.
-    getGlanceableDelivery().registerTokens(
-      snapshot,
-      ctx.organizationId,
-      ctx.userId,
-      liveCard.instance
-    );
-    // The publisher coalesces and guards revisions, but keep the sink monotonic
-    // so a late or replayed emit can never move the surface backwards.
-    if (snapshot.revision <= liveCard.revision) {
-      return;
-    }
-    const contentState = liveActivityContentState(snapshot);
-    liveCard.revision = snapshot.revision;
-    submitLiveCardUpdate(liveCard, contentState, snapshot);
+    startOrUpdateCard(withoutFollowedSessions(rawSnapshot), ctx);
   },
 
   endImmediate() {

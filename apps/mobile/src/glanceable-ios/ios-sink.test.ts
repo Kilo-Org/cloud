@@ -139,7 +139,10 @@ vi.mock('react-native', () => ({
 const mockState = vi.hoisted(() => ({
   startError: null as { code: string; message: string } | null,
   instancesError: null as { code: string; message: string } | null,
+  instancesFailures: 0,
+  startedInfoFailures: 0,
   instances: [] as object[],
+  getInstancesCalls: 0,
   started: [] as { props: unknown; url?: string; ended: boolean; dismissAt: number | null }[],
   updated: [] as unknown[],
   snapshots: [] as unknown[],
@@ -168,7 +171,13 @@ vi.mock('expo-widgets', () => ({
       const id = `local-${mockState.started.length}`;
       mockState.started.push(state);
       const instance = {
-        getInfo: () => ({ id, state: state.ended ? 'ended' : 'active' }),
+        getInfo: () => {
+          if (mockState.startedInfoFailures > 0) {
+            mockState.startedInfoFailures -= 1;
+            throw new Error('ActivityKit instance info unavailable');
+          }
+          return { id, state: state.ended ? 'ended' : 'active' };
+        },
         getPushToken: vi.fn().mockResolvedValue(null),
         update: async (next: unknown) => {
           mockState.updated.push(next);
@@ -195,6 +204,11 @@ vi.mock('expo-widgets', () => ({
       return instance;
     },
     getInstances: (includeEnded = false) => {
+      mockState.getInstancesCalls += 1;
+      if (mockState.instancesFailures > 0) {
+        mockState.instancesFailures -= 1;
+        throw new Error('ActivityKit transient discovery failure');
+      }
       if (mockState.instancesError !== null) {
         const error = new Error(mockState.instancesError.message) as Error & { code: string };
         error.code = mockState.instancesError.code;
@@ -294,7 +308,10 @@ beforeEach(() => {
   subscriptions.clear();
   mockState.startError = null;
   mockState.instancesError = null;
+  mockState.instancesFailures = 0;
+  mockState.startedInfoFailures = 0;
   mockState.instances = [];
+  mockState.getInstancesCalls = 0;
   mockState.started = [];
   mockState.updated = [];
   mockState.snapshots = [];
@@ -431,6 +448,123 @@ describe('iosSink start and update', () => {
     iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
     expect(mockState.started.length).toBe(1);
     expect(getActivityKitDenied()).toBe(false);
+  });
+
+  it('materializes each discovered instance once per refresh', async () => {
+    const card = (id: string) => {
+      const getInfo = vi.fn(() => ({ id, state: 'active' }));
+      const end = vi.fn().mockResolvedValue(undefined);
+      const update = vi.fn().mockResolvedValue(undefined);
+      return { getInfo, end, update, getPushToken: vi.fn().mockResolvedValue(null) };
+    };
+    const cards = [card('a'), card('b'), card('c')];
+    mockState.instances = cards;
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(mockState.getInstancesCalls).toBe(1);
+    for (const item of cards) {
+      expect(item.getInfo).toHaveBeenCalledTimes(1);
+    }
+    await vi.waitFor(() => {
+      expect(cards[0]?.end).toHaveBeenCalledTimes(1);
+      expect(cards[1]?.end).toHaveBeenCalledTimes(1);
+    });
+    expect(cards[2]?.end).not.toHaveBeenCalled();
+    expect(cards[2]?.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('enumerates native instances once before starting on publish', () => {
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    // One read before the start plus startCard's post-start duplicate check.
+    expect(mockState.getInstancesCalls).toBe(2);
+  });
+
+  it('retains and registers a started card when the first info read fails', () => {
+    mockState.startedInfoFailures = 1;
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+    expect(subscriptions.has('activity')).toBe(true);
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 1), CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.updated).toContainEqual(expect.objectContaining({ running: 2 }));
+  });
+
+  it('retires a cached card that ended remotely when native discovery fails', () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(subscriptions.has('activity')).toBe(true);
+    const [started] = mockState.started;
+    if (started === undefined) {
+      throw new Error('expected a started activity');
+    }
+    started.ended = true;
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(subscriptions.has('activity')).toBe(false);
+    expect(delivery.cleanupTokens).toHaveBeenCalledWith('activity', expect.anything());
+  });
+
+  it('retires a cached card that ended remotely when a discovered instance read fails', () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(subscriptions.has('activity')).toBe(true);
+    const [started] = mockState.started;
+    if (started === undefined) {
+      throw new Error('expected a started activity');
+    }
+    started.ended = true;
+    mockState.instances.push({
+      getInfo: () => {
+        throw new Error('ActivityKit instance info unavailable');
+      },
+    });
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(subscriptions.has('activity')).toBe(false);
+    expect(delivery.cleanupTokens).toHaveBeenCalledWith('activity', expect.anything());
+  });
+
+  it('still ends cards materialized before a failing native info read', async () => {
+    const ended: string[] = [];
+    const card = (id: string, failInfo: boolean) => ({
+      getInfo: () => {
+        if (failInfo) {
+          throw new Error('ActivityKit instance info unavailable');
+        }
+        return { id, state: 'active' };
+      },
+      getPushToken: vi.fn().mockResolvedValue(null),
+      end: vi.fn(() => {
+        ended.push(id);
+        return Promise.resolve();
+      }),
+    });
+    mockState.instances = [card('first', false), card('second', true)];
+
+    iosSink.publish(snapshotFor([], 0, 'privacy'));
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(ended).toEqual(['first']);
+  });
+
+  it('retries native discovery through the start fallback after a transient read failure', () => {
+    mockState.instancesFailures = 1;
+
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 0), CTX);
+
+    expect(mockState.started).toHaveLength(1);
   });
 
   it('adopts the newest existing instance instead of starting a second activity', () => {
@@ -612,6 +746,56 @@ describe('iosSink end', () => {
       terminalTime
     );
     expect(subscriptions.size).toBe(0);
+  });
+
+  it('keeps a retained card registered when publish reuses it after a failed end', () => {
+    mockState.startedInfoFailures = 1;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(mockState.started).toHaveLength(1);
+    expect(subscriptions.has('activity')).toBe(true);
+
+    // Native discovery and the cached handle both fail during an end.
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+    mockState.startedInfoFailures = 1;
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    expect(mockState.started[0]?.ended).toBe(false);
+    // The retained card is still live, so a publish-only update must still
+    // reach the server through its registered activity token.
+    expect(subscriptions.has('activity')).toBe(true);
+
+    mockState.instancesError = null;
+    iosSink.publish(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2));
+    expect(mockState.updated.at(-1)).toMatchObject({ running: 2 });
+    expect(subscriptions.has('activity')).toBe(true);
+  });
+
+  it('keeps a card whose id read fails during an end and ends it once the handle recovers', async () => {
+    mockState.startedInfoFailures = 1;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(mockState.started).toHaveLength(1);
+
+    // Native discovery and the cached handle both fail during the dismissal.
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+    mockState.startedInfoFailures = 1;
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    expect(mockState.started[0]?.ended).toBe(false);
+
+    // The handle read recovers while discovery still fails: the retained
+    // handle is the only path left to release the card.
+    mockState.startedInfoFailures = 0;
+    iosSink.endImmediate();
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    expect(mockState.ended).toHaveLength(1);
+    expect(mockState.ended[0]?.policy).toBe('immediate');
   });
 
   it('ends with the wall-clock of the last publish, not the eligible start', async () => {
@@ -1356,6 +1540,36 @@ describe('iosSink followed sessions', () => {
       needsInputSince: rows[1]?.statusUpdatedAt,
       scheduledAt: rows[3]?.scheduledAt,
     });
+  });
+
+  it('reconciles followed sessions once per publish that starts the card', () => {
+    const rows = [
+      { id: 'followed', status: 'busy' },
+      { id: 'other', status: 'busy' },
+    ];
+    const ids = vi.fn(() => ['followed']);
+    const counts = vi.fn(() => ({
+      running: 1,
+      needsInput: 0,
+      needsApproval: 0,
+      idle: 0,
+      scheduled: 0,
+    }));
+    setFollowedSessionsSource({ ids, counts });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+
+    iosSink.publish(snapshot, CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.started[0]?.props).toMatchObject({ running: 1 });
+    expect(counts).toHaveBeenCalledTimes(1);
+    expect(ids).toHaveBeenCalledTimes(1);
   });
 });
 

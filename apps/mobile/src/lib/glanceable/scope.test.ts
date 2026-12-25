@@ -181,4 +181,35 @@ describe('readSignedInScope', () => {
 
     await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'absent' });
   });
+
+  it('reads the class marker at most once when both hints are null', async () => {
+    answers();
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'absent' });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(1);
+  });
+
+  it('reads the class marker at most once when both hints are unproven', async () => {
+    answers({}, { upgraded: false });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({ status: 'unavailable' });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(1);
+  });
+
+  it('does not read the class marker when both hints are present', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'u1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-9',
+    });
+    expect(
+      mocks.getItemAsync.mock.calls.filter(([key]) => key === WIDGET_STORE_CLASS_MARKER.key)
+    ).toHaveLength(0);
+  });
 });

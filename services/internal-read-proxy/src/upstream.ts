@@ -293,8 +293,13 @@ export function hasCredentialPrefix(text: string): boolean {
 
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
 const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_.-])(?:bearer|pat)(?:$|[_.-]))/i;
+  /(?:token|secret|password|passwd|passphrase|api[_.-]?key|access[_.-]?key|private[_.-]?key|(?:session|encryption|master|service|signing|hmac)[_.-]?key|client[_.-]?secret|authorization|auth[_.-]?header|cookie|set[_.-]?cookie|credential|jwt|session[_.-]?id|connection[_.-]?string|database[_.-]?url|dsn|(?:^|[_.-])(?:bearer|pat)(?:$|[_.-]))/i;
 const SESSION_FIELD_KEY_RE = /(?:^|[_.-])session(?:$|[_.-])/i;
+// Hard-secret segments that keep a count/total metric redacted. Mirrors the credential-bearing
+// alternatives of `SENSITIVE_FIELD_KEY_RE` (excluding generic `token`), including
+// separator-optional compounds (`apikey_total`, `authheader_count`) and bounded `key`/`auth`.
+const HARD_SECRET_METRIC_SEGMENT_RE =
+  /(?:secret|password|passwd|passphrase|credential|authorization|cookie|jwt|dsn|connection|database|(?:api|access|private|session|encryption|master|service|signing|hmac)[_.-]?key|auth[_.-]?header|(?:^|[_.-])(?:auth|key)(?:$|[_.-]))/;
 // Preserves camelCase/PascalCase session fields (`userSession`, `appSession`, `sessionValue`)
 // while leaving unrelated plain text like `xsession` untouched.
 const CAMEL_CASE_SESSION_FIELD_KEY_RE = /(?:[a-z]Session|session[A-Z]|^Session[A-Z])/;
@@ -309,13 +314,16 @@ export function isSensitiveFieldKey(key: string, options?: { includeSession?: bo
     return false;
   // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
   // a trailing count segment with no harder secret segment is a measurement, not a credential.
+  // Split camelCase/PascalCase into separator-delimited segments so camelCase suffixes and
+  // hard-secret segments classify the same way as snake_case/dotted keys.
   const lower = key.toLowerCase();
+  const segmented = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase();
   if (
-    (/(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) ||
-      /(?:^|[a-z0-9])(?:Count|Total|Sum|Avg|Number)$/.test(key)) &&
-    !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
-      lower
-    )
+    /(?:^|[_.-])(?:count|total|sum|avg|number)$/.test(segmented) &&
+    !HARD_SECRET_METRIC_SEGMENT_RE.test(segmented)
   )
     return false;
   if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))

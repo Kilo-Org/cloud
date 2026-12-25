@@ -697,6 +697,34 @@ describe('Sentry internal read proxy', () => {
     }
   });
 
+  it('redacts dotted multi-word and camelCase secret-bearing metric keys', () => {
+    const marker = 'opaque-fixture';
+    for (const key of [
+      'api.key',
+      'private.key',
+      'encryption.key',
+      'auth.header',
+      'set.cookie',
+      'connection.string',
+      'database.url',
+      'passphraseCount',
+      'apiKeyTotal',
+      'privateKeySum',
+      'authHeaderCount',
+      'connectionStringTotal',
+      'sessionKeyTotal',
+    ]) {
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${key}: ${marker}` }).message,
+        key
+      ).not.toContain(marker);
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: JSON.stringify({ [key]: marker }) }).message,
+        key
+      ).not.toContain(marker);
+    }
+  });
+
   it('redacts encoded and internationalized email addresses but preserves numeric release versions', () => {
     const emails = 'élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local';
     expect(Event.parse({ eventID: EVENT_ID, message: emails, release: 'app@1.2.3' })).toMatchObject(

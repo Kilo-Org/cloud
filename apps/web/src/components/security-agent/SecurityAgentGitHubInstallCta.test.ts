@@ -187,16 +187,20 @@ describe('SecurityAgentGitHubInstallCta', () => {
 });
 
 describe('Security Agent query error handling', () => {
-  it.each(['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND', 'BAD_REQUEST'])(
-    'fails fast without retrying non-retryable %s errors',
-    code => {
-      const error = { data: { code } };
+  it.each([
+    'UNAUTHORIZED',
+    'FORBIDDEN',
+    'NOT_FOUND',
+    'BAD_REQUEST',
+    'METHOD_NOT_SUPPORTED',
+    'PAYLOAD_TOO_LARGE',
+  ])('fails fast without retrying non-retryable %s errors', code => {
+    const error = { data: { code } };
 
-      expect(isNonRetryableSecurityAgentQueryError(error)).toBe(true);
-      expect(shouldRetrySecurityAgentQuery(0, error)).toBe(false);
-      expect(getSecurityAgentQueryErrorPresentation(error, 'permission').retryable).toBe(false);
-    }
-  );
+    expect(isNonRetryableSecurityAgentQueryError(error)).toBe(true);
+    expect(shouldRetrySecurityAgentQuery(0, error)).toBe(false);
+    expect(getSecurityAgentQueryErrorPresentation(error, 'permission').retryable).toBe(false);
+  });
 
   it('retries transient errors once and then stops', () => {
     const error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
@@ -255,6 +259,8 @@ describe('Security Agent query error handling', () => {
     [401, 'UNAUTHORIZED'],
     [403, 'FORBIDDEN'],
     [404, 'NOT_FOUND'],
+    [405, 'METHOD_NOT_SUPPORTED'],
+    [413, 'PAYLOAD_TOO_LARGE'],
   ] as const)(
     'classifies non-tRPC HTTP %s responses as non-retryable %s',
     (status, expectedCode) => {
@@ -273,6 +279,9 @@ describe('Security Agent query error handling', () => {
       }
       if (status === 403) {
         expect(presentation.guidance).toContain('organization owner or admin');
+      }
+      if (status === 405 || status === 413) {
+        expect(presentation.guidance).not.toContain('Check your connection');
       }
     }
   );

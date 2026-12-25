@@ -141,6 +141,7 @@ describe('cli_sessions_v2 user session index', () => {
       'IDX_cli_sessions_v2_standalone_user',
       'IDX_cli_sessions_v2_user_cloud_agent_created',
       'IDX_cli_sessions_v2_user_cloud_agent_live_recency',
+      'IDX_cli_sessions_v2_user_cloud_agent_scope_unlinked',
     ]);
 
     const tableConfig = getTableConfig(schema.cli_sessions_v2);

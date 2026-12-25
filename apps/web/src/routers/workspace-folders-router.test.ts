@@ -915,6 +915,7 @@ describe('workspaceFolders authorization', () => {
         folders: [organization],
       });
       expect(transaction).not.toHaveBeenCalled();
+      expect(select).toHaveBeenCalledTimes(7);
       expect(statements).toHaveLength(5);
       expect(
         statements.filter(text => /\bfor\s+(?:key\s+)?(?:share|update)\b/i.test(text))

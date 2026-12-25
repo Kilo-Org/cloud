@@ -63,7 +63,10 @@ import {
   MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD,
   MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
 } from '@kilocode/db/schema-types';
-import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_CANCELLATION_MESSAGES,
+  isInFlightReviewStatus,
+} from '@kilocode/app-shared/code-review';
 import { isCodeReviewActionRequiredReason } from '../action-required-shared';
 import {
   gitLabReviewInstanceCondition,
@@ -664,7 +667,7 @@ export async function createVerifiedGitLabWebhookReview(
     const cancelled = await cancelCodeReviewsWithDatabase(tx, {
       targetPredicate: sql`${and(...reviewScopeConditions(scope, identity))}`,
       terminalReason: 'superseded',
-      errorMessage: 'Superseded by a verified merge request delivery',
+      errorMessage: CODE_REVIEW_CANCELLATION_MESSAGES.supersededByVerifiedMergeRequestDelivery,
       clearDispatchReservation: false,
     });
     const [review] = await tx
@@ -2883,7 +2886,7 @@ async function cancelReviewsForPR(
   return cancelCodeReviewsWithDatabase(database, {
     targetPredicate: sql`${targetPredicate}`,
     terminalReason: 'superseded',
-    errorMessage: 'Superseded by new push',
+    errorMessage: CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush,
     clearDispatchReservation: false,
   });
 }
@@ -2908,7 +2911,7 @@ function cancelSupersededReviewByIdInTransaction(
       ne(cloud_agent_code_reviews.head_sha, excludeSha)
     )}`,
     terminalReason: 'superseded',
-    errorMessage: 'Superseded by new push',
+    errorMessage: CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush,
     clearDispatchReservation: false,
   });
 }
@@ -3006,7 +3009,7 @@ export async function cancelActiveCodeReviewsForIntegration(
     const cancelled = await cancelActiveCodeReviewsForIntegrationWithDatabase(
       transaction ?? db,
       input,
-      'Platform integration disconnected'
+      CODE_REVIEW_CANCELLATION_MESSAGES.integrationDisconnected
     );
     if (!transaction) {
       await settleCancelledReviews(cancelled, 'user_cancelled');
@@ -3123,7 +3126,7 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
           integrationId: input.integrationId,
           platform: 'bitbucket',
         },
-        'Bitbucket Code Reviewer disabled'
+        CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketReviewerDisabled
       );
       return { cancelled, retirements };
     });

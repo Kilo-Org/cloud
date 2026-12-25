@@ -26,7 +26,15 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   return { ...actual, ensureOrganizationAccess: jest.fn() };
 });
 
+jest.mock('@kilocode/app-shared/organizations', () => {
+  const actual = jest.requireActual(
+    '@kilocode/app-shared/organizations'
+  ) as typeof AppSharedOrganizations;
+  return { ...actual, canManageOrganization: jest.fn(actual.canManageOrganization) };
+});
+
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import type * as AppSharedOrganizations from '@kilocode/app-shared/organizations';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import {
@@ -38,6 +46,7 @@ import {
   type OpenAiChatGptOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { OPENAI_CHATGPT_SHARED_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
@@ -487,18 +496,24 @@ describe('openAiChatGpt.setEnabled', () => {
     }
   });
 
-  it('refuses an organization member on the shared connection without calling the store', async () => {
-    ensureOrgAccess.mockResolvedValue('member');
+  it.each(['member', 'billing_manager'] as const)(
+    'refuses an organization %s on the shared connection without calling the store',
+    async role => {
+      ensureOrgAccess.mockResolvedValue(role);
 
-    await expect(
-      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({
-        organizationId: ORG_ID,
-        scope: 'shared_services',
-        enabled: false,
-      })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(setEnabled).not.toHaveBeenCalled();
-  });
+      await expect(
+        callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({
+          organizationId: ORG_ID,
+          scope: 'shared_services',
+          enabled: false,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Only an organization owner or admin can manage the shared-services connection.',
+      });
+      expect(setEnabled).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses a shared connection without an organization', async () => {
     await expect(
@@ -508,6 +523,25 @@ describe('openAiChatGpt.setEnabled', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(setEnabled).not.toHaveBeenCalled();
+  });
+
+  it('follows the canonical organization-management role rule when it changes', async () => {
+    const canManage = jest.mocked(canManageOrganization);
+    ensureOrgAccess.mockResolvedValue('member');
+    canManage.mockReturnValueOnce(true);
+    setEnabled.mockResolvedValue('updated');
+    getStoredConnection.mockResolvedValue(stored(connectedConnection(), false));
+    connectorGone.mockResolvedValue(false);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+        enabled: false,
+      })
+    ).resolves.toMatchObject({ state: 'connected', enabled: false });
+    expect(canManage).toHaveBeenCalledWith('member');
+    expect(setEnabled).toHaveBeenCalledWith(SHARED_OWNER, false);
   });
 });
 

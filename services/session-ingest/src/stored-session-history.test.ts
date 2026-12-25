@@ -71,6 +71,17 @@ function pageWithUserSummary(sessionId: string, summary: unknown) {
   };
 }
 
+function pageWithAssistantError(sessionId: string, error: unknown) {
+  const page = pageFor(sessionId);
+  return {
+    ...page,
+    messages: [
+      page.messages[0],
+      { ...page.messages[1], info: { ...page.messages[1].info, error } },
+    ],
+  };
+}
+
 /** The same page with no caller-supplied `omittedItemCount`. */
 function pageWithoutOmittedItemCount(sessionId: string, summary: unknown) {
   const { messages, nextCursor } = pageWithUserSummary(sessionId, summary);
@@ -182,6 +193,87 @@ describe('persisted message history for a stored session id', () => {
       omittedItemCount: 1,
       messages: [{ parts: [{ id: 'prt_1' }] }, { parts: [{ id: 'prt_2' }] }],
     });
+  });
+
+  it('parses a ContentFilterError assistant error', () => {
+    const parsed = persistedKiloSdkMessageHistorySchema.safeParse(
+      pageWithAssistantError('ses_12345678901234567890123456', {
+        name: 'ContentFilterError',
+        data: { message: 'blocked by policy' },
+      })
+    );
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data).toMatchObject({
+      messages: [
+        {},
+        {
+          info: {
+            error: { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+          },
+        },
+      ],
+    });
+  });
+
+  it('normalizes an unlisted assistant error name without mutating the input', () => {
+    const error = { name: 'FutureQuotaError', data: { message: 'quota hit', extra: 1 } };
+    const parsed = persistedKiloSdkMessageHistorySchema.safeParse(
+      pageWithAssistantError('ses_12345678901234567890123456', error)
+    );
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data).toMatchObject({
+      messages: [
+        {},
+        {
+          info: {
+            error: {
+              name: 'UnknownError',
+              data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+            },
+          },
+        },
+      ],
+    });
+    expect(error).toEqual({ name: 'FutureQuotaError', data: { message: 'quota hit', extra: 1 } });
+  });
+
+  it('falls back to the unlisted error name as the message when data has none', () => {
+    const parsed = persistedKiloSdkMessageHistorySchema.safeParse(
+      pageWithAssistantError('ses_12345678901234567890123456', {
+        name: 'FutureQuotaError',
+        data: {},
+      })
+    );
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data).toMatchObject({
+      messages: [
+        {},
+        {
+          info: {
+            error: {
+              name: 'UnknownError',
+              data: { message: 'FutureQuotaError', originalName: 'FutureQuotaError' },
+            },
+          },
+        },
+      ],
+    });
+  });
+
+  it.each([
+    [{ name: '', data: { message: 'x' } }],
+    [{ data: { message: 'x' } }],
+    ['oops'],
+    [{ name: 'APIError', data: { message: 'x' } }],
+  ])('still rejects a corrupt assistant error %p', error => {
+    expect(
+      persistedKiloSdkMessageHistorySchema.safeParse(
+        pageWithAssistantError('ses_12345678901234567890123456', error)
+      ).success
+    ).toBe(false);
   });
 
   it('rejects a native display part whose id does not belong to its message', () => {

@@ -3787,6 +3787,81 @@ describe('api routes', () => {
     log.mockRestore();
   });
 
+  it('serves a page whose assistant errors are ContentFilterError or a name this contract does not list', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+
+    const assistantMessage = (id: string, error: unknown) => ({
+      info: {
+        id,
+        sessionID: 'ses_12345678901234567890123456',
+        role: 'assistant',
+        time: { created: 1761000000100, completed: 1761000000200 },
+        parentID: 'msg_user_01',
+        modelID: 'claude',
+        providerID: 'anthropic',
+        mode: 'code',
+        agent: 'build',
+        path: { cwd: '/', root: '/' },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        error,
+      },
+      parts: [],
+    });
+    const readKiloSdkMessages = vi.fn(async () => ({
+      messages: [
+        assistantMessage('msg_asst_01', {
+          name: 'ContentFilterError',
+          data: { message: 'blocked by policy' },
+        }),
+        assistantMessage('msg_asst_02', {
+          name: 'FutureQuotaError',
+          data: { message: 'quota hit' },
+        }),
+      ],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+        method: 'GET',
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      success: true,
+      history: {
+        messages: [
+          {
+            info: {
+              error: { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+            },
+          },
+          {
+            info: {
+              error: {
+                name: 'UnknownError',
+                data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: 'invalid_data' }));
+    expect(JSON.stringify(log.mock.calls)).not.toContain('invalid_data');
+    log.mockRestore();
+  });
+
   it('masks a dynamic record key under info.tools in contractIssues', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);

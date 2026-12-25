@@ -751,6 +751,7 @@ export function projectSafeSdkAssistantError(source: unknown): KiloSdkAssistantE
         return { name: source.name, data: { providerID: 'unknown', message } };
       case 'MessageOutputLengthError':
       case 'ContextOverflowError':
+      case 'ContentFilterError':
         return { name: source.name, data: { message } };
       case 'APIError': {
         if (!('isRetryable' in data) || typeof data.isRetryable !== 'boolean') break;

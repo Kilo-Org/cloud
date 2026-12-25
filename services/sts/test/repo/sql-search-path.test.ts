@@ -30,7 +30,7 @@ function linesOf(name: string): string[] {
   return readFileSync(join(serviceRoot, 'sql', name), 'utf8').split('\n');
 }
 
-function maskedSql(sql: string): string {
+function maskedSql(sql: string, includeDollarQuoted = true): string {
   let clauses = '';
   let index = 0;
   while (index < sql.length) {
@@ -67,7 +67,9 @@ function maskedSql(sql: string): string {
       if (tag) {
         const close = sql.indexOf(tag, index + tag.length);
         if (close === -1) break;
-        clauses += ' ';
+        clauses += includeDollarQuoted
+          ? ` ${maskedSql(sql.slice(index + tag.length, close))} `
+          : ' ';
         index = close + tag.length;
         continue;
       }
@@ -79,7 +81,7 @@ function maskedSql(sql: string): string {
 }
 
 function statementOutsideBodies(sql: string): string {
-  const clauses = maskedSql(sql);
+  const clauses = maskedSql(sql, false);
   const terminator = clauses.indexOf(';');
   return terminator === -1 ? clauses : clauses.slice(0, terminator);
 }
@@ -162,6 +164,31 @@ describe('operator SQL search_path pins', () => {
       expect(offenders).toEqual([]);
     }
   );
+
+  it('finds a non-catalog pin inside a dollar-quoted block while masking its comments and strings', () => {
+    const sql = [
+      'DO $$',
+      'BEGIN',
+      '  -- SET LOCAL search_path = public;',
+      "  PERFORM 'SET search_path = public';",
+      '  SET LOCAL search_path = public;',
+      'END',
+      '$$;',
+    ].join('\n');
+    const offenders = searchPathPins(maskedSql(sql)).filter(pin => !ALLOWED_PINS.has(pin));
+    expect(offenders).toEqual(['public']);
+  });
+
+  it('requires the search_path pin in a function header rather than its body', () => {
+    const statement = [
+      'CREATE FUNCTION example() RETURNS void LANGUAGE plpgsql AS $$',
+      'BEGIN',
+      '  SET LOCAL search_path = pg_catalog, pg_temp;',
+      'END',
+      '$$;',
+    ].join('\n');
+    expect(searchPathPins(statementOutsideBodies(statement))).toEqual([]);
+  });
 
   it('setup-lease-issuer-app.sql pins pg_catalog, pg_temp on the transaction and every helper', () => {
     const lines = linesOf('setup-lease-issuer-app.sql');

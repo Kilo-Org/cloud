@@ -178,6 +178,27 @@ export type EnrichedCapturedRequest = CapturedRequest & {
   kiloSessionId: string | null;
 };
 
+/** Metadata-only worker response for owner request lists. */
+export type WorkerRequestSummary = Pick<
+  CapturedRequest,
+  | 'id'
+  | 'timestamp'
+  | 'method'
+  | 'path'
+  | 'startedAt'
+  | 'completedAt'
+  | 'processStatus'
+  | 'cloudAgentSessionId'
+  | 'errorMessage'
+  | 'triggerSource'
+>;
+
+/** Admin worker response: metadata plus raw headers for masking and body byte length. */
+export type WorkerAdminRequestSummary = WorkerRequestSummary & {
+  headers: Record<string, string>;
+  bodyByteLength: number;
+};
+
 type WorkerResponse<T> =
   | { success: true; data: T; status: number }
   | { success: false; error: string; status: number };
@@ -698,10 +719,25 @@ export async function listWorkerRequests(
   | { success: true; requests: CapturedRequest[] }
   | { success: false; error: string; status: number; isNotFound: boolean }
 > {
-  const namespace = buildNamespace(userId, organizationId);
-  const path = `${buildTriggerPath(namespace, triggerId)}/requests?limit=${limit}`;
+  return listWorkerRequestsWithView<CapturedRequest>(userId, organizationId, triggerId, limit);
+}
 
-  const result = await workerFetch<{ requests: CapturedRequest[] }>(path, {
+async function listWorkerRequestsWithView<T>(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  limit: number,
+  view?: 'summary' | 'admin_summary'
+): Promise<
+  | { success: true; requests: T[] }
+  | { success: false; error: string; status: number; isNotFound: boolean }
+> {
+  const namespace = buildNamespace(userId, organizationId);
+  const path = `${buildTriggerPath(namespace, triggerId)}/requests?limit=${limit}${
+    view ? `&view=${view}` : ''
+  }`;
+
+  const result = await workerFetch<{ requests: T[] }>(path, {
     method: 'GET',
   });
 
@@ -718,6 +754,42 @@ export async function listWorkerRequests(
     success: true,
     requests: result.data.requests,
   };
+}
+
+export async function listWorkerRequestSummaries(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  limit: number = 50
+): Promise<
+  | { success: true; requests: WorkerRequestSummary[] }
+  | { success: false; error: string; status: number; isNotFound: boolean }
+> {
+  return listWorkerRequestsWithView<WorkerRequestSummary>(
+    userId,
+    organizationId,
+    triggerId,
+    limit,
+    'summary'
+  );
+}
+
+export async function listWorkerAdminRequestSummaries(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  limit: number = 50
+): Promise<
+  | { success: true; requests: WorkerAdminRequestSummary[] }
+  | { success: false; error: string; status: number; isNotFound: boolean }
+> {
+  return listWorkerRequestsWithView<WorkerAdminRequestSummary>(
+    userId,
+    organizationId,
+    triggerId,
+    limit,
+    'admin_summary'
+  );
 }
 
 export async function getWorkerRequestDetails(

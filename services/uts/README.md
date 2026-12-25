@@ -282,8 +282,8 @@ shard that does not confirm logs `uts.keys.revoke_kid.evict_failed` and makes th
 `uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
 `uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint (including one batched `lists(hashes)` call for a sharded refresh's changed shard
-lists), which answers only the feed Worker's `props.caller` and gives each head object call
-1.1 s and each list object call 800 ms.
+lists), which answers only the feed Worker's `props.caller`, gives each head call 1.35 s and
+each list or lists call 950 ms in total, admission and DO RPC bundle mint included.
 Without an `IDENTITY_STORE` binding no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
 
@@ -399,8 +399,8 @@ the local hash lookup before and after revocation, creates, lists and revokes an
 the tier B refusal once the sign-in is 11 minutes old, refuses a web-app-only scope to the CLI at
 `/authorize`, refuses an owner-or-member scope to an org admin at `/authorize`, mints it for a
 member with the `org` claim and refuses its refresh once the member is an admin again (the
-`/authorize` refusal writes no audit row, while the refresh refusal schedules an asynchronous
-`ai.kilo.uts.token.denied` audit row; the development hand-off binds the `org` the request
+`/authorize` refusal writes no audit row, while the refresh refusal logs `uts.token.refused` at
+warn and writes no audit row either; the development hand-off binds the `org` the request
 names), checks
 each token's lifetime in the audit rows, and checks that no credential value or hash reached an
 audit row. It mints only scopes the registry allows `kilo-cli`.
@@ -453,16 +453,18 @@ authorization_details bot_purpose bot_provider`. `acr` carries the sign-in's aut
 level (`acrOfAmr`), and `bot_user` is `true` on bot tokens only. A dependency that does not
 answer gives 503 with `Retry-After`; a failure no retry fixes gives 500.
 
-A refused grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type and
-the client kind (never the code, a token or a subject; a third-party client id is a caller-supplied
-URL, so only a first-party id is named) and writes one `ai.kilo.uts.token.denied` row at most once
-per kind per minute in each isolate (`src/oauth/refusals.ts`) in the background: the 400 never
-waits on the audit store. The row names UTS as its actor, because a refusal of a stored grant
-happens before an account is read, and holds a third-party client id only as its hash. A reused
-code whose statement already wrote `authorization_code.reused` writes no second row, nor do
-`dpop_mismatch` and `reuse_detected`, whose statements wrote `token.denied` or
-`refresh_token.reuse_detected`. A refusal before the statement runs (a malformed code or token) is
-logged and not audited.
+A refused stored grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type
+and the client kind (never the code, a token or a subject; a third-party client id is a
+caller-supplied URL, so only a first-party id is named). An `invalid_scope` refusal — a requested
+scope the client may not hold, or a role that no longer allows the granted scope — is an expected
+client error: it logs at `warn` and writes no `ai.kilo.uts.token.denied` row. Every other refused
+stored grant logs at `error` and writes one `ai.kilo.uts.token.denied` row at most once per kind
+per minute in each isolate (`src/oauth/refusals.ts`) in the background: the 400 never waits on the
+audit store. The row names UTS as its actor, because a refusal of a stored grant happens before an
+account is read, and holds a third-party client id only as its hash. A reused code whose statement
+already wrote `authorization_code.reused` writes no second row, nor do `dpop_mismatch` and
+`reuse_detected`, whose statements wrote `token.denied` or `refresh_token.reuse_detected`. A
+refusal before the statement runs (a malformed code or token) is logged and not audited.
 
 The tokens are signed after the statement commits. When signing fails (or the response is lost),
 a first-party client sends the same code exchange again with a new DPoP proof. While the code's

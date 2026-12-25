@@ -1,0 +1,40 @@
+import { describe, expect, it } from '@jest/globals';
+import {
+  OSS_TIERS,
+  OSS_TIER_CONFIG,
+  getOssTierName,
+  isOssTier,
+  normalizeOssCreditsForTier,
+  ossTierAllowsCredits,
+} from './constants';
+
+describe('OSS sponsorship tier registry', () => {
+  it('defines the canonical tier names and credit eligibility', () => {
+    expect(OSS_TIERS).toEqual([1, 2, 3]);
+    expect(OSS_TIER_CONFIG).toEqual({
+      1: { name: 'Premier', allowsCredits: true },
+      2: { name: 'Growth', allowsCredits: true },
+      3: { name: 'Seed', allowsCredits: false },
+    });
+    expect(OSS_TIERS.map(getOssTierName)).toEqual(['Premier', 'Growth', 'Seed']);
+    expect(OSS_TIERS.map(ossTierAllowsCredits)).toEqual([true, true, false]);
+  });
+
+  it('guards tier values and preserves the Unknown fallback', () => {
+    expect(isOssTier(1)).toBe(true);
+    expect(isOssTier(3)).toBe(true);
+    expect(isOssTier(0)).toBe(false);
+    expect(isOssTier(4)).toBe(false);
+    expect(isOssTier(null)).toBe(false);
+    expect(getOssTierName(null)).toBe('Unknown');
+    expect(getOssTierName(99)).toBe('Unknown');
+  });
+
+  it('normalizes credits and the initial grant for Seed-tier organizations', () => {
+    expect(normalizeOssCreditsForTier(1, 250)).toBe(250);
+    expect(normalizeOssCreditsForTier(2, 250)).toBe(250);
+    expect(normalizeOssCreditsForTier(3, 250)).toBe(0);
+    expect(normalizeOssCreditsForTier(3, 0)).toBe(0);
+    expect(normalizeOssCreditsForTier(1, -5)).toBe(0);
+  });
+});

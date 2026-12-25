@@ -40,7 +40,7 @@ export {
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
 export const FEED_REFRESH_AFTER_MS = 10_000;
-/** A request waits for a refresh once the held signed head is older than this. */
+/** A request waits for a refresh once the held signed head is at least this old. */
 export const FEED_WAIT_AFTER_MS = 30_000;
 /** A fetched head older than this counts as a failed fetch. */
 export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
@@ -199,7 +199,7 @@ export type RevocationFeed = {
   /**
    * The held list when its signed head is at most `FEED_MAX_HEAD_AGE_MS` old, after the
    * request-driven revalidation of design 7: a background refresh 10 s after the last fetch, a
-   * wait once the head is over 30 s old.
+   * wait once the head reaches 30 s old.
    */
   read(scope: CallScope, requireFresh?: boolean): Promise<FeedRead>;
   /** Reads the held verified list without starting or waiting for a refresh. */
@@ -504,7 +504,7 @@ export function createRevocationFeed(
       const headAge = copy === null ? Number.POSITIVE_INFINITY : now - copy.headAt;
       const needsRefresh = requireFresh && copy === initialCopy;
 
-      if (needsRefresh || headAge > FEED_WAIT_AFTER_MS) {
+      if (needsRefresh || headAge >= FEED_WAIT_AFTER_MS) {
         if (attempt !== null) {
           if (attempt.owner !== scope.id && !waiters.acquire(scope, attempt.deadlineAt, now)) {
             return unavailable(now);

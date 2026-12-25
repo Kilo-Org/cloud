@@ -464,6 +464,12 @@ let createMountedCaller: (ctx: {
   cloudAgentAuthority?: CloudAgentAuthority;
 }) => {
   cloudAgentNext: {
+    getSessionMessagesPage: (input: {
+      sessionId: string;
+      cursor?: string;
+      limit?: number;
+      kiloSessionId?: string;
+    }) => Promise<unknown>;
     getWorkspaceArtifactDownloadUrl: (input: {
       cloudAgentSessionId: string;
       relativePath: string;
@@ -918,6 +924,58 @@ describe('cloudAgentNextRouter session read failures', () => {
       path: 'getSessionMessagesPage',
     });
     log.mockRestore();
+  });
+
+  it.each([
+    ['BAD_REQUEST', 400],
+    ['FORBIDDEN', 403],
+  ] as const)(
+    'answers a worker %s refusal on the transcript HTTP read as %i',
+    async (code, expectedStatus) => {
+      const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+      mockGetSessionMessagesPage.mockRejectedValueOnce(
+        workerTrpcError(code, expectedStatus, false)
+      );
+      const url = new URL('https://example.test/api/trpc/getSessionMessagesPage');
+      url.searchParams.set('input', JSON.stringify({ sessionId: cloudAgentSessionId }));
+
+      const response = await fetchRequestHandler({
+        endpoint: '/api/trpc',
+        req: new Request(url),
+        router: cloudAgentNextRouter,
+        createContext: async () => ({ user }),
+      });
+      const body = (await response.json()) as {
+        error: { message: string; data: { code: string } };
+      };
+
+      expect(response.status).toBe(expectedStatus);
+      expect(body.error.data.code).toBe(code);
+      expect(body.error.message).toBe(`Worker ${code}`);
+    }
+  );
+
+  it('keeps a delegated cross-session transcript refusal an internal error', async () => {
+    const delegatedAuthority: CloudAgentAuthority = {
+      version: 1,
+      ownerId: user.id,
+      parentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      organizationId: null,
+      authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    mockGetSessionMessagesPage.mockRejectedValueOnce(workerTrpcError('FORBIDDEN', 403, false));
+
+    const caller = createMountedCaller({
+      user,
+      cloudAgentAuthority: delegatedAuthority,
+    });
+    await expect(
+      caller.cloudAgentNext.getSessionMessagesPage({
+        sessionId: cloudAgentSessionId,
+        limit: 25,
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
   });
 
   it('keeps a genuine cross-session refusal an internal error', async () => {

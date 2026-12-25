@@ -2812,6 +2812,44 @@ describe('token endpoint: refused grants', () => {
     }
   });
 
+  it('logs an invalid_scope refusal at warn without a denied row', async () => {
+    const recorder = refusalRecorder();
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const grants = fakeGrants({
+        exchangeCode: async () => ({ outcome: 'invalid_scope', feedEntries: [] }),
+      });
+      const refused = await call(
+        formRequest('/token', {
+          grant_type: 'authorization_code',
+          code: randomCredential(),
+          redirect_uri: 'https://client.example.com/callback',
+          client_id: THIRD_PARTY,
+          code_verifier: VERIFIER,
+        }),
+        oauthDeps(grants.access, { refusals: recorder.refusals })
+      );
+      expect(refused.status).toBe(400);
+      expect(await errorOf(refused)).toBe('invalid_scope');
+      await recorder.settled();
+      expect(parse(errors)).toEqual([]);
+      expect(parse(warnings)).toEqual([
+        {
+          event: 'uts.token.refused',
+          error: 'invalid_scope',
+          reason: 'invalid_scope',
+          grantType: 'authorization_code',
+          clientKind: 'third_party',
+        },
+      ]);
+      expect(recorder.rows).toEqual([]);
+    } finally {
+      warnings.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   it('shares one denied row per refusal kind for distinct unverified third-party client URLs', async () => {
     const recorder = refusalRecorder();
     const grants = fakeGrants({

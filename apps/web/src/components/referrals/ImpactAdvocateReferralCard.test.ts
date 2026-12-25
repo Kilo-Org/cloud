@@ -34,8 +34,10 @@ import {
   WidgetFallbackContent,
 } from './ImpactAdvocateReferralCard';
 
+type TestWindow = Window & typeof globalThis;
+
 type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  parseHTML: (html: string) => { window: TestWindow; document: Document };
 };
 
 const requireFromHere = createRequire(__filename);
@@ -65,7 +67,7 @@ const DOM_GLOBALS = [
 ] as const;
 
 type TestDom = {
-  window: typeof globalThis;
+  window: TestWindow;
   document: Document;
   container: HTMLElement;
   restore: () => void;
@@ -479,6 +481,72 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
     ).toHaveLength(0);
     expect(window.impactToken).toBeUndefined();
     expect(fetchCount).toBe(1);
+  });
+
+  it('publishes window.impactToken before creating the embed and remounts it for a refreshed token', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    installTokenFetch();
+
+    const createdEmbedTokens: Array<string | undefined> = [];
+    const hadExistingEmbed: boolean[] = [];
+    const originalCreateElement = dom.document.createElement.bind(dom.document);
+    const createElementSpy = jest.spyOn(dom.document, 'createElement');
+    createElementSpy.mockImplementation(((tagName: string) => {
+      if (tagName.toLowerCase() === 'impact-embed') {
+        createdEmbedTokens.push(dom!.window.impactToken);
+        hadExistingEmbed.push(dom!.container.querySelector('impact-embed') !== null);
+      }
+      return originalCreateElement(tagName);
+    }) as typeof dom.document.createElement);
+
+    await renderWidget();
+    await settle(() => createdEmbedTokens.length === 1, 'the initial embed');
+    const firstToken = dom.window.impactToken;
+    expect(firstToken).toBeDefined();
+    expect(createdEmbedTokens).toEqual([firstToken]);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(
+        TOKEN_TTL_SECONDS * 1000 - IMPACT_ADVOCATE_TOKEN_REFRESH_BUFFER_MS + 1000
+      );
+    });
+    await toggleFocus();
+    await settle(() => createdEmbedTokens.length === 2, 'the refreshed embed');
+    const refreshedToken = dom.window.impactToken;
+    expect(refreshedToken).toBeDefined();
+    expect(refreshedToken).not.toBe(firstToken);
+    expect(createdEmbedTokens).toEqual([firstToken, refreshedToken]);
+    expect(hadExistingEmbed).toEqual([false, false]);
+    createElementSpy.mockRestore();
+  });
+
+  it('removes window.impactToken on unmount only while this widget still owns it', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    installTokenFetch();
+
+    await renderWidget();
+    await settle(() => window.impactToken !== undefined, 'the widget token');
+    expect(dom.container.querySelector('impact-embed')).not.toBeNull();
+
+    const foreignToken = '00000000-0000-4000-8000-000000000001';
+    dom.window.impactToken = foreignToken;
+    await unmountWidget();
+    expect(dom.window.impactToken).toBe(foreignToken);
+
+    await renderWidget();
+    await settle(
+      () => dom!.container.querySelector('impact-embed') !== null,
+      'the remounted embed'
+    );
+    expect(dom.window.impactToken).toBeDefined();
+    await unmountWidget();
+    expect(dom.window.impactToken).toBeUndefined();
   });
 });
 

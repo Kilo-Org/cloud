@@ -1,7 +1,11 @@
-import { isActiveUserDataExportStatus, type UserDataExportStatus } from '@kilocode/uts-contracts';
+import {
+  isActiveUserDataExportStatus,
+  type UserDataExportEmailStatus,
+  type UserDataExportStatus,
+} from '@kilocode/uts-contracts';
 
 export type ExportStatus = UserDataExportStatus;
-export type ExportEmailStatus = 'pending' | 'sending' | 'sent' | 'failed';
+export type ExportEmailStatus = UserDataExportEmailStatus;
 export type WorkloadSeverity = 'ok' | 'degraded' | 'error';
 export type ExecutionHealth =
   | 'waiting_dispatch'

@@ -209,7 +209,9 @@ import type {
   MaintenanceWindowStatus,
   DirectByokModel,
   ByokApiKeySettings,
+  ContainerUsageCloseReason,
 } from './schema-types';
+export type { ContainerUsageCloseReason } from './schema-types';
 import { KILOCLAW_PRICE_VERSIONS, type KiloClawPriceVersion } from './kiloclaw-pricing-catalog';
 import type {
   OrganizationModeConfig,
@@ -14035,13 +14037,6 @@ export type ContainerUsageSubjectType = 'user' | 'org';
 export type ContainerUsageActorType = 'user' | 'bot';
 export type ContainerUsageIntervalStatus = 'open' | 'closed';
 export type ContainerUsageBillingMode = 'shadow' | 'paid';
-export type ContainerUsageCloseReason =
-  | 'exit'
-  | 'runtime_signal'
-  | 'activity_expired'
-  | 'reconciled'
-  | 'unconfirmed'
-  | 'superseded';
 
 // One authoritative row per continuous awake period. All boundary timestamps
 // are stamped by the meter; observed client clocks never drive billing.

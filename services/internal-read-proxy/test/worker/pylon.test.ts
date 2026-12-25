@@ -1,22 +1,17 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   InternalReadProxyPylonResultSchema,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { htmlToText, projectPylonHtml, scrubPylonText } from '../../src/pylon/project';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -141,29 +136,6 @@ async function setup(
       return { status: response.status, headers: response.headers, text, body: JSON.parse(text) };
     },
   };
-}
-
-async function queryAudit(tokenId: string) {
-  const events = [];
-  const sources = [
-    tokenLedgerStub(env, CONFIG, 'pylon'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
 }
 
 function upstreamUrl(fetchUpstream: Mock<typeof fetch>, call = 0): URL {
@@ -685,7 +657,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope },
       expect.anything()
     );
-    const events = await queryAudit(proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -795,7 +767,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     const url = upstreamUrl(fetchUpstream);
     expect(url.href).toBe(`https://api.usepylon.com/issues/${ISSUE_UUID}/messages?limit=10`);
     expect(fetchUpstream.mock.calls[0]?.[1]?.method).toBe('GET');
-    const events = await queryAudit(proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
       `issues.messages issueId=${ISSUE_UUID} limit=10`,
       `issues.messages issueId=${ISSUE_UUID} limit=10`,
@@ -859,7 +831,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       `https://api.usepylon.com/issues/${ISSUE_UUID}`
     );
 
-    const events = await queryAudit(proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
       'issues.get issueId=29604',
       'issues.get issueId=29604',
@@ -888,7 +860,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     expect(url.pathname).toBe('/issues/4321/messages');
     expect(url.searchParams.get('limit')).toBe('5');
     expect(url.searchParams.get('cursor')).toBe('page~2.a%3D');
-    const events = await queryAudit(proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
       'issues.messages issueId=4321 limit=5 cursor=?',
       'issues.messages issueId=4321 limit=5 cursor=?',

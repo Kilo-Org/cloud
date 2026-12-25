@@ -1,21 +1,26 @@
 'use client';
 
+import type { AssumedRole } from '@/contexts/RoleTestingContext';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  ORGANIZATION_ROLE_LABELS,
+  ORGANIZATION_ROLE_PRIORITY,
+} from '@kilocode/app-shared/organizations';
 import { Shield, X } from 'lucide-react';
 import Link from 'next/link';
 
-const ROLE_OPTIONS: { value: OrganizationRole | 'KILO ADMIN'; label: string }[] = [
+const ROLE_OPTIONS: { value: AssumedRole; label: string }[] = [
   { value: 'KILO ADMIN', label: 'Kilo Admin' },
-  { value: 'owner', label: 'Owner' },
-  { value: 'admin', label: 'Admin' },
-  { value: 'billing_manager', label: 'Billing Manager' },
-  { value: 'member', label: 'Member' },
+  ...ORGANIZATION_ROLE_PRIORITY.map(role => ({
+    value: role,
+    label: ORGANIZATION_ROLE_LABELS[role],
+  })),
 ];
 
 type SidebarRoleTestingDropdownProps = {
-  currentRole: OrganizationRole | 'KILO ADMIN';
+  currentRole: AssumedRole;
   originalRole: OrganizationRole;
-  onRoleChange: (role: OrganizationRole | 'KILO ADMIN') => void;
+  onRoleChange: (role: AssumedRole) => void;
   onClose: () => void;
   organizationId: string;
 };
@@ -43,7 +48,10 @@ export function SidebarRoleTestingDropdown({
 
         <select
           value={currentRole}
-          onChange={e => onRoleChange(e.target.value as OrganizationRole)}
+          onChange={e => {
+            const option = ROLE_OPTIONS.find(candidate => candidate.value === e.target.value);
+            if (option) onRoleChange(option.value);
+          }}
           className="bg-background text-foreground w-full rounded-md border border-yellow-700 px-2 py-1 text-xs focus:ring-2 focus:ring-yellow-400 focus:outline-none"
         >
           {ROLE_OPTIONS.map(option => (

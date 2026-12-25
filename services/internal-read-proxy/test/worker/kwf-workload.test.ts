@@ -1,5 +1,4 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
@@ -8,16 +7,12 @@ import {
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { verifyQueryWorkloadToken, verifyStsWorkload, type AuthDeps } from '../../src/auth';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -173,29 +168,6 @@ async function setup(
   };
 }
 
-async function queryAudit(service: 'axiom' | 'db' | 'pylon' | 'sentry', tokenId: string) {
-  const events = [];
-  const sources = [
-    tokenLedgerStub(env, CONFIG, service),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
-}
-
 describe('kwf-scanner STS workload authentication', () => {
   it('admits kwf-scanner on /v1/axiom/apl with workload scope and durable audit events', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () =>
@@ -216,7 +188,7 @@ describe('kwf-scanner STS workload authentication', () => {
       expect.anything()
     );
     expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
-    const events = await queryAudit('axiom', proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -239,7 +211,7 @@ describe('kwf-scanner STS workload authentication', () => {
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope },
       expect.anything()
     );
-    const events = await queryAudit('db', proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'db', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -286,7 +258,7 @@ describe('kwf-scanner STS workload authentication', () => {
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope },
       expect.anything()
     );
-    const events = await queryAudit('sentry', proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -319,7 +291,7 @@ describe('kwf-scanner STS workload authentication', () => {
       expect.anything()
     );
     expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
-    const events = await queryAudit('pylon', proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -401,7 +373,7 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'unauthorized' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    const events = await queryAudit('axiom', proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
   });
 
@@ -412,7 +384,7 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'unauthorized' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    const events = await queryAudit('axiom', proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
   });
 
@@ -431,7 +403,7 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ status: 'unauthorized' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    const events = await queryAudit('axiom', proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'axiom', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.denied',

@@ -7,8 +7,14 @@ import {
   type CloudAgentNextSecretName,
   type CloudAgentNextSecretsEnv,
 } from '../../../cloud-agent-next/src/secrets';
-import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { repoRoot, shippedPolicyDocuments } from './repo';
+import { repoRoot } from './repo';
+import {
+  assertCanonicalPolicyNames,
+  assertUniqueBindingRows,
+  bindingCandidates,
+  findServingBinding,
+  shippedPolicy,
+} from './secrets-copier-harness';
 import { parseWorkerConfig } from './worker-configs';
 
 /**
@@ -38,13 +44,10 @@ const CONFIG_PATH = 'services/cloud-agent-next/wrangler.jsonc';
  */
 const SHARED_NAMES: readonly string[] = ['NEXTAUTH_SECRET', 'CLOUD_AGENT_STREAM_TICKET_SECRET'];
 
-/** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
-const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
-
 /**
  * The suffix a non-production block's store secret must carry, spelled as
- * `test/repo/worker-configs.ts` `NON_PRODUCTION_SECRET` spells it. The broad suffix above would
- * also accept `_PROD`, which is exactly what this row must reject.
+ * `test/repo/worker-configs.ts` `NON_PRODUCTION_SECRET` spells it. The broader
+ * `ENVIRONMENT_SUFFIX` would also accept `_PROD`, which is exactly what this row must reject.
  */
 const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|TEST)$/;
 
@@ -152,42 +155,6 @@ const PUBLISHED_ROWS: readonly CopierRow[] = [
 const readWorkerConfig = (path: string) =>
   parseWorkerConfig(path, experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig);
 
-function shippedPolicy(workload: string): Policy {
-  const found = shippedPolicyDocuments()
-    .map(({ document }) => PolicySchema.parse(document))
-    .find(policy => policy.workload === workload);
-  if (found === undefined) throw new Error(`no shipped policy for ${workload}`);
-  return found;
-}
-
-/**
- * A legacy env that holds one binding and nothing else: the reader sees exactly the candidates
- * this test offers, and the cast only builds the partial shape the deployed env has.
- */
-const envWith = (binding: string, value: string): CloudAgentNextSecretsEnv =>
-  ({ [binding]: value }) as unknown as CloudAgentNextSecretsEnv;
-
-/** The one binding a read answers from; every other candidate makes the read fail closed. */
-async function serving<N extends string>(
-  candidates: readonly string[],
-  name: N,
-  read: (env: CloudAgentNextSecretsEnv, name: N) => Promise<string>
-): Promise<string> {
-  const served: string[] = [];
-  for (const candidate of candidates) {
-    const sentinel = `sentinel:${candidate}`;
-    const value = await read(envWith(candidate, sentinel), name).then(
-      answer => answer,
-      () => undefined
-    );
-    if (value === sentinel) served.push(candidate);
-  }
-  expect(served, name).toHaveLength(1);
-  const binding = served.at(0);
-  if (binding === undefined) throw new Error(`no binding serves ${name}`);
-  return binding;
-}
-
 describe('the secrets copier table for cloud-agent-next', () => {
   it('maps every policy secret to one binding and one store name in its wrangler manifest', async () => {
     const policy = shippedPolicy(WORKLOAD);
@@ -195,11 +162,7 @@ describe('the secrets copier table for cloud-agent-next', () => {
     expect(policy.environments).toEqual(['production']);
 
     // Policy <-> reader: every policy entry is a name the reader serves, exactly once, canonical.
-    expect([...policy.secrets].sort(), WORKLOAD).toEqual([...NAMES].sort());
-    for (const name of NAMES) {
-      expect(name, `${WORKLOAD}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
-      expect(name, `${WORKLOAD}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
-    }
+    assertCanonicalPolicyNames(WORKLOAD, policy, NAMES);
 
     const { config } = readWorkerConfig(CONFIG_PATH);
     // Production admits only STS: the top-level profile has no source selector.
@@ -213,15 +176,13 @@ describe('the secrets copier table for cloud-agent-next', () => {
 
     const storeEntries = config.secrets_store_secrets ?? [];
     const vars = new Set(Object.keys(config.vars ?? {}));
-    // The binding a reader looks up is either a Secrets Store binding in this manifest or a plain
-    // Worker secret; both kinds appear among the names, so this candidate set covers it.
-    const candidates = [
-      ...new Set([...policy.secrets, ...storeEntries.map(entry => entry.binding)]),
-    ];
+    const candidates = bindingCandidates(policy, storeEntries);
 
     const rows: CopierRow[] = [];
     for (const name of NAMES) {
-      const binding = await serving(candidates, name, readCloudAgentNextSecret);
+      const binding = await findServingBinding(WORKLOAD, candidates, name, (env, requested) =>
+        readCloudAgentNextSecret(env as unknown as CloudAgentNextSecretsEnv, requested)
+      );
       // Manifest <-> reader: a plain secret is invisible here, but it may never be a var.
       expect(vars.has(binding), `${WORKLOAD}: ${name} -> ${binding} is a var, not a secret`).toBe(
         false
@@ -243,9 +204,9 @@ describe('the secrets copier table for cloud-agent-next', () => {
       [...new Set(rows.map(row => row.oldBinding))].sort()
     );
     expect(rows, WORKLOAD).toHaveLength(NAMES.length);
-    // Every row is a policy entry the workload's policy grants, in the folder STS reads first.
+    assertUniqueBindingRows(WORKLOAD, rows, policy, storeEntries);
+    // Every row's bundle key is the folder STS reads first.
     for (const row of rows) {
-      expect(policy.secrets, `${WORKLOAD}: ${row.oldBinding}`).toContain(row.policyEntry);
       expect(row.stsLookup, `${WORKLOAD}: ${row.oldBinding}`).toBe(stsLookup(row.policyEntry));
     }
 

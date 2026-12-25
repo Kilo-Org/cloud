@@ -21,6 +21,8 @@ let getWorkerRequestDetails!: Client['getWorkerRequestDetails'];
 let invokeWorkerScheduledTrigger!: Client['invokeWorkerScheduledTrigger'];
 let isWebhookAgentConfigured!: Client['isWebhookAgentConfigured'];
 let listWorkerRequests!: Client['listWorkerRequests'];
+let listWorkerRequestSummaries!: Client['listWorkerRequestSummaries'];
+let listWorkerAdminRequestSummaries!: Client['listWorkerAdminRequestSummaries'];
 let updateWorkerTrigger!: Client['updateWorkerTrigger'];
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
@@ -48,8 +50,59 @@ beforeAll(async () => {
     invokeWorkerScheduledTrigger,
     isWebhookAgentConfigured,
     listWorkerRequests,
+    listWorkerRequestSummaries,
+    listWorkerAdminRequestSummaries,
     updateWorkerTrigger,
   } = await import('./webhook-agent-client'));
+});
+
+describe('webhook agent client request list views', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('opts into projected summary views on the requests endpoint', async () => {
+    const summary = {
+      id: '00000000-0000-4000-8000-000000000007',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'POST',
+      path: '/hook',
+      startedAt: null,
+      completedAt: null,
+      processStatus: 'success',
+      cloudAgentSessionId: null,
+      errorMessage: null,
+      triggerSource: 'webhook',
+    };
+    const adminSummary = { ...summary, headers: { authorization: 'secret' }, bodyByteLength: 12 };
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: { requests: [summary] } }), {
+          status: 200,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: { requests: [adminSummary] } }), {
+          status: 200,
+        })
+      );
+
+    await expect(listWorkerRequestSummaries('user-1', undefined, 'trigger', 25)).resolves.toEqual({
+      success: true,
+      requests: [summary],
+    });
+    expect(fetchSpy.mock.calls[0]?.[0]).toEqual(
+      expect.stringContaining('/user/user-1/trigger/requests?limit=25&view=summary')
+    );
+
+    await expect(
+      listWorkerAdminRequestSummaries(undefined, 'org-id', 'trigger', 25)
+    ).resolves.toEqual({ success: true, requests: [adminSummary] });
+    expect(fetchSpy.mock.calls[1]?.[0]).toEqual(
+      expect.stringContaining('/org/org-id/trigger/requests?limit=25&view=admin_summary')
+    );
+  });
 });
 
 describe('webhook agent client variant forwarding', () => {

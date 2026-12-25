@@ -1,63 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { compareOrganizationsForDefault, isSalesDemoOrganizationSettings } from './sales-demo-sort';
+import { isSalesDemoOrganizationSettings } from './sales-demo-sort';
 import { defaultOrganizationOrderBy, isSalesDemoSettings } from './sales-demo-settings';
-
-describe('compareOrganizationsForDefault', () => {
-  test('sorts a demo org created later before an older non-demo org', () => {
-    const olderNonDemo = {
-      organizationId: 'org-aaa',
-      created_at: '2024-01-01T00:00:00.000Z',
-    };
-    const laterDemo = {
-      organizationId: 'org-bbb',
-      created_at: '2025-01-01T00:00:00.000Z',
-      isSalesDemo: true,
-    };
-
-    expect([olderNonDemo, laterDemo].sort(compareOrganizationsForDefault)).toEqual([
-      laterDemo,
-      olderNonDemo,
-    ]);
-  });
-
-  test('keeps created_at then organizationId order for two non-demo orgs', () => {
-    const newer = {
-      organizationId: 'org-bbb',
-      created_at: '2025-01-01T00:00:00.000Z',
-    };
-    const older = {
-      organizationId: 'org-aaa',
-      created_at: '2024-01-01T00:00:00.000Z',
-    };
-    const sameAgeAfter = {
-      organizationId: 'org-ccc',
-      created_at: '2025-01-01T00:00:00.000Z',
-    };
-
-    expect([newer, older, sameAgeAfter].sort(compareOrganizationsForDefault)).toEqual([
-      older,
-      newer,
-      sameAgeAfter,
-    ]);
-  });
-
-  test('compares created_at and organizationId without locale-dependent collation', () => {
-    const a = {
-      organizationId: 'org-a',
-      created_at: '2025-01-01T00:00:00.000Z',
-    };
-    const b = {
-      organizationId: 'org-b',
-      created_at: '2025-01-01T00:00:00.000Z',
-    };
-
-    expect(compareOrganizationsForDefault(a, b)).toBe(-1);
-    expect(compareOrganizationsForDefault(b, a)).toBe(1);
-    expect(compareOrganizationsForDefault(a, a)).toBe(0);
-  });
-});
 
 describe('isSalesDemoOrganizationSettings', () => {
   test('only accepts the boolean true flag', () => {

@@ -6,6 +6,7 @@ import type { Env } from '../env';
 import { authorizeSocketTicket, mintTicket } from '../live/ticket';
 import { NOTIFICATION_SOCKET_CONTRACT } from './protocol';
 import { rateLimit } from '../rate-limit';
+import { sanitizeTraceRequest } from '../trace';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 export const notifications = new Hono<{ Bindings: Env }>();
@@ -36,5 +37,7 @@ notifications.get('/notifications', async c => {
     ctx: honoExecutionCtx(c),
   });
   if (authorized instanceof Response) return authorized;
-  return getSessionNotificationsDOStub(c.env, authorized.ticket.userID).fetch(authorized.request);
+  return getSessionNotificationsDOStub(c.env, authorized.ticket.userID).fetch(
+    sanitizeTraceRequest(authorized.request)
+  );
 });

@@ -31,3 +31,4 @@ export * from './internal-read-proxy-posthog';
 export * from './internal-read-proxy-perf-profile';
 export * from './internal-read-proxy-pylon';
 export * from './uts-verification';
+export * from './worker-secrets';

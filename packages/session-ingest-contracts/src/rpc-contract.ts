@@ -505,8 +505,9 @@ export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
 export const PERSONAL_SESSION_TENANT_CONFLICT = 'personal_session_tenant_conflict';
 /**
- * Stable retryable conflict returned when a personal session delete lost two
- * write-write races; the caller may retry the same request.
+ * Stable retryable conflict returned when a personal session delete loses a
+ * concurrent write-write race or exhausts serialization retries; the caller may
+ * retry the same request.
  */
 export const SESSION_DELETE_RETRY = 'session_delete_retry';
 

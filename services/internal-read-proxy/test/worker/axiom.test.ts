@@ -1,23 +1,17 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAxiomAplResultSchema,
   InternalReadProxyManageResultSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyAuditEvent,
-  type AuditEvent,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import type * as UpstreamModule from '../../src/upstream';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps, withMintBinding } from './fake-auth';
 
 const redactSensitiveSpy = vi.hoisted(() => vi.fn<(text: string) => void>());
@@ -108,31 +102,6 @@ async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true)
     bytes: new TextEncoder().encode(text).byteLength,
     tokenId: minted.summary.tokenId,
   };
-}
-
-async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
-  const config = readConfig(env);
-  const events: AuditEvent[] = [];
-  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
-  const sources = [
-    tokenLedgerStub(env, config, 'axiom'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, config, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
 }
 
 describe('Axiom APL query route', () => {
@@ -447,7 +416,7 @@ describe('Axiom APL query route', () => {
     expect(rawBody).not.toContain('audit comment body');
     expect(rawBody).toContain('externaldata | union * // text');
 
-    const events = await auditEvents(tokenId);
+    const events = await queryAuditEvents(env, readConfig(env), 'axiom', tokenId);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',

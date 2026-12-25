@@ -128,7 +128,7 @@ function makeTriggerConfig(overrides: Record<string, unknown> = {}) {
 function makeEnv() {
   return {
     ENVIRONMENT: 'development',
-    HYPERDRIVE: { connectionString: 'postgres://test' },
+    HYPERDRIVE: { connectionString: 'test-connection-string' },
     KILO_CHAT: {} as unknown,
   } as unknown as Env;
 }
@@ -361,7 +361,7 @@ describe('creator Cloud Agent dispatch', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
-      HYPERDRIVE: { connectionString: 'postgres://test' },
+      HYPERDRIVE: { connectionString: 'test-connection-string' },
       WEBHOOK_TOKEN_CACHE: cache,
       STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',
@@ -935,7 +935,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
-      HYPERDRIVE: { connectionString: 'postgres://test' },
+      HYPERDRIVE: { connectionString: 'test-connection-string' },
       WEBHOOK_TOKEN_CACHE: {
         get: vi.fn(async () => 'api-token'),
         put: vi.fn(async () => undefined),
@@ -1034,7 +1034,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
-      HYPERDRIVE: { connectionString: 'postgres://test' },
+      HYPERDRIVE: { connectionString: 'test-connection-string' },
       WEBHOOK_TOKEN_CACHE: { get: getCachedToken, put: vi.fn() },
       STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
@@ -1118,7 +1118,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
-        HYPERDRIVE: { connectionString: 'postgres://test' },
+        HYPERDRIVE: { connectionString: 'test-connection-string' },
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
@@ -1212,7 +1212,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
-        HYPERDRIVE: { connectionString: 'postgres://test' },
+        HYPERDRIVE: { connectionString: 'test-connection-string' },
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
@@ -1448,7 +1448,7 @@ describe('Cloud Agent dispatch claim', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
-      HYPERDRIVE: { connectionString: 'postgres://test' },
+      HYPERDRIVE: { connectionString: 'test-connection-string' },
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
       STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',
@@ -1786,7 +1786,7 @@ describe('queue consumer secrets source', () => {
       ...makeEnv(),
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
-      HYPERDRIVE: { connectionString: 'postgres://test' },
+      HYPERDRIVE: { connectionString: 'test-connection-string' },
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'cached-token'), put: vi.fn() },
       INTERNAL_API_SECRET: { get: internalGet },
       CALLBACK_TOKEN_SECRET: { get: callbackGet },
@@ -2011,7 +2011,7 @@ describe('canonical postgres trigger configuration', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
-      HYPERDRIVE: { connectionString: 'postgres://test' },
+      HYPERDRIVE: { connectionString: 'test-connection-string' },
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
       STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',

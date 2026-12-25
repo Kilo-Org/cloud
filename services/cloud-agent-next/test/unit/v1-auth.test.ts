@@ -377,6 +377,7 @@ it('refuses a missing client address, legacy and bot credentials, and a missing 
       caller: 'cloud-agent-next',
       environment: 'production',
     },
+    signal: expect.any(AbortSignal),
   });
 });
 

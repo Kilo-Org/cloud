@@ -26,9 +26,9 @@ feed and bootstrap caches, so a Worker with several of them still makes each cal
 | Path | Warm cache | Cache miss | Cold instance |
 |---|---|---|---|
 | STS token | 0 | Set older than 5 min: 1 key-set fetch, merged; the request waits for it, up to the 7.5 s timeout (an STS set never serves past its 5-minute lifetime). Unknown `kid`: at most 1 fetch per 5 min per set, cancelled requests included | 1 STS key-set fetch, in parallel with the UTS bootstrap when the service calls `warm` |
-| UTS token | 0 | UTS set older than 5 min: 1 key-set fetch, merged; the request waits at most 1 s when it holds a last good set with the `kid`, else up to the 7.5 s timeout. Unknown `kid` as for STS. Feed: when the signed head is over 30 s old, the request waits for one merged refresh (head, plus the list only when its hash changed), at most 1 s | 1 bootstrap call (UTS key set, head and list in one answer), merged, in parallel with the STS key set. Without a bootstrap port: key set, then head, then list, in series |
+| UTS token | 0 | UTS set older than 5 min: 1 key-set fetch, merged; the request waits at most 1 s when it holds a last good set with the `kid`, else up to the 7.5 s timeout. Unknown `kid` as for STS. Feed: when the signed head is at least 30 s old, the request waits for one merged refresh (head, plus the list only when its hash changed), at most 1 s | 1 bootstrap call (UTS key set, head and list in one answer), merged, in parallel with the STS key set. Without a bootstrap port: key set, then head, then list, in series |
 | PAT | 0 on an in-instance hit | Instance miss: 1 shared-cache read, started in parallel with the key-set and feed reads; on a shared miss, 1 UTS lookup (merged per hash), then 1 shared-cache write after the response | Bootstrap (as above) in parallel with the hash and the shared-cache read, then the lookup path |
-| Record check (`checkBrowserSession`, `checkUtsTokenRecord`) | 0: validation, then set and map lookups on the held feed copy; no SQL, no signer call | Only the refreshes the PAT path already makes, merged with `verify`'s: the UTS key set as for a known `kid` (the feed head verifies under its keys), and the feed (a background head fetch 10 s after the last fetch; once the head is over 30 s old, one merged refresh the check waits for, at most 1 s). A malformed record makes none | As for a UTS token: the bootstrap call, or the UTS key set, then head and list |
+| Record check (`checkBrowserSession`, `checkUtsTokenRecord`) | 0: validation, then set and map lookups on the held feed copy; no SQL, no signer call | Only the refreshes the PAT path already makes, merged with `verify`'s: the UTS key set as for a known `kid` (the feed head verifies under its keys), and the feed (a background head fetch 10 s after the last fetch; once the head is at least 30 s old, one merged refresh the check waits for, at most 1 s). A malformed record makes none | As for a UTS token: the bootstrap call, or the UTS key set, then head and list |
 
 ## 3. Background fetches per isolate, and totals
 
@@ -67,7 +67,7 @@ While an isolate serves traffic, under the request's `waitUntil`; an idle isolat
 bootstrap port, a cold instance makes 2 fetches in parallel (UTS bootstrap, STS key set), down from
 up to 4 in series.
 
-| | Per release | 43 releases per day |
+|  | Per release | 43 releases per day |
 |---|---|---|
 | 2,200 Vercel instances, all cold (upper bound) | 4,400 fetches | 189,200 fetches |
 | 5,000 Worker isolates, all cold (upper bound) | 10,000 fetches | 430,000 fetches |
@@ -101,7 +101,7 @@ isolates while it recovers.
 **Added latency in an outage.** Each refresh attempt is bounded: a hanging UTS issuer delays
 requests that hold a last good set by at most 1 s per attempt (`JWKS_STALE_WAIT_MS`), once per
 retry wait, then the last good set serves; a hanging feed delays requests (only once the head is
-over 30 s old) by at most 2.5 s for a head-only refresh or 5 s for a changed-list refresh
+at least 30 s old) by at most 2.5 s for a head-only refresh or 5 s for a changed-list refresh
 (`FEED_FETCH_TIMEOUT_MS` per stage; a head hedges to the second object after 0.3 s with 1.4 s per
 object and keeps a healthy primary eligible through the combined 1.7 s window, and a list reads
 sequentially with 1 s per object plus 0.5 s reserve), once per retry wait;
@@ -147,7 +147,7 @@ in-flight work finishes and Active CPU only while code runs
   random well-formed PATs from many addresses can fill it, and new uncached PATs then get 503,
   while cached and stale entries keep working.
 - **Feed after the lookup.** The PAT decision reads the feed again after the lookup; that read is
-  in memory unless the head is over 30 s old at that point; a PAT request can therefore wait for
+  in memory unless the head is at least 30 s old at that point; a PAT request can therefore wait for
   two feed refreshes (at most 2 s), one on each side of the lookup.
 - **Shared cache.** Each instance miss costs 1 shared-cache read; each UTS answer (found or not
   found) costs 1 shared-cache write. Writes therefore equal the UTS lookup rate above. A read, its

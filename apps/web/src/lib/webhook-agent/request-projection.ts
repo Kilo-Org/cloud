@@ -26,6 +26,29 @@ export type AdminWebhookRequestSummary = WebhookRequestSummary & {
   bodyByteLength: number;
 };
 
+/** Minimal captured-request metadata accepted by both full rows and projected worker responses. */
+export type RequestSummarySource = Pick<
+  EnrichedCapturedRequest,
+  | 'id'
+  | 'timestamp'
+  | 'method'
+  | 'path'
+  | 'startedAt'
+  | 'completedAt'
+  | 'processStatus'
+  | 'cloudAgentSessionId'
+  | 'kiloSessionId'
+  | 'errorMessage'
+  | 'triggerSource'
+>;
+
+/** Admin source: projected responses carry `bodyByteLength`; older workers send the full `body`. */
+export type AdminRequestSummarySource = RequestSummarySource & {
+  headers: Record<string, string>;
+  body?: string;
+  bodyByteLength?: number;
+};
+
 const MAX_MASK_LENGTH = 8;
 
 /**
@@ -43,7 +66,7 @@ export function maskHeaderValue(value: string): string {
  * every permitted field explicitly, so a new captured-request field stays on the
  * server until it is added here.
  */
-export function summarizeRequest(request: EnrichedCapturedRequest): WebhookRequestSummary {
+export function summarizeRequest(request: RequestSummarySource): WebhookRequestSummary {
   return {
     id: request.id,
     timestamp: request.timestamp,
@@ -64,7 +87,7 @@ export function summarizeRequest(request: EnrichedCapturedRequest): WebhookReque
  * masked and the body is reduced to its byte length.
  */
 export function summarizeRequestForAdmin(
-  request: EnrichedCapturedRequest
+  request: AdminRequestSummarySource
 ): AdminWebhookRequestSummary {
   return {
     ...summarizeRequest(request),
@@ -72,6 +95,7 @@ export function summarizeRequestForAdmin(
       name,
       valueMask: maskHeaderValue(value),
     })),
-    bodyByteLength: new TextEncoder().encode(request.body).byteLength,
+    bodyByteLength:
+      request.bodyByteLength ?? new TextEncoder().encode(request.body ?? '').byteLength,
   };
 }

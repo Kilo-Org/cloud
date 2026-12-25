@@ -61,6 +61,8 @@ export function statusRow(
     statusDot(f, spec.r),
     flexText(f, 'label', { value, size: spec.labelSize, weight: '600' }),
   ];
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  const orderedChildren = f.paint.rtl ? [...children].reverse() : children;
   return (
     <FlexWidget
       key="status"
@@ -71,7 +73,7 @@ export function statusRow(
         flexGap: STATUS_GAP,
       }}
     >
-      {f.paint.rtl ? children.toReversed() : children}
+      {orderedChildren}
     </FlexWidget>
   );
 }
@@ -101,6 +103,8 @@ export function stackedStatus(
     width: spec.width - 5 + spec.r,
     height: lineBox(value, spec.labelSize),
   };
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  const orderedChildren = f.paint.rtl ? [...children].reverse() : children;
   return [
     label(f, 'count', {
       x: spec.x,
@@ -114,7 +118,7 @@ export function stackedStatus(
       key="status"
       style={{ ...place(f, rect), flexDirection: 'row', alignItems: 'center', flexGap: STATUS_GAP }}
     >
-      {f.paint.rtl ? children.toReversed() : children}
+      {orderedChildren}
     </FlexWidget>,
   ];
 }

@@ -52,6 +52,7 @@ import {
 import { live } from './live/routes';
 import { LiveTicketError } from './live/ticket';
 import { notifications } from './notifications/routes';
+import { parseTraceContext, traceLogFields } from './trace';
 
 type AppContext = {
   Bindings: Env;
@@ -92,6 +93,7 @@ async function call<T>(
   name: DiagnosticOperation
 ): Promise<Result<T>> {
   const tenant = c.get('principal').tenant;
+  const trace = parseTraceContext(c.req.raw.headers);
   return timed(c.req.raw, 'doMs', async () => {
     let stub: DurableObjectStub<SessionSyncDO>;
     try {
@@ -104,6 +106,7 @@ async function call<T>(
           operation: name,
           stage: 'rpc_lookup',
           outcome: durableObjectFailureOutcome(error),
+          ...traceLogFields(trace),
         });
         return overloaded();
       }
@@ -119,6 +122,7 @@ async function call<T>(
           operation: name,
           stage: 'rpc',
           outcome: durableObjectFailureOutcome(error),
+          ...traceLogFields(trace),
         });
         return overloaded();
       }
@@ -460,11 +464,13 @@ app.use('/v1/sessions/*', sessionRead);
 app.notFound(() => failure({ code: 'not_found', message: 'Route not found' }));
 
 app.onError((error, c) => {
+  const trace = parseTraceContext(c.req.raw.headers);
   if (isRetryableDurableObjectFailure(error)) {
     console.warn({
       event: 'session_sync_do_unavailable',
       path: requestRoute(c.req.raw),
       outcome: durableObjectFailureOutcome(error),
+      ...traceLogFields(trace),
     });
     return failure(overloaded().error);
   }
@@ -474,6 +480,7 @@ app.onError((error, c) => {
   console.error('session-sync request failed', {
     path: requestRoute(c.req.raw),
     error: error.name,
+    ...traceLogFields(trace),
   });
   return failure({ code: 'internal_error', message: 'Internal error' });
 });

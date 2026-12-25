@@ -36,6 +36,7 @@ import {
 } from '@/components/pr-review/diff/diff-font-metrics';
 import {
   PrDiffFileListHeader,
+  type PrDiffFileListHeaderProps,
   useDiffViewMode,
 } from '@/components/pr-review/diff/pr-diff-file-list-header';
 import { PrDiffFileListState } from '@/components/pr-review/diff/pr-diff-file-list-state';
@@ -48,6 +49,7 @@ import { useDiffSelection } from '@/components/pr-review/diff/use-diff-selection
 import { EmptyFilesView } from '@/components/pr-review/diff/pr-diff-rows';
 import { buildFileItems, buildPaginationItem } from '@/lib/pr-review/diff/pr-diff-list-builder';
 import { itemTypeFor, type ListItem } from '@/lib/pr-review/diff/pr-diff-list-items';
+import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { stickyFileHeaderIndices } from '@/lib/pr-review/diff/sticky-file-headers';
 import { usePrDiffContextLoader } from '@/lib/pr-review/diff/use-pr-diff-context-loader';
 import {
@@ -70,6 +72,37 @@ type PrReviewFileListProps = {
   /** Optional callback for the 0-changed-files empty state. */
   readonly onRequestOverview?: () => void;
 };
+
+/**
+ * The header row's listed-files viewed counter. Kept as its own component so
+ * subscribing to the viewed set re-renders only this counter on a file toggle,
+ * never the list or its FlashList.
+ */
+function PrDiffFileListHeaderWithViewed({
+  scope,
+  headSha,
+  files,
+  ...headerProps
+}: Omit<PrDiffFileListHeaderProps, 'viewedCount' | 'totalListed'> & {
+  scope: ReturnType<typeof useProviderPrScope>;
+  headSha: string;
+  files: PrReviewFile[];
+}) {
+  const viewed = usePrReviewViewedFiles(scope.ref, headSha);
+  const viewedCount = useMemo(() => {
+    let count = 0;
+    for (const file of files) {
+      if (viewed.isViewed(file.path)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [files, viewed]);
+
+  return (
+    <PrDiffFileListHeader {...headerProps} viewedCount={viewedCount} totalListed={files.length} />
+  );
+}
 
 export function PrReviewFileList({
   owner,
@@ -98,7 +131,7 @@ export function PrReviewFileList({
   // one project on two GitLab instances — never share a set. On the GitHub
   // route the fallback ref is the triple itself, keeping the legacy bytes.
   const scope = useProviderPrScope({ owner, repo, number });
-  const viewed = usePrReviewViewedFiles(scope.ref, headSha);
+  const viewedScope = useMemo(() => ({ ref: scope.ref, headSha }), [scope.ref, headSha]);
   const fetchToCompletion = useFetchToCompletion(query, changedFiles);
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -142,16 +175,6 @@ export function PrReviewFileList({
   // Which provider's words the terminal and empty states use.
   const copy = usePrDiffStateCopy({ owner, repo, number });
 
-  const viewedCount = useMemo(() => {
-    let count = 0;
-    for (const file of files) {
-      if (viewed.isViewed(file.path)) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [files, viewed]);
-
   const effectiveViewMode = isTablet ? viewMode : 'unified';
 
   const fileItems = useMemo(
@@ -168,14 +191,12 @@ export function PrReviewFileList({
           number,
           headSha,
           expandedContext,
-          viewed: viewed.isViewed,
         },
       }),
     [
       files,
       expanded,
       expandedContext,
-      viewed,
       headSha,
       owner,
       repo,
@@ -191,7 +212,6 @@ export function PrReviewFileList({
         files,
         expanded,
         expandedContext,
-        viewed: viewed.isViewed,
         headSha,
         owner,
         repo,
@@ -260,7 +280,7 @@ export function PrReviewFileList({
 
   const renderItem = useDiffRenderItem({
     source: 'pr',
-    viewed,
+    viewedScope,
     onRetryPage: useCallback(() => {
       void query.fetchNextPage();
       // query.fetchNextPage is a stable reference in React Query v5;
@@ -317,12 +337,13 @@ export function PrReviewFileList({
   return (
     <DiffFontMetricsContext.Provider value={diffFontMetrics}>
       <View className="flex-1" accessibilityLabel={t('prReview.fileList.filesList')}>
-        <PrDiffFileListHeader
+        <PrDiffFileListHeaderWithViewed
+          scope={scope}
+          headSha={headSha}
+          files={files}
           owner={owner}
           repo={repo}
           number={number}
-          viewedCount={viewedCount}
-          totalListed={files.length}
           isTruncated={isTruncated}
           viewMode={effectiveViewMode}
           onViewModeChange={setViewMode}

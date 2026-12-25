@@ -22,6 +22,48 @@ const diffSelectionArgs = vi.hoisted(() => [] as unknown[][]);
 const listScrollArgs = vi.hoisted(() => [] as unknown[][]);
 const clearSelectionCalls = vi.hoisted(() => [] as unknown[]);
 
+// A tiny reactive viewed-set stand-in. The list's header subscribes to it; if
+// `PrReviewFileList` itself subscribes (the regression this suite pins), a
+// toggle also re-renders the list and rebuilds its FlashList props.
+const viewedMockState = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  let version = 0;
+  let viewedPaths = new Set<string>();
+  return {
+    listeners,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getVersion: () => version,
+    isViewed: (path: string) => viewedPaths.has(path),
+    togglePath: (path: string) => {
+      viewedPaths = new Set(viewedPaths);
+      if (viewedPaths.has(path)) {
+        viewedPaths.delete(path);
+      } else {
+        viewedPaths.add(path);
+      }
+      version += 1;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    reset: () => {
+      listeners.clear();
+      viewedPaths = new Set();
+      version = 0;
+    },
+  };
+});
+
+const builderMocks = vi.hoisted(() => ({
+  buildFileItems: vi.fn(() => [] as unknown[]),
+  buildPaginationItem: vi.fn(() => ({ key: 'pagination' })),
+}));
+
 const listQueryState = vi.hoisted(() => ({
   query: {
     isLoading: false,
@@ -95,8 +137,8 @@ vi.mock('@/components/pr-review/diff/pr-diff-rows', () => ({
   TabStateMessage: 'TabStateMessage',
 }));
 vi.mock('@/lib/pr-review/diff/pr-diff-list-builder', () => ({
-  buildFileItems: () => [],
-  buildPaginationItem: () => ({ key: 'pagination' }),
+  buildFileItems: builderMocks.buildFileItems,
+  buildPaginationItem: builderMocks.buildPaginationItem,
 }));
 vi.mock('@/lib/pr-review/diff/sticky-file-headers', () => ({
   stickyFileHeaderIndices: () => [],
@@ -108,27 +150,38 @@ vi.mock('@/lib/pr-review/diff/use-pr-diff-context-loader', () => ({
     handleLoadContext: vi.fn(),
   }),
 }));
-vi.mock('@/lib/pr-review/diff/pr-review-file-list-state', () => ({
-  // React Query returns a fresh result object on every render, with a stable
-  // `fetchNextPage`; the hook mock mirrors that so a callback that closed over
-  // one render's `query` is caught reading a stale `hasNextPage`.
-  usePrReviewFileListQuery: () => ({
-    query: { ...listQueryState.query },
-    files: listQueryState.files,
-    firstPageErrorState: listQueryState.firstPageErrorState,
-  }),
-  usePrReviewViewedFiles: (...args: unknown[]) => {
-    viewedFilesCalls.push(args);
-    return { isViewed: () => false, toggle: vi.fn(), isLoading: false };
-  },
-  useFetchToCompletion: () => ({
-    run: vi.fn(),
-    feedback: { status: 'idle' },
-    loadedFiles: 0,
-    totalFiles: null,
-    failure: null,
-  }),
-}));
+vi.mock('@/lib/pr-review/diff/pr-review-file-list-state', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    // React Query returns a fresh result object on every render, with a stable
+    // `fetchNextPage`; the hook mock mirrors that so a callback that closed over
+    // one render's `query` is caught reading a stale `hasNextPage`.
+    usePrReviewFileListQuery: () => ({
+      query: { ...listQueryState.query },
+      files: listQueryState.files,
+      firstPageErrorState: listQueryState.firstPageErrorState,
+    }),
+    usePrReviewViewedFiles: (...args: unknown[]) => {
+      viewedFilesCalls.push(args);
+      useSyncExternalStore(viewedMockState.subscribe, viewedMockState.getVersion);
+      return {
+        isViewed: viewedMockState.isViewed,
+        toggle: (path: string) => {
+          viewedMockState.togglePath(path);
+          return Promise.resolve();
+        },
+        isLoading: false,
+      };
+    },
+    useFetchToCompletion: () => ({
+      run: vi.fn(),
+      feedback: { status: 'idle' },
+      loadedFiles: 0,
+      totalFiles: null,
+      failure: null,
+    }),
+  };
+});
 vi.mock('@/lib/pr-review/diff/use-pr-diff-list-scroll', () => ({
   usePrDiffListScroll: (...args: unknown[]) => {
     listScrollArgs.push(args);
@@ -219,6 +272,9 @@ beforeEach(() => {
   insetsState.left = 0;
   insetsState.right = 0;
   resetState();
+  viewedMockState.reset();
+  builderMocks.buildFileItems.mockClear();
+  builderMocks.buildPaginationItem.mockClear();
 });
 
 describe('PrReviewFileList full-body states', () => {
@@ -551,5 +607,35 @@ describe('PrReviewFileList content container side insets (landscape)', () => {
       paddingLeft: pl,
       paddingRight: pr,
     });
+  });
+});
+
+describe('PrReviewFileList viewed toggle isolation', () => {
+  beforeEach(() => {
+    listQueryState.files = [{ path: 'src/file.ts' }];
+  });
+
+  it('keeps list items and FlashList props stable while the header count updates', () => {
+    const renderer = mountList();
+    const flashBefore = renderer.root.find(node => String(node.type) === 'FlashList').props;
+    const headerBefore = renderer.root.find(
+      node => String(node.type) === 'PrDiffFileListHeader'
+    ).props;
+    const buildCallsBefore = builderMocks.buildFileItems.mock.calls.length;
+    expect(headerBefore.viewedCount).toBe(0);
+
+    act(() => {
+      viewedMockState.togglePath('src/file.ts');
+    });
+
+    const flashAfter = renderer.root.find(node => String(node.type) === 'FlashList').props;
+    const headerAfter = renderer.root.find(
+      node => String(node.type) === 'PrDiffFileListHeader'
+    ).props;
+    expect(headerAfter.viewedCount).toBe(1);
+    expect(builderMocks.buildFileItems.mock.calls.length).toBe(buildCallsBefore);
+    expect(flashAfter.data).toBe(flashBefore.data);
+    expect(flashAfter.stickyHeaderIndices).toBe(flashBefore.stickyHeaderIndices);
+    expect(flashAfter.renderItem).toBe(flashBefore.renderItem);
   });
 });

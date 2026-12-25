@@ -26,7 +26,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type DiffViewMode } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { providerPrChildRoutePath, useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 
-type PrDiffFileListHeaderProps = {
+export type PrDiffFileListHeaderProps = {
   readonly owner: string;
   readonly repo: string;
   readonly number: number;

@@ -5,11 +5,15 @@
 // exercise the hook's mounted behavior; the store's keying itself is covered
 // in `viewed-files.test.ts`.
 
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { usePrReviewViewedFiles } from '@/lib/pr-review/diff/pr-review-file-list-state';
-import { resetViewedFilesStoreForTests } from '@/lib/pr-review/diff/viewed-files-store';
+import { usePrReviewFileViewed } from '@/lib/pr-review/diff/use-pr-review-file-viewed';
+import {
+  getViewedFilesSnapshot,
+  resetViewedFilesStoreForTests,
+} from '@/lib/pr-review/diff/viewed-files-store';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import { act } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
@@ -194,5 +198,136 @@ describe('usePrReviewViewedFiles provider refs (s6)', () => {
     expect(storeMocks.toggleViewedFile).toHaveBeenCalledTimes(1);
     await waitFor(() => viewedOf(first).isViewed('src/b.ts'));
     await waitFor(() => viewedOf(second).isViewed('src/b.ts'));
+  });
+});
+
+type FileProbeHolder = {
+  current: ReturnType<typeof usePrReviewFileViewed> | null;
+};
+
+function FileProbe({
+  viewRef,
+  path,
+  holder,
+  onRender,
+}: {
+  viewRef: ViewedRefArg;
+  path: string;
+  holder: FileProbeHolder;
+  onRender: () => void;
+}) {
+  onRender();
+  holder.current = usePrReviewFileViewed(viewRef, 'sha-1', path);
+  return null;
+}
+
+function RecycledFileProbe({
+  viewRef,
+  holder,
+  onReady,
+}: {
+  viewRef: ViewedRefArg;
+  holder: FileProbeHolder;
+  onReady: (setPath: (path: string) => void) => void;
+}) {
+  const [path, setPath] = useState('src/a.ts');
+  onReady(setPath);
+  holder.current = usePrReviewFileViewed(viewRef, 'sha-1', path);
+  return null;
+}
+
+describe('usePrReviewFileViewed per-path subscriptions', () => {
+  it('notifies only the toggled path subscriber', async () => {
+    const durable = new Set<string>();
+    storeMocks.getViewedFiles.mockImplementation(async () => {
+      await Promise.resolve();
+      return [...durable];
+    });
+    storeMocks.toggleViewedFile.mockImplementation(async (input: { path: string }) => {
+      await Promise.resolve();
+      if (durable.has(input.path)) {
+        durable.delete(input.path);
+      } else {
+        durable.add(input.path);
+      }
+    });
+
+    let aRenders = 0;
+    let bRenders = 0;
+    const aHolder: FileProbeHolder = { current: null };
+    const bHolder: FileProbeHolder = { current: null };
+    await renderWithProviders(
+      createElement(FileProbe, {
+        viewRef: GITLAB_REF,
+        path: 'src/a.ts',
+        holder: aHolder,
+        onRender: () => {
+          aRenders += 1;
+        },
+      })
+    );
+    await renderWithProviders(
+      createElement(FileProbe, {
+        viewRef: GITLAB_REF,
+        path: 'src/b.ts',
+        holder: bHolder,
+        onRender: () => {
+          bRenders += 1;
+        },
+      })
+    );
+    await waitFor(() => !getViewedFilesSnapshot(GITLAB_REF, 'sha-1').isLoading);
+    aRenders = 0;
+    bRenders = 0;
+
+    await act(async () => {
+      await aHolder.current?.toggle();
+    });
+
+    await waitFor(() => aHolder.current?.viewed === true);
+    expect(bHolder.current?.viewed).toBe(false);
+    expect(aRenders).toBeGreaterThan(0);
+    expect(bRenders).toBe(0);
+  });
+
+  it('reads and toggles the live path when a recycled cell changes path', async () => {
+    const durable = new Set<string>(['src/b.ts']);
+    storeMocks.getViewedFiles.mockImplementation(async () => {
+      await Promise.resolve();
+      return [...durable];
+    });
+    storeMocks.toggleViewedFile.mockImplementation(async (input: { path: string }) => {
+      await Promise.resolve();
+      if (durable.has(input.path)) {
+        durable.delete(input.path);
+      } else {
+        durable.add(input.path);
+      }
+    });
+
+    const holder: FileProbeHolder = { current: null };
+    let setPath: ((path: string) => void) | null = null;
+    await renderWithProviders(
+      createElement(RecycledFileProbe, {
+        viewRef: GITLAB_REF,
+        holder,
+        onReady: setter => {
+          setPath = setter;
+        },
+      })
+    );
+    await waitFor(() => !getViewedFilesSnapshot(GITLAB_REF, 'sha-1').isLoading);
+    expect(holder.current?.viewed).toBe(false);
+
+    act(() => {
+      setPath?.('src/b.ts');
+    });
+    await waitFor(() => holder.current?.viewed === true);
+
+    await act(async () => {
+      await holder.current?.toggle();
+    });
+    await waitFor(() => holder.current?.viewed === false);
+    expect(durable.has('src/b.ts')).toBe(false);
   });
 });

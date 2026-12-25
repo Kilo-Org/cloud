@@ -76,7 +76,7 @@ function mountRow(status = 'modified'): void {
         },
         expanded: false,
         hasDiff: true,
-        viewedToggle: null,
+        showViewedToggle: false,
         onToggleExpand: () => undefined,
       })
     );

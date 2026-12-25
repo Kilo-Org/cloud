@@ -44,7 +44,12 @@ type ViewedFilesEntry = {
   ref: ViewedFilesRef;
   headSha: string;
   snapshot: ViewedFilesSnapshot;
+  /** O(1) membership mirror of `snapshot.paths` for per-path readers. */
+  pathSet: ReadonlySet<string>;
+  /** Listeners subscribed to the whole set (header counts, navigator). */
   listeners: Set<() => void>;
+  /** Listeners subscribed to one path (a row's mark-viewed toggle). */
+  pathListeners: Map<string, Set<() => void>>;
   /** The first read for this entry has been started. */
   started: boolean;
   /** Reads started for this entry, so an older read cannot publish over a newer one. */
@@ -54,19 +59,83 @@ type ViewedFilesEntry = {
 };
 
 const entries = new Map<string, ViewedFilesEntry>();
+const EMPTY_PATH_SET: ReadonlySet<string> = new Set();
 
 function storeKey(ref: ViewedFilesRef, headSha: string): string {
   return `${viewedFilesKey(ref)}|${headSha}`;
+}
+
+function hasListeners(entry: ViewedFilesEntry): boolean {
+  if (entry.listeners.size > 0) {
+    return true;
+  }
+  for (const listeners of entry.pathListeners.values()) {
+    if (listeners.size > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+type EnsuredEntry = {
+  key: string;
+  entry: ViewedFilesEntry;
+};
+
+function ensureEntry(ref: ViewedFilesRef, headSha: string): EnsuredEntry {
+  const key = storeKey(ref, headSha);
+  let entry = entries.get(key);
+  if (!entry) {
+    entry = {
+      ref,
+      headSha,
+      snapshot: PENDING,
+      pathSet: EMPTY_PATH_SET,
+      listeners: new Set(),
+      pathListeners: new Map(),
+      started: false,
+      readSeq: 0,
+      writes: 0,
+    };
+    entries.set(key, entry);
+  }
+  return { key, entry };
+}
+
+function startLoadIfNeeded(key: string, entry: ViewedFilesEntry): void {
+  if (entry.started) {
+    return;
+  }
+  entry.started = true;
+  void loadViewedFiles(key, entry);
 }
 
 export function getViewedFilesSnapshot(ref: ViewedFilesRef, headSha: string): ViewedFilesSnapshot {
   return entries.get(storeKey(ref, headSha))?.snapshot ?? PENDING;
 }
 
+/** O(1) read of one path's viewed state; false before a set resolves. */
+export function getViewedFileSnapshot(ref: ViewedFilesRef, headSha: string, path: string): boolean {
+  return entries.get(storeKey(ref, headSha))?.pathSet.has(path) ?? false;
+}
+
 function publish(entry: ViewedFilesEntry, snapshot: ViewedFilesSnapshot): void {
+  const previousPathSet = entry.pathSet;
+  const nextPathSet = new Set(snapshot.paths);
   entry.snapshot = snapshot;
+  entry.pathSet = nextPathSet;
   for (const listener of entry.listeners) {
     listener();
+  }
+  // Whole-set listeners always fire (counts may change); per-path listeners
+  // only fire when their path's membership actually changed, so toggling one
+  // file never wakes the rows of every other file.
+  for (const [path, listeners] of entry.pathListeners) {
+    if (previousPathSet.has(path) !== nextPathSet.has(path)) {
+      for (const listener of listeners) {
+        listener();
+      }
+    }
   }
 }
 
@@ -110,32 +179,54 @@ export function subscribeViewedFiles(
   headSha: string,
   listener: () => void
 ): () => void {
-  const key = storeKey(ref, headSha);
-  let entry = entries.get(key);
-  if (!entry) {
-    entry = {
-      ref,
-      headSha,
-      snapshot: PENDING,
-      listeners: new Set(),
-      started: false,
-      readSeq: 0,
-      writes: 0,
-    };
-    entries.set(key, entry);
-  }
+  const { key, entry } = ensureEntry(ref, headSha);
   entry.listeners.add(listener);
-  if (!entry.started) {
-    entry.started = true;
-    void loadViewedFiles(key, entry);
-  }
+  startLoadIfNeeded(key, entry);
   return () => {
     const current = entries.get(key);
     if (!current) {
       return;
     }
     current.listeners.delete(listener);
-    if (current.listeners.size === 0) {
+    if (!hasListeners(current)) {
+      entries.delete(key);
+    }
+  };
+}
+
+/**
+ * Subscribe to one path's viewed state for a PR. Joins the same entry (and
+ * initial read) as `subscribeViewedFiles`; only notifies when this path's
+ * membership changes. The last listener of either kind drops the entry.
+ */
+// eslint-disable-next-line max-params -- mirrors subscribeViewedFiles plus the subscribed path
+export function subscribeViewedFile(
+  ref: ViewedFilesRef,
+  headSha: string,
+  path: string,
+  listener: () => void
+): () => void {
+  const { key, entry } = ensureEntry(ref, headSha);
+  let listeners = entry.pathListeners.get(path);
+  if (!listeners) {
+    listeners = new Set();
+    entry.pathListeners.set(path, listeners);
+  }
+  listeners.add(listener);
+  startLoadIfNeeded(key, entry);
+  return () => {
+    const current = entries.get(key);
+    if (!current) {
+      return;
+    }
+    const currentListeners = current.pathListeners.get(path);
+    if (currentListeners) {
+      currentListeners.delete(listener);
+      if (currentListeners.size === 0) {
+        current.pathListeners.delete(path);
+      }
+    }
+    if (!hasListeners(current)) {
       entries.delete(key);
     }
   };

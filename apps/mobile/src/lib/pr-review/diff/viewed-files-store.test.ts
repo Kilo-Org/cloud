@@ -1,11 +1,14 @@
+/* eslint-disable max-lines -- the store's subscription, lifecycle, and per-path notification suites share one mock harness */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyViewedFilesToggle,
+  getViewedFileSnapshot,
   getViewedFilesSnapshot,
   resetViewedFilesStoreForTests,
   revalidateAllViewedFiles,
   revalidateViewedFiles,
+  subscribeViewedFile,
   subscribeViewedFiles,
 } from './viewed-files-store';
 
@@ -345,5 +348,78 @@ describe('viewed-files-store', () => {
 
     resetViewedFilesStoreForTests();
     expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+  });
+
+  it('notifies only the toggled path listener on an optimistic toggle', async () => {
+    const durable = new Set<string>();
+    storeMocks.getViewedFiles.mockImplementation(async () => {
+      await Promise.resolve();
+      return [...durable];
+    });
+    storeMocks.toggleViewedFile.mockImplementation(async (input: { path: string }) => {
+      await Promise.resolve();
+      if (durable.has(input.path)) {
+        durable.delete(input.path);
+      } else {
+        durable.add(input.path);
+      }
+    });
+    const pathA = listenerStub();
+    const pathB = listenerStub();
+    subscribeViewedFile(REF, SHA1, 'a.ts', pathA);
+    subscribeViewedFile(REF, SHA1, 'b.ts', pathB);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    pathA.mockClear();
+    pathB.mockClear();
+
+    expect(getViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(false);
+    await applyViewedFilesToggle(REF, SHA1, 'a.ts');
+
+    expect(pathA).toHaveBeenCalledTimes(1);
+    expect(pathB).not.toHaveBeenCalled();
+    expect(getViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(true);
+    expect(getViewedFileSnapshot(REF, SHA1, 'b.ts')).toBe(false);
+  });
+
+  it('notifies path listeners only for paths whose membership changed', async () => {
+    storeMocks.getViewedFiles.mockResolvedValue(['a.ts']);
+    const pathA = listenerStub();
+    const pathB = listenerStub();
+    subscribeViewedFile(REF, SHA1, 'a.ts', pathA);
+    subscribeViewedFile(REF, SHA1, 'b.ts', pathB);
+
+    await waitFor(() => pathA.mock.calls.length > 0);
+    expect(pathB).not.toHaveBeenCalled();
+    expect(getViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(true);
+    expect(getViewedFileSnapshot(REF, SHA1, 'b.ts')).toBe(false);
+
+    pathA.mockClear();
+    pathB.mockClear();
+    storeMocks.getViewedFiles.mockResolvedValue(['a.ts', 'b.ts']);
+    await revalidateViewedFiles(REF, SHA1);
+
+    expect(pathA).not.toHaveBeenCalled();
+    expect(pathB).toHaveBeenCalledTimes(1);
+    expect(getViewedFileSnapshot(REF, SHA1, 'b.ts')).toBe(true);
+  });
+
+  it('keeps a path subscription alive alongside global listeners and drops on last unsubscribe', async () => {
+    storeMocks.getViewedFiles.mockResolvedValue(['a.ts']);
+    const unsubscribeGlobal = subscribeViewedFiles(REF, SHA1, listenerStub());
+    const unsubscribePath = subscribeViewedFile(REF, SHA1, 'a.ts', listenerStub());
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+
+    unsubscribeGlobal();
+    expect(getViewedFilesSnapshot(REF, SHA1).paths).toEqual(['a.ts']);
+    expect(getViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(true);
+
+    unsubscribePath();
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+    expect(getViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(false);
+
+    storeMocks.getViewedFiles.mockResolvedValue(['b.ts']);
+    subscribeViewedFile(REF, SHA1, 'b.ts', listenerStub());
+    await waitFor(() => getViewedFileSnapshot(REF, SHA1, 'b.ts'));
+    expect(storeMocks.getViewedFiles).toHaveBeenCalledTimes(2);
   });
 });

@@ -58,7 +58,10 @@ type HarnessProps = {
 function Harness({ item, onLineTap, selection, show = true }: Readonly<HarnessProps>) {
   const renderItem = useDiffRenderItem({
     source: 'pr',
-    viewed: { isViewed: () => false, toggle: vi.fn() },
+    viewedScope: {
+      ref: { platform: 'github', owner: 'octocat', repo: 'hello-world', number: 1 },
+      headSha: 'sha',
+    },
     onRetryPage: () => undefined,
     onFetchAll: () => undefined,
     handleLoadContext: () => undefined,

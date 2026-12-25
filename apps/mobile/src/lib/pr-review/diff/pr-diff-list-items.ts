@@ -24,8 +24,8 @@ type TruncationBannerItem = {
 };
 
 /**
- * `viewed` is `null` when the diff source does not track viewed files (a
- * session diff): the row then renders no mark-viewed toggle.
+ * `showViewedToggle` is false for a session diff: the row then renders no
+ * mark-viewed toggle, and its viewed state is read per row from the store.
  */
 type FileHeaderItem = {
   kind: 'file-header';
@@ -33,7 +33,7 @@ type FileHeaderItem = {
   file: PrReviewFile;
   expanded: boolean;
   hasDiff: boolean;
-  viewed: boolean | null;
+  showViewedToggle: boolean;
 };
 
 /**
@@ -44,7 +44,7 @@ type FilePatchMissingItem = {
   kind: 'file-patch-missing';
   key: string;
   file: PrReviewFile;
-  viewed: boolean | null;
+  showViewedToggle: boolean;
   githubUrl: string | null;
 };
 
@@ -287,7 +287,6 @@ export type DiffFileSource =
       number: number;
       headSha: string;
       expandedContext: Record<string, Record<number, ExpandSeparatorState>>;
-      viewed: (path: string) => boolean;
     }
   | { kind: 'session' };
 
@@ -305,7 +304,6 @@ export type BuildItemsArgs = {
   files: PrReviewFile[];
   expanded: Record<string, boolean>;
   expandedContext: Record<string, Record<number, ExpandSeparatorState>>;
-  viewed: (path: string) => boolean;
   headSha: string;
   owner: string;
   repo: string;

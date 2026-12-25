@@ -17,6 +17,10 @@ import { isolateLtrBidiText } from '@/lib/bidi';
 import { openExternalUrl } from '@/lib/external-link';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
+import {
+  type PrReviewViewedScope,
+  usePrReviewFileViewed,
+} from '@/lib/pr-review/diff/use-pr-review-file-viewed';
 import { cn } from '@/lib/utils';
 
 function ExpandChevron({ hasDiff, expanded }: { hasDiff: boolean; expanded: boolean }) {
@@ -82,20 +86,48 @@ export function TruncationBannerRow({ text }: { text: string }) {
   );
 }
 
-/** A file's mark-viewed state and its toggle; `null` renders no toggle. */
-export type FileViewedToggle = { viewed: boolean; handleToggle: () => void } | null;
+/**
+ * A file row's live mark-viewed toggle. Mounting the store subscription here
+ * (per row, per path) keeps a toggle from re-rendering siblings or rebuilding
+ * the FlashList data.
+ */
+export function PrReviewViewedToggle({
+  path,
+  scope,
+  onToggle,
+}: {
+  path: string;
+  scope: PrReviewViewedScope;
+  onToggle?: (currentlyViewed: boolean) => void;
+}) {
+  const { viewed, toggle } = usePrReviewFileViewed(scope.ref, scope.headSha, path);
+  return (
+    <MarkViewedToggle
+      path={path}
+      viewed={viewed}
+      onToggle={() => {
+        void toggle();
+        onToggle?.(viewed);
+      }}
+    />
+  );
+}
 
 export function FileHeaderRow({
   file,
   expanded,
   hasDiff,
-  viewedToggle,
+  showViewedToggle,
+  viewedScope,
+  onToggleViewed,
   onToggleExpand,
 }: {
   file: PrReviewFile;
   expanded: boolean;
   hasDiff: boolean;
-  viewedToggle: FileViewedToggle;
+  showViewedToggle: boolean;
+  viewedScope?: PrReviewViewedScope;
+  onToggleViewed?: (currentlyViewed: boolean) => void;
   onToggleExpand: () => void;
 }) {
   const colors = useThemeColors();
@@ -149,12 +181,8 @@ export function FileHeaderRow({
             </View>
           </View>
         </Pressable>
-        {viewedToggle ? (
-          <MarkViewedToggle
-            path={file.path}
-            viewed={viewedToggle.viewed}
-            onToggle={viewedToggle.handleToggle}
-          />
+        {showViewedToggle && viewedScope ? (
+          <PrReviewViewedToggle path={file.path} scope={viewedScope} onToggle={onToggleViewed} />
         ) : null}
       </View>
     </View>
@@ -168,11 +196,15 @@ export function FileHeaderRow({
  */
 export function PatchMissingRow({
   file,
-  viewedToggle,
+  showViewedToggle,
+  viewedScope,
+  onToggleViewed,
   githubUrl,
 }: {
   file: PrReviewFile;
-  viewedToggle: FileViewedToggle;
+  showViewedToggle: boolean;
+  viewedScope?: PrReviewViewedScope;
+  onToggleViewed?: (currentlyViewed: boolean) => void;
   githubUrl: string | null;
 }) {
   const colors = useThemeColors();
@@ -192,12 +224,8 @@ export function PatchMissingRow({
             {isolateLtrBidiText(file.path)}
           </Text>
         </View>
-        {viewedToggle ? (
-          <MarkViewedToggle
-            path={file.path}
-            viewed={viewedToggle.viewed}
-            onToggle={viewedToggle.handleToggle}
-          />
+        {showViewedToggle && viewedScope ? (
+          <PrReviewViewedToggle path={file.path} scope={viewedScope} onToggle={onToggleViewed} />
         ) : null}
       </View>
       {githubUrl ? (

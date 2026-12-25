@@ -22,7 +22,7 @@ type ParsedFile = ReturnType<typeof parsePatch>;
 type ParsedHunk = ParsedFile['hunks'][number];
 
 // Parsed patches keyed by file-object identity. `buildFileItems` re-runs on
-// every `viewed` / `expanded` change, and the file DTOs come straight from the
+// every `expanded` change, and the file DTOs come straight from the
 // query pages and are immutable for their lifetime, so a WeakMap cannot go
 // stale and is released with the pages when a refetch replaces them. Returning
 // the same `ParsedFile` object across rebuilds also keeps `item.parsed` /
@@ -119,7 +119,7 @@ function pushPatchMissingItems(
     kind: 'file-patch-missing',
     key: `file-pm:${file.path}`,
     file,
-    viewed: pr ? pr.viewed(file.path) : null,
+    showViewedToggle: pr !== null,
     githubUrl: pr
       ? buildGithubFileUrl({ owner: pr.owner, repo: pr.repo, number: pr.number, path: file.path })
       : null,
@@ -278,7 +278,7 @@ export function buildFileItems(args: DiffFileItemsArgs): ListItem[] {
       file,
       expanded: isExpanded,
       hasDiff: !file.patchMissing,
-      viewed: args.source.kind === 'pr' ? args.source.viewed(file.path) : null,
+      showViewedToggle: args.source.kind === 'pr',
     });
     if (isExpanded) {
       pushExpandedFileItems(items, file, args);
@@ -304,7 +304,6 @@ function prFileItemsArgs(args: BuildItemsArgs): DiffFileItemsArgs {
       number: args.number,
       headSha: args.headSha,
       expandedContext: args.expandedContext,
-      viewed: args.viewed,
     },
   };
 }

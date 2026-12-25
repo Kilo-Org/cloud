@@ -38,7 +38,6 @@ function baseArgs(overrides: Partial<BuildItemsArgs> = {}): BuildItemsArgs {
     files: [],
     expanded: {},
     expandedContext: {},
-    viewed: () => false,
     headSha: 'abc',
     owner: 'owner',
     repo: 'repo',

@@ -802,10 +802,10 @@ type ApplyReviewConfigSaveInput = {
   queryKey: readonly unknown[];
   queryClient: QueryClient;
   patch: ConfigPatch;
-  generation?: number;
-  context?: ReviewConfigSaveContext;
-  sender?: ReviewConfigSaveSender;
-  callOptions?: ReviewConfigSaveCallOptions;
+  generation?: number | undefined;
+  context?: ReviewConfigSaveContext | undefined;
+  sender?: ReviewConfigSaveSender | undefined;
+  callOptions?: ReviewConfigSaveCallOptions | undefined;
 };
 
 /**

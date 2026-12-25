@@ -839,7 +839,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     data: unknown;
     error: unknown;
     patch: ConfigPatch | undefined;
-    mutationContext?: SaveMutationContext;
+    mutationContext?: SaveMutationContext | undefined;
   }) => {
     const meta = reviewConfigSave.getReviewConfigSaveDispatchMeta(patch);
     const authEpoch = meta?.context?.epoch ?? meta?.epoch ?? mutationContext?.authEpoch ?? epoch;

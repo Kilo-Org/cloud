@@ -1497,6 +1497,13 @@ export async function POST(
     );
     if (admission instanceof NextResponse) return admission;
     let proofAttempt: CloudAgentCodeReviewAttempt | null = null;
+    let stsPreloaded: Promise<
+      | {
+          ok: true;
+          value: [CloudAgentCodeReview | null, CloudAgentCodeReviewAttempt | null];
+        }
+      | { ok: false; error: unknown }
+    > | null = null;
     if (admission.credential === 'sts') {
       const token = req.headers.get(CODE_REVIEW_ATTEMPT_PROOF_HEADER);
       if (
@@ -1519,6 +1526,18 @@ export async function POST(
       if (!validProof) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
+      // Start the review reads concurrently with the proof attempt read and
+      // capture their rejection: a pending or failing sibling must never
+      // delay the proof gate or turn its 401 (or a 400 payload rejection) into
+      // a 500, while a sibling failure still fails fast. Their results are
+      // awaited only after the payload gate.
+      stsPreloaded = Promise.all([
+        getCodeReviewById(reviewId),
+        getLatestCodeReviewAttempt(reviewId),
+      ]).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      );
       proofAttempt = await getCodeReviewAttemptForReview(reviewId, callbackAttemptId);
       if (!proofAttempt) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -1562,10 +1581,18 @@ export async function POST(
 
     // Get current review to check if update is needed. The latest attempt read
     // depends only on the review id, so run both reads in one round trip.
-    const [review, initialLatestAttempt] = await Promise.all([
-      getCodeReviewById(reviewId),
-      getLatestCodeReviewAttempt(reviewId),
-    ]);
+    let review: CloudAgentCodeReview | null;
+    let initialLatestAttempt: CloudAgentCodeReviewAttempt | null;
+    if (stsPreloaded) {
+      const preloaded = await stsPreloaded;
+      if (!preloaded.ok) throw preloaded.error;
+      [review, initialLatestAttempt] = preloaded.value;
+    } else {
+      [review, initialLatestAttempt] = await Promise.all([
+        getCodeReviewById(reviewId),
+        getLatestCodeReviewAttempt(reviewId),
+      ]);
+    }
 
     if (!review) {
       logExceptInTest('[code-review-status] Review not found', { reviewId });

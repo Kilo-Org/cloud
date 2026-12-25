@@ -798,10 +798,14 @@ const seedFirefoxConversation = async (
   events: unknown[],
   model?: string
 ): Promise<void> => {
+  const storageKey = await readFirefoxScopedKey(driver, 'kiloAgentConversations');
   const result = await driver.executeAsyncScript(
     (
-      conversationEvents: unknown[],
-      conversationModel: string | null,
+      seed: {
+        conversationEvents: unknown[];
+        conversationModel: string | null;
+        storageKey: string;
+      },
       done: (value: unknown) => void
     ) => {
       const browserApi = (
@@ -818,13 +822,13 @@ const seedFirefoxConversation = async (
 
       browserApi?.storage?.local
         ?.set({
-          kiloAgentConversations: {
+          [seed.storageKey]: {
             activeConversationId: 'conversation-1',
             conversations: [
               {
-                events: conversationEvents,
+                events: seed.conversationEvents,
                 id: 'conversation-1',
-                ...(conversationModel === null ? {} : { model: conversationModel }),
+                ...(seed.conversationModel === null ? {} : { model: seed.conversationModel }),
                 title: 'Conversation 1',
               },
             ],
@@ -838,8 +842,7 @@ const seedFirefoxConversation = async (
           done(error instanceof Error ? error.message : String(error));
         });
     },
-    events,
-    model ?? null
+    { conversationEvents: events, conversationModel: model ?? null, storageKey }
   );
 
   assert.equal(result, 'ok');

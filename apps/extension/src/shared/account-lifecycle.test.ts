@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_MIGRATION_KEY,
   claimGrant,
   clearCleanupMarker,
+  isMigrationComplete,
   markCleanup,
+  markMigrationComplete,
   readOwner,
   readPendingCleanup,
 } from './account-lifecycle';
@@ -37,6 +40,29 @@ describe('account lifecycle markers', () => {
     });
     await clearCleanupMarker(storage);
     await expect(readPendingCleanup(storage)).resolves.toBeNull();
+  });
+});
+
+describe('migration marker', () => {
+  it('reports completion only for the migrated subject', async () => {
+    const storage = memoryStorage();
+    await expect(isMigrationComplete(storage, 'subject-1')).resolves.toBe(false);
+
+    await markMigrationComplete(storage, 'subject-1');
+
+    await expect(isMigrationComplete(storage, 'subject-1')).resolves.toBe(true);
+    await expect(isMigrationComplete(storage, 'subject-2')).resolves.toBe(false);
+  });
+
+  it('treats malformed markers as incomplete', async () => {
+    const storage = memoryStorage({ [ACCOUNT_MIGRATION_KEY]: 'not-json' });
+    await expect(isMigrationComplete(storage, 'subject-1')).resolves.toBe(false);
+  });
+
+  it('rejects an empty subject without modifying storage', async () => {
+    const storage = memoryStorage({ [ACCOUNT_MIGRATION_KEY]: '{"subject":"existing"}' });
+    await expect(markMigrationComplete(storage, '')).rejects.toThrow(/migration marker/u);
+    await expect(storage.getItem(ACCOUNT_MIGRATION_KEY)).resolves.toBe('{"subject":"existing"}');
   });
 });
 

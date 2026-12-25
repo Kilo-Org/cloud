@@ -1,4 +1,4 @@
-/* eslint-disable vitest/max-expects -- One quarantine sweep asserts every moved and kept key together. */
+/* eslint-disable max-lines, vitest/max-expects -- One quarantine sweep asserts every moved and kept key together; the cleanup fixture lists every store it preserves. */
 import { describe, expect, it } from 'vitest';
 import {
   ACCOUNT_SCOPED_STORE_KEYS,
@@ -58,6 +58,7 @@ describe('account storage on sign-out', () => {
     const { local, storage } = createLocalStorage({
       analyticsLastActiveDay: '2026-11-19:marker',
       kiloAccountCleanup: { grant: 'grant-1', reason: 'signout' },
+      kiloAccountMigration: { stores: ['kiloAgentDrafts'], subject: 'user-1' },
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       kiloAgentConversation: { events: [] },
       kiloAgentConversations: { conversations: [] },
@@ -83,6 +84,7 @@ describe('account storage on sign-out', () => {
 
     expect(Object.fromEntries(local)).toStrictEqual({
       kiloAccountCleanup: { grant: 'grant-1', reason: 'signout' },
+      kiloAccountMigration: { stores: ['kiloAgentDrafts'], subject: 'user-1' },
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       kiloLocalAgentEndpoints: endpoints,
       kiloLocalAgentSettings: { enabled: true },

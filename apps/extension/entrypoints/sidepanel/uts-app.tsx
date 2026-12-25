@@ -14,11 +14,14 @@ import type { JSX } from 'react';
 import { utsCredential } from '@/src/shared/account-credential';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import {
+  ACCOUNT_MIGRATION_KEY,
   ACCOUNT_OWNER_KEY,
   ACCOUNT_STORES_LOCK,
   claimGrant,
   clearCleanupMarker,
+  isMigrationComplete,
   markCleanup,
+  markMigrationComplete,
   readOwner,
   readPendingCleanup,
 } from '@/src/shared/account-lifecycle';
@@ -28,7 +31,11 @@ import type {
   CleanupIntent,
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
-import { setAccountScope } from '@/src/shared/account-scope';
+import {
+  ACCOUNT_SCOPED_STORE_KEYS,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  setAccountScope,
+} from '@/src/shared/account-scope';
 import {
   LEGACY_ACCOUNT_FENCE_KEY,
   migrateAccountStorage,
@@ -189,6 +196,19 @@ const signOutRevocationKey = (
   environment: UtsTarget['environment'],
   grantId: string | null
 ): string => `${environment}\n${grantId ?? 'unidentified'}`;
+
+const isStoredValue = (value: unknown): boolean => value !== null && value !== undefined;
+
+const hasUnkeyedAccountStores = async (): Promise<boolean> => {
+  const snapshot = await storage.snapshot('local');
+  const itemPrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}::`;
+  return (
+    ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
+    Object.entries(snapshot).some(
+      ([name, value]) => name.startsWith(itemPrefix) && isStoredValue(value)
+    )
+  );
+};
 
 const signedInState = (
   status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
@@ -498,6 +518,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         /* Move every organization grant out of its active slot before any remote revocation. */
         await retireUtsOrgSessions(target, active.subject ?? null);
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
+        await Promise.resolve(storage.removeItem(ACCOUNT_MIGRATION_KEY));
       } catch {
         /* The failed cleaning state stays; Retry resumes the same intent and nothing may mount. */
         update({ ...cleaning, failed: true });
@@ -769,6 +790,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             return null;
           }
           try {
+            let migrationComplete = false;
             if (legacyFence === true) {
               /*
                * The device-code account is unnamed. Data a marker already assigns to this
@@ -779,9 +801,24 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
                 : quarantineAccountStorage(storage, grant.subject));
               await storage.removeItem(LEGACY_ACCOUNT_FENCE_KEY);
             } else {
-              await migrateAccountStorage(storage, grant.subject);
+              migrationComplete =
+                owner?.subject === grant.subject &&
+                (await isMigrationComplete(storage, grant.subject));
+              if (
+                !migrationComplete &&
+                (owner?.subject !== grant.subject || (await hasUnkeyedAccountStores()))
+              ) {
+                /*
+                 * A completed marker skips the full scan; unkeyed stores from a newly scoped
+                 * key still move to this account's keys and refresh the marker.
+                 */
+                await migrateAccountStorage(storage, grant.subject);
+              }
             }
             await claimGrant(storage, grant);
+            if (!migrationComplete) {
+              await markMigrationComplete(storage, grant.subject);
+            }
           } catch {
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
             return null;

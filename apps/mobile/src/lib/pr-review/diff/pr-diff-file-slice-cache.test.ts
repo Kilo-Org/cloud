@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   clearDiffFileSliceCache,
+  DIFF_FILE_SLICE_CACHE_MAX_CHARACTERS,
   DIFF_FILE_SLICE_CACHE_MAX_ENTRIES,
   DIFF_FILE_SLICE_CACHE_MAX_ITEMS,
   DIFF_FILE_SLICE_CACHE_TTL_MS,
@@ -25,6 +26,14 @@ function makeFile(path: string): PrReviewFile {
     deletions: 1,
     patch: null,
     patchMissing: true,
+  };
+}
+
+function fileWithPatchLength(path: string, length: number): PrReviewFile {
+  return {
+    ...makeFile(path),
+    patch: 'x'.repeat(length),
+    patchMissing: false,
   };
 }
 
@@ -124,6 +133,41 @@ describe('diff file slice cache', () => {
     expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 50_000 });
   });
 
+  it('prunes expired entries even when the requested entry is still live', () => {
+    const now = 1_000_000;
+    const buildCount = { count: 0 };
+    const expiredFile = makeFile('expired.ts');
+    const liveFile = makeFile('live.ts');
+    cachedSlice({ file: expiredFile, now, buildCount });
+    const liveAt = now + DIFF_FILE_SLICE_CACHE_TTL_MS - 1;
+    cachedSlice({ file: liveFile, now: liveAt, buildCount });
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 2, items: 2 });
+
+    cachedSlice({ file: liveFile, now: liveAt + 1, buildCount });
+    expect(buildCount.count).toBe(2);
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+  });
+
+  it('bounds retained characters and keeps oversized single slices out of the cache', () => {
+    const now = 1_000_000;
+    const buildCount = { count: 0 };
+    const half = Math.floor(DIFF_FILE_SLICE_CACHE_MAX_CHARACTERS / 2) + 100;
+    const first = fileWithPatchLength('first.ts', half);
+    const second = fileWithPatchLength('second.ts', half);
+    cachedSlice({ file: first, now, buildCount });
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+    cachedSlice({ file: second, now, buildCount });
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+
+    const before = buildCount.count;
+    cachedSlice({ file: first, now, buildCount });
+    expect(buildCount.count).toBe(before + 1);
+
+    const oversized = fileWithPatchLength('oversized.ts', DIFF_FILE_SLICE_CACHE_MAX_CHARACTERS + 1);
+    expect(cachedSlice({ file: oversized, now, buildCount })).toHaveLength(1);
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+  });
+
   it('clears all entries and retained item counts', () => {
     cachedSlice({ file: makeFile('a.ts'), now: 1_000_000, buildCount: { count: 0 } });
     expect(diffFileSliceCacheStatsForTests().entries).toBe(1);
@@ -192,28 +236,30 @@ describe('buildItems slice cache invalidation', () => {
     const firstBHeader = itemFor(first, i => i.kind === 'file-header' && i.file === b);
     const firstBLine = itemFor(first, i => i.kind === 'diff-line' && i.filePath === 'b.ts');
 
-    const viewed = buildItems(
-      buildArgs({
-        files: [a, b],
-        expanded,
-        expandedContext,
-        viewed: path => path === 'a.ts',
-      })
+    const viewed = (path: string) => path === 'a.ts';
+    const viewedItems = buildItems(buildArgs({ files: [a, b], expanded, expandedContext, viewed }));
+    const viewedAHeader = itemFor(viewedItems, i => i.kind === 'file-header' && i.file === a);
+    expect(viewedAHeader).not.toBe(firstAHeader);
+    expect(itemFor(viewedItems, i => i.kind === 'file-header' && i.file === b)).toBe(firstBHeader);
+    expect(itemFor(viewedItems, i => i.kind === 'diff-line' && i.filePath === 'b.ts')).toBe(
+      firstBLine
     );
-    expect(itemFor(viewed, i => i.kind === 'file-header' && i.file === a)).not.toBe(firstAHeader);
-    expect(itemFor(viewed, i => i.kind === 'file-header' && i.file === b)).toBe(firstBHeader);
-    expect(itemFor(viewed, i => i.kind === 'diff-line' && i.filePath === 'b.ts')).toBe(firstBLine);
 
-    const context = buildItems(
+    const contextItems = buildItems(
       buildArgs({
         files: [a, b],
         expanded,
         expandedContext: { 'a.ts': { ...aContext }, 'b.ts': bContext },
+        viewed,
       })
     );
-    expect(itemFor(context, i => i.kind === 'file-header' && i.file === a)).not.toBe(firstAHeader);
-    expect(itemFor(context, i => i.kind === 'file-header' && i.file === b)).toBe(firstBHeader);
-    expect(itemFor(context, i => i.kind === 'diff-line' && i.filePath === 'b.ts')).toBe(firstBLine);
+    expect(itemFor(contextItems, i => i.kind === 'file-header' && i.file === a)).not.toBe(
+      viewedAHeader
+    );
+    expect(itemFor(contextItems, i => i.kind === 'file-header' && i.file === b)).toBe(firstBHeader);
+    expect(itemFor(contextItems, i => i.kind === 'diff-line' && i.filePath === 'b.ts')).toBe(
+      firstBLine
+    );
   });
 
   it('rebuilds expanded slices when view mode, source fields, or file identity change', () => {

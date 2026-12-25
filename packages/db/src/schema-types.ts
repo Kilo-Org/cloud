@@ -5611,3 +5611,15 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
 ] as const satisfies readonly CodeReviewTerminalReason[];
 
 export type CodeReviewBenignTerminalReason = (typeof CODE_REVIEW_BENIGN_TERMINAL_REASONS)[number];
+
+/** Terminal reasons for a closed container_usage_interval row. */
+export const CONTAINER_USAGE_CLOSE_REASONS = [
+  'exit',
+  'runtime_signal',
+  'activity_expired',
+  'reconciled',
+  'unconfirmed',
+  'superseded',
+] as const;
+
+export type ContainerUsageCloseReason = (typeof CONTAINER_USAGE_CLOSE_REASONS)[number];

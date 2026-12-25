@@ -367,6 +367,7 @@ describe('viewed-files-store', () => {
     const unsubscribeA = subscribeViewedFile(REF, SHA1, 'a.ts', aListener);
     const unsubscribeB = subscribeViewedFile(REF, SHA1, 'b.ts', bListener);
     await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    storeMocks.getViewedFiles.mockClear();
     aListener.mockClear();
     bListener.mockClear();
 
@@ -376,7 +377,11 @@ describe('viewed-files-store', () => {
     expect(getViewedFileState(REF, SHA1, 'b.ts')).toBe(true);
     expect(aListener).toHaveBeenCalledTimes(1);
     expect(bListener).not.toHaveBeenCalled();
-    // The reload after the durable write leaves both memberships unchanged.
+
+    // Wait for the reload started after the durable write to settle: it leaves
+    // both memberships unchanged and must not notify either path listener.
+    await waitFor(() => storeMocks.getViewedFiles.mock.calls.length > 0);
+    await flushTurn();
     expect(aListener).toHaveBeenCalledTimes(1);
     expect(bListener).not.toHaveBeenCalled();
     unsubscribeA();

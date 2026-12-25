@@ -17,7 +17,7 @@ export function isGitHubTaskRef(value: string): boolean {
   );
 }
 
-const repositoryPart = z
+export const githubRepositoryPathSegmentSchema = z
   .string()
   .min(1)
   .max(100)
@@ -32,8 +32,8 @@ export const githubTaskGrantSchema = z
       .object({
         id: z.number().int().positive().safe(),
         nodeId: z.string().min(1).max(256),
-        owner: repositoryPart,
-        name: repositoryPart,
+        owner: githubRepositoryPathSegmentSchema,
+        name: githubRepositoryPathSegmentSchema,
       })
       .strict(),
     taskRef: z.string().refine(isGitHubTaskRef),

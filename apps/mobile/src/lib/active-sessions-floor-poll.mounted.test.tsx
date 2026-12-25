@@ -215,6 +215,86 @@ describe('useActiveSessionsFloorPoll', () => {
     expect(queryFn).toHaveBeenCalledTimes(1);
   });
 
+  it('skips the leading and interval ticks while an observer fetch for the key is pending', async () => {
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    const observerPending = deferred<CachedActiveSessionsData>();
+    const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const refetch = observer.refetch();
+    const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
+    expect(query?.state.fetchStatus).toBe('fetching');
+
+    const queryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    expect(queryFn).not.toHaveBeenCalled();
+    await advanceBy(30_000);
+    expect(queryFn).not.toHaveBeenCalled();
+
+    observerPending.resolve(payload('a', 'running'));
+    await act(async () => {
+      await refetch;
+    });
+    unsubscribe();
+  });
+
+  it('resumes polling on the next interval after the observer fetch settles', async () => {
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    const observerPending = deferred<CachedActiveSessionsData>();
+    const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const refetch = observer.refetch();
+
+    const queryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    await advanceBy(30_000);
+    expect(queryFn).not.toHaveBeenCalled();
+
+    observerPending.resolve(payload('a', 'running'));
+    await act(async () => {
+      await refetch;
+    });
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('polls while another query key is fetching', async () => {
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    const observerPending = deferred<CachedActiveSessionsData>();
+    const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const refetch = observer.refetch();
+    expect(client.getQueryState(ORG_KEY)?.fetchStatus).toBe('fetching');
+
+    const queryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    await render({ enabled: true, visible: false, connected: true, queryFn });
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    observerPending.resolve(payload('a', 'running'));
+    await act(async () => {
+      await refetch;
+    });
+    unsubscribe();
+  });
+
   it('applies a changed payload on the leading tick, without waiting for the interval', async () => {
     client.setQueryData(QUERY_KEY, payload('a', 'running'));
     const changed = payload('a', 'idle');
@@ -537,8 +617,17 @@ describe('useActiveSessionsFloorPoll', () => {
     const unsubscribeRecheck = subscribeToForceUpdateRecheck(listener);
     try {
       client.setQueryData(ORG_KEY, payload('a', 'running'));
-      const pending = deferred<CachedActiveSessionsData>();
-      const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(pending.promise);
+      const pollPending = deferred<CachedActiveSessionsData>();
+      const updateRequired = Object.assign(new Error('update required'), {
+        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'app_update_required' },
+      });
+      const queryFn = vi.fn<QueryFn>().mockReturnValue(pollPending.promise);
+      await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+      await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      const observerPending = deferred<CachedActiveSessionsData>();
+      const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(observerPending.promise);
       const observer = new QueryObserver(client, {
         queryKey: ORG_KEY,
         queryFn: observerQueryFn,
@@ -549,12 +638,7 @@ describe('useActiveSessionsFloorPoll', () => {
       const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
       expect(query?.state.fetchStatus).toBe('fetching');
 
-      const updateRequired = Object.assign(new Error('update required'), {
-        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'app_update_required' },
-      });
-      const queryFn = vi.fn<QueryFn>().mockRejectedValue(updateRequired);
-      await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
-      await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+      pollPending.reject(updateRequired);
       await settle();
 
       expect(queryFn).toHaveBeenCalledTimes(1);
@@ -563,7 +647,7 @@ describe('useActiveSessionsFloorPoll', () => {
       expect(observerQueryFn).toHaveBeenCalledTimes(1);
       expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'running'));
 
-      pending.resolve(payload('a', 'idle'));
+      observerPending.resolve(payload('a', 'idle'));
       await act(async () => {
         await refetch;
       });

@@ -315,8 +315,10 @@ describe('DiscussionThread expanded card', () => {
     );
     const card = renderer.root.find(
       node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'View' &&
         (node.props as Record<string, unknown>).accessibilityLabel ===
-        'Discussion thread src/index.ts L10 (Right side)'
+          'Discussion thread src/index.ts L10 (Right side)'
     );
 
     expect(card.props.accessibilityLabel).toBe('Discussion thread src/index.ts L10 (Right side)');

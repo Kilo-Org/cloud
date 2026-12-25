@@ -297,6 +297,9 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
   });
 }
 
+/** The reply write surface shared by the discussion thread and its composer. */
+export type ReplyMutation = Pick<ReturnType<typeof useReplyToCommentMutation>, 'mutateAsync'>;
+
 // ── Regular PR conversation (issue) comment (not optimistic) ─────────
 
 export type AddPrCommentInput = {

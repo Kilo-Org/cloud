@@ -523,9 +523,12 @@ describe('renewable deadline index', () => {
     });
   }
 
-  it('tracks the earliest renewable deadline incrementally across overwrites', () => {
+  it('tracks the earliest renewable deadline incrementally across overwrites', async () => {
+    const renderers: TestRenderer.ReactTestRenderer[] = [];
     cacheRenewable('part-a', 'a.png', 2_000);
+    renderers.push(await mountProbe('part-a'));
     cacheRenewable('part-b', 'b.png', 1_000);
+    renderers.push(await mountProbe('part-b'));
     expect(getEarliestRenewableExpiresAt()).toBe(1_000);
 
     // Moving the earliest entry later exposes the next deadline.
@@ -539,6 +542,7 @@ describe('renewable deadline index', () => {
 
     // Missing or non-finite expiries are indexed as immediately due.
     cacheRenewable('part-c', 'c.png', Number.NaN);
+    renderers.push(await mountProbe('part-c'));
     expect(getEarliestRenewableExpiresAt()).toBe(Number.NEGATIVE_INFINITY);
 
     overwriteFilePartCacheEntry('part-c', {
@@ -550,22 +554,65 @@ describe('renewable deadline index', () => {
     expect(getEarliestRenewableExpiresAt()).toBe(2_000);
 
     cacheRenewable('part-d', 'd.png');
+    renderers.push(await mountProbe('part-d'));
     expect(getEarliestRenewableExpiresAt()).toBe(Number.NEGATIVE_INFINITY);
 
     clearFilePartCache();
     expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+    for (const renderer of renderers) {
+      renderer.unmount();
+    }
   });
 
-  it('lists only due renewable entries at or before the cutoff', () => {
+  it('indexes renewable deadlines only while the entry has an active subscriber', async () => {
+    cacheRenewable('part-a', 'a.png', 2_000);
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+
+    const first = await mountProbe('part-a');
+    expect(getEarliestRenewableExpiresAt()).toBe(2_000);
+
+    // Multiple subscribers are ref-counted: unmounting one keeps the deadline.
+    const second = await mountProbe('part-a');
+    first.unmount();
+    expect(getEarliestRenewableExpiresAt()).toBe(2_000);
+
+    second.unmount();
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+
+    // An overwrite while off-screen must not re-index the entry.
+    overwriteFilePartCacheEntry('part-a', {
+      url: `${R2_URL}/a-fresh.png`,
+      mime: 'image/png',
+      filename: 'a.png',
+      urlExpiresAt: 3_000,
+    });
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+
+    const third = await mountProbe('part-a');
+    expect(getEarliestRenewableExpiresAt()).toBe(3_000);
+    third.unmount();
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+  });
+
+  it('lists only due renewable entries at or before the cutoff', async () => {
+    const renderers: TestRenderer.ReactTestRenderer[] = [];
     cacheRenewable('part-a', 'a.png', 1_000);
+    renderers.push(await mountProbe('part-a'));
     cacheRenewable('part-b', 'b.png', 2_000);
+    renderers.push(await mountProbe('part-b'));
     cacheRenewable('part-c', 'c.png', 3_000);
+    renderers.push(await mountProbe('part-c'));
     cacheRenewable('part-d', 'd.png', Number.NaN);
+    renderers.push(await mountProbe('part-d'));
     // A URL-only entry without an attachment ref is never renewable.
     cacheFilePart('part-url-only', { url: `${R2_URL}/only.png`, mime: 'image/png' });
+    renderers.push(await mountProbe('part-url-only'));
 
     const due = listDueFilePartCacheEntries(2_000);
     expect(due.map(({ partId }) => partId).toSorted()).toEqual(['part-a', 'part-b', 'part-d']);
+    for (const renderer of renderers) {
+      renderer.unmount();
+    }
   });
 });
 describe('isUsableFilePartUrl', () => {
@@ -939,11 +986,14 @@ describe('cache eviction bounds', () => {
     renderer.unmount();
   });
 
-  it('evicts entries idle for the 30 minute TTL and removes renewal deadlines', () => {
+  it('evicts entries idle for the 30 minute TTL and removes renewal deadlines', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     cacheRenewable('part-renewable', 5_000_000);
     cacheHttp('part-idle');
+    const renderer = await mountProbe('part-renewable');
     expect(getEarliestRenewableExpiresAt()).toBe(5_000_000);
+    renderer.unmount();
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
 
     now.mockReturnValue(1_000_000 + 30 * 60 * 1000 + 1);
     expect(getEarliestRenewableExpiresAt()).toBeUndefined();

@@ -20,6 +20,11 @@ const VOID_TAGS: ReadonlySet<string> = new Set([
 
 // Tags whose contents the HTML parser reads as text, never as markup.
 const RAW_TEXT_TAGS: ReadonlySet<string> = new Set(['script', 'style', 'textarea', 'title']);
+// Closing-tag patterns for raw-text elements, matched case-insensitively from
+// the end of the opening tag instead of folding the whole input.
+const RAW_TEXT_CLOSE: ReadonlyMap<string, RegExp> = new Map(
+  [...RAW_TEXT_TAGS].map(name => [name, new RegExp(`</${name}`, 'gi')] as const)
+);
 
 // Block-level tags: they close an open `<p>` and keep a blank line from
 // closing the tags open inside them.
@@ -109,8 +114,36 @@ const OPEN_TAG =
 const CLOSE_TAG = /<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/y;
 const ATTRIBUTE = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 const BLANK_LINE_AFTER_NEWLINE = /[ \t]*(?:\n|$)/y;
-// A tag still streaming in at the end of the value: `<`, `</`, `<td`, `<a href="x`.
-const PARTIAL_TAG = /<\/?(?:[a-zA-Z][^<>]*)?$/;
+
+/**
+ * Returns the offset of a tag still streaming in at the end of
+ * `value[start..end]` (`<`, `</`, `<td`, `<a href="x`), or -1 when none.
+ * Scans from the last `<` instead of copying the whole trailing text node.
+ */
+function partialTagStart(value: string, start: number, end: number): number {
+  const open = value.lastIndexOf('<', end - 1);
+  if (open < start) {
+    return -1;
+  }
+  let cursor = open + 1;
+  if (value[cursor] === '/') {
+    cursor += 1;
+  }
+  if (cursor === end) {
+    return open;
+  }
+  const first = value[cursor];
+  if (first === undefined || !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) {
+    return -1;
+  }
+  for (let index = cursor + 1; index < end; index += 1) {
+    const char = value[index];
+    if (char === '<' || char === '>') {
+      return -1;
+    }
+  }
+  return open;
+}
 
 function parseAttributes(source: string): Map<string, string> {
   const attributes = new Map<string, string>();
@@ -143,9 +176,6 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
   const root: HtmlNode[] = [];
   const stack: HtmlElement[] = [];
   let textStart = 0;
-  // One folded copy per parse: raw-text tags search it instead of re-folding
-  // the whole value for every tag opened.
-  const lowercaseValue = value.toLowerCase();
 
   const siblings = () => stack.at(-1)?.children ?? root;
   const pushText = (end: number) => {
@@ -249,8 +279,12 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
     if (!RAW_TEXT_TAGS.has(name)) {
       return end;
     }
-    const rawClose = lowercaseValue.indexOf(`</${name}`, end);
-    return rawClose === -1 ? value.length : rawClose;
+    const rawClose = RAW_TEXT_CLOSE.get(name);
+    if (!rawClose) {
+      return end;
+    }
+    rawClose.lastIndex = end;
+    return rawClose.exec(value)?.index ?? value.length;
   };
 
   /** Reads the tag at `index`, if one ends before `limit`; returns where scanning resumes. */
@@ -292,10 +326,9 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
   pushText(value.length);
   const top = stack.at(-1);
   const last = top?.children.at(-1);
-  const partial =
-    last?.kind === 'text' ? PARTIAL_TAG.exec(value.slice(last.start, last.end)) : null;
-  if (last && partial) {
-    last.end -= partial[0].length;
+  const partial = last?.kind === 'text' ? partialTagStart(value, last.start, last.end) : -1;
+  if (last && partial !== -1) {
+    last.end = partial;
     if (last.end === last.start) {
       top?.children.pop();
     }

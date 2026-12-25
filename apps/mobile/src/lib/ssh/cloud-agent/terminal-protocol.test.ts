@@ -61,6 +61,21 @@ describe('isPtyControlFrame', () => {
     expect(isPtyControlFrame(text('{"cursor":'))).toBe(false);
   });
 
+  it('requires cursor to be the sole key with a numeric or string value', () => {
+    expect(isPtyControlFrame(text('{"cursor":0}'))).toBe(true);
+    expect(isPtyControlFrame(text('{"cursor":-1.5}'))).toBe(true);
+    expect(isPtyControlFrame(text('{"cursor":""}'))).toBe(true);
+    expect(isPtyControlFrame(text('{"cursor":true}'))).toBe(false);
+    expect(isPtyControlFrame(text('{"cursor":null}'))).toBe(false);
+    expect(isPtyControlFrame(text('{"cursor":{"value":1}}'))).toBe(false);
+    expect(isPtyControlFrame(text('{"cursor":1,"extra":2}'))).toBe(false);
+    expect(isPtyControlFrame(text('{"extra":2,"cursor":1}'))).toBe(false);
+    expect(isPtyControlFrame(text('{}'))).toBe(false);
+    expect(isPtyControlFrame(text('[]'))).toBe(false);
+    expect(isPtyControlFrame(text('"cursor"'))).toBe(false);
+    expect(isPtyControlFrame(text('{"cursor":1} trailing'))).toBe(false);
+  });
+
   it('lets ordinary output through', () => {
     expect(isPtyControlFrame(text('total 4'))).toBe(false);
     expect(isPtyControlFrame(text(''))).toBe(false);
@@ -75,7 +90,21 @@ describe('parseTerminalFrame', () => {
 
   it('drops a payload that is neither', () => {
     expect(parseTerminalFrame(null)).toBeNull();
+    expect(parseTerminalFrame(undefined)).toBeNull();
     expect(parseTerminalFrame(new Uint8Array([0x68]))).toBeNull();
+    expect(parseTerminalFrame(new DataView(new ArrayBuffer(1)))).toBeNull();
+    expect(parseTerminalFrame(42)).toBeNull();
+    expect(parseTerminalFrame(true)).toBeNull();
+    expect(parseTerminalFrame({ kind: 'text', text: 'x' })).toBeNull();
+    expect(parseTerminalFrame(new Object('ok'))).toBeNull();
+  });
+
+  it('preserves empty string and empty ArrayBuffer frames', () => {
+    expect(parseTerminalFrame('')).toEqual({ kind: 'text', text: '' });
+    expect(parseTerminalFrame(new ArrayBuffer(0))).toEqual({
+      kind: 'binary',
+      data: new ArrayBuffer(0),
+    });
   });
 });
 

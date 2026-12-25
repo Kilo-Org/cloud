@@ -229,6 +229,32 @@ test('CLI lists additions and rejects removals', () => {
   }
 });
 
+test('CLI refuses duplicate JSON keys', () => {
+  const root = mkdtempSync(join(tmpdir(), 'self-serve-dup-'));
+  const script = fileURLToPath(new URL('./check-self-serve-diff.mjs', import.meta.url));
+  try {
+    writeFileSync(join(root, 'variables.tf'), VARIABLES_TF);
+    writeFileSync(join(root, 'base.json'), '{}');
+    const entry = '{"jurisdiction":null,"message_retention_seconds":60}';
+    const cases = [
+      [`{"queues":{"a":${entry}},"queues":{"b":${entry}}}`, '"queues"'],
+      [`{"queues":{"a":${entry},"a":${entry}}}`, '"a"'],
+      [`{"queues":{"a":{"jurisdiction":null,"jurisdiction":null,"message_retention_seconds":60}}}`, '"jurisdiction"'],
+    ];
+    for (const [text, key] of cases) {
+      const headPath = join(root, 'resources.auto.tfvars.json');
+      writeFileSync(headPath, text);
+      const result = spawnSync(process.execPath, [script, join(root, 'base.json'), headPath], {
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 1, text);
+      assert.match(result.stderr, new RegExp(`Duplicate key ${key}: remove the repeated key`));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('tofu test reads resources.auto.tfvars.json via -var-file', t => {
   if (spawnSync('tofu', ['version']).error) {
     t.skip('tofu not installed');

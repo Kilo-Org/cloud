@@ -92,20 +92,56 @@ export function checkSelfServeDiff({ base, head, declaredNames = new Set(), fiel
     ? { ok: false, additions: [], error: errors.join('; ') }
     : { ok: true, additions, error: null };
 }
+function duplicateKey(text) {
+  const stack = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      let end = i + 1;
+      while (end < text.length) {
+        if (text[end] === '\\') end += 2;
+        else if (text[end] === '"') break;
+        else end++;
+      }
+      let key;
+      try {
+        key = JSON.parse(text.slice(i, end + 1));
+      } catch {
+        return null;
+      }
+      const top = stack[stack.length - 1];
+      if (top?.keys && top.expectingKey) {
+        if (top.keys.has(key)) return key;
+        top.keys.add(key);
+        top.expectingKey = false;
+      }
+      i = end;
+    } else if (char === '{') stack.push({ keys: new Set(), expectingKey: true });
+    else if (char === '[') stack.push({ keys: null });
+    else if (char === '}' || char === ']') stack.pop();
+    else if (char === ',' && stack[stack.length - 1]?.keys) stack[stack.length - 1].expectingKey = true;
+  }
+  return null;
+}
 function main() {
   const [basePath, headPath, ...rest] = process.argv.slice(2);
   if (!basePath || !headPath || rest.length) {
     console.error('Usage: node infra/scripts/check-self-serve-diff.mjs <base.json> <head.json>');
     process.exit(2);
   }
-  let head, base, fields;
+  let head, base, fields, headText;
   try {
-    head = JSON.parse(readFileSync(headPath, 'utf8'));
+    headText = readFileSync(headPath, 'utf8');
+    head = JSON.parse(headText);
     base = JSON.parse(readFileSync(basePath, 'utf8'));
   } catch (error) {
     fail(
       `::error::${String(error.message).replace(/[\r\n]+/g, ' ')}: fix the file path or JSON syntax and push again.`
     );
+  }
+  const duplicate = duplicateKey(headText);
+  if (duplicate !== null) {
+    fail(`::error::Duplicate key ${JSON.stringify(duplicate)} in the head file: remove the repeated key so each key appears once.`);
   }
   try {
     const text = readFileSync(join(dirname(resolve(headPath)), 'variables.tf'), 'utf8');

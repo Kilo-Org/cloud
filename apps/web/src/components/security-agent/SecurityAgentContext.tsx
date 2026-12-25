@@ -49,6 +49,10 @@ import {
   stabilizeSecurityAgentActiveCommandState,
   type StabilizedSecurityAgentActiveCommandState,
 } from './security-agent-active-command-state';
+import {
+  getSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+} from './security-agent-setup-state';
 
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
@@ -195,6 +199,46 @@ export function canViewSecurityAgentAuditReport(
   organizationRole: OrganizationRole | undefined
 ): boolean {
   return !isOrg || canManageOrganizationBilling(organizationRole);
+}
+
+export function useSecurityAgentSetupState(): SecurityAgentSetupState {
+  const {
+    organizationId,
+    isOrg,
+    hasIntegration,
+    hasConfig,
+    isEnabled,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+  } = useSecurityAgent();
+
+  return useMemo(
+    () =>
+      getSecurityAgentSetupState({
+        organizationId,
+        isOrg,
+        hasIntegration,
+        hasConfig,
+        isEnabled,
+        isLoadingPermission,
+        isLoadingConfig,
+        permissionError,
+        configError,
+      }),
+    [
+      organizationId,
+      isOrg,
+      hasIntegration,
+      hasConfig,
+      isEnabled,
+      isLoadingPermission,
+      isLoadingConfig,
+      permissionError,
+      configError,
+    ]
+  );
 }
 
 export function useSecurityAgent() {

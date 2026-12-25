@@ -11,7 +11,17 @@ export { MarkdownProse } from './MarkdownProse';
 export { FindingStatusBadge } from './FindingStatusBadge';
 export { ClearFindingsCard } from './ClearFindingsCard';
 export { SecurityAgentLayout } from './SecurityAgentLayout';
-export { SecurityAgentProvider, useSecurityAgent } from './SecurityAgentContext';
+export {
+  SecurityAgentProvider,
+  useSecurityAgent,
+  useSecurityAgentSetupState,
+} from './SecurityAgentContext';
+export {
+  getSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+  type SecurityAgentSetupStateInput,
+} from './security-agent-setup-state';
 export { SecurityFindingsPage } from './SecurityFindingsPage';
 export { SecurityConfigPage } from './SecurityConfigPage';
 export { SecurityDashboard } from './SecurityDashboard';
+export { SecurityDashboardPage } from './SecurityDashboardPage';

@@ -34,6 +34,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useSecurityAgent } from './SecurityAgentContext';
+import { getSecurityAgentSetupState } from './security-agent-setup-state';
 
 const SECURITY_AGENT_DOCS_URL = 'https://kilo.ai/docs/deploy-secure/security-reviews';
 
@@ -408,10 +409,17 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
     reauthorizeUrl,
   } = useSecurityAgent();
 
-  const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
-  const showSetupOnly =
-    (!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig);
-  const showSetupAnnotation = showSetupOnly && !permissionError && !configError;
+  const { basePath, showSetupOnly, showSetupAnnotation } = getSecurityAgentSetupState({
+    organizationId,
+    isOrg,
+    hasIntegration,
+    hasConfig,
+    isEnabled,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+  });
   const gitHubConnectionStatus = getSecurityAgentGitHubConnectionStatus({
     isLoadingPermission,
     permissionError,

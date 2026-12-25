@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
+import { FOREIGN_RSC_REWRITE } from './foreign-rsc-rewrite.mjs';
+
 const stubs = {
   fs: [
     'data:text/javascript,',
@@ -34,6 +37,8 @@ const ENV_KEYS = [
   'CI_SKIP_SENTRY',
   'SENTRY_AUTH_TOKEN',
   'CI_VERIFY_LFS_POINTER',
+  'AI_GATEWAY_URL',
+  'KILO_PORT_OFFSET',
 ];
 const configURL = pathToFileURL(join(import.meta.dirname, 'next.config.mjs')).href;
 
@@ -161,6 +166,16 @@ test('serves /.well-known/atproto-did as text/plain', async () => {
   assert.ok(rule, 'missing header rule for /.well-known/atproto-did');
   const contentType = rule.headers.find(header => header.key.toLowerCase() === 'content-type');
   assert.equal(contentType?.value, 'text/plain; charset=utf-8');
+});
+
+test('rewrites foreign RSC requests to /api/foreign-rsc after gateway rewrites', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const { beforeFiles } = await nextConfig.rewrites();
+  const gatewayCount = buildAiGatewayRewrites({}).length;
+
+  assert.equal(beforeFiles.length, gatewayCount + 1);
+  assert.deepEqual(beforeFiles.slice(0, gatewayCount), buildAiGatewayRewrites({}));
+  assert.deepEqual(beforeFiles[gatewayCount], FOREIGN_RSC_REWRITE);
 });
 
 test('redirects /organizations/:id/usage to /organizations/:id/usage-details', async () => {

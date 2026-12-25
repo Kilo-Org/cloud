@@ -8,7 +8,13 @@ import { type ConfigPatch, PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
-import { useReviewConfig, useSaveReviewConfig, useToggleReviewer } from './use-code-reviewer';
+import {
+  useGitHubStatus,
+  useGitLabStatus,
+  useReviewConfig,
+  useSaveReviewConfig,
+  useToggleReviewer,
+} from './use-code-reviewer';
 
 /** A tRPC client rejection, as `readTrpcErrorField` reads it. */
 function makeServerError(code: string, message: string): Error {
@@ -98,6 +104,12 @@ vi.mock('@/lib/query/infinite-retention', async importOriginal => {
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     personalReviewAgent: {
+      getGitHubStatus: {
+        queryOptions: () => ({ queryKey: ['personalReviewAgent', 'getGitHubStatus'] }),
+      },
+      getGitLabStatus: {
+        queryOptions: () => ({ queryKey: ['personalReviewAgent', 'getGitLabStatus'] }),
+      },
       getReviewConfig: {
         queryKey: () => ['personalReviewAgent', 'getReviewConfig'],
         queryOptions: (input: unknown) => ({
@@ -107,6 +119,16 @@ vi.mock('@/lib/trpc', () => ({
     },
     organizations: {
       reviewAgent: {
+        getGitHubStatus: {
+          queryOptions: (input: unknown) => ({
+            queryKey: ['organizations', 'reviewAgent', 'getGitHubStatus', input],
+          }),
+        },
+        getGitLabStatus: {
+          queryOptions: (input: unknown) => ({
+            queryKey: ['organizations', 'reviewAgent', 'getGitLabStatus', input],
+          }),
+        },
         getReviewConfig: {
           queryKey: () => ['organizations', 'reviewAgent', 'getReviewConfig'],
           queryOptions: (input: unknown) => ({
@@ -264,6 +286,52 @@ describe('useReviewConfig enabled option', () => {
 
     expect(personal?.enabled).toBe(false);
     expect(org?.enabled).toBe(false);
+  });
+});
+
+describe('provider status enabled option', () => {
+  function readStatus(
+    hook: typeof useGitHubStatus,
+    scope: string,
+    options?: { enabled?: boolean }
+  ) {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    hook(scope, options);
+    const [personal, org] = queryCalls;
+    return { personal, org };
+  }
+
+  it.each([
+    ['github', useGitHubStatus],
+    ['gitlab', useGitLabStatus],
+  ] as const)('%s enables only the personal query by default for personal scope', (_name, hook) => {
+    const { personal, org } = readStatus(hook, PERSONAL_SCOPE);
+
+    expect(personal?.enabled).toBe(true);
+    expect(org?.enabled).toBe(false);
+  });
+
+  it.each([
+    ['github', useGitHubStatus],
+    ['gitlab', useGitLabStatus],
+  ] as const)('%s enables only the org query by default for org scope', (_name, hook) => {
+    const { personal, org } = readStatus(hook, 'org-1');
+
+    expect(personal?.enabled).toBe(false);
+    expect(org?.enabled).toBe(true);
+  });
+
+  it.each([
+    ['github', useGitHubStatus],
+    ['gitlab', useGitLabStatus],
+  ] as const)('%s disables both queries when disabled', (_name, hook) => {
+    for (const scope of [PERSONAL_SCOPE, 'org-1']) {
+      queryCalls.length = 0;
+      const { personal, org } = readStatus(hook, scope, { enabled: false });
+
+      expect(personal?.enabled).toBe(false);
+      expect(org?.enabled).toBe(false);
+    }
   });
 });
 

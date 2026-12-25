@@ -26,6 +26,10 @@ const config = vi.hoisted(() => ({
 }));
 
 const provider = vi.hoisted(() => ({ status: 'connected' }));
+const statusHookCalls = vi.hoisted(() => ({
+  github: [] as (readonly [string, { enabled?: boolean } | undefined])[],
+  gitlab: [] as (readonly [string, { enabled?: boolean } | undefined])[],
+}));
 const integrationAccount = vi.hoisted(() => ({ login: 'alice' as string | undefined }));
 const connectivity = vi.hoisted(() => ({ known: true }));
 const platformError = vi.hoisted(() => ({
@@ -206,20 +210,26 @@ vi.mock('@/lib/hooks/use-reviewer-council', () => ({
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   classifyProviderState: () => provider,
   PERSONAL_SCOPE: 'personal',
-  useGitHubStatus: () => ({
-    isLoading: false,
-    isError: false,
-    isFetching: false,
-    data: { connected: true, integration: { accountLogin: integrationAccount.login } },
-    refetch: vi.fn(),
-  }),
-  useGitLabStatus: () => ({
-    isLoading: false,
-    isError: false,
-    isFetching: false,
-    data: { connected: true, integration: { accountLogin: integrationAccount.login } },
-    refetch: vi.fn(),
-  }),
+  useGitHubStatus: (scope: string, options?: { enabled?: boolean }) => {
+    statusHookCalls.github.push([scope, options]);
+    return {
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      data: { connected: true, integration: { accountLogin: integrationAccount.login } },
+      refetch: vi.fn(),
+    };
+  },
+  useGitLabStatus: (scope: string, options?: { enabled?: boolean }) => {
+    statusHookCalls.gitlab.push([scope, options]);
+    return {
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      data: { connected: true, integration: { accountLogin: integrationAccount.login } },
+      refetch: vi.fn(),
+    };
+  },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
@@ -302,7 +312,7 @@ function refusedDescription(platform: 'github' | 'gitlab'): string {
 
 async function render(
   scope = 'personal',
-  platform: 'github' | 'gitlab' = 'github'
+  platform: 'github' | 'gitlab' | 'bitbucket' = 'github'
 ): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
@@ -345,6 +355,8 @@ async function press(control: TestRenderer.ReactTestInstance): Promise<void> {
 }
 
 beforeEach(() => {
+  statusHookCalls.github.length = 0;
+  statusHookCalls.gitlab.length = 0;
   config.isLoading = false;
   config.isError = false;
   config.isFetching = false;
@@ -376,6 +388,23 @@ beforeEach(() => {
   openPicker.mockClear();
   councilEntry.available = false;
   configureRows.length = 0;
+});
+
+describe('PlatformOverviewScreen provider status gating', () => {
+  it.each([
+    ['github', true, false],
+    ['gitlab', false, true],
+    ['bitbucket', false, false],
+  ] as const)(
+    'enables only the status query matching the %s route',
+    async (platform, githubEnabled, gitlabEnabled) => {
+      const renderer = await render('personal', platform);
+
+      expect(statusHookCalls.github.at(-1)?.[1]?.enabled).toBe(githubEnabled);
+      expect(statusHookCalls.gitlab.at(-1)?.[1]?.enabled).toBe(gitlabEnabled);
+      renderer.unmount();
+    }
+  );
 });
 
 describe('PlatformOverviewScreen disconnected setup', () => {

@@ -196,10 +196,10 @@ function ensureRelativeTimeFormat(locale: string): void {
 
 export function numberFormat(locale: string, options: Intl.NumberFormatOptions): Intl.NumberFormat {
   const activeLocale = localeOrEnglish(locale);
-  ensureNumberFormat(activeLocale);
   const key = `${JSON.stringify(activeLocale)}|${JSON.stringify(options)}`;
   let format = numberFormats.get(key);
   if (!format) {
+    ensureNumberFormat(activeLocale);
     format = new Intl.NumberFormat(activeLocale, options);
     numberFormats.set(key, format);
   }
@@ -360,10 +360,10 @@ export function relativeTimeFormat(
   options: Intl.RelativeTimeFormatOptions
 ): Intl.RelativeTimeFormat {
   const activeLocale = localeOrEnglish(locale);
-  ensureRelativeTimeFormat(activeLocale);
   const key = `${activeLocale}|${JSON.stringify(options)}`;
   let format = relativeTimeFormats.get(key);
   if (!format) {
+    ensureRelativeTimeFormat(activeLocale);
     format = new Intl.RelativeTimeFormat(activeLocale, options);
     relativeTimeFormats.set(key, format);
   }
@@ -372,10 +372,10 @@ export function relativeTimeFormat(
 
 export function listFormat(locale: string, options: Intl.ListFormatOptions): Intl.ListFormat {
   const activeLocale = localeOrEnglish(locale);
-  ensureListFormat(activeLocale);
   const key = `${activeLocale}|${JSON.stringify(options)}`;
   let format = listFormats.get(key);
   if (!format) {
+    ensureListFormat(activeLocale);
     format = new Intl.ListFormat(activeLocale, options);
     listFormats.set(key, format);
   }
@@ -387,15 +387,15 @@ export function durationFormat(
   options: Intl.DurationFormatOptions
 ): Intl.DurationFormat {
   const activeLocale = localeOrEnglish(locale);
-  ensureNumberFormat(activeLocale);
-  ensureListFormat(activeLocale);
-  if (!usesDurationFormatPolyfill && shouldPolyfillDurationFormat()) {
-    require('@formatjs/intl-durationformat/polyfill-force.js');
-    usesDurationFormatPolyfill = true;
-  }
   const key = `${activeLocale}|${JSON.stringify(options)}`;
   let format = durationFormats.get(key);
   if (!format) {
+    ensureNumberFormat(activeLocale);
+    ensureListFormat(activeLocale);
+    if (!usesDurationFormatPolyfill && shouldPolyfillDurationFormat()) {
+      require('@formatjs/intl-durationformat/polyfill-force.js');
+      usesDurationFormatPolyfill = true;
+    }
     format = new Intl.DurationFormat(activeLocale, options);
     durationFormats.set(key, format);
   }
@@ -415,13 +415,13 @@ export function collator(locale: string, options: Intl.CollatorOptions = {}): In
 
 export function segmenter(locale: string, options: Intl.SegmenterOptions): Intl.Segmenter {
   const activeLocale = localeOrEnglish(locale);
-  if (!usesSegmenterPolyfill && shouldPolyfillSegmenter()) {
-    require('@formatjs/intl-segmenter/polyfill-force.js');
-    usesSegmenterPolyfill = true;
-  }
   const key = `${activeLocale}|${JSON.stringify(options)}`;
   let format = segmenters.get(key);
   if (!format) {
+    if (!usesSegmenterPolyfill && shouldPolyfillSegmenter()) {
+      require('@formatjs/intl-segmenter/polyfill-force.js');
+      usesSegmenterPolyfill = true;
+    }
     format = new Intl.Segmenter(activeLocale, options);
     segmenters.set(key, format);
   }

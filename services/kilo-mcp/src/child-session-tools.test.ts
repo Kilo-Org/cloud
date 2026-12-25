@@ -781,6 +781,55 @@ describe('scoped workspace folder tool visibility', () => {
     expect(await workspaceFolderToolsVisible(options)).toBe(false);
   });
 
+  it('forwards validated W3C trace headers on the grant status request', async () => {
+    const trace = {
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      tracestate: 'kilo=1',
+      baggage: 'tenant=fixture',
+    };
+    const options = {
+      auth,
+      catalog,
+      webBaseUrl: 'https://fixture.invalid',
+      fetchImpl,
+      trace,
+    };
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    const request = new Request(...fetchImpl.mock.calls[0]!);
+    expect(request.headers.get('traceparent')).toBe(trace.traceparent);
+    expect(request.headers.get('tracestate')).toBe(trace.tracestate);
+    expect(request.headers.get('baggage')).toBe(trace.baggage);
+
+    clearWorkspaceFolderStatusCache();
+    fetchImpl.mockClear();
+    expect(
+      await workspaceFolderToolsVisible({
+        auth,
+        catalog,
+        webBaseUrl: 'https://fixture.invalid',
+        fetchImpl,
+      })
+    ).toBe(true);
+    const untraced = new Request(...fetchImpl.mock.calls[0]!);
+    expect(untraced.headers.get('traceparent')).toBeNull();
+    expect(untraced.headers.get('tracestate')).toBeNull();
+  });
+
+  it('forwards trace context from tools/list params._meta to the folder status request', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'kilo=1';
+    await rpc('tools/list', { _meta: { traceparent, tracestate } });
+    const statusCall = fetchImpl.mock.calls.find(call => {
+      const url = new URL(call[0] instanceof Request ? call[0].url : call[0].toString());
+      return url.pathname.endsWith('/workspaceFolders.grantStatus');
+    });
+    expect(statusCall).toBeDefined();
+    const request = new Request(...statusCall!);
+    expect(request.headers.get('traceparent')).toBe(traceparent);
+    expect(request.headers.get('tracestate')).toBe(tracestate);
+  });
+
   it('caches allowed and denied status responses without refetching', async () => {
     const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
     status(true);

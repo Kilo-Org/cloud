@@ -119,7 +119,8 @@ function duplicateKey(text) {
     } else if (char === '{') stack.push({ keys: new Set(), expectingKey: true });
     else if (char === '[') stack.push({ keys: null });
     else if (char === '}' || char === ']') stack.pop();
-    else if (char === ',' && stack[stack.length - 1]?.keys) stack[stack.length - 1].expectingKey = true;
+    else if (char === ',' && stack[stack.length - 1]?.keys)
+      stack[stack.length - 1].expectingKey = true;
   }
   return null;
 }
@@ -141,7 +142,9 @@ function main() {
   }
   const duplicate = duplicateKey(headText);
   if (duplicate !== null) {
-    fail(`::error::Duplicate key ${JSON.stringify(duplicate)} in the head file: remove the repeated key so each key appears once.`);
+    fail(
+      `::error::Duplicate key ${JSON.stringify(duplicate)} in the head file: remove the repeated key so each key appears once.`
+    );
   }
   try {
     const text = readFileSync(join(dirname(resolve(headPath)), 'variables.tf'), 'utf8');

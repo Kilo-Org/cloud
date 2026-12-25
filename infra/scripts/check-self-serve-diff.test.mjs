@@ -239,7 +239,10 @@ test('CLI refuses duplicate JSON keys', () => {
     const cases = [
       [`{"queues":{"a":${entry}},"queues":{"b":${entry}}}`, '"queues"'],
       [`{"queues":{"a":${entry},"a":${entry}}}`, '"a"'],
-      [`{"queues":{"a":{"jurisdiction":null,"jurisdiction":null,"message_retention_seconds":60}}}`, '"jurisdiction"'],
+      [
+        `{"queues":{"a":{"jurisdiction":null,"jurisdiction":null,"message_retention_seconds":60}}}`,
+        '"jurisdiction"',
+      ],
     ];
     for (const [text, key] of cases) {
       const headPath = join(root, 'resources.auto.tfvars.json');

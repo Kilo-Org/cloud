@@ -2,6 +2,7 @@ import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, stsSource } from '../audit/events';
+import { NON_OWN_SECRET_SOURCES } from '../types';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
@@ -78,13 +79,14 @@ export function deleteGateApl(
     // a name the own folder never held) or group delivery (`src == 'group'`) is excluded. A
     // `ref:/shared/...` source on a same-named entry is this folder's local alias row being
     // read, so it counts, as do missing and 'unknown' provenances (fail closed).
+    const nonOwnFilter = NON_OWN_SECRET_SOURCES.map(source => `src != '${source}'`).join(' and ');
     return [
       ...head,
       `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
       `| mv-expand with_itemindex=idx secrets_arr`,
       `| extend src = tostring(sources_arr[toint(idx)])`,
-      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared' and src != 'group'`,
+      `| where tostring(secrets_arr) startswith '${key}:' and ${nonOwnFilter}`,
       `| summarize reads = dcount(id)`,
     ].join(' ');
   }

@@ -2,6 +2,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { and, eq } from 'drizzle-orm';
 import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
@@ -31,14 +32,24 @@ export async function getSessionExport(
     upToMessageId,
     personalOnly = false,
     expectedOrganizationId,
-  }: { upToMessageId?: string; personalOnly?: boolean; expectedOrganizationId?: string | null } = {}
+    executionContext,
+  }: {
+    upToMessageId?: string;
+    personalOnly?: boolean;
+    expectedOrganizationId?: string | null;
+    executionContext?: HonoExecutionContext;
+  } = {}
 ): Promise<SessionExportResult> {
-  const accessibleSession = await resolveAccessibleKiloSession(env, {
-    kiloUserId,
-    kiloSessionId: sessionId,
-    ...(personalOnly && { personalOnly }),
-    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
-  });
+  const accessibleSession = await resolveAccessibleKiloSession(
+    env,
+    {
+      kiloUserId,
+      kiloSessionId: sessionId,
+      ...(personalOnly && { personalOnly }),
+      ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+    },
+    executionContext
+  );
   if (!accessibleSession) {
     return { status: 'session_not_found' };
   }

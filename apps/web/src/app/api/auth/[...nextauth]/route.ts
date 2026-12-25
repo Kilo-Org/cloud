@@ -41,6 +41,7 @@ import {
 import {
   browserSessionCookieNames,
   cookieValues,
+  isSecureBrowserAuthority,
   SessionCheckUnavailableError,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -629,7 +630,10 @@ async function handleRequest(
   const cookie = request.headers.get('cookie');
   let authorityRead: Promise<BrowserAuthorityRead> | undefined;
   const browserAuthority = () =>
-    (authorityRead ??= readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://')));
+    (authorityRead ??= readBrowserAuthority(
+      cookie,
+      isSecureBrowserAuthority(browserSessionSetupOrNull())
+    ));
   let scopedRead: Promise<boolean> | undefined;
   const isScoped = () =>
     (scopedRead ??= hasScopedBrowserAuthority(cookie)

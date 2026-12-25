@@ -4,7 +4,7 @@ import {
   type SshBackup,
   type SshBackupCollection,
 } from './backup-payload';
-import { type SshDatabase } from './database';
+import { requireAccountId, type SshDatabase } from './database';
 import { createForward } from './forwards';
 import { createHost, updateHost } from './hosts';
 import { jumpChainsEnd } from './import-limits';
@@ -133,6 +133,7 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
 }
 
 export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupPlan {
+  const accountId = requireAccountId(db);
   const existing = readSshBackup(db);
   const plan = planSshBackupMerge(incoming, existing);
   db.withTransactionSync(() => {
@@ -165,9 +166,10 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
           jumpHostId: requiredId(hostIds, host.jumpHostId),
         });
       }
-      db.runSync('update ssh_hosts set updated_at = ? where id = ?', [
+      db.runSync('update ssh_hosts set updated_at = ? where id = ? and account_id = ?', [
         host.updatedAt,
         requiredId(hostIds, host.id),
+        accountId,
       ]);
     }
     for (const host of plan.additions.knownHosts) {
@@ -182,9 +184,10 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
         },
         snippet.createdAt
       );
-      db.runSync('update ssh_snippets set updated_at = ? where id = ?', [
+      db.runSync('update ssh_snippets set updated_at = ? where id = ? and account_id = ?', [
         snippet.updatedAt,
         created.id,
+        accountId,
       ]);
     }
     for (const forward of plan.additions.forwards) {

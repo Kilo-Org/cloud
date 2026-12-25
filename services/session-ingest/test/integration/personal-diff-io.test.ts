@@ -25,10 +25,22 @@ vi.mock('@kilocode/db/client', () => {
       leftJoin: () => chain,
       where: () => chain,
       // Awaited directly this is the registration lookup; the scoped ingest
-      // retirement read continues the same chain with `.for('key share')`.
+      // retirement read continues the same chain with `.for('key share')`, and
+      // `queryAccessibleSession` combines branches with `.unionAll(...)`.
       limit: () =>
         Object.assign(Promise.resolve([{ sessionId: sessionId('fixture') }]), {
           for: chain.for,
+          unionAll: () =>
+            Promise.resolve([
+              {
+                sourcePriority: 1,
+                worktreeId: null,
+                organizationId: null,
+                sessionManifest: null,
+                kiloSessionId: sessionId('fixture'),
+                cloudAgentSessionScopeId: null,
+              },
+            ]),
         }),
       for: async (mode?: string) =>
         mode === 'key share'

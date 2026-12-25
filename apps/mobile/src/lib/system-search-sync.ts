@@ -11,12 +11,17 @@
  * subscription and returns the detach, and every run is serialized so two runs
  * never race the native ledger.
  */
-import { type QueryClient } from '@tanstack/react-query';
+import { type QueryCacheNotifyEvent, type QueryClient } from '@tanstack/react-query';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isSystemSearchAvailable } from '@/lib/native-system-search';
-import { type SessionCatalogEntry, type SystemSearchCollection } from '@/lib/system-search-collect';
+import { subscribeRecentPrsChanges } from '@/lib/pr-review/recent-prs';
+import {
+  isSystemSearchQueryKey,
+  type SessionCatalogEntry,
+  type SystemSearchCollection,
+} from '@/lib/system-search-collect';
 import { planSystemSearchUpdate, type SystemSearchDocument } from '@/lib/system-search-entries';
 
 /** How long a burst of cache writes coalesces before one sync runs. */
@@ -79,12 +84,38 @@ function indexedDocuments(fingerprints: Record<string, string>): SystemSearchDoc
   }));
 }
 
+/**
+ * Whether a cache event can change the documents the search index reads. Only
+ * state-changing events on the families the collector reads are relevant:
+ * observer bookkeeping and fetch/refetch lifecycle actions never change the
+ * collected documents on their own.
+ */
+function isRelevantSystemSearchCacheEvent(event: QueryCacheNotifyEvent): boolean {
+  if (!isSystemSearchQueryKey(event.query.queryKey as readonly unknown[])) {
+    return false;
+  }
+  if (event.type === 'added') {
+    return event.query.state.data !== undefined;
+  }
+  if (event.type === 'removed') {
+    return true;
+  }
+  if (event.type === 'updated') {
+    const { action } = event;
+    return action.type === 'success' || action.type === 'error' || action.type === 'setState';
+  }
+  return false;
+}
+
 export class SystemSearchIndexSync {
   private readonly deps: SystemSearchSyncDeps;
   private detachCacheSubscription: (() => void) | null = null;
+  private detachRecentPrsSubscription: (() => void) | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private debounceWindowStartedAt: number | null = null;
   private runQueue: Promise<void> | null = null;
+  private collectionVersion = 0;
+  private lastSyncedVersion = 0;
 
   constructor(deps: SystemSearchSyncDeps) {
     // Copy the inputs so a caller cannot retarget this owner by changing them.
@@ -96,10 +127,17 @@ export class SystemSearchIndexSync {
     if (this.detachCacheSubscription !== null) {
       throw new Error('SystemSearchIndexSync already attached');
     }
-    // Every cache event only re-arms the debounce; the sync reads the cache
-    // itself, so an event payload is never needed.
-    this.detachCacheSubscription = this.deps.queryClient.getQueryCache().subscribe(() => {
-      this.schedule();
+    // The sync reads the cache itself, so event payloads are never needed: a
+    // relevant data change only marks the collection dirty and re-arms the
+    // debounce, while unrelated cache traffic is ignored entirely.
+    this.detachCacheSubscription = this.deps.queryClient.getQueryCache().subscribe(event => {
+      if (!isRelevantSystemSearchCacheEvent(event)) {
+        return;
+      }
+      this.markCollectionDirty();
+    });
+    this.detachRecentPrsSubscription = subscribeRecentPrsChanges(() => {
+      this.markCollectionDirty();
     });
     return () => {
       this.detach();
@@ -109,6 +147,8 @@ export class SystemSearchIndexSync {
   detach(): void {
     this.detachCacheSubscription?.();
     this.detachCacheSubscription = null;
+    this.detachRecentPrsSubscription?.();
+    this.detachRecentPrsSubscription = null;
     this.debounceWindowStartedAt = null;
     this.clearDebounce();
   }
@@ -123,7 +163,16 @@ export class SystemSearchIndexSync {
    * the ledger left untouched so the next trigger re-plans the same delta.
    * Never rejects.
    */
-  async syncNow(): Promise<SystemSearchSyncResult> {
+  syncNow(): Promise<SystemSearchSyncResult> {
+    return this.enqueueSync(false);
+  }
+
+  private markCollectionDirty(): void {
+    this.collectionVersion += 1;
+    this.schedule();
+  }
+
+  private async enqueueSync(scheduled: boolean): Promise<SystemSearchSyncResult> {
     const previous = this.runQueue;
     let result: SystemSearchSyncResult = 'skipped';
     const run = (async () => {
@@ -131,7 +180,18 @@ export class SystemSearchIndexSync {
       if (previous !== null) {
         await previous;
       }
-      result = await this.performSync();
+      // A scheduled run only exists to pick up a change it has not seen yet.
+      // An explicit `syncNow()` always runs so retries and catalog
+      // republishing keep working even when the cache version is unchanged.
+      if (scheduled && this.collectionVersion === this.lastSyncedVersion) {
+        return;
+      }
+      const version = this.collectionVersion;
+      const outcome = await this.performSync();
+      if (outcome.synced) {
+        this.lastSyncedVersion = version;
+      }
+      result = outcome.result;
     })();
     this.runQueue = run;
     await run;
@@ -158,7 +218,7 @@ export class SystemSearchIndexSync {
     if (waited >= SYSTEM_SEARCH_SYNC_MAX_WAIT_MS) {
       this.clearDebounce();
       this.debounceWindowStartedAt = now;
-      void this.syncNow();
+      void this.enqueueSync(true);
       return;
     }
     // Trailing debounce: a burst re-arms the same timer and runs once, but the
@@ -169,7 +229,7 @@ export class SystemSearchIndexSync {
       () => {
         this.debounceTimer = null;
         this.debounceWindowStartedAt = null;
-        void this.syncNow();
+        void this.enqueueSync(true);
       },
       Math.min(SYSTEM_SEARCH_SYNC_COALESCE_MS, SYSTEM_SEARCH_SYNC_MAX_WAIT_MS - waited)
     );
@@ -182,7 +242,7 @@ export class SystemSearchIndexSync {
     }
   }
 
-  private async performSync(): Promise<SystemSearchSyncResult> {
+  private async performSync(): Promise<{ result: SystemSearchSyncResult; synced: boolean }> {
     try {
       // The run's own fence, captured before its first await: a sign-out or a
       // newer sign-in moves the auth epoch, and the re-read before the write
@@ -192,7 +252,7 @@ export class SystemSearchIndexSync {
       // the mount).
       const epoch = currentAuthEpoch();
       if (!this.deps.isEnabled()) {
-        return 'skipped';
+        return { result: 'skipped', synced: false };
       }
       const documents = await this.deps.collect();
       const plan = planSystemSearchUpdate({
@@ -203,12 +263,6 @@ export class SystemSearchIndexSync {
       });
       const applySessions = this.deps.applySessions;
       const planIsEmpty = plan.add.length === 0 && plan.remove.length === 0;
-      // A run with no index delta still has work when the catalog may have
-      // drifted: the privacy lock clears it while it leaves the index and its
-      // ledger alone, so the next run has to re-publish an unchanged plan.
-      if (planIsEmpty && applySessions === undefined) {
-        return 'skipped';
-      }
       // Both fences are read again after the awaits and immediately before the
       // write, with no await in between. The collects above can outlive a
       // sign-out, whose teardown fires the native clear: writing this run's
@@ -218,7 +272,13 @@ export class SystemSearchIndexSync {
       // or an account switch that landed during the collects, whose own clear
       // must not be undone by this run's now-stale plan either.
       if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
-        return 'skipped';
+        return { result: 'skipped', synced: false };
+      }
+      // A run with no index delta still has work when the catalog may have
+      // drifted: the privacy lock clears it while it leaves the index and its
+      // ledger alone, so the next run has to re-publish an unchanged plan.
+      if (planIsEmpty && applySessions === undefined) {
+        return { result: 'skipped', synced: true };
       }
       let changed = false;
       if (!planIsEmpty) {
@@ -234,11 +294,11 @@ export class SystemSearchIndexSync {
         // The index write awaited, so the fences are read once more for the
         // second write: the catalog is account-scoped for the same reason.
         if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
-          return changed ? 'applied' : 'skipped';
+          return { result: changed ? 'applied' : 'skipped', synced: false };
         }
         changed = (await applySessions(catalog)) || changed;
       }
-      return changed ? 'applied' : 'skipped';
+      return { result: changed ? 'applied' : 'skipped', synced: true };
     } catch (error) {
       // The native ledger advances only on success, so the next trigger
       // re-plans the same delta. Never log a document id or a title.
@@ -249,7 +309,7 @@ export class SystemSearchIndexSync {
         // unhandled rejection; the ledger is unchanged and the next trigger
         // retries either way.
       }
-      return 'failed';
+      return { result: 'failed', synced: false };
     }
   }
 }

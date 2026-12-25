@@ -106,6 +106,7 @@ import {
   cookieValues,
   hasNextAuthSessionCookie,
   isBrowserSessionBindingCurrent,
+  isSecureBrowserAuthority,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
@@ -703,7 +704,7 @@ async function resolveScopedBrowserSession(
   options: UtsBrowserSessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
-  const secure = NEXTAUTH_URL.startsWith('https://') || process.env.VERCEL !== undefined;
+  const secure = isSecureBrowserAuthority();
   const tagged = hasScopedBrowserAuthority(cookieHeader);
   if (!tagged && !hasBrowserBinding(cookieHeader)) {
     return null;

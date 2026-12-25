@@ -22,6 +22,7 @@ import {
   browserSessionPepperBinding,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  isSecureBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
@@ -125,7 +126,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     return browserSessionResponse({ status, json: { status: 'refused', error, location } });
   };
-  const secure = setup.appOrigin.startsWith('https://');
+  const secure = isSecureBrowserAuthority(setup);
   let claim: { authority: BrowserAuthority; receipt: string } | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);

@@ -1,8 +1,21 @@
+/* eslint-disable max-lines -- account isolation, legacy-row and database-handle cases share one fixture. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type SshDatabase } from './database';
+import {
+  claimLegacySshRows,
+  purgeLegacySshRows,
+  type SqlValue,
+  type SshDatabase,
+  wipeSshRows,
+} from './database';
 import { createSshTestDatabase } from './database.test-helpers';
-import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
+import {
+  createForward,
+  getForward,
+  listForwards,
+  type SshForwardInput,
+  updateForward,
+} from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
@@ -19,6 +32,40 @@ const ids = vi.hoisted(() => {
 });
 
 vi.mock('expo-crypto', () => ({ randomUUID: ids.nextId }));
+
+const storeBoundary = vi.hoisted(() => ({
+  activeAccount: null as string | null,
+  client: null as unknown,
+  open: null as Promise<unknown> | null,
+  openCalls: 0,
+}));
+
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: () => {
+    storeBoundary.openCalls += 1;
+    return storeBoundary.open ?? Promise.resolve(storeBoundary.client);
+  },
+}));
+
+vi.mock('@/lib/ssh/session/owner', () => ({
+  getActiveSshAccountUserId: () => storeBoundary.activeAccount,
+}));
+
+const { clearSshRowsForSignOut, sshDatabase } = await import('./store');
+
+function encryptedClientFor(source: SshDatabase) {
+  return {
+    getAllSync: <T>(statement: string, ...params: SqlValue[]): T[] =>
+      source.getAllSync<T>(statement, params),
+    runSync: (statement: string, ...params: SqlValue[]): void => {
+      source.runSync(statement, params);
+    },
+    withTransactionSync: (task: () => void) => {
+      source.withTransactionSync(task);
+    },
+    isInTransactionSync: () => source.isInTransactionSync(),
+  };
+}
 
 let db: SshDatabase = createSshTestDatabase();
 
@@ -52,6 +99,16 @@ const host = (label: string, extra: Record<string, unknown> = {}) =>
 
 const key = (label: string, extra: Record<string, unknown> = {}) =>
   createKey(db, keyInput(label, extra));
+
+function insertLegacyKey(target: SshDatabase, id: string, label: string): void {
+  target.runSync(
+    `insert into ssh_keys (
+      id, account_id, label, algorithm, source, private_key_openssh, public_key_openssh,
+      fingerprint_sha256, passphrase, created_at
+    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, '', label, 'ed25519', 'generated', 'private', `public-${id}`, `SHA256:${id}`, null, 1]
+  );
+}
 
 describe('the connection', () => {
   it('enforces foreign keys once the migrations have run', () => {
@@ -115,10 +172,23 @@ describe('hosts', () => {
   it('still reads a stored row whose tmux session name contains control characters', () => {
     db.runSync(
       `insert into ssh_hosts (
-        id, label, hostname, port, username, auth_method, tmux_attach, tmux_session_name,
-        sort_order, created_at, updated_at
-      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ['legacy', 'legacy', 'legacy.test', 22, 'igor', 'password', 1, 'work\u0003session', 0, 1, 1]
+        id, account_id, label, hostname, port, username, auth_method, tmux_attach,
+        tmux_session_name, sort_order, created_at, updated_at
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'legacy',
+        db.accountId,
+        'legacy',
+        'legacy.test',
+        22,
+        'igor',
+        'password',
+        1,
+        'work\u0003session',
+        0,
+        1,
+        1,
+      ]
     );
 
     expect(getHost(db, 'legacy')?.tmuxSessionName).toBe('work\u0003session');
@@ -306,5 +376,194 @@ describe('forwards', () => {
       } as unknown as SshForwardInput)
     ).toThrow();
     expect(listForwards(db)).toHaveLength(1);
+  });
+});
+
+describe('account isolation', () => {
+  it('keeps keys, hosts, known hosts, snippets and forwards isolated per account', () => {
+    const accountA = createSshTestDatabase('account-a');
+    const accountB: SshDatabase = { ...accountA, accountId: 'account-b' };
+    const keyA = createKey(accountA, keyInput('laptop'));
+    const hostA = createHost(accountA, hostInput('web', { keyId: keyA.id, authMethod: 'key' }));
+    createSnippet(accountA, { label: 'deploy', command: 'make deploy', hostId: hostA.id });
+    createForward(accountA, {
+      hostId: hostA.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+    });
+    const knownHost = {
+      hostPattern: 'web.example.com',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:web',
+    };
+    trustHostKey(accountA, knownHost);
+
+    expect(listKeys(accountB)).toEqual([]);
+    expect(getKey(accountB, keyA.id)).toBeNull();
+    expect(updateKey(accountB, keyA.id, { label: 'stolen' })).toBeNull();
+    expect(listHosts(accountB)).toEqual([]);
+    expect(getHost(accountB, hostA.id)).toBeNull();
+    expect(updateHost(accountB, hostA.id, { label: 'stolen' })).toBeNull();
+    expect(listKnownHosts(accountB)).toEqual([]);
+    expect(findKnownHosts(accountB, knownHost.hostPattern)).toEqual([]);
+    expect(listSnippets(accountB)).toEqual([]);
+    expect(getSnippet(accountB, listSnippets(accountA)[0]?.id ?? '')).toBeNull();
+    expect(listForwards(accountB)).toEqual([]);
+    expect(getForward(accountB, listForwards(accountA)[0]?.id ?? '')).toBeNull();
+
+    deleteKey(accountB, keyA.id);
+    deleteHost(accountB, hostA.id);
+    removeKnownHost(accountB, listKnownHosts(accountA)[0]?.id ?? '');
+    expect(listKeys(accountA)).toHaveLength(1);
+    expect(listHosts(accountA)).toHaveLength(1);
+    expect(listKnownHosts(accountA)).toHaveLength(1);
+    expect(listSnippets(accountA)).toHaveLength(1);
+    expect(listForwards(accountA)).toHaveLength(1);
+
+    // The same pinned host and algorithm can be trusted independently per account.
+    expect(trustHostKey(accountB, knownHost).hostPattern).toBe(knownHost.hostPattern);
+
+    // Another account cannot reference rows it does not own.
+    expect(() => createHost(accountB, hostInput('other', { keyId: keyA.id }))).toThrow();
+    expect(() => createHost(accountB, hostInput('other', { jumpHostId: hostA.id }))).toThrow();
+    expect(() => updateHost(accountB, hostA.id, { keyId: keyA.id })).toThrow();
+    expect(() =>
+      createSnippet(accountB, { label: 'other', command: 'id', hostId: hostA.id })
+    ).toThrow();
+    const hostB = createHost(accountB, hostInput('own'));
+    expect(() =>
+      createForward(accountB, {
+        hostId: hostA.id,
+        direction: 'local',
+        bindPort: 9090,
+        destinationHost: 'localhost',
+        destinationPort: 90,
+      })
+    ).toThrow();
+    const forwardA = listForwards(accountA)[0];
+    expect(() =>
+      updateForward(accountB, forwardA?.id ?? '', {
+        hostId: hostB.id,
+        direction: 'local',
+        bindPort: 9090,
+        destinationHost: 'localhost',
+        destinationPort: 90,
+      })
+    ).toThrow();
+    expect(getForward(accountA, forwardA?.id ?? '')?.hostId).toBe(hostA.id);
+  });
+
+  it('fails closed for an empty or whitespace account id', () => {
+    const blank = createSshTestDatabase('   ');
+    const empty = createSshTestDatabase('');
+
+    for (const emptyAccount of [blank, empty]) {
+      expect(() => listKeys(emptyAccount)).toThrow();
+      expect(() => listHosts(emptyAccount)).toThrow();
+      expect(() => listKnownHosts(emptyAccount)).toThrow();
+      expect(() => listSnippets(emptyAccount)).toThrow();
+      expect(() => listForwards(emptyAccount)).toThrow();
+      expect(() => createHost(emptyAccount, hostInput('blocked'))).toThrow();
+    }
+  });
+
+  it('claims legacy rows for one account, wipes unclaimed legacy rows, purges them, and clears everything for an unknown account', () => {
+    const accountA = createSshTestDatabase('account-a');
+    const accountB: SshDatabase = { ...accountA, accountId: 'account-b' };
+    const legacyCount = () =>
+      accountA.getAllSync<{ count: number }>(
+        "select count(*) as count from ssh_keys where account_id = ''",
+        []
+      )[0]?.count ?? 0;
+    insertLegacyKey(accountA, 'legacy-claimed', 'legacy-claimed');
+    createKey(accountB, keyInput('other'));
+
+    claimLegacySshRows(accountA, 'account-a');
+
+    expect(listKeys(accountA).map(row => row.id)).toEqual(['legacy-claimed']);
+    expect(legacyCount()).toBe(0);
+    expect(listKeys(accountB).map(row => row.label)).toEqual(['other']);
+
+    // A's wipe deletes its own rows and any still-unclaimed legacy rows.
+    insertLegacyKey(accountA, 'legacy-wiped', 'legacy-wiped');
+    createKey(accountA, keyInput('a-own'));
+    wipeSshRows(accountA, 'account-a');
+    expect(legacyCount()).toBe(0);
+    expect(listKeys(accountA)).toEqual([]);
+    expect(listKeys(accountB).map(row => row.label)).toEqual(['other']);
+
+    // Purging deletes legacy rows without touching either account's own rows.
+    insertLegacyKey(accountA, 'legacy-purged', 'legacy-purged');
+    createKey(accountA, keyInput('a-kept'));
+    purgeLegacySshRows(accountA);
+    expect(legacyCount()).toBe(0);
+    expect(listKeys(accountA).map(row => row.label)).toEqual(['a-kept']);
+    expect(listKeys(accountB).map(row => row.label)).toEqual(['other']);
+    claimLegacySshRows(accountA, 'account-a');
+    expect(listKeys(accountA).map(row => row.label)).toEqual(['a-kept']);
+
+    // An unknown leaving account clears every row, including other accounts and legacy rows.
+    insertLegacyKey(accountA, 'legacy-unknown', 'legacy-unknown');
+    createKey(accountB, keyInput('b-wiped'));
+    wipeSshRows(accountA, null);
+    expect(legacyCount()).toBe(0);
+    expect(listKeys(accountA)).toEqual([]);
+    expect(listKeys(accountB)).toEqual([]);
+  });
+});
+
+describe('account-bound database handles', () => {
+  it('fails closed when a deferred open crosses an account switch', async () => {
+    const backing = createSshTestDatabase('ignored');
+    const client = encryptedClientFor(backing);
+    storeBoundary.activeAccount = 'account-a';
+    storeBoundary.client = client;
+    const deferred = Promise.withResolvers<unknown>();
+    storeBoundary.open = deferred.promise;
+
+    const opening = sshDatabase();
+    storeBoundary.activeAccount = 'account-b';
+    deferred.resolve(client);
+
+    await expect(opening).rejects.toThrow('authenticated account changed');
+    storeBoundary.open = null;
+  });
+
+  it('refuses an old account query once a different account is active', async () => {
+    const backing = createSshTestDatabase('ignored');
+    const client = encryptedClientFor(backing);
+    storeBoundary.activeAccount = 'account-b';
+    storeBoundary.client = client;
+    storeBoundary.open = null;
+    storeBoundary.openCalls = 0;
+
+    await expect(sshDatabase('account-a')).rejects.toThrow('authenticated account changed');
+    expect(storeBoundary.openCalls).toBe(0);
+  });
+
+  it('refuses a retained handle after sign-out and after an account switch', async () => {
+    const backing = createSshTestDatabase('ignored');
+    storeBoundary.activeAccount = 'account-a';
+    storeBoundary.client = encryptedClientFor(backing);
+    storeBoundary.open = null;
+    const handleA = await sshDatabase();
+    createKey(handleA, keyInput('laptop'));
+
+    storeBoundary.activeAccount = null;
+    expect(() => listKeys(handleA)).toThrow('authenticated account changed');
+    expect(() => createKey(handleA, keyInput('after-sign-out'))).toThrow(
+      'authenticated account changed'
+    );
+    await clearSshRowsForSignOut('account-a');
+    expect(backing.getAllSync<{ id: string }>('select id from ssh_keys', [])).toEqual([]);
+
+    storeBoundary.activeAccount = 'account-b';
+    const handleB = await sshDatabase();
+    createKey(handleB, keyInput('b-key'));
+    expect(() => createKey(handleA, keyInput('stale'))).toThrow('authenticated account changed');
+    expect(listKeys(handleB).map(row => row.label)).toEqual(['b-key']);
   });
 });

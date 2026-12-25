@@ -594,11 +594,48 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     });
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({
-        pr_observations: observations,
+        pr_observations: { ...observations, stackObservedAt: expect.any(String) },
         pr_review_decision: 'approved',
         review_decision_pending: false,
       })
     );
+  });
+
+  it('records stackObservedAt on refresh and guards conflict stack updates with it', async () => {
+    mockLimit.mockResolvedValueOnce([makeCachedRow()]);
+    mockFetchPullRequestByNumber.mockResolvedValue(
+      makeFetched({ stackNumber: 3, stackPosition: 1, stackSize: 2 })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    await refresh();
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stack_number: 3,
+        stack_position: 1,
+        stack_size: 2,
+        pr_base_ref: 'main',
+        pr_observations: expect.objectContaining({
+          stackObservedAt: '2026-01-02T00:00:00.000Z',
+        }),
+      })
+    );
+    const upsert = lastUpsertConfig();
+    for (const key of [
+      'stack_number',
+      'stack_position',
+      'stack_size',
+      'pr_base_ref',
+      'pr_observations',
+    ] as const) {
+      const query = new PgDialect().sqlToQuery(upsert.set[key] as SQL);
+      expect(query.sql).toContain('stackObservedAt');
+    }
   });
 
   it('claims the refresh budget with the exact user tenant, installation, app, repo, and PR scope', async () => {

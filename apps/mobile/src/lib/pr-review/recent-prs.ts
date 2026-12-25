@@ -57,6 +57,31 @@ const recentPrSchema = z.object({
 
 const RECENT_PR_LIMIT = 10;
 
+const recentPrChangeListeners = new Set<() => void>();
+
+/**
+ * Subscribes to writes of the stored recents list. The index sync uses this to
+ * refresh after a PR is opened, removed, marked failed or cleared, without
+ * watching unrelated query-cache traffic.
+ */
+export function subscribeRecentPrsChanges(listener: () => void): () => void {
+  recentPrChangeListeners.add(listener);
+  return () => {
+    recentPrChangeListeners.delete(listener);
+  };
+}
+
+function notifyRecentPrsChanged(): void {
+  for (const listener of recentPrChangeListeners) {
+    try {
+      listener();
+    } catch {
+      // The write already landed; a stale subscriber must not turn it into a
+      // failure for the caller.
+    }
+  }
+}
+
 /** The identity one recents entry is stored, keyed, removed and marked under. */
 export type RecentPrRef = {
   owner: string;
@@ -191,7 +216,9 @@ export async function upsertRecentPr(entry: RecentPr): Promise<void> {
     const next = [entry, ...filtered].slice(0, RECENT_PR_LIMIT);
     // Best effort: the caller fires this without awaiting, so a failed write is
     // reported and swallowed rather than surfacing as an unhandled rejection.
-    await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next));
+    if (await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next))) {
+      notifyRecentPrsChanged();
+    }
   });
 }
 
@@ -206,7 +233,9 @@ export async function removeRecentPr(ref: RecentPrRef): Promise<void> {
     }
     const targetKey = recentPrKey(ref);
     const next = existing.filter(item => recentPrKey(item) !== targetKey);
-    await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next));
+    if (await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next))) {
+      notifyRecentPrsChanged();
+    }
   });
 }
 
@@ -235,10 +264,15 @@ export async function markRecentPrFailed(ref: RecentPrRef): Promise<void> {
     if (!found) {
       return;
     }
-    await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(existing));
+    if (await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(existing))) {
+      notifyRecentPrsChanged();
+    }
   });
 }
 
 export async function clearRecentPrs(): Promise<void> {
-  await deleteAccountMetadataWithRetry(PR_REVIEW_RECENTS_KEY);
+  const result = await deleteAccountMetadataWithRetry(PR_REVIEW_RECENTS_KEY);
+  if (result === 'landed') {
+    notifyRecentPrsChanged();
+  }
 }

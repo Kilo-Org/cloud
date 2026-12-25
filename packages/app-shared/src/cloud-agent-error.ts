@@ -54,6 +54,49 @@ export const CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE = {
 export type CloudAgentTrpcErrorCode =
   (typeof CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE)[keyof typeof CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE];
 
+/**
+ * The worker statuses that prove it refused a send before admitting it,
+ * classified explicitly per status so a change to the shared map cannot leave
+ * this classification stale.
+ *
+ * 408 TIMEOUT and 499 CLIENT_CLOSED_REQUEST say nothing about admission, and
+ * neither does any server-side status, so they are false here along with every
+ * status the map does not name.
+ *
+ * The residual error is deliberately one-sided: a refusal left out of this
+ * classification leaves a 'linked' row the reaper never claims, while
+ * releasing the rows of a turn the worker did admit lets the reaper delete
+ * objects that turn still references.
+ */
+export const CLOUD_AGENT_HTTP_STATUS_IS_REFUSAL = {
+  400: true,
+  401: true,
+  402: true,
+  403: true,
+  404: true,
+  405: true,
+  408: false,
+  409: true,
+  412: true,
+  413: true,
+  415: true,
+  422: true,
+  429: true,
+  499: false,
+  500: false,
+  501: false,
+  502: false,
+  503: false,
+  504: false,
+} as const satisfies Record<keyof typeof CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE, boolean>;
+
+/** Whether a worker HTTP status proves it refused a send before admitting it. */
+export function isCloudAgentRefusalStatus(status: number): boolean {
+  return (
+    (CLOUD_AGENT_HTTP_STATUS_IS_REFUSAL as Record<number, boolean | undefined>)[status] === true
+  );
+}
+
 export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 

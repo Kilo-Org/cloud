@@ -986,6 +986,8 @@ export const activeSessionsRouter = createTRPCRouter({
         assertSignedOrganizationTarget(ctx, organizationId);
         await ensureOrganizationAccess(failClosedOrganizationSsoContext(ctx), organizationId);
       }
+      // Keep the filtering read inside the caller's remaining read window.
+      const ssoDeadlineAt = deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx);
       const result = await listActiveSessions({
         userId: ctx.user.id,
         organizationId,
@@ -995,12 +997,7 @@ export const activeSessionsRouter = createTRPCRouter({
       });
       if (organizationId !== undefined) return result;
       return {
-        sessions: await filterActiveSessionsByOrganizationSso(
-          ctx,
-          result.sessions,
-          // Keep the filtering read inside the caller's remaining read window.
-          deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx)
-        ),
+        sessions: await filterActiveSessionsByOrganizationSso(ctx, result.sessions, ssoDeadlineAt),
       };
     }),
 

@@ -2,6 +2,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
+import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import type { IngestBatch } from '../types/session-sync';
@@ -85,7 +86,8 @@ export async function confirmPersonalDiffUpload(
 
 export async function resolveAccessibleKiloSession(
   env: Env,
-  params: ResolveAccessibleKiloSessionParams
+  params: ResolveAccessibleKiloSessionParams,
+  executionContext?: HonoExecutionContext
 ): Promise<AccessibleKiloSession | null> {
   if (params.personalOnly) {
     // An upload can move a session into an organization after a cached personal admission, so
@@ -153,17 +155,23 @@ export async function resolveAccessibleKiloSession(
     };
 
     if (lookup !== null) {
-      try {
-        await cache.putValidated(
-          {
-            sessionId: normalizedSession.kiloSessionId,
-            organizationId: normalizedSession.organizationId,
-            cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
-          },
-          lookup.epoch
-        );
-      } catch {
+      const cacheWrite = Promise.resolve()
+        .then(() =>
+          cache.putValidated(
+            {
+              sessionId: normalizedSession.kiloSessionId,
+              organizationId: normalizedSession.organizationId,
+              cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
+            },
+            lookup.epoch
+          )
+        )
+        .catch(() => undefined);
+      if (executionContext) {
         // A failed cache write does not invalidate the authoritative database result.
+        executionContext.waitUntil(cacheWrite);
+      } else {
+        await cacheWrite;
       }
     }
 

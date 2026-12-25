@@ -63,6 +63,7 @@ const actualResolveEffectiveOrganizationSsoPolicies = jest.requireActual<{
 
 const NOW = '2026-12-15T12:30:00.000Z';
 const HOUR = '2026-11-10T10:00:00.000Z';
+let currentNow = Date.parse(NOW);
 
 /** A row source that adds a `tier_id` column to the usage rows: 1 for free usage, 2 otherwise. */
 const tierSource: UsageRowSource = (rows, conditions) => {
@@ -91,7 +92,8 @@ beforeEach(async () => {
   );
   await cleanupDbForTest();
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
-  jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW));
+  currentNow = Date.parse(NOW);
+  jest.spyOn(Date, 'now').mockImplementation(() => currentNow);
   clearUsageCoverageCacheForTest();
   await recordUsageHours('2026-11-01T00:00:00.000Z', '2026-12-15T12:00:00.000Z');
 });
@@ -225,6 +227,90 @@ describe('withUsageReadScope', () => {
 });
 
 describe('queryUsage', () => {
+  test('aborts before loading daily metadata when the numeric lookup consumes the deadline', async () => {
+    const user = await insertTestUser();
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+    });
+    const plan = await authorizeAndPlan({ user }, filters, 'test');
+    if (!plan) throw new Error('Expected a plan');
+    const deadlineAt = currentNow + 1000;
+    jest.mocked(loadDailyDays).mockClear();
+    jest.mocked(resolveNumericIds).mockImplementationOnce(async () => {
+      currentNow = deadlineAt;
+      return {
+        users: new Map([[user.id, user.user_numeric_id]]),
+        organizations: new Map(),
+      };
+    });
+
+    await expect(
+      withUsageReadScope(
+        () =>
+          queryUsage(
+            {
+              ctx: { user },
+              filters,
+              plan,
+              route: 'test',
+              queryLabel: 'deadline-numeric',
+              groupsByHour: false,
+            },
+            source => sql`SELECT COUNT(*)::int AS value FROM ${source.from}`
+          ),
+        { deadlineAt }
+      )
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+    expect(jest.mocked(loadDailyDays)).not.toHaveBeenCalled();
+  });
+
+  test('aborts before loading daily metadata when the bot lookup consumes the deadline', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Deadline bot org', user.id, 0);
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+      organizationId: organization.id,
+      accountType: 'bots',
+    });
+    const plan = await authorizeAndPlan({ user }, filters, 'test');
+    if (!plan) throw new Error('Expected a plan');
+    const deadlineAt = currentNow + 1000;
+    jest.mocked(loadDailyDays).mockClear();
+    jest.mocked(resolveNumericIds).mockImplementationOnce(async () => ({
+      users: new Map([[user.id, user.user_numeric_id]]),
+      organizations: new Map([[organization.id, organization.organization_numeric_id]]),
+    }));
+    jest.mocked(resolveBotNumericIds).mockImplementationOnce(async () => {
+      currentNow = deadlineAt;
+      return [1];
+    });
+
+    await expect(
+      withUsageReadScope(
+        () =>
+          queryUsage(
+            {
+              ctx: { user },
+              filters,
+              plan,
+              route: 'test',
+              queryLabel: 'deadline-bots',
+              groupsByHour: false,
+            },
+            source => sql`SELECT COUNT(*)::int AS value FROM ${source.from}`
+          ),
+        { deadlineAt }
+      )
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+    expect(jest.mocked(loadDailyDays)).not.toHaveBeenCalled();
+  });
+
   test('groups the rows of a custom row source by an extra dimension', async () => {
     const user = await insertTestUser();
     const userNumericId = user.user_numeric_id;

@@ -18,6 +18,7 @@ import {
 import {
   PolicySchema,
   PolicySnapshotSchema,
+  VercelIdentitySchema,
   bundleFolder,
   githubAppTokenGrants,
   policyFileProblems,
@@ -623,6 +624,67 @@ describe('vercel target registry cross-validation', () => {
 
   it('keeps every Vercel team and project identifier consistent with config/env/targets.yaml', () => {
     expect(vercelIdentityProblems(vercelIdentitySources())).toEqual([]);
+  });
+
+  it('scans workflow identifiers with the shared 4-64 character suffix bounds', () => {
+    const source = [
+      'team_id=ignored',
+      'team_abc ignored',
+      'prj_abc ignored',
+      'team_' + 'a'.repeat(65) + ' ignored',
+      'prj_' + 'a'.repeat(65) + ' ignored',
+      'team_' + 'a'.repeat(4),
+      'prj_' + 'a'.repeat(64),
+    ].join('\n');
+    expect(findVercelIdentifiers(source)).toEqual([
+      'team_' + 'a'.repeat(4),
+      'prj_' + 'a'.repeat(64),
+    ]);
+  });
+
+  it('rejects target and policy identities outside the shared 4-64 character suffix bounds', () => {
+    const base = vercelIdentitySources();
+    for (const target of [
+      { field: 'teamId', value: 'team_abc' },
+      { field: 'projectId', value: 'prj_abc' },
+      { field: 'teamId', value: 'team_' + 'a'.repeat(65) },
+      { field: 'projectId', value: 'prj_' + 'a'.repeat(65) },
+    ]) {
+      const problems = vercelIdentityProblems({
+        ...base,
+        targets: base.targets.map(item => ({ ...item, [target.field]: target.value })),
+      });
+      expect(problems).toEqual(
+        expect.arrayContaining([expect.stringContaining(`invalid ${target.field}`)])
+      );
+    }
+
+    const policyIdentity = {
+      kind: 'vercel-oidc',
+      teamSlug: 'example-team',
+      teamId: 'team_' + 'a'.repeat(4),
+      projectId: 'prj_' + 'a'.repeat(4),
+      projectName: 'example-project',
+      environments: ['production'],
+    };
+    expect(VercelIdentitySchema.safeParse(policyIdentity).success).toBe(true);
+    expect(
+      VercelIdentitySchema.safeParse({
+        ...policyIdentity,
+        teamId: 'team_' + 'a'.repeat(64),
+        projectId: 'prj_' + 'a'.repeat(64),
+      }).success
+    ).toBe(true);
+    for (const field of ['teamId', 'projectId'] as const) {
+      const prefix = field === 'teamId' ? 'team_' : 'prj_';
+      for (const length of [3, 65]) {
+        const result = VercelIdentitySchema.safeParse({
+          ...policyIdentity,
+          [field]: prefix + 'a'.repeat(length),
+        });
+        expect(result.success).toBe(false);
+      }
+    }
   });
 
   it('reports registry, policy, env, action and workflow drift', () => {

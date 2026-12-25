@@ -228,7 +228,16 @@ export async function getPendingLinkMethods(
   kiloUserId: string,
   pendingProvider: AuthProviderId
 ): Promise<AuthProviderId[]> {
-  const providers = await getUserAuthProviders(kiloUserId);
+  const passkeyQuery =
+    pendingProvider === 'passkey'
+      ? Promise.resolve(null)
+      : db
+          .select({ id: passkey_credentials.id })
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
+          .limit(1)
+          .then(([passkey]) => passkey ?? null);
+  const [providers, passkey] = await Promise.all([getUserAuthProviders(kiloUserId), passkeyQuery]);
   const methods = new Set<AuthProviderId>();
   for (const row of providers) {
     if (row.provider === 'workos') continue;
@@ -236,11 +245,6 @@ export async function getPendingLinkMethods(
     if (row.provider === pendingProvider) continue;
     methods.add(row.provider);
   }
-  const [passkey] = await db
-    .select({ id: passkey_credentials.id })
-    .from(passkey_credentials)
-    .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-    .limit(1);
   if (passkey && pendingProvider !== 'passkey') methods.add('passkey');
   return [...methods];
 }
@@ -259,7 +263,8 @@ export function pendingLinkIdentity(row: PendingAuthLink): CreateOrUpdateUserArg
 
 export async function summarizePendingLink(
   row: PendingAuthLink,
-  proven: boolean
+  proven: boolean,
+  sessionUser?: { google_user_email?: string | null } | null
 ): Promise<PendingLinkSummary> {
   const base: PendingLinkSummaryBase = {
     provider: row.provider,
@@ -274,12 +279,24 @@ export async function summarizePendingLink(
   if (!proven) {
     return { ...base, proven: false };
   }
-  const account = await findUserById(row.kilo_user_id);
+  const suppliedEmail = sessionUser?.google_user_email;
+  if (suppliedEmail) {
+    return {
+      ...base,
+      proven: true,
+      accountEmail: suppliedEmail,
+      methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
+    };
+  }
+  const [account, methods] = await Promise.all([
+    findUserById(row.kilo_user_id),
+    getPendingLinkMethods(row.kilo_user_id, row.provider),
+  ]);
   return {
     ...base,
     proven: true,
     accountEmail: account?.google_user_email ?? row.email,
-    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
+    methods,
   };
 }
 

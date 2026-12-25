@@ -11,6 +11,7 @@ import {
 } from '@kilocode/sts-contracts';
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { BuildAttribution } from '../env';
+import type { SecretSource } from '../types';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
@@ -46,7 +47,7 @@ export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
 
 /** The audit `sources[i]` entry for one delivered secret's provenance. */
 export function bundleDeliveredSource(secret: {
-  source?: 'own' | 'shared' | 'group';
+  source?: SecretSource;
   sharedTarget?: SecretName;
 }): string {
   return secret.sharedTarget === undefined
@@ -84,7 +85,7 @@ function stsEvent(
 export type BundleDeliveredSecret = {
   name: SecretName;
   version: number;
-  source?: 'own' | 'shared' | 'group';
+  source?: SecretSource;
   sharedTarget?: SecretName;
 };
 

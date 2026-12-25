@@ -7,6 +7,17 @@ import {
   GitHubRuntimeAuthorizationError,
 } from '@/lib/integrations/github/runtime-authorization';
 import { GITHUB_EVENT } from '@/lib/integrations/core/constants';
+import {
+  runInGitHubRuntimeAuthorizationScope,
+  type GitHubRuntimeAuthorizationScope,
+} from '@/lib/integrations/github/runtime-authorization-scope';
+
+function runInRuntimeAuthorizationScope<T>(
+  scope: GitHubRuntimeAuthorizationScope | undefined,
+  fn: () => T
+): T {
+  return scope ? runInGitHubRuntimeAuthorizationScope(scope, fn) : fn();
+}
 
 function cloneGitHubRequest(request: NextRequest, rawBody: string) {
   return new NextRequest(request.url, {
@@ -30,7 +41,7 @@ export const maxDuration = 300;
  * Delegates to shared handler with 'standard' app type.
  */
 export async function POST(request: NextRequest) {
-  const { response, rawBody, installationId, runtimeAuthorization } =
+  const { response, rawBody, installationId, runtimeAuthorization, runtimeAuthorizationScope } =
     await handleGitHubWebhookWithContext(request, 'standard');
   if (!response.ok) return response;
 
@@ -51,7 +62,9 @@ export async function POST(request: NextRequest) {
 
   if (runtimeAuthorization === 'unchecked') {
     try {
-      await assertGitHubInstallationRuntimeAuthorized(installationId, 'standard');
+      await runInRuntimeAuthorizationScope(runtimeAuthorizationScope, () =>
+        assertGitHubInstallationRuntimeAuthorized(installationId, 'standard')
+      );
     } catch (error) {
       if (error instanceof GitHubRuntimeAuthorizationError) return response;
       captureException(error, {
@@ -64,25 +77,27 @@ export async function POST(request: NextRequest) {
   const botRequest = cloneGitHubRequest(request, rawBody);
 
   after(async () => {
-    try {
-      const response = await (
-        await getBot('github')
-      ).webhooks.github(botRequest, {
-        waitUntil: task => after(() => task),
-      });
+    await runInRuntimeAuthorizationScope(runtimeAuthorizationScope, async () => {
+      try {
+        const response = await (
+          await getBot('github')
+        ).webhooks.github(botRequest, {
+          waitUntil: task => after(() => task),
+        });
 
-      if (!response.ok) {
-        console.warn('[GitHub Webhook] Chat adapter returned non-ok response:', {
-          status: response.status,
-          statusText: response.statusText,
+        if (!response.ok) {
+          console.warn('[GitHub Webhook] Chat adapter returned non-ok response:', {
+            status: response.status,
+            statusText: response.statusText,
+          });
+        }
+      } catch (error) {
+        console.error('[GitHub Webhook] Chat adapter threw:', error);
+        captureException(error, {
+          tags: { endpoint: 'webhooks/github', source: 'chat_adapter' },
         });
       }
-    } catch (error) {
-      console.error('[GitHub Webhook] Chat adapter threw:', error);
-      captureException(error, {
-        tags: { endpoint: 'webhooks/github', source: 'chat_adapter' },
-      });
-    }
+    });
   });
 
   return response;

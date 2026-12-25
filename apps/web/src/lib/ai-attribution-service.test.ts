@@ -207,6 +207,50 @@ describe('sts', () => {
   });
 });
 
+it('forwards debug pagination parameters and parses the next cursor', async () => {
+  setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+  const nextCursor = { created_at: '2026-10-31 23:58:40', id: 1 };
+  fetchSpy.mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        success: true,
+        data: {
+          doKey: 'org-example/project-example/a.ts',
+          attributions: [],
+          summary: {
+            total_attributions: 0,
+            total_lines_added: 0,
+            total_lines_removed: 0,
+            by_status: {},
+            by_branch: {},
+          },
+          instance_summary: {
+            total_attributions: 0,
+            total_lines_added: 0,
+            total_lines_removed: 0,
+            by_status: {},
+            by_branch: {},
+          },
+          nextCursor,
+        },
+      })
+    )
+  );
+
+  const result = await getAIAttributionDebugData({
+    ...fixture,
+    limit: 25,
+    cursor: nextCursor,
+  });
+
+  const [requestUrl] = fetchSpy.mock.calls[0] ?? [];
+  if (typeof requestUrl !== 'string') throw new Error('expected a URL string');
+  const request = new URL(requestUrl);
+  expect(request.searchParams.get('limit')).toBe('25');
+  expect(request.searchParams.get('cursor')).toBe(JSON.stringify(nextCursor));
+  expect(result.success && result.data.nextCursor).toEqual(nextCursor);
+});
+
 describe('createFlexibleAIAttributionTracker', () => {
   const hash = (line: string) => crypto.createHash('sha1').update(line.trim()).digest('hex');
   const eventsResponse = (events: { id: number; lineHashes: string[] }[]) =>

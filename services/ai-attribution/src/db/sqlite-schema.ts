@@ -28,6 +28,13 @@ export const attributionsMetadata = sqliteTable(
       table.created_at,
       table.id
     ),
+    index('idx_target_created_id').on(
+      table.organization_id,
+      table.project_id,
+      table.file_path,
+      table.created_at,
+      table.id
+    ),
     check('status_check', sql`status in ('accepted', 'rejected')`),
   ]
 );

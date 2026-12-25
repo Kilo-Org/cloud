@@ -5,6 +5,7 @@ import {
   CredentialErrorSchema,
   CredentialListSchema,
   CredentialSecretSchema,
+  isControlCharacterNameError,
 } from './credential-wire';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -126,6 +127,94 @@ const testCases: TestCase[] = [
         }).success,
         false
       );
+    },
+  ],
+  [
+    'rejects control characters in credential names from canonical validation',
+    () => {
+      for (const name of ['bad\u0000name', 'bad\u001fname', 'bad\u007fname']) {
+        assert.equal(
+          CreateCredentialSchema.safeParse({ name, scope: 'kilo-gateway:inference' }).success,
+          false
+        );
+      }
+      assert.equal(
+        CreateCredentialSchema.safeParse({
+          name: '  valid key  ',
+          scope: 'kilo-gateway:inference',
+        }).data?.name,
+        'valid key'
+      );
+    },
+  ],
+  [
+    'enforces canonical scopes bounds while narrowing scope values to web options',
+    () => {
+      const scopes = (count: number) =>
+        Array.from({ length: count }, () => 'kilo-gateway:inference');
+      assert.equal(
+        CreateCredentialSchema.safeParse({ name: 'key', scopes: scopes(1) }).success,
+        true
+      );
+      assert.equal(
+        CreateCredentialSchema.safeParse({ name: 'key', scopes: scopes(16) }).success,
+        true
+      );
+      assert.equal(
+        CreateCredentialSchema.safeParse({ name: 'key', scopes: scopes(0) }).success,
+        false
+      );
+      assert.equal(
+        CreateCredentialSchema.safeParse({ name: 'key', scopes: scopes(17) }).success,
+        false
+      );
+      assert.equal(
+        CreateCredentialSchema.safeParse({
+          name: 'key',
+          scope: 'not-a-web-credential-scope',
+        }).success,
+        false
+      );
+      assert.equal(
+        CreateCredentialSchema.safeParse({
+          name: 'key',
+          scopes: ['not-a-web-credential-scope'],
+        }).success,
+        false
+      );
+      assert.equal(
+        CreateCredentialSchema.safeParse({
+          name: 'key',
+          scopes: ['cloud-agent-next:sandboxes.v1.read'],
+        }).success,
+        true
+      );
+      assert.equal(CreateCredentialSchema.safeParse({ name: 'key' }).success, true);
+    },
+  ],
+  [
+    'detects control-character name failures only when they are the sole validation error',
+    () => {
+      const controlOnly = CreateCredentialSchema.safeParse({
+        name: 'bad\u0000name',
+        scope: 'kilo-gateway:inference',
+      });
+      assert.equal(controlOnly.success, false);
+      assert.equal(
+        controlOnly.success ? false : isControlCharacterNameError(controlOnly.error),
+        true
+      );
+
+      const mixed = CreateCredentialSchema.safeParse({ name: 'bad\u0000name', scopes: [] });
+      assert.equal(mixed.success, false);
+      assert.equal(mixed.success ? false : isControlCharacterNameError(mixed.error), false);
+
+      const emptyName = CreateCredentialSchema.safeParse({
+        name: '',
+        scope: 'kilo-gateway:inference',
+      });
+      assert.equal(emptyName.success, false);
+      assert.equal(emptyName.success ? false : isControlCharacterNameError(emptyName.error), false);
     },
   ],
   [

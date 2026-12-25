@@ -90,6 +90,12 @@ function makeDbFakes() {
       return select;
     }),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () =>
+      (await selectResult()).map(row => ({
+        sourcePriority: 1,
+        ...(row as Record<string, unknown>),
+      }))
+    ),
     for: vi.fn(() => select),
     then: vi.fn((resolve: (v: unknown) => unknown) => resolve(selectResult())),
   };

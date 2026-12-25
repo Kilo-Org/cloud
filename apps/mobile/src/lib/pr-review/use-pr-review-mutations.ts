@@ -52,6 +52,7 @@ import {
   providerFingerprintInput,
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
   isPrMutationRetryable,
   mapPrOperationError,
@@ -82,12 +83,12 @@ function usePrRefKeys(scope: ProviderPrScope) {
     const triple = providerPrTriple(scope.ref);
     return {
       getPullRequest: trpc.githubPrReview.getPullRequest.queryKey(triple),
-      threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
+      threads: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(triple),
     };
   }
   return {
     getPullRequest: trpc.providerReview.getPullRequest.queryKey(providerWriteIdentity(scope)),
-    threadsPath: trpc.providerReview.listDiscussions.pathFilter(),
+    threads: trpc.providerReview.listDiscussions.infiniteQueryKey(providerWriteIdentity(scope)),
   };
 }
 
@@ -97,7 +98,7 @@ async function invalidateReviewCaches(
 ): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: keys.getPullRequest }),
-    queryClient.invalidateQueries(keys.threadsPath),
+    reconcileFirstPage(queryClient, keys.threads),
   ]);
 }
 

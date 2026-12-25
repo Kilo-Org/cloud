@@ -1,5 +1,11 @@
 mock_provider "cloudflare" {}
 
+# No variables here: this run plans whatever resources.auto.tfvars.json declares,
+# so the typed variable validation also applies to an engineer's file (not only to the runs below).
+run "plans_resources_auto_tfvars" {
+  command = plan
+}
+
 run "plans_one_of_each_type" {
   command = plan
 

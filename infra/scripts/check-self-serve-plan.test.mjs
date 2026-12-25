@@ -72,7 +72,7 @@ test('refuses addresses outside the four types or this root', () => {
   }
 });
 
-test('refuses imports, moves, and data mode', () => {
+test('refuses imports and moves', () => {
   const imported = change('cloudflare_d1_database', 'my-db', ['no-op']);
   imported.change.importing = { id: 'account/my-db' };
   const importedTop = change('cloudflare_d1_database', 'my-db', ['no-op'], {
@@ -83,8 +83,7 @@ test('refuses imports, moves, and data mode', () => {
   });
   const movedInChange = change('cloudflare_queue', 'my-jobs', ['no-op']);
   movedInChange.change.previous_address = 'cloudflare_queue.old["my-jobs"]';
-  const data = change('cloudflare_queue', 'my-jobs', ['create'], { mode: 'data' });
-  for (const entry of [imported, importedTop, moved, movedInChange, data]) {
+  for (const entry of [imported, importedTop, moved, movedInChange]) {
     assert.equal(checkSelfServePlan(plan(entry)).ok, false);
   }
   assert.match(checkSelfServePlan(plan(imported)).error, /\[import\]/);

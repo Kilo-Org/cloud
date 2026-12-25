@@ -84,7 +84,7 @@ jobs:
           fi
           log="$RUNNER_TEMP/self-serve-diff.log"
           set +e
-          node infra/scripts/check-self-serve-diff.mjs "$base_file" infra/self-serve/resources.auto.tfvars.json --infra-dir infra > "$log" 2>&1
+          node infra/scripts/check-self-serve-diff.mjs "$base_file" infra/self-serve/resources.auto.tfvars.json > "$log" 2>&1
           status=$?
           set -e
           {

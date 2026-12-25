@@ -255,7 +255,10 @@ function addToOpenRouterProvider(
   const isFree = offering.isVercelOnly && offering.isFree;
   const mergedPolicy: EndpointDataPolicy = {
     noTraining:
-      !isFree && (isProvisional || providerPolicy.noTraining) && endpointPolicy.noTraining,
+      !isFree &&
+      // ZDR on the endpoint outranks a provider default that allows training.
+      (isProvisional || providerPolicy.noTraining || endpointPolicy.zdr) &&
+      endpointPolicy.noTraining,
     zdr: !isFree && endpointPolicy.zdr,
   };
 

@@ -1002,22 +1002,26 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });
 
-  test("does not let endpoint guarantees override the provider's own data policy", async () => {
-    const tencent = tencentProviderData();
-    tencent.provider.dataPolicy.noTraining = false;
-    const data = [tencent];
-    await injectVercelOnlyModel(data, [
-      { provider_name: 'tencent', has_no_training: true, has_zdr: true },
-    ]);
+  test.each([
+    ['without ZDR, keeps the provider default', false, new Set([VERCEL_ONLY_MODEL])],
+    ['with ZDR, outranks the provider default', true, new Set()],
+  ])(
+    'no training on a Vercel endpoint of a provider that trains by default: %s',
+    async (_label, zdr, dataCollectionRequired) => {
+      const tencent = tencentProviderData();
+      tencent.provider.dataPolicy.noTraining = false;
+      const data = [tencent];
+      await injectVercelOnlyModel(data, [
+        { provider_name: 'tencent', has_no_training: true, has_zdr: zdr },
+      ]);
 
-    expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
-      noTraining: false,
-      zdr: true,
-    });
-    expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(
-      new Set([VERCEL_ONLY_MODEL])
-    );
-  });
+      expect(toSnapshot(data).providers[0]?.models[0]?.endpoint?.data_policy).toEqual({
+        noTraining: zdr,
+        zdr,
+      });
+      expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(dataCollectionRequired);
+    }
+  );
 
   test.each([
     ['guaranteed endpoint first', [true, false]],

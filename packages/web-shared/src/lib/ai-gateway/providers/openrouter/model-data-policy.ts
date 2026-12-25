@@ -1,6 +1,10 @@
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /**
+ * ZDR always comes with no training: a provider cannot train on prompts it does not store. So an
+ * offering's own ZDR and no-training guarantees outrank a provider default that allows training,
+ * and an offering that trains loses its ZDR guarantee.
+ *
  * A provider policy is only a fallback for Vercel-only providers (it summarizes all models)
  * and OpenRouter offerings restricted to non-training endpoints at dispatch.
  */
@@ -10,11 +14,15 @@ export function withSnapshotDataPolicy(
   trainingPolicySource: 'provider' | 'endpoints' = 'provider'
 ): OpenRouterModel {
   if (!model.endpoint) return model;
+  const offeringNoTraining = model.endpoint.data_policy?.noTraining;
+  const reportsZdr = modelHasZdr(model, providerPolicy.zdr);
   const noTraining =
     trainingPolicySource === 'endpoints'
       ? modelHasNoTraining(model, providerPolicy.noTraining)
-      : providerPolicy.noTraining && model.endpoint.data_policy?.noTraining !== false;
-  const zdr = modelHasZdr(model, providerPolicy.zdr);
+      : providerPolicy.noTraining
+        ? offeringNoTraining !== false
+        : reportsZdr && offeringNoTraining === true;
+  const zdr = reportsZdr && noTraining;
 
   return {
     ...model,

@@ -247,7 +247,9 @@ and keep user-facing retention text free of gateway names. The organization
 Data Collection Policy maps to `data_collection`, never `zdr`. Provider and model
 data policies follow the same split: `noTraining` and `zdr` are what the provider
 guarantees, not the `provider.zdr` request preference, and an absent flag is not a
-guarantee. `safetyRetention` qualifies `zdr: true`. OpenRouter, the stored
+guarantee. `safetyRetention` qualifies `zdr: true`. The snapshot never reports `zdr` without
+`noTraining`: an offering's own guarantees of both outrank a provider default that allows training,
+and an offering that trains loses `zdr`. OpenRouter, the stored
 `models_by_provider` snapshot and the public catalog endpoints use the opposite flags,
 `training` and `retainsPrompts`; convert with `providers/openrouter/stored-catalog.ts`. See
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and

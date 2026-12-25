@@ -1,7 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
-import { withOrganization } from '@/lib/hooks/agent-profile-mutation-helpers';
+import {
+  type AgentProfileSection,
+  invalidateAgentProfileLists,
+  invalidateAgentProfileSection,
+  invalidateAgentProfileSectionToggle,
+  invalidateAgentProfileSummary,
+  withOrganization,
+} from '@/lib/hooks/agent-profile-mutation-helpers';
 import {
   type AgentProfileKiloCommandRow,
   type AgentProfileMcpServerRow,
@@ -57,8 +64,8 @@ function withKiloCommandOrder(
 /**
  * The MCP server, agent, and kilo (slash) command mutations. Each carries the
  * hook's organization context, toasts a failed server call exactly once, and
- * invalidates the `agentProfiles` namespace so the list and section queries
- * reconcile with server truth.
+ * invalidates only the affected section, profile summary, and owner-scoped
+ * list queries so they reconcile with server truth.
  *
  * The enabled toggles and the kilo-command reorder are optimistic: they
  * snapshot the section's own list in `onMutate`, roll back in `onError` (latest
@@ -70,10 +77,25 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
-  const profilesFilter = trpc.agentProfiles.pathFilter();
-
-  const invalidateProfiles = () => {
-    void queryClient.invalidateQueries(profilesFilter);
+  const invalidateLists = () => {
+    invalidateAgentProfileLists(queryClient, trpc.agentProfiles, organizationId);
+  };
+  const invalidateSummary = (profileId: string) => {
+    invalidateAgentProfileSummary(queryClient, trpc.agentProfiles, { profileId, organizationId });
+  };
+  const invalidateSection = (section: AgentProfileSection, profileId: string) => {
+    invalidateAgentProfileSection(queryClient, trpc.agentProfiles, {
+      section,
+      profileId,
+      organizationId,
+    });
+  };
+  const invalidateToggle = (section: AgentProfileSection, profileId: string) => {
+    invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
+      section,
+      profileId,
+      organizationId,
+    });
   };
   const toastError = (error: { message: string }) => {
     toast.error(error.message);
@@ -83,45 +105,79 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
   // the request either succeeds or fails fast, so `isPending` can never stick.
   const callbacks = {
     networkMode: 'always' as const,
-    onSuccess: invalidateProfiles,
     onError: (error: { message: string }) => {
       toastError(error);
     },
   };
+  // Creating or deleting a row changes collection counts in the profile
+  // overview and lists; an update only changes the section and summary.
+  const createOrDeleteCallbacks = (section: AgentProfileSection) => ({
+    ...callbacks,
+    onSuccess: (_data: unknown, { profileId }: { profileId: string }) => {
+      invalidateSection(section, profileId);
+      invalidateSummary(profileId);
+      invalidateLists();
+    },
+  });
+  const updateCallbacks = (section: AgentProfileSection) => ({
+    ...callbacks,
+    onSuccess: (_data: unknown, { profileId }: { profileId: string }) => {
+      invalidateSection(section, profileId);
+      invalidateSummary(profileId);
+    },
+  });
 
   const createMcp = useMutation(
-    withOrganization(trpc.agentProfiles.createMcp.mutationOptions(callbacks), organizationId)
+    withOrganization(
+      trpc.agentProfiles.createMcp.mutationOptions(createOrDeleteCallbacks('mcpServers')),
+      organizationId
+    )
   );
   const updateMcp = useMutation(
-    withOrganization(trpc.agentProfiles.updateMcp.mutationOptions(callbacks), organizationId)
+    withOrganization(
+      trpc.agentProfiles.updateMcp.mutationOptions(updateCallbacks('mcpServers')),
+      organizationId
+    )
   );
   const deleteMcp = useMutation(
-    withOrganization(trpc.agentProfiles.deleteMcp.mutationOptions(callbacks), organizationId)
+    withOrganization(
+      trpc.agentProfiles.deleteMcp.mutationOptions(createOrDeleteCallbacks('mcpServers')),
+      organizationId
+    )
   );
   const createAgent = useMutation(
-    withOrganization(trpc.agentProfiles.createAgent.mutationOptions(callbacks), organizationId)
+    withOrganization(
+      trpc.agentProfiles.createAgent.mutationOptions(createOrDeleteCallbacks('agents')),
+      organizationId
+    )
   );
   const updateAgent = useMutation(
-    withOrganization(trpc.agentProfiles.updateAgent.mutationOptions(callbacks), organizationId)
+    withOrganization(
+      trpc.agentProfiles.updateAgent.mutationOptions(updateCallbacks('agents')),
+      organizationId
+    )
   );
   const deleteAgent = useMutation(
-    withOrganization(trpc.agentProfiles.deleteAgent.mutationOptions(callbacks), organizationId)
+    withOrganization(
+      trpc.agentProfiles.deleteAgent.mutationOptions(createOrDeleteCallbacks('agents')),
+      organizationId
+    )
   );
   const createKiloCommand = useMutation(
     withOrganization(
-      trpc.agentProfiles.createKiloCommand.mutationOptions(callbacks),
+      trpc.agentProfiles.createKiloCommand.mutationOptions(createOrDeleteCallbacks('kiloCommands')),
       organizationId
     )
   );
   const updateKiloCommand = useMutation(
     withOrganization(
-      trpc.agentProfiles.updateKiloCommand.mutationOptions(callbacks),
+      trpc.agentProfiles.updateKiloCommand.mutationOptions(updateCallbacks('kiloCommands')),
       organizationId
     )
   );
   const deleteKiloCommand = useMutation(
     withOrganization(
-      trpc.agentProfiles.deleteKiloCommand.mutationOptions(callbacks),
+      trpc.agentProfiles.deleteKiloCommand.mutationOptions(createOrDeleteCallbacks('kiloCommands')),
       organizationId
     )
   );
@@ -151,7 +207,9 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
           }
           toastError(error);
         },
-        onSettled: invalidateProfiles,
+        onSettled: (_data, _error, variables) => {
+          invalidateToggle('mcpServers', variables.profileId);
+        },
       }),
       organizationId
     )
@@ -185,7 +243,9 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
           }
           toastError(error);
         },
-        onSettled: invalidateProfiles,
+        onSettled: (_data, _error, variables) => {
+          invalidateToggle('kiloCommands', variables.profileId);
+        },
       }),
       organizationId
     )
@@ -219,7 +279,9 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
           }
           toastError(error);
         },
-        onSettled: invalidateProfiles,
+        onSettled: (_data, _error, variables) => {
+          invalidateToggle('kiloCommands', variables.profileId);
+        },
       }),
       organizationId
     )

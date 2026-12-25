@@ -6,7 +6,11 @@ import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
-import { useAgentProfileList, useAgentProfileVars } from '@/lib/hooks/use-agent-profiles';
+import {
+  useAgentProfileList,
+  useAgentProfileOverview,
+  useAgentProfileVars,
+} from '@/lib/hooks/use-agent-profiles';
 import { trpcClient, TRPCProvider } from '@/lib/trpc';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
@@ -39,6 +43,13 @@ const responses: Record<string, unknown> = {
     },
   ],
   'agentProfiles.delete': { success: true },
+  'agentProfiles.update': { success: true },
+  'agentProfiles.overview': { id: 'profile-1', name: 'Profile' },
+  'agentProfiles.listCombined': {
+    orgProfiles: [],
+    personalProfiles: [],
+    effectiveDefaultId: null,
+  },
 };
 
 function procedureOf(input: RequestInfo | URL): string {
@@ -87,6 +98,66 @@ describe('useAgentProfileMutations deleteProfile', () => {
 
     await waitFor(() => callsTo('agentProfiles.list') === 2);
     expect(callsTo('agentProfiles.vars')).toBe(1);
+    unmount();
+  });
+});
+
+type UpdateScopedProfile = (input: { profileId: string; name: string }) => Promise<unknown>;
+
+/** The overview list plus two profiles' section reads and one profile summary. */
+function UpdateScopeProbe({
+  holder,
+  organizationId,
+}: {
+  holder: { current: UpdateScopedProfile | null };
+  organizationId: string;
+}) {
+  useAgentProfileList(organizationId);
+  useAgentProfileVars('profile-1', organizationId);
+  useAgentProfileVars('profile-2', organizationId);
+  useAgentProfileOverview('profile-1', organizationId);
+  holder.current = useAgentProfileMutations(organizationId).update.mutateAsync;
+  return null;
+}
+
+describe('useAgentProfileMutations scoped invalidation', () => {
+  beforeEach(() => {
+    transport.mockReset().mockImplementation(async input => {
+      await Promise.resolve();
+      return Response.json({ result: { data: responses[procedureOf(input)] } });
+    });
+  });
+
+  it('refetches only the organization list and edited profile summary on update', async () => {
+    const queryClient = createTestQueryClient();
+    const holder: { current: UpdateScopedProfile | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      <UpdateScopeProbe holder={holder} organizationId="org-1" />,
+      {
+        queryClient,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+            {children}
+          </TRPCProvider>
+        ),
+      }
+    );
+    await waitFor(
+      () =>
+        callsTo('agentProfiles.listCombined') === 1 &&
+        callsTo('agentProfiles.vars') === 2 &&
+        callsTo('agentProfiles.overview') === 1
+    );
+
+    await act(async () => {
+      await holder.current?.({ profileId: 'profile-1', name: 'Renamed' });
+    });
+
+    await waitFor(
+      () => callsTo('agentProfiles.listCombined') === 2 && callsTo('agentProfiles.overview') === 2
+    );
+    expect(callsTo('agentProfiles.vars')).toBe(2);
+    expect(callsTo('agentProfiles.get')).toBe(0);
     unmount();
   });
 });

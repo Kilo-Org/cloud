@@ -1,4 +1,4 @@
-import { type QueryClient } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,9 +7,6 @@ import { BriefingSyncMount } from './briefing-sync-mount';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
 import { renderWithProviders } from '@/test/render-with-providers';
 
-// The dismissal journal drains one post at a time and backs off on failure. A
-// failure that lives only in a ref never re-ran the effect, so the ladder never
-// re-armed; these cases walk it with fake timers and prove each step runs.
 type JournalEntry = {
   readonly reportId: string;
   readonly organizationId: string | null;
@@ -72,15 +69,44 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 const DISMISSALS_KEY = ['agent-briefing-dismissals', 'user-1'];
+const TOAST = 'Couldn’t dismiss this brief yet. It retries in the background.';
+
+type InvalidateSpy = { readonly mock: { readonly calls: readonly (readonly unknown[])[] } };
+
+const makeEntry = (reportId: string): JournalEntry => ({
+  reportId,
+  organizationId: null,
+  expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  synced: false,
+});
+
+function setPending(reportIds: string[]): JournalEntry[] {
+  const entries = reportIds.map(id => makeEntry(id));
+  state.dismissals = entries;
+  state.client?.setQueryData(DISMISSALS_KEY, entries);
+  return entries;
+}
+
+const mountElement = (queryClient: QueryClient) =>
+  createElement(QueryClientProvider, { client: queryClient }, createElement(BriefingSyncMount));
+
+const client = (): QueryClient => state.client as QueryClient;
+
+const countListInvalidations = (invalidate: InvalidateSpy): number =>
+  invalidate.mock.calls.filter(
+    ([options]) =>
+      JSON.stringify((options as { queryKey?: unknown }).queryKey) === '["agentBriefing","list"]'
+  ).length;
 
 async function advance(ms: number): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
+  await act(() => vi.advanceTimersByTimeAsync(ms));
 }
+
+const terminalError = (code: string): Error => Object.assign(new Error(code), { data: { code } });
 
 describe('BriefingSyncMount dismissal drain', () => {
   let unmount: () => void = () => undefined;
+  let rerender: () => void = () => undefined;
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -89,30 +115,25 @@ describe('BriefingSyncMount dismissal drain', () => {
     state.authEpoch = 1;
     state.dismiss.mockReset();
     state.saveJournal.mockReset();
-    const entry: JournalEntry = {
-      reportId: 'report-1',
-      organizationId: null,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-      synced: false,
-    };
-    state.dismissals = [entry];
+    state.dismissals = [makeEntry('report-1')];
     state.saveJournal.mockImplementation((entries: JournalEntry[]) => {
       if (state.journalFails > 0) {
         state.journalFails -= 1;
         return Promise.reject(new Error('journal write failed'));
       }
-      // The real mutation writes the settled list back into the cache and into
-      // the dismissed list the effect reads.
-      state.dismissals = entries;
-      state.client?.setQueryData(DISMISSALS_KEY, entries);
+      state.client?.setQueryData(DISMISSALS_KEY, (state.dismissals = entries));
       return Promise.resolve();
     });
 
     const mounted = await renderWithProviders(createElement(BriefingSyncMount));
     state.client = mounted.queryClient;
     unmount = mounted.unmount;
-    // The reads the drain consults are cache reads.
-    state.client.setQueryData(DISMISSALS_KEY, [entry]);
+    client().setQueryData(DISMISSALS_KEY, state.dismissals);
+    rerender = () => {
+      act(() => {
+        mounted.renderer.update(mountElement(mounted.queryClient));
+      });
+    };
   });
 
   afterEach(() => {
@@ -120,92 +141,156 @@ describe('BriefingSyncMount dismissal drain', () => {
     vi.useRealTimers();
   });
 
-  it('walks the finite ladder after repeated server rejections', async () => {
-    state.dismiss.mockRejectedValue(new Error('upstream unavailable'));
-
-    await advance(0);
-    expect(state.dismiss).toHaveBeenCalledTimes(1);
-    expect(state.toastError).toHaveBeenCalledTimes(1);
-    // The mount uses the app's real i18n instance (no `@/i18n` mock here), so
-    // the toast reads back through the English catalog.
-    expect(state.toastError).toHaveBeenCalledWith(
-      'Couldn’t dismiss this brief yet. It retries in the background.'
+  it('drains pending dismissals with bounded concurrency and one journal write', async () => {
+    setPending(['report-1', 'report-2', 'report-3', 'report-4', 'report-5']);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const releases: (() => void)[] = [];
+    state.dismiss.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          releases.push(() => {
+            inFlight -= 1;
+            resolve({ kind: 'accepted' });
+          });
+        })
     );
-
-    await advance(2000);
-    expect(state.dismiss).toHaveBeenCalledTimes(2);
-
-    await advance(8000);
-    expect(state.dismiss).toHaveBeenCalledTimes(3);
-
-    // The ladder is exhausted: no fourth request, however long the app waits.
-    await advance(60_000);
-    expect(state.dismiss).toHaveBeenCalledTimes(3);
+    const invalidate = vi.spyOn(client(), 'invalidateQueries');
+    await advance(0);
+    expect(state.dismiss).toHaveBeenCalledTimes(4);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    act(() => {
+      for (const release of releases.splice(0)) {
+        release();
+      }
+    });
+    await advance(0);
+    expect(state.dismiss).toHaveBeenCalledTimes(5);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    act(() => {
+      for (const release of releases.splice(0)) {
+        release();
+      }
+    });
+    await advance(0);
+    expect(state.saveJournal).toHaveBeenCalledTimes(1);
+    const saved = state.saveJournal.mock.calls[0]?.[0] ?? [];
+    expect(saved).toHaveLength(5);
+    expect(saved.every(entry => entry.synced)).toBe(true);
+    expect(countListInvalidations(invalidate)).toBe(1);
   });
 
-  it('announces each hidden report once, then stays silent for it', async () => {
-    const entry = state.dismissals[0];
-    if (!entry) {
-      throw new Error('Journal entry went missing');
-    }
-    const second: JournalEntry = { ...entry, reportId: 'report-2' };
-    state.dismissals = [entry, second];
-    state.client?.setQueryData(DISMISSALS_KEY, [entry, second]);
-    // Report-1 exhausts two retries before posting; report-2 then fails.
-    state.dismiss
-      .mockRejectedValueOnce(new Error('upstream unavailable'))
-      .mockRejectedValueOnce(new Error('upstream unavailable'))
-      .mockResolvedValueOnce({ kind: 'accepted' })
-      .mockRejectedValue(new Error('upstream unavailable'));
-
-    await advance(2000);
-    expect(state.dismiss).toHaveBeenCalledTimes(2);
-    expect(state.toastError).toHaveBeenCalledTimes(1);
-    expect(state.toastError).toHaveBeenCalledWith(
-      'Couldn’t dismiss this brief yet. It retries in the background.'
-    );
-
-    await advance(8000);
-    // Report-1 posted on the third step; the settled journal reveals
-    // report-2, whose drain runs on the next ladder step.
-    expect(state.dismiss).toHaveBeenCalledTimes(3);
+  it('stops claiming pending dismissals after an outage fails the initial window', async () => {
+    setPending(['report-1', 'report-2', 'report-3', 'report-4', 'report-5']);
+    state.dismiss.mockRejectedValue(new Error('upstream unavailable'));
+    const invalidate = vi.spyOn(client(), 'invalidateQueries');
     await advance(0);
-    await advance(2000);
     expect(state.dismiss).toHaveBeenCalledTimes(4);
-    expect(state.toastError).toHaveBeenCalledTimes(2);
+    expect(state.saveJournal).not.toHaveBeenCalled();
+    expect(state.toastError).toHaveBeenCalledTimes(1);
+    expect(countListInvalidations(invalidate)).toBe(0);
+    await advance(60_000);
+    expect(state.dismiss).toHaveBeenCalledTimes(12);
+    expect(state.toastError).toHaveBeenCalledTimes(1);
+  });
 
-    await advance(8000);
-    // Report-2 already had its announcement: the retries stay quiet.
-    expect(state.toastError).toHaveBeenCalledTimes(2);
+  it('settles terminal errors and preserves concurrent journal entries', async () => {
+    const entries = setPending(['report-1', 'report-2']);
+    let releaseForbidden: () => void = () => undefined;
+    let releaseAccepted: () => void = () => undefined;
+    state.dismiss
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            releaseForbidden = () => {
+              reject(terminalError('FORBIDDEN'));
+            };
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            releaseAccepted = () => {
+              resolve({ kind: 'accepted' });
+            };
+          })
+      );
+    await advance(0);
+    expect(state.dismiss).toHaveBeenCalledTimes(2);
 
+    const concurrent: JournalEntry = {
+      ...makeEntry('report-3'),
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    };
+    state.client?.setQueryData(DISMISSALS_KEY, [...entries, concurrent]);
+    releaseForbidden();
+    releaseAccepted();
+    await advance(0);
+    expect(state.saveJournal).toHaveBeenCalledTimes(1);
+    const saved = state.saveJournal.mock.calls[0]?.[0] ?? [];
+    expect(saved.find(entry => entry.reportId === 'report-1')?.synced).toBe(true);
+    expect(saved.find(entry => entry.reportId === 'report-2')?.synced).toBe(true);
+    expect(saved.find(entry => entry.reportId === 'report-3')).toEqual(concurrent);
+    expect(state.toastError).not.toHaveBeenCalled();
+  });
+
+  it('publishes nothing when unmounted while dismissals are in flight', async () => {
+    setPending(['report-1', 'report-2']);
+    const releases: (() => void)[] = [];
+    state.dismiss.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          releases.push(() => {
+            resolve({ kind: 'accepted' });
+          });
+        })
+    );
+    const invalidate = vi.spyOn(client(), 'invalidateQueries');
+    await advance(0);
+    expect(state.dismiss).toHaveBeenCalledTimes(2);
     act(() => {
       unmount();
     });
     unmount = () => undefined;
+    for (const release of releases) {
+      release();
+    }
+    await advance(0);
+    expect(state.saveJournal).not.toHaveBeenCalled();
+    expect(countListInvalidations(invalidate)).toBe(0);
+    expect(state.toastError).not.toHaveBeenCalled();
+  });
+
+  it('announces each hidden report once per batch, then stays silent for it', async () => {
+    const entries = setPending(['report-1', 'report-2']);
+    state.dismiss.mockRejectedValue(new Error('upstream unavailable'));
+    await advance(0);
+    expect(state.dismiss).toHaveBeenCalledTimes(2);
+    expect(state.toastError).toHaveBeenCalledTimes(1);
+    expect(state.toastError).toHaveBeenCalledWith(TOAST);
+    const third = makeEntry('report-3');
+    state.dismissals = [...entries, third];
+    state.client?.setQueryData(DISMISSALS_KEY, [...entries, third]);
+    await advance(2000);
+    expect(state.dismiss).toHaveBeenCalledTimes(5);
+    expect(state.toastError).toHaveBeenCalledTimes(2);
+    await advance(8000);
+    expect(state.toastError).toHaveBeenCalledTimes(2);
   });
 
   it('announces the same report again after the account changes', async () => {
     state.dismiss.mockRejectedValue(new Error('upstream unavailable'));
-
     await advance(0);
-    expect(state.dismiss).toHaveBeenCalledTimes(1);
     expect(state.toastError).toHaveBeenCalledTimes(1);
-
-    // A new sign-in epoch clears the announcement memory with the ladder's
-    // own reset, so the still-pending report announces once more for the new
-    // account, and its ladder restarts from the first step.
     state.authEpoch = 2;
+    rerender();
     await advance(0);
     await advance(2000);
     expect(state.toastError).toHaveBeenCalledTimes(2);
-    expect(state.toastError).toHaveBeenLastCalledWith(
-      'Couldn’t dismiss this brief yet. It retries in the background.'
-    );
-
-    act(() => {
-      unmount();
-    });
-    unmount = () => undefined;
+    expect(state.toastError).toHaveBeenLastCalledWith(TOAST);
   });
 
   it('stays silent when the inaccessible-context purge fails', async () => {
@@ -213,13 +298,11 @@ describe('BriefingSyncMount dismissal drain', () => {
       new Error('cache write failed')
     );
     state.dismiss.mockResolvedValue({ kind: 'accepted' });
-
     const mountResult = await renderWithProviders(createElement(BriefingSyncMount));
     unmount = mountResult.unmount;
     await advance(0);
     await advance(60_000);
     expect(state.toastError).not.toHaveBeenCalled();
-
     act(() => {
       unmount();
     });
@@ -229,17 +312,11 @@ describe('BriefingSyncMount dismissal drain', () => {
   it('re-arms the retry after a journal write failure with no other dependency change', async () => {
     state.journalFails = 1;
     state.dismiss.mockResolvedValue({ kind: 'accepted' });
-
     await advance(0);
-    expect(state.dismiss).toHaveBeenCalledTimes(1);
     expect(state.saveJournal).toHaveBeenCalledTimes(1);
-
-    // Nothing else changed: only the failure count can re-arm the 2s step.
     await advance(2000);
     expect(state.dismiss).toHaveBeenCalledTimes(2);
     expect(state.saveJournal).toHaveBeenCalledTimes(2);
-
-    // Posted: the ladder resets and the settled entry is no longer pending.
     await advance(60_000);
     expect(state.dismiss).toHaveBeenCalledTimes(2);
   });

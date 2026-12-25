@@ -1,6 +1,7 @@
-// Runtime-neutral Sentry initialization policy shared by the Node.js server and
-// edge initializers. Keep this module edge-safe: SDK imports stay type-only and
-// no Node builtins are imported.
+// Runtime-neutral Sentry initialization policy shared by the Node.js server,
+// edge and browser initializers. The browser overrides `beforeBreadcrumb` to
+// also strip URL query strings and fragments. Keep this module edge- and
+// browser-safe: SDK imports stay type-only and no Node builtins are imported.
 
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import {

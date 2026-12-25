@@ -5,6 +5,12 @@ import type {
   WorkspaceFolderSortMode,
   WorkspaceOrder,
 } from '@/lib/cloud-agent/workspace-folders';
+import {
+  invalidateSidebarWorkspaceQueries,
+  sidebarQueryMatchesScope,
+  sidebarQueryMatchesUser,
+  sidebarScopedQueryFilter,
+} from '../hooks/sidebar-query-scope';
 
 export type SmartFolderDefinition = {
   preset: SmartFolderPreset;
@@ -82,50 +88,6 @@ type InfiniteWorkspaceListData = {
   pageParams: unknown[];
 };
 
-function normalizeOrganizationId(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function queryKeyScope(queryKey: readonly unknown[]): {
-  organizationId: string | null;
-  userId: unknown;
-} {
-  const options = queryKey[1];
-  const optionRecord =
-    options && typeof options === 'object' && !Array.isArray(options)
-      ? (options as Record<string, unknown>)
-      : null;
-  const input = optionRecord && 'input' in optionRecord ? optionRecord.input : undefined;
-  const inputRecord = input && typeof input === 'object' ? (input as object) : null;
-  return {
-    organizationId:
-      inputRecord && 'organizationId' in inputRecord
-        ? normalizeOrganizationId((inputRecord as { organizationId?: unknown }).organizationId)
-        : null,
-    userId: optionRecord && 'userId' in optionRecord ? optionRecord.userId : undefined,
-  };
-}
-
-function matchesSidebarScope(
-  queryKey: readonly unknown[],
-  organizationId: string | null,
-  currentUserId: string | undefined
-): boolean {
-  if (currentUserId === undefined) return false;
-  const scope = queryKeyScope(queryKey);
-  if (scope.organizationId !== organizationId) return false;
-  return scope.userId === currentUserId;
-}
-
-function matchesCurrentUser(
-  queryKey: readonly unknown[],
-  currentUserId: string | undefined
-): boolean {
-  if (currentUserId === undefined) return false;
-  const scope = queryKeyScope(queryKey);
-  return scope.userId === currentUserId;
-}
-
 function isInfiniteWorkspaceListData(data: unknown): data is InfiniteWorkspaceListData {
   return (
     !!data &&
@@ -184,10 +146,7 @@ export function syncWorkspaceFolderMutationCaches({
   if (currentUserId === undefined) return;
   const folderFilter = trpc.workspaceFolders.list.pathFilter();
   queryClient.setQueriesData<WorkspaceFolderListData>(
-    {
-      ...folderFilter,
-      predicate: query => matchesSidebarScope(query.queryKey, organizationId, currentUserId),
-    },
+    sidebarScopedQueryFilter(folderFilter, organizationId, currentUserId),
     data => {
       if (!data || !Array.isArray(data.folders)) return data;
       if (mutation.type === 'create') {
@@ -206,17 +165,13 @@ export function syncWorkspaceFolderMutationCaches({
 
   const workspaceFilter = trpc.cliSessionsV2.listWorkspaces.pathFilter();
   const matchesWorkspaceScope = (queryKey: readonly unknown[]) =>
-    matchesSidebarScope(queryKey, organizationId, currentUserId);
+    sidebarQueryMatchesScope(queryKey, organizationId, currentUserId);
   trimMatchingWorkspaceLists(queryClient, workspaceFilter, matchesWorkspaceScope);
-  void queryClient.invalidateQueries({
-    ...workspaceFilter,
-    predicate: query => matchesWorkspaceScope(query.queryKey),
-  });
-
-  const summariesFilter = trpc.cliSessionsV2.workspaceSummaries.pathFilter();
-  void queryClient.invalidateQueries({
-    ...summariesFilter,
-    predicate: query => matchesWorkspaceScope(query.queryKey),
+  void invalidateSidebarWorkspaceQueries({
+    queryClient,
+    trpc: trpc.cliSessionsV2,
+    organizationId,
+    userId: currentUserId,
   });
 }
 
@@ -241,7 +196,7 @@ export function syncWorkspaceOrderMutationCaches({
   const invalidateHashes = new Set<string>();
   for (const query of queryClient.getQueryCache().findAll({
     ...workspaceFilter,
-    predicate: query => matchesCurrentUser(query.queryKey, currentUserId),
+    predicate: query => sidebarQueryMatchesUser(query.queryKey, currentUserId),
   })) {
     const data = query.state.data;
     if (isInfiniteWorkspaceListData(data) && isCompleteSinglePage(data)) {
@@ -263,4 +218,8 @@ export function syncWorkspaceOrderMutationCaches({
       predicate: query => invalidateHashes.has(query.queryHash),
     });
   }
+  void queryClient.invalidateQueries({
+    ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+    predicate: query => sidebarQueryMatchesUser(query.queryKey, currentUserId),
+  });
 }

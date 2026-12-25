@@ -654,19 +654,16 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Rotates and revokes organization service account keys via browser-session auth.',
   },
   '/api/organizations/[id]/browser-policy': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose member-readable effective organization browser policy via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getBrowserPolicy'],
   },
   '/api/organizations/[id]/defaults': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose effective organization default model resolution via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getDefaults'],
   },
   '/api/organizations/[id]/guardrails': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose member-readable effective organization guardrails policy via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getGuardrails'],
   },
   '/api/organizations/[id]/guardrails/mcp-connections': {
     status: 'excluded',
@@ -688,9 +685,8 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Deletes organization workload OIDC trust policies; authz/credential surface.',
   },
   '/api/organizations/[id]/policy/permission': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose effective member permission policy snapshot via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getPermissionPolicy'],
   },
   '/api/organizations/[id]/user-tokens': {
     status: 'excluded',

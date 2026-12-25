@@ -30395,6 +30395,120 @@
     ],
     "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor organizationId cursor"
   },
+  "organizations.effectivePolicies.getBrowserPolicy": {
+    "path": "organizations.effectivePolicies.getBrowserPolicy",
+    "kind": "query",
+    "summary": "Read an organization's effective browser automation policy: whether browser tools are allowed, restricted to the bundled browser, or disabled, plus the allowed origins. Use to check what browser access an organization permits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getbrowserpolicy",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getBrowserPolicy Read an organization's effective browser automation policy: whether browser tools are allowed, restricted to the bundled browser, or disabled, plus the allowed origins. Use to check what browser access an organization permits. organizations effectivepolicies getbrowserpolicy organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getDefaults": {
+    "path": "organizations.effectivePolicies.getDefaults",
+    "kind": "query",
+    "summary": "Resolve the effective default model and free-tier model for an organization, or report that organization policy blocks all models. Use to see which models clients should default to.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getdefaults",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getDefaults Resolve the effective default model and free-tier model for an organization, or report that organization policy blocks all models. Use to see which models clients should default to. organizations effectivepolicies getdefaults organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getGuardrails": {
+    "path": "organizations.effectivePolicies.getGuardrails",
+    "kind": "query",
+    "summary": "Read the effective AI guardrails policy a member's client must apply: input scanning, MCP enforcement and allowed servers, and skill guardrails. Use to check which tools or skills an organization permits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getguardrails",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getGuardrails Read the effective AI guardrails policy a member's client must apply: input scanning, MCP enforcement and allowed servers, and skill guardrails. Use to check which tools or skills an organization permits. organizations effectivepolicies getguardrails organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getPermissionPolicy": {
+    "path": "organizations.effectivePolicies.getPermissionPolicy",
+    "kind": "query",
+    "summary": "Read the calling member's effective permission policy snapshot for an organization, optionally for a specific execution OS. Use to see allowed agent permissions and client configuration.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "executionOs": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "macos",
+            "windows",
+            "other"
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getpermissionpolicy",
+      "organizationid",
+      "executionos"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getPermissionPolicy Read the calling member's effective permission policy snapshot for an organization, optionally for a specific execution OS. Use to see allowed agent permissions and client configuration. organizations effectivepolicies getpermissionpolicy organizationid executionos organizationId executionOs"
+  },
   "organizations.funds.childBalances": {
     "path": "organizations.funds.childBalances",
     "kind": "query",

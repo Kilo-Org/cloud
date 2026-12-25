@@ -116,6 +116,7 @@ jest.mock('@/lib/bot/platform-helpers', () => {
     getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
     isBotUserAccountAvailable: jest.fn(() => true),
     canKiloUserAccessPlatformIntegration: jest.fn(async () => true),
+    startBotAccessOrganizationRoleLookup: jest.fn(() => undefined),
   };
 });
 jest.mock('@/lib/bot', () => {
@@ -147,6 +148,7 @@ import {
   PlatformIntegrationUnavailableError,
   canKiloUserAccessPlatformIntegration,
   isBotUserAccountAvailable,
+  startBotAccessOrganizationRoleLookup,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { captureException } from '@sentry/nextjs';
@@ -723,6 +725,64 @@ describe('completed callback continuation', () => {
     expect(mockStopIndicator).not.toHaveBeenCalled();
     expect(mockThreadStartTyping).not.toHaveBeenCalled();
     expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  test('overlaps user, organization role and original message lookups before continuing', async () => {
+    addSession();
+    const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
+    const fetchMessage = jest.fn(async () => ({
+      author: {
+        fullName: 'Requester',
+        isBot: false,
+        isMe: false,
+        userId: 'user-1',
+        userName: 'requester',
+      },
+      text: 'original request',
+    }));
+    jest.mocked(bot.thread).mockReturnValueOnce({
+      id: 'thread',
+      post: mockPost,
+      startTyping: mockThreadStartTyping,
+      adapter: { fetchMessage },
+    } as unknown as ReturnType<typeof bot.thread>);
+
+    const roleLookup = jest.fn(() => Promise.resolve(null));
+    jest.mocked(startBotAccessOrganizationRoleLookup).mockImplementationOnce(roleLookup);
+
+    let resolveUser!: (user: Awaited<ReturnType<typeof findUserById>>) => void;
+    const pendingUser = new Promise<Awaited<ReturnType<typeof findUserById>>>(resolve => {
+      resolveUser = resolve;
+    });
+    jest.mocked(findUserById).mockReturnValueOnce(pendingUser);
+
+    const botRequestId = '00000000-0000-4000-8000-000000000001';
+    const token = await botCallbackToken(botRequestId);
+    const request = new NextRequest('https://example.test/callback?currentStep=1', {
+      method: 'POST',
+      headers: { 'X-Bot-Callback-Token': token, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        status: 'completed',
+        cloudAgentSessionId: 'session-1',
+        executionId: 'execution-1',
+        lastAssistantMessageText: 'genuine final summary',
+      }),
+    });
+    const { POST } = await import('./route');
+    expect((await POST(request, { params: Promise.resolve({ botRequestId }) })).status).toBe(200);
+    const processing = Promise.all(afterCallbacks.splice(0).map(callback => callback()));
+
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(roleLookup).toHaveBeenCalledWith(
+      expect.objectContaining({ id: platformIntegrationId }),
+      'user-1'
+    );
+    expect(fetchMessage).toHaveBeenCalledWith('thread', 'message-1');
+
+    resolveUser({ id: 'user-1' } as Awaited<ReturnType<typeof findUserById>>);
+    await processing;
+    expect(runBotAgent).toHaveBeenCalledTimes(1);
   });
 
   test('claims tracked callbacks with one combined update and one indicator handoff', async () => {

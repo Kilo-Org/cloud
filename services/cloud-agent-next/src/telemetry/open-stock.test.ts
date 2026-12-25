@@ -27,6 +27,23 @@ import {
 const retentionCutoffIso = '2025-11-03T00:10:00.000Z';
 const observedAt = '2026-02-01T00:10:00.000Z';
 
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super('private database detail');
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
+class DrizzleQueryError extends Error {
+  constructor(cause: unknown) {
+    super('private query detail');
+    this.cause = cause;
+  }
+}
+
 type QueryResult = OpenStockQueryRow[] | Error;
 
 function queryRow(
@@ -273,6 +290,84 @@ describe('runCloudAgentOpenStockCollection emission', () => {
       collector: AGENT_OPEN_METRIC,
       observedAt,
       status: 'failed',
+      errorClass: 'Error',
+    });
+  });
+
+  it('logs database error attribution when the database binding throws', async () => {
+    getPgDbMock.mockImplementation(() => {
+      throw new DatabaseError('22P02');
+    });
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorClass: 'DatabaseError',
+      sqlState: '22P02',
+    });
+    expect(JSON.stringify(record)).not.toContain('private');
+  });
+
+  it('omits sqlState for a non-PostgreSQL socket error in the cause chain', async () => {
+    const cause = Object.assign(new Error('private socket detail'), { code: 'EPIPE' });
+    getPgDbMock.mockReturnValue(makeDb(new DrizzleQueryError(cause)).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorClass: 'DrizzleQueryError',
+    });
+    expect(record).not.toHaveProperty('sqlState');
+    expect(JSON.stringify(record)).not.toContain('private');
+  });
+
+  it('bounds invalid error names and non-Error throws to the Error sentinel', async () => {
+    const invalid = Object.assign(new Error('private name detail'), {
+      name: 'invalid name '.repeat(10),
+    });
+    getPgDbMock.mockReturnValue(makeDb(invalid).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.withFields.mock.calls[0]?.[0]).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorClass: 'Error',
+    });
+
+    loggerMock.withFields.mockClear();
+    getPgDbMock.mockImplementation(() => {
+      throw 'private string detail';
+    });
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.withFields.mock.calls[0]?.[0]).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorClass: 'Error',
     });
   });
 

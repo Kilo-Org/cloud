@@ -38,6 +38,84 @@ export const AGENT_INTERRUPTION_METRIC = 'agent_interruption';
 export const AGENT_OPEN_METRIC = 'agent_open';
 export const COLLECTION_METRIC = 'collection';
 
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+const ERROR_CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+const CAUSE_DEPTH = 5;
+
+function readErrorProperty(value: object, key: string): unknown {
+  try {
+    return Reflect.get(value, key);
+  } catch {
+    return undefined;
+  }
+}
+
+function readOwnErrorProperty(value: object, key: string): unknown {
+  try {
+    return Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function boundedErrorName(value: unknown): string | undefined {
+  return typeof value === 'string' && ERROR_CLASS_NAME.test(value) ? value : undefined;
+}
+
+function errorOwnName(value: object): string | undefined {
+  return boundedErrorName(readOwnErrorProperty(value, 'name'));
+}
+
+function errorConstructorName(value: object): string | undefined {
+  const constructor = readErrorProperty(value, 'constructor');
+  if (typeof constructor !== 'function') return undefined;
+  return boundedErrorName(readErrorProperty(constructor, 'name'));
+}
+
+function errorClassName(value: object): string | undefined {
+  const ownName = errorOwnName(value);
+  const constructorName = errorConstructorName(value);
+  if (ownName === 'error' && constructorName === 'DatabaseError') return constructorName;
+  if (!(value instanceof Error)) return ownName;
+  if (ownName === undefined || ownName === 'Error') return constructorName ?? ownName;
+  return ownName;
+}
+
+function isPgDatabaseError(value: object): boolean {
+  return errorConstructorName(value) === 'DatabaseError' || errorOwnName(value) === 'DatabaseError';
+}
+
+/**
+ * Bounded error attribution for collection failure logs: only the class name and
+ * a PostgreSQL SQLSTATE from a bounded cause chain, never messages or SQL.
+ */
+export function collectionErrorFields(error: unknown): {
+  errorClass: string;
+  sqlState?: string;
+} {
+  let errorClass: string | undefined;
+  let sqlState: string | undefined;
+  const seen = new Set<object>();
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth < CAUSE_DEPTH && current !== null && typeof current === 'object' && !seen.has(current);
+    depth++
+  ) {
+    seen.add(current);
+    if (errorClass === undefined) errorClass = errorClassName(current);
+    if (sqlState === undefined && isPgDatabaseError(current)) {
+      const code = readOwnErrorProperty(current, 'code');
+      if (typeof code === 'string' && SQLSTATE.test(code)) sqlState = code;
+    }
+    current = readErrorProperty(current, 'cause');
+  }
+  const resolvedErrorClass = errorClass ?? 'Error';
+  return sqlState
+    ? { errorClass: resolvedErrorClass, sqlState }
+    : { errorClass: resolvedErrorClass };
+}
+
 export type OutcomeGeneration = (typeof EXPECTED_GENERATIONS)[number];
 export type OutcomeRole = (typeof EXPECTED_ROLES)[number];
 export type ProductOrigin = (typeof PRODUCT_ORIGINS)[number];
@@ -520,13 +598,14 @@ export async function runCloudAgentOutcomeCollection(
       retentionCutoff: retentionCutoffIso,
     });
     emitExecutionAggregate(aggregate, observedAt, window);
-  } catch {
+  } catch (error) {
     logger
       .withFields({
         metric: COLLECTION_METRIC,
         collector: AGENT_EXECUTION_METRIC,
         observedAt,
         status: 'failed',
+        ...collectionErrorFields(error),
       })
       .error('Cloud Agent execution outcome collection failed');
   }

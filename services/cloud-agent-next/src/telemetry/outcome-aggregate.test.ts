@@ -45,6 +45,23 @@ import {
 const window = { start: '2026-02-01T00:00:00.000Z', end: '2026-02-01T00:05:00.000Z' };
 const retentionCutoffIso = '2025-11-03T00:10:00.000Z';
 
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super('private database detail');
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
+class DrizzleQueryError extends Error {
+  constructor(cause: unknown) {
+    super('private query detail');
+    this.cause = cause;
+  }
+}
+
 type QueryResult = unknown[] | Error;
 
 function makeDb(results: QueryResult[]) {
@@ -956,7 +973,28 @@ describe('runCloudAgentOutcomeCollection emission', () => {
       collector: AGENT_EXECUTION_METRIC,
       observedAt: '2026-02-01T00:10:00.000Z',
       status: 'failed',
+      errorClass: 'Error',
     });
+  });
+
+  it('logs bounded error class and SQLSTATE for a Drizzle-wrapped PostgreSQL failure', async () => {
+    getPgDbMock.mockReturnValue(makeDb([[], new DrizzleQueryError(new DatabaseError('23505'))]).db);
+
+    await expect(
+      runCloudAgentOutcomeCollection({} as never, new Date('2026-02-01T00:10:00.000Z'))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_EXECUTION_METRIC,
+      observedAt: '2026-02-01T00:10:00.000Z',
+      status: 'failed',
+      errorClass: 'DrizzleQueryError',
+      sqlState: '23505',
+    });
+    expect(JSON.stringify(record)).not.toContain('private');
   });
 });
 

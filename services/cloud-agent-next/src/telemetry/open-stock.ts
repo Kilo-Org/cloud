@@ -15,6 +15,7 @@ import {
   COLLECTION_METRIC,
   EXPECTED_GENERATIONS,
   PRODUCT_ORIGINS,
+  collectionErrorFields,
   generationExpression,
   originBucketExpression,
   type OutcomeGeneration,
@@ -129,13 +130,14 @@ export async function runCloudAgentOpenStockCollection(env: Env, now = new Date(
         })
         .info('Cloud Agent open stock');
     }
-  } catch {
+  } catch (error) {
     logger
       .withFields({
         metric: COLLECTION_METRIC,
         collector: AGENT_OPEN_METRIC,
         observedAt,
         status: 'failed',
+        ...collectionErrorFields(error),
       })
       .error('Cloud Agent open stock collection failed');
   }

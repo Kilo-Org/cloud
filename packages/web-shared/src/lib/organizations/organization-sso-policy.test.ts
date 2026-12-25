@@ -201,6 +201,46 @@ describe('organization SSO policy', () => {
     }
   });
 
+  test('evaluates legacy Kilo API and unwrapped personal UTS bearers against the live policy', async () => {
+    const ssoOrganization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example',
+    ]);
+    const plainOrganization = await createOrganization({
+      name: 'Legacy Bearer Plain Organization',
+    });
+
+    for (const ctx of [
+      {},
+      { authViaToken: true, tokenSource: null },
+      { userBearerFamily: 'uts' },
+    ]) {
+      await expect(assertOrganizationSso(ctx, ssoOrganization.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(assertOrganizationSso(ctx, plainOrganization.id)).resolves.toBeUndefined();
+    }
+  });
+
+  test('keeps grant-based non-interactive admission on an SSO-required organization', async () => {
+    const organization = await createOrganization({ name: 'Granted Workload Organization' }, [
+      'granted-workload.example',
+    ]);
+
+    for (const ctx of [
+      { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+      { user: { is_bot: true } },
+      { botId: 'kilo-bot' },
+      { cloudAgentAuthority: {} },
+      { delegatedWorkload: true },
+      { internalApiUse: true },
+      { credential: 'delegated_workload' },
+      { credential: 'service_assertion' },
+      { authViaToken: true, tokenSource: 'cloud-agent' },
+    ]) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
+
   test("reads the claiming organization's WorkOS binding", async () => {
     const organization = await createOrganization(
       { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },

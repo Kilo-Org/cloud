@@ -174,13 +174,14 @@ const DELEGATED_WORKLOAD_TOKEN_SOURCES = new Set([
   'discord-bot',
 ]);
 
+export function isDelegatedWorkloadTokenSource(tokenSource: string | null | undefined): boolean {
+  return typeof tokenSource === 'string' && DELEGATED_WORKLOAD_TOKEN_SOURCES.has(tokenSource);
+}
+
 export function deriveCredentialKind(input: CredentialProvenanceInput): PrivilegedCredentialKind {
   if (!input.authViaToken) return input.utsBrowserSession ? 'uts_session' : 'session';
   if (input.serviceAssertion || input.internalApiUse) return 'service_assertion';
-  if (
-    input.delegatedWorkload ||
-    (input.tokenSource && DELEGATED_WORKLOAD_TOKEN_SOURCES.has(input.tokenSource))
-  ) {
+  if (input.delegatedWorkload || isDelegatedWorkloadTokenSource(input.tokenSource)) {
     return 'delegated_workload';
   }
   return 'human_bearer';

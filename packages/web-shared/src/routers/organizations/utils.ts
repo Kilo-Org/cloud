@@ -70,14 +70,13 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicies,
+  resolveOrganizationSsoProof,
   type EffectiveOrganizationSsoPolicy,
+  type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
   browserSsoFromProvenance,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
@@ -154,6 +153,7 @@ export type OrganizationAccessContext = Pick<
   | 'tokenSource'
   | 'credential'
   | 'internalApiUse'
+  | 'cloudAgentAuthority'
   | 'ip'
   | 'headersList'
   | 'trpcPath'
@@ -172,6 +172,7 @@ export type OrganizationAccessContext = Pick<
 > & {
   auditSurface?: AdminAccessSurface;
   auditMethod?: string;
+  botId?: string;
   delegatedWorkload?: boolean;
   /**
    * Set by a REST or server-component caller. Its staff branch then admits
@@ -211,6 +212,7 @@ export function organizationRestAccessContext(
     tokenSource: auth.tokenSource,
     internalApiUse: auth.internalApiUse,
     credential: auth.credential,
+    ...(auth.botId !== undefined && { botId: auth.botId }),
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
     ...(auth.signedOrganizationId !== undefined && {
@@ -233,6 +235,9 @@ export function organizationRestAccessContext(
     auditSurface: request.surface ?? 'rest',
     auditMethod: request.method,
     delegatedWorkload: auth.cloudAgentAuthority !== undefined,
+    ...(auth.cloudAgentAuthority !== undefined && {
+      cloudAgentAuthority: auth.cloudAgentAuthority,
+    }),
   };
 }
 
@@ -1018,30 +1023,12 @@ export { assertOrganizationSso };
  * instead of one read per organization, and the same admission rule per organization.
  */
 export async function assertOrganizationsSso(
-  ctx: Pick<
-    OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
-  >,
+  ctx: InteractiveOrganizationSsoContext,
   organizationIds: readonly string[]
 ): Promise<void> {
   if (organizationIds.length === 0) return;
-  const sso = ctx.utsInteractiveSso;
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: sso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: sso.ssoOrganizationId,
-    });
-  } else {
-    // Browser credentials: one live policy read for the batch, enforced
-    // against the session's verified SSO provenance per organization.
-    if (ctx.browserSso === undefined) return;
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return;
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {

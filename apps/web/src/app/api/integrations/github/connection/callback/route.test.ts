@@ -49,7 +49,7 @@ jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
 }));
 
 const attemptId = '00000000-0000-4000-8000-000000000001';
-const organizationId = '00000000-0000-4000-8000-000000000002';
+const organizationId = '00000000-0000-4000-8000-0000000000af';
 const otherOrganizationId = '00000000-0000-4000-8000-000000000004';
 const candidate = {
   installationId: '44',

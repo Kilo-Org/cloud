@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the merge and auto-merge hooks share the provider-aware cache-key seam */
 // S8 merge-side mutation hooks, s6: provider-aware through the
 // `providerReview` seam. Pattern mirrors the repo's existing
 // mutation hooks (useSessionMutations, useSecurityAgentMutations):
@@ -7,12 +8,13 @@
 //  - keeps the mutation hook thin and lets the sheet / section handle
 //    inline errors (toasts paint behind formSheets)
 //
-// listChecks is keyed by `(owner, repo, ref)` on GitHub. The head ref will
-// change after a successful merge / update-branch, so we invalidate the
-// procedure PATH (not a single key) — every cached check list for this
-// PR is dropped and any mounted consumer re-fetches against the new
-// head. `listFiles` is per-page; we invalidate the full procedure too.
-// The provider arms mirror this on `providerReview` (path filters).
+// listChecks is keyed by `(owner, repo, ref)` on GitHub, and the head ref
+// changes after a merge / update-branch, so we invalidate the cached check
+// list for the mutated PR's expected head only. `listFiles` is keyed by the
+// PR triple, so only the mutated PR's file pages are dropped. The provider
+// arms mirror this on `providerReview` with the PR identity. Auto-merge
+// toggles only the PR overview, so those mutations invalidate only
+// `getPullRequest` — never checks or diff file pages.
 //
 // Provider arms (s6): `mergePullRequest` requires the `expectedHeadSha`
 // fence on every provider — the server refuses a moved head with the
@@ -104,31 +106,45 @@ export type AutoMergeOutcome = {
   replayed?: boolean;
 };
 
-function useMergeKeys(scope: ProviderPrScope) {
-  const trpc = useTRPC();
+type Trpc = ReturnType<typeof useTRPC>;
+
+function prOverviewKey(trpc: Trpc, scope: ProviderPrScope) {
+  if (scope.ref.platform === 'github') {
+    return trpc.githubPrReview.getPullRequest.queryKey(providerPrTriple(scope.ref));
+  }
+  return trpc.providerReview.getPullRequest.queryKey(providerWriteIdentity(scope));
+}
+
+function buildPrMutationKeys(trpc: Trpc, scope: ProviderPrScope, expectedHeadSha: string) {
+  const overview = prOverviewKey(trpc, scope);
   if (scope.ref.platform === 'github') {
     const triple = providerPrTriple(scope.ref);
     return {
-      getPullRequest: trpc.githubPrReview.getPullRequest.queryKey(triple),
-      listChecksPath: trpc.githubPrReview.listChecks.pathFilter(),
-      listFilesPath: trpc.githubPrReview.listFiles.pathFilter(),
+      overview,
+      checks: trpc.githubPrReview.listChecks.queryKey({
+        owner: triple.owner,
+        repo: triple.repo,
+        ref: expectedHeadSha,
+      }),
+      files: trpc.githubPrReview.listFiles.infiniteQueryKey(triple),
     };
   }
+  const identity = providerWriteIdentity(scope);
   return {
-    getPullRequest: trpc.providerReview.getPullRequest.queryKey(providerWriteIdentity(scope)),
-    listChecksPath: trpc.providerReview.listChecks.pathFilter(),
-    listFilesPath: trpc.providerReview.listFiles.pathFilter(),
+    overview,
+    checks: trpc.providerReview.listChecks.queryKey(identity),
+    files: trpc.providerReview.listFiles.infiniteQueryKey(identity),
   };
 }
 
 async function invalidatePrCaches(
   queryClient: ReturnType<typeof useQueryClient>,
-  keys: ReturnType<typeof useMergeKeys>
+  keys: ReturnType<typeof buildPrMutationKeys>
 ): Promise<void> {
   await Promise.all([
-    queryClient.invalidateQueries({ queryKey: keys.getPullRequest }),
-    queryClient.invalidateQueries(keys.listChecksPath),
-    queryClient.invalidateQueries(keys.listFilesPath),
+    queryClient.invalidateQueries({ queryKey: keys.overview }),
+    queryClient.invalidateQueries({ queryKey: keys.checks }),
+    queryClient.invalidateQueries({ queryKey: keys.files }),
   ]);
 }
 
@@ -231,9 +247,9 @@ async function providerMergeResult(
 }
 
 export function useMergePullRequestMutation(ref: ReviewWriteRef) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
-  const keys = useMergeKeys(scope);
 
   // P0-B-08: gate success on the authoritative `merged: true` result
   // BEFORE React Query resolves the mutation. The server only treats
@@ -294,8 +310,8 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'merge'));
     },
-    onSettled: async () => {
-      await invalidatePrCaches(queryClient, keys);
+    onSettled: async (_data, _error, vars) => {
+      await invalidatePrCaches(queryClient, buildPrMutationKeys(trpc, scope, vars.expectedHeadSha));
     },
   });
 }
@@ -308,15 +324,18 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
 export function useUpdateBranchMutation(ref: GitHubPrRef) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const keys = useMergeKeys({ ref, organizationId: null });
+  const scope: ProviderPrScope = { ref, organizationId: null };
 
   return useMutation(
     trpc.githubPrReview.updateBranch.mutationOptions({
       onError: (error: { message: string }) => {
         announcingToast.error(error.message);
       },
-      onSettled: async () => {
-        await invalidatePrCaches(queryClient, keys);
+      onSettled: async (_data, _error, vars) => {
+        await invalidatePrCaches(
+          queryClient,
+          buildPrMutationKeys(trpc, scope, vars.expectedHeadSha)
+        );
       },
     })
   );
@@ -329,9 +348,10 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
  * the sheet shows the reason instead of celebrating.
  */
 export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
-  const keys = useMergeKeys(scope);
+  const overviewKey = prOverviewKey(trpc, scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
 
   return useMutation<AutoMergeOutcome, Error, EnableAutoMergeVars>({
@@ -374,16 +394,17 @@ export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
       announcingToast.error(error.message);
     },
     onSettled: async () => {
-      await invalidatePrCaches(queryClient, keys);
+      await queryClient.invalidateQueries({ queryKey: overviewKey });
     },
   });
 }
 
 /** Cancel auto-merge. Same arms as `useEnableAutoMergeMutation`. */
 export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
-  const keys = useMergeKeys(scope);
+  const overviewKey = prOverviewKey(trpc, scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
 
   return useMutation({
@@ -419,7 +440,7 @@ export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
       announcingToast.error(error.message);
     },
     onSettled: async () => {
-      await invalidatePrCaches(queryClient, keys);
+      await queryClient.invalidateQueries({ queryKey: overviewKey });
     },
   });
 }

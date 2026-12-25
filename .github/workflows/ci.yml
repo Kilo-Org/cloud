@@ -345,11 +345,10 @@ jobs:
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" --argjson targeted "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" '
             ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"] as $all |
             if ($targeted | length) > 0 then $targeted
-            elif $changed == "true" or (.deploy_dirs | index("services/cloud-agent-next")) then $all
+            elif .full == true or $changed == "true" or (.deploy_dirs | index("services/cloud-agent-next")) then $all
+            elif [.test_only_files[] | select(startswith("services/cloud-agent-next/") and (test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") | not))] | length > 0 then $all
             elif (.packages | index("cloud-agent-next")) then ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8"]
-            elif ([.test_only_files[] | select(startswith("services/cloud-agent-next/"))] | length) > 0 then
-              if [.test_only_files[] | select(startswith("services/cloud-agent-next/") and (test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") | not))] | length > 0 then $all
-              else ["unit-targeted"] end
+            elif ([.test_only_files[] | select(startswith("services/cloud-agent-next/"))] | length) > 0 then ["unit-targeted"]
             else [] end' <<< "$affected")
           cloud_agent_next_targeted_files="$CLOUD_AGENT_NEXT_TARGETED_FILES"
           cloud_agent_next_targeted_from_test_only=false

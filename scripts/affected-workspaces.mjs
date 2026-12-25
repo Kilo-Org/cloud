@@ -165,7 +165,7 @@ export const EXTRA_TEST_INPUTS = [
   // imports and reads apps/web/tsconfig.json path mappings, so any web
   // source change runs that one suite alone.
   [
-    /^apps\/web\/src\/.*\.(?:[cm]?[tj]sx?)$/,
+    /^apps\/web\/src\/.*(?<!\.(?:test|spec))\.[cm]?[tj]sx?$/,
     'services/cloud-agent-next',
     ['services/cloud-agent-next/src/shared/environment-build-status.test.ts'],
   ],
@@ -621,8 +621,10 @@ export function relativeReferences(dirs) {
       // sources, so a mock path there is not a reference to a workspace input.
       if (target.startsWith('..') || target.split('/').includes('node_modules')) continue;
       const blacksmithKey = blacksmithKeys?.get(match.index);
+      // A glob key names many test files, not one: keep those references on
+      // the config so they fail closed instead of attributing to a pattern.
       const reader =
-        blacksmithKey && blacksmithKey !== '**'
+        blacksmithKey && blacksmithKey !== '**' && !/[*?[{]/.test(blacksmithKey)
           ? posix.normalize(posix.join(posix.dirname(file), blacksmithKey))
           : file;
       references.push([reader, target, isPath]);
@@ -1462,20 +1464,21 @@ export function selectAffected({
   const queue = full ? [] : [...changed];
   const deployQueue = full ? [] : [...runtimeChanged];
   const narrowedRefSelected = new Set();
-  // Test files whose test-only reference reached a changed file: they run
-  // through `test_only_*` even when the reader also joins `dirs` for its
-  // typecheck and lint rows.
+  // Test files whose test-only reference reached a changed file.
   const conditionalTestFiles = new Map();
   const triggerCheck = ref => {
     if (full || ref.checkTriggered) return;
     ref.checkTriggered = true;
-    // Same-workspace test imports attribute nothing: the reader's own change
-    // already selects it, and naming every own test file would inflate the
-    // selection document with files it runs anyway.
+    // A cross-workspace test-only reference with its reading test file named
+    // runs that test alone through `test_only_*` and does not select the
+    // reader's check rows. Same-workspace references attribute nothing: the
+    // reader's own change already selects it, and naming every own test file
+    // would inflate the selection document with files it runs anyway.
     if (ref.testFile && ref.from !== ref.to) {
       const files = conditionalTestFiles.get(ref.from) ?? new Set();
       files.add(ref.testFile);
       conditionalTestFiles.set(ref.from, files);
+      return;
     }
     if (ref.testOnly && testScripted.has(ref.from)) narrowedRefSelected.add(ref.from);
     else queue.push(ref.from);

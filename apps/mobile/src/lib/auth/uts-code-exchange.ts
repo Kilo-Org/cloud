@@ -59,7 +59,11 @@ export async function exchangeMobileCode(input: {
     }
     response = await requestUtsTokens(key, form);
   }
-  const refreshToken = refreshGrantSchema.parse(response.refresh_token);
+  const parsedRefreshToken = refreshGrantSchema.safeParse(response.refresh_token);
+  if (!parsedRefreshToken.success) {
+    throw new MobileUtsError('invalid_response');
+  }
+  const refreshToken = parsedRefreshToken.data;
   try {
     const { subject, tokens } = readScopedTokens(response, initialScopes);
     return { key, refreshToken, subject, tokens };

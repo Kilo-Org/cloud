@@ -106,8 +106,7 @@ const VERCEL_DISABLED = {
 };
 
 /** Prints no text of an unknown title. The hash confirms a guess, such as a fixed title in the provider source. */
-function unknownFailure(stage, output) {
-  const title = /^Error: (.+)$/m.exec(output)?.[1].trim();
+function unknownFailure(stage, title) {
   if (!title) return `${stage}_failed`;
   return `${stage}_failed title=${createHash('sha256').update(title).digest('hex').slice(0, 12)}`;
 }
@@ -133,7 +132,8 @@ function vercelFailure(output, text, keys) {
 }
 
 function classifyFailure(stage, output, keys) {
-  const disabled = VERCEL_DISABLED[/^Error: (.+)$/m.exec(output)?.[1]];
+  const title = /^Error: (.+)$/m.exec(output)?.[1].trim();
+  const disabled = VERCEL_DISABLED[title];
   if (disabled && keys.has(disabled)) return { address: disabled, error: 'not_enabled' };
   const block = /^[ \t]*on \S+ line \d+, in (resource|data) "(\w+)" "([\w-]+)":$/m.exec(output);
   const blockAddress = block && `${block[1] === 'data' ? 'data.' : ''}${block[2]}.${block[3]}`;
@@ -157,7 +157,7 @@ function classifyFailure(stage, output, keys) {
     ? `http_${status}`
     : permission
       ? `permission=${permission}`
-      : unknownFailure(stage, output);
+      : unknownFailure(stage, title);
   if (status === 403 && permission) error = `http_403 permission=${permission}`;
   return { address: address ? sanitizeAddress(address, keys) : null, error };
 }

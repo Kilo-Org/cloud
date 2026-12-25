@@ -565,7 +565,7 @@ locals {
       'stage: plan\nerror: http_403\n',
     ],
     [
-      `Error: Cannot import disabled Web Analytics\n\nWeb Analytics is not enabled for project prj_${CANARY}.`,
+      `Error: Cannot import disabled Web Analytics \n\nWeb Analytics is not enabled for project prj_${CANARY}.`,
       'stage: plan\nresource: vercel_project_web_analytics\nerror: not_enabled\n',
     ],
     [

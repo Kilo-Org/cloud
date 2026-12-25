@@ -51392,6 +51392,15 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "excludePushTypes": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
         "cursor": {
           "type": "string",
           "minLength": 1,
@@ -51408,10 +51417,11 @@
       "user",
       "getnotificationhistory",
       "category",
+      "excludepushtypes",
       "cursor",
       "limit"
     ],
-    "searchBlob": "user.getNotificationHistory List the signed-in user's past notifications, optionally filtered by category, with pagination for older entries. user getnotificationhistory category cursor limit category cursor limit"
+    "searchBlob": "user.getNotificationHistory List the signed-in user's past notifications, optionally filtered by category, with pagination for older entries. user getnotificationhistory category excludepushtypes cursor limit category excludePushTypes cursor limit"
   },
   "user.getNotificationPreferences": {
     "path": "user.getNotificationPreferences",

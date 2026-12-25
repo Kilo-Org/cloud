@@ -232,11 +232,22 @@ export function WorktreeChangesView({
   const selected = resolveWorktreeChangesSelection(selectedPath, files);
   const selectedFile = files.find(file => getWorktreeChangesFileKey(file) === selected);
   if (selected !== selectedPath) setSelectedPath(selected);
-  const [mode, setMode] = useState<WorktreeFileViewMode>('diff');
+  const [selectedMode, setSelectedMode] = useState<{
+    selection: string | null;
+    mode: WorktreeFileViewMode;
+  }>({ selection: null, mode: 'diff' });
+  if (selectedMode.selection !== selected) {
+    setSelectedMode({ selection: selected, mode: 'diff' });
+  }
+  const mode = selectedMode.selection === selected ? selectedMode.mode : 'diff';
   const [mobilePane, setMobilePane] = useState<'list' | 'diff'>('list');
   const handleViewModeChange = useCallback(
     (value: WorktreeChangesViewMode) => setViewMode(value),
     [setViewMode]
+  );
+  const handleModeChange = useCallback(
+    (nextMode: WorktreeFileViewMode) => setSelectedMode({ selection: selected, mode: nextMode }),
+    [selected]
   );
   const handleSelectFile = useCallback((path: string) => {
     setSelectedPath(path);
@@ -248,10 +259,6 @@ export function WorktreeChangesView({
     640,
     'cloud-agent:worktree-changes-list-width'
   );
-
-  useEffect(() => {
-    setMode('diff');
-  }, [selected]);
 
   useEffect(() => {
     if (!open) setMobilePane('list');
@@ -319,7 +326,7 @@ export function WorktreeChangesView({
               path={selectedFile.path}
               scope={selectedFile.scope}
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={handleModeChange}
               review={review}
               reviewScope={reviewScope}
             />

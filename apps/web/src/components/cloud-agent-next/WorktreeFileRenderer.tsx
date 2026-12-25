@@ -30,7 +30,7 @@ import { useLocalStorage } from '@/hooks/useLocalStorage';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import type { WorktreeFileViewMode } from './workspace-tabs';
 import {
-  getWorktreeFileViewMode,
+  resolveWorktreeFileViewMode,
   isWorktreeMarkdownPath,
   worktreeFileOmissionMessages,
 } from './worktree-file';
@@ -296,8 +296,7 @@ export default function WorktreeFileRenderer({
     [file, parsed]
   );
   const canExpand = expansion?.status === 'available';
-  const requestedMode = getWorktreeFileViewMode(file, mode);
-  const viewMode = requestedMode === 'expanded' && !canExpand ? 'diff' : requestedMode;
+  const viewMode = resolveWorktreeFileViewMode(file, mode, canExpand);
   const expanded = viewMode === 'expanded';
   const [diffStyle, setDiffStyle] = useLocalStorage<WorktreeDiffStyle>(
     'cloud-agent:worktree-diff-style',
@@ -331,10 +330,6 @@ export default function WorktreeFileRenderer({
   }>();
   const highlighterResult: WorktreeFileHighlighterState =
     highlighter?.key === highlighterKey ? highlighter.result : { status: 'loading' };
-
-  useEffect(() => {
-    if (mode !== viewMode) onModeChange?.(viewMode);
-  }, [mode, viewMode, onModeChange]);
 
   useEffect(() => {
     if (!needsHighlighter) return;

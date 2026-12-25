@@ -75,6 +75,15 @@ export function getWorktreeFileViewMode(
   return mode === 'preview' && isWorktreeMarkdownPath(file.path) ? 'preview' : 'diff';
 }
 
+export function resolveWorktreeFileViewMode(
+  file: WorktreeFileRecord,
+  mode: WorktreeFileViewMode | undefined,
+  canExpand: boolean
+): WorktreeFileViewMode {
+  const requestedMode = getWorktreeFileViewMode(file, mode);
+  return requestedMode === 'expanded' && !canExpand ? 'diff' : requestedMode;
+}
+
 export const worktreeFileOmissionMessages: Record<WorktreeFileOmissionReason, string> = {
   binary: 'This is a binary file.',
   unsupported: 'This file type is not supported.',

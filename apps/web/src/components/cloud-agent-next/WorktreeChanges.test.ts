@@ -57,7 +57,15 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 
-jest.mock('./WorktreeFilePane', () => ({ WorktreeFilePane: () => null }));
+type MockFilePaneProps = { path: string; mode?: string; onModeChange: (mode: string) => void };
+const mockFilePaneRenders: MockFilePaneProps[] = [];
+
+jest.mock('./WorktreeFilePane', () => ({
+  WorktreeFilePane: (props: MockFilePaneProps) => {
+    mockFilePaneRenders.push(props);
+    return null;
+  },
+}));
 
 jest.mock('@/hooks/useLocalStorage', () => ({
   useLocalStorage: () => ['flat', jest.fn()],
@@ -291,6 +299,7 @@ describe('WorktreeChangesButton', () => {
 
   beforeEach(() => {
     mockRefreshSignal = null;
+    mockFilePaneRenders.length = 0;
     dom = installDom();
     root = createRoot(dom.container);
     queryClient = new QueryClient({
@@ -442,6 +451,35 @@ describe('WorktreeChangesButton', () => {
     await settle();
 
     expect(mockRefreshChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('derives the selected file mode synchronously and resets it for a new selection', async () => {
+    const data = saved(1);
+    const first = data.snapshot!.files[0];
+    data.snapshot!.files.push({ ...first, path: 'src/b.ts' });
+    queryClient.setQueryData(queryKey, data);
+
+    renderView(true);
+    await settle();
+
+    const latest = () => mockFilePaneRenders.at(-1);
+    expect(latest()?.path).toBe('src/a.ts');
+    expect(latest()?.mode).toBe('diff');
+
+    act(() => latest()?.onModeChange('expanded'));
+    expect(latest()?.path).toBe('src/a.ts');
+    expect(latest()?.mode).toBe('expanded');
+
+    act(() => latest()?.onModeChange('expanded'));
+    expect(latest()?.mode).toBe('expanded');
+
+    const nextFile = dom.container.querySelector<HTMLButtonElement>('button[title="src/b.ts"]');
+    expect(nextFile).not.toBeNull();
+    act(() => nextFile?.click());
+
+    const nextFileRenders = mockFilePaneRenders.filter(props => props.path === 'src/b.ts');
+    expect(nextFileRenders.length).toBeGreaterThan(0);
+    expect(nextFileRenders.every(props => props.mode === 'diff')).toBe(true);
   });
 
   it('keeps refetching an active shared observer when the button stays closed', async () => {

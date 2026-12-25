@@ -33,7 +33,7 @@ const paid = vi.hoisted(() => ({
   fetchQuery: vi.fn(),
   alert: vi.fn(),
   estimate: { value: undefined as unknown },
-  estimateCalls: [] as { key: string; enabled: boolean }[],
+  estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
   catalog: { isError: false, refetch: vi.fn() },
   appState: { currentState: 'active' },
@@ -105,12 +105,14 @@ vi.mock('@tanstack/react-query', () => ({
     queryKey: readonly unknown[];
     placeholderData?: unknown;
     enabled?: boolean;
+    staleTime?: number;
   }) => {
     const key = JSON.stringify(options.queryKey);
     const input = options.queryKey[2];
     paid.estimateCalls.push({
       key: typeof input === 'string' ? input : key,
       enabled: Boolean(options.enabled),
+      staleTime: options.staleTime,
     });
     // The first key the card reads is the one the fake server answered.
     paid.answerKey ??= key;
@@ -638,6 +640,18 @@ const settledQuote = {
   estimateToken: 'settled-quote',
 };
 
+it('caches the preview estimate for a short window', () => {
+  paid.estimate.value = settledQuote;
+  const mounted = mount(true);
+
+  expect(paid.estimateCalls.length).toBeGreaterThan(0);
+  expect(paid.estimateCalls.every(call => call.staleTime === 15_000)).toBe(true);
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
 function changeDuration(mounted: TestRenderer.ReactTestRenderer, value: string): void {
   const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
   if (!durationField) {
@@ -676,6 +690,26 @@ describe('briefing estimate debounce', () => {
     expect(issued).toHaveLength(1);
     expect(issued[0]?.key).toContain('"maxDurationSeconds":300');
     expect(issued[0]?.key).toContain('"maxSpendMicrodollars":2000000');
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
+  it('keeps the limits reference and skips debouncing on a formatting-only edit', async () => {
+    paid.estimate.value = settledQuote;
+    const mounted = mount(true);
+    const initialCalls = paid.estimateCalls.length;
+    const initialKey = paid.estimateCalls[0]?.key;
+
+    changeDuration(mounted, '10.0');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    const issued = paid.estimateCalls.slice(initialCalls);
+    expect(issued.every(call => call.enabled)).toBe(true);
+    expect(issued.every(call => call.key === initialKey)).toBe(true);
 
     act(() => {
       mounted.unmount();

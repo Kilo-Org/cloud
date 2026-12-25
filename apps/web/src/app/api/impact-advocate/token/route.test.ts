@@ -217,6 +217,62 @@ describe('GET /api/impact-advocate/token', () => {
     expect(mockQueueSelfRegistration).not.toHaveBeenCalled();
   });
 
+  it('starts referral code and self-registration preparation concurrently', async () => {
+    const insertStarted = Promise.withResolvers<void>();
+    const insertGate = Promise.withResolvers<void>();
+    const queueStarted = Promise.withResolvers<void>();
+    const queueGate = Promise.withResolvers<void>();
+    const onConflictDoNothing = jest.fn().mockImplementation(async () => {
+      insertStarted.resolve();
+      await insertGate.promise;
+    });
+    mockInsert.mockReturnValueOnce({
+      values: jest.fn().mockReturnValue({ onConflictDoNothing }),
+    } as never);
+    mockQueueSelfRegistration.mockImplementationOnce(async () => {
+      queueStarted.resolve();
+      await queueGate.promise;
+    });
+
+    const responsePromise = GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+    try {
+      await insertStarted.promise;
+      expect(mockQueueSelfRegistration).toHaveBeenCalledTimes(1);
+      await queueStarted.promise;
+    } finally {
+      insertGate.resolve();
+      queueGate.resolve();
+    }
+
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+  });
+
+  it('returns 503 when referral preparation fails', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockQueueSelfRegistration.mockRejectedValueOnce(new Error('queue unavailable'));
+
+    const response = await GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: 'Referral sharing is temporarily unavailable',
+    });
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      '[impact-advocate-token] failed to prepare referral sharing identity',
+      expect.objectContaining({ userId: 'user-1', error: 'queue unavailable' })
+    );
+    consoleErrorSpy.mockRestore();
+  });
+
   it('defaults to the Kilo Pass product when none is requested', async () => {
     const response = await GET(
       new NextRequest('https://app.example.test/api/impact-advocate/token', {

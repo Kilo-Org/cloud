@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
 import { EnvironmentRepositoryChips } from './EnvironmentRepositoriesField';
 import { EnvironmentSetupModelPicker } from './EnvironmentSetupModelPicker';
-import { SETUP_GUIDANCE_MAX_LENGTH, useEnvironmentSetupAgent } from './useEnvironmentSetupAgent';
+import { ENVIRONMENT_SETUP_LIMITS } from '@kilocode/cloud-agent-profile';
+import { useEnvironmentSetupAgent } from './useEnvironmentSetupAgent';
 
 const GUIDANCE_SUGGESTIONS = [
   {
@@ -91,7 +92,7 @@ export function EnvironmentSetupComposer({
           aria-describedby={helpId}
           value={setup.guidance}
           onChange={event => setup.setGuidance(event.target.value)}
-          maxLength={SETUP_GUIDANCE_MAX_LENGTH}
+          maxLength={ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH}
           rows={4}
           placeholder="For example: run the API with Postgres and make the unit tests pass."
           className="placeholder:text-muted-foreground max-h-[40dvh] w-full resize-none border-0 bg-transparent py-1 text-base outline-none md:text-sm"

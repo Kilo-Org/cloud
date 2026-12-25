@@ -6,16 +6,17 @@ import type { AvailableModelsDialog as AvailableModelsDialogComponent } from './
 let AvailableModelsDialog: typeof AvailableModelsDialogComponent;
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
 
+type DisplayPricing = Array<{
+  kind: string;
+  sku_label?: string;
+  unitLabel?: string;
+  displayMultiplier?: number;
+  price?: string;
+}>;
+
 type Pricing = {
   prompt: string;
   completion: string;
-  display_pricing?: Array<{
-    kind: string;
-    sku_label?: string;
-    unitLabel?: string;
-    displayMultiplier?: number;
-    price?: string;
-  }>;
 };
 
 type Model = {
@@ -24,14 +25,28 @@ type Model = {
   architecture: { output_modalities: string[] };
 };
 
+type ProviderModel = {
+  slug: string;
+  endpoint: {
+    variant?: string | null;
+    pricing: Pricing & { display_pricing?: DisplayPricing };
+  } | null;
+};
+
 let mockModelsState: {
   data?: { data: Model[] };
   isLoading: boolean;
   error?: Error | null;
 };
 
+let mockProviderModelsState: { providers: Array<{ models: ProviderModel[] }> };
+
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationAvailableModels: () => mockModelsState,
+}));
+
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useOpenRouterModelsAndProviders: () => mockProviderModelsState,
 }));
 
 jest.mock('@/components/ui/dialog', () => {
@@ -78,6 +93,7 @@ function renderDialog() {
 describe('AvailableModelsDialog pricing', () => {
   beforeEach(() => {
     mockModelsState = { data: { data: [] }, isLoading: false, error: null };
+    mockProviderModelsState = { providers: [] };
   });
 
   it('formats catalog token prices per million tokens', () => {
@@ -170,7 +186,7 @@ describe('AvailableModelsDialog pricing', () => {
           data: [
             {
               id: 'vendor/model',
-              pricing: { prompt, completion, display_pricing: displayPricing },
+              pricing: { prompt, completion },
               architecture: { output_modalities: outputs },
             },
           ],
@@ -178,10 +194,87 @@ describe('AvailableModelsDialog pricing', () => {
         isLoading: false,
         error: null,
       };
+      mockProviderModelsState = {
+        providers: [
+          {
+            models: [
+              {
+                slug: 'vendor/model',
+                endpoint: {
+                  pricing: { prompt, completion, display_pricing: displayPricing },
+                },
+              },
+            ],
+          },
+        ],
+      };
 
       expect(renderDialog()).toContain(expected);
     }
   );
+
+  it('matches provider display rates across model variants', () => {
+    mockModelsState = {
+      data: {
+        data: [
+          {
+            id: 'vendor/image:free',
+            pricing: { prompt: '0', completion: '0' },
+            architecture: { output_modalities: ['image'] },
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    mockProviderModelsState = {
+      providers: [
+        {
+          models: [
+            {
+              slug: 'vendor/image',
+              endpoint: {
+                variant: 'free',
+                pricing: {
+                  prompt: '0',
+                  completion: '0',
+                  display_pricing: [
+                    {
+                      kind: 'unit',
+                      sku_label: 'Image Output',
+                      price: '0.014',
+                      unitLabel: '/image',
+                      displayMultiplier: 1,
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(renderDialog()).toContain('— prompt, $0.014/image completion');
+  });
+
+  it('falls back to catalog pricing when the provider listing has no display rates', () => {
+    mockModelsState = {
+      data: {
+        data: [
+          {
+            id: 'vendor/image',
+            pricing: { prompt: '0', completion: '0' },
+            architecture: { output_modalities: ['image'] },
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    expect(renderDialog()).toContain('— prompt, — completion');
+  });
 
   it('keeps the empty state and close action', () => {
     const html = renderDialog();

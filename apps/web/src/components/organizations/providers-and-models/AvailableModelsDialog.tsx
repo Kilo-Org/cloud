@@ -1,5 +1,10 @@
 'use client';
 
+import { useMemo } from 'react';
+import type { OpenRouterPricing } from '@kilocode/db/schema-types';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getUndiscountedDisplayRates } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -31,6 +36,26 @@ export function AvailableModelsDialog({
     isLoading,
     error,
   } = useOrganizationAvailableModels(organizationId, { enabled: open });
+  const { providers: providerGroups } = useOpenRouterModelsAndProviders(open);
+
+  // Catalog pricing only carries token rates, so image, transcription, and
+  // flat-rate charges come from the provider listings' display rates.
+  const displayPricingByModelId = useMemo(() => {
+    const ratesByModelId = new Map<string, NonNullable<OpenRouterPricing['display_pricing']>>();
+    for (const provider of providerGroups) {
+      if (provider.byokOnly) continue;
+      for (const model of provider.models) {
+        if (!model.endpoint) continue;
+        const displayPricing = getUndiscountedDisplayRates(model.endpoint.pricing);
+        if (!displayPricing) continue;
+        const modelId = getSnapshotModelVariantId(model);
+        if (!ratesByModelId.has(modelId)) {
+          ratesByModelId.set(modelId, displayPricing);
+        }
+      }
+    }
+    return ratesByModelId;
+  }, [providerGroups]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -66,8 +91,12 @@ export function AvailableModelsDialog({
           {modelsData && (
             <div className="space-y-2">
               {modelsData.data.map(model => {
+                const displayPricing = displayPricingByModelId.get(model.id);
+                const pricing = displayPricing
+                  ? { ...model.pricing, display_pricing: displayPricing }
+                  : model.pricing;
                 const prices = formatModelPrices(
-                  model.pricing,
+                  pricing,
                   model.architecture.output_modalities,
                   '/1M'
                 );

@@ -11,6 +11,8 @@ import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizat
 import {
   approvePasskeyManagementSsoRequest,
   createPasskeyManagementSsoRequest,
+  isPasskeyManagementSsoOrganizationRequired,
+  resolvePasskeyManagementSsoAuthority,
 } from './passkey-management';
 import { evaluatePasskeyManagementApproval } from './passkey-management-approval';
 
@@ -161,6 +163,24 @@ describe('evaluatePasskeyManagementApproval', () => {
     ).resolves.toEqual({ status: 'organization_not_required' });
   });
 
+  it('refuses once the domain requires a different organization', async () => {
+    const user = await insertTestUser();
+    const requestId = await startRequest(user.id);
+    mockResolveAuthority.mockResolvedValue({
+      status: 'required',
+      domain,
+      sourceOrganizationId: 'org_other',
+      workosOrganizationId: null,
+    });
+
+    await expect(
+      evaluatePasskeyManagementApproval({
+        requestId,
+        session: freshSession(user.id, user.google_user_email, ORGANIZATION_ID),
+      })
+    ).resolves.toEqual({ status: 'organization_not_required' });
+  });
+
   it('is ready for the owning account with fresh SSO provenance', async () => {
     const user = await insertTestUser();
     const requestId = await startRequest(user.id);
@@ -214,5 +234,65 @@ describe('evaluatePasskeyManagementApproval', () => {
       operation: 'remove',
       accountEmail: user.google_user_email,
     });
+  });
+});
+
+describe('passkey-management SSO authority helpers', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('does not treat an email without a parseable domain as requiring SSO', async () => {
+    await expect(resolvePasskeyManagementSsoAuthority('not-an-email')).resolves.toEqual({
+      status: 'not_required',
+    });
+    expect(mockResolveAuthority).not.toHaveBeenCalled();
+  });
+
+  it('resolves the lowercased email domain', async () => {
+    mockResolveAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
+    });
+
+    await expect(resolvePasskeyManagementSsoAuthority('owner@Example.COM')).resolves.toEqual({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
+    });
+    expect(mockResolveAuthority).toHaveBeenCalledWith('example.com');
+  });
+
+  it('is required only when the live authority matches the recorded organization', async () => {
+    mockResolveAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
+    });
+
+    await expect(
+      isPasskeyManagementSsoOrganizationRequired('owner@example.com', ORGANIZATION_ID)
+    ).resolves.toBe(true);
+    await expect(
+      isPasskeyManagementSsoOrganizationRequired('owner@example.com', 'org_other')
+    ).resolves.toBe(false);
+    await expect(
+      isPasskeyManagementSsoOrganizationRequired('owner@example.com', null)
+    ).resolves.toBe(false);
+    await expect(
+      isPasskeyManagementSsoOrganizationRequired('owner@example.com', undefined)
+    ).resolves.toBe(false);
+  });
+
+  it('does not require an organization when the domain no longer requires SSO', async () => {
+    mockResolveAuthority.mockResolvedValue({ status: 'not_required', domain: 'example.com' });
+
+    await expect(
+      isPasskeyManagementSsoOrganizationRequired('owner@example.com', ORGANIZATION_ID)
+    ).resolves.toBe(false);
   });
 });

@@ -10,6 +10,8 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
@@ -228,6 +230,39 @@ export async function discardPasskeyManagementAuthorization(id: string): Promise
  * the sign-in itself, and nothing else: an abandoned approval expires.
  */
 export const PASSKEY_MANAGEMENT_SSO_REQUEST_TTL_MS = 10 * 60 * 1000;
+
+export type PasskeyManagementSsoAuthority =
+  | Awaited<ReturnType<typeof resolveSsoAuthorityForDomain>>
+  | { status: 'not_required' };
+
+/**
+ * The one domain-to-authority lookup for passkey-management SSO. An email
+ * without a parseable domain has no SSO policy, so it never queries the
+ * authority table.
+ */
+export async function resolvePasskeyManagementSsoAuthority(
+  email: string
+): Promise<PasskeyManagementSsoAuthority> {
+  const domain = getLowerDomainFromEmail(email);
+  return domain ? resolveSsoAuthorityForDomain(domain) : { status: 'not_required' };
+}
+
+/**
+ * Whether a live SSO authority still governs the exact organization recorded
+ * on a request. A missing recorded organization or a domain that moved to
+ * another organization is not required.
+ */
+export async function isPasskeyManagementSsoOrganizationRequired(
+  email: string,
+  expectedOrganizationId: string | null | undefined
+): Promise<boolean> {
+  const authority = await resolvePasskeyManagementSsoAuthority(email);
+  return (
+    authority.status === 'required' &&
+    Boolean(expectedOrganizationId) &&
+    authority.sourceOrganizationId === expectedOrganizationId
+  );
+}
 
 export type PasskeyManagementSsoRequest = {
   /** Public identifier the app polls with and the browser approves. */

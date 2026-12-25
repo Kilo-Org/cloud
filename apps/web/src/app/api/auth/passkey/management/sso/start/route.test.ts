@@ -313,6 +313,23 @@ describe('POST /api/auth/passkey/management/sso/start', () => {
     await expect(requestCount(user.id)).resolves.toBe(0);
   });
 
+  it('refuses SSO when the domain authority is misconfigured', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockResolveAuthority.mockResolvedValue({
+      status: 'misconfigured',
+      domain: 'example.com',
+      reason: 'ambiguous_domain',
+    });
+
+    const response = await POST(createRequest({ operation: 'remove', admission }));
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'SSO_ERROR' });
+    await expect(requestCount(user.id)).resolves.toBe(0);
+  });
+
   it('refuses a cookie session', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);

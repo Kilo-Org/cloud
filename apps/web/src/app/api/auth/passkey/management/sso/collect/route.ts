@@ -2,13 +2,12 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   admitPasskeyManagementCaller,
   collectPasskeyManagementSsoGrant,
+  isPasskeyManagementSsoOrganizationRequired,
   readPasskeyManagementSsoRequest,
 } from '@/lib/auth/passkey-management';
 
@@ -64,14 +63,11 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
   // The policy that authorized the approval must still be the live one: a
   // domain that stopped requiring SSO, or moved to another organization,
   // must not yield a grant recorded under the old one.
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  const authority = domain
-    ? await resolveSsoAuthorityForDomain(domain)
-    : ({ status: 'not_required' } as const);
   if (
-    authority.status !== 'required' ||
-    !pending.ssoOrganizationId ||
-    authority.sourceOrganizationId !== pending.ssoOrganizationId
+    !(await isPasskeyManagementSsoOrganizationRequired(
+      user.google_user_email,
+      pending.ssoOrganizationId
+    ))
   ) {
     return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });
   }

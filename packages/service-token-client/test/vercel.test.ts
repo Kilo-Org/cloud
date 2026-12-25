@@ -1,6 +1,7 @@
 import type { IdentityTokenSource, MintRequest } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { DENIED_RECHECK_MS } from '../src/client';
+import type * as ServiceTokenClient from '../src/client';
 import { createHttpServiceTokens } from '../src/http';
 import type { ServiceTokens } from '../src/types';
 import {
@@ -559,6 +560,21 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
       expect(exchanges).toEqual([STS]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('derives the refusal-marker lifetime from DENIED_RECHECK_MS', async () => {
+    vi.resetModules();
+    vi.doMock('../src/client', async importOriginal => {
+      const actual = await importOriginal<typeof ServiceTokenClient>();
+      return { ...actual, DENIED_RECHECK_MS: 75_000 };
+    });
+    try {
+      const shared = await import('../src/vercel/shared-token');
+      expect(shared.DEFAULT_SETTINGS.refusedTtlSeconds).toBe(75);
+    } finally {
+      vi.doUnmock('../src/client');
+      vi.resetModules();
     }
   });
 

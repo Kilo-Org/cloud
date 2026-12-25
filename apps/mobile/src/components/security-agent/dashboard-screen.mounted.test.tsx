@@ -269,6 +269,9 @@ vi.mock('@/lib/hooks/use-manage-repository-access', () => ({
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: vi.fn(),
 }));
+vi.mock('@/lib/hooks/use-security-lifecycle-invalidation', () => ({
+  useSecurityRouteForegroundRefresh: vi.fn(),
+}));
 vi.mock('@expo/react-native-action-sheet', () => ({
   useActionSheet: () => ({ showActionSheetWithOptions: sheet.show }),
 }));

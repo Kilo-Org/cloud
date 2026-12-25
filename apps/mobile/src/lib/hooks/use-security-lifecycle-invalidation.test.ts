@@ -1,9 +1,12 @@
+/* eslint-disable max-lines -- the recovery coalescing matrix and focused-route scoping cases share one subscriber harness. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   FULL_INVALIDATION_COALESCE_MS,
   invalidateAllSecurityLifecycleScopes,
   invalidateSecurityLifecycleScope,
+  invalidateSecurityLifecycleScopeOnForeground,
+  registerFocusedSecurityRoute,
   subscribeToSecurityLifecycleInvalidation,
 } from './use-security-lifecycle-invalidation';
 import type * as SecurityAgentCommandsModule from './use-security-agent-commands';
@@ -33,6 +36,11 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('react-native', () => ({
   AppState: { addEventListener: mocks.appStateAddEventListener },
+}));
+
+vi.mock('expo-router', () => ({
+  useFocusEffect: vi.fn(),
+  useNavigation: () => ({ isFocused: () => true }),
 }));
 
 vi.mock('@/lib/trpc', () => ({ useTRPC: () => ({}) }));
@@ -72,6 +80,11 @@ function makeTrpcStub() {
       listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
       getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
       getAnalysis: { queryKey: () => ['securityAgent', 'getAnalysis'] },
+      getStats: { queryKey: () => ['securityAgent', 'getStats'] },
+      getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
+      getLastSyncTime: { queryKey: () => ['securityAgent', 'getLastSyncTime'] },
+      getRepositories: { queryKey: () => ['securityAgent', 'getRepositories'] },
+      getPermissionStatus: { queryKey: () => ['securityAgent', 'getPermissionStatus'] },
       getCommandStatuses: { queryKey: () => ['securityAgent', 'getCommandStatuses'] },
       listActiveCommands: { queryKey: () => ['securityAgent', 'listActiveCommands'] },
     },
@@ -80,6 +93,11 @@ function makeTrpcStub() {
         listFindings: { queryKey: orgKey('listFindings') },
         getFinding: { queryKey: orgKey('getFinding') },
         getAnalysis: { queryKey: orgKey('getAnalysis') },
+        getStats: { queryKey: orgKey('getStats') },
+        getDashboardStats: { queryKey: orgKey('getDashboardStats') },
+        getLastSyncTime: { queryKey: orgKey('getLastSyncTime') },
+        getRepositories: { queryKey: orgKey('getRepositories') },
+        getPermissionStatus: { queryKey: orgKey('getPermissionStatus') },
         getCommandStatuses: { queryKey: orgKey('getCommandStatuses') },
         listActiveCommands: { queryKey: orgKey('listActiveCommands') },
       },
@@ -330,6 +348,52 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     listeners.online(true);
     expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
     expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(8);
+  });
+
+  it('scopes recovery to the focused security route and coalesces route and app-wide triggers', () => {
+    const { trpc, queryClient, listeners } = subscribeWithListeners();
+    const deps = { trpc, queryClient };
+    const unregister = registerFocusedSecurityRoute(queryClient as never, {
+      scope: 'org_1',
+      isFocused: () => true,
+    });
+
+    listeners.appState('active');
+
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'organizations',
+      'securityAgent',
+      'listFindings',
+      { organizationId: 'org_1' },
+    ]);
+    expect(mocks.reconcileFirstPage).not.toHaveBeenCalledWith(queryClient, [
+      'securityAgent',
+      'listFindings',
+    ]);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'securityAgent', 'getFinding', { organizationId: 'org_1' }],
+    });
+    expect(queryClient.invalidateQueries).not.toHaveBeenCalledWith({
+      queryKey: ['organizations', 'securityAgent', 'getFinding'],
+    });
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(7);
+
+    // A route-level foreground trigger inside the window joins the same pass.
+    invalidateSecurityLifecycleScopeOnForeground(deps as never, 'org_1');
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(7);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(FULL_INVALIDATION_COALESCE_MS);
+    listeners.online(true);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(14);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
+
+    // Offline resets the window so the next foreground pass runs.
+    listeners.online(false);
+    invalidateSecurityLifecycleScopeOnForeground(deps as never, 'org_1');
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(21);
+
+    unregister();
   });
 
   it('removes all three subscriptions on cleanup', () => {

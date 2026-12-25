@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the scoped finding-detail regression cases extend the existing remediation hook suite. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
@@ -104,7 +105,12 @@ vi.mock('@/lib/trpc', () => ({
           { findingId },
         ],
       },
-      getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
+      getFinding: {
+        queryKey: (input?: { id?: string }) =>
+          input?.id
+            ? ['securityAgent', 'getFinding', { id: input.id }]
+            : ['securityAgent', 'getFinding'],
+      },
       getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
       listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
     },
@@ -119,7 +125,12 @@ vi.mock('@/lib/trpc', () => ({
             findingId: string;
           }) => ['organizations', 'securityAgent', 'getAnalysis', { organizationId, findingId }],
         },
-        getFinding: { queryKey: () => ['organizations', 'securityAgent', 'getFinding'] },
+        getFinding: {
+          queryKey: (input?: { organizationId?: string; id?: string }) =>
+            input
+              ? ['organizations', 'securityAgent', 'getFinding', input]
+              : ['organizations', 'securityAgent', 'getFinding'],
+        },
         getDashboardStats: {
           queryKey: () => ['organizations', 'securityAgent', 'getDashboardStats'],
         },
@@ -228,6 +239,57 @@ describe('useCancelSecurityRemediation (generation guard)', () => {
       attemptId: 'a1',
     });
   });
+
+  it.each([
+    {
+      scope: 'personal',
+      findingKey: ['securityAgent', 'getFinding', { id: 'f1' }],
+      familyFindingKey: ['securityAgent', 'getFinding'],
+      ownerFindingKey: null,
+      analysisKey: ['securityAgent', 'getAnalysis', { findingId: 'f1' }],
+      dashboardKey: ['securityAgent', 'getDashboardStats'],
+    },
+    {
+      scope: ORG_ID,
+      findingKey: [
+        'organizations',
+        'securityAgent',
+        'getFinding',
+        { organizationId: ORG_ID, id: 'f1' },
+      ],
+      familyFindingKey: ['organizations', 'securityAgent', 'getFinding'],
+      ownerFindingKey: ['organizations', 'securityAgent', 'getFinding', { organizationId: ORG_ID }],
+      analysisKey: [
+        'organizations',
+        'securityAgent',
+        'getAnalysis',
+        { organizationId: ORG_ID, findingId: 'f1' },
+      ],
+      dashboardKey: ['organizations', 'securityAgent', 'getDashboardStats'],
+    },
+  ])(
+    'invalidates only the mutated finding detail for a $scope cancel',
+    async ({ scope, findingKey, familyFindingKey, ownerFindingKey, analysisKey, dashboardKey }) => {
+      useCancelSecurityRemediation(scope);
+
+      await lastCapturedOptions?.onSettled?.(undefined, undefined, {
+        attemptId: 'a1',
+        findingId: 'f1',
+      });
+
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: findingKey });
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: analysisKey });
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: dashboardKey });
+      expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+        queryKey: familyFindingKey,
+      });
+      if (ownerFindingKey !== null) {
+        expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+          queryKey: ownerFindingKey,
+        });
+      }
+    }
+  );
 });
 
 // The cancel hook reports through the same refusal toast as start/retry: the

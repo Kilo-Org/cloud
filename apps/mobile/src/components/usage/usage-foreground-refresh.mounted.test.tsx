@@ -193,14 +193,10 @@ const mounted: ReactTestRenderer[] = [];
 
 async function settle(): Promise<void> {
   await act(async () => {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
+    await vi.advanceTimersByTimeAsync(0);
   });
   await act(async () => {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
+    await vi.advanceTimersByTimeAsync(0);
   });
 }
 
@@ -212,6 +208,12 @@ function analyticsQueries(queryClient: QueryClient) {
       const root: unknown = query.queryKey[0];
       return Array.isArray(root) && root[0] === 'usageAnalytics';
     });
+}
+
+function expectCachedAnalyticsIntact(queryClient: QueryClient) {
+  const queries = analyticsQueries(queryClient);
+  expect(queries.filter(query => query.state.data !== undefined)).toHaveLength(5);
+  expect(queries.every(query => !query.state.isInvalidated)).toBe(true);
 }
 
 function foregroundResume(): void {
@@ -242,6 +244,8 @@ const routes: { name: string; component: typeof UsageRoute | typeof Organization
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
   state.appStateListeners.clear();
   state.navigation.current = { isFocused: () => true, getParent: () => undefined };
   state.focusEffect.effect = undefined;
@@ -258,6 +262,7 @@ afterEach(() => {
   }
   state.appStateListeners.clear();
   state.focusEffect.effect = undefined;
+  vi.useRealTimers();
 });
 
 describe.each(routes)('$name hidden analytics queries', ({ component }) => {
@@ -314,7 +319,7 @@ describe.each(routes)('$name hidden analytics queries', ({ component }) => {
     expect(state.requests.summary).toBe(1);
     expect(state.requests.timeseries).toBe(1);
     expect(state.requests.breakdown).toBe(2);
-    expect(analyticsQueries(ui.queryClient).every(q => !q.state.isInvalidated)).toBe(true);
+    expectCachedAnalyticsIntact(ui.queryClient);
 
     // Focus regain likewise refreshes only compute charges.
     act(() => {
@@ -325,7 +330,7 @@ describe.each(routes)('$name hidden analytics queries', ({ component }) => {
     expect(state.requests.summary).toBe(1);
     expect(state.requests.timeseries).toBe(1);
     expect(state.requests.breakdown).toBe(2);
-    expect(analyticsQueries(ui.queryClient).every(q => !q.state.isInvalidated)).toBe(true);
+    expectCachedAnalyticsIntact(ui.queryClient);
 
     // Switching back re-enables analytics for the updated range and updates
     // the route recovery scope to the visible tab's payloads.

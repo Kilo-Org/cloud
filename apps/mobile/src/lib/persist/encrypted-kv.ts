@@ -701,7 +701,7 @@ async function openWhenProtectedDataAvailable(): Promise<KVDatabase> {
 }
 
 // eslint-disable-next-line require-await, @typescript-eslint/require-await -- single-flight must memoize the open synchronously before any await; the awaits live inside the memoized open chain (same pattern as chainSave in save-chain.ts)
-async function openDatabase(): Promise<KVDatabase> {
+export async function openDatabase(): Promise<KVDatabase> {
   // Single-flight: one module-level open promise, awaited by every caller.
   // The memo is kept on failure too, so every later caller rejects with the
   // same error instead of re-running the open. Retrying would delete the
@@ -1072,3 +1072,8 @@ export async function listValues(scope: string): Promise<string[]> {
     .all()
     .map(row => row.v);
 }
+
+// Re-export the full-row read from its own module so callers that hydrate a
+// scope keep importing it beside the rest of the KV API.
+// oxlint-disable-next-line import/export, oxc/no-barrel-file -- the store entrypoint keeps one import surface; the read lives in its own module
+export * from './kv-entry-values';

@@ -68,6 +68,7 @@ type ExecCollector = {
   droppedBytes: number;
   withheldBytes: number;
   outputGaps: Array<{ fromSeq: number; toSeq: number; reason: 'ring_trim' }>;
+  exitMetadataReceived: boolean;
   settle: (() => void) | null;
 };
 
@@ -406,6 +407,7 @@ export class WorkspaceProcesses {
       droppedBytes: 0,
       withheldBytes: 0,
       outputGaps: [] as Array<{ fromSeq: number; toSeq: number; reason: 'ring_trim' }>,
+      exitMetadataReceived: false,
       settle: null as (() => void) | null,
     };
     this.addExecCollector(input.processId, collector);
@@ -465,6 +467,9 @@ export class WorkspaceProcesses {
         collector.withheldBytes > 0 ||
         collector.droppedBytes > 0 ||
         collector.outputGaps.length > 0 ||
+        // Without an exit frame the wrapper's withheld/dropped metadata never
+        // arrived; a settlement at the credit limit may have left output behind.
+        (collector.bytes >= EXEC_OUTPUT_LIMIT_BYTES && !collector.exitMetadataReceived) ||
         record?.error === 'output_drain_timeout' ||
         started.replayed;
       logControlDiagnostic('sandbox_v1_exec_finished', {
@@ -562,6 +567,7 @@ export class WorkspaceProcesses {
       collector.droppedBytes = frame.droppedBytes ?? 0;
       collector.withheldBytes = frame.withheldBytes ?? 0;
       collector.outputGaps = frame.outputGaps ?? [];
+      collector.exitMetadataReceived = true;
       collector.settle?.();
     }
   }

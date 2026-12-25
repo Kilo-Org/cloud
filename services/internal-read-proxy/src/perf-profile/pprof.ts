@@ -2,7 +2,7 @@ import type {
   InternalReadProxyPprofFrame,
   InternalReadProxyPprofProfile,
 } from '@kilocode/sts-contracts';
-import { OVERSIZED_STRING_PLACEHOLDER, normalizeRepositoryFile, truncate } from './paths';
+import { MAX_LINE, OVERSIZED_STRING_PLACEHOLDER, normalizeRepositoryFile, truncate } from './paths';
 
 /**
  * Minimal, bounded decoder for pprof profiles returned by Cloudflare's on-demand Workers/DO
@@ -33,7 +33,6 @@ const MAX_CAPTURED_AT_MS = Date.UTC(2200, 0, 1);
 const MAX_SYMBOL_CHARS = 240;
 const MAX_SERVICE_CHARS = 120;
 const MAX_RAW_STRING_CHARS = 4_096;
-const MAX_LINE = 10_000_000;
 
 class PprofDecodeError extends Error {}
 

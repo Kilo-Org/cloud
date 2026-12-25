@@ -1,16 +1,59 @@
+import type * as claudeBillingStoreModule from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import type * as organizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
   getClaudeOperatorToken: jest.fn(async () => 'router-operator-token'),
   isClaudeOperatorConfigured: jest.fn(() => false),
   unlinkClaudeUserProfile: jest.fn(async () => ({ kind: 'unlinked', revokedConnectionIds: [] })),
 }));
 
+const mockGetGrantedClaudeBillingConnection = jest.fn<
+  ReturnType<typeof claudeBillingStoreModule.getGrantedClaudeBillingConnection>,
+  Parameters<typeof claudeBillingStoreModule.getGrantedClaudeBillingConnection>
+>();
+const mockLoadClaudeBillingSharingScopes = jest.fn<
+  ReturnType<typeof claudeBillingStoreModule.loadClaudeBillingSharingScopes>,
+  Parameters<typeof claudeBillingStoreModule.loadClaudeBillingSharingScopes>
+>();
+const mockEnsureOrganizationAccess = jest.fn<
+  ReturnType<typeof organizationsUtilsModule.ensureOrganizationAccess>,
+  Parameters<typeof organizationsUtilsModule.ensureOrganizationAccess>
+>();
+
 jest.mock('@kilocode/web-shared/lib/auth/claude/config', () => ({
   ...jest.requireActual<typeof claudeConfigModule>('@kilocode/web-shared/lib/auth/claude/config'),
   isClaudeBillingLinkingConfigured: jest.fn(async () => true),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => {
+  const actual = jest.requireActual<typeof claudeBillingStoreModule>(
+    '@kilocode/web-shared/lib/ai-gateway/claude-billing/store'
+  );
+  return {
+    ...actual,
+    getGrantedClaudeBillingConnection: (
+      ...args: Parameters<typeof actual.getGrantedClaudeBillingConnection>
+    ) => mockGetGrantedClaudeBillingConnection(...args),
+    loadClaudeBillingSharingScopes: (
+      ...args: Parameters<typeof actual.loadClaudeBillingSharingScopes>
+    ) => mockLoadClaudeBillingSharingScopes(...args),
+  };
+});
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof organizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: (...args: Parameters<typeof actual.ensureOrganizationAccess>) =>
+      mockEnsureOrganizationAccess(...args),
+  };
+});
+
 import type * as claudeConfigModule from '@kilocode/web-shared/lib/auth/claude/config';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import {
   claude_billing_connection_grants,
@@ -32,6 +75,14 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { claudeBillingRouter } from './claude-billing-router';
 
 const createCaller = createCallerFactory(claudeBillingRouter);
+
+async function waitForMockCalls(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  throw new Error('Timed out waiting for mocked calls');
+}
 
 async function callerFor(userId: string) {
   const user = await findUserById(userId);
@@ -86,6 +137,19 @@ beforeEach(() => {
     .mocked(unlinkClaudeUserProfile)
     .mockReset()
     .mockResolvedValue({ kind: 'unlinked', revokedConnectionIds: [] });
+  const actualStore = jest.requireActual<typeof claudeBillingStoreModule>(
+    '@kilocode/web-shared/lib/ai-gateway/claude-billing/store'
+  );
+  mockGetGrantedClaudeBillingConnection
+    .mockReset()
+    .mockImplementation(actualStore.getGrantedClaudeBillingConnection);
+  mockLoadClaudeBillingSharingScopes
+    .mockReset()
+    .mockImplementation(actualStore.loadClaudeBillingSharingScopes);
+  const actualUtils = jest.requireActual<typeof organizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  mockEnsureOrganizationAccess.mockReset().mockImplementation(actualUtils.ensureOrganizationAccess);
 });
 
 afterEach(() => {
@@ -565,6 +629,43 @@ describe('claudeBillingRouter.status linking availability', () => {
     expect(status).toMatchObject({ state: 'not_connected', linkingAvailable: true });
   });
 
+  it('starts the linking configuration check before connection and sharing reads finish', async () => {
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
+    const granted = Promise.withResolvers<unknown>();
+    const scopes = Promise.withResolvers<unknown>();
+    mockGetGrantedClaudeBillingConnection.mockImplementation(
+      () => granted.promise as ReturnType<typeof mockGetGrantedClaudeBillingConnection>
+    );
+    mockLoadClaudeBillingSharingScopes.mockImplementation(
+      () => scopes.promise as ReturnType<typeof mockLoadClaudeBillingSharingScopes>
+    );
+    let configStarted = false;
+    jest.mocked(isClaudeBillingLinkingConfigured).mockImplementation(async () => {
+      configStarted = true;
+      return true;
+    });
+    const user = await insertTestUser();
+    const caller = await callerFor(user.id);
+
+    const pending = caller.status({});
+    try {
+      await waitForMockCalls(
+        () =>
+          configStarted &&
+          mockGetGrantedClaudeBillingConnection.mock.calls.length > 0 &&
+          mockLoadClaudeBillingSharingScopes.mock.calls.length > 0
+      );
+      expect(configStarted).toBe(true);
+      expect(mockGetGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+      expect(mockLoadClaudeBillingSharingScopes).toHaveBeenCalledTimes(1);
+    } finally {
+      granted.resolve(null);
+      scopes.resolve({ visibleOrgIds: [], managedOrgIds: [], orgNames: new Map() });
+    }
+
+    await expect(pending).resolves.toMatchObject({ linkingAvailable: true });
+  });
+
   it.each<[string, boolean, boolean]>([
     ['the billing OAuth app', false, true],
     ['the operator credentials', true, false],
@@ -576,6 +677,65 @@ describe('claudeBillingRouter.status linking availability', () => {
     const status = await (await callerFor(user.id)).status({});
 
     expect(status.linkingAvailable).toBe(false);
+  });
+});
+
+describe('claudeBillingRouter organization status reads', () => {
+  it('overlaps organization access with connection and sharing reads and keeps access errors first', async () => {
+    const access = Promise.withResolvers<unknown>();
+    const granted = Promise.withResolvers<unknown>();
+    const scopes = Promise.withResolvers<unknown>();
+    mockEnsureOrganizationAccess.mockImplementation(
+      () => access.promise as ReturnType<typeof mockEnsureOrganizationAccess>
+    );
+    mockGetGrantedClaudeBillingConnection.mockImplementation(
+      () => granted.promise as ReturnType<typeof mockGetGrantedClaudeBillingConnection>
+    );
+    mockLoadClaudeBillingSharingScopes.mockImplementation(
+      () => scopes.promise as ReturnType<typeof mockLoadClaudeBillingSharingScopes>
+    );
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Concurrent Claude checks Org', user.id, 0);
+    const caller = await callerFor(user.id);
+
+    const pending = caller.status({ organizationId: org.id });
+    await waitForMockCalls(
+      () =>
+        mockEnsureOrganizationAccess.mock.calls.length > 0 &&
+        mockGetGrantedClaudeBillingConnection.mock.calls.length > 0 &&
+        mockLoadClaudeBillingSharingScopes.mock.calls.length > 0
+    );
+
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledTimes(1);
+    expect(mockGetGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+    expect(mockLoadClaudeBillingSharingScopes).toHaveBeenCalledTimes(1);
+
+    const accessError = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'No organization access',
+    });
+    access.reject(accessError);
+    granted.reject(new Error('connection read failed'));
+    scopes.reject(new Error('sharing read failed'));
+
+    await expect(pending).rejects.toBe(accessError);
+  });
+
+  it('skips sharing scope reads for tenant-scoped credentials', async () => {
+    const user = await findUserById((await insertTestUser()).id);
+    if (!user) throw new Error('Missing user fixture');
+    const caller = createCaller({
+      user,
+      credential: 'human_bearer',
+      authViaToken: true,
+      headersList: new Headers(),
+      utsPersonalScopeOnly: true,
+    });
+    const scopesBefore = mockLoadClaudeBillingSharingScopes.mock.calls.length;
+
+    await caller.status({});
+
+    expect(mockLoadClaudeBillingSharingScopes).toHaveBeenCalledTimes(scopesBefore);
   });
 });
 

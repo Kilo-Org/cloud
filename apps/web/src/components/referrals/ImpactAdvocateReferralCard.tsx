@@ -10,6 +10,7 @@ import {
   IMPACT_ADVOCATE_TOKEN_MAX_TTL_MS,
   IMPACT_ADVOCATE_TOKEN_QUERY_KEY,
   IMPACT_ADVOCATE_TOKEN_URL,
+  getImpactAdvocateTokenExpiryMs,
   getImpactAdvocateTokenQueryKey,
   getImpactAdvocateTokenStaleTimeMs,
   isImpactAdvocateTokenExpired,
@@ -22,6 +23,11 @@ type WidgetState =
   | { status: 'loading' }
   | { status: 'ready'; token: string; widgetId: string }
   | { status: 'unavailable'; message: string };
+
+type PublishedWidgetToken = {
+  token: string;
+  widgetId: string;
+};
 
 export const IMPACT_ADVOCATE_WIDGET_LOAD_TIMEOUT_MS = 10_000;
 
@@ -116,6 +122,7 @@ export function WidgetContent({ state }: { state: WidgetState }) {
           {createElement(
             'impact-embed',
             {
+              key: state.token,
               widget: state.widgetId,
               className: 'block min-h-52 w-full',
             },
@@ -151,21 +158,55 @@ function AuthenticatedImpactAdvocateWidget({
   // A token can expire while the widget is unmounted yet still sit in the query cache until
   // `gcTime` elapses. Anchor expiry to when the token was cached and never serve expired data.
   const cachedAtMs = tokenQuery.dataUpdatedAt > 0 ? tokenQuery.dataUpdatedAt : Date.now();
-  const tokenExpired = tokenQuery.data
-    ? isImpactAdvocateTokenExpired(tokenQuery.data, Date.now(), cachedAtMs)
-    : false;
-
+  const tokenData = !tokenQuery.isPending && !tokenQuery.isError ? tokenQuery.data : null;
+  const tokenExpiryMs = tokenData ? getImpactAdvocateTokenExpiryMs(tokenData, cachedAtMs) : null;
+  // A token can expire while the widget is mounted without a query update, so schedule a
+  // follow-up render at its expiry. The cached expiry identifies the token whose timer fired.
+  const [expiredTokenExpiryMs, setExpiredTokenExpiryMs] = useState<number | null>(null);
   useEffect(() => {
-    if (tokenQuery.data && !tokenExpired) {
-      window.impactToken = tokenQuery.data.token;
-    } else {
-      delete window.impactToken;
+    if (tokenExpiryMs === null) return;
+    const delayMs = tokenExpiryMs - Date.now();
+    if (delayMs <= 0) return;
+    const timeoutId = window.setTimeout(() => {
+      setExpiredTokenExpiryMs(tokenExpiryMs);
+    }, delayMs);
+    return () => window.clearTimeout(timeoutId);
+  }, [tokenExpiryMs]);
+
+  const tokenExpired =
+    tokenQuery.data && tokenExpiryMs !== null
+      ? tokenExpiryMs === expiredTokenExpiryMs ||
+        isImpactAdvocateTokenExpired(tokenQuery.data, Date.now(), cachedAtMs)
+      : false;
+  const readyToken = tokenData && !tokenExpired ? tokenData : null;
+  const activeToken = readyToken?.token ?? null;
+  const activeWidgetId = readyToken?.widgetId ?? null;
+  const [publishedToken, setPublishedToken] = useState<PublishedWidgetToken | null>(null);
+
+  // Publish the active token before rendering the embed that consumes it. The embed mounts only
+  // after the render triggered by `setPublishedToken`, so window.impactToken already holds the
+  // matching token when <impact-embed> is created. Cleanup only removes a token this effect owns.
+  useEffect(() => {
+    if (activeToken === null || activeWidgetId === null) {
+      setPublishedToken(null);
+      return;
     }
 
+    window.impactToken = activeToken;
+    setPublishedToken({ token: activeToken, widgetId: activeWidgetId });
+
     return () => {
-      delete window.impactToken;
+      if (window.impactToken === activeToken) {
+        delete window.impactToken;
+      }
     };
-  }, [tokenQuery.data, tokenExpired]);
+  }, [activeToken, activeWidgetId]);
+
+  const readyTokenMatchesPublished =
+    readyToken !== null &&
+    publishedToken !== null &&
+    publishedToken.token === readyToken.token &&
+    publishedToken.widgetId === readyToken.widgetId;
 
   const state: WidgetState = tokenQuery.isPending
     ? { status: 'loading' }
@@ -177,9 +218,9 @@ function AuthenticatedImpactAdvocateWidget({
               ? tokenQuery.error.message
               : 'Failed to load referral sharing.',
         }
-      : !tokenQuery.data || tokenExpired
+      : readyToken === null || !readyTokenMatchesPublished
         ? { status: 'loading' }
-        : { status: 'ready', token: tokenQuery.data.token, widgetId: tokenQuery.data.widgetId };
+        : { status: 'ready', token: readyToken.token, widgetId: readyToken.widgetId };
 
   return (
     <div className="w-full">

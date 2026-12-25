@@ -232,6 +232,21 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
     });
   }
 
+  function recordEmbedCreation(dom: TestDom) {
+    const tokensAtCreation: Array<string | undefined> = [];
+    const createElement = dom.document.createElement.bind(dom.document);
+    Object.defineProperty(dom.document, 'createElement', {
+      configurable: true,
+      value: (tagName: string, options?: ElementCreationOptions) => {
+        if (tagName.toLowerCase() === 'impact-embed') {
+          tokensAtCreation.push(window.impactToken);
+        }
+        return createElement(tagName as 'div', options);
+      },
+    });
+    return tokensAtCreation;
+  }
+
   async function settle(predicate: () => boolean, what: string) {
     for (let attempt = 0; attempt < 50; attempt++) {
       if (predicate()) return;
@@ -339,6 +354,82 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
     await settle(() => fetchCount === 2, 'the refreshed token fetch');
   });
 
+  it('installs each token before creating its embed and remounts a matching embed after a refresh', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    installTokenFetch();
+    const tokensAtCreation = recordEmbedCreation(dom);
+
+    await renderWidget();
+    await settle(() => fetchCount === 1, 'the first token fetch');
+    await settle(() => dom!.container.querySelector('impact-embed') !== null, 'the first embed');
+
+    const initialToken = window.impactToken;
+    const initialEmbed = dom.container.querySelector('impact-embed');
+    expect(initialToken).toBeDefined();
+    expect(tokensAtCreation).toEqual([initialToken]);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(
+        TOKEN_TTL_SECONDS * 1000 - IMPACT_ADVOCATE_TOKEN_REFRESH_BUFFER_MS + 1000
+      );
+    });
+    await toggleFocus();
+    await settle(() => fetchCount === 2, 'the refreshed token fetch');
+    await settle(() => tokensAtCreation.length >= 2, 'the refreshed embed');
+
+    expect(tokensAtCreation).toHaveLength(2);
+    expect(tokensAtCreation[0]).toBe(initialToken);
+    expect(tokensAtCreation[1]).toBe(window.impactToken);
+    expect(window.impactToken).not.toBe(initialToken);
+    expect(dom.container.querySelector('impact-embed')).not.toBeNull();
+    expect(dom.container.querySelector('impact-embed')).not.toBe(initialEmbed);
+  });
+
+  it('remounts the embed when the widget changes while keeping the token installed', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    const token = makeJwt(Math.floor((START.getTime() + TOKEN_TTL_SECONDS * 1000) / 1000));
+    const expiresAt = new Date(START.getTime() + TOKEN_TTL_SECONDS * 1000).toISOString();
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      const widgetId = fetchCount === 0 ? 'widget-1' : 'widget-2';
+      fetchCount += 1;
+      return Response.json({
+        token,
+        widgetId,
+        expiresIn: TOKEN_TTL_SECONDS,
+        expiresAt,
+      });
+    });
+    const tokensAtCreation = recordEmbedCreation(dom);
+
+    await renderWidget();
+    await settle(() => fetchCount === 1, 'the first token fetch');
+    await settle(() => dom!.container.querySelector('impact-embed') !== null, 'the first embed');
+    const firstEmbed = dom.container.querySelector('impact-embed');
+    expect(tokensAtCreation).toEqual([token]);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(
+        TOKEN_TTL_SECONDS * 1000 - IMPACT_ADVOCATE_TOKEN_REFRESH_BUFFER_MS + 1000
+      );
+    });
+    await toggleFocus();
+    await settle(() => fetchCount === 2, 'the widget refresh fetch');
+    await settle(() => {
+      const embed = dom!.container.querySelector('impact-embed');
+      return embed !== null && embed !== firstEmbed;
+    }, 'the remounted embed');
+
+    expect(tokensAtCreation).toEqual([token, token]);
+    expect(window.impactToken).toBe(token);
+    expect(dom.container.querySelector('impact-embed')).not.toBe(firstEmbed);
+  });
+
   it('does not serve a cached token that expired while unmounted and refetches first', async () => {
     jest.useFakeTimers({ now: START });
     environmentManager.setIsServer(() => false);
@@ -391,6 +482,98 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
 
     expect(window.impactToken).not.toBe(firstToken);
     expect(dom.container.querySelector('impact-embed')).not.toBeNull();
+  });
+
+  it('clears the installed token and removes the embed when the cached token expires or refresh fails', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    installTokenFetch();
+
+    await renderWidget();
+    await settle(() => fetchCount === 1, 'the token fetch');
+    await settle(() => window.impactToken !== undefined, 'the initial widget token');
+    await settle(() => dom!.container.querySelector('impact-embed') !== null, 'the initial embed');
+
+    let rejectRefresh: ((reason?: unknown) => void) | undefined;
+    fetchMock!.mockImplementation(() => {
+      fetchCount += 1;
+      return new Promise<Response>((_, reject) => {
+        rejectRefresh = reject;
+      });
+    });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(TOKEN_TTL_SECONDS * 1000 + 1000);
+    });
+    await toggleFocus();
+    await settle(
+      () =>
+        fetchCount === 2 &&
+        window.impactToken === undefined &&
+        dom!.container.querySelector('impact-embed') === null &&
+        (dom!.container.textContent?.includes('Loading referral sharing') ?? false),
+      'the pending refresh to clear the token and embed'
+    );
+
+    expect(window.impactToken).toBeUndefined();
+    expect(dom.container.querySelector('impact-embed')).toBeNull();
+    expect(dom.container.textContent).toContain('Loading referral sharing');
+
+    await act(async () => {
+      rejectRefresh?.(new Error('Referral sharing is temporarily unavailable.'));
+      await Promise.resolve();
+    });
+    await settle(
+      () =>
+        dom!.container.textContent?.includes('Referral sharing is temporarily unavailable.') ??
+        false,
+      'the refresh error'
+    );
+
+    expect(window.impactToken).toBeUndefined();
+    expect(dom.container.querySelector('impact-embed')).toBeNull();
+  });
+
+  it('leaves the browser global untouched and renders no embed while the token query is pending', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      fetchCount += 1;
+      return new Promise<Response>(() => {});
+    });
+    const tokensAtCreation = recordEmbedCreation(dom);
+
+    await renderWidget();
+    await settle(() => fetchCount === 1, 'the pending token fetch');
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10);
+    });
+
+    expect(window.impactToken).toBeUndefined();
+    expect(tokensAtCreation).toEqual([]);
+    expect(dom.container.querySelector('impact-embed')).toBeNull();
+    expect(dom.container.textContent).toContain('Loading referral sharing');
+  });
+
+  it('renders the loading state without browser globals during server rendering', () => {
+    environmentManager.setIsServer(() => true);
+    mockUser = USER_A;
+    const serverClient = new QueryClient();
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: serverClient },
+        createElement(ImpactAdvocateReferralWidget)
+      )
+    );
+    serverClient.clear();
+
+    expect(html).toContain('Loading referral sharing');
+    expect(html).not.toContain('impact-embed');
   });
 
   it('never fetches without an authenticated user identity', async () => {
@@ -479,6 +662,25 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
     ).toHaveLength(0);
     expect(window.impactToken).toBeUndefined();
     expect(fetchCount).toBe(1);
+  });
+
+  it('leaves a token installed by another writer when the widget unmounts', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    installTokenFetch();
+
+    await renderWidget();
+    await settle(() => fetchCount === 1, 'the token fetch');
+    await settle(() => window.impactToken !== undefined, 'the widget token');
+    await settle(() => dom!.container.querySelector('impact-embed') !== null, 'the embed');
+
+    window.impactToken = 'external-token';
+    await unmountWidget();
+
+    expect(window.impactToken).toBe('external-token');
+    expect(dom.container.querySelector('impact-embed')).toBeNull();
   });
 });
 

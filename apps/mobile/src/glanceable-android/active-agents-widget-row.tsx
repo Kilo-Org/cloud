@@ -216,5 +216,5 @@ export function row(f: Frame): ReactNode[] {
   if (laid.slack < 0 && blocks.length > 1) {
     laid = layout(blocks.slice(0, 1));
   }
-  return [...header(f), ...laid.nodes];
+  return [...header(f), ...laid.draw()];
 }

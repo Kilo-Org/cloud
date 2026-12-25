@@ -88,7 +88,7 @@ export function locked(
 ) {
   const value = f.copy.status ?? '';
   const lines = spec.wrap || estimateWidth(value, spec.size, true) > f.width - 2 * CARD_PAD ? 2 : 1;
-  const { nodes } = stack({
+  const laid = stack({
     blocks: [
       {
         top: spec.lockY - spec.lockSize / 2 - 2,
@@ -121,7 +121,7 @@ export function locked(
     edges: { top: HEADER_BOTTOM, bottom: f.height - CARD_PAD },
     tailShrink: 10,
   });
-  return [...brand(f), ...nodes];
+  return [...brand(f), ...laid.draw()];
 }
 
 export type Entry = { title: string; sub: string | null; ink: 'warn' | 'info' };
@@ -224,7 +224,7 @@ function smallBody(f: Frame): ReactNode[] {
       design,
       edges,
       tailShrink: 10,
-    }).nodes;
+    }).draw();
   }
   if (phase === 'empty') {
     const value = copy.status ?? '';
@@ -250,7 +250,7 @@ function smallBody(f: Frame): ReactNode[] {
       design,
       edges,
       tailShrink: 4,
-    }).nodes;
+    }).draw();
   }
   const lines = smallLines(f);
   const layout = (count: number) =>
@@ -297,7 +297,7 @@ function smallBody(f: Frame): ReactNode[] {
       edges,
       tailShrink: 12,
     });
-  return layout(fitRows(lines.length, layout)).nodes;
+  return layout(fitRows(lines.length, layout)).draw();
 }
 
 export function small(f: Frame): ReactNode[] {

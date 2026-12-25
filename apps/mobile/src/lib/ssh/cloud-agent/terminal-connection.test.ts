@@ -94,7 +94,7 @@ function createHarness(overrides: { operations?: Partial<TerminalOperations> } =
     refreshTicket: vi.fn<TerminalOperations['refreshTicket']>(() =>
       Promise.resolve({ wsUrl: '/terminal?ptyId=pty_1&ticket=2' })
     ),
-    resize: vi.fn<TerminalOperations['resize']>(),
+    resize: vi.fn<TerminalOperations['resize']>(() => Promise.resolve(true)),
     close: vi.fn<TerminalOperations['close']>(),
     ...overrides.operations,
   };

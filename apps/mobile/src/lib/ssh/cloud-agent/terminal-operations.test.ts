@@ -9,9 +9,11 @@ const mocks = vi.hoisted(() => ({
   personalCreate: vi.fn(),
   personalClose: vi.fn(),
   personalRefresh: vi.fn(),
+  personalResize: vi.fn(),
   organizationCreate: vi.fn(),
   organizationClose: vi.fn(),
   organizationRefresh: vi.fn(),
+  organizationResize: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/uts-api', () => ({ cloudAgentEntryTicket: mocks.cloudAgentEntryTicket }));
@@ -21,12 +23,14 @@ vi.mock('@/lib/trpc', () => ({
       createTerminal: { mutate: mocks.personalCreate },
       closeTerminal: { mutate: mocks.personalClose },
       refreshTerminalTicket: { mutate: mocks.personalRefresh },
+      resizeTerminal: { mutate: mocks.personalResize },
     },
     organizations: {
       cloudAgentNext: {
         createTerminal: { mutate: mocks.organizationCreate },
         closeTerminal: { mutate: mocks.organizationClose },
         refreshTerminalTicket: { mutate: mocks.organizationRefresh },
+        resizeTerminal: { mutate: mocks.organizationResize },
       },
     },
   },
@@ -48,6 +52,8 @@ beforeEach(() => {
   mocks.organizationCreate.mockResolvedValue({ pty, ptyId: pty.id });
   mocks.personalClose.mockResolvedValue({ success: true });
   mocks.organizationClose.mockResolvedValue({ success: true });
+  mocks.personalResize.mockResolvedValue({ success: true });
+  mocks.organizationResize.mockResolvedValue({ success: true });
   mocks.cloudAgentEntryTicket.mockResolvedValue({ ticket: 'ticket-1', expiresAt: 1 });
 });
 
@@ -140,5 +146,42 @@ describe('terminalOperations.refreshTicket', () => {
     );
     expect(mocks.personalRefresh).not.toHaveBeenCalled();
     expect(mocks.organizationRefresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('terminalOperations.resize', () => {
+  it('resolves true when the personal router accepts the geometry', async () => {
+    await expect(
+      terminalOperations({ cloudAgentSessionId }).resize({ ptyId: 'pty_1', cols: 100, rows: 30 })
+    ).resolves.toBe(true);
+
+    expect(mocks.personalResize).toHaveBeenCalledExactlyOnceWith({
+      cloudAgentSessionId,
+      ptyId: 'pty_1',
+      cols: 100,
+      rows: 30,
+    });
+    expect(mocks.organizationResize).not.toHaveBeenCalled();
+  });
+
+  it('resolves false when the organization router refuses the geometry', async () => {
+    mocks.organizationResize.mockRejectedValueOnce(new Error('pty is gone'));
+
+    await expect(
+      terminalOperations({ cloudAgentSessionId, organizationId }).resize({
+        ptyId: 'pty_1',
+        cols: 100,
+        rows: 30,
+      })
+    ).resolves.toBe(false);
+
+    expect(mocks.organizationResize).toHaveBeenCalledExactlyOnceWith({
+      cloudAgentSessionId,
+      organizationId,
+      ptyId: 'pty_1',
+      cols: 100,
+      rows: 30,
+    });
+    expect(mocks.personalResize).not.toHaveBeenCalled();
   });
 });

@@ -10,16 +10,18 @@ type TerminalTarget = Readonly<{
 }>;
 
 /**
- * A resize and a close are fire-and-forget: the socket is the terminal's
- * liveness, a resize the Worker missed is corrected by the next one, and a pty
- * left behind is reaped with its sandbox. A refusal is therefore dropped rather
- * than surfaced, and this is the one place that drops one.
+ * Settles a resize or close without surfacing a refusal: the socket is the
+ * terminal's liveness, a pty left behind is reaped with its sandbox, and a
+ * refused resize is retried on the next geometry or reconnect. Resolves true
+ * when the call was accepted, so a resize is only remembered once confirmed.
  */
-async function settle(request: Promise<unknown>): Promise<void> {
+async function settle(request: Promise<unknown>): Promise<boolean> {
   try {
     await request;
+    return true;
   } catch {
     // Dropped on purpose: see above.
+    return false;
   }
 }
 
@@ -92,7 +94,7 @@ export function terminalOperations({
         organizationId === undefined
           ? personal.resizeTerminal.mutate(input)
           : organization.cloudAgentNext.resizeTerminal.mutate({ ...input, organizationId });
-      void settle(request);
+      return settle(request);
     },
     close: ({ ptyId }) => {
       void settle(closeRequest(ptyId));

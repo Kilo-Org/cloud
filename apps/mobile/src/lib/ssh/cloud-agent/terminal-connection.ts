@@ -5,6 +5,7 @@ import {
   resolveTerminalWsUrl,
   terminalReconnectDelayMs,
 } from './terminal-protocol';
+import { TerminalResize } from './terminal-resize';
 import { openTerminalSocket, type TerminalSocket } from './terminal-socket';
 
 export { type TerminalSocket } from './terminal-socket';
@@ -25,20 +26,14 @@ export type TerminalState =
   | { kind: 'exited' }
   | { kind: 'failed'; reason: TerminalFailureReason };
 
-type TerminalSize = { cols: number; rows: number };
-
-const RESIZE_DEBOUNCE_MS = 150;
-
-const sameSize = (a: TerminalSize | null, b: TerminalSize | null): boolean =>
-  a !== null && b !== null && a.cols === b.cols && a.rows === b.rows;
-
 /** The control-plane calls a terminal is made of, scoped by the caller. */
 export type TerminalOperations = {
   create: (size: { cols?: number; rows?: number }) => Promise<{ ptyId: string; wsUrl: string }>;
   refreshTicket: (input: { ptyId: string }) => Promise<{ wsUrl: string }>;
   /** Read-only access check after repeated pre-open closes; never kills a live pty. */
   verifySession?: () => Promise<void>;
-  resize: (input: { ptyId: string; cols: number; rows: number }) => void;
+  /** Resolves true once the Worker accepted the geometry; a refusal resolves false. */
+  resize: (input: { ptyId: string; cols: number; rows: number }) => Promise<boolean>;
   close: (input: { ptyId: string }) => void;
 };
 
@@ -66,12 +61,10 @@ export type TerminalConnectionOptions = {
 export class TerminalConnection {
   private readonly options: TerminalConnectionOptions;
   private readonly socketFor: (url: string) => TerminalSocket;
+  private readonly resize: TerminalResize;
 
   private socket: TerminalSocket | null = null;
   private ptyId: string | null = null;
-  private size: TerminalSize | null = null;
-  private appliedSize: TerminalSize | null = null;
-  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
   private consecutiveHandshakeCloses = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -81,6 +74,13 @@ export class TerminalConnection {
   constructor(options: TerminalConnectionOptions) {
     this.options = options;
     this.socketFor = options.socketFor ?? openTerminalSocket;
+    this.resize = new TerminalResize(
+      input => options.operations.resize(input),
+      () => ({
+        ptyId: this.ptyId,
+        socketOpen: this.socketOpen,
+      })
+    );
   }
 
   start(): void {
@@ -111,18 +111,7 @@ export class TerminalConnection {
 
   /** The view reported a new geometry; a pty that exists follows it. */
   setSize(cols: number, rows: number): void {
-    if (this.size?.cols === cols && this.size.rows === rows) {
-      return;
-    }
-    this.size = { cols, rows };
-    if (!this.socketOpen || this.ptyId === null || sameSize(this.appliedSize, this.size)) {
-      this.clearResize();
-      return;
-    }
-    this.clearResize();
-    this.resizeTimer = setTimeout(() => {
-      this.flushResize();
-    }, RESIZE_DEBOUNCE_MS);
+    this.resize.setSize(cols, rows);
   }
 
   stop(): void {
@@ -178,7 +167,7 @@ export class TerminalConnection {
 
   private async createAndConnect(): Promise<void> {
     this.publish({ kind: 'connecting' });
-    const createSize = this.size;
+    const createSize = this.resize.size;
     try {
       const result = await this.options.operations.create({ ...createSize });
       if (this.stoppedBy !== null) {
@@ -186,7 +175,7 @@ export class TerminalConnection {
         return;
       }
       this.ptyId = result.ptyId;
-      this.appliedSize = createSize;
+      this.resize.created(createSize);
       this.connectSocket(result.wsUrl);
     } catch (error) {
       this.applyFailure(error);
@@ -200,7 +189,7 @@ export class TerminalConnection {
     }
 
     this.socketOpen = false;
-    this.clearResize();
+    this.resize.cancelPending();
     const socket = this.socketFor(url);
     this.socket = socket;
 
@@ -212,7 +201,7 @@ export class TerminalConnection {
       this.attempt = 0;
       this.consecutiveHandshakeCloses = 0;
       this.publish({ kind: 'connected' });
-      this.flushResize();
+      this.resize.socketOpened();
     });
 
     socket.onMessage(frame => {
@@ -237,7 +226,7 @@ export class TerminalConnection {
       const wasOpen = this.socketOpen;
       this.socket = null;
       this.socketOpen = false;
-      this.clearResize();
+      this.resize.cancelPending();
       if (this.stoppedBy !== null) {
         return;
       }
@@ -308,31 +297,16 @@ export class TerminalConnection {
     this.attempt = 0;
     this.consecutiveHandshakeCloses = 0;
     this.ptyId = null;
-    this.appliedSize = null;
+    this.resize.reset();
     this.closeSocket('Terminal sleeping');
     this.publish({ kind: 'stopped' });
-  }
-
-  private flushResize(): void {
-    this.clearResize();
-    const { ptyId, size } = this;
-    if (!this.socketOpen || ptyId === null || size === null || sameSize(this.appliedSize, size)) {
-      return;
-    }
-    this.options.operations.resize({ ptyId, cols: size.cols, rows: size.rows });
-    this.appliedSize = size;
-  }
-
-  private clearResize(): void {
-    clearTimeout(this.resizeTimer ?? undefined);
-    this.resizeTimer = null;
   }
 
   private closeSocket(reason: string): void {
     const socket = this.socket;
     this.socket = null;
     this.socketOpen = false;
-    this.clearResize();
+    this.resize.cancelPending();
     socket?.close(1000, reason);
   }
 
@@ -348,8 +322,7 @@ export class TerminalConnection {
       this.options.operations.close({ ptyId: this.ptyId });
     }
     this.ptyId = null;
-    this.appliedSize = null;
-    this.clearResize();
+    this.resize.reset();
     this.consecutiveHandshakeCloses = 0;
   }
 

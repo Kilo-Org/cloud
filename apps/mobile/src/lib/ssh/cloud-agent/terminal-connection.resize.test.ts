@@ -49,7 +49,7 @@ function createHarness(overrides: Partial<TerminalOperations> = {}) {
     refreshTicket: vi.fn<TerminalOperations['refreshTicket']>(() =>
       Promise.resolve({ wsUrl: '/terminal?ptyId=pty_1&refreshed=1' })
     ),
-    resize: vi.fn<TerminalOperations['resize']>(),
+    resize: vi.fn<TerminalOperations['resize']>(() => Promise.resolve(true)),
     close: vi.fn<TerminalOperations['close']>(),
     ...overrides,
   };
@@ -204,17 +204,17 @@ describe('TerminalConnection resize deduplication and coalescing', () => {
   it('creates a new pty after sleep with the latest geometry and skips a redundant resize', async () => {
     const create = vi
       .fn<TerminalOperations['create']>()
-      .mockRejectedValueOnce({
-        data: {
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'The sandbox is sleeping. Send a message to resume.',
-        },
-      })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('The sandbox is sleeping. Send a message to resume.'), {
+          data: { code: 'SERVICE_UNAVAILABLE' },
+        })
+      )
       .mockResolvedValue({ ptyId: 'pty_2', wsUrl: '/terminal?ptyId=pty_2' });
     const harness = createHarness({ create });
     harness.connection.setSize(80, 24);
     harness.connection.start();
     await flush();
+    expect(harness.states.at(-1)).toEqual({ kind: 'stopped' });
     harness.connection.setSize(120, 40);
 
     harness.connection.retry();
@@ -223,6 +223,53 @@ describe('TerminalConnection resize deduplication and coalescing', () => {
     expect(harness.operations.create).toHaveBeenLastCalledWith({ cols: 120, rows: 40 });
     harness.sockets.at(-1)?.open();
     expect(harness.operations.resize).not.toHaveBeenCalled();
+  });
+
+  it('does not remember a refused resize and flushes geometry again on reconnect', async () => {
+    const resize = vi
+      .fn<TerminalOperations['resize']>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    const harness = createHarness({ resize });
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+
+    harness.connection.setSize(100, 30);
+    await vi.advanceTimersByTimeAsync(150);
+    await flush();
+    expect(resize).toHaveBeenCalledExactlyOnceWith({ ptyId: 'pty_1', cols: 100, rows: 30 });
+
+    harness.sockets.at(-1)?.end(1006, '');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    harness.sockets.at(-1)?.open();
+    await flush();
+
+    expect(resize).toHaveBeenCalledTimes(2);
+    expect(resize).toHaveBeenLastCalledWith({ ptyId: 'pty_1', cols: 100, rows: 30 });
+  });
+
+  it('retries a refused resize when the view reports the same geometry again', async () => {
+    const resize = vi
+      .fn<TerminalOperations['resize']>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    const harness = createHarness({ resize });
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+
+    harness.connection.setSize(100, 30);
+    await vi.advanceTimersByTimeAsync(150);
+    await flush();
+    harness.connection.setSize(100, 30);
+    await vi.advanceTimersByTimeAsync(150);
+    await flush();
+
+    expect(resize).toHaveBeenCalledTimes(2);
+    expect(resize).toHaveBeenLastCalledWith({ ptyId: 'pty_1', cols: 100, rows: 30 });
   });
 
   it('cancels a pending resize when the socket closes', async () => {

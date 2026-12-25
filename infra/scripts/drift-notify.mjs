@@ -23,7 +23,7 @@ function webhookUrl(raw, test) {
     if (url.username || url.password || (!test && url.port)) return null;
     if (test) return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
     if (url.protocol !== 'https:') return null;
-    if (!url.hostname.toLowerCase().endsWith('hooks.slack.com')) return null;
+    if (url.hostname !== 'hooks.slack.com') return null;
     if (!url.pathname.startsWith('/services/')) return null;
     return url.href;
   } catch {

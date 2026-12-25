@@ -137,6 +137,46 @@ test('CLI create-only mode prints the sorted creates with their request names', 
   }
 });
 
+test('CLI create-only output excludes provider values', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-create-values-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    writeFileSync(join(root, 'resources.auto.tfvars.json'), '{"queues":{"my-queue":{}}}');
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        resource_changes: [
+          selfServe(
+            'cloudflare_queue',
+            ['create'],
+            {
+              after: {
+                id: 'provider-value-id',
+                queue_name: 'my-queue',
+                settings: { message_retention_period: 345600 },
+              },
+            },
+            'my-queue'
+          ),
+        ],
+      })
+    );
+    const result = spawnSync(
+      process.execPath,
+      [script, planPath, '--root', root, '--create-only'],
+      { encoding: 'utf8' }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'create cloudflare_queue.self_serve["my-queue"]\n');
+    for (const value of ['provider-value-id', '345600']) {
+      assert.ok(!(result.stdout + result.stderr).includes(value), `output holds ${value}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('fails closed on malformed plan objects', () => {
   assert.equal(checkPlanNoDestroy(null).ok, false);
   assert.equal(checkPlanNoDestroy([]).ok, false);

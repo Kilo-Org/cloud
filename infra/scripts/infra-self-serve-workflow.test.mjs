@@ -66,7 +66,14 @@ function runJobs(planned, { atCreate = planned, beforeApply = () => {} } = {}) {
         resource_changes: changes.map(([name, actions]) => ({
           address: `cloudflare_queue.${name}`,
           type: 'cloudflare_queue',
-          change: { actions },
+          change: {
+            actions,
+            after: {
+              id: 'provider-value-id',
+              queue_name: name,
+              settings: { message_retention_period: 345600 },
+            },
+          },
         })),
       })
     );
@@ -98,13 +105,25 @@ function runJobs(planned, { atCreate = planned, beforeApply = () => {} } = {}) {
 }
 
 test('the summary shows the list, and only the apply sees the token', () => {
-  const { summary, approved, applied, log } = runJobs(create('b', 'a'));
+  const { plan, summary, approved, applied, log } = runJobs(create('b', 'a'));
   assert.equal(
     summary,
     '### Self-serve requests\n\n    create cloudflare_queue.a\n    create cloudflare_queue.b\n'
   );
   assert.equal(approved.status, 0, approved.stdout + approved.stderr);
   assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+  const output = [
+    plan.stdout,
+    plan.stderr,
+    summary,
+    approved.stdout,
+    approved.stderr,
+    applied.stdout,
+    applied.stderr,
+  ].join('\n');
+  for (const value of ['provider-value-id', '345600']) {
+    assert.ok(!output.includes(value), `the run output holds provider value ${value}`);
+  }
   const lines = log.trim().split('\n');
   assert.deepEqual(
     lines.map(line => line.split(' ')[0]),
@@ -181,6 +200,16 @@ test('the plan job has only the read-only account, no lock and no Cloudflare tok
   assert.match(PLAN_JOB, /service_account: opentofu-drift@/);
   assert.match(PLAN_JOB, /TF_CLI_ARGS_plan: '-refresh=false -lock=false'/);
   assert.doesNotMatch(PLAN_JOB, /opentofu-cloud-iac@|sts-deploy-token|CLOUDFLARE_API_TOKEN/);
+});
+
+test('the create job signs in with the writing account in its approval environment', () => {
+  assert.match(CREATE_JOB, /^ {4}environment: production-infra-apply$/m);
+  assert.match(CREATE_JOB, /providers\/github-actions$/m);
+  assert.match(
+    CREATE_JOB,
+    /service_account: opentofu-cloud-iac@kilocode\.iam\.gserviceaccount\.com/
+  );
+  assert.doesNotMatch(CREATE_JOB, /opentofu-drift@|providers\/github-actions-drift/);
 });
 
 test('the pull request workflow cannot request a token', () => {

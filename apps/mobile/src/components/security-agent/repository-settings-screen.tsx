@@ -47,6 +47,7 @@ import {
   useSecurityAgentConfig,
   useSecurityAgentRepositories,
 } from '@/lib/hooks/use-security-agent';
+import { useOrphanedRepositories } from '@/lib/hooks/use-security-orphaned-findings';
 import { type FlattenedSecurityAgentConfig, type SecurityAgentConfig } from '@/lib/security-agent';
 
 type RepositorySelectionMode = SecurityAgentConfig['repositorySelectionMode'];
@@ -91,6 +92,10 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   const settingsRecovery = useRetrySecurityAgentSettings(scope);
   const config = useSecurityAgentConfig(scope);
   const repositories = useSecurityAgentRepositories(scope);
+  // Independent of the config read: starting it here rather than inside the
+  // card below lets it run in parallel with config and repositories instead of
+  // waiting for the config gate to open.
+  const orphanedRepositories = useOrphanedRepositories(scope);
   // Both reads can be paused by the online manager, and a refetch on a read
   // with no data reuses the paused promise. The deliberate attempts reach the
   // server, so the paused branches below use them and not `refetch()`.
@@ -311,7 +316,11 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
           {t('securityAgent.sla.permissionNote')}
         </Text>
       )}
-      <OrphanedFindingsCard scope={scope} canManage={canManageOrphanedFindings} />
+      <OrphanedFindingsCard
+        scope={scope}
+        canManage={canManageOrphanedFindings}
+        orphanedRepositories={orphanedRepositories.data}
+      />
       <RadioGroup label={t('common.repositories')}>
         <RowGroup>
           {(['all', 'selected'] as const).map(option => (

@@ -47,13 +47,12 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
 }));
 
+const ORPHANED_REPOSITORIES = [
+  { repoFullName: 'acme/one', findingCount: 3 },
+  { repoFullName: 'acme/two', findingCount: 5 },
+];
+
 vi.mock('@/lib/hooks/use-security-orphaned-findings', () => ({
-  useOrphanedRepositories: () => ({
-    data: [
-      { repoFullName: 'acme/one', findingCount: 3 },
-      { repoFullName: 'acme/two', findingCount: 5 },
-    ],
-  }),
   useDeleteFindingsByRepository: () => ({
     mutateAsync: (repoFullName: string) =>
       new Promise((resolve, reject) => {
@@ -137,7 +136,11 @@ beforeEach(() => {
 describe('OrphanedFindingsCard delete phase', () => {
   it('a failed delete for one repository does not leave another dimmed', async () => {
     const mounted = await renderWithProviders(
-      createElement(OrphanedFindingsCard, { scope: 'org-1', canManage: true })
+      createElement(OrphanedFindingsCard, {
+        scope: 'org-1',
+        canManage: true,
+        orphanedRepositories: ORPHANED_REPOSITORIES,
+      })
     );
     const renderer = mounted.renderer;
 
@@ -169,7 +172,11 @@ describe('OrphanedFindingsCard delete phase', () => {
 
   it('a failed delete leaves nothing admitted for that repository', async () => {
     const mounted = await renderWithProviders(
-      createElement(OrphanedFindingsCard, { scope: 'org-1', canManage: true })
+      createElement(OrphanedFindingsCard, {
+        scope: 'org-1',
+        canManage: true,
+        orphanedRepositories: ORPHANED_REPOSITORIES,
+      })
     );
     const renderer = mounted.renderer;
 
@@ -187,5 +194,27 @@ describe('OrphanedFindingsCard delete phase', () => {
     expect(disabledStates(renderer)).toEqual([false, false]);
 
     renderer.unmount();
+  });
+
+  it('renders nothing when the orphaned repositories are absent or empty', async () => {
+    const absent = await renderWithProviders(
+      createElement(OrphanedFindingsCard, {
+        scope: 'org-1',
+        canManage: true,
+        orphanedRepositories: undefined,
+      })
+    );
+    expect(absent.renderer.toJSON()).toBeNull();
+    absent.renderer.unmount();
+
+    const empty = await renderWithProviders(
+      createElement(OrphanedFindingsCard, {
+        scope: 'org-1',
+        canManage: true,
+        orphanedRepositories: [],
+      })
+    );
+    expect(empty.renderer.toJSON()).toBeNull();
+    empty.renderer.unmount();
   });
 });

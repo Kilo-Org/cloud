@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- mounted suite pins the subagent card's translation gate and its live-status derivation through the real SDK store */
-import { createElement } from 'react';
-import { createStore } from 'jotai';
+import { createElement, Profiler } from 'react';
+import { createStore, Provider as JotaiProvider } from 'jotai';
 import {
   createSessionManager,
   createUserWebConnection,
@@ -19,10 +19,18 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import {
+  resetToolSummaryTranslationRuntimeForTests,
+  setConfig,
+} from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 
-import { ChildSessionMessage, ChildSessionSection } from './child-session-section';
+import {
+  ChildSessionMessage,
+  ChildSessionSection,
+  LiveChildSessionSection,
+} from './child-session-section';
 import { assistantMessage } from './message-bubble-test-utils';
+import { SessionManagerContext } from './session-manager-context';
 
 const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
@@ -327,6 +335,155 @@ function storedTaskPart(storage: JotaiSessionStorage): ToolPart {
   return part;
 }
 
+function taskPartForSession(partId: string, sessionId: KiloSessionId): ToolPart {
+  return {
+    id: partId,
+    sessionID: ROOT_SESSION,
+    messageID: ROOT_MESSAGE_ID,
+    type: 'tool',
+    tool: 'task',
+    callID: `call-${partId}`,
+    state: {
+      status: 'running',
+      input: taskInput(),
+      title: 'Read memory bank files',
+      metadata: { sessionId },
+      time: { start: 1 },
+    },
+  };
+}
+
+function observablePart(part: ToolPart): {
+  part: ToolPart;
+  reads: () => number;
+  reset: () => void;
+} {
+  let reads = 0;
+  const observed: ToolPart = {
+    ...part,
+    get tool() {
+      reads += 1;
+      return 'task';
+    },
+  };
+  return {
+    part: observed,
+    reads: () => reads,
+    reset: () => {
+      reads = 0;
+    },
+  };
+}
+
+type ChildMessageFixture = {
+  storage: JotaiSessionStorage;
+  sessionId: KiloSessionId;
+  messageId: string;
+  text: string;
+  eventTime: number;
+};
+
+function seedChildMessage({
+  storage,
+  sessionId,
+  messageId,
+  text,
+  eventTime,
+}: ChildMessageFixture): void {
+  const rootInfo = rootAssistantMessage().info;
+  if (rootInfo.role !== 'assistant') {
+    throw new Error('expected root assistant message');
+  }
+  storage.upsertMessage({
+    ...rootInfo,
+    id: messageId,
+    sessionID: sessionId,
+    parentID: ROOT_MESSAGE_ID,
+  });
+  storage.upsertPart(
+    messageId,
+    {
+      id: `text-${messageId}`,
+      sessionID: sessionId,
+      messageID: messageId,
+      type: 'text',
+      text,
+    },
+    eventTime
+  );
+}
+
+function updateChildMessageText({
+  storage,
+  sessionId,
+  messageId,
+  text,
+  eventTime,
+}: ChildMessageFixture): void {
+  storage.upsertPart(
+    messageId,
+    {
+      id: `text-${messageId}`,
+      sessionID: sessionId,
+      messageID: messageId,
+      type: 'text',
+      text,
+    },
+    eventTime
+  );
+}
+
+async function renderLiveCards(
+  manager: SessionManager,
+  store: ReturnType<typeof createStore>,
+  cards: {
+    id: string;
+    part: ToolPart;
+    getChildMessages: (id: string) => StoredMessage[];
+    onRender?: () => void;
+  }[]
+): Promise<TestRenderer.ReactTestRenderer> {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    await Promise.resolve();
+    ref.current = TestRenderer.create(
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(
+          SessionManagerContext.Provider,
+          { value: manager },
+          createElement(
+            'View',
+            null,
+            cards.map(card =>
+              createElement(
+                Profiler,
+                {
+                  key: card.id,
+                  id: card.id,
+                  onRender: () => card.onRender?.(),
+                },
+                createElement(LiveChildSessionSection, {
+                  part: card.part,
+                  getChildMessages: card.getChildMessages,
+                  onOpenChildSession: vi.fn<(sessionId: string, title: string) => void>(),
+                })
+              )
+            )
+          )
+        )
+      )
+    );
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  mountedCards.push(renderer);
+  return renderer;
+}
+
 function childPage(part: ToolPart): SessionSnapshotPageOutcome {
   return {
     kind: 'success',
@@ -378,7 +535,11 @@ function statusBadge(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTe
  */
 async function createTaskManager(
   fetchChildPage: NonNullable<SessionManagerConfig['fetchSnapshotPage']>
-): Promise<{ manager: SessionManager; storage: JotaiSessionStorage }> {
+): Promise<{
+  manager: SessionManager;
+  storage: JotaiSessionStorage;
+  store: ReturnType<typeof createStore>;
+}> {
   const store = createStore();
   const userWebConnection = createUserWebConnection({ websocketUrl: '', getAuthToken: () => '' });
   vi.spyOn(userWebConnection, 'subscribeToCliSession').mockReturnValue(vi.fn<() => void>());
@@ -433,8 +594,16 @@ async function createTaskManager(
   if (created?.type !== 'return') {
     throw new Error('manager storage was not created');
   }
-  return { manager, storage: created.value };
+  return { manager, storage: created.value, store };
 }
+
+beforeEach(() => {
+  // Translation is opt-in per test. Resetting before each case keeps one
+  // suite's enabled config, queued flush, and mock resolution from leaking
+  // into the cards mounted here.
+  resetToolSummaryTranslationRuntimeForTests();
+  requestMock.mockReset();
+});
 
 afterEach(async () => {
   await act(async () => {
@@ -445,6 +614,249 @@ afterEach(async () => {
     for (const manager of managers.splice(0)) {
       manager.destroy();
     }
+  });
+  resetToolSummaryTranslationRuntimeForTests();
+  requestMock.mockReset();
+});
+
+describe('LiveChildSessionSection child session scoping', () => {
+  it('re-renders only the card whose child session streamed', async () => {
+    const childA = 'ses-child-a' as KiloSessionId;
+    const childB = 'ses-child-b' as KiloSessionId;
+    const { manager, storage, store } = await createTaskManager(
+      vi.fn<NonNullable<SessionManagerConfig['fetchSnapshotPage']>>()
+    );
+    seedChildMessage({
+      storage,
+      sessionId: childA,
+      messageId: 'msg-child-a',
+      text: 'child a',
+      eventTime: 200,
+    });
+    seedChildMessage({
+      storage,
+      sessionId: childB,
+      messageId: 'msg-child-b',
+      text: 'child b',
+      eventTime: 200,
+    });
+    storage.upsertMessage(rootAssistantMessage().info);
+    const cardA = observablePart(taskPartForSession('prt-task-a', childA));
+    const cardB = observablePart(taskPartForSession('prt-task-b', childB));
+    storage.upsertPart(ROOT_MESSAGE_ID, cardA.part, 100);
+    storage.upsertPart(ROOT_MESSAGE_ID, cardB.part, 100);
+    const getChildMessages = (sessionId: string) =>
+      store.get(manager.atoms.childMessages)(sessionId);
+    const renders = { a: 0, b: 0 };
+
+    await renderLiveCards(manager, store, [
+      {
+        id: cardA.part.id,
+        part: cardA.part,
+        getChildMessages,
+        onRender: () => {
+          renders.a += 1;
+        },
+      },
+      {
+        id: cardB.part.id,
+        part: cardB.part,
+        getChildMessages,
+        onRender: () => {
+          renders.b += 1;
+        },
+      },
+    ]);
+    cardA.reset();
+    cardB.reset();
+    renders.a = 0;
+    renders.b = 0;
+
+    await act(async () => {
+      updateChildMessageText({
+        storage,
+        sessionId: childB,
+        messageId: 'msg-child-b',
+        text: 'child b update',
+        eventTime: 300,
+      });
+      await Promise.resolve();
+    });
+
+    expect(cardA.reads()).toBe(0);
+    expect(cardB.reads()).toBeGreaterThan(0);
+    expect(renders.a).toBe(0);
+    expect(renders.b).toBeGreaterThan(0);
+
+    cardA.reset();
+    cardB.reset();
+    renders.a = 0;
+    renders.b = 0;
+    await act(async () => {
+      updateChildMessageText({
+        storage,
+        sessionId: childA,
+        messageId: 'msg-child-a',
+        text: 'child a update',
+        eventTime: 400,
+      });
+      await Promise.resolve();
+    });
+
+    expect(cardA.reads()).toBeGreaterThan(0);
+    expect(cardB.reads()).toBe(0);
+    expect(renders.a).toBeGreaterThan(0);
+    expect(renders.b).toBe(0);
+  });
+
+  it('applies a child message projection change without a store update', async () => {
+    const { manager, storage, store } = await createTaskManager(
+      vi.fn<NonNullable<SessionManagerConfig['fetchSnapshotPage']>>()
+    );
+    seedChildMessage({
+      storage,
+      sessionId: CHILD_SESSION,
+      messageId: 'msg-child',
+      text: 'child text',
+      eventTime: 200,
+    });
+    const part = taskPartForSession('prt-task-projection', CHILD_SESSION);
+    const projection = {
+      current: store.get(manager.atoms.childMessages)(CHILD_SESSION),
+    };
+    // One accessor identity whose returned projection changes without a store
+    // publish exercises the projection-refresh contract directly.
+    const getChildMessages = vi.fn(() => projection.current);
+    const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
+    const renderWithProjection = () =>
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(
+          SessionManagerContext.Provider,
+          { value: manager },
+          createElement(LiveChildSessionSection, {
+            part,
+            getChildMessages,
+            onOpenChildSession,
+          })
+        )
+      );
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(renderWithProjection());
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mountedCards.push(renderer);
+
+    expect(textValues(renderer.root)).toContain(i18n.t('agentChat.computeStatus.writingResponse'));
+
+    projection.current = [];
+    await act(() => {
+      renderer.update(renderWithProjection());
+    });
+
+    expect(textValues(renderer.root)).toContain(i18n.t('agentChat.partDetail.thinking'));
+    expect(textValues(renderer.root)).not.toContain(
+      i18n.t('agentChat.computeStatus.writingResponse')
+    );
+  });
+
+  it('refreshes a nested task card when its grandchild session streams', async () => {
+    const { manager, storage, store } = await createTaskManager(
+      vi.fn<NonNullable<SessionManagerConfig['fetchSnapshotPage']>>()
+    );
+    const parentMessage: StoredMessage = {
+      ...rootAssistantMessage(),
+      parts: [taskPartForSession('prt-task-nested', CHILD_SESSION)],
+    };
+    const getChildMessages = vi.fn((sessionId: string) =>
+      store.get(manager.atoms.childMessages)(sessionId)
+    );
+    const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
+    const renderMessage = () =>
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(
+          SessionManagerContext.Provider,
+          { value: manager },
+          createElement(ChildSessionMessage, {
+            message: parentMessage,
+            depth: 0,
+            getChildMessages,
+            renderPart: () => null,
+            onOpenChildSession,
+          })
+        )
+      );
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(renderMessage());
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mountedCards.push(renderer);
+
+    expect(textValues(renderer.root)).toContain(i18n.t('agentChat.partDetail.thinking'));
+
+    await act(async () => {
+      seedChildMessage({
+        storage,
+        sessionId: CHILD_SESSION,
+        messageId: 'msg-grandchild',
+        text: 'grandchild streaming',
+        eventTime: 200,
+      });
+      await Promise.resolve();
+    });
+
+    expect(textValues(renderer.root)).toContain(i18n.t('agentChat.computeStatus.writingResponse'));
+    expect(textValues(renderer.root)).not.toContain(i18n.t('agentChat.partDetail.thinking'));
+  });
+
+  it('does not subscribe a task card without a child session id', async () => {
+    const childB = 'ses-child-b' as KiloSessionId;
+    const { manager, storage, store } = await createTaskManager(
+      vi.fn<NonNullable<SessionManagerConfig['fetchSnapshotPage']>>()
+    );
+    seedChildMessage({
+      storage,
+      sessionId: childB,
+      messageId: 'msg-child-b',
+      text: 'child b',
+      eventTime: 200,
+    });
+    const pending = observablePart(taskPart('pending'));
+    const getChildMessages = vi.fn((sessionId: string) =>
+      store.get(manager.atoms.childMessages)(sessionId)
+    );
+
+    await renderLiveCards(manager, store, [
+      { id: pending.part.id, part: pending.part, getChildMessages },
+    ]);
+    pending.reset();
+
+    await act(async () => {
+      updateChildMessageText({
+        storage,
+        sessionId: childB,
+        messageId: 'msg-child-b',
+        text: 'child b update',
+        eventTime: 300,
+      });
+      await Promise.resolve();
+    });
+
+    expect(pending.reads()).toBe(0);
+    expect(getChildMessages).not.toHaveBeenCalled();
   });
 });
 

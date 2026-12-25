@@ -16,7 +16,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-import { ChildSessionMessage, ChildSessionSection } from './child-session-section';
+import {
+  ChildSessionMessage,
+  ChildSessionSection,
+  LiveChildSessionSection,
+} from './child-session-section';
 import { ChildSessionModelLabel } from './child-session-model-label';
 import { MessageErrorBoundary } from './message-error-boundary';
 
@@ -60,8 +64,6 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('./message-error-boundary', () => ({
   MessageErrorBoundary: ({ children }: { children?: unknown }) => children,
 }));
-// Two cases below invoke `ChildSessionSection` directly (outside React); stub the
-// translation hook so the direct call does not trip the rules of hooks.
 vi.mock('@/lib/tool-summary-translation/use-translated-tool-summary', () => ({
   useTranslatedToolSummary: (text: string) => text,
 }));
@@ -156,9 +158,8 @@ const textChildren = (el: React.ReactElement): unknown =>
   (el.props as { children?: unknown }).children;
 
 describe('ChildSessionMessage routing seam', () => {
-  it('renders a task part directly through ChildSessionSection, never through renderPart', () => {
-    const childMessages = [makeMessage([makeTextPart('child text')])];
-    const getChildMessages = vi.fn((id: string) => (id === 'child-1' ? childMessages : []));
+  it('routes a task part through a live child session section, never through renderPart', () => {
+    const getChildMessages = vi.fn<() => StoredMessage[]>(() => []);
     const renderPart = vi.fn();
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
 
@@ -171,17 +172,16 @@ describe('ChildSessionMessage routing seam', () => {
       onOpenChildSession,
     });
 
-    expect(getChildMessages).toHaveBeenCalledWith('child-1');
     expect(renderPart).not.toHaveBeenCalled();
-    const sections = findByType(root, ChildSessionSection);
+    const sections = findByType(root, LiveChildSessionSection);
     expect(sections).toHaveLength(1);
     const section = sections[0];
     if (!section) {
-      throw new Error('expected ChildSessionSection');
+      throw new Error('expected LiveChildSessionSection');
     }
     expect(section.props).toMatchObject({
       part: expect.objectContaining({ id: 'task-1', tool: 'task' }),
-      childMessages,
+      getChildMessages,
       onOpenChildSession,
     });
   });
@@ -208,7 +208,7 @@ describe('ChildSessionMessage routing seam', () => {
     expect(findByType(root, MessageErrorBoundary)).toHaveLength(1);
   });
 
-  it('mixes direct child-session rendering with renderPart for sibling parts', () => {
+  it('mixes live child-session rendering with renderPart for sibling parts', () => {
     const getChildMessages = vi.fn<() => StoredMessage[]>(() => []);
     const renderPart = vi.fn(() => null);
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
@@ -222,7 +222,7 @@ describe('ChildSessionMessage routing seam', () => {
       onOpenChildSession,
     });
 
-    expect(findByType(root, ChildSessionSection)).toHaveLength(1);
+    expect(findByType(root, LiveChildSessionSection)).toHaveLength(1);
     expect(renderPart).toHaveBeenCalledTimes(1);
     expect(renderPart).toHaveBeenCalledWith(
       expect.objectContaining({ part: expect.objectContaining({ id: 't1', type: 'text' }) })
@@ -323,47 +323,51 @@ describe('ChildSessionMessage completion', () => {
 });
 
 describe('ChildSessionSection model label', () => {
-  it('renders the model label when child messages carry model data', () => {
+  it('renders the model label when child messages carry model data', async () => {
     const childMessages = [makeMessage([makeTextPart('child text')])];
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
     const part = makeToolPart('task', taskCompletedState);
-
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ChildSessionSection({
-      part,
-      childMessages,
-      modelOptions: [modelOption],
-      onOpenChildSession,
-    });
-
-    const labels = findByType(root, ChildSessionModelLabel);
-    expect(labels).toHaveLength(1);
-    expect(labels[0]?.props).toMatchObject({ modelLabel: 'Test Model' });
-  });
-
-  it('hides the model label when child messages are empty and still renders the card', () => {
-    const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
-    const part = makeToolPart('task', taskCompletedState);
-
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ChildSessionSection({
-      part,
-      childMessages: [],
-      modelOptions: [modelOption],
-      onOpenChildSession,
-    });
-
-    expect(findByType(root, ChildSessionModelLabel)).toHaveLength(0);
-    const taskNameTexts = findAll(
-      root,
-      el => el.type === Text && textChildren(el) === 'child task'
+    const { renderer, unmount } = await renderWithProviders(
+      React.createElement(ChildSessionSection, {
+        part,
+        childMessages,
+        modelOptions: [modelOption],
+        onOpenChildSession,
+      })
     );
-    expect(taskNameTexts).toHaveLength(1);
+    try {
+      const labels = renderer.root.findAllByType(ChildSessionModelLabel);
+      expect(labels).toHaveLength(1);
+      expect(labels[0]?.props).toMatchObject({ modelLabel: 'Test Model' });
+    } finally {
+      unmount();
+    }
   });
 
-  it('passes modelOptions through to the nested ChildSessionSection', () => {
-    const childMessages = [makeMessage([makeTextPart('child text')])];
-    const getChildMessages = vi.fn((id: string) => (id === 'child-1' ? childMessages : []));
+  it('hides the model label when child messages are empty and still renders the card', async () => {
+    const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
+    const part = makeToolPart('task', taskCompletedState);
+    const { renderer, unmount } = await renderWithProviders(
+      React.createElement(ChildSessionSection, {
+        part,
+        childMessages: [],
+        modelOptions: [modelOption],
+        onOpenChildSession,
+      })
+    );
+    try {
+      expect(renderer.root.findAllByType(ChildSessionModelLabel)).toHaveLength(0);
+      const taskNameTexts = renderer.root
+        .findAllByType(Text)
+        .filter(el => el.props.children === 'child task');
+      expect(taskNameTexts).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('passes modelOptions through to the nested LiveChildSessionSection', () => {
+    const getChildMessages = vi.fn<() => StoredMessage[]>(() => []);
     const renderPart = vi.fn();
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
 
@@ -377,12 +381,15 @@ describe('ChildSessionSection model label', () => {
       modelOptions: [modelOption],
     });
 
-    const sections = findByType(root, ChildSessionSection);
+    const sections = findByType(root, LiveChildSessionSection);
     expect(sections).toHaveLength(1);
     const section = sections[0];
     if (!section) {
-      throw new Error('expected ChildSessionSection');
+      throw new Error('expected LiveChildSessionSection');
     }
-    expect(section.props).toMatchObject({ modelOptions: [modelOption] });
+    expect(section.props).toMatchObject({
+      getChildMessages,
+      modelOptions: [modelOption],
+    });
   });
 });

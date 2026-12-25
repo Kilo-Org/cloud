@@ -7,10 +7,25 @@ type BreakdownQueryInput = Record<string, unknown>;
 type QueryOptionsCall = {
   enabled?: boolean;
   input?: BreakdownQueryInput;
+  retry?: unknown;
+  staleTime?: number;
 };
 
 const mockQueryOptionsCalls: QueryOptionsCall[] = [];
-let mockBreakdownData: { breakdown?: { key: string }[] } | undefined;
+const mockResolveOrgUsers = jest.fn(
+  (
+    _organizationIds: string[],
+    _userIds: string[] | undefined,
+    _options?: { enabled?: boolean }
+  ): {
+    data?: { users: { id: string; name: string | null; email: string | null }[] };
+    isLoading: boolean;
+  } => ({
+    data: undefined,
+    isLoading: false,
+  })
+);
+let mockBreakdownData: { breakdown?: { key: string; label?: string }[] } | undefined;
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -26,15 +41,33 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { enabled?: boolean; input?: BreakdownQueryInput }) => {
-    mockQueryOptionsCalls.push({ enabled: options.enabled, input: options.input });
+  useQuery: (options: {
+    enabled?: boolean;
+    input?: BreakdownQueryInput;
+    retry?: unknown;
+    staleTime?: number;
+  }) => {
+    mockQueryOptionsCalls.push({
+      enabled: options.enabled,
+      input: options.input,
+      retry: options.retry,
+      staleTime: options.staleTime,
+    });
     return { data: mockBreakdownData, isLoading: false };
   },
 }));
 
-jest.mock('./hooks', () => ({
-  useResolveOrgUsers: () => ({ data: undefined, isLoading: false }),
-}));
+jest.mock('./hooks', () => {
+  const actual = jest.requireActual<Record<string, unknown>>('./hooks');
+  return {
+    ...actual,
+    useResolveOrgUsers: (
+      organizationIds: string[],
+      userIds: string[] | undefined,
+      options?: { enabled?: boolean }
+    ) => mockResolveOrgUsers(organizationIds, userIds, options),
+  };
+});
 
 jest.mock('lucide-react', () => {
   const mockReact = jest.requireActual('react') as typeof React;
@@ -160,6 +193,7 @@ jest.mock('@/components/ui/command', () => {
 });
 
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
+import { USAGE_STALE_TIME_MS, shouldRetryUsageQuery } from './hooks';
 import { EMPTY_FILTERS } from './usage-query-inputs';
 
 (globalThis as { React?: typeof React }).React = React;
@@ -315,6 +349,7 @@ async function openPopover(container: HTMLElement) {
 
 beforeEach(() => {
   mockBreakdownData = undefined;
+  mockResolveOrgUsers.mockClear();
 });
 
 afterEach(() => {
@@ -368,6 +403,66 @@ describe('FilterGeneratorPopover breakdown query scoping', () => {
       ],
       accountType: 'bots',
     });
+  });
+});
+
+describe('FilterGeneratorPopover user labels and query policy', () => {
+  it('uses the shared staleness and retry policy for breakdown suggestions', () => {
+    renderPopover();
+
+    expect(mockQueryOptionsCalls).toHaveLength(1);
+    expect(mockQueryOptionsCalls[0].staleTime).toBe(USAGE_STALE_TIME_MS);
+    expect(mockQueryOptionsCalls[0].retry).toBe(shouldRetryUsageQuery);
+  });
+
+  it('gates user resolution while the popover is closed', async () => {
+    await mountPopover();
+
+    expect(mockResolveOrgUsers).toHaveBeenCalled();
+    for (const [_orgIds, userIds, options] of mockResolveOrgUsers.mock.calls) {
+      expect(userIds).toEqual([]);
+      expect(options?.enabled).toBe(false);
+    }
+  });
+
+  it('renders server-resolved user labels without a resolveOrgUsers fallback', async () => {
+    const userId = '00000000-0000-4000-8000-000000000002';
+    mockBreakdownData = {
+      breakdown: [{ key: userId, label: 'Alice <alice@example.test>' }],
+    };
+    const labelForDimensionValue = jest.fn((_dimension: string, value: string) => value);
+    const { container } = await mountPopover({ labelForDimensionValue });
+
+    await openPopover(container);
+    await click(container, '[data-select-option="user"]');
+
+    const suggestions = Array.from(container.querySelectorAll('[data-command-item]'));
+    expect(suggestions.map(item => item.textContent)).toEqual(['Alice <alice@example.test>']);
+    expect(labelForDimensionValue).not.toHaveBeenCalledWith('user', userId);
+    for (const [_orgIds, userIds, options] of mockResolveOrgUsers.mock.calls) {
+      expect(userIds).toEqual([]);
+      expect(options?.enabled).toBe(false);
+    }
+  });
+
+  it('falls back to resolveOrgUsers for unresolved labels while open', async () => {
+    const userId = '00000000-0000-4000-8000-000000000003';
+    mockBreakdownData = { breakdown: [{ key: userId, label: userId }] };
+    mockResolveOrgUsers.mockReturnValue({
+      data: { users: [{ id: userId, name: 'Bob', email: 'bob@example.test' }] },
+      isLoading: false,
+    });
+    const { container } = await mountPopover();
+
+    await openPopover(container);
+    await click(container, '[data-select-option="user"]');
+
+    const enabledCall = mockResolveOrgUsers.mock.calls.find(
+      ([, userIds, options]) => options?.enabled === true && userIds?.includes(userId)
+    );
+    expect(enabledCall).toBeDefined();
+    const suggestions = Array.from(container.querySelectorAll('[data-command-item]'));
+    expect(suggestions.map(item => item.textContent)).toEqual(['bob@example.test']);
   });
 });
 

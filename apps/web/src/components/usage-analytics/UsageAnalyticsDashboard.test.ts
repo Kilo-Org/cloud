@@ -32,9 +32,13 @@ const mockRefetchProject = jest.fn();
 const mockRefetchUser = jest.fn();
 const mockRefetchBenchmark = jest.fn();
 const mockRefetchTable = jest.fn();
+const mockRefetchDashboard = jest.fn();
+const mockSetDashboardState = jest.fn();
 const mockScopeQueryOptions = jest.fn();
 const mockResolveOrgUsers = jest.fn();
 const mockLoadUsageExport = jest.fn();
+let mockLastDashboardArgs: Record<string, unknown> | undefined;
+let mockDashboardUsers: { id: string; name: string | null; email: string | null }[] = [];
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
 let mockDashboardFilters: MockFilters = mockEmptyFilters;
@@ -155,6 +159,38 @@ jest.mock('./hooks', () => {
   return {
     ...actual,
     useUsageCoverage: () => ({ data: undefined }),
+    useUsageDashboard: (args: Record<string, unknown>) => {
+      mockLastDashboardArgs = args;
+      const state = react.useSyncExternalStore(
+        (listener: () => void) => {
+          mockSummaryListeners.add(listener);
+          return () => mockSummaryListeners.delete(listener);
+        },
+        () => mockSummaryState,
+        () => mockSummaryState
+      );
+      const anyError = Object.values(mockErrors).some(Boolean);
+      const error = Object.values(mockQueryErrors).find(Boolean);
+      return {
+        data: anyError
+          ? undefined
+          : {
+              summary: state.data,
+              timeseries: undefined,
+              featureBreakdown: undefined,
+              modelBreakdown: undefined,
+              projectBreakdown: undefined,
+              userBreakdown: mockUserBreakdown,
+              benchmarkCharges: undefined,
+              table: mockTableData,
+              users: mockDashboardUsers,
+            },
+        isLoading: state.isLoading ?? false,
+        isError: anyError || state.isError === true,
+        error,
+        refetch: mockRefetchDashboard,
+      };
+    },
     useResolveOrgUsers: (
       organizationIds: string[],
       userIds: string[] | undefined,
@@ -254,7 +290,7 @@ jest.mock('./useUsageDashboardState', () => {
         orgScope: 'org-1',
         usageView: mockDashboardUsageView,
       },
-      setState: jest.fn(),
+      setState: mockSetDashboardState,
     }),
   };
 });
@@ -422,10 +458,13 @@ beforeEach(() => {
     mockRefetchTable,
     mockScopeQueryOptions,
     mockResolveOrgUsers,
+    mockRefetchDashboard,
   ]) {
     fn.mockReset();
   }
   mockResolveOrgUsers.mockReturnValue({ data: undefined, isPending: true });
+  mockLastDashboardArgs = undefined;
+  mockDashboardUsers = [];
   mockDashboardFilters = { ...mockEmptyFilters };
   mockDashboardGroupBy = 'none';
   mockDashboardUsageView = 'ai-usage';
@@ -479,18 +518,13 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).not.toContain('Try again');
   });
 
-  it('keeps the panels that loaded when one query fails', () => {
+  it('treats a failed consolidated dashboard query as a blocking error', () => {
     mockErrors.feature = true;
-    mockErrors.summary = true;
 
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    expect(html).not.toContain('Usage data is unavailable');
-    expect(html).toContain('data-summary-error="true"');
-    expect(mockPanelRenders.features).toBe(1);
-    expect(mockPanelRenders.models).toBe(1);
-    expect(mockPanelRenders.timeseries).toBe(1);
-    expect(mockPanelRenders.table).toBe(1);
+    expect(html).toContain('Usage data is unavailable');
+    expect(mockPanelRenders.summary).toBe(0);
   });
 
   it.each([
@@ -527,19 +561,16 @@ describe('UsageAnalyticsDashboard error state', () => {
     );
   });
 
-  it('preloads org user labels in parallel without waiting for breakdown or table data', () => {
+  it('uses one consolidated dashboard query and does not call resolveOrgUsers', () => {
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
-    expect(preloadCall).toBeDefined();
-    expect(preloadCall?.[0]).toEqual(['org-1']);
-    expect(preloadCall?.[2]).toEqual({ enabled: true });
-    // While the preload is in flight no targeted fallback lookup is enabled.
-    expect(
-      mockResolveOrgUsers.mock.calls.every(
-        ([, userIds, options]) => userIds === undefined || options?.enabled === false
-      )
-    ).toBe(true);
+    expect(mockLastDashboardArgs).toMatchObject({
+      organizationId: 'org-1',
+      organizationIds: null,
+      includeUserBreakdown: true,
+      enabled: true,
+    });
+    expect(mockResolveOrgUsers).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -548,7 +579,7 @@ describe('UsageAnalyticsDashboard error state', () => {
     { usageView: 'overview', organizationPlan: 'enterprise' },
     { usageView: 'feature-adoption', organizationPlan: 'enterprise' },
   ] as const)(
-    'does not preload user labels on the $usageView view',
+    'does not enable the detailed dashboard query on the $usageView view',
     ({ usageView, organizationPlan }) => {
       mockDashboardUsageView = usageView;
       mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
@@ -570,56 +601,12 @@ describe('UsageAnalyticsDashboard error state', () => {
 
       renderToStaticMarkup(renderDashboard({ ...ORG_PROPS, organizationPlan }));
 
-      expect(
-        mockResolveOrgUsers.mock.calls.some(
-          ([, userIds, options]) => userIds === undefined && options?.enabled !== false
-        )
-      ).toBe(false);
-      expect(
-        mockResolveOrgUsers.mock.calls.every(([, , options]) => options?.enabled === false)
-      ).toBe(true);
+      expect(mockLastDashboardArgs?.enabled).toBe(false);
+      expect(mockResolveOrgUsers).not.toHaveBeenCalled();
     }
   );
 
-  it('waits for a pending preload before requesting user labels', () => {
-    mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
-    mockTableData = {
-      rows: [
-        {
-          datetime: '2026-12-01T00:00:00.000Z',
-          dimensions: { user: 'user-2' },
-          costMicrodollars: 1,
-          requestCount: 1,
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheWriteTokens: 0,
-          cacheHitTokens: 0,
-          errorCount: 0,
-        },
-      ],
-    };
-    mockResolveOrgUsers.mockImplementation(
-      (_organizationIds: string[], userIds: string[] | undefined) =>
-        userIds === undefined
-          ? { data: undefined, isPending: true, isLoading: false }
-          : { data: undefined, isPending: true }
-    );
-
-    renderToStaticMarkup(renderDashboard(ORG_PROPS));
-
-    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
-    expect(preloadCall?.[2]).toEqual({ enabled: true });
-    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
-      ([, userIds]) => userIds !== undefined
-    );
-    expect(targetedCalls.length).toBeGreaterThan(0);
-    for (const [, userIds, options] of targetedCalls) {
-      expect(options?.enabled).toBe(false);
-      expect(userIds).toEqual([]);
-    }
-  });
-
-  it('renders preloaded user labels without enabling a fallback lookup', () => {
+  it('renders user labels resolved inline by the dashboard query', () => {
     mockDashboardGroupBy = 'user';
     mockTableData = {
       rows: [
@@ -637,27 +624,11 @@ describe('UsageAnalyticsDashboard error state', () => {
       ],
     };
     mockUserBreakdown = { breakdown: [{ key: 'user-1', value: 1 }] };
-    mockResolveOrgUsers.mockImplementation(
-      (_organizationIds: string[], userIds: string[] | undefined) =>
-        userIds === undefined
-          ? {
-              data: { users: [{ id: 'user-1', name: 'Alice', email: 'alice@example.test' }] },
-              isPending: false,
-              isSuccess: true,
-            }
-          : { data: undefined, isPending: false }
-    );
+    mockDashboardUsers = [{ id: 'user-1', name: 'Alice', email: 'alice@example.test' }];
 
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
-      ([, userIds]) => userIds !== undefined
-    );
-    expect(targetedCalls.length).toBeGreaterThan(0);
-    for (const [, userIds, options] of targetedCalls) {
-      expect(userIds).toEqual([]);
-      expect(options?.enabled).toBe(false);
-    }
+    expect(mockResolveOrgUsers).not.toHaveBeenCalled();
 
     const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
     const row = mockLastTableProps?.data[0];
@@ -785,7 +756,6 @@ describe('UsageAnalyticsDashboard error state', () => {
       expect(mockPanelRenders.users).toBe(before.users);
       expect(mockPanelRenders.timeseries).toBe(before.timeseries);
       expect(mockPanelRenders.table).toBe(before.table);
-      expect(mockPanelRenders.toolbar).toBe(before.toolbar);
     } finally {
       act(() => root.unmount());
       for (const [key, descriptor] of previous) {
@@ -795,9 +765,8 @@ describe('UsageAnalyticsDashboard error state', () => {
     }
   });
 
-  it('refetches only the failed panel when it is retried', async () => {
+  it('refetches the consolidated dashboard query when retried', async () => {
     mockErrors.summary = true;
-    mockErrors.timeseries = true;
 
     const { parseHTML } = createRequire(__filename)('linkedom') as {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
@@ -824,20 +793,15 @@ describe('UsageAnalyticsDashboard error state', () => {
         root.render(renderDashboard(ORG_PROPS));
       });
       const retryButton = Array.from(document.querySelectorAll('button')).find(
-        button => button.textContent === 'Retry'
+        button => button.textContent === 'Try again'
       );
-      if (!retryButton) throw new Error('Retry button missing');
+      if (!retryButton) throw new Error('Try again button missing');
       act(() => {
         retryButton.dispatchEvent(new window.Event('click', { bubbles: true }));
       });
 
-      expect(mockRefetchSummary).toHaveBeenCalledTimes(1);
-      expect(mockRefetchTimeseries).not.toHaveBeenCalled();
-      expect(mockRefetchFeature).not.toHaveBeenCalled();
-      expect(mockRefetchModel).not.toHaveBeenCalled();
-      expect(mockRefetchProject).not.toHaveBeenCalled();
-      expect(mockRefetchUser).not.toHaveBeenCalled();
-      expect(mockRefetchBenchmark).not.toHaveBeenCalled();
+      expect(mockRefetchDashboard).toHaveBeenCalledTimes(1);
+      expect(mockRefetchSummary).not.toHaveBeenCalled();
       expect(mockRefetchTable).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());

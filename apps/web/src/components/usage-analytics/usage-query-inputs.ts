@@ -133,48 +133,50 @@ export type PersonalUsageQueryInputArgs = {
   chartMetric: MetricKey;
   groupBy: Dimension | 'none';
   personalScope: PersonalScope;
+  includeUserBreakdown?: boolean;
 };
+
+/**
+ * The single input the detailed usage dashboard sends to
+ * `usageAnalytics.getDashboard`. Shared by the client hook and the personal
+ * page prefetch so both produce the exact same query key.
+ */
+export function usageDashboardQueryInput(
+  args: UsageQueryCommonArgs & {
+    chartMetric: MetricKey;
+    groupBy: Dimension | 'none';
+    includeUserBreakdown?: boolean;
+  }
+) {
+  return {
+    ...commonFilters(args),
+    metric: args.chartMetric,
+    splitBy: args.groupBy === 'none' ? undefined : args.groupBy,
+    tableGroupBy: args.groupBy === 'none' ? [] : [args.groupBy],
+    includeUserBreakdown: args.includeUserBreakdown === true,
+  };
+}
 
 /**
  * Inputs the personal usage dashboard requests on its first render. Mirrors
  * the query args in `UsageAnalyticsDashboard` so the server prefetch hydrates
- * the exact keys those hooks read.
+ * the exact key those hooks read.
  */
 export function personalUsageQueryInputs(args: PersonalUsageQueryInputArgs) {
-  const common = commonFilters({
-    organizationId: null,
-    organizationIds: null,
-    dateRange: args.dateRange,
-    granularity: args.granularity,
-    costSource: args.costSource,
-    filters: args.filters,
-    personalScope: args.personalScope,
-    viewAs: 'self',
-    allowPartialHistory: true,
-  });
-  const splitBy = args.groupBy === 'none' ? undefined : args.groupBy;
-  const tableGroupBy = args.groupBy === 'none' ? [] : [args.groupBy];
   return {
-    summary: common,
-    timeseries: { ...common, metric: args.chartMetric, splitBy },
-    featureBreakdown: {
-      ...common,
-      dimension: 'feature' as const,
-      metric: 'cost' as const,
-      limit: USAGE_BREAKDOWN_LIMITS.feature,
-    },
-    modelBreakdown: {
-      ...common,
-      dimension: 'model' as const,
-      metric: 'cost' as const,
-      limit: USAGE_BREAKDOWN_LIMITS.model,
-    },
-    projectBreakdown: {
-      ...common,
-      dimension: 'project' as const,
-      metric: 'cost' as const,
-      limit: USAGE_BREAKDOWN_LIMITS.project,
-    },
-    table: { ...common, groupBy: tableGroupBy, limit: USAGE_BREAKDOWN_LIMITS.table },
+    dashboard: usageDashboardQueryInput({
+      organizationId: null,
+      organizationIds: null,
+      dateRange: args.dateRange,
+      granularity: args.granularity,
+      costSource: args.costSource,
+      filters: args.filters,
+      personalScope: args.personalScope,
+      viewAs: 'self',
+      allowPartialHistory: true,
+      chartMetric: args.chartMetric,
+      groupBy: args.groupBy,
+      includeUserBreakdown: args.includeUserBreakdown ?? false,
+    }),
   };
 }

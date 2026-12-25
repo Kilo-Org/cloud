@@ -117,26 +117,13 @@ export default async function UsagePage({
           const ctx = await createTRPCContext();
           if (Date.now() >= deadlineAt) return;
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
-          const results = await Promise.allSettled([
-            queryClient.query(trpc.usageAnalytics.getSummary.queryOptions(inputs.summary)),
-            queryClient.query(trpc.usageAnalytics.getTimeseries.queryOptions(inputs.timeseries)),
-            queryClient.query(
-              trpc.usageAnalytics.getBreakdown.queryOptions(inputs.featureBreakdown)
-            ),
-            queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.modelBreakdown)),
-            queryClient.query(
-              trpc.usageAnalytics.getBreakdown.queryOptions(inputs.projectBreakdown)
-            ),
-            queryClient.query(trpc.usageAnalytics.getTable.queryOptions(inputs.table)),
-          ]);
-          for (const result of results) {
-            if (
-              result.status === 'rejected' &&
-              !timedOut &&
-              Date.now() < deadlineAt &&
-              !isExpectedPrefetchAbort(result.reason)
-            ) {
-              reportPrefetchError(result.reason);
+          try {
+            await queryClient.query(
+              trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard)
+            );
+          } catch (reason) {
+            if (!timedOut && Date.now() < deadlineAt && !isExpectedPrefetchAbort(reason)) {
+              reportPrefetchError(reason);
             }
           }
         },

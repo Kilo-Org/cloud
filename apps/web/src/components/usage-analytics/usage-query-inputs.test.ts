@@ -3,6 +3,7 @@ import {
   accountTypeOf,
   commonFilters,
   personalUsageQueryInputs,
+  usageDashboardQueryInput,
   type UsageFilters,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
@@ -173,7 +174,7 @@ describe('commonFilters', () => {
 });
 
 describe('personalUsageQueryInputs', () => {
-  it('omits accountType across every personal dashboard query input', () => {
+  it('builds one getDashboard input matching the client dashboard hook shape', () => {
     const inputs = personalUsageQueryInputs({
       dateRange,
       granularity: 'day',
@@ -184,16 +185,59 @@ describe('personalUsageQueryInputs', () => {
       personalScope: 'personal-only',
     });
 
-    for (const [name, input] of Object.entries(inputs)) {
-      expect({ name, accountType: input.accountType }).toEqual({
-        name,
-        accountType: undefined,
-      });
-    }
+    expect(Object.keys(inputs)).toEqual(['dashboard']);
+    expect(inputs.dashboard).toMatchObject({
+      startDate: dateRange.startDate,
+      endDate: dateRange.endDate,
+      organizationId: undefined,
+      organizationIds: undefined,
+      personalScope: 'personal-only',
+      viewAs: 'self',
+      allowPartialHistory: true,
+      accountType: undefined,
+      metric: 'cost',
+      splitBy: 'model',
+      tableGroupBy: ['model'],
+      includeUserBreakdown: false,
+      models: ['kilo/model'],
+      inferenceProviders: undefined,
+      excludedInferenceProviders: undefined,
+    });
+    expect(inputs.dashboard).toEqual(
+      usageDashboardQueryInput({
+        organizationId: null,
+        organizationIds: null,
+        dateRange,
+        granularity: 'day',
+        costSource: 'cost',
+        filters,
+        personalScope: 'personal-only',
+        viewAs: 'self',
+        allowPartialHistory: true,
+        chartMetric: 'cost',
+        groupBy: 'model',
+      })
+    );
   });
 
-  it('forwards inference provider filters to every personal dashboard query input', () => {
-    const inputs = personalUsageQueryInputs({
+  it('maps groupBy "none" to an omitted split and an ungrouped table', () => {
+    const { dashboard } = personalUsageQueryInputs({
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'requests',
+      groupBy: 'none',
+      personalScope: 'personal-only',
+    });
+
+    expect(dashboard.splitBy).toBeUndefined();
+    expect(dashboard.tableGroupBy).toEqual([]);
+    expect(dashboard.metric).toBe('requests');
+  });
+
+  it('forwards inference provider filters and omits empty ones', () => {
+    const withFilters = personalUsageQueryInputs({
       dateRange,
       granularity: 'day',
       costSource: 'cost',
@@ -205,23 +249,11 @@ describe('personalUsageQueryInputs', () => {
       chartMetric: 'cost',
       groupBy: 'model',
       personalScope: 'personal-only',
-    });
+    }).dashboard;
+    expect(withFilters.inferenceProviders).toEqual(['provider-a']);
+    expect(withFilters.excludedInferenceProviders).toEqual(['provider-b']);
 
-    for (const [name, input] of Object.entries(inputs)) {
-      expect({
-        name,
-        inferenceProviders: input.inferenceProviders,
-        excludedInferenceProviders: input.excludedInferenceProviders,
-      }).toEqual({
-        name,
-        inferenceProviders: ['provider-a'],
-        excludedInferenceProviders: ['provider-b'],
-      });
-    }
-  });
-
-  it('omits empty inference provider filters across every personal dashboard query input', () => {
-    const inputs = personalUsageQueryInputs({
+    const withoutFilters = personalUsageQueryInputs({
       dateRange,
       granularity: 'day',
       costSource: 'cost',
@@ -233,18 +265,8 @@ describe('personalUsageQueryInputs', () => {
       chartMetric: 'cost',
       groupBy: 'model',
       personalScope: 'personal-only',
-    });
-
-    for (const [name, input] of Object.entries(inputs)) {
-      expect({
-        name,
-        inferenceProviders: input.inferenceProviders,
-        excludedInferenceProviders: input.excludedInferenceProviders,
-      }).toEqual({
-        name,
-        inferenceProviders: undefined,
-        excludedInferenceProviders: undefined,
-      });
-    }
+    }).dashboard;
+    expect(withoutFilters.inferenceProviders).toBeUndefined();
+    expect(withoutFilters.excludedInferenceProviders).toBeUndefined();
   });
 });

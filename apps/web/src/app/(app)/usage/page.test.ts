@@ -10,45 +10,35 @@ import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 const FIXED_NOW = new Date('2026-12-18T12:34:56.789Z');
 
-const SUMMARY_DATA = { costMicrodollars: 0, requestCount: 0 };
-const TIMESERIES_DATA = { timeseries: [], effectiveGranularity: 'hour' };
-const TABLE_DATA = { rows: [], effectiveGranularity: 'hour' };
-function breakdownData(dimension: string) {
-  return { breakdown: [], totalValue: 0, effectiveGranularity: dimension };
-}
+const DASHBOARD_DATA = {
+  summary: { costMicrodollars: 0, requestCount: 0, effectiveGranularity: 'hour' },
+  timeseries: { timeseries: [], effectiveGranularity: 'hour' },
+  featureBreakdown: { breakdown: [], totalValue: 0, effectiveGranularity: 'hour' },
+  modelBreakdown: { breakdown: [], totalValue: 0, effectiveGranularity: 'hour' },
+  projectBreakdown: { breakdown: [], totalValue: 0, effectiveGranularity: 'hour' },
+  benchmarkCharges: {
+    status: 'empty',
+    totalCostMicrodollars: 0,
+    totalRequestCount: 0,
+    pools: [],
+    hasMorePools: false,
+  },
+  table: { rows: [], effectiveGranularity: 'hour' },
+  users: [],
+};
 
 const mockGetUserFromAuthOrRedirect =
   jest.fn<(loggedOutRedirectUrl?: string) => Promise<Record<string, unknown>>>();
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
-const mockGetSummary = jest.fn(async (_input: unknown) => SUMMARY_DATA);
-const mockGetTimeseries = jest.fn(async (_input: unknown) => TIMESERIES_DATA);
-const mockGetBreakdown = jest.fn(async (input: { dimension: string }) =>
-  breakdownData(input.dimension)
-);
-const mockGetTable = jest.fn(async (_input: unknown) => TABLE_DATA);
-const mockSummaryQueryOptions = jest.fn((input: unknown) => ({
-  queryKey: ['usageAnalytics', 'getSummary', input],
-  queryFn: () => mockGetSummary(input),
-}));
-const mockTimeseriesQueryOptions = jest.fn((input: unknown) => ({
-  queryKey: ['usageAnalytics', 'getTimeseries', input],
-  queryFn: () => mockGetTimeseries(input),
-}));
-const mockBreakdownQueryOptions = jest.fn((input: { dimension: string }) => ({
-  queryKey: ['usageAnalytics', 'getBreakdown', input],
-  queryFn: () => mockGetBreakdown(input),
-}));
-const mockTableQueryOptions = jest.fn((input: unknown) => ({
-  queryKey: ['usageAnalytics', 'getTable', input],
-  queryFn: () => mockGetTable(input),
+const mockGetDashboard = jest.fn(async (_input: unknown) => DASHBOARD_DATA);
+const mockDashboardQueryOptions = jest.fn((input: unknown) => ({
+  queryKey: ['usageAnalytics', 'getDashboard', input],
+  queryFn: () => mockGetDashboard(input),
 }));
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   usageAnalytics: {
-    getSummary: { queryOptions: mockSummaryQueryOptions },
-    getTimeseries: { queryOptions: mockTimeseriesQueryOptions },
-    getBreakdown: { queryOptions: mockBreakdownQueryOptions },
-    getTable: { queryOptions: mockTableQueryOptions },
+    getDashboard: { queryOptions: mockDashboardQueryOptions },
   },
 }));
 const mockUsageAnalyticsDashboard = jest.fn((_props: unknown) => null);
@@ -135,19 +125,11 @@ beforeEach(() => {
   jest.useFakeTimers({ now: FIXED_NOW });
   mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
   mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
-  mockGetSummary.mockResolvedValue(SUMMARY_DATA);
-  mockGetTimeseries.mockResolvedValue(TIMESERIES_DATA);
-  mockGetBreakdown.mockImplementation(async (input: { dimension: string }) =>
-    breakdownData(input.dimension)
-  );
-  mockGetTable.mockResolvedValue(TABLE_DATA);
+  mockGetDashboard.mockResolvedValue(DASHBOARD_DATA);
   mockHeaders.mockResolvedValue(new Headers());
   mockCreateTRPCOptionsProxy.mockImplementation((_args: unknown) => ({
     usageAnalytics: {
-      getSummary: { queryOptions: mockSummaryQueryOptions },
-      getTimeseries: { queryOptions: mockTimeseriesQueryOptions },
-      getBreakdown: { queryOptions: mockBreakdownQueryOptions },
-      getTable: { queryOptions: mockTableQueryOptions },
+      getDashboard: { queryOptions: mockDashboardQueryOptions },
     },
   }));
 });
@@ -157,70 +139,39 @@ afterEach(() => {
 });
 
 describe('UsagePage overview prefetch', () => {
-  it('hydrates the overview queries so the settled zero-usage states paint first', async () => {
+  it('hydrates the consolidated dashboard query for first paint', async () => {
     const page = await loadPageElement();
     const inputs = expectedInputs();
 
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-    expect(mockSummaryQueryOptions).toHaveBeenCalledWith(inputs.summary);
-    expect(mockTimeseriesQueryOptions).toHaveBeenCalledWith(inputs.timeseries);
-    expect(mockBreakdownQueryOptions).toHaveBeenCalledWith(inputs.featureBreakdown);
-    expect(mockBreakdownQueryOptions).toHaveBeenCalledWith(inputs.modelBreakdown);
-    expect(mockBreakdownQueryOptions).toHaveBeenCalledWith(inputs.projectBreakdown);
-    expect(mockTableQueryOptions).toHaveBeenCalledWith(inputs.table);
-    expect(hydratedState(page).queries).toHaveLength(6);
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getSummary', inputs.summary])).toEqual(
-      SUMMARY_DATA
-    );
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getTimeseries', inputs.timeseries])).toEqual(
-      TIMESERIES_DATA
-    );
-    expect(
-      hydratedQueryData(page, ['usageAnalytics', 'getBreakdown', inputs.featureBreakdown])
-    ).toEqual(breakdownData('feature'));
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getTable', inputs.table])).toEqual(
-      TABLE_DATA
+    expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
+    expect(hydratedState(page).queries).toHaveLength(1);
+    expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
+      DASHBOARD_DATA
     );
     expect(
       collectElements(page).some(element => element.type === mockUsageAnalyticsDashboard)
     ).toBe(true);
   });
 
-  it('runs all six overview queries in one shared read scope and clears it after prefetch', async () => {
+  it('runs the dashboard query in one shared read scope and clears it after prefetch', async () => {
     const scopes: ReturnType<typeof currentUsageReadScope>[] = [];
-    let cachedLookups = 0;
-    const recordScope = () => {
+    mockGetDashboard.mockImplementation(async () => {
       const scope = currentUsageReadScope();
       scopes.push(scope);
       if (scope) {
-        void scope.get(`lookup:${cachedLookups++}`, () => 'value');
+        void scope.get('lookup:1', () => 'value');
         expect(scope.size).toBeGreaterThan(0);
       }
-    };
-    mockGetSummary.mockImplementation(async () => {
-      recordScope();
-      return SUMMARY_DATA;
-    });
-    mockGetTimeseries.mockImplementation(async () => {
-      recordScope();
-      return TIMESERIES_DATA;
-    });
-    mockGetBreakdown.mockImplementation(async (input: { dimension: string }) => {
-      recordScope();
-      return breakdownData(input.dimension);
-    });
-    mockGetTable.mockImplementation(async () => {
-      recordScope();
-      return TABLE_DATA;
+      return DASHBOARD_DATA;
     });
 
     const page = await loadPageElement();
 
-    expect(hydratedState(page).queries).toHaveLength(6);
-    expect(scopes).toHaveLength(6);
+    expect(hydratedState(page).queries).toHaveLength(1);
+    expect(scopes).toHaveLength(1);
     const scope = scopes[0];
     expect(scope).toBeDefined();
-    expect(scopes.every(candidate => candidate === scope)).toBe(true);
     expect(scope!.size).toBe(0);
     expect(currentUsageReadScope()).toBeUndefined();
   });
@@ -260,11 +211,9 @@ describe('UsagePage overview prefetch', () => {
       'filter.include.mode': 'code',
     });
 
-    expect(mockSummaryQueryOptions).toHaveBeenCalledWith(inputs.summary);
-    expect(mockTimeseriesQueryOptions).toHaveBeenCalledWith(inputs.timeseries);
-    expect(mockTableQueryOptions).toHaveBeenCalledWith(inputs.table);
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getSummary', inputs.summary])).toEqual(
-      SUMMARY_DATA
+    expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
+    expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
+      DASHBOARD_DATA
     );
   });
 
@@ -288,7 +237,7 @@ describe('UsagePage overview prefetch', () => {
 
     if (expected) {
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-      expect(hydratedState(page).queries).toHaveLength(6);
+      expect(hydratedState(page).queries).toHaveLength(1);
     } else {
       expect(mockCreateTRPCContext).not.toHaveBeenCalled();
       expect(hydratedState(page).queries).toEqual([]);
@@ -320,20 +269,13 @@ describe('UsagePage overview prefetch', () => {
     }
   );
 
-  it('keeps the successful queries hydrated when one overview query fails', async () => {
-    const failure = new Error('summary unavailable');
-    mockGetSummary.mockRejectedValue(failure);
+  it('reports a prefetch failure and leaves the client to fetch', async () => {
+    const failure = new Error('dashboard unavailable');
+    mockGetDashboard.mockRejectedValue(failure);
     const page = await loadPageElement();
 
     expect(mockCaptureException).toHaveBeenCalledWith(failure);
-    expect(hydratedState(page).queries).toHaveLength(5);
-    const inputs = expectedInputs();
-    expect(
-      hydratedQueryData(page, ['usageAnalytics', 'getSummary', inputs.summary])
-    ).toBeUndefined();
-    expect(hydratedQueryData(page, ['usageAnalytics', 'getTable', inputs.table])).toEqual(
-      TABLE_DATA
-    );
+    expect(hydratedState(page).queries).toEqual([]);
   });
 
   it.each([
@@ -350,16 +292,13 @@ describe('UsagePage overview prefetch', () => {
       name: 'AbortError',
       error: () => Object.assign(new Error('aborted'), { name: 'AbortError' }),
     },
-  ])(
-    'does not report an expected $name prefetch abort while within the deadline',
-    async ({ error }) => {
-      mockGetSummary.mockRejectedValue(error());
-      const page = await loadPageElement();
+  ])('does not report an expected $name abort within the deadline', async ({ error }) => {
+    mockGetDashboard.mockRejectedValue(error());
+    const page = await loadPageElement();
 
-      expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedState(page).queries).toHaveLength(5);
-    }
-  );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(hydratedState(page).queries).toEqual([]);
+  });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
@@ -390,9 +329,9 @@ describe('UsagePage overview prefetch', () => {
 
   it('passes the prefetch deadline to the shared read scope', async () => {
     const remainingBudgets: Array<number | undefined> = [];
-    mockGetSummary.mockImplementation(async () => {
+    mockGetDashboard.mockImplementation(async () => {
       remainingBudgets.push(currentUsageReadScope()?.remainingTimeoutMs());
-      return SUMMARY_DATA;
+      return DASHBOARD_DATA;
     });
 
     await loadPageElement();
@@ -420,12 +359,12 @@ describe('UsagePage overview prefetch', () => {
     expect(hydratedState(page).queries).toEqual([]);
   });
 
-  it('cancels in-flight prefetches on timeout while keeping settled queries', async () => {
-    let rejectTimeseries: (reason: Error) => void = () => {};
-    mockGetTimeseries.mockImplementation(
+  it('cancels in-flight prefetches on timeout and ignores late failures', async () => {
+    let rejectDashboard: (reason: Error) => void = () => {};
+    mockGetDashboard.mockImplementation(
       () =>
-        new Promise<typeof TIMESERIES_DATA>((_resolve, reject) => {
-          rejectTimeseries = reject;
+        new Promise<typeof DASHBOARD_DATA>((_resolve, reject) => {
+          rejectDashboard = reject;
         })
     );
     const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
@@ -437,17 +376,10 @@ describe('UsagePage overview prefetch', () => {
       const page = await pagePromise;
 
       expect(cancelSpy).toHaveBeenCalledTimes(1);
-      expect(hydratedState(page).queries).toHaveLength(5);
-      const inputs = expectedInputs();
-      expect(hydratedQueryData(page, ['usageAnalytics', 'getSummary', inputs.summary])).toEqual(
-        SUMMARY_DATA
-      );
-      expect(
-        hydratedQueryData(page, ['usageAnalytics', 'getTimeseries', inputs.timeseries])
-      ).toBeUndefined();
+      expect(hydratedState(page).queries).toEqual([]);
       expect(mockCaptureException).not.toHaveBeenCalled();
 
-      rejectTimeseries(new Error('late failure after timeout'));
+      rejectDashboard(new Error('late failure after timeout'));
       await jest.advanceTimersByTimeAsync(0);
       expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {

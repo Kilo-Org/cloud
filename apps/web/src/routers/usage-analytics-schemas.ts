@@ -35,6 +35,15 @@ export const MAX_BENCHMARK_POOLS = 100;
 /** Concrete models listed per pool before the rest are folded into one row. */
 export const MAX_BENCHMARK_MODELS_PER_POOL = 20;
 
+/** Rows the detailed usage dashboard requests from each breakdown and its table. */
+export const DASHBOARD_BREAKDOWN_LIMITS = {
+  feature: 20,
+  model: 10,
+  project: 10,
+  user: 10,
+  table: 501,
+} as const;
+
 export const GranularitySchema = z.enum(['hour', 'day', 'week', 'month']);
 export type Granularity = z.infer<typeof GranularitySchema>;
 
@@ -242,6 +251,7 @@ export const TimeseriesInputSchema = refineTimeseriesSpan(
     splitBy: DimensionSchema.optional(),
   })
 );
+export type TimeseriesInput = z.infer<typeof TimeseriesInputSchema>;
 
 const TimeseriesPointSchema = z.object({
   datetime: z.string(),
@@ -253,6 +263,7 @@ export const TimeseriesOutputSchema = z.object({
   timeseries: z.array(TimeseriesPointSchema),
   effectiveGranularity: GranularitySchema,
 });
+export type TimeseriesOutput = z.infer<typeof TimeseriesOutputSchema>;
 
 export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
   dimension: BreakdownDimensionSchema,
@@ -262,6 +273,7 @@ export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
   message: 'Limit cannot exceed 100 for this breakdown dimension',
   path: ['limit'],
 });
+export type BreakdownInput = z.infer<typeof BreakdownInputSchema>;
 
 const BreakdownItemSchema = z.object({
   key: z.string(),
@@ -275,11 +287,13 @@ export const BreakdownOutputSchema = z.object({
   totalValue: z.number(),
   effectiveGranularity: GranularitySchema,
 });
+export type BreakdownOutput = z.infer<typeof BreakdownOutputSchema>;
 
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
   groupBy: z.array(DimensionSchema).max(3),
   limit: z.number().int().min(1).max(10_000).default(1000),
 });
+export type TableInput = z.infer<typeof TableInputSchema>;
 
 const TableRowSchema = z.object({
   datetime: z.string(),
@@ -297,6 +311,7 @@ export const TableOutputSchema = z.object({
   rows: z.array(TableRowSchema),
   effectiveGranularity: GranularitySchema,
 });
+export type TableOutput = z.infer<typeof TableOutputSchema>;
 
 /**
  * The auto-routing benchmark charges view: the reserved benchmark project
@@ -383,3 +398,42 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
+
+/** A resolved organization member's display fields, shared by label lookups. */
+export const OrgUserLabelSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+});
+export type OrgUserLabel = z.infer<typeof OrgUserLabelSchema>;
+
+/**
+ * The consolidated usage dashboard: one authorization/planning pass over every
+ * widget the detailed report renders. `splitBy` drives the trend series ("none"
+ * omits it), `tableGroupBy` drives the detailed table, and
+ * `includeUserBreakdown` requests the per-user breakdown for org-wide views.
+ */
+export const DashboardInputSchema = refineTimeseriesSpan(
+  refineUsageWindow(
+    UsageAnalyticsFiltersObjectSchema.extend({
+      metric: MetricSchema,
+      splitBy: DimensionSchema.optional(),
+      tableGroupBy: z.array(DimensionSchema).max(3),
+      includeUserBreakdown: z.boolean().default(false),
+    })
+  )
+);
+export type DashboardInput = z.infer<typeof DashboardInputSchema>;
+
+export const DashboardOutputSchema = z.object({
+  summary: SummaryOutputSchema,
+  timeseries: TimeseriesOutputSchema,
+  featureBreakdown: BreakdownOutputSchema,
+  modelBreakdown: BreakdownOutputSchema,
+  projectBreakdown: BreakdownOutputSchema,
+  userBreakdown: BreakdownOutputSchema.optional(),
+  benchmarkCharges: BenchmarkChargesOutputSchema,
+  table: TableOutputSchema,
+  users: z.array(OrgUserLabelSchema),
+});
+export type DashboardOutput = z.infer<typeof DashboardOutputSchema>;

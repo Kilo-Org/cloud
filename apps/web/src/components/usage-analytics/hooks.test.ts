@@ -11,6 +11,9 @@ const mockGetTableQueryOptions = jest.fn((input: unknown) => ({
 const mockResolveOrgUsersQueryOptions = jest.fn((input: unknown) => ({
   queryKey: ['resolveOrgUsers', input],
 }));
+const mockGetDashboardQueryOptions = jest.fn((input: unknown) => ({
+  queryKey: ['getDashboard', input],
+}));
 
 jest.mock('react', () => {
   const actual = jest.requireActual('react');
@@ -35,13 +38,13 @@ jest.mock('@/lib/trpc/utils', () => ({
     usageAnalytics: {
       getTable: { queryOptions: mockGetTableQueryOptions },
       resolveOrgUsers: { queryOptions: mockResolveOrgUsersQueryOptions },
+      getDashboard: { queryOptions: mockGetDashboardQueryOptions },
     },
   }),
 }));
 
-const { periodToDateRange, shouldRetryUsageQuery, useLoadUsageExport } = createRequire(__filename)(
-  './hooks'
-) as typeof HooksModule;
+const { periodToDateRange, shouldRetryUsageQuery, useLoadUsageExport, useUsageDashboard } =
+  createRequire(__filename)('./hooks') as typeof HooksModule;
 
 const HOUR_MS = 60 * 60 * 1000;
 const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
@@ -156,6 +159,52 @@ function exportArgs(overrides: Partial<ExportArgs> = {}): ExportArgs {
     ...overrides,
   };
 }
+
+describe('useUsageDashboard', () => {
+  it('uses one consolidated dashboard query with the shared staleness and retry policy', () => {
+    const { useQuery } = jest.requireMock('@tanstack/react-query') as {
+      useQuery: jest.Mock;
+    };
+    useQuery.mockClear();
+    mockGetDashboardQueryOptions.mockClear();
+
+    useUsageDashboard({
+      organizationId: 'org-1',
+      organizationIds: null,
+      dateRange: {
+        startDate: '2026-12-01T00:00:00.000Z',
+        endDate: '2026-12-08T00:00:00.000Z',
+      },
+      granularity: 'day',
+      costSource: 'cost',
+      filters: EMPTY_FILTERS,
+      viewAs: 'org-wide',
+      chartMetric: 'cost',
+      groupBy: 'model',
+      includeUserBreakdown: true,
+    });
+
+    expect(mockGetDashboardQueryOptions).toHaveBeenCalledTimes(1);
+    expect(mockGetDashboardQueryOptions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        metric: 'cost',
+        splitBy: 'model',
+        tableGroupBy: ['model'],
+        includeUserBreakdown: true,
+      }),
+      USAGE_TRPC_OPTIONS
+    );
+    expect(useQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: ['getDashboard', expect.any(Object)],
+        enabled: true,
+        retry: shouldRetryUsageQuery,
+        staleTime: USAGE_STALE_TIME_MS,
+      })
+    );
+  });
+});
 
 describe('useLoadUsageExport', () => {
   beforeEach(() => {

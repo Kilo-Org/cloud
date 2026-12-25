@@ -3,18 +3,10 @@
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { AlertTriangle, CheckCircle2, XCircle, Shield, AlertCircle } from 'lucide-react';
+import type { SecurityFindingsSummary } from '@/lib/security-agent/core/types';
 
 type SecurityStatsSummaryProps = {
-  stats: {
-    total: number;
-    critical: number;
-    high: number;
-    medium: number;
-    low: number;
-    open: number;
-    fixed: number;
-    ignored: number;
-  };
+  stats: SecurityFindingsSummary;
   isLoading?: boolean;
 };
 

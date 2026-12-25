@@ -106,6 +106,28 @@ export type SyncResult = {
   staleRepos: string[];
 };
 
+export type SecurityFindingsSummary = {
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  open: number;
+  fixed: number;
+  ignored: number;
+};
+
+export const EMPTY_SECURITY_FINDINGS_SUMMARY: SecurityFindingsSummary = {
+  total: 0,
+  critical: 0,
+  high: 0,
+  medium: 0,
+  low: 0,
+  open: 0,
+  fixed: 0,
+  ignored: 0,
+};
+
 /**
  * Legacy analysis format (for backwards compatibility with existing data)
  * @deprecated Use SecurityFindingAnalysis with triage field instead

@@ -34,6 +34,7 @@ import {
   type SecurityReviewOwner,
   SecuritySeverity,
   type ParsedSecurityFinding,
+  type SecurityFindingsSummary,
 } from '../core/types';
 import type { Owner } from '@/lib/owner';
 
@@ -575,16 +576,7 @@ export async function getSecurityFindingsSummary(params: {
   owner: SecurityReviewOwner;
   repoFullName?: string;
   status?: SecurityFindingStatusFilter;
-}): Promise<{
-  total: number;
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-  open: number;
-  fixed: number;
-  ignored: number;
-}> {
+}): Promise<SecurityFindingsSummary> {
   try {
     const { owner, repoFullName, status } = params;
     const ownerConverted = toOwner(owner);

@@ -1,11 +1,9 @@
 /** Kilo commands tab for the profile editor. */
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useId, useState, useMemo } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Terminal, Pencil } from 'lucide-react';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -15,6 +13,7 @@ import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirma
 import { cn } from '@/lib/utils';
 import { useProfileMutations, type ProfileKiloCommand } from '@/hooks/useCloudAgentProfiles';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
   BUILTIN_COMMAND_NAMES,
@@ -202,15 +201,7 @@ function KiloCommandForm(props: KiloCommandFormProps) {
   const { createKiloCommand, updateKiloCommand } = useProfileMutations({ organizationId });
   const { data: modelsData } = useModelSelectorList(organizationId);
   const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data ?? []).map(m => ({
-        id: m.id,
-        name: modelNameWithRetirement(m),
-        isFree: m.isFree,
-        mayTrainOnYourPrompts: m.mayTrainOnYourPrompts,
-        hasUserByokAvailable: m.hasUserByokAvailable,
-        variants: findModelVariantKeys(m.opencode, m.id),
-      })),
+    () => (modelsData?.data ?? []).map(catalogModelToOption),
     [modelsData]
   );
   const [form, setForm] = useState<FormState>(() =>

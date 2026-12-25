@@ -10,6 +10,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OFFLINE_BANNER_HEIGHT } from '@/lib/offline-banner-state';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { HEADER_BACK_GUARD_MS } from '@/lib/hooks/header-back';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
@@ -278,10 +279,17 @@ function findInlineActionsWrapper(root: TestInstance): TestInstance {
  * invariant the slots refuse, so the layout markers are empty views.
  */
 const slotView = () => createElement(View, null);
+function headerElement(props: ScreenHeaderProps) {
+  return createElement(
+    LayoutFontScaleContext.Provider,
+    { value: layout.fontScale },
+    createElement(ScreenHeader, props)
+  );
+}
 function renderHeader(props: ScreenHeaderProps): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(createElement(ScreenHeader, props));
+    ref.current = TestRenderer.create(headerElement(props));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -689,7 +697,7 @@ describe('ScreenHeader mounted', () => {
     const renderer = renderHeader({ title: 'Invoices', reserveSubtitle: true });
     expect(renderer.root.findAll(isReserve)).toHaveLength(1);
     act(() => {
-      renderer.update(createElement(ScreenHeader, { title: 'Invoices', subtitle: 'Acme' }));
+      renderer.update(headerElement({ title: 'Invoices', subtitle: 'Acme' }));
     });
     const reserve = renderer.root.findAll(isReserve);
     expect(reserve).toHaveLength(1);
@@ -737,7 +745,7 @@ describe('ScreenHeader mounted', () => {
     };
     const update = (renderer: TestRenderer.ReactTestRenderer, props: ScreenHeaderProps) => {
       act(() => {
-        renderer.update(createElement(ScreenHeader, props));
+        renderer.update(headerElement(props));
       });
     };
     const german: ScreenHeaderProps = {
@@ -1610,7 +1618,7 @@ describe('ScreenHeader mounted', () => {
       // Files and Discussion have fewer header actions than Overview. Keep the
       // same line limit as their available width changes instead of reflowing.
       act(() => {
-        renderer.update(createElement(ScreenHeader, { title: '#6054', eyebrow }));
+        renderer.update(headerElement({ title: '#6054', eyebrow }));
       });
       expect(renderer.root.findByType('Eyebrow').props.numberOfLines).toBe(1);
       expect(findBackPressable(renderer.root).props.className).toContain(ICON_TARGET_BOX_CLASS);
@@ -1650,7 +1658,7 @@ describe('ScreenHeader mounted', () => {
 
     act(() => {
       renderer.update(
-        createElement(ScreenHeader, {
+        headerElement({
           title: '#6054',
           reserveEyebrow: true,
           centerTitle: true,
@@ -1728,7 +1736,7 @@ describe('ScreenHeader mounted', () => {
 
     act(() => {
       renderer.update(
-        createElement(ScreenHeader, {
+        headerElement({
           title: 'Profile agents',
           reserveSubtitle: true,
           centerTitle: true,
@@ -1773,7 +1781,7 @@ describe('ScreenHeader mounted', () => {
 
     act(() => {
       renderer.update(
-        createElement(ScreenHeader, {
+        headerElement({
           title: 'Profile agents',
           subtitle: 'Shared Agency Review Profile',
         })

@@ -12,6 +12,7 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { backendTargetId, CREDITS_FAILURE_KEY, localTargetId } from '@/lib/chat/backend-target';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 
@@ -319,7 +320,13 @@ afterEach(() => {
 });
 
 async function mount(): Promise<ReactTestRenderer> {
-  view = await renderWithProviders(createElement(ChatScreen, { opened: 's1' }));
+  view = await renderWithProviders(
+    createElement(
+      LayoutFontScaleContext.Provider,
+      { value: device.fontScale },
+      createElement(ChatScreen, { opened: 's1' })
+    )
+  );
   return view.renderer;
 }
 

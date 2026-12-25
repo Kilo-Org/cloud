@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { type UsageScope, useUsageFilterSuggestions } from '@/lib/hooks/use-usage-analytics';
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -463,7 +464,11 @@ describe('UsageFilterSheetView states', () => {
 
     windowState.fontScale = 2;
     const atLargeText = await renderWithProviders(
-      createElement(UsageFilterSheetView, props({ suggestions: twoRows }))
+      createElement(
+        LayoutFontScaleContext.Provider,
+        { value: windowState.fontScale },
+        createElement(UsageFilterSheetView, props({ suggestions: twoRows }))
+      )
     );
     expect(atLargeText.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
       flex: 0,

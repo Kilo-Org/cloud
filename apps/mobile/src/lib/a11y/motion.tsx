@@ -45,11 +45,11 @@ export function MotionProvider({ children }: Readonly<{ children: ReactNode }>) 
   );
 }
 
-/** Read the shared policy, or the system setting before the provider mounts. */
+const DEFAULT_MOTION_POLICY: MotionPolicy = { scrollAnimated: true, reducedMotion: false };
+
+/** Read the shared policy, or the default policy outside MotionProvider. */
 export function useMotionPolicy(): MotionPolicy {
-  const policy = useProvidedMotionPolicy();
-  const systemReducedMotion = useReducedMotion();
-  return policy ?? { scrollAnimated: !systemReducedMotion, reducedMotion: systemReducedMotion };
+  return useProvidedMotionPolicy() ?? DEFAULT_MOTION_POLICY;
 }
 
 /** Pick an instant or crossfade entrance for an optional overlay under the policy. */

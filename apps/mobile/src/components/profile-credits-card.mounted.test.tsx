@@ -13,6 +13,7 @@ import { onlineManager, type QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { CreditsCard, type CreditsCardOrgList } from './profile-credits-card';
 import {
   ICON_TARGET_BOX_CLASS,
@@ -274,6 +275,14 @@ const organizationScope: {
  * drives on screen. A test that switches accounts calls it directly, so the
  * card's balance behavior is observed without the picker owning the card.
  */
+function CardProviders({ children }: { readonly children: ReactNode }) {
+  return createElement(
+    LayoutFontScaleContext.Provider,
+    { value: windowDims.fontScale },
+    createElement(OrganizationProvider, null, children)
+  );
+}
+
 function CardHarness({ orgList }: Readonly<{ orgList: CreditsCardOrgList }>) {
   const organization = useOrganization();
   organizationSwitch.set = organization.setOrganizationId;
@@ -292,7 +301,7 @@ async function mountCard(
     orgList ?? (orgs !== undefined ? { status: 'ready', orgs } : { status: 'loading' });
   const ui = await renderWithProviders(createElement(CardHarness, { orgList: resolvedOrgList }), {
     queryClient,
-    wrapper: OrganizationProvider,
+    wrapper: CardProviders,
   });
   return {
     ...ui,

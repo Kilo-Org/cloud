@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- The Buy credits screen's state and retry-path tests share the same screen, query client and IAP-owner mocks; splitting them would duplicate that harness. */
 import { QueryClientProvider } from '@tanstack/react-query';
 import type * as SharedUtils from '@kilocode/app-shared/utils';
-import { createElement } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -9,6 +9,7 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ROW_FRAME_CLASS, ROW_FRAME_STACK_CLASS } from '@/components/ui/row-frame';
 import { ScreenFooter } from '@/components/ui/screen-footer';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { type BackendStoreCreditProduct } from '@/lib/credits/store-products';
 import {
@@ -20,7 +21,10 @@ import {
 } from '@/lib/a11y/tap-target';
 import { act, type TestRenderer } from '@/test/renderer';
 import { compiledLengthDp } from '@/test/native-dimensions';
-import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import {
+  renderWithProviders as renderWithBaseProviders,
+  waitFor,
+} from '@/test/render-with-providers';
 import { CreditPurchaseScreen } from './credit-purchase-screen';
 
 // ── Mutable state ────────────────────────────────────────────────────
@@ -95,6 +99,17 @@ const statusAnnouncement = vi.hoisted(() => ({ useStatusAnnouncement: vi.fn() })
 // The screen sizes its pack-area reservation from the live font scale, so the
 // dimensions read is mutable: the scale test drives it.
 const dimensions = vi.hoisted(() => ({ fontScale: 1 }));
+
+function FontScaleWrapper({ children }: { readonly children: ReactNode }) {
+  return createElement(LayoutFontScaleContext.Provider, { value: dimensions.fontScale }, children);
+}
+
+function renderWithProviders(
+  ui: ReactElement,
+  options?: Parameters<typeof renderWithBaseProviders>[1]
+) {
+  return renderWithBaseProviders(ui, { ...options, wrapper: FontScaleWrapper });
+}
 
 vi.mock('react-native', () => ({
   Platform: mockedPlatform,
@@ -889,7 +904,7 @@ describe('CreditPurchaseScreen', () => {
           createElement(
             QueryClientProvider,
             { client: queryClient },
-            createElement(CreditPurchaseScreen)
+            createElement(FontScaleWrapper, null, createElement(CreditPurchaseScreen))
           )
         );
       };
@@ -1728,7 +1743,7 @@ describe('CreditPurchaseScreen', () => {
         createElement(
           QueryClientProvider,
           { client: queryClient },
-          createElement(CreditPurchaseScreen)
+          createElement(FontScaleWrapper, null, createElement(CreditPurchaseScreen))
         )
       );
     };
@@ -1768,7 +1783,7 @@ describe('CreditPurchaseScreen', () => {
         createElement(
           QueryClientProvider,
           { client: queryClient },
-          createElement(CreditPurchaseScreen)
+          createElement(FontScaleWrapper, null, createElement(CreditPurchaseScreen))
         )
       );
     };

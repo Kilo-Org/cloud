@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The shared native hook mocks support prompt seeding and merged control-order regression coverage in one suite. */
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -158,6 +159,14 @@ vi.mock('@/components/voice-input-control', () => ({
 vi.mock('@/lib/app-unlock-status-context', () => ({
   useAppLockStatus: () => appLockStatus.value,
 }));
+
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => {
+  const actual = await importOriginal<typeof SystemFontScaleContextModule>();
+  return {
+    ...actual,
+    useLiveFontScale: () => dimensions.current.fontScale,
+  };
+});
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({

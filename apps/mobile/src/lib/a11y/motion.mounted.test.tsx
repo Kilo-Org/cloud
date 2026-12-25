@@ -36,6 +36,7 @@ const batteryMock = vi.hoisted(() => {
 
 const reanimatedMock = vi.hoisted(() => ({
   systemReducedMotion: false,
+  reducedMotionCalls: 0,
   config: vi.fn((_props: { mode: unknown }) => null),
 }));
 
@@ -53,7 +54,10 @@ vi.mock('expo-battery', async () => {
 vi.mock('react-native-reanimated', () => ({
   ReducedMotionConfig: reanimatedMock.config,
   ReduceMotion: { Always: 'always', Never: 'never', System: 'system' },
-  useReducedMotion: () => reanimatedMock.systemReducedMotion,
+  useReducedMotion: () => {
+    reanimatedMock.reducedMotionCalls += 1;
+    return reanimatedMock.systemReducedMotion;
+  },
 }));
 
 let childMounts = 0;
@@ -98,6 +102,7 @@ beforeEach(() => {
   childMounts = 0;
   policy = undefined;
   reanimatedMock.systemReducedMotion = false;
+  reanimatedMock.reducedMotionCalls = 0;
   reanimatedMock.config.mockClear();
 });
 
@@ -169,5 +174,48 @@ describe('MotionProvider battery policy', () => {
     expect(currentGlobalMode()).toBe(ReduceMotion.System);
 
     renderer.unmount();
+  });
+
+  it('subscribes the provider to reduced motion once for every consumer', () => {
+    batteryMock.reset(0.8, BatteryState.UNPLUGGED);
+    const rendererRef: { current?: ReactTestRenderer } = {};
+    act(() => {
+      rendererRef.current = TestRenderer.create(
+        <MotionProvider>
+          {Array.from({ length: 5 }, (_, index) => (
+            <PolicyProbe key={index} />
+          ))}
+        </MotionProvider>
+      );
+    });
+    const renderer = rendererRef.current;
+    if (!renderer) {
+      throw new Error('the motion provider did not mount');
+    }
+
+    expect(reanimatedMock.reducedMotionCalls).toBe(1);
+    expect(currentPolicy()).toEqual({ reducedMotion: false, scrollAnimated: true });
+
+    renderer.unmount();
+  });
+
+  it('returns the stable default policy without subscribing outside MotionProvider', () => {
+    const firstRef: { current?: ReactTestRenderer } = {};
+    const secondRef: { current?: ReactTestRenderer } = {};
+    act(() => {
+      firstRef.current = TestRenderer.create(<PolicyProbe />);
+    });
+    const first = currentPolicy();
+    act(() => {
+      secondRef.current = TestRenderer.create(<PolicyProbe />);
+    });
+    const second = currentPolicy();
+
+    expect(reanimatedMock.reducedMotionCalls).toBe(0);
+    expect(first).toEqual({ reducedMotion: false, scrollAnimated: true });
+    expect(second).toBe(first);
+
+    firstRef.current?.unmount();
+    secondRef.current?.unmount();
   });
 });

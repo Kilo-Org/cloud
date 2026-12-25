@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Globe } from '@/components/ui/icons';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { ConfigureRow } from './configure-row';
@@ -75,10 +76,15 @@ function renderRow(
       ...(props.disabled === undefined ? {} : { disabled: props.disabled }),
       ...(props.testID === undefined ? {} : { testID: props.testID }),
     });
+    const wrapped = createElement(
+      LayoutFontScaleContext.Provider,
+      { value: windowDims.fontScale },
+      element
+    );
     if (renderer) {
-      renderer.update(element);
+      renderer.update(wrapped);
     } else {
-      renderer = TestRenderer.create(element);
+      renderer = TestRenderer.create(wrapped);
     }
   });
   if (!renderer) {

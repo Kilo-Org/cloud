@@ -1,8 +1,9 @@
 /* eslint-disable max-lines -- the bottom-clearance, viewport-floor and keyboard cases share this file's real ScrollView mock harness */
-import { act, createElement, useState } from 'react';
+import { act, createElement, type ReactElement, type ReactNode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { TabBarLabelContext } from '@/lib/tab-bar-clearance';
 import {
   getEffectiveTabBarHeight,
@@ -10,7 +11,7 @@ import {
   getTabBarOverlayHeight,
 } from '@/lib/tab-bar-layout';
 import { type ReactTestRenderer } from '@/test/renderer';
-import { renderWithProviders } from '@/test/render-with-providers';
+import { renderWithProviders as renderWithBaseProviders } from '@/test/render-with-providers';
 
 import {
   SheetScrollView,
@@ -62,6 +63,17 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ bottom: layout.bottom, left: 0, right: 0, top: 0 }),
 }));
+
+function FontScaleWrapper({ children }: { readonly children: ReactNode }) {
+  return createElement(LayoutFontScaleContext.Provider, { value: layout.fontScale }, children);
+}
+
+function renderWithProviders(
+  ui: ReactElement,
+  options?: Parameters<typeof renderWithBaseProviders>[1]
+) {
+  return renderWithBaseProviders(ui, { ...options, wrapper: FontScaleWrapper });
+}
 
 function Probe() {
   return createElement('Probe', { padding: useTabBarBottomPadding() });

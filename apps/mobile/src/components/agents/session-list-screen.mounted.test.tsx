@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/text';
 import { PULL_FEEDBACK_MIN_BEAT_MS } from './use-pull-refresh';
 import { getEmptyStateFullHeight } from '@/lib/agents-bottom-chrome';
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
+import { LayoutFontScaleContext } from '@/lib/font-scale/system-font-scale-context';
 import { type ActiveSession, type useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { type BannerState } from '@/lib/offline-banner-state';
 import {
@@ -568,7 +569,11 @@ function applyFilters(projectFilter: string[], platformFilter: string[]) {
 }
 async function renderScreen() {
   await act(async () => {
-    const tree = createElement(AgentSessionListScreen);
+    const tree = createElement(
+      LayoutFontScaleContext.Provider,
+      { value: state.fontScale },
+      createElement(AgentSessionListScreen)
+    );
     if (mountedRenderer) {
       mountedRenderer.update(tree);
     } else {

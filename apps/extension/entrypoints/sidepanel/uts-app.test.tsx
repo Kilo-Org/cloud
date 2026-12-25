@@ -424,10 +424,25 @@ describe('UTS panel account lifecycle', () => {
     expect(state.migrate).not.toHaveBeenCalled();
   });
 
+  it('migrates legacy unkeyed stores even when the account owner already matches', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.storageValues.set('local:kiloAgentDrafts', { draft: true });
+
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
+    expect(state.migrate).toHaveBeenCalledOnce();
+  });
+
   it('migrates unowned stores on first admission without an owner marker', async () => {
     renderApp();
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
     expect(state.migrate).toHaveBeenCalledOnce();
   });
 
@@ -441,6 +456,7 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
     expect(state.migrate).toHaveBeenCalledOnce();
     expect(state.quarantine).not.toHaveBeenCalled();
     expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);

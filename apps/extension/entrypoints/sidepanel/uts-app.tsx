@@ -28,7 +28,7 @@ import type {
   CleanupIntent,
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
-import { setAccountScope } from '@/src/shared/account-scope';
+import { ACCOUNT_SCOPED_STORE_KEYS, setAccountScope } from '@/src/shared/account-scope';
 import {
   LEGACY_ACCOUNT_FENCE_KEY,
   migrateAccountStorage,
@@ -189,6 +189,13 @@ const signOutRevocationKey = (
   environment: UtsTarget['environment'],
   grantId: string | null
 ): string => `${environment}\n${grantId ?? 'unidentified'}`;
+
+const hasUnkeyedAccountStores = async (): Promise<boolean> => {
+  const values = await Promise.all(
+    ACCOUNT_SCOPED_STORE_KEYS.map(key => storage.getItem<unknown>(key))
+  );
+  return values.some(value => value !== null && value !== undefined);
+};
 
 const signedInState = (
   status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
@@ -778,8 +785,11 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
                 ? migrateAccountStorage(storage, grant.subject)
                 : quarantineAccountStorage(storage, grant.subject));
               await storage.removeItem(LEGACY_ACCOUNT_FENCE_KEY);
-            } else if (owner?.subject !== grant.subject) {
-              /* A matching marker proves this subject's migration already completed. */
+            } else if (owner?.subject !== grant.subject || (await hasUnkeyedAccountStores())) {
+              /*
+               * A matching marker skips the full scan after migration, while unkeyed stores
+               * from a newly scoped key still move to this account's keys.
+               */
               await migrateAccountStorage(storage, grant.subject);
             }
             await claimGrant(storage, grant);

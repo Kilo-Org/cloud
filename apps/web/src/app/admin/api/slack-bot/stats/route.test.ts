@@ -7,6 +7,13 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET } from './route';
 
+const mockRedisGet = jest.fn();
+const mockRedisSet = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
+}));
+
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
@@ -29,16 +36,28 @@ function baseRow(overrides: Partial<typeof slack_bot_requests.$inferInsert> = {}
   };
 }
 
-function request(query: string): NextRequest {
-  return new NextRequest(`${APP_URL}/admin/api/slack-bot/stats?${query}`);
+function request(
+  query: string,
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }
+): NextRequest {
+  return new NextRequest(`${APP_URL}/admin/api/slack-bot/stats?${query}`, { headers });
 }
 
 describe('GET /admin/api/slack-bot/stats', () => {
   let viewer: User;
+  let windows: Map<string, string>;
 
   beforeEach(async () => {
     await cleanupDbForTest();
     jest.clearAllMocks();
+    mockRedisGet.mockReset();
+    mockRedisSet.mockReset();
+    windows = new Map();
+    mockRedisGet.mockImplementation(async (key: string) => windows.get(key) ?? null);
+    mockRedisSet.mockImplementation(async (key: string, value: string) => {
+      windows.set(key, value);
+      return 'OK';
+    });
     viewer = await insertTestUser({ is_admin: true, can_view_sessions: true });
     mockedGetUserFromAuth.mockResolvedValue({
       user: viewer,
@@ -48,6 +67,16 @@ describe('GET /admin/api/slack-bot/stats', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('refuses cross-origin requests before authentication or auditing', async () => {
+    const response = await GET(request('days=30&limit=10', { 'sec-fetch-site': 'cross-site' }));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Cross-origin request refused' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    const auditRows = await db.select().from(admin_action_audit_logs);
+    expect(auditRows).toEqual([]);
   });
 
   it('requires session viewing access before reading stats or recording an audit entry', async () => {
@@ -74,7 +103,7 @@ describe('GET /admin/api/slack-bot/stats', () => {
   it('records an audit entry for authorized access without customer prompt or error text', async () => {
     await db.insert(slack_bot_requests).values([
       baseRow({
-        user_message: 'private customer prompt',
+        user_message_truncated: 'private customer prompt',
         status: 'error',
         error_message: 'private failure detail',
       }),
@@ -83,6 +112,8 @@ describe('GET /admin/api/slack-bot/stats', () => {
     const response = await GET(request('days=30&limit=10'));
 
     expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.recentRequests[0].userMessageTruncated).toBe('private customer prompt');
     const auditRows = await db
       .select()
       .from(admin_action_audit_logs)
@@ -101,6 +132,60 @@ describe('GET /admin/api/slack-bot/stats', () => {
     expect(stored).not.toContain('private customer prompt');
     expect(stored).not.toContain('private failure detail');
     expect(stored).not.toContain(viewer.google_user_email);
+  });
+
+  it('coalesces repeated polls of the same stats window', async () => {
+    const first = await GET(request('days=30&limit=10'));
+    const second = await GET(request('days=30&limit=10'));
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
+    expect(auditRows).toHaveLength(1);
+    expect(mockRedisGet).toHaveBeenCalledTimes(2);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    expect(mockRedisGet).toHaveBeenCalledWith(
+      `admin:slack-bot-stats-view-audit:v1:${viewer.id}:30:10`
+    );
+    expect(mockRedisSet).toHaveBeenCalledWith(
+      `admin:slack-bot-stats-view-audit:v1:${viewer.id}:30:10`,
+      '1',
+      { px: 300_000 }
+    );
+  });
+
+  it('records another audit entry when the stats window changes', async () => {
+    await GET(request('days=30&limit=10'));
+    await GET(request('days=7&limit=10'));
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
+    expect(auditRows).toHaveLength(2);
+    expect(auditRows.map(row => row.metadata)).toEqual(
+      expect.arrayContaining([
+        { days: 30, limit: 10 },
+        { days: 7, limit: 10 },
+      ])
+    );
+  });
+
+  it('records an audit entry when the coalescing store is unavailable', async () => {
+    mockRedisGet.mockRejectedValueOnce(new Error('store unavailable'));
+    mockRedisSet.mockRejectedValueOnce(new Error('store unavailable'));
+
+    const response = await GET(request('days=30&limit=10'));
+
+    expect(response.status).toBe(200);
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
+    expect(auditRows).toHaveLength(1);
   });
 
   it('scopes stats to the requested window and reads from the replica', async () => {

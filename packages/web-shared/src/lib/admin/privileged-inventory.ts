@@ -1267,6 +1267,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
 export const ADMIN_REST_WRITING_GET_ROUTES: readonly string[] = [
   '/admin/api/api-request-log/download',
   '/admin/api/provider-metadata/download',
+  '/admin/api/slack-bot/stats',
 ];
 
 export type OrganizationElevationAudit =

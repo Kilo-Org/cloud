@@ -128,6 +128,17 @@ export const adminSessionViewAuditRedisKey = (input: {
 }) =>
   redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.sessionId}`);
 
+/**
+ * One admin's repeated Slack bot stats view of the same window; see the stats
+ * route's audit coalescing.
+ */
+export const adminSlackBotStatsViewAuditRedisKey = (input: {
+  adminUserId: string;
+  days: number;
+  limit: number;
+}) =>
+  redisKey(`admin:slack-bot-stats-view-audit:v1:${input.adminUserId}:${input.days}:${input.limit}`);
+
 /** Per-user fixed-window counter for self-serve profile avatar uploads. */
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);

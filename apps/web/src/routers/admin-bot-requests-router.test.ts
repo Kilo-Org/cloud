@@ -54,11 +54,14 @@ describe('adminBotRequestsRouter.getById', () => {
     createdBotRequestIds.push(id);
   }
 
-  async function insertBotRequest(legacyCloudAgentSessionId: string | null) {
+  async function insertBotRequest(
+    legacyCloudAgentSessionId: string | null,
+    ownerId: string = adminUser.id
+  ) {
     const [row] = await db
       .insert(bot_requests)
       .values({
-        created_by: adminUser.id,
+        created_by: ownerId,
         platform: 'slack',
         platform_thread_id: `slack:T1:C1:${randomUUID()}`,
         platform_message_id: `message-${randomUUID()}`,
@@ -96,7 +99,11 @@ describe('adminBotRequestsRouter.getById', () => {
   });
 
   it('records list and detail views without storing customer text or email addresses', async () => {
-    const botRequestId = await insertBotRequest('session-audit');
+    const customer = await insertTestUser({
+      google_user_email: `bot-requests-customer-${randomUUID()}@example.com`,
+    });
+    createdUserIds.push(customer.id);
+    const botRequestId = await insertBotRequest('session-audit', customer.id);
     await db
       .update(bot_requests)
       .set({ user_message: 'private customer prompt', error_message: 'private failure detail' })
@@ -126,7 +133,7 @@ describe('adminBotRequestsRouter.getById', () => {
     });
     expect(auditRows.find(row => row.action === 'bot_requests.detail.view')).toMatchObject({
       target_type: 'user',
-      target_id: adminUser.id,
+      target_id: customer.id,
       metadata: { botRequestId },
     });
     const stored = JSON.stringify(
@@ -139,6 +146,7 @@ describe('adminBotRequestsRouter.getById', () => {
     expect(stored).not.toContain('private customer prompt');
     expect(stored).not.toContain('private failure detail');
     expect(stored).not.toContain(adminUser.google_user_email);
+    expect(stored).not.toContain(customer.google_user_email);
   });
 
   it('reads ordered sibling sessions from the child table and derives the latest session id', async () => {

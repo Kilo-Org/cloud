@@ -561,6 +561,90 @@ describe('waiting ask store', () => {
     await expect(readWaitingAsk()).resolves.toEqual(ask);
   });
 
+  it('writes synchronously and skips a re-record that changes only recordedAt', async () => {
+    const ask = askFor();
+    recordWaitingAsk(ask);
+    // The first call starts the SecureStore write before recordWaitingAsk returns.
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    await _flushWaitingAskMirrorForTests();
+
+    recordWaitingAsk({ ...ask, recordedAt: NOW + 1000 });
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(ask));
+    expect(getWaitingAsk()).toMatchObject({ recordedAt: NOW });
+  });
+
+  it('clears a stale mirror once and suppresses repeated null records', async () => {
+    store.set(ASK_KEY, JSON.stringify(askFor({ kiloSessionId: 'stale' })));
+
+    recordWaitingAsk(null);
+    await _flushWaitingAskMirrorForTests();
+    expect(store.has(ASK_KEY)).toBe(false);
+
+    recordWaitingAsk(null);
+    recordWaitingAsk(null);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.has(ASK_KEY)).toBe(false);
+  });
+
+  it('retries an unchanged record after a failed mirror write', async () => {
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error('SecureStore unavailable'));
+    const ask = askFor();
+
+    recordWaitingAsk(ask);
+    await _flushWaitingAskMirrorForTests();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+
+    recordWaitingAsk(ask);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(ask));
+  });
+
+  it('coalesces a burst of records into one pending write of the latest ask', async () => {
+    const first = deferred();
+    secureStoreMock.setItemAsync.mockImplementationOnce(async (key: string, value: string) => {
+      await first.promise;
+      store.set(key, value);
+    });
+
+    recordWaitingAsk(askFor({ kiloSessionId: 's1' }));
+    recordWaitingAsk(askFor({ kiloSessionId: 's2' }));
+    const latest = askFor({ kiloSessionId: 's3', status: 'question' });
+    recordWaitingAsk(latest);
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    first.resolve();
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(latest));
+  });
+
+  it('does not rewrite the running ask when a burst returns to it', async () => {
+    const first = deferred();
+    secureStoreMock.setItemAsync.mockImplementationOnce(async (key: string, value: string) => {
+      await first.promise;
+      store.set(key, value);
+    });
+
+    const ask = askFor({ kiloSessionId: 's1' });
+    recordWaitingAsk(ask);
+    recordWaitingAsk(askFor({ kiloSessionId: 's2' }));
+    recordWaitingAsk(ask);
+
+    first.resolve();
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(ask));
+  });
+
   it('does not resurrect an ask this process cleared while its delete is queued', async () => {
     const ask = askFor({ kiloSessionId: 's1' });
     recordWaitingAsk(ask);

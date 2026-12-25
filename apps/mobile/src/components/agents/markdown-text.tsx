@@ -5,7 +5,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 import { MarkdownCodeFence } from './markdown-code-fence';
 import { MarkdownEnriched } from './markdown-enriched';
-import { splitMarkdownFences } from './markdown-fences';
+import { type MarkdownFencesSnapshot, splitMarkdownFencesIncremental } from './markdown-fences';
 import {
   type MarkdownCopyCodeHandler,
   type MarkdownLinkLongPressHandler,
@@ -425,7 +425,15 @@ function MarkdownRun({
   onPressLink,
   onCopyCode,
 }: Readonly<MarkdownRunProps>) {
-  const runs = useMemo(() => splitMarkdownFences(raw), [raw]);
+  // The snapshot is committed in an effect so a render React discards never
+  // installs state from a raw value that was never shown. A streaming append
+  // scans only from the previous newline boundary; a replacement starts over.
+  const snapshotRef = useRef<MarkdownFencesSnapshot | undefined>(undefined);
+  const fences = useMemo(() => splitMarkdownFencesIncremental(raw, snapshotRef.current), [raw]);
+  useEffect(() => {
+    snapshotRef.current = fences.snapshot;
+  }, [fences]);
+  const runs = fences;
   return (
     <>
       {runs.map((run, index) => {

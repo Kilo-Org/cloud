@@ -86,6 +86,7 @@ const internalReadProxyCliContract = {
       defaultGetLength: 65536,
       maxGetLength: 1048576,
       minListLimit: 1,
+      defaultListLimit: 1000,
       maxListLimit: 1000,
     },
     axiom: {

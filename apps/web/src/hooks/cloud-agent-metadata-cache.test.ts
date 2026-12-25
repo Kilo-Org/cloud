@@ -860,7 +860,9 @@ it.each([
         });
     });
     if (!update) throw new Error('Profile update mutation was not registered');
+    const beforeUpdate = Date.now();
     await update();
+    const afterUpdate = Date.now();
 
     expect(invalidate).not.toHaveBeenCalled();
 
@@ -872,50 +874,71 @@ it.each([
     });
     expect(updatedDetails).not.toBe(seeded.matchingDetails);
     expect(updatedDetails.vars).toBe(seeded.matchingDetails.vars);
+    expect(updatedDetails.updatedAt).not.toBe(seeded.matchingDetails.updatedAt);
+    const updatedAt = Date.parse(updatedDetails.updatedAt);
+    expect(updatedAt).toBeGreaterThanOrEqual(beforeUpdate);
+    expect(updatedAt).toBeLessThanOrEqual(afterUpdate);
 
     const updatedOverview = queryClient.getQueryData<any>(seeded.keys.overview);
     expect(updatedOverview).toMatchObject({
       id: updateProfileId,
       name: 'Renamed',
       description: 'New description',
+      updatedAt: updatedDetails.updatedAt,
     });
 
     const updatedList = queryClient.getQueryData<any[]>(seeded.keys.list);
-    expect(updatedList?.[0]).toMatchObject({
+    expect(updatedList?.map(profile => profile.name)).toEqual(['Other', 'Renamed']);
+    expect(updatedList?.[0]).toEqual(seeded.listData[1]);
+    expect(updatedList?.[1]).toMatchObject({
       id: updateProfileId,
       name: 'Renamed',
       description: 'New description',
+      updatedAt: updatedDetails.updatedAt,
     });
-    expect(updatedList?.[1]).toBe(seeded.listData[1]);
 
     const updatedMetadata = queryClient.getQueryData<any[]>(seeded.keys.listMetadata);
-    expect(updatedMetadata?.[0]).toMatchObject({
+    expect(updatedMetadata?.map(profile => profile.name)).toEqual(['Other', 'Renamed']);
+    expect(updatedMetadata?.[0]).toEqual(seeded.metadataListData[1]);
+    expect(updatedMetadata?.[1]).toMatchObject({
       id: updateProfileId,
       name: 'Renamed',
       description: 'New description',
+      updatedAt: updatedDetails.updatedAt,
     });
-    expect(updatedMetadata?.[1]).toBe(seeded.metadataListData[1]);
 
     const updatedCombined = queryClient.getQueryData<any>(seeded.keys.listCombined);
-    expect(updatedCombined[seeded.ownerKey][0]).toMatchObject({
+    expect(updatedCombined[seeded.ownerKey].map((profile: any) => profile.name)).toEqual([
+      'Other',
+      'Renamed',
+    ]);
+    expect(updatedCombined[seeded.ownerKey][0]).toEqual(
+      seeded.combinedListData[seeded.ownerKey][1]
+    );
+    expect(updatedCombined[seeded.ownerKey][1]).toMatchObject({
       id: updateProfileId,
       name: 'Renamed',
       description: 'New description',
+      updatedAt: updatedDetails.updatedAt,
     });
-    expect(updatedCombined[seeded.ownerKey][1]).toBe(seeded.combinedListData[seeded.ownerKey][1]);
     expect(updatedCombined[seeded.otherOwnerKey]).toBe(
       seeded.combinedListData[seeded.otherOwnerKey]
     );
 
     const updatedCombinedMetadata = queryClient.getQueryData<any>(seeded.keys.listCombinedMetadata);
-    expect(updatedCombinedMetadata[seeded.ownerKey][0]).toMatchObject({
+    expect(updatedCombinedMetadata[seeded.ownerKey].map((profile: any) => profile.name)).toEqual([
+      'Other',
+      'Renamed',
+    ]);
+    expect(updatedCombinedMetadata[seeded.ownerKey][0]).toEqual(
+      seeded.combinedMetadataData[seeded.ownerKey][1]
+    );
+    expect(updatedCombinedMetadata[seeded.ownerKey][1]).toMatchObject({
       id: updateProfileId,
       name: 'Renamed',
       description: 'New description',
+      updatedAt: updatedDetails.updatedAt,
     });
-    expect(updatedCombinedMetadata[seeded.ownerKey][1]).toBe(
-      seeded.combinedMetadataData[seeded.ownerKey][1]
-    );
     expect(updatedCombinedMetadata[seeded.otherOwnerKey]).toBe(
       seeded.combinedMetadataData[seeded.otherOwnerKey]
     );
@@ -961,17 +984,51 @@ it.each([
         });
     });
     if (!update) throw new Error('Profile update mutation was not registered');
+    const beforeUpdate = Date.now();
     await update();
+    const afterUpdate = Date.now();
 
     expect(invalidate).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData<any>(seeded.keys.get)).toMatchObject({
+    const updatedDetails = queryClient.getQueryData<any>(seeded.keys.get);
+    expect(updatedDetails).toMatchObject({
       id: updateProfileId,
       name: 'Original',
       description: 'Description only',
     });
-    expect(queryClient.getQueryData<any[]>(seeded.keys.list)?.[0]).toMatchObject({
+    expect(updatedDetails.updatedAt).not.toBe(seeded.matchingDetails.updatedAt);
+    const updatedAt = Date.parse(updatedDetails.updatedAt);
+    expect(updatedAt).toBeGreaterThanOrEqual(beforeUpdate);
+    expect(updatedAt).toBeLessThanOrEqual(afterUpdate);
+    expect(queryClient.getQueryData<any>(seeded.keys.overview)).toMatchObject({
+      updatedAt: updatedDetails.updatedAt,
+    });
+    const updatedList = queryClient.getQueryData<any[]>(seeded.keys.list);
+    expect(updatedList?.map(profile => profile.name)).toEqual(['Original', 'Other']);
+    expect(updatedList?.[0]).toMatchObject({
       name: 'Original',
       description: 'Description only',
+      updatedAt: updatedDetails.updatedAt,
+    });
+    const updatedMetadata = queryClient.getQueryData<any[]>(seeded.keys.listMetadata);
+    expect(updatedMetadata?.map(profile => profile.name)).toEqual(['Original', 'Other']);
+    expect(updatedMetadata?.[0]).toMatchObject({
+      name: 'Original',
+      description: 'Description only',
+      updatedAt: updatedDetails.updatedAt,
+    });
+    expect(
+      queryClient.getQueryData<any>(seeded.keys.listCombined)[seeded.ownerKey][0]
+    ).toMatchObject({
+      name: 'Original',
+      description: 'Description only',
+      updatedAt: updatedDetails.updatedAt,
+    });
+    expect(
+      queryClient.getQueryData<any>(seeded.keys.listCombinedMetadata)[seeded.ownerKey][0]
+    ).toMatchObject({
+      name: 'Original',
+      description: 'Description only',
+      updatedAt: updatedDetails.updatedAt,
     });
     expect(queryClient.getQueryData<any>(seeded.keys.settings)).toBe(seeded.settingsData);
     expect(queryClient.getQueryData<any[]>(seeded.keys.bindings)).toBe(seeded.bindingsData);
@@ -1068,30 +1125,51 @@ it('patches personal profiles in every cached organization combined list on upda
       });
   });
   if (!update) throw new Error('Profile update mutation was not registered');
+  const beforeUpdate = Date.now();
   await update();
+  const afterUpdate = Date.now();
 
   expect(invalidate).not.toHaveBeenCalled();
+  let updatedAt: string | undefined;
   for (const key of combinedKeys) {
     const list = queryClient.getQueryData<any>(key.list);
-    expect(list.personalProfiles[0]).toMatchObject({
+    expect(list.personalProfiles.map((profile: any) => profile.name)).toEqual([
+      'Other personal',
+      'Renamed personal',
+    ]);
+    expect(list.personalProfiles[0]).toEqual(otherPersonalListProfile);
+    expect(list.personalProfiles[1]).toMatchObject({
       id: updateProfileId,
       name: 'Renamed personal',
       description: 'New description',
     });
-    expect(list.personalProfiles[1]).toBe(otherPersonalListProfile);
     expect(list.orgProfiles).toBe(orgProfilesListData);
 
     const metadata = queryClient.getQueryData<any>(key.metadata);
-    expect(metadata.personalProfiles[0]).toMatchObject({
+    expect(metadata.personalProfiles.map((profile: any) => profile.name)).toEqual([
+      'Other personal',
+      'Renamed personal',
+    ]);
+    expect(metadata.personalProfiles[0]).toEqual(otherPersonalMetadataProfile);
+    expect(metadata.personalProfiles[1]).toMatchObject({
       id: updateProfileId,
       name: 'Renamed personal',
       description: 'New description',
     });
-    expect(metadata.personalProfiles[1]).toBe(otherPersonalMetadataProfile);
     expect(metadata.orgProfiles).toBe(orgProfilesMetadataData);
+
+    updatedAt ??= list.personalProfiles[1].updatedAt;
+    expect(list.personalProfiles[1].updatedAt).toBe(updatedAt);
+    expect(metadata.personalProfiles[1].updatedAt).toBe(updatedAt);
   }
+  if (!updatedAt) throw new Error('Updated profile timestamp was not patched');
+  expect(updatedAt).not.toBe(personalListProfile.updatedAt);
+  const parsedUpdatedAt = Date.parse(updatedAt);
+  expect(parsedUpdatedAt).toBeGreaterThanOrEqual(beforeUpdate);
+  expect(parsedUpdatedAt).toBeLessThanOrEqual(afterUpdate);
   expect(queryClient.getQueryData<any[]>(personalListKey)?.[0]).toMatchObject({
     name: 'Renamed personal',
+    updatedAt,
   });
   expect(queryClient.getQueryData<any>(settingsKey).repositories[0]).toMatchObject({
     profileId: updateProfileId,
@@ -1101,6 +1179,127 @@ it('patches personal profiles in every cached organization combined list on upda
     profileId: updateProfileId,
     profileName: 'Renamed personal',
   });
+});
+
+it('patches caches for the update input organization', async () => {
+  const seeded = seedProfileUpdateCaches(undefined);
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const orgKeys = {
+    get: trpc.agentProfiles.get.queryKey({
+      profileId: updateProfileId,
+      organizationId: updateOrgId,
+    }),
+    overview: trpc.agentProfiles.overview.queryKey({
+      profileId: updateProfileId,
+      organizationId: updateOrgId,
+    }),
+    list: trpc.agentProfiles.list.queryKey({ organizationId: updateOrgId }),
+    listMetadata: trpc.agentProfiles.listMetadata.queryKey({ organizationId: updateOrgId }),
+    settings: trpc.cloudAgentSettings.get.queryKey({ organizationId: updateOrgId }),
+    bindings: trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: updateOrgId }),
+  };
+  const orgProfileSummary = {
+    ...summaryProfile(updateProfileId, 'Org profile', 'Org description'),
+    ownerType: 'organization' as const,
+  };
+  const orgProfileMetadata = {
+    ...metadataProfile(updateProfileId, 'Org profile', 'Org description'),
+    ownerType: 'organization' as const,
+  };
+  const orgDetails = detailsProfile(updateProfileId, 'Org profile', 'Org description');
+  const orgOverview = overviewProfile(updateProfileId, 'Org profile', 'Org description');
+  const orgSettingsData: any = {
+    repositories: [
+      {
+        repositoryFullName: 'acme/org',
+        repositoryPlatform: 'github',
+        profileId: updateProfileId,
+        profileName: 'Org profile',
+        allocation: null,
+      },
+    ],
+  };
+  const orgBindingsData = [
+    {
+      repoFullName: 'acme/org',
+      platform: 'github',
+      profileId: updateProfileId,
+      profileName: 'Org profile',
+    },
+  ];
+  queryClient.setQueryData(orgKeys.get, orgDetails);
+  queryClient.setQueryData(orgKeys.overview, orgOverview);
+  queryClient.setQueryData(orgKeys.list, [
+    summaryProfile(updateProfileId, 'Org profile', 'Org description'),
+  ]);
+  queryClient.setQueryData(orgKeys.listMetadata, [
+    metadataProfile(updateProfileId, 'Org profile', 'Org description'),
+  ]);
+  queryClient.setQueryData(orgKeys.settings, orgSettingsData);
+  queryClient.setQueryData(orgKeys.bindings, orgBindingsData);
+
+  const combinedWithOrg = { ...seeded.combinedListData, orgProfiles: [orgProfileSummary] };
+  const combinedMetadataWithOrg = {
+    ...seeded.combinedMetadataData,
+    orgProfiles: [orgProfileMetadata],
+  };
+  queryClient.setQueryData(seeded.keys.listCombined, combinedWithOrg);
+  queryClient.setQueryData(seeded.keys.listCombinedMetadata, combinedMetadataWithOrg);
+
+  const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+  let update: (() => Promise<unknown>) | undefined;
+  renderHook(() => {
+    const mutations = useProfileMutations({ organizationId: updateOrgId });
+    update = () =>
+      mutations.updateProfile.mutateAsync({
+        profileId: updateProfileId,
+        name: 'Renamed personal',
+        description: 'New description',
+      });
+  });
+  if (!update) throw new Error('Profile update mutation was not registered');
+  await update();
+
+  expect(invalidate).not.toHaveBeenCalled();
+  expect(queryClient.getQueryData<any>(seeded.keys.get)).toMatchObject({
+    id: updateProfileId,
+    name: 'Renamed personal',
+    description: 'New description',
+  });
+  expect(queryClient.getQueryData<any>(seeded.keys.settings).repositories[0]).toMatchObject({
+    profileId: updateProfileId,
+    profileName: 'Renamed personal',
+  });
+  expect(queryClient.getQueryData<any[]>(seeded.keys.bindings)?.[0]).toMatchObject({
+    profileId: updateProfileId,
+    profileName: 'Renamed personal',
+  });
+
+  expect(queryClient.getQueryData(orgKeys.get)).toBe(orgDetails);
+  expect(queryClient.getQueryData(orgKeys.overview)).toBe(orgOverview);
+  expect(queryClient.getQueryData<any[]>(orgKeys.list)?.[0]).toMatchObject({
+    name: 'Org profile',
+    description: 'Org description',
+  });
+  expect(queryClient.getQueryData<any[]>(orgKeys.listMetadata)?.[0]).toMatchObject({
+    name: 'Org profile',
+    description: 'Org description',
+  });
+  expect(queryClient.getQueryData(orgKeys.settings)).toBe(orgSettingsData);
+  expect(queryClient.getQueryData(orgKeys.bindings)).toBe(orgBindingsData);
+
+  const combined = queryClient.getQueryData<any>(seeded.keys.listCombined);
+  expect(combined.orgProfiles).toEqual([orgProfileSummary]);
+  expect(combined.personalProfiles.map((profile: any) => profile.name)).toEqual([
+    'Other',
+    'Renamed personal',
+  ]);
+  const combinedMetadata = queryClient.getQueryData<any>(seeded.keys.listCombinedMetadata);
+  expect(combinedMetadata.orgProfiles).toEqual([orgProfileMetadata]);
+  expect(combinedMetadata.personalProfiles.map((profile: any) => profile.name)).toEqual([
+    'Other',
+    'Renamed personal',
+  ]);
 });
 
 it('does not populate uncached queries when updating a profile', async () => {

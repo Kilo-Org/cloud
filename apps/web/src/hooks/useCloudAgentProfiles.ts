@@ -313,31 +313,42 @@ type ProfileMetadataFields = {
   id: string;
   name: string;
   description: string | null;
+  updatedAt: string;
 };
 
 function patchProfileMetadata<T extends ProfileMetadataFields>(
   profile: T,
-  variables: ProfileUpdatePatch
+  variables: ProfileUpdatePatch,
+  updatedAt: string
 ): T {
   if (profile.id !== variables.profileId) return profile;
+  if (variables.name === undefined && variables.description === undefined) return profile;
   const name = variables.name !== undefined ? variables.name : profile.name;
   const description =
     variables.description !== undefined ? variables.description : profile.description;
-  if (name === profile.name && description === profile.description) return profile;
-  return { ...profile, name, description } as T;
+  return { ...profile, name, description, updatedAt } as T;
 }
 
 function patchProfileMetadataList<T extends ProfileMetadataFields>(
   profiles: T[],
-  variables: ProfileUpdatePatch
+  variables: ProfileUpdatePatch,
+  updatedAt: string
 ): T[] {
   let changed = false;
+  let nameChanged = false;
   const patched = profiles.map(profile => {
-    const next = patchProfileMetadata(profile, variables);
-    if (next !== profile) changed = true;
+    const next = patchProfileMetadata(profile, variables, updatedAt);
+    if (next !== profile) {
+      changed = true;
+      if (next.name !== profile.name) nameChanged = true;
+    }
     return next;
   });
-  return changed ? patched : profiles;
+  if (!changed) return profiles;
+  if (nameChanged) {
+    patched.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return patched;
 }
 
 type CombinedProfileMetadataCache = {
@@ -348,11 +359,12 @@ type CombinedProfileMetadataCache = {
 function patchCombinedProfileMetadata<T extends CombinedProfileMetadataCache>(
   data: T,
   variables: ProfileUpdatePatch,
-  ownerOrganizationId: string | undefined
+  ownerOrganizationId: string | undefined,
+  updatedAt: string
 ): T {
   const key = ownerOrganizationId !== undefined ? 'orgProfiles' : 'personalProfiles';
   const profiles = data[key];
-  const patched = patchProfileMetadataList(profiles, variables);
+  const patched = patchProfileMetadataList(profiles, variables, updatedAt);
   if (patched === profiles) return data;
   return { ...data, [key]: patched } as T;
 }
@@ -391,11 +403,12 @@ function patchCachedCombinedProfileQueries<T extends CombinedProfileMetadataCach
   queryClient: QueryClient,
   queryKey: readonly unknown[],
   variables: ProfileUpdatePatch,
-  ownerOrganizationId: string | undefined
+  ownerOrganizationId: string | undefined,
+  updatedAt: string
 ) {
   for (const [key, data] of queryClient.getQueriesData<T>({ queryKey })) {
     if (data === undefined) continue;
-    const next = patchCombinedProfileMetadata(data, variables, ownerOrganizationId);
+    const next = patchCombinedProfileMetadata(data, variables, ownerOrganizationId, updatedAt);
     if (next !== data) queryClient.setQueryData(key, next);
   }
 }
@@ -413,38 +426,42 @@ function patchCachedProfileUpdate(
   variables: ProfileUpdatePatch,
   ownerOrganizationId: string | undefined
 ) {
+  if (variables.name === undefined && variables.description === undefined) return;
   const { profileId } = variables;
+  const updatedAt = new Date().toISOString();
   patchCachedQueryData<ProfileDetails>(
     queryClient,
     trpc.agentProfiles.get.queryKey({ profileId, organizationId: ownerOrganizationId }),
-    data => patchProfileMetadata(data, variables)
+    data => patchProfileMetadata(data, variables, updatedAt)
   );
   patchCachedQueryData<ProfileOverview>(
     queryClient,
     trpc.agentProfiles.overview.queryKey({ profileId, organizationId: ownerOrganizationId }),
-    data => patchProfileMetadata(data, variables)
+    data => patchProfileMetadata(data, variables, updatedAt)
   );
   patchCachedQueryData<ProfileSummary[]>(
     queryClient,
     trpc.agentProfiles.list.queryKey({ organizationId: ownerOrganizationId }),
-    data => patchProfileMetadataList(data, variables)
+    data => patchProfileMetadataList(data, variables, updatedAt)
   );
   patchCachedQueryData<ProfileMetadata[]>(
     queryClient,
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: ownerOrganizationId }),
-    data => patchProfileMetadataList(data, variables)
+    data => patchProfileMetadataList(data, variables, updatedAt)
   );
   patchCachedCombinedProfileQueries<CombinedProfileMetadataCache>(
     queryClient,
     trpc.agentProfiles.listCombined.queryKey(),
     variables,
-    ownerOrganizationId
+    ownerOrganizationId,
+    updatedAt
   );
   patchCachedCombinedProfileQueries<CombinedProfileMetadataCache>(
     queryClient,
     trpc.agentProfiles.listCombinedMetadata.queryKey(),
     variables,
-    ownerOrganizationId
+    ownerOrganizationId,
+    updatedAt
   );
 
   if (variables.name === undefined) return;
@@ -532,7 +549,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const updateProfile = useMutation(
     trpc.agentProfiles.update.mutationOptions({
       onSuccess: (_data, variables) => {
-        patchCachedProfileUpdate(queryClient, trpc, variables, organizationId);
+        patchCachedProfileUpdate(queryClient, trpc, variables, variables.organizationId);
       },
     })
   );

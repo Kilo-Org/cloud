@@ -19,6 +19,11 @@ type ApiMetricsParams = z.infer<typeof ApiMetricsParamsSchema>;
  *   blob6   = "1" if userByok, "0" otherwise
  *   blob7   = kiloUserId
  *   blob8   = streamOutcome ("" when an older sender omits it)
+ *   blob9   = organizationId ("" when omitted)
+ *   blob10  = requestedModel
+ *   blob11  = mode ("" when omitted)
+ *   blob12  = "1" if isStreaming, "0" otherwise
+ *   blob13  = "1" if isAnonymous, "0" otherwise
  *   double1 = ttfbMs
  *   double2 = completeRequestMs
  *   double3 = statusCode
@@ -42,6 +47,11 @@ export function writeApiMetricsDataPoint(
       params.userByok ? '1' : '0',
       params.kiloUserId,
       params.streamOutcome ?? '',
+      params.organizationId ?? '',
+      params.requestedModel,
+      params.mode ?? '',
+      params.isStreaming ? '1' : '0',
+      params.isAnonymous ? '1' : '0',
     ],
     doubles: [params.ttfbMs, params.completeRequestMs, params.statusCode],
   });
@@ -61,6 +71,12 @@ export function writeApiMetricsDataPoint(
     complete_request_ms: params.completeRequestMs,
     status_code: params.statusCode,
     created_at: Date.now(),
+    organization_id: params.organizationId,
+    requested_model: params.requestedModel,
+    mode: params.mode,
+    is_streaming: params.isStreaming,
+    is_anonymous: params.isAnonymous,
+    stream_outcome: params.streamOutcome,
   };
   scheduleStreamSend(env.API_METRICS_STREAM, 'api_metrics', record, waitUntil);
 }

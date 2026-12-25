@@ -675,3 +675,55 @@ describe('removeManagedGitLabWebhooks', () => {
     });
   });
 });
+
+describe('malformed GitLab webhook metadata', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetValidGitLabToken.mockResolvedValue('token');
+  });
+
+  it('drops malformed configured_webhooks entries before any provider call', async () => {
+    const removeConfiguredWebhookEntries = jest.fn();
+
+    const result = await removeManagedGitLabWebhooks({
+      integration: {
+        id: integrationId,
+        metadata: {
+          webhook_secret: 'webhook-secret',
+          configured_webhooks: {
+            '123': { hook_id: 0, created_at: '2026-01-01T00:00:00.000Z' },
+            '456': { hook_id: 1.5, created_at: '2026-01-01T00:00:00.000Z' },
+            '789': { hook_id: 9 },
+            'not-a-project': { hook_id: 5, created_at: '2026-01-01T00:00:00.000Z' },
+          },
+        },
+      },
+      userId: 'user-1',
+      projectIds: [123, 456, 789],
+      removeConfiguredWebhookEntries,
+    });
+
+    expect(result).toEqual({ deletedProjectIds: [], failedProjectIds: [] });
+    expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
+    expect(mockDeleteProjectWebhook).not.toHaveBeenCalled();
+    expect(removeConfiguredWebhookEntries).not.toHaveBeenCalled();
+  });
+
+  it('treats non-object configured_webhooks values as empty maps', async () => {
+    for (const configuredWebhooks of [['123'], 'configured', 42]) {
+      const result = await removeManagedGitLabWebhooks({
+        integration: {
+          id: integrationId,
+          metadata: { webhook_secret: 'webhook-secret', configured_webhooks: configuredWebhooks },
+        },
+        userId: 'user-1',
+        projectIds: [123],
+        removeConfiguredWebhookEntries: jest.fn(),
+      });
+      expect(result).toEqual({ deletedProjectIds: [], failedProjectIds: [] });
+    }
+
+    expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
+    expect(mockDeleteProjectWebhook).not.toHaveBeenCalled();
+  });
+});

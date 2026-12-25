@@ -10,7 +10,12 @@ import {
   type GitLabWebhook,
   updateProjectWebhook,
 } from './adapter';
-import { GITLAB_WEBHOOK_SYNC_CONCURRENCY, syncWebhooksForRepositories } from './webhook-sync';
+import {
+  GITLAB_WEBHOOK_SYNC_CONCURRENCY,
+  parseConfiguredGitLabWebhooks,
+  parseGitLabWebhookMetadata,
+  syncWebhooksForRepositories,
+} from './webhook-sync';
 
 jest.mock('./adapter', () => ({
   ...jest.requireActual('./adapter'),
@@ -385,5 +390,81 @@ describe('syncWebhooksForRepositories', () => {
     expect(maxInFlight).toBe(GITLAB_WEBHOOK_SYNC_CONCURRENCY);
     expect(result.updated.map(entry => entry.projectId)).toEqual(projectIds);
     expect(result.errors).toEqual([]);
+  });
+});
+
+describe('parseConfiguredGitLabWebhooks', () => {
+  it('normalizes non-object values to an empty map', () => {
+    expect(parseConfiguredGitLabWebhooks(null)).toEqual({});
+    expect(parseConfiguredGitLabWebhooks(undefined)).toEqual({});
+    expect(parseConfiguredGitLabWebhooks('configured')).toEqual({});
+    expect(parseConfiguredGitLabWebhooks(['123'])).toEqual({});
+  });
+
+  it('drops malformed entries and preserves valid optional fields', () => {
+    const parsed = parseConfiguredGitLabWebhooks({
+      '123': {
+        hook_id: 5,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-02T00:00:00.000Z',
+        signing_key_version: 'v1',
+      },
+      '124': { hook_id: 6, created_at: '2026-01-01T00:00:00.000Z' },
+      '0': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+      abc: { hook_id: 8, created_at: '2026-01-01T00:00:00.000Z' },
+      '125': { hook_id: 0, created_at: '2026-01-01T00:00:00.000Z' },
+      '126': { hook_id: 1.5, created_at: '2026-01-01T00:00:00.000Z' },
+      '127': { hook_id: 9 },
+      '128': { hook_id: 10, created_at: 123 },
+      '129': null,
+      '130': [],
+    });
+
+    expect(parsed).toEqual({
+      '123': {
+        hook_id: 5,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-02T00:00:00.000Z',
+        signing_key_version: 'v1',
+      },
+      '124': { hook_id: 6, created_at: '2026-01-01T00:00:00.000Z' },
+    });
+  });
+});
+
+describe('parseGitLabWebhookMetadata', () => {
+  it('normalizes non-object metadata and defaults the instance URL', () => {
+    expect(parseGitLabWebhookMetadata(null)).toEqual({
+      webhookSecret: undefined,
+      instanceUrl: 'https://gitlab.com',
+      configuredWebhooks: {},
+    });
+    expect(parseGitLabWebhookMetadata(['webhook_secret'])).toEqual({
+      webhookSecret: undefined,
+      instanceUrl: 'https://gitlab.com',
+      configuredWebhooks: {},
+    });
+    expect(parseGitLabWebhookMetadata({ gitlab_instance_url: '' }).instanceUrl).toBe(
+      'https://gitlab.com'
+    );
+  });
+
+  it('preserves valid metadata and filters malformed configured_webhooks', () => {
+    expect(
+      parseGitLabWebhookMetadata({
+        webhook_secret: 'secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {
+          '123': { hook_id: 5, created_at: '2026-01-01T00:00:00.000Z' },
+          '124': { hook_id: -1, created_at: '2026-01-01T00:00:00.000Z' },
+        },
+      })
+    ).toEqual({
+      webhookSecret: 'secret',
+      instanceUrl: 'https://gitlab.example.com',
+      configuredWebhooks: {
+        '123': { hook_id: 5, created_at: '2026-01-01T00:00:00.000Z' },
+      },
+    });
   });
 });

@@ -45,6 +45,9 @@ jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/webhook-sync'
+  ),
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
 }));
 

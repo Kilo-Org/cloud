@@ -1,4 +1,4 @@
-/* eslint-disable require-await -- fakes settle without await */
+/* eslint-disable max-lines, require-await -- fakes settle without await */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type WaitingAsk } from './waiting-ask';
@@ -58,15 +58,24 @@ function askFor(overrides: Partial<WaitingAsk> = {}): WaitingAsk {
   };
 }
 
+function binding(permissionId: string, cloudAgentSessionId = 'agent_1') {
+  return { permissionId, cloudAgentSessionId };
+}
+
 /** A read the case settles by hand, so a select can be held mid-flight. */
 function deferredRead(): {
-  read: () => Promise<string | null>;
+  read: () => Promise<{ permissionId: string; cloudAgentSessionId: string } | null>;
   resolve: (permissionId: string | null) => void;
 } {
-  const { promise, resolve } = Promise.withResolvers<string | null>();
+  const { promise, resolve } = Promise.withResolvers<{
+    permissionId: string;
+    cloudAgentSessionId: string;
+  } | null>();
   return {
     read: async () => promise,
-    resolve,
+    resolve: permissionId => {
+      resolve(permissionId === null ? null : binding(permissionId));
+    },
   };
 }
 
@@ -100,13 +109,17 @@ describe('recordSelectedAsk', () => {
     read.resolve('perm_1');
     await whenAskBindingSettled();
 
-    expect(getWaitingAsk()).toMatchObject({ kiloSessionId: 'ses_1', boundPermissionId: 'perm_1' });
+    expect(getWaitingAsk()).toMatchObject({
+      kiloSessionId: 'ses_1',
+      boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_1',
+    });
     // The surfaces read the ask at draw time, so the bind asks for one redraw.
     expect(bound).toHaveBeenCalledTimes(1);
   });
 
   it('carries the binding across a select of the same ask, with no second read', async () => {
-    const read = vi.fn(async () => 'perm_1');
+    const read = vi.fn(async () => binding('perm_1'));
     _setAskBindingForTests({ read, now: () => clock });
     recordSelectedAsk(askFor());
     await whenAskBindingSettled();
@@ -116,18 +129,56 @@ describe('recordSelectedAsk', () => {
     await whenAskBindingSettled();
 
     expect(read).toHaveBeenCalledTimes(1);
-    expect(getWaitingAsk()).toMatchObject({ boundPermissionId: 'perm_1' });
+    expect(getWaitingAsk()).toMatchObject({
+      boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_1',
+    });
+  });
+
+  it('clears both binding ids when the ask identity changes before the next read lands', async () => {
+    const next = deferredRead();
+    let calls = 0;
+    const read = vi.fn(async () => {
+      calls += 1;
+      return calls === 1 ? binding('perm_1') : next.read();
+    });
+    _setAskBindingForTests({ read, now: () => clock });
+    recordSelectedAsk(askFor());
+    await whenAskBindingSettled();
+    expect(getWaitingAsk()).toMatchObject({
+      boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_1',
+    });
+
+    recordSelectedAsk(
+      askFor({
+        statusUpdatedAt: '2026-01-01T00:01:00.000Z',
+        boundPermissionId: 'perm_old',
+        boundCloudAgentSessionId: 'agent_old',
+      })
+    );
+    expect(getWaitingAsk()).toMatchObject({
+      boundPermissionId: null,
+      boundCloudAgentSessionId: null,
+    });
+
+    next.resolve('perm_2');
+    await whenAskBindingSettled();
+    expect(getWaitingAsk()).toMatchObject({
+      boundPermissionId: 'perm_2',
+      boundCloudAgentSessionId: 'agent_1',
+    });
   });
 
   it('reads a new binding when the session asks again', async () => {
-    const read = vi.fn(async () => 'perm_1');
+    const read = vi.fn(async () => binding('perm_1'));
     _setAskBindingForTests({ read, now: () => clock });
     recordSelectedAsk(askFor());
     await whenAskBindingSettled();
 
     // A replacement request on the same session has a new status time: the
     // previous binding names a request the surface no longer shows.
-    read.mockResolvedValue('perm_2');
+    read.mockResolvedValue(binding('perm_2'));
     recordSelectedAsk(askFor({ statusUpdatedAt: '2026-01-01T00:01:00.000Z' }));
     await whenAskBindingSettled();
 
@@ -136,9 +187,11 @@ describe('recordSelectedAsk', () => {
   });
 
   it('stays unbound after a failed read and retries only after the cooldown', async () => {
-    const read = vi.fn(async (): Promise<string | null> => {
-      throw new Error('control plane unavailable');
-    });
+    const read = vi.fn(
+      async (): Promise<{ permissionId: string; cloudAgentSessionId: string } | null> => {
+        throw new Error('control plane unavailable');
+      }
+    );
     _setAskBindingForTests({ read, now: () => clock });
     recordSelectedAsk(askFor());
     await whenAskBindingSettled();
@@ -150,7 +203,7 @@ describe('recordSelectedAsk', () => {
     expect(read).toHaveBeenCalledTimes(1);
 
     clock += 1;
-    read.mockResolvedValue('perm_1');
+    read.mockResolvedValue(binding('perm_1'));
     recordSelectedAsk(askFor({ recordedAt: clock }));
     await whenAskBindingSettled();
     expect(read).toHaveBeenCalledTimes(2);
@@ -158,9 +211,11 @@ describe('recordSelectedAsk', () => {
   });
 
   it('keeps a per-ask window when two failing asks alternate', async () => {
-    const read = vi.fn(async (): Promise<string | null> => {
-      throw new Error('control plane unavailable');
-    });
+    const read = vi.fn(
+      async (): Promise<{ permissionId: string; cloudAgentSessionId: string } | null> => {
+        throw new Error('control plane unavailable');
+      }
+    );
     _setAskBindingForTests({ read, now: () => clock });
 
     recordSelectedAsk(askFor());
@@ -186,14 +241,16 @@ describe('recordSelectedAsk', () => {
   });
 
   it("does not clear another ask's window when a different bind lands", async () => {
-    const read = vi.fn(async (): Promise<string | null> => {
-      throw new Error('control plane unavailable');
-    });
+    const read = vi.fn(
+      async (): Promise<{ permissionId: string; cloudAgentSessionId: string } | null> => {
+        throw new Error('control plane unavailable');
+      }
+    );
     _setAskBindingForTests({ read, now: () => clock });
     recordSelectedAsk(askFor());
     await whenAskBindingSettled();
 
-    read.mockResolvedValue('perm_2');
+    read.mockResolvedValue(binding('perm_2'));
     recordSelectedAsk(
       askFor({ kiloSessionId: 'ses_2', statusUpdatedAt: '2026-01-01T00:02:00.000Z' })
     );
@@ -212,9 +269,11 @@ describe('recordSelectedAsk', () => {
   });
 
   it('bounds the failed-bind windows it keeps', async () => {
-    const read = vi.fn(async (): Promise<string | null> => {
-      throw new Error('control plane unavailable');
-    });
+    const read = vi.fn(
+      async (): Promise<{ permissionId: string; cloudAgentSessionId: string } | null> => {
+        throw new Error('control plane unavailable');
+      }
+    );
     _setAskBindingForTests({ read, now: () => clock });
 
     for (let i = 1; i <= 16; i += 1) {
@@ -265,8 +324,8 @@ describe('recordSelectedAsk', () => {
     _setAskBindingForTests({
       read: async () => {
         reads += 1;
-        const permissionId = reads === 1 ? await first.read() : 'perm_next';
-        return permissionId;
+        const permissionBinding = reads === 1 ? await first.read() : binding('perm_next');
+        return permissionBinding;
       },
       now: () => clock,
     });
@@ -301,7 +360,7 @@ describe('recordSelectedAsk', () => {
   });
 
   it('does not read the control plane for a question ask', async () => {
-    const read = vi.fn(async () => 'perm_1');
+    const read = vi.fn(async () => binding('perm_1'));
     _setAskBindingForTests({ read, now: () => clock });
     recordSelectedAsk(askFor({ status: 'question', isCloudAgent: false }));
     await whenAskBindingSettled();

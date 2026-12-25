@@ -96,7 +96,9 @@ beforeEach(async () => {
   _resetGlanceablePersistForTests();
   // The republish selects the ask and reads its request binding; the read is a
   // control-plane call, so the case supplies it.
-  _setAskBindingForTests({ read: async () => 'perm_1' });
+  _setAskBindingForTests({
+    read: async () => ({ permissionId: 'perm_1', cloudAgentSessionId: 'agent_1' }),
+  });
   // Start every case from a settled, empty store: the module-level hydration
   // races the first test, and a store left `loading` would make each later
   // derive pay the settle deadline.

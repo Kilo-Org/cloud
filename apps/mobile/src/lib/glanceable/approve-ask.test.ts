@@ -619,8 +619,24 @@ describe('runGlanceableApprove', () => {
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
     answerPermissionMutate.mockResolvedValue({ success: true });
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
+    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
     expect(answerPermissionMutate).toHaveBeenCalledWith(
       { sessionId: 'agent_1', permissionId: 'perm_1', response: 'once' },
+      { context: { skipBatch: true } }
+    );
+    expect(recordWaitingAsk).toHaveBeenCalledWith(null);
+  });
+
+  it('skips the cloud-agent session lookup when the ask carries its bound id', async () => {
+    readWaitingAsk.mockResolvedValue({
+      ...PERMISSION_ASK,
+      boundCloudAgentSessionId: 'agent_bound',
+    });
+    answerPermissionMutate.mockResolvedValue({ success: true });
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).toHaveBeenCalledWith(
+      { sessionId: 'agent_bound', permissionId: 'perm_1', response: 'once' },
       { context: { skipBatch: true } }
     );
     expect(recordWaitingAsk).toHaveBeenCalledWith(null);

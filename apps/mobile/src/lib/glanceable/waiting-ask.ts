@@ -55,6 +55,13 @@ export type WaitingAsk = {
    * offered only with one, and an answer is sent only for it.
    */
   boundPermissionId: string | null;
+  /**
+   * The cloud-agent session id resolved when the binding landed, so an
+   * aggregate Approve does not re-read `cliSessionsV2.get` serially before
+   * answering. Absent on legacy mirrors and while the ask is unbound; the
+   * answer path falls back to resolving it from `kiloSessionId` when absent.
+   */
+  boundCloudAgentSessionId?: string | null;
 };
 
 /**
@@ -91,6 +98,9 @@ const waitingAskSchema = z.object({
   // stays hidden until a live select binds it.
   statusUpdatedAt: z.string().nullable().optional(),
   boundPermissionId: z.string().nullable().default(null),
+  // A mirror written before the binding carried the cloud-agent session id
+  // still parses; the answer path resolves it from `kiloSessionId` on use.
+  boundCloudAgentSessionId: z.string().nullable().optional(),
 });
 
 /**
@@ -164,6 +174,7 @@ export function selectWaitingAsk(
     // Selection is pure: the answer path's binding comes from the control-plane
     // read the recording step runs, never from the trace.
     boundPermissionId: null,
+    boundCloudAgentSessionId: null,
   };
 }
 

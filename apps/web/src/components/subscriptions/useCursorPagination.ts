@@ -1,11 +1,26 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 type CursorPage<TEntry> = {
   entries: TEntry[];
   cursor: string | null;
   hasMore: boolean;
+};
+
+type ExtraPagesState<TEntry> = {
+  generation: number;
+  entries: TEntry[];
+  cursor: string | null;
+  hasMore: boolean;
+};
+
+type GenerationState = {
+  resetKey: unknown;
+  hasData: boolean;
+  generation: number;
 };
 
 /**
@@ -26,54 +41,78 @@ export function useCursorPagination<TEntry>({
   /** When this value changes, all pagination state resets (e.g. a subscription id). */
   resetKey: unknown;
 }) {
-  const [entries, setEntries] = useState<TEntry[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const prevResetKey = useRef(resetKey);
-  const needsResync = useRef(false);
+  const [generationState, setGenerationState] = useState<GenerationState>(() => ({
+    resetKey,
+    hasData: initialData !== undefined,
+    generation: 0,
+  }));
+  const inFlightGenerationRef = useRef<number | null>(null);
+  const [extraPages, setExtraPages] = useState<ExtraPagesState<TEntry> | null>(null);
+  const [loadingGeneration, setLoadingGeneration] = useState<number | null>(null);
 
-  // Reset all pagination state when the key changes (synchronous during render).
-  if (prevResetKey.current !== resetKey) {
-    prevResetKey.current = resetKey;
-    setEntries([]);
-    setCursor(null);
-    setHasMore(false);
-    setIsLoadingMore(false);
-    needsResync.current = true;
+  // Advance the generation when the key changes or the first page disappears.
+  // Dropping to `undefined` invalidates appended pages and any in-flight
+  // request so data returning for the same key starts clean instead of
+  // reviving a stale cursor. Committed state keeps an abandoned concurrent
+  // render from invalidating the current key's pages.
+  const hasData = initialData !== undefined;
+  let generation = generationState.generation;
+  if (!Object.is(generationState.resetKey, resetKey) || generationState.hasData !== hasData) {
+    generation = generationState.generation + 1;
+    setGenerationState({ resetKey, hasData, generation });
   }
 
-  // Sync from initialData whenever it changes, or after a resetKey change
-  // that cleared state while initialData was already loaded (same reference).
-  useEffect(() => {
-    if (!initialData) return;
-    setEntries(initialData.entries);
-    setCursor(initialData.cursor);
-    setHasMore(initialData.hasMore);
-    needsResync.current = false;
-  }, [initialData]);
+  const generationRef = useRef(generation);
+  useIsomorphicLayoutEffect(() => {
+    generationRef.current = generation;
+    if (inFlightGenerationRef.current !== null && inFlightGenerationRef.current !== generation) {
+      inFlightGenerationRef.current = null;
+    }
+  }, [generation]);
 
-  // Handle the race: resetKey changed but initialData ref is unchanged,
-  // so the effect above did not re-run. Re-apply initialData here.
-  if (needsResync.current && initialData) {
-    setEntries(initialData.entries);
-    setCursor(initialData.cursor);
-    setHasMore(initialData.hasMore);
-    needsResync.current = false;
-  }
+  // Deriving visibility from the generation keeps old pages from leaking back
+  // into view (including A -> B -> A transitions) without mirroring the first
+  // page into local state.
+  const extra = initialData && extraPages?.generation === generation ? extraPages : null;
+
+  const entries = initialData
+    ? extra
+      ? [...initialData.entries, ...extra.entries]
+      : initialData.entries
+    : [];
+  const cursor = initialData ? (extra ? extra.cursor : initialData.cursor) : null;
+  const hasMore = initialData ? (extra ? extra.hasMore : initialData.hasMore) : false;
+  const isLoadingMore = hasData && loadingGeneration === generation;
 
   const loadMore = useCallback(async () => {
-    if (!cursor || isLoadingMore) return;
-    setIsLoadingMore(true);
+    // A callback captured for a previous resetKey must not act under the new
+    // key's generation, even if it runs after commit.
+    if (generationRef.current !== generation || !cursor) return;
+    if (inFlightGenerationRef.current === generation) return;
+    inFlightGenerationRef.current = generation;
+    setLoadingGeneration(generation);
     try {
       const result = await fetchMore(cursor);
-      setEntries(current => [...current, ...result.entries]);
-      setCursor(result.cursor);
-      setHasMore(result.hasMore);
+      if (generationRef.current !== generation) return;
+      setExtraPages(current => {
+        const base = current?.generation === generation ? current.entries : [];
+        return {
+          generation,
+          entries: [...base, ...result.entries],
+          cursor: result.cursor,
+          hasMore: result.hasMore,
+        };
+      });
+    } catch (error) {
+      if (generationRef.current !== generation) return;
+      throw error;
     } finally {
-      setIsLoadingMore(false);
+      if (generationRef.current === generation) {
+        inFlightGenerationRef.current = null;
+        setLoadingGeneration(current => (current === generation ? null : current));
+      }
     }
-  }, [cursor, isLoadingMore, fetchMore]);
+  }, [generation, cursor, fetchMore]);
 
   return { entries, hasMore, isLoadingMore, loadMore } as const;
 }

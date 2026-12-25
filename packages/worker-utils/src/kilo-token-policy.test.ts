@@ -6,6 +6,7 @@ import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   isKiloResourceAudienceAllowed,
+  isVerifiedKiloBearerContext,
   signModernKiloToken,
   verifyKiloSessionForPolicy,
   verifyKiloTokenForResource,
@@ -632,6 +633,31 @@ describe('verifyKiloTokenForResource', () => {
     await expect(
       verifyKiloTokenForResource(await sign({ version: 3, aud: 'kilo-api' }), SECRET, API_POLICY)
     ).rejects.toThrow();
+  });
+});
+
+describe('isVerifiedKiloBearerContext', () => {
+  it('accepts only verifier-created credential contexts', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(legacyClaims()),
+      SECRET,
+      LEGACY_POLICY
+    );
+    const session = await verifyKiloSessionForPolicy(async () => ({
+      userId: 'synthetic-session-user',
+    }));
+    const fabricated = { ...context };
+    for (const symbol of Object.getOwnPropertySymbols(context)) {
+      Object.defineProperty(fabricated, symbol, { value: true });
+    }
+    expect(isVerifiedKiloBearerContext(context)).toBe(true);
+    expect(isVerifiedKiloBearerContext({ ...context })).toBe(false);
+    expect(isVerifiedKiloBearerContext(session)).toBe(false);
+    expect(isVerifiedKiloBearerContext(fabricated)).toBe(false);
+    expect(isVerifiedKiloBearerContext({ type: 'bearer', userId: context.userId })).toBe(false);
+    expect(isVerifiedKiloBearerContext(null)).toBe(false);
   });
 });
 

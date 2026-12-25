@@ -81,11 +81,12 @@ export function isMissingBatchProcedureError(error: unknown): boolean {
   );
 }
 
-export function splitTrackedCommandIds(trackedIds: readonly string[]) {
-  return {
-    batchIds: trackedIds.slice(0, BATCH_COMMAND_LIMIT),
-    overflowIds: trackedIds.slice(BATCH_COMMAND_LIMIT),
-  };
+export function chunkTrackedCommandIds(trackedIds: readonly string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let index = 0; index < trackedIds.length; index += BATCH_COMMAND_LIMIT) {
+    chunks.push(trackedIds.slice(index, index + BATCH_COMMAND_LIMIT));
+  }
+  return chunks;
 }
 
 export type CommandStatusQueryResult = {
@@ -96,35 +97,44 @@ export type CommandStatusQueryResult = {
 /** One per-command result travelling with the id its query was made for. */
 export type PerCommandStatusResult = { id: string; result: CommandStatusQueryResult };
 
+/** One bounded batch chunk's result and the ids that chunk requested. */
+export type BatchCommandStatusResult = {
+  commandIds: readonly string[];
+  commands: SecurityCommandBatch | undefined;
+  settled: boolean;
+};
+
 export type CommandStatusReconciliation = {
   terminalCommands: SecurityCommand[];
   unavailableIds: string[];
 };
 
-// Builds a Map<id, command> from the batch array plus per-command results,
+// Builds a Map<id, command> from the batch chunks plus per-command results,
 // then splits the tracked ids into terminal commands (present and inactive)
-// and unavailable ids (absent once the source settled, or NOT_FOUND). Each
-// per-command result travels with its id, so the purge decision never depends
-// on array position.
+// and unavailable ids (absent once their chunk settled, or NOT_FOUND). Each
+// per-command result travels with its id, and each batch tracks settlement per
+// chunk, so the purge decision never depends on array position and ids in a
+// still-loading chunk are never purged prematurely.
 export function reconcileCommandStatuses(args: {
   trackedIds: readonly string[];
-  batchIds: readonly string[];
-  batchCommands: SecurityCommandBatch | undefined;
-  batchSettled: boolean;
+  batchResults: readonly BatchCommandStatusResult[];
   perCommandResults: readonly PerCommandStatusResult[];
   processedTerminalIds: ReadonlySet<string>;
 }): CommandStatusReconciliation {
-  const {
-    trackedIds,
-    batchIds,
-    batchCommands,
-    batchSettled,
-    perCommandResults,
-    processedTerminalIds,
-  } = args;
+  const { trackedIds, batchResults, perCommandResults, processedTerminalIds } = args;
   const commandsById = new Map<string, SecurityCommand>();
-  for (const command of batchCommands ?? []) {
-    commandsById.set(command.id, command);
+  const batchIds = new Set<string>();
+  const settledBatchIds = new Set<string>();
+  for (const batch of batchResults) {
+    for (const id of batch.commandIds) {
+      batchIds.add(id);
+      if (batch.settled) {
+        settledBatchIds.add(id);
+      }
+    }
+    for (const command of batch.commands ?? []) {
+      commandsById.set(command.id, command);
+    }
   }
   const perCommandResultById = new Map(perCommandResults.map(entry => [entry.id, entry.result]));
   for (const result of perCommandResults) {
@@ -144,9 +154,9 @@ export function reconcileCommandStatuses(args: {
     if (commandsById.has(id) || processedTerminalIds.has(id)) {
       return [];
     }
-    if (batchIds.includes(id)) {
-      // The batch omits unknown ids; purge only once it settled without them.
-      return batchSettled ? [id] : [];
+    if (batchIds.has(id)) {
+      // The batch omits unknown ids; purge only once its chunk settled without them.
+      return settledBatchIds.has(id) ? [id] : [];
     }
     return perCommandResultById.get(id)?.error?.data?.code === 'NOT_FOUND' ? [id] : [];
   });

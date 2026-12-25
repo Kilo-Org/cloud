@@ -6,7 +6,7 @@ import {
   securityCommandIdsKey,
   type SecurityQueryScope,
 } from '@kilocode/app-shared/security-agent';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { type QueryClient, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
@@ -15,15 +15,16 @@ import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import {
+  chunkTrackedCommandIds,
   isMissingBatchProcedureError,
   reconcileCommandStatuses,
   type SecurityCommand,
-  splitTrackedCommandIds,
 } from '@/lib/security-agent';
 import { useTRPC } from '@/lib/trpc';
 
 const COMMAND_POLL_INTERVAL_MS = 3000;
 const EMPTY_COMMANDS: readonly SecurityCommand[] = [];
+const EMPTY_COMMAND_IDS: readonly string[] = [];
 
 // Compatibility: per-command polling fallback for servers without getCommandStatuses; remove when all deployed servers serve the batch procedure.
 let batchProcedureUnavailable = false;
@@ -175,10 +176,9 @@ function successMessageForCommand(command: SecurityCommand): string {
 // Polls for and reconciles background Security Agent commands (sync,
 // dismiss, analysis, remediation) for one scope ('personal' or an
 // organization id): recovers in-flight command ids via `listActiveCommands`,
-// polls the tracked ids via one bounded `getCommandStatuses` batch (plus
-// per-command overflow beyond 100) every 3s while active, invalidates the
-// affected query families on terminal state, shows one toast per terminal
-// id, then drops it from the tracked list.
+// polls the tracked ids via bounded `getCommandStatuses` batch chunks every 3s
+// while active, invalidates the affected query families on terminal state,
+// shows one toast per terminal id, then drops it from the tracked list.
 export function useSecurityAgentCommands(scope: string): void {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -234,30 +234,39 @@ export function useSecurityAgentCommands(scope: string): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- recoveredCommands is derived per render; comparing by content via sameIds avoids the loop
   }, [recoveredCommands, trackedIds, queryClient, trackedIdsKey]);
 
-  const { batchIds, overflowIds } = splitTrackedCommandIds(trackedIds);
+  const chunks = useMemo(() => chunkTrackedCommandIds(trackedIds), [trackedIds]);
   const useBatchPath = !batchUnavailable;
-  const perCommandIds = useBatchPath ? overflowIds : trackedIds;
+  const perCommandIds = useBatchPath ? EMPTY_COMMAND_IDS : trackedIds;
 
-  // One bounded batch query for the first 100 ids. Both personal and org
-  // shapes stay mounted unconditionally; `enabled` picks the active one, the
-  // same pattern as `personalActive`/`orgActive` above.
-  const personalBatchStatus = useQuery({
-    ...trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds: batchIds }),
-    enabled: isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+  // One bounded batch query per chunk of at most 100 ids. Both personal and
+  // org shapes stay mounted unconditionally; `enabled` picks the active one,
+  // the same pattern as `personalActive`/`orgActive` above.
+  const personalBatchQueries = useQueries({
+    queries: chunks.map(commandIds => ({
+      ...trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds }),
+      enabled: isPersonal && useBatchPath && commandIds.length > 0,
+      refetchInterval: (query: { state: { data?: SecurityCommand[] } }) =>
+        activeCommandPollInterval(query.state.data),
+    })),
   });
-  const orgBatchStatus = useQuery({
-    ...trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
-      organizationId: scope,
-      commandIds: batchIds,
-    }),
-    enabled: !isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+  const orgBatchQueries = useQueries({
+    queries: chunks.map(commandIds => ({
+      ...trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
+        organizationId: scope,
+        commandIds,
+      }),
+      enabled: !isPersonal && useBatchPath && commandIds.length > 0,
+      refetchInterval: (query: { state: { data?: SecurityCommand[] } }) =>
+        activeCommandPollInterval(query.state.data),
+    })),
   });
-  const batchStatusQuery = isPersonal ? personalBatchStatus : orgBatchStatus;
+  const batchQueries = isPersonal ? personalBatchQueries : orgBatchQueries;
+  const missingBatchProcedureError = batchQueries.find(query =>
+    isMissingBatchProcedureError(query.error)
+  )?.error;
 
-  // Per-command queries cover only the overflow ids beyond 100, or every id
-  // when the old-server fallback is active.
+  // Per-command queries cover only every tracked id when the old-server
+  // fallback is active; on the batch path all ids live in bounded chunks.
   const commandStatusQueries = useQueries({
     queries: perCommandIds.map(commandId => ({
       ...(isPersonal
@@ -274,22 +283,27 @@ export function useSecurityAgentCommands(scope: string): void {
   });
 
   useEffect(() => {
-    if (isMissingBatchProcedureError(batchStatusQuery.error)) {
+    if (missingBatchProcedureError) {
       batchProcedureUnavailable = true;
       setBatchUnavailable(true);
     }
-  }, [batchStatusQuery.error]);
+  }, [missingBatchProcedureError]);
 
   useEffect(() => {
     const perCommandResults = perCommandIds.map((id, index) => ({
       id,
       result: commandStatusQueries[index] ?? {},
     }));
+    const batchResults = useBatchPath
+      ? chunks.map((commandIds, index) => ({
+          commandIds,
+          commands: batchQueries[index]?.data,
+          settled: batchQueries[index]?.data !== undefined,
+        }))
+      : [];
     const { terminalCommands, unavailableIds } = reconcileCommandStatuses({
       trackedIds,
-      batchIds: useBatchPath ? batchIds : [],
-      batchCommands: batchStatusQuery.data,
-      batchSettled: useBatchPath && batchStatusQuery.data !== undefined,
+      batchResults,
       perCommandResults,
       processedTerminalIds: processedTerminalIdsRef.current,
     });
@@ -327,13 +341,13 @@ export function useSecurityAgentCommands(scope: string): void {
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- trpc/queryClient are stable; trackedIds/scope drive the effect body directly
   }, [
-    batchStatusQuery.data,
+    batchQueries,
+    chunks,
     commandStatusQueries,
     trackedIds,
     scope,
     trackedIdsKey,
     useBatchPath,
-    batchIds,
     perCommandIds,
   ]);
 }

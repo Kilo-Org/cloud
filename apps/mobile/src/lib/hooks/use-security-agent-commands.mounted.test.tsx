@@ -1,8 +1,9 @@
 // P1-G-51b mounted wiring tests for `useSecurityAgentCommands`: both batch
-// query shapes stay mounted unconditionally with `enabled` gating, the batch
-// carries the first 100 ids with the overflow going to per-command queries,
-// the batch keeps React Query's reconnect/mount refetch defaults, and the
-// old-server fallback engages only on the procedure-missing signature.
+// query shapes stay mounted unconditionally with `enabled` gating, tracked ids
+// over 100 are polled in bounded `getCommandStatuses` chunks with zero
+// per-command queries, the batch keeps React Query's reconnect/mount refetch
+// defaults, and the old-server fallback engages only on the procedure-missing
+// signature.
 
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
@@ -109,9 +110,28 @@ function isBatchKey(key: unknown, scope: 'personal' | 'org'): boolean {
   );
 }
 
-function batchQueryOptions(scope: 'personal' | 'org'): QueryOptions | undefined {
-  const matches = useQueryOptions.filter(opts => isBatchKey(opts.queryKey, scope));
-  return matches.at(-1);
+function isPerCommandKey(key: unknown): boolean {
+  if (!Array.isArray(key)) {
+    return false;
+  }
+  if (key[0] === 'securityAgent') {
+    return key[1] === 'getCommandStatus';
+  }
+  return key[0] === 'organizations' && key[1] === 'securityAgent' && key[2] === 'getCommandStatus';
+}
+
+// Each render invokes `useQueries` three times (personal batch, org batch,
+// per-command fallback); inspect only the latest render's calls.
+function latestQueriesOptions(): QueryOptions[] {
+  return useQueriesOptions.slice(-3).flatMap(options => options.queries);
+}
+
+function batchQueriesOptions(scope: 'personal' | 'org'): QueryOptions[] {
+  return latestQueriesOptions().filter(query => isBatchKey(query.queryKey, scope));
+}
+
+function perCommandQueriesOptions(): QueryOptions[] {
+  return latestQueriesOptions().filter(query => isPerCommandKey(query.queryKey));
 }
 
 function Probe({ scope }: Readonly<{ scope: string }>) {
@@ -146,25 +166,20 @@ beforeEach(() => {
         state: { data: trackedIdsFixture },
       };
     }
-    if (isBatchKey(key, 'personal') || isBatchKey(key, 'org')) {
-      return {
-        data: undefined,
-        error: batchErrorFixture,
-        isError: batchErrorFixture !== null,
-        state: { data: undefined },
-      };
-    }
     return { data: undefined, error: null, isError: false, state: { data: undefined } };
   });
 
   useQueriesMock.mockImplementation((options: { queries: QueryOptions[] }) => {
     useQueriesOptions.push(options);
-    return options.queries.map(() => ({
-      data: undefined,
-      error: null,
-      isError: false,
-      state: { data: undefined },
-    }));
+    return options.queries.map(query => {
+      const isBatch = isBatchKey(query.queryKey, 'personal') || isBatchKey(query.queryKey, 'org');
+      return {
+        data: undefined,
+        error: isBatch ? batchErrorFixture : null,
+        isError: isBatch && batchErrorFixture !== null,
+        state: { data: undefined },
+      };
+    });
   });
 });
 
@@ -173,56 +188,68 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     trackedIdsFixture = makeIds(3);
     mount('personal');
 
-    expect(batchQueryOptions('personal')?.enabled).toBe(true);
-    expect(batchQueryOptions('org')?.enabled).toBe(false);
+    const personal = batchQueriesOptions('personal');
+    const org = batchQueriesOptions('org');
+    expect(personal).toHaveLength(1);
+    expect(personal[0]?.enabled).toBe(true);
+    expect(org).toHaveLength(1);
+    expect(org[0]?.enabled).toBe(false);
   });
 
   it('enables the organization batch shape for an org scope', () => {
     trackedIdsFixture = makeIds(2);
     mount(ORG_ID);
 
-    expect(batchQueryOptions('personal')?.enabled).toBe(false);
-    expect(batchQueryOptions('org')?.enabled).toBe(true);
+    expect(batchQueriesOptions('personal').every(query => query.enabled === false)).toBe(true);
+    expect(batchQueriesOptions('org')[0]?.enabled).toBe(true);
   });
 
-  it('keeps React Query reconnect/mount refetch defaults on the batch query', () => {
-    trackedIdsFixture = makeIds(2);
+  it('keeps React Query reconnect/mount refetch defaults on every batch chunk', () => {
+    trackedIdsFixture = makeIds(150);
     mount('personal');
 
-    const batch = batchQueryOptions('personal');
-    expect(batch?.refetchOnReconnect).not.toBe(false);
-    expect(batch?.refetchOnMount).not.toBe(false);
+    for (const batch of batchQueriesOptions('personal')) {
+      expect(batch.refetchOnReconnect).not.toBe(false);
+      expect(batch.refetchOnMount).not.toBe(false);
+    }
   });
 
-  it('polls the batch only while a returned command is active', () => {
+  it('polls each batch chunk only while a command in that chunk is active', () => {
     trackedIdsFixture = makeIds(1);
     mount('personal');
 
-    const refetchInterval = batchQueryOptions('personal')?.refetchInterval;
+    const refetchInterval = batchQueriesOptions('personal')[0]?.refetchInterval;
     expect(refetchInterval?.({ state: { data: [] } })).toBe(false);
     expect(refetchInterval?.({ state: { data: undefined } })).toBe(false);
     expect(refetchInterval?.({ state: { data: [{ status: 'accepted' }] } })).toBe(3000);
   });
 
-  it('sends 100 ids to the batch and the overflow to per-command queries', () => {
+  it('chunks tracked ids over 100 into bounded getCommandStatuses queries with zero per-command queries', () => {
     trackedIdsFixture = makeIds(150);
     mount('personal');
 
-    const batch = batchQueryOptions('personal');
-    const batchKey = batch?.queryKey as [string, string, { commandIds: string[] }];
-    expect(batchKey[2].commandIds).toHaveLength(100);
+    const personal = batchQueriesOptions('personal');
+    expect(personal).toHaveLength(2);
+    expect(personal.map(query => query.enabled)).toEqual([true, true]);
 
-    const lastQueries = useQueriesOptions.at(-1);
-    expect(lastQueries?.queries).toHaveLength(50);
+    const commandIdChunks = personal.map(
+      query => (query.queryKey as [string, string, { commandIds: string[] }])[2].commandIds
+    );
+    expect(commandIdChunks.map(chunk => chunk.length)).toEqual([100, 50]);
+    expect(commandIdChunks[0]?.[0]).toBe('id-0');
+    expect(commandIdChunks[0]?.[99]).toBe('id-99');
+    expect(commandIdChunks[1]?.[0]).toBe('id-100');
+    expect(commandIdChunks[1]?.[49]).toBe('id-149');
+
+    expect(perCommandQueriesOptions()).toHaveLength(0);
   });
 
   it('disables the batch and runs no per-command queries with no tracked ids', () => {
     trackedIdsFixture = [];
     mount('personal');
 
-    expect(batchQueryOptions('personal')?.enabled).toBe(false);
-    const lastQueries = useQueriesOptions.at(-1);
-    expect(lastQueries?.queries).toHaveLength(0);
+    expect(batchQueriesOptions('personal')).toHaveLength(0);
+    expect(perCommandQueriesOptions()).toHaveLength(0);
   });
 
   it('engages the per-command fallback only on the procedure-missing signature', () => {
@@ -233,11 +260,10 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     };
     mount('personal');
 
-    // The fallback effect flushes inside the mount act: the batch disables and
-    // the per-command queries cover every tracked id.
-    expect(batchQueryOptions('personal')?.enabled).toBe(false);
-    const lastQueries = useQueriesOptions.at(-1);
-    expect(lastQueries?.queries).toHaveLength(3);
+    // The fallback effect flushes inside the mount act: every batch chunk
+    // disables and the per-command queries cover every tracked id.
+    expect(batchQueriesOptions('personal').every(query => query.enabled === false)).toBe(true);
+    expect(perCommandQueriesOptions()).toHaveLength(3);
   });
 
   it('does not engage the fallback on a bare NOT_FOUND', () => {
@@ -248,8 +274,7 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     };
     mount('personal');
 
-    expect(batchQueryOptions('personal')?.enabled).toBe(true);
-    const lastQueries = useQueriesOptions.at(-1);
-    expect(lastQueries?.queries).toHaveLength(0);
+    expect(batchQueriesOptions('personal')[0]?.enabled).toBe(true);
+    expect(perCommandQueriesOptions()).toHaveLength(0);
   });
 });

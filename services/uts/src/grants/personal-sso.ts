@@ -104,6 +104,37 @@ export async function resolvePersonalGrantSso(
   return { mode, sessionSso, domainSso };
 }
 
+/**
+ * Observe-mode domain-SSO telemetry for a personal grant already issued: resolves the
+ * primary-email domain's live authority and runs the mismatch check, swallowing every error so
+ * a background probe can never reject.
+ */
+export async function observePersonalDomainSso(
+  ports: Pick<AuthorityPorts, 'sso'>,
+  input: {
+    primaryEmail: string;
+    sessionSso: OrgAuthority | null | undefined;
+    proof: PersonalProof;
+    meta: PersonalGrantSsoMeta;
+  }
+): Promise<void> {
+  let domainSso: OrgAuthority;
+  try {
+    domainSso = await ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail));
+  } catch {
+    domainSso = { kind: 'unavailable' };
+  }
+  try {
+    personalGrantSsoAllows(
+      { mode: 'observe', sessionSso: input.sessionSso, domainSso },
+      input.proof,
+      input.meta
+    );
+  } catch {
+    return;
+  }
+}
+
 /** Carry only the live WorkOS proof of the approving session, not the requested grant's AMR. */
 export function personalSsoFromBrowser(
   session: {

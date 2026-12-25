@@ -1216,6 +1216,11 @@ describe('DashboardScreen sync control terminal states', () => {
 
     // Returning from the settings screen: a changed repository selection is a
     // new intent, so the rejection that described the old one no longer holds.
+    // The first call is the initial mount focus, which only marks the effect
+    // as seen; the second is the focus regain.
+    act(() => {
+      focusEffect.effect?.();
+    });
     act(() => {
       focusEffect.effect?.();
     });
@@ -1274,6 +1279,9 @@ describe('DashboardScreen sync control terminal states', () => {
     triggerSync.error = mapSecuritySyncOperationError(new Error(CONFIGURATION_ERROR_MESSAGE));
     const root = renderScreen();
 
+    act(() => {
+      focusEffect.effect?.();
+    });
     act(() => {
       focusEffect.effect?.();
     });
@@ -1932,14 +1940,52 @@ describe('DashboardScreen dismiss failure card states', () => {
     expect(dismissFailures.clear).toHaveBeenCalledWith('f1');
   });
 
-  it('re-reads the failed dismissals on focus', () => {
+  it('skips the redundant dismissals and outbox refresh on initial focus', () => {
     renderScreen();
 
     act(() => {
       focusEffect.effect?.();
     });
 
+    expect(dismissFailures.refresh).not.toHaveBeenCalled();
+    expect(outbox.refresh).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the failed dismissals on focus regain', () => {
+    renderScreen();
+
+    // Initial mount focus, then returning from the dismiss sheet or settings.
+    act(() => {
+      focusEffect.effect?.();
+    });
+    act(() => {
+      focusEffect.effect?.();
+    });
+
     expect(dismissFailures.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the focus callback stable across scope changes without refreshing', () => {
+    const root = renderScreen();
+    const initialEffect = focusEffect.effect;
+
+    act(() => {
+      root.update(dashboardTree('org_123'));
+    });
+
+    expect(focusEffect.effect).toBe(initialEffect);
+    expect(dismissFailures.refresh).not.toHaveBeenCalled();
+    expect(outbox.refresh).not.toHaveBeenCalled();
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    act(() => {
+      focusEffect.effect?.();
+    });
+
+    expect(dismissFailures.refresh).toHaveBeenCalledTimes(1);
+    expect(outbox.refresh).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2037,9 +2083,13 @@ describe('DashboardScreen reconcile card states', () => {
     expect(outbox.remove).toHaveBeenCalledWith('fp-1');
   });
 
-  it('re-reads the outbox on focus', () => {
+  it('re-reads the outbox on focus regain', () => {
     renderScreen();
 
+    // Initial mount focus, then returning from the dismiss sheet or settings.
+    act(() => {
+      focusEffect.effect?.();
+    });
     act(() => {
       focusEffect.effect?.();
     });

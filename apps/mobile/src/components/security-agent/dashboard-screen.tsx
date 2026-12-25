@@ -434,12 +434,27 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
   // the failed dismiss drafts on focus: a fresh failure must show a card and
   // an accepted dismissal must drop it. The same focus is the return from the
   // settings screen a precondition copy sends the reader to.
+  //
+  // The focus effect fires on initial mount, where both hooks have already
+  // started their own mount loads; refreshing there would duplicate encrypted
+  // storage scans. Refs keep the callback identity stable across userId or
+  // scope changes (the hooks reload those themselves) while a later focus
+  // regain still invokes the latest refresh callbacks.
+  const firstFocusRef = useRef(true);
+  const refreshDismissFailuresRef = useRef(refreshDismissFailures);
+  refreshDismissFailuresRef.current = refreshDismissFailures;
+  const refreshOutboxRef = useRef(refreshOutbox);
+  refreshOutboxRef.current = refreshOutbox;
   useFocusEffect(
     useCallback(() => {
-      refreshDismissFailures();
-      refreshOutbox();
+      if (firstFocusRef.current) {
+        firstFocusRef.current = false;
+        return;
+      }
+      refreshDismissFailuresRef.current();
+      refreshOutboxRef.current();
       clearSyncPreconditionFailure();
-    }, [refreshDismissFailures, refreshOutbox, clearSyncPreconditionFailure])
+    }, [clearSyncPreconditionFailure])
   );
 
   // A failed repositories fetch disables the filter controls until a refetch

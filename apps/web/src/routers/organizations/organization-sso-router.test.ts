@@ -106,6 +106,12 @@ describe('organization SSO router', () => {
     return user;
   }
 
+  async function createSsoSessionCaller(userId: string, ssoOrganizationId: string) {
+    return createSessionCallerForUser(userId, {
+      browserSso: { ssoOrganizationId },
+    });
+  }
+
   async function createSsoOrganization(name: string, ssoDomain: string | null, addCreator = true) {
     const created = await createOrganization(name, admin.id, addCreator);
     createdOrganizationIds.push(created.id);
@@ -1040,9 +1046,7 @@ describe('organization SSO router', () => {
         kilo_user_id: owner.id,
         role: 'owner',
       });
-      const caller = await createSessionCallerForUser(owner.id, {
-        browserSso: { ssoOrganizationId: target.id },
-      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
 
       await caller.organizations.sso.addSsoDomain({
         organizationId: target.id,
@@ -1075,9 +1079,7 @@ describe('organization SSO router', () => {
         kilo_user_id: owner.id,
         role: 'owner',
       });
-      const caller = await createSessionCallerForUser(owner.id, {
-        browserSso: { ssoOrganizationId: target.id },
-      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
 
       await caller.organizations.sso.removeSsoDomain({
         organizationId: target.id,
@@ -1100,9 +1102,7 @@ describe('organization SSO router', () => {
         kilo_user_id: owner.id,
         role: 'owner',
       });
-      const caller = await createSessionCallerForUser(owner.id, {
-        browserSso: { ssoOrganizationId: target.id },
-      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
 
       await caller.organizations.sso.addSsoDomain({
         organizationId: target.id,

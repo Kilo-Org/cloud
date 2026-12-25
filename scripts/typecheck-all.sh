@@ -23,6 +23,26 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+# A CI slot caps the job's memory, and the kernel kills a compiler that
+# reaches the cap without a message. Report how close this run came, so a
+# shrinking margin shows in the log before it turns into kills.
+report_memory_peak() {
+  local peak max
+  peak=$(cat /sys/fs/cgroup/memory.peak 2> /dev/null) || return 0
+  max=$(cat /sys/fs/cgroup/memory.max 2> /dev/null) || return 0
+  case "$peak$max" in
+    '' | *[!0-9]*) return 0 ;;
+  esac
+  awk -v peak="$peak" -v max="$max" 'BEGIN {
+    percent = 100 * peak / max
+    printf "typecheck memory peak: %.1f of %.1f GiB (%.0f%%)\n", peak / 1073741824, max / 1073741824, percent
+    if (percent >= 90) {
+      printf "::warning::typecheck peaked at %.0f%% of the job memory cap; lower TSGO_CHECKERS or raise the cap before the compiler is killed\n", percent
+    }
+  }' >&2
+}
+trap report_memory_peak EXIT
+
 # The Go-based tsgo compiler spawns a worker per host CPU by default; when the
 # host reports many cores, every concurrent workspace compiles with that many
 # threads and they thrash each other. Two threads per compiler and four

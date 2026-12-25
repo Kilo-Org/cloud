@@ -156,4 +156,11 @@ describe('case guard', () => {
     const code = stripComments(readFileSync(join(SRC, path), 'utf8'));
     expect([...code.matchAll(BARE_CASE_CALL)]).toEqual([]);
   });
+
+  it('canonicalizes activity tokens without a bare case call or a file-wide exemption', () => {
+    const path = 'lib/glanceable/unregister-session.ts';
+    expect(Object.hasOwn(ALLOWED_NON_DISPLAY, path)).toBe(false);
+    const code = stripComments(readFileSync(join(SRC, path), 'utf8'));
+    expect([...code.matchAll(BARE_CASE_CALL)]).toEqual([]);
+  });
 });

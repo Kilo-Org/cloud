@@ -140,7 +140,7 @@ const APNS_DEVICE_TOKEN_PATTERN = /^[a-fA-F0-9]{32,512}$/;
 function canonicalActivityToken(token: string): string {
   const isApnsHex =
     token.length >= 32 && token.length <= 512 && APNS_DEVICE_TOKEN_PATTERN.test(token);
-  return isApnsHex ? token.toLowerCase() : token;
+  return isApnsHex ? token.toLocaleLowerCase('en') : token;
 }
 
 type DeleteContext = {

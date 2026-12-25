@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { GGUF_CATALOG } from './gguf-catalog';
-import {
-  hfListUrl,
-  hfRepoInfo,
-  readModelDetail,
-  readModelPage,
-  smallestDownloadBytes,
-} from './hf-catalog';
+import { hfListUrl, hfRepoInfo, readModelDetail, readModelPage } from './hf-catalog';
 
 const REVISION = 'a'.repeat(40);
 const sha = (digit: string) => digit.repeat(64);
@@ -40,6 +34,8 @@ describe('the Hugging Face model list', () => {
     expect(url.searchParams.get('sort')).toBe('downloads');
     expect(url.searchParams.get('search')).toBe('qwen');
     expect(url.searchParams.get('num_parameters')).toBe('min:0,max:4500000000');
+    expect(url.searchParams.get('blobs')).toBe('true');
+    expect(url.searchParams.getAll('expand[]')).toContain('siblings');
     expect(
       new URL(hfListUrl({ search: '', maxParameters: undefined })).searchParams.has('search')
     ).toBe(false);
@@ -63,8 +59,22 @@ describe('the Hugging Face model list', () => {
       `<${next}>; rel="next"`
     );
     expect(page.models).toEqual([
-      { id: 'acme/Tiny-Chat-GGUF', downloads: 10, likes: 2, parameters: 1e9, vision: true },
-      { id: 'acme/Bare-GGUF', downloads: 0, likes: 0, parameters: undefined, vision: false },
+      {
+        id: 'acme/Tiny-Chat-GGUF',
+        downloads: 10,
+        likes: 2,
+        parameters: 1e9,
+        vision: true,
+        smallestDownloadBytes: undefined,
+      },
+      {
+        id: 'acme/Bare-GGUF',
+        downloads: 0,
+        likes: 0,
+        parameters: undefined,
+        vision: false,
+        smallestDownloadBytes: undefined,
+      },
     ]);
     expect(page.next).toBe(next);
     expect(readModelPage([], '<https://evil.example/api/models?x=1>; rel="next"').next).toBe(
@@ -74,6 +84,53 @@ describe('the Hugging Face model list', () => {
 
   it('rejects a body that is not a list', () => {
     expect(() => readModelPage({ error: 'rate limited' }, null)).toThrow();
+  });
+
+  it('derives the smallest runnable download from siblings in the list response', () => {
+    const page = readModelPage(
+      [
+        {
+          id: 'acme/Tiny-Chat-GGUF',
+          downloads: 10,
+          likes: 2,
+          gguf: { total: 500_000_000 },
+          siblings: [
+            { rfilename: 'README.md' },
+            { rfilename: '.gitkeep', size: 0 },
+            { rfilename: 'imatrix-Tiny.gguf', size: 13_642_656 },
+            { rfilename: 'Big-27B-FastMTP-32K.gguf', size: 900_000_000, lfs: { sha256: sha('1') } },
+            { rfilename: 'Tiny-Q4_K_M.gguf', size: 320_000_000, lfs: { sha256: sha('2') } },
+            {
+              rfilename: 'Tiny-Q4_K_M-00001-of-00002.gguf',
+              size: 10,
+              lfs: { sha256: sha('3') },
+            },
+            { rfilename: 'mmproj-Tiny-F16.gguf', size: 100_000_000, lfs: { sha256: sha('4') } },
+          ],
+        },
+        {
+          id: 'acme/Names-Only-GGUF',
+          gguf: { total: 500_000_000 },
+          siblings: [
+            { rfilename: '.gitkeep', size: 0 },
+            { rfilename: 'Names-Q4_K_M.gguf' },
+            { rfilename: 'Names-Q8_0.gguf' },
+            { rfilename: 'Names-FastMTP.gguf' },
+            { rfilename: 'mmproj-Names-F16.gguf' },
+          ],
+        },
+        {
+          id: 'acme/Incomplete-Blobs-GGUF',
+          siblings: [{ rfilename: 'Model-Q4_K_M.gguf' }],
+        },
+      ],
+      null
+    );
+    expect(page.models.map(model => model.smallestDownloadBytes)).toEqual([
+      420_000_000,
+      300_000_000,
+      undefined,
+    ]);
   });
 });
 
@@ -195,16 +252,6 @@ describe('a Hugging Face model detail', () => {
       file('Big-27B-FastMTP-32K.gguf', 903_453_952, '3'),
     ]);
     expect(detail.quants).toEqual([]);
-    expect(
-      smallestDownloadBytes(
-        [
-          file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
-          file('Model-27B-Q4_K_M-00002-of-00002.gguf', 8_000_000_000, '2'),
-          file('Big-27B-FastMTP-32K.gguf', 903_453_952, '3'),
-        ],
-        27_000_000_000
-      )
-    ).toBe(undefined);
   });
 
   it('offers no quantization for a repository without GGUF files', () => {
@@ -267,64 +314,5 @@ describe('a Hugging Face model detail', () => {
 
   it('rejects a repository without a pinned revision', () => {
     expect(() => hfRepoInfo.parse({ id: 'acme/x', sha: 'main' })).toThrow();
-  });
-});
-
-describe('the size a list entry is rated by', () => {
-  it('is the smallest quantization, not a smaller draft model', () => {
-    expect(
-      smallestDownloadBytes(
-        [
-          file('Big-27B-FastMTP-32K.gguf', 903_453_952, '1'),
-          file('Big-27B-Q4_K_P.gguf', 17_923_393_664, '2'),
-          file('Big-27B-IQ2_M.gguf', 10_319_906_944, '3'),
-        ],
-        27_000_000_000
-      )
-    ).toBe(10_319_906_944);
-  });
-
-  it('is unknown when every single file is auxiliary or implausibly small', () => {
-    expect(
-      smallestDownloadBytes(
-        [
-          file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
-          file('Model-27B-Q4_K_M-00002-of-00002.gguf', 8_000_000_000, '2'),
-          file('mtp-Model-27B-Q4_0.gguf', 1_680_271_776, '3'),
-          file('Model-27B-Q8_0.gguf', 100_000_000, '4'),
-        ],
-        27_000_000_000
-      )
-    ).toBe(undefined);
-  });
-
-  it('adds the projector the smallest quantization downloads with', () => {
-    expect(
-      smallestDownloadBytes([
-        file('Vis-Q4_K_M.gguf', 500, '1'),
-        file('mmproj-Vis-F16.gguf', 300, '2'),
-        file('mmproj-Vis-Q4_K_M.gguf', 100, '3'),
-      ])
-    ).toBe(600);
-  });
-
-  it('is unknown for a repository with only split files', () => {
-    expect(smallestDownloadBytes([file('Big-Q4_K_M-00001-of-00002.gguf', 500, '1')])).toBe(
-      undefined
-    );
-  });
-
-  it('still validates every runnable GGUF entry while skipping other tree entries', () => {
-    const tree = [
-      { type: 'directory', path: 'folder.gguf', size: 0 },
-      { type: 'file', path: 'README.md', size: 10, oid: 'x' },
-      { type: 'file', path: 'Invalid-Size.gguf', size: 1.5, lfs: { oid: sha('1') } },
-      { type: 'file', path: 'Invalid-Oid.gguf', size: 500, lfs: { oid: 'abc' } },
-      { type: 'file', path: 'Zero-Size.gguf', size: 0, lfs: { oid: sha('2') } },
-      file('Valid-Q4_K_M.gguf', 700, '3'),
-      file('Smaller-Q8_0.gguf', 600, '4'),
-    ];
-    expect(smallestDownloadBytes(tree)).toBe(600);
-    expect(() => smallestDownloadBytes({ type: 'file' })).toThrow();
   });
 });

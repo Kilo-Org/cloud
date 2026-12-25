@@ -1,13 +1,14 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import * as Device from 'expo-device';
 import { Paths } from 'expo-file-system';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import { hfGet, retryHfQuery } from './hf-request';
 import {
-  loadSmallestDownloads,
-  seedSmallestDownloadCache,
-  smallestDownloadKey,
+  fetchHfModelDetail,
+  resolveSmallestDownloads,
+  smallestDownloadCacheRevision,
+  subscribeSmallestDownloadCache,
 } from './hf-smallest-batch';
 import { type DeviceBudget, maxParametersFor } from './device-fit';
 import { useGgufIsDownloading, useGgufModelRecords } from './gguf-models';
@@ -16,10 +17,6 @@ import {
   hfListUrl,
   type HfModelDetail,
   type HfModelPage,
-  hfRepoInfo,
-  hfRepoUrl,
-  hfTreeUrl,
-  readModelDetail,
   readModelPage,
 } from './hf-catalog';
 
@@ -60,65 +57,35 @@ export function useHfModelSearch(input: {
 export function useHfModelDetail(id: string) {
   return useQuery({
     queryKey: ['hf-catalog', 'model', id],
-    queryFn: async ({ signal }): Promise<HfModelDetail> => {
-      const repo = await hfGet(hfRepoUrl(id), signal);
-      const info = hfRepoInfo.parse(repo.body);
-      const tree = await hfGet(hfTreeUrl(info.id, info.sha), signal);
-      const detail = readModelDetail(info, tree.body);
-      seedSmallestDownloadCache(info.id, tree.body, info.gguf?.total);
-      seedSmallestDownloadCache(info.id, tree.body, undefined);
-      return detail;
-    },
+    queryFn: ({ signal }): Promise<HfModelDetail> => fetchHfModelDetail(id, signal),
     retry: retryHfQuery,
   });
 }
+
+const EMPTY_SMALLEST = new Map<string, number | undefined>();
 
 /**
  * A list entry states only a parameter count, which can describe a draft model
  * the repository also holds, so the list judges fit by the smallest real file:
  * files too small for the stated parameters, and auxiliary weights, do not
- * count. A screen loads the whole visible list in one bounded batch; rows read
- * their settled size from the returned map, and `scope` cancels a stale batch
- * when the search or tab changes.
+ * count. Sizes are derived synchronously from the list page's siblings, with
+ * exact sizes seeded by a detail load taking precedence. The catalog makes no
+ * per-row network requests.
  */
 export function useHfSmallestDownloads(
   models: readonly HfListedModel[],
   options: { readonly enabled?: boolean; readonly scope?: string } = {}
 ): ReadonlyMap<string, number | undefined> {
   const enabled = options.enabled ?? true;
-  const { scope } = options;
-  const [sizes, setSizes] = useState<Map<string, number | undefined>>(() => new Map());
+  const cacheRevision = useSyncExternalStore(
+    subscribeSmallestDownloadCache,
+    smallestDownloadCacheRevision,
+    smallestDownloadCacheRevision
+  );
+  const smallest = useMemo(
+    () => (enabled ? resolveSmallestDownloads(models, cacheRevision) : EMPTY_SMALLEST),
+    [cacheRevision, enabled, models]
+  );
 
-  useEffect(() => {
-    const current = new Set(models.map(model => smallestDownloadKey(model.id, model.parameters)));
-    setSizes(previous => {
-      if (previous.size === 0 || [...previous.keys()].every(key => current.has(key))) {
-        return previous;
-      }
-      return new Map([...previous].filter(([key]) => current.has(key)));
-    });
-    if (!enabled || models.length === 0) {
-      return undefined;
-    }
-    const controller = new AbortController();
-    let active = true;
-    const publish = (key: string, value: number | undefined): void => {
-      if (!active || !current.has(key)) {
-        return;
-      }
-      setSizes(previous => {
-        if (previous.has(key) && previous.get(key) === value) {
-          return previous;
-        }
-        return new Map([...previous.entries(), [key, value] as const]);
-      });
-    };
-    void loadSmallestDownloads(models, { signal: controller.signal, onResult: publish });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [enabled, models, scope]);
-
-  return sizes;
+  return smallest;
 }

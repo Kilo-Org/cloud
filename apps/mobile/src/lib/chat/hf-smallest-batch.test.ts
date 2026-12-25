@@ -1,32 +1,65 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type HfListedModel, smallestDownloadBytes } from './hf-catalog';
 import {
   clearSmallestDownloadCache,
+  fetchHfModelDetail,
   invalidateSmallestDownload,
-  loadSmallestDownloads,
+  resolveSmallestDownloads,
   seedSmallestDownloadCache,
   SMALLEST_CACHE_MAX_ENTRIES,
   SMALLEST_CACHE_TTL_MS,
-  SMALLEST_CONCURRENCY,
   smallestDownloadKey,
 } from './hf-smallest-batch';
 
 const fetchMock = vi.hoisted(() => vi.fn<typeof fetch>());
 vi.stubGlobal('fetch', fetchMock);
 
-// 1 GB clears the Q4_K_M parameter-size filter for both 500M and 2B parameter repos.
+const REVISION = 'a'.repeat(40);
+const sha = (digit: string) => digit.repeat(64);
+// 1 GB clears the Q4_K_M parameter-size filter for the 500M parameter repo.
 const SIZE = 1_000_000_000;
-const TREE = [
-  {
-    type: 'file',
-    path: 'Model-Q4_K_M.gguf',
-    size: SIZE,
-    lfs: { oid: 'a'.repeat(64) },
-  },
-];
+const file = (path: string, size: number, digit: string) => ({
+  type: 'file',
+  path,
+  size,
+  lfs: { oid: sha(digit), size },
+});
+const TREE = [file('Model-Q4_K_M.gguf', SIZE, 'a')];
+const REPO = {
+  id: 'acme/Tiny-Chat-GGUF',
+  sha: REVISION,
+  gated: false,
+  downloads: 1200,
+  likes: 30,
+  pipeline_tag: 'text-generation',
+  cardData: { license: 'apache-2.0' },
+  gguf: { total: 500_000_000, context_length: 32_768, chat_template: '{% if tools %}' },
+  siblings: [
+    { rfilename: '.gitattributes', size: 120 },
+    { rfilename: '.gitkeep', size: 0 },
+    { rfilename: 'imatrix-Tiny.gguf', size: 13_642_656 },
+    { rfilename: 'README.md' },
+    { rfilename: 'Model-Q4_K_M.gguf', size: SIZE, lfs: { sha256: sha('a') } },
+  ],
+};
 
 const okResponse = () => Response.json(TREE);
-const request = (id: string, parameters?: number) => ({ id, parameters });
+const listed = (
+  id: string,
+  parameters: number | undefined,
+  derivedSize: number | undefined
+): HfListedModel => ({
+  id,
+  downloads: 0,
+  likes: 0,
+  parameters,
+  vision: false,
+  smallestDownloadBytes: derivedSize,
+});
+
+const resolved = (models: readonly HfListedModel[], id: string, parameters: number | undefined) =>
+  resolveSmallestDownloads(models).get(smallestDownloadKey(id, parameters));
 
 const rejectOnAbort = (init: RequestInit | undefined, reject: (reason: Error) => void): void =>
   init?.signal?.addEventListener('abort', () => {
@@ -51,219 +84,74 @@ afterEach(() => {
   clearSmallestDownloadCache();
 });
 
-describe('loading smallest-file metadata for a batch', () => {
-  it('caps concurrent tree requests at the batch limit', async () => {
-    const pending: (() => void)[] = [];
-    let active = 0;
-    let peak = 0;
-    fetchMock.mockImplementation(
-      () =>
-        new Promise<Response>(resolve => {
-          active += 1;
-          peak = Math.max(peak, active);
-          pending.push(() => {
-            active -= 1;
-            resolve(okResponse());
-          });
-        })
-    );
-    const requests = Array.from({ length: 10 }, (_, index) =>
-      request(`acme/model-${index}`, index % 2 === 0 ? 1_000_000_000 : undefined)
-    );
+describe('loading a model detail', () => {
+  it('uses blob metadata from siblings in a single request and seeds exact sizes', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(REPO));
 
-    const batch = loadSmallestDownloads(requests);
-    expect(fetchMock).toHaveBeenCalledTimes(SMALLEST_CONCURRENCY);
-    expect(peak).toBe(SMALLEST_CONCURRENCY);
+    const detail = await fetchHfModelDetail(REPO.id, new AbortController().signal);
 
-    while (pending.length > 0) {
-      for (const release of pending.splice(0)) {
-        release();
-      }
-      const tick = Promise.withResolvers<undefined>();
-      setTimeout(tick.resolve, 0);
-      // eslint-disable-next-line no-await-in-loop -- each turn starts the next queued wave
-      await tick.promise;
-    }
-    const results = await batch;
-
-    expect(fetchMock).toHaveBeenCalledTimes(10);
-    expect(peak).toBe(SMALLEST_CONCURRENCY);
-    expect(results.get(smallestDownloadKey('acme/model-9', undefined))).toBe(SIZE);
-  });
-
-  it('deduplicates repeated keys across rows, concurrent batches, and cached calls', async () => {
-    const shared = request('acme/shared', 2_000_000_000);
-
-    const [first, second] = await Promise.all([
-      loadSmallestDownloads([shared, shared]),
-      loadSmallestDownloads([shared]),
+    // Non-LFS and empty placeholder siblings must not trigger a tree fallback.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const url = new URL(fetchUrl(fetchMock.mock.calls[0]?.[0] ?? ''));
+    expect(url.origin).toBe('https://huggingface.co');
+    expect(url.pathname).toBe('/api/models/acme/Tiny-Chat-GGUF');
+    expect(url.searchParams.get('blobs')).toBe('true');
+    expect(detail.quants.map(quant => [quant.label, quant.model.sizeBytes])).toEqual([
+      ['Q4_K_M', SIZE],
     ]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(first.get(smallestDownloadKey(shared.id, shared.parameters))).toBe(SIZE);
-    expect(second.get(smallestDownloadKey(shared.id, shared.parameters))).toBe(SIZE);
 
-    const cached = await loadSmallestDownloads([shared]);
-    expect(cached.get(smallestDownloadKey(shared.id, shared.parameters))).toBe(SIZE);
+    const key = smallestDownloadKey(REPO.id, 500_000_000);
+    const sizes = resolveSmallestDownloads([listed(REPO.id, 500_000_000, SIZE + 7)]);
+    expect(sizes.get(key)).toBe(SIZE);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('retries retryable Hugging Face failures and caches the successful answer', async () => {
+  it('falls back to the recursive tree only when siblings lack blob metadata', async () => {
     fetchMock
-      .mockResolvedValueOnce(Response.json({ error: 'busy' }, { status: 500 }))
-      .mockResolvedValueOnce(Response.json({ error: 'busy' }, { status: 503 }))
-      .mockImplementationOnce(() => Promise.resolve(okResponse()));
+      .mockResolvedValueOnce(
+        Response.json({
+          ...REPO,
+          siblings: [{ rfilename: 'Model-Q4_K_M.gguf' }],
+        })
+      )
+      .mockResolvedValueOnce(okResponse());
 
-    const results = await loadSmallestDownloads([request('acme/retry')]);
+    const detail = await fetchHfModelDetail(REPO.id, new AbortController().signal);
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(results.get(smallestDownloadKey('acme/retry', undefined))).toBe(SIZE);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchUrl(fetchMock.mock.calls[1]?.[0] ?? '')).toBe(
+      `https://huggingface.co/api/models/acme/Tiny-Chat-GGUF/tree/${REVISION}?recursive=true`
+    );
+    expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_K_M']);
+    expect(resolved([listed(REPO.id, undefined, 1)], REPO.id, undefined)).toBe(SIZE);
   });
 
-  it('settles a non-retryable failure without poisoning the cache', async () => {
+  it('falls back when a non-LFS runnable sibling has an invalid blob size', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          ...REPO,
+          siblings: [{ rfilename: 'Model-Q4_K_M.gguf', size: null }],
+        })
+      )
+      .mockResolvedValueOnce(okResponse());
+
+    const detail = await fetchHfModelDetail(REPO.id, new AbortController().signal);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchUrl(fetchMock.mock.calls[1]?.[0] ?? '')).toBe(
+      `https://huggingface.co/api/models/acme/Tiny-Chat-GGUF/tree/${REVISION}?recursive=true`
+    );
+    expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_K_M']);
+  });
+
+  it('classifies a missing repository and propagates an abort', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ error: 'gone' }, { status: 404 }));
-
-    const failed = await loadSmallestDownloads([request('acme/gone')]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(failed.has(smallestDownloadKey('acme/gone', undefined))).toBe(true);
-    expect(failed.get(smallestDownloadKey('acme/gone', undefined))).toBe(undefined);
-
-    const recovered = await loadSmallestDownloads([request('acme/gone')]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(recovered.get(smallestDownloadKey('acme/gone', undefined))).toBe(SIZE);
-  });
-
-  it('skips queued requests immediately when the batch is aborted', async () => {
-    const started = vi.fn();
-    fetchMock.mockImplementation((_url, init) => {
-      started();
-      return new Promise<Response>((_resolve, reject) => {
-        rejectOnAbort(init, reject);
-      });
+    await expect(fetchHfModelDetail(REPO.id, new AbortController().signal)).rejects.toMatchObject({
+      name: 'HfRequestError',
+      status: 404,
     });
-    const controller = new AbortController();
-    const requests = Array.from({ length: 10 }, (_, index) => request(`acme/abort-${index}`));
 
-    const batch = loadSmallestDownloads(requests, { signal: controller.signal });
-    expect(started).toHaveBeenCalledTimes(SMALLEST_CONCURRENCY);
-    controller.abort();
-    const results = await batch;
-
-    expect(started).toHaveBeenCalledTimes(SMALLEST_CONCURRENCY);
-    for (const item of requests) {
-      const key = smallestDownloadKey(item.id, item.parameters);
-      expect(results.has(key)).toBe(true);
-      expect(results.get(key)).toBe(undefined);
-    }
-  });
-
-  it('keeps a shared fetch alive when one of two batches aborts', async () => {
-    const pending: ((response: Response) => void)[] = [];
-    fetchMock.mockImplementation(
-      (_url, init) =>
-        new Promise<Response>((resolve, reject) => {
-          rejectOnAbort(init, reject);
-          pending.push(resolve);
-        })
-    );
-    const controller = new AbortController();
-    const shared = request('acme/shared-abort', 1_000_000_000);
-    const key = smallestDownloadKey(shared.id, shared.parameters);
-
-    const first = loadSmallestDownloads([shared], { signal: controller.signal });
-    const second = loadSmallestDownloads([shared]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    controller.abort();
-    const firstResults = await first;
-    expect(firstResults.get(key)).toBe(undefined);
-
-    pending[0]?.(okResponse());
-    const secondResults = await second;
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(secondResults.get(key)).toBe(SIZE);
-  });
-
-  it('publishes each row as it settles without waiting for a slow request', async () => {
-    const pending = new Map<string, (response: Response) => void>();
-    fetchMock.mockImplementation(
-      (url, init) =>
-        new Promise<Response>((resolve, reject) => {
-          rejectOnAbort(init, reject);
-          pending.set(fetchUrl(url), resolve);
-        })
-    );
-    const slow = request('acme/slow');
-    const fast = request('acme/fast');
-    const slowKey = smallestDownloadKey(slow.id, slow.parameters);
-    const fastKey = smallestDownloadKey(fast.id, fast.parameters);
-    const fastPublished = Promise.withResolvers<undefined>();
-    const settled: [string, number | undefined][] = [];
-
-    const batch = loadSmallestDownloads([slow, fast], {
-      onResult: (key, value) => {
-        settled.push([key, value]);
-        if (key === fastKey) {
-          fastPublished.resolve(undefined);
-        }
-      },
-    });
-    expect(pending.size).toBe(2);
-    const fastResolver = [...pending].find(([url]) => url.includes('/acme/fast/'))?.[1];
-    if (fastResolver === undefined) {
-      throw new Error('the fast request did not start');
-    }
-
-    fastResolver(okResponse());
-    await fastPublished.promise;
-    expect(settled).toEqual([[fastKey, SIZE]]);
-    expect(settled.some(([key]) => key === slowKey)).toBe(false);
-
-    const slowResolver = [...pending].find(([url]) => url.includes('/acme/slow/'))?.[1];
-    if (slowResolver === undefined) {
-      throw new Error('the slow request did not start');
-    }
-    slowResolver(okResponse());
-    const results = await batch;
-    expect(settled).toEqual([
-      [fastKey, SIZE],
-      [slowKey, SIZE],
-    ]);
-    expect(results.get(fastKey)).toBe(SIZE);
-    expect(results.get(slowKey)).toBe(SIZE);
-  });
-
-  it('publishes cached rows while another row is still in flight', async () => {
-    const cached = request('acme/cached');
-    await loadSmallestDownloads([cached]);
-    fetchMock.mockImplementationOnce(
-      (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          rejectOnAbort(init, reject);
-        })
-    );
-    const hung = request('acme/hung');
-    const cachedKey = smallestDownloadKey(cached.id, cached.parameters);
-    const hungKey = smallestDownloadKey(hung.id, hung.parameters);
-    const settled: [string, number | undefined][] = [];
-    const controller = new AbortController();
-
-    const batch = loadSmallestDownloads([cached, hung], {
-      signal: controller.signal,
-      onResult: (key, value) => {
-        settled.push([key, value]);
-      },
-    });
-    expect(settled).toEqual([[cachedKey, SIZE]]);
-
-    controller.abort();
-    await batch;
-    expect(settled).toEqual([
-      [cachedKey, SIZE],
-      [hungKey, undefined],
-    ]);
-  });
-
-  it('starts a fresh fetch when a new batch arrives right after an aborted one', async () => {
     fetchMock.mockImplementationOnce(
       (_url, init) =>
         new Promise<Response>((_resolve, reject) => {
@@ -271,86 +159,137 @@ describe('loading smallest-file metadata for a batch', () => {
         })
     );
     const controller = new AbortController();
-    const shared = request('acme/restarted-after-abort', 1_000_000_000);
-    const key = smallestDownloadKey(shared.id, shared.parameters);
-
-    const first = loadSmallestDownloads([shared], { signal: controller.signal });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
+    const pending = fetchHfModelDetail(REPO.id, controller.signal);
     controller.abort();
-    const second = loadSmallestDownloads([shared]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-
-    const [firstResults, secondResults] = await Promise.all([first, second]);
-    expect(firstResults.get(key)).toBe(undefined);
-    expect(secondResults.get(key)).toBe(SIZE);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
 
-describe('the smallest-file cache', () => {
-  it('expires entries after the TTL', async () => {
+describe('resolving smallest-file metadata synchronously', () => {
+  it('derives sizes from listed models with no network and prefers seeded exact sizes', () => {
+    const model = listed('acme/model', 500_000_000, SIZE + 7);
+
+    expect(resolved([model], model.id, 500_000_000)).toBe(SIZE + 7);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    seedSmallestDownloadCache(model.id, TREE, 500_000_000);
+    expect(resolved([model], model.id, 500_000_000)).toBe(SIZE);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch rows the list could not size', () => {
+    const model = listed('acme/fallback', undefined, undefined);
+
+    expect(resolved([model], model.id, undefined)).toBe(undefined);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('expires entries after the TTL', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const model = listed('acme/ttl', undefined, SIZE + 7);
+    const key = smallestDownloadKey(model.id, undefined);
 
-    await loadSmallestDownloads([request('acme/ttl')]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    seedSmallestDownloadCache(model.id, TREE, undefined);
+    expect(resolveSmallestDownloads([model]).get(key)).toBe(SIZE);
 
     vi.advanceTimersByTime(SMALLEST_CACHE_TTL_MS - 1);
-    await loadSmallestDownloads([request('acme/ttl')]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(resolveSmallestDownloads([model]).get(key)).toBe(SIZE);
 
     vi.advanceTimersByTime(2);
-    await loadSmallestDownloads([request('acme/ttl')]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(resolveSmallestDownloads([model]).get(key)).toBe(SIZE + 7);
   });
 
-  it('evicts the least recently used entry at the size bound', async () => {
-    const requests = Array.from({ length: SMALLEST_CACHE_MAX_ENTRIES }, (_, index) =>
-      request(`acme/lru-${index}`)
-    );
-    const [first, second] = requests;
-    if (first === undefined || second === undefined) {
-      throw new Error('the cache bound must leave two requests to check');
+  it('evicts the least recently used entry at the size bound', () => {
+    const first = listed('acme/lru-0', undefined, SIZE + 7);
+    const second = listed('acme/lru-1', undefined, SIZE + 7);
+    for (let index = 0; index < SMALLEST_CACHE_MAX_ENTRIES; index += 1) {
+      seedSmallestDownloadCache(`acme/lru-${index}`, TREE, undefined);
     }
-    await loadSmallestDownloads(requests);
-    expect(fetchMock).toHaveBeenCalledTimes(SMALLEST_CACHE_MAX_ENTRIES);
 
-    await loadSmallestDownloads([first]);
-    expect(fetchMock).toHaveBeenCalledTimes(SMALLEST_CACHE_MAX_ENTRIES);
+    // Reading the first entry refreshes its recency.
+    expect(resolved([first], first.id, undefined)).toBe(SIZE);
+    seedSmallestDownloadCache('acme/lru-new', TREE, undefined);
 
-    await loadSmallestDownloads([request(`acme/lru-${SMALLEST_CACHE_MAX_ENTRIES}`)]);
-    expect(fetchMock).toHaveBeenCalledTimes(SMALLEST_CACHE_MAX_ENTRIES + 1);
-
-    await loadSmallestDownloads([first]);
-    expect(fetchMock).toHaveBeenCalledTimes(SMALLEST_CACHE_MAX_ENTRIES + 1);
-
-    await loadSmallestDownloads([second]);
-    expect(fetchMock).toHaveBeenCalledTimes(SMALLEST_CACHE_MAX_ENTRIES + 2);
+    expect(resolved([first], first.id, undefined)).toBe(SIZE);
+    expect(resolved([second], second.id, undefined)).toBe(SIZE + 7);
   });
 
-  it('invalidates one repository or the whole cache', async () => {
-    await loadSmallestDownloads([
-      request('acme/first', 1),
-      request('acme/first', undefined),
-      request('acme/second'),
-    ]);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+  it('invalidates one repository or the whole cache', () => {
+    const first = listed('acme/first', 1, 42);
+    const firstUnsized = listed('acme/first', undefined, 42);
+    const second = listed('acme/second', undefined, 42);
+
+    seedSmallestDownloadCache('acme/first', TREE, 1);
+    seedSmallestDownloadCache('acme/first', TREE, undefined);
+    seedSmallestDownloadCache('acme/second', TREE, undefined);
 
     invalidateSmallestDownload('acme/first');
-    await loadSmallestDownloads([request('acme/first', 1), request('acme/second')]);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const models = [first, firstUnsized, second];
+    expect(resolved(models, first.id, 1)).toBe(42);
+    expect(resolved(models, firstUnsized.id, undefined)).toBe(42);
+    expect(resolved(models, second.id, undefined)).toBe(SIZE);
 
     clearSmallestDownloadCache();
-    await loadSmallestDownloads([request('acme/second')]);
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(resolved([second], second.id, undefined)).toBe(42);
+  });
+});
+
+describe('the size a list entry is rated by', () => {
+  it('is the smallest quantization, not a smaller draft model', () => {
+    expect(
+      smallestDownloadBytes(
+        [
+          file('Big-27B-FastMTP-32K.gguf', 903_453_952, '1'),
+          file('Big-27B-Q4_K_P.gguf', 17_923_393_664, '2'),
+          file('Big-27B-IQ2_M.gguf', 10_319_906_944, '3'),
+        ],
+        27_000_000_000
+      )
+    ).toBe(10_319_906_944);
   });
 
-  it('reuses a tree already seeded by a model detail query', async () => {
-    seedSmallestDownloadCache('acme/seeded', TREE, 500_000_000);
+  it('is unknown when every single file is auxiliary or implausibly small', () => {
+    expect(
+      smallestDownloadBytes(
+        [
+          file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
+          file('Model-27B-Q4_K_M-00002-of-00002.gguf', 8_000_000_000, '2'),
+          file('mtp-Model-27B-Q4_0.gguf', 1_680_271_776, '3'),
+          file('Model-27B-Q8_0.gguf', 100_000_000, '4'),
+        ],
+        27_000_000_000
+      )
+    ).toBe(undefined);
+  });
 
-    const results = await loadSmallestDownloads([request('acme/seeded', 500_000_000)]);
+  it('adds the projector the smallest quantization downloads with', () => {
+    expect(
+      smallestDownloadBytes([
+        file('Vis-Q4_K_M.gguf', 500, '1'),
+        file('mmproj-Vis-F16.gguf', 300, '2'),
+        file('mmproj-Vis-Q4_K_M.gguf', 100, '3'),
+      ])
+    ).toBe(600);
+  });
 
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(results.get(smallestDownloadKey('acme/seeded', 500_000_000))).toBe(SIZE);
+  it('is unknown for a repository with only split files', () => {
+    expect(smallestDownloadBytes([file('Big-Q4_K_M-00001-of-00002.gguf', 500, '1')])).toBe(
+      undefined
+    );
+  });
+
+  it('still validates every runnable GGUF entry while skipping other tree entries', () => {
+    const tree = [
+      { type: 'directory', path: 'folder.gguf', size: 0 },
+      { type: 'file', path: 'README.md', size: 10, oid: 'x' },
+      { type: 'file', path: 'Invalid-Size.gguf', size: 1.5, lfs: { oid: sha('1') } },
+      { type: 'file', path: 'Invalid-Oid.gguf', size: 500, lfs: { oid: 'abc' } },
+      { type: 'file', path: 'Zero-Size.gguf', size: 0, lfs: { oid: sha('2') } },
+      file('Valid-Q4_K_M.gguf', 700, '3'),
+      file('Smaller-Q8_0.gguf', 600, '4'),
+    ];
+    expect(smallestDownloadBytes(tree)).toBe(600);
+    expect(() => smallestDownloadBytes({ type: 'file' })).toThrow();
   });
 });

@@ -2,6 +2,15 @@ import { z } from 'zod';
 
 import { type CatalogModel, GGUF_CATALOG } from './gguf-catalog';
 import { bytesPerParameterOf } from './hf-quant-size';
+import {
+  AUXILIARY_FILE,
+  estimatedSmallestDownloadBytes,
+  HF_SHA256,
+  isRunnableGguf,
+  PROJECTOR_FILE,
+  quantOf,
+  repoSiblingsTree,
+} from './hf-siblings';
 
 const HF_ORIGIN = 'https://huggingface.co';
 const HF_LIST = `${HF_ORIGIN}/api/models`;
@@ -9,15 +18,6 @@ const PAGE_SIZE = 20;
 
 const REPO_ID = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
 const REVISION = /^[0-9a-f]{40}$/;
-const SHA256 = /^[0-9a-f]{64}$/;
-/** llama.rn loads one file; a model split across files cannot run. */
-const SPLIT_FILE = /-\d{5}-of-\d{5}\.gguf$/i;
-const PROJECTOR_FILE = /mmproj/i;
-const QUANT =
-  /(?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|TQ\d_\d|MXFP4(?:_MOE)?|BF16|FP16|F16|F32))(?=[-_.]|$)/i;
-/** Auxiliary weights: not a quantization of the repository's model. */
-const AUXILIARY_FILE =
-  /(?:^|\/)(?:mtp|dflash|draft|adapter|imatrix|lilicorr)[-_.]|\.imatrix\.|[-_.](?:fast)?mtp[-_.]|(?:^|[-_.])embeddings?[-_.](?:UD-)?(?:I?Q\d|TQ\d_\d|MXFP4(?:_MOE)?|BF16|F16|FP16|F32)[^/]*\.gguf$|(?:^|[-_.])embeddings?\.gguf$/i;
 
 const count = z.number().nonnegative().default(0);
 const entries = z.array(z.unknown());
@@ -28,6 +28,7 @@ const listedModel = z.object({
   likes: count,
   pipeline_tag: z.string().optional(),
   gguf: z.object({ total: z.number().positive().optional() }).optional(),
+  siblings: z.array(z.unknown()).optional(),
 });
 
 export type HfListedModel = {
@@ -36,6 +37,11 @@ export type HfListedModel = {
   readonly likes: number;
   readonly parameters: number | undefined;
   readonly vision: boolean;
+  /**
+   * Exact when the list page's siblings carry blob metadata, otherwise
+   * estimated from the runnable file names and `gguf.total`.
+   */
+  readonly smallestDownloadBytes: number | undefined;
 };
 
 export type HfModelPage = {
@@ -60,10 +66,12 @@ export function hfListUrl(input: {
     ['sort', 'downloads'],
     ['direction', '-1'],
     ['limit', String(PAGE_SIZE)],
+    ['blobs', 'true'],
     ['expand[]', 'downloads'],
     ['expand[]', 'likes'],
     ['expand[]', 'pipeline_tag'],
     ['expand[]', 'gguf'],
+    ['expand[]', 'siblings'],
   ]);
   const search = input.search.trim();
   if (search !== '') {
@@ -86,12 +94,18 @@ export function readModelPage(body: unknown, link: string | null): HfModelPage {
   for (const entry of entries.parse(body)) {
     const model = listedModel.safeParse(entry);
     if (model.success) {
+      const parameters = model.data.gguf?.total;
+      const tree = repoSiblingsTree(model.data);
       models.push({
         id: model.data.id,
         downloads: model.data.downloads,
         likes: model.data.likes,
-        parameters: model.data.gguf?.total,
+        parameters,
         vision: model.data.pipeline_tag === VISION_PIPELINE,
+        smallestDownloadBytes:
+          tree === undefined
+            ? estimatedSmallestDownloadBytes(model.data.siblings, parameters)
+            : smallestDownloadBytes(tree, parameters),
       });
     }
   }
@@ -125,7 +139,7 @@ const treeEntry = z.object({
   type: z.literal('file'),
   path: z.string().min(1),
   size: z.number().int().positive(),
-  lfs: z.object({ oid: z.string().regex(SHA256) }),
+  lfs: z.object({ oid: z.string().regex(HF_SHA256) }),
 });
 
 type HfFile = { readonly path: string; readonly sizeBytes: number; readonly sha256: string };
@@ -154,7 +168,7 @@ export type HfModelDetail = {
   readonly quants: readonly HfQuant[];
 };
 
-export const hfRepoUrl = (id: string) => `${HF_LIST}/${id}`;
+export const hfRepoUrl = (id: string) => `${HF_LIST}/${id}?blobs=true`;
 
 export const hfTreeUrl = (id: string, revision: string) =>
   `${HF_LIST}/${id}/tree/${revision}?recursive=true`;
@@ -205,29 +219,9 @@ function licenseOf(card: HfRepoInfo['cardData']): string | undefined {
     : LICENSE_NAMES[named.toLowerCase() as keyof typeof LICENSE_NAMES] || named;
 }
 
-function quantOf(path: string): string | undefined {
-  const name = path.split('/').pop() ?? path;
-  return QUANT.exec(name.slice(0, -'.gguf'.length))?.[1];
-}
-
 function quantLabel(path: string): string {
   const name = path.split('/').pop() ?? path;
   return quantOf(path) ?? name.slice(0, -'.gguf'.length);
-}
-
-/** Non-files, non-GGUF files, and split shards cannot be runnable quantizations. */
-function isRunnableGguf(entry: unknown): boolean {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; this cheap guard skips Zod work for non-file entries
-  if (typeof entry !== 'object' || entry === null) {
-    return false;
-  }
-  if (!('type' in entry) || entry.type !== 'file' || !('path' in entry)) {
-    return false;
-  }
-  return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; a non-string path cannot name a runnable GGUF file
-    typeof entry.path === 'string' && /\.gguf$/i.test(entry.path) && !SPLIT_FILE.test(entry.path)
-  );
 }
 
 /** Smallest first. */

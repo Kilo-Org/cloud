@@ -6,6 +6,7 @@ import { reportAppError } from '@/lib/telemetry/app-error-reporting';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
 import {
+  buildReviewDetailQueryOptions,
   buildReviewFirstPageQueryOptions,
   buildReviewListQueryKey,
   buildReviewListQueryOptions,
@@ -21,7 +22,6 @@ import {
   useCancelReview,
   useCreateManualReview,
   useRetriggerReview,
-  useReviewDetail,
 } from './use-code-reviews';
 import { reconcileReviewListFirstPage } from './use-review-list-first-page-refresh';
 
@@ -56,7 +56,6 @@ const onlineManagerMock = vi.hoisted(() => ({ isOnline: vi.fn(() => true) }));
 const toastErrorMock = vi.fn();
 
 let lastCapturedOptions: MutationOptions | null = null;
-let lastCapturedQueryOptions: QueryOptions | null = null;
 
 vi.mock('@tanstack/react-query', () => ({
   onlineManager: onlineManagerMock,
@@ -64,10 +63,7 @@ vi.mock('@tanstack/react-query', () => ({
     lastCapturedOptions = opts;
     return { mutate: vi.fn() };
   },
-  useQuery: (opts: QueryOptions) => {
-    lastCapturedQueryOptions = opts;
-    return { data: undefined };
-  },
+  useQuery: (_opts: QueryOptions) => ({ data: undefined }),
   useInfiniteQuery: () => ({ data: undefined }),
   useQueryClient: () => ({
     cancelQueries: cancelQueriesMock,
@@ -170,26 +166,15 @@ function getOptions(
   return lastCapturedOptions;
 }
 
-function takeCapturedQueryOptions(): QueryOptions | null {
-  const captured = lastCapturedQueryOptions;
-  lastCapturedQueryOptions = null;
-  return captured;
-}
-
-function getDetailRefetchInterval(): QueryRefetchInterval {
-  // eslint-disable-next-line react-hooks/rules-of-hooks
-  useReviewDetail('review-1');
-  const captured = takeCapturedQueryOptions();
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- set by the mocked useQuery
-  if (!captured?.refetchInterval) {
-    throw new Error('review detail query options were not captured');
-  }
-  return captured.refetchInterval;
+function getDetailRefetchInterval(failedPolls?: number): QueryRefetchInterval {
+  const options = buildReviewDetailQueryOptions(createReviewTrpcStub(), 'review-1', {
+    failedPolls,
+  });
+  return options.refetchInterval;
 }
 
 beforeEach(() => {
   lastCapturedOptions = null;
-  lastCapturedQueryOptions = null;
   cancelMutateMock.mockReset();
   retriggerMutateMock.mockReset();
   personalCreateMutateMock.mockReset();
@@ -523,6 +508,12 @@ function createReviewTrpcStub() {
           input,
         ],
       },
+      get: {
+        queryKey: (input: { reviewId: string }) => ['codeReviews', 'get', input],
+        queryOptions: (input: { reviewId: string }) => ({
+          queryKey: ['codeReviews', 'get', input],
+        }),
+      },
     },
   };
   return stub as never;
@@ -842,6 +833,7 @@ describe('useReviewDetail polling', () => {
     );
     const running = { state: { data: { success: true, review: { status: 'running' } } } };
     const completed = { state: { data: { success: true, review: { status: 'completed' } } } };
+    const failure = { state: { data: { success: false, error: 'boom' } } };
 
     // One cadence: the detail screen and the page-one probe poll a running review
     // at the same rate, so changing one cannot leave the other behind.
@@ -852,8 +844,22 @@ describe('useReviewDetail polling', () => {
     // A settled review stops it; a held failure payload and a missing payload
     // have no review to poll.
     expect(detailInterval(completed)).toBe(false);
-    expect(detailInterval({ state: { data: { success: false, error: 'boom' } } })).toBe(false);
+    expect(detailInterval(failure)).toBe(false);
     expect(detailInterval({ state: {} })).toBe(false);
+  });
+
+  it('stops polling at the consecutive-failure bound and resumes from a zeroed streak', () => {
+    const running = { state: { data: { success: true, review: { status: 'running' } } } };
+
+    expect(getDetailRefetchInterval(REVIEW_POLL_MAX_CONSECUTIVE_FAILURES - 1)(running)).toBe(5000);
+    expect(getDetailRefetchInterval(REVIEW_POLL_MAX_CONSECUTIVE_FAILURES)(running)).toBe(false);
+    // A delivered response resets the tracked count, restoring the interval.
+    expect(getDetailRefetchInterval(0)(running)).toBe(5000);
+  });
+
+  it('keeps the existing query key in the detail options builder', () => {
+    const options = buildReviewDetailQueryOptions(createReviewTrpcStub(), 'review-1');
+    expect(options.queryKey).toEqual(['codeReviews', 'get', { reviewId: 'review-1' }]);
   });
 });
 

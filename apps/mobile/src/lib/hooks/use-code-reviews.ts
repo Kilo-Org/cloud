@@ -364,18 +364,63 @@ export function useReviewList(scope: string) {
   return list;
 }
 
-export function useReviewDetail(reviewId: string) {
-  const trpc = useTRPC();
-  return useQuery({
+/**
+ * Build the review-detail query options. Kept as a pure builder so the polling
+ * bound is testable without mounting the hook. `failedPolls` is the consecutive
+ * failed-poll count tracked by `useReviewDetail`; once it reaches
+ * `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES` the interval stops until a delivered
+ * response resets it.
+ */
+export function buildReviewDetailQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  reviewId: string,
+  detail: { failedPolls?: number } = {}
+) {
+  const { failedPolls = 0 } = detail;
+  return {
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
-    refetchInterval: query => {
-      const data = query.state.data;
-      if (!data?.success) {
+    refetchInterval: (query: { state: { data?: unknown } }) => {
+      // Same bound as the page-one probe: a sustained backend outage must not
+      // keep the 5-second poll re-arming for the life of the screen. React
+      // Query retains the last delivered data across failed refetches, so the
+      // cached in-flight status alone cannot tell a poll apart from an outage.
+      if (failedPolls >= REVIEW_POLL_MAX_CONSECUTIVE_FAILURES) {
+        return false;
+      }
+      const data = query.state.data as
+        | { success?: boolean; review?: { status: string } }
+        | null
+        | undefined;
+      if (!data?.success || !data.review) {
         return false;
       }
       return isInFlightReviewStatus(data.review.status) ? REVIEW_POLL_INTERVAL_MS : false;
     },
-  });
+  };
+}
+
+export function useReviewDetail(reviewId: string) {
+  const trpc = useTRPC();
+  // Consecutive failed polls for the detail query, tracked off its own settle
+  // signals for the same reason as the page-one probe: React Query's
+  // `fetchFailureCount` restarts with every fetch. A delivered response resets
+  // the budget (including a manual retry/refresh), a new reviewId starts fresh,
+  // and a failed refetch after the bound keeps polling stopped.
+  const [failedPolls, setFailedPolls] = useState(0);
+  const detail = useQuery(buildReviewDetailQueryOptions(trpc, reviewId, { failedPolls }));
+  const pollBudgetKey = `${reviewId}|${detail.dataUpdatedAt}`;
+  const pollBudgetRef = useRef(pollBudgetKey);
+  const dataUpdatedAt = detail.dataUpdatedAt;
+  const errorUpdatedAt = detail.errorUpdatedAt;
+  useEffect(() => {
+    const budgetChanged = pollBudgetRef.current !== pollBudgetKey;
+    pollBudgetRef.current = pollBudgetKey;
+    setFailedPolls(previous =>
+      budgetChanged ? 0 : nextReviewPollFailureStreak(previous, { dataUpdatedAt, errorUpdatedAt })
+    );
+  }, [pollBudgetKey, dataUpdatedAt, errorUpdatedAt]);
+
+  return detail;
 }
 
 function useInvalidateReviews(scope: string) {

@@ -678,6 +678,14 @@
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
+    },
+    {
+      // The code-review hooks keep the list probe and review-detail polling
+      // bounds beside the shared failure-streak helper they both use.
+      "files": ["src/lib/hooks/use-code-reviews.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

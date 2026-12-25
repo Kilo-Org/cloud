@@ -35,6 +35,27 @@ const EMPTY_SNAPSHOT: MarkdownHtmlSnapshot = {
   hasDefinition: false,
 };
 
+const markdownRunProbe = vi.hoisted(() => ({ active: false, renders: 0 }));
+const markdownImageLoadListeners = vi.hoisted(() => new Set<() => void>());
+
+vi.mock('react', async importOriginal => {
+  const actual = (await importOriginal()) as {
+    useRef: <T>(initialValue: T) => { current: T };
+  };
+  return {
+    ...actual,
+    useRef: <T,>(initialValue: T) => {
+      if (
+        markdownRunProbe.active &&
+        /at MarkdownRun\b/.test(new Error('MarkdownRun render probe').stack ?? '')
+      ) {
+        markdownRunProbe.renders += 1;
+      }
+      return actual.useRef<T>(initialValue);
+    },
+  };
+});
+
 const rnStub = vi.hoisted(() => {
   const stub = {
     View: 'View',
@@ -117,7 +138,12 @@ vi.mock('./markdown-image', () => ({ MarkdownImage: 'MarkdownImage' }));
 vi.mock('./markdown-image-confirm', () => ({
   isMarkdownImageLoadAllowed: vi.fn(() => false),
   requestMarkdownImageTrust: vi.fn(),
-  subscribeMarkdownImageLoadAllowed: () => () => undefined,
+  subscribeMarkdownImageLoadAllowed: (listener: () => void) => {
+    markdownImageLoadListeners.add(listener);
+    return () => {
+      markdownImageLoadListeners.delete(listener);
+    };
+  },
 }));
 vi.mock('./markdown-link', () => ({
   getLinkAccessibilityActions: (enabled: boolean) =>
@@ -173,6 +199,7 @@ type EnrichedHostProps = {
   onLinkPress: (event: { url: string }) => void;
   onLinkLongPress?: (event: { url: string }) => void;
   onImagePress: (event: { url: string; altText: string }) => void;
+  onCopyPress?: (event: { code: string }) => void;
 };
 
 /** The markdown each native markdown element received, in render order. */
@@ -258,6 +285,7 @@ function requiredRenderer(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  markdownImageLoadListeners.clear();
   vi.mocked(isMarkdownImageLoadAllowed).mockReturnValue(false);
   clearMarkdownParseCachesForTests();
 });
@@ -795,7 +823,9 @@ describe('MarkdownText markdown links and images', () => {
     vi.mocked(isMarkdownImageLoadAllowed).mockReturnValue(true);
     await act(async () => {
       await Promise.resolve();
-      renderer.update(<MarkdownText value={value} onPressLink={onPressLink} />);
+      for (const listener of markdownImageLoadListeners) {
+        listener();
+      }
     });
     expect(markdownSources(renderer)).toEqual([value]);
   });
@@ -1862,5 +1892,95 @@ describe('MarkdownText document direction', () => {
     } finally {
       rnStub.I18nManager.isRTL = false;
     }
+  });
+});
+
+describe('MarkdownText streaming memoization', () => {
+  it('bails out unchanged runs across streaming appends with fresh callbacks', async () => {
+    const blocks = Array.from(
+      { length: 5 },
+      (_, index) => `Paragraph ${index + 1}\n\n<section>Block ${index + 1}</section>\n\n`
+    ).join('');
+    markdownRunProbe.active = true;
+    try {
+      const callbacks = () => ({
+        onPressLink: vi.fn(() => false),
+        onLongPressLink: vi.fn(),
+        onCopyCode: vi.fn(),
+      });
+      let streaming = `${blocks}Tail`;
+      const renderer = await mount(<MarkdownText value={streaming} {...callbacks()} />);
+      const renderPublish = (next: string) =>
+        act(async () => {
+          await Promise.resolve();
+          renderer.update(<MarkdownText value={next} {...callbacks()} />);
+        });
+
+      for (let index = 1; index <= 6; index += 1) {
+        streaming = `${streaming} chunk`;
+        markdownRunProbe.renders = 0;
+        // eslint-disable-next-line no-await-in-loop -- each step settles one publish before the next arrives
+        await renderPublish(streaming);
+        // Only the growing trailing run re-renders; every completed segment
+        // before it bails out even though the caller passed fresh closures.
+        expect(markdownRunProbe.renders, `publish ${index}`).toBe(1);
+      }
+    } finally {
+      markdownRunProbe.active = false;
+      markdownRunProbe.renders = 0;
+    }
+  });
+
+  it('keeps native callback identities stable and dispatches to the latest handlers', async () => {
+    const onPressLink = vi.fn(() => false);
+    const onLongPressLink = vi.fn(
+      (_href: string, _event?: GestureResponderEvent): void => undefined
+    );
+    const onCopyCode = vi.fn((_code: string): void => undefined);
+    const renderer = await mount(
+      <MarkdownText
+        value="First"
+        onPressLink={onPressLink}
+        onLongPressLink={onLongPressLink}
+        onCopyCode={onCopyCode}
+      />
+    );
+    const first = enrichedProps(renderer);
+    expect(first.onLinkLongPress).toBeTypeOf('function');
+    expect(first.onCopyPress).toBeTypeOf('function');
+
+    const nextPressLink = vi.fn(() => false);
+    const nextLongPressLink = vi.fn(
+      (_href: string, _event?: GestureResponderEvent): void => undefined
+    );
+    const nextCopyCode = vi.fn((_code: string): void => undefined);
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        <MarkdownText
+          value="First and more"
+          onPressLink={nextPressLink}
+          onLongPressLink={nextLongPressLink}
+          onCopyCode={nextCopyCode}
+        />
+      );
+    });
+    const second = enrichedProps(renderer);
+    expect(second.onLinkPress).toBe(first.onLinkPress);
+    expect(second.onLinkLongPress).toBe(first.onLinkLongPress);
+    expect(second.onImagePress).toBe(first.onImagePress);
+    expect(second.onCopyPress).toBe(first.onCopyPress);
+
+    second.onLinkPress({ url: 'https://example.com' });
+    expect(nextPressLink).toHaveBeenCalledWith('https://example.com');
+    expect(onPressLink).not.toHaveBeenCalled();
+
+    second.onLinkLongPress?.({ url: 'https://example.com' });
+    expect(nextLongPressLink).toHaveBeenCalledWith('https://example.com');
+    expect(onLongPressLink).not.toHaveBeenCalled();
+
+    second.onCopyPress?.({ code: 'const x = 1;' });
+    expect(nextCopyCode).toHaveBeenCalledWith('const x = 1;');
+    expect(onCopyCode).not.toHaveBeenCalled();
   });
 });

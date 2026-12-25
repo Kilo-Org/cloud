@@ -81,7 +81,10 @@ describe('KFactory published local planning skill and docs', () => {
       'clarification-only turn',
       'No write',
       'Never ask the owner to paste',
-      'publishing profile content',
+      'Never publish profile content from a local planning session unless the owner asks and confirms.',
+      '`content` is required; `role` is optional and nullable; `name` and scope are immutable',
+      '`expectedUnitVersion` is required for unit targets and must be omitted for task targets',
+      '`task` entry and each `units[]` entry contain',
     ]) {
       expect(skillFlat).toContain(required);
     }
@@ -118,9 +121,17 @@ describe('KFactory published local planning skill and docs', () => {
       '## Example: maximum-safe-parallel evidence and joins',
       '## Resume from a pinned handoff, compare revisions and answer a question',
       '## Checklist, journal and conflict recovery',
+      'pinned `configurationRevisionId` from the task read',
+      'Idempotency-Key: create-config-${WORKFLOW_FILE%.workflow.json}',
+      'Idempotency-Key: assert-c-deployment-v1',
+      'Idempotency-Key: reassert-b-deployment-v1',
+      'manual_assertion_withdrawn',
+      'validation-note.md',
     ]) {
       expect(planningFlat).toContain(required);
     }
+    expect(planningDoc).not.toContain('configRevisionId');
+    expect(planningDoc).not.toContain('Idempotency-Key: create-quick-fix-config');
     expect(planningDoc).toContain(KFACTORY_STARTER_PROMPT);
     expect(configurationsDoc).toContain('### Quick-fix example');
     expect(configurationsDoc).toContain('### PRD-driven example');

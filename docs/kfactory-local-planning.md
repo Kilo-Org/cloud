@@ -80,8 +80,8 @@ api "$KFACTORY_BASE_URL/api/kfactory/configurations/$CONFIG_ID/revisions/$CONFIG
 ```
 
 The response contains `{ "id", "configurationId", "version", "prompt", "skills": [{ "name", "text" }],
-"workflow" }`. For an existing task, always use its pinned `configRevisionId` from the task read;
-do not silently follow the configuration's `currentRevisionId`. A repin requires both
+"workflow" }`. For an existing task, always use its pinned `configurationRevisionId` from the
+task read; do not silently follow the configuration's `currentRevisionId`. A repin requires both
 `configurationId` and `configurationRevisionId` on an explicit, owner-directed `PATCH` task edit.
 Old revisions remain readable unchanged.
 
@@ -140,13 +140,16 @@ in [docs/kfactory-examples/](kfactory-examples/) and the same definitions are pu
 | `prd-driven` (`docs/kfactory-examples/prd-driven.workflow.json`) | `milestone_groups` | `prd`, `contract`, `validation-note` | Structured planning: clarify tradeoffs, record a Markdown PRD, propose a detailed milestone and outline milestones, branches and joins. |
 | `maximum-safe-parallel` (`docs/kfactory-examples/maximum-safe-parallel.workflow.json`) | `parallel_branches` | `contract`, `validation-note` | Parallel consumer work from an accepted contract publication with explicit simulated deployment assertions, revision invalidation and drift reconciliation. |
 
-Create a configuration for a workflow and capture its pin (repeat with each example file):
+Create a configuration for a workflow and capture its pin (set `WORKFLOW_FILE` to each example
+file in turn; the idempotency key changes with the workflow so distinct workflows never reuse the
+same key):
 
 ```bash
-CONFIG=$(jq -n --slurpfile workflow docs/kfactory-examples/quick-fix.workflow.json '{workflow: $workflow[0]}' \
+WORKFLOW_FILE="quick-fix.workflow.json"
+CONFIG=$(jq -n --slurpfile workflow "docs/kfactory-examples/$WORKFLOW_FILE" '{workflow: $workflow[0]}' \
   | api -X POST \
     -H "Content-Type: application/json" \
-    -H "Idempotency-Key: create-quick-fix-config" \
+    -H "Idempotency-Key: create-config-${WORKFLOW_FILE%.workflow.json}" \
     -d @- \
     "$KFACTORY_BASE_URL/api/kfactory/configurations")
 CONFIG_ID=$(jq -r .id <<<"$CONFIG")
@@ -396,10 +399,10 @@ jq -n '{consumerUnitId: "C", expectedConsumptionVersion: 0}' \
 # Then advance B and C with start-consumer using each current task/unit version.
 ```
 
-Record explicit manual assertions for the simulated deployment, bound to the currently accepted
-publication, then observe a committed withdrawal (with the sequence above, task version `4` is
-current after `activate` and both `start-consumer` transitions; otherwise read the current task
-version first):
+Record explicit manual assertions for both consumers' simulated deployment, bound to the currently
+accepted publication, then observe a committed withdrawal and re-assertion (with the sequence
+above, task version `4` is current after `activate` and both `start-consumer` transitions;
+otherwise read the current task version first):
 
 ```bash
 jq -n --argjson v 4 --arg pub "$PUBLICATION_ID" \
@@ -409,23 +412,41 @@ jq -n --argjson v 4 --arg pub "$PUBLICATION_ID" \
 | api -X POST -H "Content-Type: application/json" \
   -H "Idempotency-Key: assert-b-deployment-v1" -d @- \
   "$KFACTORY_BASE_URL/api/kfactory/tasks/$TASK_ID/assertions"
+jq -n --argjson v 4 --arg pub "$PUBLICATION_ID" \
+  '{target: {kind: "unit", unitId: "C"}, conditionId: "deployment-asserted",
+    asserted: true, expectedVersion: $v, expectedAssertionVersion: 0,
+    simulation: {contractPublicationId: $pub, environment: "staging-sim", build: "build-1"}}' \
+| api -X POST -H "Content-Type: application/json" \
+  -H "Idempotency-Key: assert-c-deployment-v1" -d @- \
+  "$KFACTORY_BASE_URL/api/kfactory/tasks/$TASK_ID/assertions"
 jq -n --argjson v 4 \
   '{target: {kind: "unit", unitId: "B"}, conditionId: "deployment-asserted",
     asserted: false, expectedVersion: $v, expectedAssertionVersion: 1}' \
 | api -X POST -H "Content-Type: application/json" \
   -H "Idempotency-Key: withdraw-b-deployment-v1" -d @- \
   "$KFACTORY_BASE_URL/api/kfactory/tasks/$TASK_ID/assertions"
+jq -n --argjson v 4 --arg pub "$PUBLICATION_ID" \
+  '{target: {kind: "unit", unitId: "B"}, conditionId: "deployment-asserted",
+    asserted: true, expectedVersion: $v, expectedAssertionVersion: 2,
+    simulation: {contractPublicationId: $pub, environment: "staging-sim", build: "build-1"}}' \
+| api -X POST -H "Content-Type: application/json" \
+  -H "Idempotency-Key: reassert-b-deployment-v1" -d @- \
+  "$KFACTORY_BASE_URL/api/kfactory/tasks/$TASK_ID/assertions"
 ```
 
-Withdrawing B's assertion makes `deployment-asserted` unsatisfied and blocks its validation edge.
-Re-assert with the next assertion version when the owner wants to record it again; the withdrawal
-receipt remains in history. Read `GET /tasks/$TASK_ID/transitions` to see `assertions`, `drift`,
-`waitingReasons` and which edges are actually ready; messages, checklists, acceptance and handoffs
-are never substitutes for this evidence.
+Withdrawing B's assertion makes `deployment-asserted` unsatisfied (the readiness reason is
+`manual_assertion_withdrawn`) and blocks its validation edge. Re-asserting B with
+`expectedAssertionVersion: 2` restores a live assertion bound to revision 1 so both consumers
+again have active assertions before the contract changes; the withdrawal receipt remains in
+history. If a consumer is left withdrawn, its condition reports `manual_assertion_withdrawn`
+instead of `simulation_contract_superseded` after the contract changes. Read
+`GET /tasks/$TASK_ID/transitions` to see `assertions`, `drift`, `waitingReasons` and which edges
+are actually ready; messages, checklists, acceptance and handoffs are never substitutes for this
+evidence.
 
 When the contract changes, revise the contract document (new immutable revision), publish a new
-artifact publication for it, and accept the new publication. Both consumers' assertions bound to
-the old publication become stale (`simulation_contract_superseded`) and both show
+artifact publication for it, and accept the new publication. Both consumers' active assertions
+bound to the old publication become stale (`simulation_contract_superseded`) and both show
 `consumer_revalidation_required` drift. Acknowledge alone is not enough for `revalidate`: each
 consumer must repin to the new publication, then record a new assertion bound to the new accepted
 publication with the current assertion version:
@@ -442,9 +463,23 @@ CONTRACT_REVISION_V2=$(jq -r .currentRevision.id <<<"$CONTRACT_V2")
 Publish and accept revision 2 from `P`, then pin `B` and `C` to the new publication with
 `POST .../artifacts/{publicationId}/consumers` using `expectedConsumptionVersion: 1`, record new
 assertions with `expectedAssertionVersion` from the latest assertion, and read readiness again.
+After both consumers enter validating, create a `validation-note` document with role
+`validation-note` before firing their `complete` transitions; the pinned `complete` edge requires
+`validation-note-present`:
+
+```bash
+jq -n '{name: "validation-note.md", role: "validation-note", mediaType: "text/markdown",
+  content: "# Validation note\n\nConsumers validated against contract revision 2.\n"}' \
+| api -X POST -H "Content-Type: application/json" \
+  -H "Idempotency-Key: create-validation-note-v1" -d @- \
+  "$KFACTORY_BASE_URL/api/kfactory/tasks/$TASK_ID/documents"
+```
+
 After B and C complete, D's join becomes graph-ready only when both are done; then D can start,
-record its own simulation assertion, validate and complete. Re-reading transitions after each
-write shows the server's actual readiness instead of guessing from positions or messages.
+record its own simulation assertion bound to the currently accepted publication, advance through
+`start-validation`, ensure a validation note covers D's validation, and complete. Re-reading
+transitions after each write shows the server's actual readiness instead of guessing from
+positions or messages.
 
 ## Resume from a pinned handoff, compare revisions and answer a question
 

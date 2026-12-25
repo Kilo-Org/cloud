@@ -43,9 +43,13 @@ than this skill.
    `graph` (`roots`, `children`, `prerequisites`, `joins`, `ready`, `waiting`).
 3. Read live readiness with `GET /api/kfactory/tasks/{taskId}/transitions` before proposing or
    advancing anything. It evaluates conditions, dependencies, consumer drift and assertions
-   without writing. Read `state`, `taskMachineVersion`, each unit's `version`, `readyUnits`,
-   `readyTransitions`, `commandEdges`, `pendingEdges`, `waitingReasons`, `drift`, `assertions`
-   and `evidence`.
+   without writing. The response has top-level `taskId`, `version`, `currentRevisionId`,
+   `configurationId`, `configurationRevisionId`, `consumerChangePolicy`, `readyUnits`, a `task`
+   entry and a `units` array. The `task` entry and each `units[]` entry contain `target`, `state`,
+   `machineVersion`, `version`, `terminal`, `graphReady`, `dependencyWaitingReasons`,
+   `pendingEdges`, `readyTransitions`, `commandEdges`, `waitingReasons`, `evidence`, `assertions`
+   and `drift`. Read those nested fields; the task's pinned `taskMachineVersion` comes from
+   `GET /api/kfactory/tasks/{taskId}` (and task revision reads), not from the readiness response.
 4. Reopen supporting context only as needed: documents/revisions, handoffs/discovery, messages,
    publications/consumptions and journal pages. Do not assume prior chat exists; the persisted
    API state is the source of truth.
@@ -185,9 +189,10 @@ Documents and revisions:
   mediaType?, unitId?, content }` (content is text for Markdown/JSON/plain media).
 - `GET .../documents` and `GET .../documents/{documentId}`; exact revision text at
   `GET .../documents/{documentId}/revisions/{revisionId}` or `/download`.
-- `PATCH .../documents/{documentId}` (`Idempotency-Key`): `{ expectedVersion, content?, role?,
-  mediaType?, name? }` creates the next immutable revision. Do not retire documents unless the
-  owner asks.
+- `PATCH .../documents/{documentId}` (`Idempotency-Key`): `{ expectedVersion, content,
+  mediaType?, role? }` creates the next immutable revision. `content` is required; `role` is
+  optional and nullable; `name` and scope are immutable and rejected by the strict schema. Do
+  not retire documents unless the owner asks.
 
 Artifacts, consumption and handoffs:
 
@@ -228,8 +233,9 @@ Assertions and transitions:
   `asserted: true`; the publication must be the current accepted publication for its role.
   Withdraw with `asserted: false` and no simulation.
 - `POST .../transitions` (`Idempotency-Key`): `{ target, transitionId?, expectedVersion,
-  expectedUnitVersion? }` (`expectedUnitVersion` only for unit targets). Omit `transitionId` for
-  the highest-priority ready conditional edge. A `fired: false` response reports
+  expectedUnitVersion }`. `expectedUnitVersion` is required for unit targets and must be omitted
+  for task targets (the strict schema rejects it on task targets). Omit `transitionId` for the
+  highest-priority ready conditional edge. A `fired: false` response reports
   `waiting`/`blocked`/`requires_command`/`terminal` and changes nothing.
 
 ## Resume, reconciliation and evidence

@@ -1,4 +1,5 @@
 import {
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
   type INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   internalReadProxyAuditSource,
   OCSF_API_ACTIVITY,
@@ -6,6 +7,7 @@ import {
   type AuditEvent,
   type InternalReadProxyAuditEventType,
   type InternalReadProxyKnownService,
+  type InternalReadProxyQueryAuditShard,
 } from '@kilocode/sts-contracts';
 import type { ProxyConfig } from './env';
 import { LEASE_HARD_DEADLINE_MARGIN_MS } from './token-ledger';
@@ -40,10 +42,12 @@ function serviceResponse(output: RouteExecutionOutput): Response {
   });
 }
 
-export function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
+export function queryAuditShard(tokenId: string): InternalReadProxyQueryAuditShard {
   let acc = 0;
   for (let i = 0; i < tokenId.length; i += 1) acc = (acc * 31 + tokenId.charCodeAt(i)) & 0xff;
-  return (acc & 3) as 0 | 1 | 2 | 3;
+  return INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS[
+    acc % INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.length
+  ];
 }
 
 type QueryAuditEventType = Extract<

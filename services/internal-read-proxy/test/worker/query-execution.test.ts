@@ -1,5 +1,10 @@
 import { Buffer } from 'node:buffer';
-import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT,
+  internalReadProxyAuditSource,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -18,7 +23,7 @@ import {
   serializeCell,
 } from '../../src/db/query';
 import type { ProxyConfig } from '../../src/env';
-import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
+import { buildQueryAuditEvent, queryAuditShard, runAdmittedQuery } from '../../src/query-execution';
 import { encodeRouteOutput } from '../../src/routes';
 
 const config: ProxyConfig = {
@@ -104,6 +109,23 @@ describe('serializeCell', () => {
     expect(serializeCell('text')).toBe('text');
     const obj = { a: 1 };
     expect(serializeCell(obj)).toBe(obj);
+  });
+});
+
+describe('queryAuditShard', () => {
+  it('routes across the canonical shard contract while preserving legacy mappings', () => {
+    expect(queryAuditShard('d')).toBe(0);
+    expect(queryAuditShard('a')).toBe(1);
+    expect(queryAuditShard('b')).toBe(2);
+    expect(queryAuditShard('c')).toBe(3);
+    expect(new Set(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS).size).toBe(
+      INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT
+    );
+    for (const tokenId of ['a', 'b', 'c', 'd', '00000000-0000-4000-8000-000000000001']) {
+      const shard = queryAuditShard(tokenId);
+      expect(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS).toContain(shard);
+      expect(queryAuditShard(tokenId)).toBe(shard);
+    }
   });
 });
 

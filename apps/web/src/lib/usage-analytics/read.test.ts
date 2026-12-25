@@ -323,6 +323,81 @@ describe('queryUsage', () => {
     expect(jest.mocked(loadDailyDays)).not.toHaveBeenCalled();
   });
 
+  test('aborts before the main usage statement when loading daily metadata consumes the deadline', async () => {
+    const user = await insertTestUser();
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+    });
+    const plan = await authorizeAndPlan({ user }, filters, 'test');
+    if (!plan) throw new Error('Expected a plan');
+    const deadlineAt = currentNow + 2000;
+    jest.mocked(loadDailyDays).mockClear();
+    jest.mocked(loadDailyDays).mockImplementationOnce(async () => {
+      currentNow = deadlineAt;
+      return new Set<string>();
+    });
+    const statement = jest.fn(() => sql`SELECT 1`);
+
+    await expect(
+      withUsageReadScope(
+        () =>
+          queryUsage(
+            {
+              ctx: { user },
+              filters,
+              plan,
+              route: 'test',
+              queryLabel: 'rollup-deadline-daily-days',
+              groupsByHour: false,
+            },
+            statement
+          ),
+        { deadlineAt }
+      )
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(1);
+    expect(statement).not.toHaveBeenCalled();
+  });
+
+  test('re-clamps the main usage statement timeout after loading daily metadata uses part of the deadline', async () => {
+    const user = await insertTestUser();
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+    });
+    const plan = await authorizeAndPlan({ user }, filters, 'test');
+    if (!plan) throw new Error('Expected a plan');
+    const deadlineAt = currentNow + 2000;
+    jest.mocked(loadDailyDays).mockClear();
+    jest.mocked(loadDailyDays).mockImplementationOnce(async () => {
+      currentNow = deadlineAt - 400;
+      return new Set<string>();
+    });
+
+    const rows = await withUsageReadScope(
+      () =>
+        queryUsage(
+          {
+            ctx: { user },
+            filters,
+            plan,
+            route: 'test',
+            queryLabel: 'rollup-remaining-budget',
+            groupsByHour: false,
+          },
+          () => sql`SELECT current_setting('statement_timeout') AS timeout`
+        ),
+      { deadlineAt }
+    );
+
+    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(1);
+    expect(rows).toEqual([{ timeout: '400ms' }]);
+  });
+
   test('groups the rows of a custom row source by an extra dimension', async () => {
     const user = await insertTestUser();
     const userNumericId = user.user_numeric_id;

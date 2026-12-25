@@ -685,7 +685,8 @@ jobs:
             scripts/verifier-inventory.test.mjs \
             scripts/firewall-rule-inventory.test.mjs \
             scripts/vercel-firewall-rules.test.mjs \
-            scripts/pqc-crypto-guard.test.mjs
+            scripts/pqc-crypto-guard.test.mjs \
+            scripts/email-literal-guardrail.test.mjs
 
   # Browser ACL privileges use a Docker-driven Postgres proof, so this check
   # stays on a Blacksmith runner and runs only when the ACL inputs changed.

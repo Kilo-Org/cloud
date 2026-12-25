@@ -1059,6 +1059,12 @@ test('path-gated jobs run only when their changed inputs need them', () => {
   const guards = ciJobs['repo-guards'];
   assert.equal(guards.needs, undefined, 'plugin and inventory guards start beside path detection');
   assert.equal(guards.if, undefined);
+  const guardStep = guards.steps.find(step => step.name === 'Run plugin and inventory guards');
+  assert.match(
+    guardStep.run,
+    /scripts\/email-literal-guardrail\.test\.mjs/,
+    'the no-install guard covers support email literals on every PR, including apps/mobile/src'
+  );
   const acl = ciJobs['browser-acl'];
   assert.equal(acl.needs, 'changes');
   assert.equal(

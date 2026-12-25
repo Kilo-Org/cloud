@@ -25,7 +25,11 @@ type QueryOptions = {
 let mockStateQuery: QueryResult<unknown>;
 let mockUsageQuery: QueryResult<unknown>;
 const mockQueryOptions: QueryOptions[] = [];
-let mockSubscribeCardProps: { recommendedTier: string | null } | null;
+let mockSubscribeCardProps: {
+  recommendedTier: string | null;
+  onSelectTier: (tier: string) => void;
+} | null;
+let mockCheckout: { mutate: jest.Mock; mutateAsync: jest.Mock };
 
 function success<T>(data: T): QueryResult<T> {
   return {
@@ -70,7 +74,7 @@ jest.mock('@tanstack/react-query', () => ({
           isSuccess: false,
         };
   },
-  useMutation: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useMutation: () => mockCheckout,
 }));
 
 jest.mock('@/components/icons/KiloPassIcon', () => ({ KiloPassIcon: () => null }));
@@ -80,8 +84,14 @@ jest.mock('@/components/referrals/KiloPassReferralButton', () => ({
 jest.mock('@/components/profile/kilo-pass/KiloPassSubscribeCard', () => {
   const ActualReact = jest.requireActual('react') as typeof React;
   return {
-    KiloPassSubscribeCard: (props: { recommendedTier: string | null }) => {
-      mockSubscribeCardProps = { recommendedTier: props.recommendedTier };
+    KiloPassSubscribeCard: (props: {
+      recommendedTier: string | null;
+      onSelectTier: (tier: string) => void;
+    }) => {
+      mockSubscribeCardProps = {
+        recommendedTier: props.recommendedTier,
+        onSelectTier: props.onSelectTier,
+      };
       return ActualReact.createElement('div', { 'data-testid': 'subscribe-card' });
     },
   };
@@ -108,6 +118,10 @@ beforeEach(() => {
   mockUsageQuery = success({ averageMonthlyUsageUsd: 40 });
   mockQueryOptions.length = 0;
   mockSubscribeCardProps = null;
+  mockCheckout = {
+    mutate: jest.fn(),
+    mutateAsync: jest.fn(() => Promise.reject(new Error('checkout failed'))),
+  };
 });
 
 describe('KiloPassGroup', () => {
@@ -179,6 +193,35 @@ describe('KiloPassGroup', () => {
       expect(mockSubscribeCardProps?.recommendedTier).toBe('tier_49');
     } finally {
       cleanup(root);
+    }
+  });
+
+  it('starts checkout through mutate so a failed request does not leave an unhandled rejection', async () => {
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const { root, cleanup } = renderInteractive();
+      try {
+        expect(mockSubscribeCardProps).not.toBeNull();
+        act(() => {
+          mockSubscribeCardProps?.onSelectTier('tier_19');
+        });
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(mockCheckout.mutate).toHaveBeenCalledWith({
+          tier: 'tier_19',
+          cadence: 'monthly',
+        });
+        expect(mockCheckout.mutateAsync).not.toHaveBeenCalled();
+        expect(unhandledRejections).toEqual([]);
+      } finally {
+        cleanup(root);
+      }
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
     }
   });
 

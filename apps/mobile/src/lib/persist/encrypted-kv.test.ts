@@ -1860,6 +1860,21 @@ describe('kv behavior', () => {
     }
   });
 
+  it('listEntryValues orders equal updated_at ties by key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'z-value', 'z');
+      await setItem('s', 'a-value', 'a');
+
+      const entries = await listEntryValues('s');
+
+      expect(entries.map(entry => entry.k)).toEqual(['a-value', 'z-value']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('listValues reads only the requested scope oldest-first with one statement', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {

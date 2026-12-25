@@ -1888,12 +1888,12 @@ async function reconcileRetainedWorkspaceDeletion(
     // claimed this attempt, or an unstarted replacement may own the disk.
     if (!isSameRetainedWorkspaceDeletion(current, deletion)) return undefined;
     if (current.retryAt > Date.now()) return undefined;
-    // Persist the next retry deadline before the off-queue provider call. The
-    // deadline also covers the bounded call so a timed-out attempt cannot run
-    // concurrently with, or without backoff ahead of, the next alarm.
+    // Persist the next retry deadline before the off-queue provider calls. The
+    // deadline covers both bounded calls — destroy plus the refusal probe — so a
+    // slow or timed-out probe cannot overlap the next alarm or retry immediately.
     const next = {
       ...current,
-      retryAt: Date.now() + timeoutMs + RETAINED_WORKSPACE_DELETION_RETRY_MS,
+      retryAt: Date.now() + 2 * timeoutMs + RETAINED_WORKSPACE_DELETION_RETRY_MS,
     };
     owners.teardown.retain(next);
     return next;

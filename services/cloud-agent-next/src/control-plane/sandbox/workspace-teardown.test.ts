@@ -2427,6 +2427,50 @@ describe('retained workspace teardown retries', () => {
     expect(platform.dispatch).not.toHaveBeenCalled();
   });
 
+  it('budgets the deletion retry lease for the refusal probe after a refused destroy', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.retain({ generation: GENERATION, allocationId: ALLOCATION_ID, retryAt: 0 });
+    const probe = deferred<{ generation: string; allocationId: string; retained: boolean }>();
+    const probeCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'refused' as const);
+    const target = vi.fn(() => {
+      probeCalled.resolve();
+      return probe.promise;
+    });
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target, destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 500 });
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await probeCalled.promise;
+    // The persisted lease covers both bounded provider calls, so an alarm at
+    // retryAt cannot start a second attempt while the refusal probe is in flight.
+    expect(teardown.retained()!.retryAt - Date.now()).toBeGreaterThan(15_000 + 500);
+    await settlesWithin(Promise.all(platform.backgroundTasks));
+
+    expect(target).toHaveBeenCalledTimes(1);
+    expect(teardown.retained()).toMatchObject({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+    // A timed-out probe still leaves a backoff before the next retry is due.
+    expect(teardown.retained()!.retryAt).toBeGreaterThan(Date.now());
+    expect(platform.dispatch).not.toHaveBeenCalled();
+  });
+
   it('clears a fenced deletion refused for a different allocation', async () => {
     const allocation: AllocationState = {
       ...initialAllocationState(),

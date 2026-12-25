@@ -262,6 +262,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         .from(organization_seats_purchases)
         .where(
           and(
+            eq(organization_seats_purchases.organization_id, organizationId),
             eq(
               organization_seats_purchases.subscription_stripe_id,
               endedPurchase.subscription_stripe_id

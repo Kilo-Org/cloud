@@ -43,7 +43,7 @@ export function routingLookupCTEs(
     ${name}_values AS (
       SELECT DISTINCT value FROM (VALUES ${rows}) v(value)
       WHERE value IS NOT NULL
-      ${gate === null ? sql`` : sql`AND ${gate}`}
+      ${gate === null ? sql`` : sql`AND (${gate})`}
       ${sql.join(
         previous.map(dictionary => sql`AND (SELECT count(*) FROM ${dictionary}_cte) >= 0`),
         sql` `

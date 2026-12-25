@@ -3607,6 +3607,45 @@ describe('logMicrodollarUsage', () => {
     expect(row?.kiloUserId).toBe(owner.id);
   });
 
+  test('rethrows dependency-unavailable lookup failure on duplicate redelivery when throwOnDependencyUnavailable is true', async () => {
+    const owner = await insertTestUser({
+      id: 'test-duplicate-57p01-user',
+      google_user_email: 'duplicate-57p01@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: owner.id, cost: 300 };
+    expect(await insertUsageRecord(usage, metadata)).toMatchObject({ wasRedelivery: false });
+
+    const unavailable = Object.assign(
+      new Error('terminating connection due to administrator command'),
+      { code: '57P01' }
+    );
+    const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(
+      () =>
+        ({
+          from: () => ({
+            where: () => ({
+              limit: () => Promise.reject(unavailable),
+            }),
+          }),
+        }) as never
+    );
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(captureException).mockClear();
+    try {
+      await expect(
+        insertUsageRecord(usage, metadata, null, null, { throwOnDependencyUnavailable: true })
+      ).rejects.toBe(unavailable);
+      expect(consoleError).toHaveBeenCalledWith('insertUsageRecord failed', {
+        usageId: usage.id,
+        error: expect.objectContaining({ code: '57P01' }),
+      });
+    } finally {
+      selectSpy.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
+
   describe('OpenRouter usage without a BYOK status', () => {
     const transcriptionStats: MicrodollarUsageStats = {
       ...BASE_USAGE_STATS,

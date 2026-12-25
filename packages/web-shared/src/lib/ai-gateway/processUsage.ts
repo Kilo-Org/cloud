@@ -1139,8 +1139,8 @@ function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementR
  * no longer retries an attempt timeout — doing so was the dominant source of
  * collisions — but on timeout it falls back to writing locally with the same
  * `core.id` while the remote delivery may still be committing. The losing
- * statement inserts nothing (`ON CONFLICT (id) DO NOTHING`) and rolls back any
- * other transaction work, so the usage is billed exactly once. Reporting that as
+ * statement inserts nothing (`ON CONFLICT (id) DO NOTHING`) and skips all
+ * downstream writes in the transaction, so the usage is billed exactly once. Reporting that as
  * a failure would make callers treat billed usage as unrecorded and skip
  * dependent writes.
  *
@@ -1182,11 +1182,16 @@ async function findAlreadyRecordedUsage(
 }
 
 async function findRedeliveredUsage(
-  coreUsageFields: CoreUsage
+  coreUsageFields: CoreUsage,
+  { bestEffort }: { bestEffort: boolean }
 ): Promise<UsageRecordWriteOutcome | null> {
-  // The lookup itself is best-effort: it must never mask the original failure,
-  // and it throws for a malformed `id`, which is a genuine failed write.
-  const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
+  // In the catch path the lookup is best-effort so it never masks the original
+  // insert failure. In the explicit duplicate path there is no prior error, so
+  // transient lookup failures propagate to the outer handler and honor
+  // `throwOnDependencyUnavailable`.
+  const alreadyRecorded = bestEffort
+    ? await findAlreadyRecordedUsage(coreUsageFields).catch(() => null)
+    : await findAlreadyRecordedUsage(coreUsageFields);
   if (alreadyRecorded) {
     // Not an exception: this is the designed outcome of a redelivered write.
     warnExceptInTest('insertUsageRecord received a redelivery of an already-recorded usage id', {
@@ -1284,7 +1289,7 @@ export async function insertUsageRecord(
     );
 
     if (result.kind === 'duplicate') {
-      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields);
+      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields, { bestEffort: false });
       if (alreadyRecorded) return alreadyRecorded;
       reportInsertUsageFailure(coreUsageFields, duplicateUsageRecordConflict());
       return null;
@@ -1315,7 +1320,7 @@ export async function insertUsageRecord(
   } catch (error) {
     const dependencyUnavailable = isDependencyUnavailableError(error);
     if (!dependencyUnavailable) {
-      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields);
+      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields, { bestEffort: true });
       if (alreadyRecorded) return alreadyRecorded;
     }
     reportInsertUsageFailure(coreUsageFields, error);

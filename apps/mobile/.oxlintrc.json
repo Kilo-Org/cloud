@@ -604,6 +604,22 @@
       }
     },
     {
+      // Passkey management owns admission, token, and proof handling for every
+      // management action in one module so the two independent requests cannot drift.
+      "files": ["src/lib/auth/passkey-management.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Concurrent admission and token coverage holds three deferred flows plus
+      // their refusal and rejection paths in one shared mock harness.
+      "files": ["src/lib/auth/passkey-management.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 500, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

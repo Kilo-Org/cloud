@@ -142,6 +142,28 @@ function proofFailure(
 }
 
 /**
+ * Start acquiring the scoped management bearer while device admission runs.
+ * The two operations are independent, so awaiting admission first would add a
+ * serial I/O hop to every request. Admission can still fail before the bearer
+ * is awaited; observe that rejection here so the early return never leaves an
+ * unhandled rejection, while awaiting the original promise still propagates a
+ * token failure once admission succeeds.
+ */
+function startManagementToken(): Promise<string> {
+  const pending = (() => {
+    try {
+      return Promise.resolve(kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  })();
+  // Observe early rejections so an admission failure can return first; awaiting
+  // the original promise still propagates a token failure once admission passes.
+  void Promise.allSettled([pending]);
+  return pending;
+}
+
+/**
  * Mint the authorization the management routes require, from one proof body.
  * The bearer identifies the device session the authorization is bound to; the
  * proof identifies the person. Both must resolve to the same account.
@@ -149,6 +171,7 @@ function proofFailure(
 async function mintAuthorization(
   body: Record<string, unknown>
 ): Promise<ManagementAuthorizationResult> {
+  const token = startManagementToken();
   let admissionBody: Record<string, unknown> = {};
   try {
     admissionBody = await resolveAdmission();
@@ -157,7 +180,7 @@ async function mintAuthorization(
     return { status: 'error', failure: 'retryable', reported: true };
   }
 
-  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+  const headers = buildAuthHeaders(await token);
   const result = await postAuth(AUTHORIZE_ROUTE, { ...body, ...admissionBody }, headers);
   if (!result.ok) {
     return {
@@ -183,6 +206,7 @@ async function mintAuthorization(
  * OTP to `passkey_management` so it cannot be redeemed for sign-in or other flows.
  */
 export async function requestManagementCode(_email: string): Promise<ManagementCodeRequestResult> {
+  const token = startManagementToken();
   const admissionBody = await resolveAdmission().catch(() => null);
   if (!admissionBody) {
     // resolveAdmission has already shown the retryable admission message.
@@ -191,7 +215,7 @@ export async function requestManagementCode(_email: string): Promise<ManagementC
   if (!admissionBody.admission) {
     return { status: 'error', failure: 'admission-required' };
   }
-  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+  const headers = buildAuthHeaders(await token);
   const result = await postAuth(
     EMAIL_CODE_ROUTE,
     {
@@ -345,6 +369,7 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
 export async function startPasskeyManagementSso(params: {
   operation: PasskeyManagementOperation;
 }): Promise<SsoApprovalStart> {
+  const token = startManagementToken();
   let admissionBody: Record<string, unknown> = {};
   try {
     admissionBody = await resolveAdmission();
@@ -352,7 +377,7 @@ export async function startPasskeyManagementSso(params: {
     // resolveAdmission has already shown the retryable admission message.
     return { status: 'error', failure: 'reported' };
   }
-  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+  const headers = buildAuthHeaders(await token);
   const result = await postAuth(
     SSO_START_ROUTE,
     { operation: params.operation, ...admissionBody },

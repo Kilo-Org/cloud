@@ -123,25 +123,74 @@ enum HomeWidgetUts {
 
   /// RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint
   /// answered with, so the next refresh proves with it without a refusal round trip.
+  /// WidgetKit extensions are short-lived, so valid nonces also survive in the
+  /// app group's defaults across cold launches.
   private final class ServerNonces: @unchecked Sendable {
+    static let defaultsKey = "homeWidgetUtsDpopNonces"
     private let lock = NSLock()
     private var nonces: [String: String] = [:]
 
-    subscript(issuer: String) -> String? {
-      get {
-        lock.lock()
-        defer { lock.unlock() }
-        return nonces[issuer]
+    private static func read(_ defaults: UserDefaults) -> [String: Any] {
+      guard let bytes = defaults.data(forKey: defaultsKey),
+            let object = try? JSONSerialization.jsonObject(with: bytes),
+            let raw = object as? [String: Any] else { return [:] }
+      return raw
+    }
+
+    func nonce(issuer: String, defaults: UserDefaults?, now: Double) -> String? {
+      lock.lock()
+      if let cached = nonces[issuer] {
+        lock.unlock()
+        return cached
       }
-      set {
-        lock.lock()
-        defer { lock.unlock() }
-        nonces[issuer] = newValue
+      lock.unlock()
+      guard let defaults else { return nil }
+      defaults.synchronize()
+      guard let cached = HomeWidgetUtsPolicy.cachedDpopNonce(
+        Self.read(defaults), issuer: issuer, now: now, ttl: HomeWidgetUtsPolicy.nonceTTL
+      ) else { return nil }
+      lock.lock()
+      if nonces[issuer] == nil { nonces[issuer] = cached }
+      lock.unlock()
+      return cached
+    }
+
+    func set(_ value: String, issuer: String, defaults: UserDefaults?, now: Double) {
+      guard let nonce = HomeWidgetUtsPolicy.dpopNonce(value),
+            nonce.count <= HomeWidgetUtsPolicy.nonceMaxLength else { return }
+      lock.lock()
+      nonces[issuer] = nonce
+      lock.unlock()
+      guard let defaults else { return }
+      defaults.synchronize()
+      let updated = HomeWidgetUtsPolicy.recordDpopNonce(
+        Self.read(defaults), issuer: issuer, nonce: nonce, now: now,
+        ttl: HomeWidgetUtsPolicy.nonceTTL,
+        maxEntries: HomeWidgetUtsPolicy.nonceMaxEntries,
+        maxLength: HomeWidgetUtsPolicy.nonceMaxLength
+      )
+      if let bytes = try? JSONSerialization.data(withJSONObject: updated) {
+        defaults.set(bytes, forKey: Self.defaultsKey)
+        defaults.synchronize()
       }
+    }
+
+    func clear(defaults: UserDefaults?) {
+      lock.lock()
+      nonces.removeAll()
+      lock.unlock()
+      defaults?.removeObject(forKey: Self.defaultsKey)
+      defaults?.synchronize()
     }
   }
 
   private static let serverNonces = ServerNonces()
+
+  /// Invalidates both the in-memory and persisted DPoP nonces. Callers already
+  /// holding the refresh store lock pass its defaults instead of re-locking.
+  static func clearNonces(_ defaults: UserDefaults?) {
+    serverNonces.clear(defaults: defaults)
+  }
 
   static func tokenProof(_ target: Target, nonce: String? = nil) throws -> String {
     try proof(target, path: "/token", nonce: nonce)
@@ -217,7 +266,9 @@ enum HomeWidgetUts {
     let (bytes, response) = try await HomeWidgetRefreshStore.session.data(for: request)
     let http = response as? HTTPURLResponse
     let fresh = HomeWidgetUtsPolicy.dpopNonce(http?.value(forHTTPHeaderField: "DPoP-Nonce"))
-    if let fresh { serverNonces[target.issuer] = fresh }
+    if let fresh {
+      serverNonces.set(fresh, issuer: target.issuer, defaults: HomeWidgetRefreshStore.defaults, now: now)
+    }
     guard bytes.count <= 32_768, let status = http?.statusCode,
           let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.invalidResponse }
     return Reply(status: status, body: body, nonce: fresh)
@@ -236,7 +287,10 @@ enum HomeWidgetUts {
       URLQueryItem(name: "scope", value: scope),
       URLQueryItem(name: "resource", value: "urn:kilo:service:kilo-api"),
     ]) else { throw Failure.unavailable }
-    var reply = try await send(request, target: target, nonce: serverNonces[target.issuer])
+    let cachedNonce = serverNonces.nonce(
+      issuer: target.issuer, defaults: HomeWidgetRefreshStore.defaults, now: now
+    )
+    var reply = try await send(request, target: target, nonce: cachedNonce)
     var retried = false
     // A `use_dpop_nonce` refusal is answered once, with a fresh proof naming its nonce.
     while let nonce = HomeWidgetUtsPolicy.nonceRetry(

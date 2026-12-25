@@ -91,6 +91,75 @@ enum HomeWidgetUtsPolicy {
     return header
   }
 
+  /// Persisted DPoP nonces are short-lived and bounded so an issuer cannot
+  /// grow the cache without limit or reuse an expired nonce forever.
+  static let nonceTTL: Double = 24 * 60 * 60 * 1000
+  static let nonceMaxEntries = 8
+  static let nonceMaxLength = 512
+
+  /// A persisted nonce is reusable only when it names this issuer, is not
+  /// blank or oversized, and was recorded within its TTL.
+  static func cachedDpopNonce(
+    _ cache: [String: Any]?,
+    issuer: String,
+    now: Double,
+    ttl: Double
+  ) -> String? {
+    guard let entry = cache?[issuer] as? [String: Any],
+          let nonce = dpopNonce(entry["nonce"] as? String),
+          nonce.count <= nonceMaxLength,
+          let at = entry["at"] as? Double,
+          at <= now, now - at <= ttl else { return nil }
+    return nonce
+  }
+
+  /// Records the latest nonce for an issuer, pruning expired or malformed
+  /// entries and evicting the oldest when the bounded cache is full.
+  static func recordDpopNonce(
+    _ cache: [String: Any]?,
+    issuer: String,
+    nonce: String,
+    now: Double,
+    ttl: Double,
+    maxEntries: Int,
+    maxLength: Int
+  ) -> [String: Any] {
+    let previous = cache ?? [:]
+    guard let cleaned = dpopNonce(nonce), cleaned.count <= maxLength, maxEntries > 0 else {
+      return previous
+    }
+    var entries: [String: Any] = [:]
+    for (key, value) in previous {
+      guard let entry = value as? [String: Any],
+            let cached = cachedDpopNonce(previous, issuer: key, now: now, ttl: ttl),
+            cached.count <= maxLength,
+            cached == (entry["nonce"] as? String),
+            let at = entry["at"] as? Double else { continue }
+      entries[key] = ["nonce": cached, "at": at]
+    }
+    entries[issuer] = ["nonce": cleaned, "at": now]
+    if entries.count > maxEntries {
+      let oldest = entries.sorted { left, right in
+        let leftAt = (left.value as? [String: Any])?["at"] as? Double ?? 0
+        let rightAt = (right.value as? [String: Any])?["at"] as? Double ?? 0
+        return leftAt == rightAt ? left.key < right.key : leftAt < rightAt
+      }
+      for (key, _) in oldest.prefix(entries.count - maxEntries) {
+        entries.removeValue(forKey: key)
+      }
+    }
+    return entries
+  }
+
+  /// Removes persisted DPoP nonces for one issuer, or every issuer when
+  /// `issuer` is nil, so cleared widget credentials leave no cached proof state.
+  static func invalidateDpopNonces(_ cache: [String: Any]?, issuer: String? = nil) -> [String: Any] {
+    guard let cache, let issuer else { return [:] }
+    var updated = cache
+    updated.removeValue(forKey: issuer)
+    return updated
+  }
+
   /// The nonce a token response asks the next attempt to prove with, or nil
   /// when the response is final. Only a 400 `use_dpop_nonce` refusal that
   /// names a nonce is answered, and only once: a second refusal is final.

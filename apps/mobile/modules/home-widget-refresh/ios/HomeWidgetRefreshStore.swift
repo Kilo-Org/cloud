@@ -259,6 +259,7 @@ enum HomeWidgetRefreshStore {
   }
 
   private static func clearWidgetDataLocked(_ defaults: UserDefaults) {
+    HomeWidgetUts.clearNonces(defaults)
     defaults.removeObject(forKey: "homeWidgetGeneration")
     for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey] {
       defaults.removeObject(forKey: key)
@@ -269,6 +270,7 @@ enum HomeWidgetRefreshStore {
   /// frame the sink already rendered on screen.
   static func disableBackground() {
     let done: Void? = locked { defaults in
+      HomeWidgetUts.clearNonces(defaults)
       SecItemDelete(keyQuery as CFDictionary)
       defaults.removeObject(forKey: "homeWidgetRefreshAt")
       defaults.removeObject(forKey: "homeWidgetRefreshDelay")
@@ -276,7 +278,10 @@ enum HomeWidgetRefreshStore {
       defaults.removeObject(forKey: "homeWidgetUtsPending")
       defaults.synchronize()
     }
-    if done == nil { SecItemDelete(keyQuery as CFDictionary) }
+    if done == nil {
+      HomeWidgetUts.clearNonces(HomeWidgetRefreshStore.defaults)
+      SecItemDelete(keyQuery as CFDictionary)
+    }
   }
 
   /// Releases the refusal recorded for this key and scope after an authoritative
@@ -299,7 +304,10 @@ enum HomeWidgetRefreshStore {
         try? retireLocked(defaults, config)
       } else { SecItemDelete(keyQuery as CFDictionary) }
     }
-    if cleared == nil { SecItemDelete(keyQuery as CFDictionary) }
+    if cleared == nil {
+      HomeWidgetUts.clearNonces(HomeWidgetRefreshStore.defaults)
+      SecItemDelete(keyQuery as CFDictionary)
+    }
     WidgetCenter.shared.reloadTimelines(ofKind: widgetName)
   }
   static func fixture(_ enabled: Bool) {
@@ -384,6 +392,7 @@ enum HomeWidgetRefreshStore {
       _ = locked { defaults in
         // Re-checked inside the lock: the app may have installed a config since the decision.
         if let config = context(), HomeWidgetUts.grant(config) != nil { return }
+        HomeWidgetUts.clearNonces(defaults)
         SecItemDelete(keyQuery as CFDictionary)
         defaults.removeObject(forKey: "homeWidgetRefreshAt")
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
@@ -400,6 +409,7 @@ enum HomeWidgetRefreshStore {
         guard let config = context(),
               let grant = HomeWidgetUts.grant(config),
               grant["key"] as? String == retiredKey else { return }
+        HomeWidgetUts.clearNonces(defaults)
         SecItemDelete(keyQuery as CFDictionary)
         defaults.removeObject(forKey: "homeWidgetRefreshAt")
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
@@ -519,6 +529,7 @@ enum HomeWidgetRefreshStore {
       if let grant = HomeWidgetUts.grant(config),
          let key = grant["key"] as? String,
          HomeWidgetUts.isRetiredStagingKey(key) {
+        HomeWidgetUts.clearNonces(defaults)
         SecItemDelete(keyQuery as CFDictionary)
         defaults.removeObject(forKey: "homeWidgetRefreshAt")
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")

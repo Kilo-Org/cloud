@@ -174,6 +174,85 @@
       precondition(plain["nonce"] == nil)
       precondition(plain.count == 4)
     }
+
+    // Persisted DPoP nonces are validated per issuer and expire after their TTL.
+    let issuer = "https://issuer.example.test"
+    let otherIssuer = "https://other.example.test"
+    let nonceCache: [String: Any] = [
+      issuer: ["nonce": "nonce-1", "at": now - 1_000],
+      otherIssuer: ["nonce": "nonce-2", "at": now - 1_000],
+    ]
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      nonceCache, issuer: issuer, now: now, ttl: 60_000
+    ) == "nonce-1")
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      nonceCache, issuer: "https://unknown.example", now: now, ttl: 60_000
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      nonceCache, issuer: issuer, now: now + 59_001, ttl: 60_000
+    ) == nil)
+    // A timestamp in the future or a malformed entry is not reused either.
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [issuer: ["nonce": "nonce-1", "at": now + 1]], issuer: issuer, now: now, ttl: 60_000
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [issuer: ["nonce": "  ", "at": now - 1_000]], issuer: issuer, now: now, ttl: 60_000
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [issuer: ["nonce": String(repeating: "a", count: 513), "at": now - 1_000]],
+      issuer: issuer, now: now, ttl: 60_000
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      [issuer: ["at": now - 1_000]], issuer: issuer, now: now, ttl: 60_000
+    ) == nil)
+
+    // Recording prunes expired or malformed entries and evicts the oldest when full.
+    let recorded: [String: Any] = HomeWidgetUtsPolicy.recordDpopNonce(
+      [:], issuer: issuer, nonce: "nonce-1", now: now, ttl: 60_000, maxEntries: 2, maxLength: 16
+    )
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      recorded, issuer: issuer, now: now, ttl: 60_000
+    ) == "nonce-1")
+    var bounded = HomeWidgetUtsPolicy.recordDpopNonce(
+      [
+        issuer: ["nonce": "old", "at": now - 20],
+        "https://issuer.example.test/expired": ["nonce": "expired", "at": now - 120_000],
+        "https://issuer.example.test/bad": ["nonce": "bad"],
+      ],
+      issuer: otherIssuer, nonce: "nonce-2", now: now, ttl: 60_000, maxEntries: 2, maxLength: 16
+    )
+    bounded = HomeWidgetUtsPolicy.recordDpopNonce(
+      bounded, issuer: "https://issuer.example.test/new", nonce: "nonce-3",
+      now: now + 1, ttl: 60_000, maxEntries: 2, maxLength: 16
+    )
+    precondition(bounded.count == 2)
+    precondition(bounded[issuer] == nil)
+    precondition(bounded["https://issuer.example.test/expired"] == nil)
+    precondition(bounded["https://issuer.example.test/bad"] == nil)
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      bounded, issuer: otherIssuer, now: now + 1, ttl: 60_000
+    ) == "nonce-2")
+    // A blank or oversized header never replaces a cached nonce.
+    let rejectedBlank = HomeWidgetUtsPolicy.recordDpopNonce(
+      recorded, issuer: issuer, nonce: "   ", now: now + 1, ttl: 60_000, maxEntries: 2, maxLength: 16
+    )
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      rejectedBlank, issuer: issuer, now: now + 1, ttl: 60_000
+    ) == "nonce-1")
+    let rejectedLong = HomeWidgetUtsPolicy.recordDpopNonce(
+      recorded, issuer: issuer, nonce: String(repeating: "b", count: 17),
+      now: now + 1, ttl: 60_000, maxEntries: 2, maxLength: 16
+    )
+    precondition(HomeWidgetUtsPolicy.cachedDpopNonce(
+      rejectedLong, issuer: issuer, now: now + 1, ttl: 60_000
+    ) == "nonce-1")
+
+    // Explicit invalidation removes one issuer or every cached nonce.
+    let oneRemoved = HomeWidgetUtsPolicy.invalidateDpopNonces(nonceCache, issuer: issuer)
+    precondition(oneRemoved[issuer] == nil)
+    precondition(oneRemoved[otherIssuer] != nil)
+    precondition(HomeWidgetUtsPolicy.invalidateDpopNonces(nonceCache).isEmpty)
+    precondition(HomeWidgetUtsPolicy.invalidateDpopNonces(nil).isEmpty)
     print("HomeWidgetUtsPolicy: all checks passed")
   }
 }

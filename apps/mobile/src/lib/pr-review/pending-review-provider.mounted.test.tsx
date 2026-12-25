@@ -16,7 +16,7 @@ const draftsMock = vi.hoisted(() => ({
   loadDraft: vi.fn(async (): Promise<unknown> => null),
   saveDraft: vi.fn(async (): Promise<void> => undefined),
   flushDraft: vi.fn(async (): Promise<void> => undefined),
-  clearDraft: vi.fn(async (): Promise<void> => undefined),
+  clearDraft: vi.fn(async (): Promise<boolean> => true),
   // Mirrors the real key builder so the casing test proves the normalization
   // this module adds, not the format the drafts module owns.
   prReviewDraftKey: (owner: string, repo: string, number: number) =>
@@ -130,7 +130,7 @@ beforeEach(() => {
   draftsMock.loadDraft.mockResolvedValue(null);
   draftsMock.saveDraft.mockResolvedValue(undefined);
   draftsMock.flushDraft.mockResolvedValue(undefined);
-  draftsMock.clearDraft.mockResolvedValue(undefined);
+  draftsMock.clearDraft.mockResolvedValue(true);
 });
 
 describe('PendingReviewProvider persistence', () => {
@@ -240,7 +240,13 @@ describe('PendingReviewProvider persistence', () => {
 
     expect(latest(renders).items).toEqual([ITEM_A, ITEM_B]);
     expect(latest(renders).hydrated).toBe(true);
-    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    // The filtered restore rewrites the cleaned list once so the malformed
+    // rows are never re-read (or re-reported) on the next mount.
+    expect(draftsMock.saveDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.saveDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42', [
+      ITEM_A,
+      ITEM_B,
+    ]);
     expect(draftsMock.clearDraft).not.toHaveBeenCalled();
     expect(sentryMock.captureException).toHaveBeenCalledWith(expect.any(Error), {
       level: 'warning',
@@ -258,7 +264,21 @@ describe('PendingReviewProvider persistence', () => {
     expect(latest(renders).items).toEqual([]);
     expect(latest(renders).hydrated).toBe(true);
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
-    expect(draftsMock.clearDraft).not.toHaveBeenCalled();
+    // An all-invalid draft is cleared so it is not re-read on every mount.
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
+  });
+
+  it('clears a stored empty array on hydration', async () => {
+    draftsMock.loadDraft.mockResolvedValue([]);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    expect(latest(renders).items).toEqual([]);
+    expect(latest(renders).hydrated).toBe(true);
+    expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+    expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
   });
 
   it('clears the persisted entry exactly once on clear()', async () => {
@@ -274,6 +294,49 @@ describe('PendingReviewProvider persistence', () => {
     expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
     expect(draftsMock.clearDraft).toHaveBeenCalledWith('u1', 'pr-review:acme/kilo#42');
     expect(draftsMock.saveDraft).not.toHaveBeenCalled();
+  });
+
+  it('retries clearDraft on a later clear() after a failed removal', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    draftsMock.clearDraft.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(renders).clear();
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      latest(renders).clear();
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      latest(renders).clear();
+    });
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed clear from emptying the queue when clear() is called', async () => {
+    draftsMock.loadDraft.mockResolvedValue([ITEM_A]);
+    draftsMock.clearDraft.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { renders } = mountProvider({ userId: 'u1', draftEntityKey: 'pr-review:acme/kilo#42' });
+    await flushMicrotasks();
+
+    act(() => {
+      latest(renders).removeComment('a');
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      latest(renders).clear();
+    });
+    await flushMicrotasks();
+    expect(draftsMock.clearDraft).toHaveBeenCalledTimes(2);
   });
 
   it('does not clear storage on repeated or already-empty clear() calls', async () => {

@@ -56,8 +56,9 @@ export function isPendingReviewDraft(value: unknown): value is unknown[] {
 /**
  * Keeps the structurally valid restored items and drops only the invalid ones,
  * so a single corrupt row never destroys the queued review. A drop is reported
- * to Sentry at warning level (the same treatment a discarded draft gets: no
- * user action re-reads a draft, so there is nothing to retry).
+ * to Sentry at warning level (the same treatment a discarded draft gets), and
+ * hydration then persists the cleaned list (or clears an all-invalid draft) so
+ * the warning does not repeat on every mount.
  */
 function keepValidPendingReviewItems(restored: unknown[]): PendingReviewItem[] {
   const valid = restored.filter((item): item is PendingReviewItem => isPendingReviewItem(item));
@@ -173,6 +174,22 @@ export function PendingReviewProvider({
     setItems(next);
   }, []);
 
+  const clearPersistedDraft = useCallback((targetUserId: string, targetEntityKey: string) => {
+    void (async () => {
+      const cleared = await clearDraft(targetUserId, targetEntityKey);
+      if (cleared) {
+        return;
+      }
+      // `clearDraft` reports failures to Sentry and resolves false. Restore
+      // the `stored` flag so a later clear() can retry the removal, while
+      // leaving a newer local edit (dirty) to persist its own state.
+      const current = syncRef.current;
+      if (current.phase === 'settled' && !current.dirty) {
+        syncRef.current = { phase: 'settled', stored: true, dirty: false };
+      }
+    })();
+  }, []);
+
   // Guards hydration against a result that resolves after unmount, after a
   // key change, or after an explicit clear: every effect run captures the
   // current generation and every cleanup (unmount or a superseding run) bumps
@@ -204,13 +221,16 @@ export function PendingReviewProvider({
         if (valid.length > 0) {
           commitItems(mergePendingReviewItems(itemsRef.current, valid));
         }
-        // Hydration itself is not a user edit: keep whatever pre-hydration
-        // dirty state exists so a pre-hydration add still persists once, but
-        // an unedited hydration never rewrites storage.
+        // A filtered restore or a stored empty array needs one cleanup write
+        // so the malformed or empty entry is rewritten or removed and never
+        // re-read on the next mount. The common clean hydration stays
+        // write-free unless a pre-hydration edit marked it dirty.
+        const needsCleanup =
+          restored !== null && (valid.length !== restored.length || restored.length === 0);
         syncRef.current = {
           phase: 'settled',
           stored: restored !== null,
-          dirty: syncRef.current.dirty,
+          dirty: syncRef.current.dirty || needsCleanup,
         };
         setHydrated(true);
       } catch {
@@ -247,12 +267,12 @@ export function PendingReviewProvider({
     }
     if (items.length === 0) {
       syncRef.current = { phase: 'settled', stored: false, dirty: false };
-      void clearDraft(userId, draftEntityKey);
+      clearPersistedDraft(userId, draftEntityKey);
       return;
     }
     syncRef.current = { phase: 'settled', stored: true, dirty: false };
     saveDraft(userId, draftEntityKey, items);
-  }, [items, hydrated, userId, draftEntityKey]);
+  }, [items, hydrated, userId, draftEntityKey, clearPersistedDraft]);
 
   // Flush the debounced save when the app leaves `active` and on unmount so
   // a backgrounded-then-killed app (or navigating away) keeps the last edit.
@@ -358,9 +378,9 @@ export function PendingReviewProvider({
     // synchronously at most once and a discard-then-navigate can never leave
     // the entry behind.
     if (hasPersistedDraft && userId && draftEntityKey) {
-      void clearDraft(userId, draftEntityKey);
+      clearPersistedDraft(userId, draftEntityKey);
     }
-  }, [commitItems, userId, draftEntityKey]);
+  }, [commitItems, userId, draftEntityKey, clearPersistedDraft]);
 
   const value = useMemo<PendingReviewContextValue>(
     () => ({ items, hydrated, addComment, updateComment, removeComment, removeComments, clear }),

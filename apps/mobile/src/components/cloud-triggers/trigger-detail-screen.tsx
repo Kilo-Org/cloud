@@ -24,7 +24,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { type CloudTriggerDetail } from '@/lib/cloud-triggers/trigger-draft';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
-import { useCloudTrigger } from '@/lib/cloud-triggers/use-cloud-triggers';
+import { useCloudTrigger, useTriggerDeliveries } from '@/lib/cloud-triggers/use-cloud-triggers';
+import { useTriggerProfiles } from '@/lib/cloud-triggers/use-trigger-options';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
@@ -100,6 +101,12 @@ export function TriggerDetailScreen({
   const isOrgScope = organizationId !== undefined;
   const scopeResolved = !isOrgScope || (!boundary.isResolving && boundary.org != null);
   const query = useCloudTrigger(triggerId, organizationId, scopeResolved);
+  // The child reads depend only on the trigger id and resolved scope, not on
+  // the detail payload, so start them alongside the detail fetch. TanStack
+  // Query deduplicates the child components' calls by key.
+  useTriggerDeliveries(triggerId, organizationId, scopeResolved);
+  useAvailableModels(organizationId, 'shared_services', { enabled: scopeResolved });
+  useTriggerProfiles(organizationId, scopeResolved);
 
   if (!scopeResolved) {
     return (

@@ -18,6 +18,25 @@ import { TriggerDetailScreen } from './trigger-detail-screen';
 
 const dismissTo = vi.fn();
 
+const state = vi.hoisted(() => ({
+  pending: false,
+  boundaryResolving: false,
+  calls: {
+    cloudTrigger: [] as unknown[][],
+    deliveries: [] as unknown[][],
+    models: [] as unknown[][],
+    profiles: [] as unknown[][],
+  },
+  reset() {
+    this.pending = false;
+    this.boundaryResolving = false;
+    this.calls.cloudTrigger = [];
+    this.calls.deliveries = [];
+    this.calls.models = [];
+    this.calls.profiles = [];
+  },
+}));
+
 const detail = {
   triggerId: 'claw-trigger',
   namespace: 'user/user-1',
@@ -47,32 +66,48 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: (organizationId?: string) => ({
     organizationId: organizationId ?? null,
     role: null,
-    org: organizationId === undefined ? null : { id: organizationId },
-    isResolving: false,
+    org: organizationId === undefined || state.boundaryResolving ? null : { id: organizationId },
+    isResolving: state.boundaryResolving,
   }),
 }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
-  useCloudTrigger: () => ({
-    isPending: false,
-    isError: false,
-    isFetching: false,
-    data: detail,
-    refetch: vi.fn(),
-  }),
+  useCloudTrigger: (...args: unknown[]) => {
+    state.calls.cloudTrigger.push(args);
+    return {
+      isPending: state.pending,
+      isError: false,
+      isFetching: false,
+      data: state.pending ? undefined : detail,
+      refetch: vi.fn(),
+    };
+  },
+  useTriggerDeliveries: (...args: unknown[]) => {
+    state.calls.deliveries.push(args);
+    return { isPending: true, isError: false, data: undefined, refetch: vi.fn() };
+  },
+}));
+vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
+  useTriggerProfiles: (...args: unknown[]) => {
+    state.calls.profiles.push(args);
+    return { profiles: [], isLoading: false, isError: false, refetch: vi.fn() };
+  },
 }));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   // The screen reads the model catalogue for the read-only rows; a mount here
   // needs no catalogue, so the list stays empty.
-  useAvailableModels: () => ({
-    models: [],
-    isLoading: false,
-    isError: false,
-    isFetching: false,
-    isFetched: true,
-    hasDeliveredData: true,
-    error: null,
-    refetch: vi.fn(),
-  }),
+  useAvailableModels: (...args: unknown[]) => {
+    state.calls.models.push(args);
+    return {
+      models: [],
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      isFetched: true,
+      hasDeliveredData: true,
+      error: null,
+      refetch: vi.fn(),
+    };
+  },
 }));
 vi.mock('@/components/organization/organization-boundary', () => ({
   OrganizationBoundary: 'OrganizationBoundary',
@@ -110,6 +145,7 @@ async function mount(
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
+  state.reset();
 });
 
 describe('TriggerDetailScreen target type', () => {
@@ -119,6 +155,29 @@ describe('TriggerDetailScreen target type', () => {
     expect(root.findAll(node => Object.is(node.type, EDIT_PANEL))).toHaveLength(0);
     const texts = root.findAll(node => Object.is(node.type, TEXT));
     expect(texts.map(node => node.props.children)).toContain('Manage on the web');
+  });
+
+  it('starts the child queries in parallel while the detail fetch is pending', async () => {
+    state.pending = true;
+
+    await mount({ triggerId: 'x', organizationId: 'org-1' });
+
+    expect(state.calls.cloudTrigger).toEqual([['x', 'org-1', true]]);
+    expect(state.calls.deliveries).toEqual([['x', 'org-1', true]]);
+    expect(state.calls.models).toEqual([['org-1', 'shared_services', { enabled: true }]]);
+    expect(state.calls.profiles).toEqual([['org-1', true]]);
+  });
+
+  it('keeps the child queries disabled while the organization boundary resolves', async () => {
+    state.boundaryResolving = true;
+
+    const root = await mount({ triggerId: 'x', organizationId: 'org-1' });
+
+    expect(root.findAll(node => String(node.type) === 'OrganizationBoundary')).toHaveLength(1);
+    expect(state.calls.cloudTrigger).toEqual([['x', 'org-1', false]]);
+    expect(state.calls.deliveries).toEqual([['x', 'org-1', false]]);
+    expect(state.calls.models).toEqual([['org-1', 'shared_services', { enabled: false }]]);
+    expect(state.calls.profiles).toEqual([['org-1', false]]);
   });
 
   it('sends the header Back control to the scoped triggers list', async () => {

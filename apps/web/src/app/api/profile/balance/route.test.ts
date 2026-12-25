@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
@@ -8,8 +8,10 @@ import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organi
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { captureException } from '@sentry/nextjs';
 import { GET } from './route';
 
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
   getUserFromAuth: jest.fn(),
@@ -26,6 +28,18 @@ const mockedGetProfileBalance = jest.mocked(getProfileBalance);
 const mockedResolveEffectiveOrganizationSsoPolicy = jest.mocked(
   resolveEffectiveOrganizationSsoPolicy
 );
+const mockedCaptureException = jest.mocked(captureException);
+
+function errorLogEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
+  return spy.mock.calls.flatMap(call => {
+    try {
+      const parsed = JSON.parse(String(call[0]));
+      return parsed?.event === 'profile.balance.sso_policy_error' ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+}
 
 function expectBalanceReadFromReplica(organizationId: string | undefined, expectedUser: User) {
   expect(mockedGetProfileBalance).toHaveBeenCalledTimes(1);
@@ -40,6 +54,10 @@ describe('GET /api/profile/balance', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('reads personal balance when no organizationId query parameter is given', async () => {
@@ -145,17 +163,20 @@ describe('GET /api/profile/balance', () => {
       expect(await response.json()).toEqual({ error: 'sso_required' });
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+      expect(mockedCaptureException).not.toHaveBeenCalled();
     }
   );
 
-  it('fails closed with 503 when the organization SSO policy cannot be resolved', async () => {
+  it('fails closed with 503 and reports when the organization SSO policy cannot be resolved', async () => {
     const orgId = randomUUID();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = Object.assign(new Error('policy unavailable'), { code: 'SSO_UNAVAILABLE' });
     mockedGetUserFromAuth.mockResolvedValue({
       user,
       authFailedResponse: null,
       organizationId: orgId,
     });
-    mockedResolveEffectiveOrganizationSsoPolicy.mockRejectedValue(new Error('policy unavailable'));
+    mockedResolveEffectiveOrganizationSsoPolicy.mockRejectedValue(failure);
 
     const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
 
@@ -163,6 +184,128 @@ describe('GET /api/profile/balance', () => {
     expect(await response.json()).toEqual({ error: 'Organization SSO policy is unavailable' });
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+    expect(errorLogEvents(errorSpy)).toEqual([
+      {
+        event: 'profile.balance.sso_policy_error',
+        route: '/api/profile/balance',
+        operation: 'resolve_organization_sso_policy',
+        errorName: 'Error',
+        errorCode: 'SSO_UNAVAILABLE',
+      },
+    ]);
+    expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockedCaptureException).toHaveBeenCalledWith(failure, {
+      tags: {
+        route: '/api/profile/balance',
+        operation: 'resolve_organization_sso_policy',
+      },
+    });
+  });
+
+  it('logs a bounded code from the error cause without leaking secrets or identifiers', async () => {
+    const orgId = randomUUID();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = new Error(`secret=token-value org=${orgId} user=${user.id}`, {
+      cause: Object.assign(new Error('inner token-value'), { code: 'ECONNREFUSED' }),
+    });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockRejectedValue(failure);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(503);
+    const events = errorLogEvents(errorSpy);
+    expect(events).toEqual([
+      {
+        event: 'profile.balance.sso_policy_error',
+        route: '/api/profile/balance',
+        operation: 'resolve_organization_sso_policy',
+        errorName: 'Error',
+        errorCode: 'ECONNREFUSED',
+      },
+    ]);
+    const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).not.toContain('token-value');
+    expect(logged).not.toContain(orgId);
+    expect(logged).not.toContain(user.id);
+    expect(logged).not.toContain(failure.message);
+    expect(mockedCaptureException).toHaveBeenCalledWith(failure, {
+      tags: {
+        route: '/api/profile/balance',
+        operation: 'resolve_organization_sso_policy',
+      },
+    });
+  });
+
+  it.each([
+    ['a non-Error throw', 'sensitive-string-throw', 'NonError', undefined],
+    [
+      'a malformed error name and code',
+      Object.assign(new Error('sensitive-message'), {
+        name: 'bad name secret=token-value',
+        code: 'bad code with spaces',
+      }),
+      'Error',
+      'Unknown',
+    ],
+  ])(
+    'attributes %s with bounded fallback metadata',
+    async (_label, thrown, expectedName, expectedCode) => {
+      const orgId = randomUUID();
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        organizationId: orgId,
+      });
+      mockedResolveEffectiveOrganizationSsoPolicy.mockRejectedValue(thrown);
+
+      const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+      expect(response.status).toBe(503);
+      expect(errorLogEvents(errorSpy)).toEqual([
+        {
+          event: 'profile.balance.sso_policy_error',
+          route: '/api/profile/balance',
+          operation: 'resolve_organization_sso_policy',
+          errorName: expectedName,
+          ...(expectedCode !== undefined && { errorCode: expectedCode }),
+        },
+      ]);
+      const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).not.toContain('sensitive');
+      expect(mockedCaptureException).toHaveBeenCalledWith(thrown, {
+        tags: {
+          route: '/api/profile/balance',
+          operation: 'resolve_organization_sso_policy',
+        },
+      });
+    }
+  );
+
+  it('does not report SSO policy errors on successful balance reads', async () => {
+    const orgId = randomUUID();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'not_required',
+      organizationId: orgId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(21);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(errorLogEvents(errorSpy)).toEqual([]);
+    expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 
   it('admits bot credentials without reading the organization SSO policy', async () => {

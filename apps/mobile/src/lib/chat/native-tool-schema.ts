@@ -84,7 +84,11 @@ type Converted =
   /** A refusal names the argument path it was found at, and its own words. */
   | { readonly ok: false; readonly path: string; readonly reason: string };
 
-/** The keywords read here. Any other keyword stays on the node, so it can be refused by name. */
+/**
+ * The keywords read here. Extra keywords stay on the node so `convert()` can
+ * refuse those listed in `UNSUPPORTED_KEYWORDS` by name; other unrecognized
+ * keywords are ignored during conversion.
+ */
 const SchemaNode = z.looseObject({
   type: z.union([z.string(), z.array(z.string())]).optional(),
   description: z.string().optional(),

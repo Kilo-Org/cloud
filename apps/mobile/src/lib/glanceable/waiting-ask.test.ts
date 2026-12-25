@@ -354,6 +354,14 @@ describe('waiting ask store', () => {
     await expect(readWaitingAsk()).resolves.toEqual(ask);
   });
 
+  it('keeps the bound cloud-agent session id through a mirror round trip', async () => {
+    setLocalScope(CTX);
+    const ask = askFor({ boundPermissionId: 'perm_1', boundCloudAgentSessionId: 'agent_1' });
+    store.set(ASK_KEY, JSON.stringify(ask));
+
+    await expect(readWaitingAsk()).resolves.toEqual(ask);
+  });
+
   it('parses a mirror written before asks named their request', async () => {
     setLocalScope(CTX);
     // A release without bindings wrote neither key. The record still names the
@@ -380,6 +388,7 @@ describe('waiting ask store', () => {
     // No time was written, so the record keeps none: its binding key is the
     // session and status alone.
     expect(ask?.statusUpdatedAt).toBeUndefined();
+    expect(ask?.boundCloudAgentSessionId).toBeUndefined();
   });
 
   it('drops a mirrored ask recorded for another scope', async () => {

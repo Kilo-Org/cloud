@@ -212,6 +212,7 @@ export async function runGlanceableApprove(
     const result = await answerPendingPermission(
       {
         kiloSessionId: options.target.kiloSessionId,
+        cloudAgentSessionId: null,
         organizationId: options.target.organizationId,
         request: {
           kind: 'approvalKey',
@@ -255,6 +256,7 @@ export async function runGlanceableApprove(
   const result = await answerPendingPermission(
     {
       kiloSessionId: ask.kiloSessionId,
+      cloudAgentSessionId: ask.boundCloudAgentSessionId,
       organizationId: ask.organizationId,
       request: { kind: 'permissionId', permissionId: ask.boundPermissionId },
     },
@@ -291,13 +293,19 @@ export type GlanceableApproveTarget = {
 async function answerPendingPermission(
   target: {
     kiloSessionId: string;
+    cloudAgentSessionId?: string | null;
     organizationId: string | null;
     request: PendingPermissionTarget;
   },
   options: { now?: () => number }
 ): Promise<GlanceableApproveResult> {
   try {
-    const cloudAgentSessionId = await resolveCloudAgentSessionId(target.kiloSessionId);
+    let cloudAgentSessionId = target.cloudAgentSessionId ?? null;
+    // An empty id from a mirrored ask is not a usable session: resolve it from
+    // the kilo session id, as the in-app answer path does.
+    if (cloudAgentSessionId === null || cloudAgentSessionId.length === 0) {
+      cloudAgentSessionId = await resolveCloudAgentSessionId(target.kiloSessionId);
+    }
     const match = await resolvePendingPermissionId(
       { cloudAgentSessionId, organizationId: target.organizationId, target: target.request },
       options.now ? { now: options.now } : undefined

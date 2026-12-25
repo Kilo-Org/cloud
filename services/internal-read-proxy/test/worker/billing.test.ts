@@ -83,7 +83,7 @@ function stsVerifier(workload = 'kwf-scanner') {
   } as unknown as AuthDeps['verifier'];
 }
 
-function makeEnv(secrets: Record<string, string>): Env {
+function makeEnv(secrets: Record<string, string>, overrides: Partial<Env> = {}): Env {
   const bundle: BundleResult = {
     status: 'ok',
     workload: 'internal-read-proxy',
@@ -99,6 +99,7 @@ function makeEnv(secrets: Record<string, string>): Env {
   return {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
+    ...overrides,
     STS: {
       getBundle: vi.fn(async () => bundle),
       async mintTokens() {
@@ -127,7 +128,18 @@ async function callRoute(
   secrets: Record<string, string>,
   workload = 'kwf-scanner'
 ) {
-  const testEnv = makeEnv(secrets);
+  return invokeRoute(path, body, fetchUpstream, secrets, workload, {});
+}
+
+async function invokeRoute(
+  path: string,
+  body: unknown,
+  fetchUpstream: typeof fetch,
+  secrets: Record<string, string>,
+  workload: string | undefined,
+  envOverrides: Partial<Env>
+) {
+  const testEnv = makeEnv(secrets, envOverrides);
   const verifier = stsVerifier(workload);
   const authDeps = fakeAuthDeps({ verifier });
   const ctx = createExecutionContext();
@@ -153,6 +165,42 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     invalidateVercelBillingCache();
     invalidateCloudflareBillingCache();
     invalidateAxiomIngestBillingCache();
+  });
+
+  it('derives Cloudflare billing endpoints, accountTag, and cache isolation from env.CF_ACCOUNT_ID', async () => {
+    const customAccount = '0123456789abcdef0123456789abcdef';
+    const namespace = env.CF_ACCOUNT_ID;
+    const requestedUrls: string[] = [];
+    const graphqlBodies: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrlOf(input);
+      requestedUrls.push(url);
+      if (url.includes('/billable-usage')) {
+        return Response.json({ success: true, errors: null, result: [] });
+      }
+      graphqlBodies.push(requestBodyTextOf(init));
+      return Response.json({ data: { viewer: { accounts: [{ rows: [] }] } } });
+    });
+    const secrets = { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' };
+    const billableBody = { kind: 'billable', startDate: '2026-12-01', endDate: '2026-12-07' };
+    const graphqlBody = { kind: 'workers', startDate: '2026-12-10', endDate: '2026-12-16' };
+
+    await invokeRoute(PATHS.billingCloudflareUsage, billableBody, fetchMock, secrets, undefined, {
+      CF_ACCOUNT_ID: customAccount,
+    });
+    await callRoute(PATHS.billingCloudflareUsage, billableBody, fetchMock, secrets);
+    await invokeRoute(PATHS.billingCloudflareUsage, graphqlBody, fetchMock, secrets, undefined, {
+      CF_ACCOUNT_ID: customAccount,
+    });
+
+    expect(requestedUrls).toEqual([
+      `https://api.cloudflare.com/client/v4/accounts/${customAccount}/billable-usage?from=2026-11-07&to=2026-12-07`,
+      `https://api.cloudflare.com/client/v4/accounts/${namespace}/billable-usage?from=2026-11-07&to=2026-12-07`,
+      'https://api.cloudflare.com/client/v4/graphql',
+    ]);
+    expect(JSON.parse(graphqlBodies[0] ?? '{}')).toMatchObject({
+      variables: { accountTag: customAccount },
+    });
   });
 
   it('aggregates Cloudflare billable usage and rejects invalid date spans', async () => {

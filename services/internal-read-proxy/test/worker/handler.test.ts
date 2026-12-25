@@ -1657,6 +1657,7 @@ describe('internal-read-proxy HTTP handler', () => {
       const verifier = createProxyVerifier(
         { ...env, UTS_FEED: fakeFeed },
         {
+          cfAccountId: env.CF_ACCOUNT_ID,
           environment: 'production',
           stsIssuer: 'https://sts.kilo-sts.dev',
           webOrigin: 'https://app.kilo.ai',
@@ -3065,6 +3066,14 @@ describe('staff token canonical claim validation', () => {
 });
 
 describe('STS issuer configuration', () => {
+  it('validates CF_ACCOUNT_ID and exposes cfAccountId on the parsed config', () => {
+    const cfAccountId = '0123456789abcdef0123456789abcdef';
+    expect(readConfig({ ...env, CF_ACCOUNT_ID: cfAccountId }).cfAccountId).toBe(cfAccountId);
+    expect(() => readConfig({ ...env, CF_ACCOUNT_ID: 'not-an-account' })).toThrow(/CF_ACCOUNT_ID/);
+    expect(() => readConfig({ ...env, CF_ACCOUNT_ID: '0123456789ABCDEF0123456789ABCDEF' })).toThrow(
+      /CF_ACCOUNT_ID/
+    );
+  });
   it('accepts the production STS issuer alone', () => {
     const config = readConfig({
       ...env,

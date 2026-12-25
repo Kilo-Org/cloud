@@ -6,6 +6,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { readConfig } from '../env';
 import {
   compactRouteOutput,
   encodeRouteOutput,
@@ -27,9 +28,10 @@ import {
 } from '../upstream';
 import { applyAeLimit, guardAeSql, isAllowedAeDataset } from './sql-guard';
 
-const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
-const AE_SQL_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+function aeSqlUrl(cfAccountId: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${cfAccountId}/analytics_engine/sql`;
+}
 const DEFAULT_TIMEOUT_MS = 15_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -151,13 +153,22 @@ async function executeQuery(
   body: GuardedRequest,
   token: string,
   fetchImpl: typeof fetch,
+  cfAccountId: string,
   hardDeadlineMs: number
 ): Promise<RouteExecutionOutput> {
   const startedAt = Date.now();
   const timeoutMs = Math.min(body.timeoutMs ?? DEFAULT_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' });
   return await withTimeoutSignal(timeoutMs, signal =>
-    executeQueryWithSignal(body, token, fetchImpl, startedAt, startedAt + timeoutMs, signal)
+    executeQueryWithSignal(
+      body,
+      token,
+      fetchImpl,
+      cfAccountId,
+      startedAt,
+      startedAt + timeoutMs,
+      signal
+    )
   );
 }
 
@@ -165,6 +176,7 @@ async function executeQueryWithSignal(
   body: GuardedRequest,
   token: string,
   fetchImpl: typeof fetch,
+  cfAccountId: string,
   startedAt: number,
   deadlineMs: number,
   signal: AbortSignal
@@ -172,7 +184,7 @@ async function executeQueryWithSignal(
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
   const redactMemo = new Map<string, string>();
   try {
-    const response = await fetchImpl(AE_SQL_URL, {
+    const response = await fetchImpl(aeSqlUrl(cfAccountId), {
       method: 'POST',
       redirect: 'manual',
       headers: {
@@ -272,6 +284,8 @@ export const analyticsEngineRoute: ProxyRouteDefinition<'analytics-engine', Guar
     const secret = await readRequiredProxySecret(env, 'IRP_CF_AE_READ_TOKEN', { waitUntil });
     if (!secret.ok) return secret.refusal;
     const fetchImpl = deps.fetch ?? fetch;
-    return ({ hardDeadlineMs }) => executeQuery(body, secret.value, fetchImpl, hardDeadlineMs);
+    const { cfAccountId } = readConfig(env);
+    return ({ hardDeadlineMs }) =>
+      executeQuery(body, secret.value, fetchImpl, cfAccountId, hardDeadlineMs);
   },
 };

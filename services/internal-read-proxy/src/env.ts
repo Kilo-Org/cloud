@@ -14,6 +14,7 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
 );
 
 export interface Env {
+  CF_ACCOUNT_ID: string;
   ENVIRONMENT: string;
   DO_JURISDICTION?: string;
   STS_ISSUER: string;
@@ -39,6 +40,9 @@ export interface Env {
 
 const EnvironmentSchema = z.enum(['production', 'development']);
 const JurisdictionSchema = z.enum(['eu', 'none']).default('eu');
+const CloudflareAccountIdSchema = z
+  .string()
+  .regex(/^[0-9a-f]{32}$/, 'CF_ACCOUNT_ID must be a 32-character lowercase hex account ID');
 
 const OriginSchema = z
   .url()
@@ -55,6 +59,7 @@ const OriginSchema = z
   .transform(value => value.replace(/\/$/, ''));
 
 export type ProxyConfig = {
+  cfAccountId: string;
   environment: 'production' | 'development';
   doJurisdiction: 'eu' | 'none';
   stsIssuer: string;
@@ -62,6 +67,7 @@ export type ProxyConfig = {
 };
 
 type CachedConfig = {
+  cfAccountId: string;
   environment: string;
   doJurisdiction: string | undefined;
   stsIssuer: string;
@@ -73,6 +79,7 @@ let cachedConfig: CachedConfig | null = null;
 export function readConfig(env: Env): ProxyConfig {
   if (
     cachedConfig !== null &&
+    cachedConfig.cfAccountId === env.CF_ACCOUNT_ID &&
     cachedConfig.environment === env.ENVIRONMENT &&
     cachedConfig.doJurisdiction === env.DO_JURISDICTION &&
     cachedConfig.stsIssuer === env.STS_ISSUER &&
@@ -80,6 +87,7 @@ export function readConfig(env: Env): ProxyConfig {
   ) {
     return cachedConfig.config;
   }
+  const cfAccountId = CloudflareAccountIdSchema.parse(env.CF_ACCOUNT_ID);
   const environment = EnvironmentSchema.parse(env.ENVIRONMENT);
   const doJurisdiction = JurisdictionSchema.parse(env.DO_JURISDICTION ?? 'eu');
   if (environment === 'production' && doJurisdiction !== 'eu') {
@@ -94,12 +102,14 @@ export function readConfig(env: Env): ProxyConfig {
     throw new Error('production origins must use https');
   }
   const config: ProxyConfig = {
+    cfAccountId,
     environment,
     doJurisdiction,
     stsIssuer,
     webOrigin,
   };
   cachedConfig = {
+    cfAccountId: env.CF_ACCOUNT_ID,
     environment: env.ENVIRONMENT,
     doJurisdiction: env.DO_JURISDICTION,
     stsIssuer: env.STS_ISSUER,

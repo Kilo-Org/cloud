@@ -20,9 +20,10 @@ import {
   BillingResultCache,
 } from './cache';
 
-export const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 const CF_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
-const CF_BILLABLE_USAGE_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/billable-usage`;
+function billableUsageUrl(cfAccountId: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${cfAccountId}/billable-usage`;
+}
 const MAX_UPSTREAM_BYTES = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
@@ -123,6 +124,7 @@ function toFiniteNumber(value: unknown): number {
 }
 
 function buildGraphqlRequest(
+  cfAccountId: string,
   kind: Exclude<InternalReadProxyBillingCloudflareKind, 'billable'>,
   startDate: string,
   endDate: string
@@ -130,7 +132,7 @@ function buildGraphqlRequest(
   const startIso = `${startDate}T00:00:00Z`;
   const endIso = nextDayIso(endDate);
   const variables = {
-    accountTag: CF_ACCOUNT_ID,
+    accountTag: cfAccountId,
     startDate,
     endDate,
     startIso,
@@ -388,6 +390,7 @@ function extractGraphqlRows(
 }
 
 export async function executeCloudflareBilling(args: {
+  cfAccountId: string;
   fetchImpl: typeof fetch;
   token: string;
   body: InternalReadProxyBillingCloudflareUsageRequest;
@@ -399,13 +402,13 @@ export async function executeCloudflareBilling(args: {
     kind === 'billable' ? billableWindowFor(args.body.startDate, args.body.endDate) : undefined;
   const cacheKey =
     billableWindow !== undefined
-      ? `billable:${billableWindow.from}:${billableWindow.to}`
-      : `${kind}:${args.body.startDate}:${args.body.endDate}`;
+      ? `${args.cfAccountId}:billable:${billableWindow.from}:${billableWindow.to}`
+      : `${args.cfAccountId}:${kind}:${args.body.startDate}:${args.body.endDate}`;
   const cached = cloudflareBillingCache.get(cacheKey, startedAtMs);
   if (cached !== undefined) return cached;
   const url =
     billableWindow !== undefined
-      ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(billableWindow.from)}&to=${encodeURIComponent(billableWindow.to)}`
+      ? `${billableUsageUrl(args.cfAccountId)}?from=${encodeURIComponent(billableWindow.from)}&to=${encodeURIComponent(billableWindow.to)}`
       : CF_GRAPHQL_URL;
   const init: Omit<RequestInit, 'signal'> =
     kind === 'billable'
@@ -424,7 +427,9 @@ export async function executeCloudflareBilling(args: {
             'User-Agent': 'kilo-internal-read-proxy/1.0',
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(buildGraphqlRequest(kind, args.body.startDate, args.body.endDate)),
+          body: JSON.stringify(
+            buildGraphqlRequest(args.cfAccountId, kind, args.body.startDate, args.body.endDate)
+          ),
         };
   return await fetchBoundedUpstreamWithTimeout({
     timeoutMs: TIMEOUT_MS,

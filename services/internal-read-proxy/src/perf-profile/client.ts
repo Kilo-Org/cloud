@@ -16,8 +16,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { CF_ACCOUNT_ID } from '../billing/cloudflare';
-import type { Env } from '../env';
+import { readConfig, type Env } from '../env';
 import {
   compactRouteOutput,
   encodeRouteOutput,
@@ -109,9 +108,9 @@ type CaptureOutcome =
   | { ok: true; profile: InternalReadProxyPprofProfile }
   | { error: InternalReadProxyServiceError; ok: false; skippable: boolean };
 
-function pprofUrl(worker: string): URL {
+function pprofUrl(worker: string, cfAccountId: string): URL {
   return new URL(
-    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/workers/${encodeURIComponent(worker)}/versions/latest-deployed/profile`
+    `https://api.cloudflare.com/client/v4/accounts/${cfAccountId}/workers/workers/${encodeURIComponent(worker)}/versions/latest-deployed/profile`
   );
 }
 
@@ -197,6 +196,7 @@ async function fetchUpstream(args: {
 
 async function capturePprofProfile(args: {
   actorId?: string;
+  cfAccountId: string;
   deadlineMs: number;
   fetchImpl: typeof fetch;
   job: CaptureJob;
@@ -213,7 +213,7 @@ async function capturePprofProfile(args: {
     async signal => {
       const result = await fetchUpstream({
         fetchImpl: args.fetchImpl,
-        url: pprofUrl(args.job.service),
+        url: pprofUrl(args.job.service, args.cfAccountId),
         method: 'POST',
         headers: {
           Authorization: `Bearer ${args.token}`,
@@ -311,6 +311,7 @@ export async function connectCloudflarePprof(
   if (!secret.ok) return secret.refusal;
   const token = secret.value;
   const fetchImpl = deps.fetch ?? fetch;
+  const { cfAccountId } = readConfig(env);
   const jobs: CaptureJob[] = targets.flatMap(service =>
     PROFILE_KINDS.map(kind => ({ kind, service }))
   );
@@ -341,6 +342,7 @@ export async function connectCloudflarePprof(
           nextIndex += 1;
           const outcome = await capturePprofProfile({
             actorId: body.actorId,
+            cfAccountId,
             deadlineMs,
             fetchImpl,
             job,

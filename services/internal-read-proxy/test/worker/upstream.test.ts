@@ -1029,6 +1029,7 @@ describe('secret-bundle read failure logs', () => {
 
 describe('fetchWebEligibility', () => {
   const config: ProxyConfig = {
+    cfAccountId: '00000000000000000000000000000000',
     environment: 'development',
     doJurisdiction: 'eu',
     stsIssuer: 'https://sts.test',

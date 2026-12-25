@@ -264,6 +264,42 @@ describe('R2 read proxy', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('surfaces invalid CF_ACCOUNT_ID instead of masking it as upstream unavailable', async () => {
+    const fetchImpl = vi.fn();
+    const secretReadsBefore = getBundle.mock.calls.length;
+    await expect(
+      connectR2(
+        { ...configuredEnv, CF_ACCOUNT_ID: 'not-an-account' },
+        fetchImpl,
+        ARCHIVE,
+        [{ bucket: ARCHIVE, prefixes: [''] }],
+        { waitUntil: () => undefined }
+      )
+    ).rejects.toThrow(/CF_ACCOUNT_ID/);
+    expect(getBundle.mock.calls.length).toBe(secretReadsBefore);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('derives R2 endpoint origins from env.CF_ACCOUNT_ID', async () => {
+    const customAccount = '0123456789abcdef0123456789abcdef';
+    const { token } = await mint([RUNTIME]);
+    const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      signedRequest(input, 'GET', `${customAccount}.r2.cloudflarestorage.com`, `/${RUNTIME}`);
+      return listResponse('<IsTruncated>false</IsTruncated>');
+    });
+    const response = await post(
+      PATHS.r2List,
+      { bucket: RUNTIME },
+      {
+        token,
+        fetchImpl,
+        workerEnv: { ...configuredEnv, CF_ACCOUNT_ID: customAccount },
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('enforces v2 prefix grants on get, head, and list before any upstream fetch', async () => {
     const { token, summary } = await mintGrants([
       { bucket: ARCHIVE, prefixes: ['sessions/org-1/'] },

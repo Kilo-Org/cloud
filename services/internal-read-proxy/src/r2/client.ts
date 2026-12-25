@@ -16,7 +16,7 @@ import {
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { AwsClient } from 'aws4fetch';
-import type { Env } from '../env';
+import { readConfig, type Env } from '../env';
 import type { RouteConnectionRefusal } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -26,10 +26,10 @@ import {
 } from '../upstream';
 import { parseR2ListXml } from './list-xml';
 
-const ORIGINS = {
-  default: 'https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com',
-  eu: 'https://e115e769bcdd4c3d66af59d3332cb394.eu.r2.cloudflarestorage.com',
-};
+function r2Origin(cfAccountId: string, jurisdiction: 'default' | 'eu'): string {
+  const suffix = jurisdiction === 'eu' ? '.eu' : '';
+  return `https://${cfAccountId}${suffix}.r2.cloudflarestorage.com`;
+}
 const MAX_UPSTREAM_TIMEOUT_MS = 15_000;
 export const MAX_R2_LIST_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_R2_LIST_LIMIT = 1000;
@@ -114,6 +114,7 @@ export async function connectR2(
   if (isInternalReadProxyR2RestrictedBucket(bucket) || grant === undefined) {
     return { status: 'forbidden', reason: 'bucket_not_allowed', target: bucket };
   }
+  const { cfAccountId } = readConfig(env);
   try {
     const [accessKey, secretKey] = await readRequiredProxySecrets(
       env,
@@ -127,7 +128,7 @@ export async function connectR2(
     return new R2Client(
       awsClientForCredentials(accessKey.value, secretKey.value),
       fetchImpl,
-      `${ORIGINS[INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction]}/${bucket}`,
+      `${r2Origin(cfAccountId, INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction)}/${bucket}`,
       grant.prefixes
     );
   } catch {

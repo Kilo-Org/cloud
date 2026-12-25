@@ -74,7 +74,8 @@ async function post(
   fetchImpl: typeof fetch,
   token?: string,
   secret = sts(UPSTREAM_TOKEN),
-  subject = 'admin-ae'
+  subject = 'admin-ae',
+  envOverrides: Partial<Env> = {}
 ) {
   const ctx = createExecutionContext();
   const response = await handleRequest(
@@ -87,7 +88,12 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', ...env, STS: secret },
+    {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      ...envOverrides,
+      STS: secret,
+    },
 
     ctx,
     { authDeps: () => withMintBindingFor(fakeAuthDeps({}, subject), path, body), fetch: fetchImpl }
@@ -154,6 +160,27 @@ async function queryAuditEvents(tokenId: string) {
 }
 
 describe('Analytics Engine data plane', () => {
+  it('derives the Analytics Engine SQL endpoint from env.CF_ACCOUNT_ID', async () => {
+    const customAccount = '0123456789abcdef0123456789abcdef';
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const { token, subject } = await mintToken(fetchImpl);
+    const response = await post(
+      INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+      { sql: VALID_SQL },
+      fetchImpl,
+      token,
+      undefined,
+      subject,
+      { CF_ACCOUNT_ID: customAccount }
+    );
+    expect(response.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      `https://api.cloudflare.com/client/v4/accounts/${customAccount}/analytics_engine/sql`
+    );
+  });
   it('sends one bounded read, transposes columns, redacts cells, truncates, and audits metadata', async () => {
     const sql =
       "select blob1 AS score, blob2 AS note FROM `o11y_api_metrics` WHERE blob3 = 'private-é-value';";

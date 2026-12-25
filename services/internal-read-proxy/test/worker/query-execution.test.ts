@@ -22,6 +22,7 @@ import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-executio
 import { encodeRouteOutput } from '../../src/routes';
 
 const config: ProxyConfig = {
+  cfAccountId: '00000000000000000000000000000000',
   environment: 'development',
   doJurisdiction: 'eu',
   stsIssuer: 'http://localhost:8825',

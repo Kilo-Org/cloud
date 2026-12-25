@@ -85,7 +85,8 @@ async function setup(
   secrets: Readonly<Record<string, string>> = {
     [PPROF_TOKEN_NAME]: PPROF_TOKEN,
     [SENTRY_TOKEN_NAME]: SENTRY_TOKEN,
-  }
+  },
+  envOverrides: Partial<Env> = {}
 ) {
   JTI = crypto.randomUUID();
   const bundle: BundleResult = {
@@ -103,6 +104,7 @@ async function setup(
   const testEnv: Env = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
+    ...envOverrides,
     STS: {
       getBundle: vi.fn(async () => bundle),
       async mintTokens() {
@@ -423,6 +425,24 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     }
     expect(events[0]?.data.attributes.requestPreview).toBe(
       'cloudflare.pprof repo=Kilo-Org/cloud surface=perf-profile-cloud window=7d'
+    );
+  });
+
+  it('derives Cloudflare pprof URLs from env.CF_ACCOUNT_ID', async () => {
+    const customAccount = '0123456789abcdef0123456789abcdef';
+    const urls: string[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      urls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      return new Response(Uint8Array.of(1, 2, 3, 4));
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier(), undefined, {
+      CF_ACCOUNT_ID: customAccount,
+    });
+    const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(result.status).toBe(503);
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.every(url => url.includes(`/accounts/${customAccount}/workers/workers/`))).toBe(
+      true
     );
   });
 

@@ -50,7 +50,7 @@ describe('enqueueUserDeletionTargets', () => {
     expect(request?.target_email).toBe('queue-target@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
     expect(request?.catalog_version).toBe(USER_DELETION_CATALOG_VERSION);
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
 
     const steps = await db
       .select()
@@ -62,6 +62,8 @@ describe('enqueueUserDeletionTargets', () => {
         .sort()
     );
     expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.Iterable);
+    expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.ApiRequestLogs);
+    expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.FactoryData);
   });
 
   it('inserts the v1 catalog when catalogVersion is 1', async () => {

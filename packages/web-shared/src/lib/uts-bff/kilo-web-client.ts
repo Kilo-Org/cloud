@@ -53,6 +53,7 @@ import {
   UTS_TOKEN_PATH,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
   type UtsEnvironment,
   type UtsOAuthProvider,
   audienceOfScope,
@@ -134,11 +135,11 @@ type ResponseParser<T> = (
   headers: Headers
 ) => { success: true; data: T } | { success: false };
 
-export { USER_DATA_EXPORT_DISPATCH_SCOPE, USER_DATA_EXPORT_DOWNLOAD_SCOPE };
-
-/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
-export const BITBUCKET_REPOSITORIES_READ_SCOPE =
-  'git-token-service:bitbucket.repositories.read' as const;
+export {
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+};
 
 /**
  * One access token for the browser session's subject: the exact registered scope, the

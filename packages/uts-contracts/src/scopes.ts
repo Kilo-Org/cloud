@@ -555,6 +555,7 @@ export const GITHUB_USER_DISCONNECT_SCOPE =
 export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE =
   'git-token-service:bitbucket.workspace-access-token';
+export const BITBUCKET_REPOSITORIES_READ_SCOPE = 'git-token-service:bitbucket.repositories.read';
 
 /**
  * One exact tenant's live session roster for the Web picker: the caller's
@@ -1312,7 +1313,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
     accountOnly: true,
   }),
-  'git-token-service:bitbucket.repositories.read': firstPartyScope('git-token-service', [BFF], {
+  [BITBUCKET_REPOSITORIES_READ_SCOPE]: firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
     browserSessionMint: true,

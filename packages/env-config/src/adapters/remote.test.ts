@@ -1226,13 +1226,10 @@ vars:
     expect(mutations).toHaveLength(0);
 
     // Phase-1 preflight must also block ALL earlier writes when a later GitHub env target exceeds the 100-var quota.
+    // loadManifest rejects over-quota manifests now, so construct the resolved target maps directly to
+    // exercise the remote adapter preflight guard.
     const quotaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-quota-preflight-'));
     tempDirs.push(quotaDir);
-    const overQuotaVarsYaml = Array.from(
-      { length: 101 },
-      (_, i) =>
-        `  ENV_V_${String(i)}:\n    description: Var ${String(i)}\n    production: "1"\n    targets: [github:env]`
-    ).join('\n');
     fs.writeFileSync(
       path.join(quotaDir, 'env.yaml'),
       `
@@ -1250,12 +1247,28 @@ vars:
     description: Valid Vercel var appearing before over-quota GitHub env.
     production: val
     targets: [vercel:app]
-${overQuotaVarsYaml}
+  GH_FIRST:
+    description: Valid GitHub var to keep the env target declared.
+    production: "1"
+    targets: [github:env]
 `,
       'utf8'
     );
     const quotaMutations: string[] = [];
     const quotaManifest = loadManifest(path.join(quotaDir, 'env.yaml'));
+    const quotaGithubTarget = quotaManifest.targets.get('github:env');
+    if (!quotaGithubTarget) throw new Error('missing github:env target');
+    for (let i = 0; i < 100; i += 1) {
+      const key = `ENV_V_${String(i)}`;
+      quotaGithubTarget.production.set(key, {
+        key,
+        canonicalKey: key,
+        sourceFile: 'env.yaml',
+        description: `Var ${String(i)}`,
+        value: '1',
+        json: false,
+      });
+    }
     await expect(
       reconcileRemoteTargets({
         manifest: quotaManifest,

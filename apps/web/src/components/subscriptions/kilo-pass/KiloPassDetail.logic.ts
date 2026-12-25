@@ -1,3 +1,8 @@
+import {
+  getKiloPassSubscriptionPaymentAlert,
+  getKiloPassSubscriptionStatusView,
+} from '@/components/profile/kilo-pass/kiloPassSubscriptionInfoView';
+
 export {
   getKiloPassProviderManagementModel,
   type KiloPassProviderManagementModel,
@@ -5,13 +10,17 @@ export {
 
 export type KiloPassSubscriptionDisplayModel = {
   status: string;
-  detailDateLabel: 'Next billing' | 'Active until' | 'Resumes on' | 'Resume date';
+  detailDateLabel: 'Next billing' | 'Active until' | 'Resumes on' | 'Resume date' | 'Ended';
   detailDateValue: string;
-  cardDateLabel: 'Renews at' | 'Active until' | 'Resumes on' | 'Resume date';
+  cardDateLabel: 'Renews at' | 'Active until' | 'Resumes on' | 'Resume date' | 'Ended';
   cardDateValue: string;
   cardNotice: string | null;
   detailAlert: {
-    title: 'Cancellation scheduled' | 'Subscription paused';
+    title:
+      | 'Cancellation scheduled'
+      | 'Subscription paused'
+      | 'Payment problem'
+      | 'Payment incomplete';
     description: string;
   } | null;
 };
@@ -28,7 +37,12 @@ export function getKiloPassSubscriptionDisplayModel(params: {
   nextBillingLabel: string;
   resumesAtLabel: string;
 }): KiloPassSubscriptionDisplayModel {
-  if (params.cancelAtPeriodEnd) {
+  const statusView = getKiloPassSubscriptionStatusView({
+    status: params.status,
+    cancelAtPeriodEnd: params.cancelAtPeriodEnd,
+  });
+
+  if (statusView.kind === 'pending_cancellation') {
     const activeUntilPhrase = getDatePhrase({
       prefix: 'until',
       dateLabel: params.nextBillingLabel,
@@ -48,7 +62,7 @@ export function getKiloPassSubscriptionDisplayModel(params: {
     };
   }
 
-  if (params.status === 'paused') {
+  if (statusView.kind === 'paused') {
     const resumesOnPhrase = getDatePhrase({ prefix: 'on', dateLabel: params.resumesAtLabel });
     const hasResumeDate = resumesOnPhrase !== '';
     return {
@@ -69,8 +83,36 @@ export function getKiloPassSubscriptionDisplayModel(params: {
     };
   }
 
+  if (statusView.isEnded) {
+    return {
+      status: 'ended',
+      detailDateLabel: 'Ended',
+      detailDateValue: 'Subscription ended',
+      cardDateLabel: 'Ended',
+      cardDateValue: 'Subscription ended',
+      cardNotice: 'This Kilo Pass subscription has ended.',
+      detailAlert: null,
+    };
+  }
+
+  const paymentAlert = getKiloPassSubscriptionPaymentAlert(statusView);
+  if (paymentAlert) {
+    return {
+      status: statusView.kind,
+      detailDateLabel: 'Next billing',
+      detailDateValue: params.nextBillingLabel,
+      cardDateLabel: 'Renews at',
+      cardDateValue: params.nextBillingLabel,
+      cardNotice: paymentAlert.description,
+      detailAlert: {
+        title: paymentAlert.title,
+        description: paymentAlert.description,
+      },
+    };
+  }
+
   return {
-    status: params.status,
+    status: statusView.kind === 'unknown' ? params.status : statusView.kind,
     detailDateLabel: 'Next billing',
     detailDateValue: params.nextBillingLabel,
     cardDateLabel: 'Renews at',

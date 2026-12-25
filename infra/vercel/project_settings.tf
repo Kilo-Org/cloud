@@ -16,25 +16,6 @@ resource "vercel_project_crons" "all" {
   }
 }
 
-import {
-  for_each = local.vercel_project_ids
-  to       = vercel_project_deployment_retention.all[each.key]
-  id       = "${var.vercel_team_id}/${each.value}"
-}
-
-resource "vercel_project_deployment_retention" "all" {
-  for_each              = local.vercel_projects
-  project_id            = each.value
-  expiration_preview    = "6m"
-  expiration_production = "1y"
-  expiration_canceled   = "1m"
-  expiration_errored    = "3m"
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
 locals {
   rolling_release_projects = toset(["kilocode_app", "kilocode_ai_gateway"])
 }

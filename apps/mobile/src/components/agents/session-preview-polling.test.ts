@@ -67,14 +67,14 @@ describe('session preview polling', () => {
     );
   });
 
-  it('establishes a baseline without refetching and refetches only when visible', () => {
+  it('refetches on the first visible row and later changes, only when visible', () => {
     const first = liveRowActivityRefetch({
       previousKey: null,
       nextKey: liveRowActivityKey(RUNNING_ROW),
       live: true,
       visible: true,
     });
-    expect(first.refetch).toBe(false);
+    expect(first.refetch).toBe(true);
     expect(first.nextKey).toBe(liveRowActivityKey(RUNNING_ROW));
 
     const unchanged = liveRowActivityRefetch({
@@ -119,6 +119,26 @@ describe('session preview polling', () => {
         nextKey: advancedKey,
         live: false,
         visible: true,
+      })
+    ).toEqual({ nextKey: null, refetch: false });
+
+    // A cached transcript can be older than the row, and a terminal row stops
+    // polling immediately, so the first visible observation still refetches.
+    const terminalKey = liveRowActivityKey({ ...RUNNING_ROW, status: 'completed' });
+    expect(
+      liveRowActivityRefetch({
+        previousKey: null,
+        nextKey: terminalKey,
+        live: true,
+        visible: true,
+      })
+    ).toEqual({ nextKey: terminalKey, refetch: true });
+    expect(
+      liveRowActivityRefetch({
+        previousKey: null,
+        nextKey: liveRowActivityKey(RUNNING_ROW),
+        live: true,
+        visible: false,
       })
     ).toEqual({ nextKey: null, refetch: false });
   });

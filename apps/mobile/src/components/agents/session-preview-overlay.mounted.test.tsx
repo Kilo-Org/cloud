@@ -236,7 +236,9 @@ describe('SessionPreviewOverlay', () => {
       refetchIntervalInBackground: false,
     });
     expect(liveRowRefetchInterval()).toBe(2500);
-    expect(previewState.transcript.refetch).not.toHaveBeenCalled();
+    // The transcript may be cached or race the row read, so the first observed
+    // row refetches it instead of trusting an unseen baseline.
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
 
     // An unchanged row poll has the same activity key, so no transcript read.
     previewState.row.data = {
@@ -246,7 +248,7 @@ describe('SessionPreviewOverlay', () => {
       total_cost_microdollars: null,
     };
     openPreview(targetWith({ live: true }));
-    expect(previewState.transcript.refetch).not.toHaveBeenCalled();
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
 
     // New row activity refetches the transcript once.
     previewState.row.data = {
@@ -256,7 +258,7 @@ describe('SessionPreviewOverlay', () => {
       total_cost_microdollars: null,
     };
     openPreview(targetWith({ live: true }));
-    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(2);
 
     // The transition to a terminal state still lands the final transcript page,
     // then row polling stops.
@@ -267,13 +269,32 @@ describe('SessionPreviewOverlay', () => {
       total_cost_microdollars: null,
     };
     openPreview(targetWith({ live: true }));
-    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(2);
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(3);
     expect(liveRowRefetchInterval()).toBe(false);
 
     // Later renders of the terminal row do not schedule another transcript read.
     openPreview(targetWith({ live: true }));
-    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(2);
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(3);
     expect(liveRowRefetchInterval()).toBe(false);
+  });
+
+  it('refetches once when a preview opens on an already terminal live row', () => {
+    previewState.row.data = {
+      status: 'completed',
+      status_updated_at: '2026-07-01T00:00:02.000Z',
+      last_activity_at: '2026-07-01T00:00:02.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: true }));
+
+    expect(renderer.root.findAllByType('MessageBubble')).toHaveLength(0);
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
+    expect(liveRowRefetchInterval()).toBe(false);
+
+    // Polling has stopped, so later renders cannot schedule another read.
+    openPreview(targetWith({ live: true }));
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
   });
 
   it('disables preview polling while hidden behind the delete confirmation', () => {

@@ -105,8 +105,9 @@ function SessionPreviewContent({
     staleTime: SESSION_TRANSCRIPT_STALE_TIME_MS,
     // A failed read shows its error state; it is never retried without bound.
     retry: false,
-    // Hidden previews stop fetching; the transcript is refetched only when
-    // the polled row reports new activity (or the user retries explicitly).
+    // Hidden previews stop fetching; the transcript is refetched when the
+    // polled row is first observed or reports new activity (or the user retries
+    // explicitly).
     enabled: visible,
     refetchInterval: false,
     refetchIntervalInBackground: false,

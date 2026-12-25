@@ -78,9 +78,12 @@ export type LiveRowActivityRefetchDecision = {
 
 /**
  * Decide whether a row poll should refetch the transcript. The first observed
- * visible row establishes the baseline without a duplicate fetch; later updates
- * refetch only while the live preview is visible, including the transition into
- * a terminal state so the final transcript page lands once. Activity changes
+ * visible row refetches once: the transcript may come from a fresh react-query
+ * cache (shared with the gesture prefetch) or a read that raced the row read, so
+ * establishing a silent baseline could miss newer activity — including a final
+ * page when the row is already terminal and polling stops. Later updates refetch
+ * only while the live preview is visible, including the transition into a
+ * terminal state so the final transcript page lands once. Activity changes
  * observed while hidden stay pending until the preview becomes visible again.
  */
 export function liveRowActivityRefetch(options: {
@@ -98,11 +101,8 @@ export function liveRowActivityRefetch(options: {
   if (!options.visible) {
     return { nextKey: options.previousKey, refetch: false };
   }
-  if (options.previousKey === null) {
-    return { nextKey: options.nextKey, refetch: false };
+  if (options.previousKey !== options.nextKey) {
+    return { nextKey: options.nextKey, refetch: true };
   }
-  if (options.previousKey === options.nextKey) {
-    return { nextKey: options.previousKey, refetch: false };
-  }
-  return { nextKey: options.nextKey, refetch: true };
+  return { nextKey: options.previousKey, refetch: false };
 }

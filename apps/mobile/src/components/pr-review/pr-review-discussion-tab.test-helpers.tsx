@@ -48,6 +48,7 @@ const hoisted = vi.hoisted(() => ({
       isPaused: false,
       hasNextPage: false,
       isFetchingNextPage: false,
+      isFetchNextPageError: false,
       fetchNextPage: vi.fn(),
       refetch: vi.fn(),
     },
@@ -233,6 +234,7 @@ export function resetState(): void {
   discussionState.query.isPaused = false;
   discussionState.query.hasNextPage = false;
   discussionState.query.isFetchingNextPage = false;
+  discussionState.query.isFetchNextPageError = false;
   discussionState.threads = [];
   discussionState.conversation = [];
   discussionState.conversationTruncated = false;

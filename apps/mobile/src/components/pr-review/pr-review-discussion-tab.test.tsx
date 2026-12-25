@@ -201,13 +201,14 @@ describe('PrReviewDiscussionTab full-body states', () => {
   it.each(['load-more', 'loading', 'retry'] as const)(
     'keeps the %s footer reachable when normalization leaves no discussion rows',
     state => {
-      discussionState.query.hasNextPage = state !== 'retry';
+      discussionState.query.hasNextPage = state !== 'loading';
       discussionState.query.isFetchingNextPage = state === 'loading';
+      discussionState.query.isFetchNextPageError = state === 'retry';
       discussionState.laterPageError = state === 'retry';
       const renderer = mountTab();
       const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
       expect(list.props.listItems).toEqual([]);
-      expect(list.props.hasNextPage).toBe(state !== 'retry');
+      expect(list.props.hasNextPage).toBe(state !== 'loading');
       expect(list.props.isFetchingNextPage).toBe(state === 'loading');
       expect(list.props.laterPageError).toBe(state === 'retry');
       expectCtaPresence(renderer, true);
@@ -223,6 +224,25 @@ describe('PrReviewDiscussionTab full-body states', () => {
       renderer.unmount();
     }
   );
+
+  it('refetches retained pages when the retry footer came from a failed refresh', () => {
+    // A discussion mutation invalidates the query and refetches the retained
+    // pages; when that refresh fails with every page already loaded,
+    // fetchNextPage() resolves without fetching and would never clear the
+    // footer.
+    discussionState.query.hasNextPage = false;
+    discussionState.query.isFetchNextPageError = false;
+    discussionState.laterPageError = true;
+    const renderer = mountTab();
+    const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    expect(list.props.laterPageError).toBe(true);
+    act(() => {
+      (list.props.onRetryLoadMore as () => void)();
+    });
+    expect(discussionState.query.refetch).toHaveBeenCalledOnce();
+    expect(discussionState.query.fetchNextPage).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
 
   it('keeps permission denial ahead of retained comments', () => {
     discussionState.conversation = [{ nodeId: 'c1', createdAt: null }];

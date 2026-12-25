@@ -8,6 +8,7 @@ import {
   type LegacySecretValue,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
@@ -23,10 +24,7 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
  * no environment suffix) mapped to the binding local development reads instead. Both resolve from
  * `/shared`; services/sts/policy/security-auto-analysis.yaml grants them.
  */
-const BINDINGS = {
-  CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-} as const;
+const BINDINGS = WORKER_SECRET_CONTRACTS['security-auto-analysis'].bindings;
 
 export type SecurityAutoAnalysisSecretName = keyof typeof BINDINGS;
 
@@ -36,9 +34,8 @@ type BindingName = (typeof BINDINGS)[SecurityAutoAnalysisSecretName];
  * Production callback credentials share one `/shared` row with `web` and the Code Review Worker.
  * The canonical row is preferred; the legacy name is read only as a rollout fallback.
  */
-const CANONICAL_STS_NAMES: Partial<Record<SecurityAutoAnalysisSecretName, string>> = {
-  CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-};
+const CANONICAL_STS_NAMES: Partial<Record<SecurityAutoAnalysisSecretName, string>> =
+  WORKER_SECRET_CONTRACTS['security-auto-analysis'].canonicalStsNames;
 
 /**
  * `ENVIRONMENT` fixes where every read goes. `production` reads the bundle over the `STS` service

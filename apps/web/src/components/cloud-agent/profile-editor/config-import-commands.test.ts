@@ -28,11 +28,26 @@ describe('getConfigImportCommands', () => {
     );
   });
 
+  it('generates the expected zip exclusions for directories, metadata, and root files', () => {
+    const [global] = getConfigImportCommands('linux');
+
+    expect(global.command).toContain(
+      "-x 'node_modules/*' '*/node_modules/*' '.git/*' '*/.git/*' '__MACOSX/*' '*/__MACOSX/*' " +
+        "'.DS_Store' '*/.DS_Store' '._*' '*/._*' 'Thumbs.db' '*/Thumbs.db' " +
+        "'desktop.ini' '*/desktop.ini' 'package.json' 'package-lock.json' 'pnpm-lock.yaml' " +
+        "'yarn.lock' 'bun.lock' 'bun.lockb' 'tui.json' 'tui.jsonc' " +
+        "'.argus-kilo-integration.lock' '.bash-permission-migrated'"
+    );
+  });
+
   it('uses tar.exe with root-anchored exclusions on Windows', () => {
     const [global] = getConfigImportCommands('windows');
 
     expect(global.command).toContain('tar.exe -a -cf "$HOME\\kilo-config.zip"');
     expect(global.command).toContain("--exclude '^package.json'");
+    expect(global.command).toContain("--exclude '^pnpm-lock.yaml'");
+    expect(global.command).toContain("--exclude '^tui.json'");
+    expect(global.command).toContain("--exclude '^tui.jsonc'");
     expect(global.command).toContain('-C "$HOME\\.config\\kilo" .');
   });
 });

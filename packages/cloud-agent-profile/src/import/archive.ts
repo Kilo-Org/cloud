@@ -1,4 +1,9 @@
 import { Inflate } from 'fflate';
+import {
+  isExcludedArchiveDirectorySegment,
+  isExcludedArchiveMetadataName,
+  isExcludedArchiveRootFile,
+} from './archive-exclusions';
 import { CONFIG_FILE_NAMES } from './config-file';
 import { IMPORT_CATEGORY_DIRECTORY_NAMES } from './directory-names';
 import {
@@ -37,9 +42,6 @@ export class ImportArchiveError extends Error {
   }
 }
 
-const JUNK_SEGMENT_NAMES = new Set(['__macosx', '.git', 'node_modules']);
-const JUNK_FILE_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
-
 const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 function archiveIssue(
@@ -75,10 +77,13 @@ function normalizeEntryPath(rawName: string): NormalizedEntryPath {
 
 function isJunkPath(path: string): boolean {
   const segments = path.split('/');
-  const baseName = segments[segments.length - 1]?.toLowerCase() ?? '';
-  if (baseName.startsWith('._')) return true;
-  if (JUNK_FILE_NAMES.has(baseName)) return true;
-  return segments.some(segment => JUNK_SEGMENT_NAMES.has(segment.toLowerCase()));
+  const baseName = segments[segments.length - 1] ?? '';
+  if (isExcludedArchiveMetadataName(baseName)) return true;
+  return segments.some(isExcludedArchiveDirectorySegment);
+}
+
+function isExcludedConfigRootFile(path: string): boolean {
+  return !path.includes('/') && isExcludedArchiveRootFile(path);
 }
 
 /**
@@ -100,7 +105,8 @@ function soleTopLevelDirectory(paths: string[]): string | null {
  * `agent/` or `skills/` (an unwrapped single category) keeps its path.
  */
 export function resolveConfigRoot(paths: string[]): string | null {
-  const top = soleTopLevelDirectory(paths);
+  const contentPaths = paths.filter(path => !isExcludedConfigRootFile(path));
+  const top = soleTopLevelDirectory(contentPaths);
   if (top === null) return null;
 
   const lower = top.toLowerCase();
@@ -317,7 +323,8 @@ function inflateEntry(
 
 function decodeArchive(
   zipBytes: Uint8Array,
-  resolveRoot: (paths: string[]) => string | null
+  resolveRoot: (paths: string[]) => string | null,
+  excludeConfigRootFiles: boolean
 ): DecodedConfigArchive {
   if (zipBytes.byteLength > MAX_IMPORT_ZIP_BYTES) {
     throw new ImportArchiveError(
@@ -351,6 +358,7 @@ function decodeArchive(
 
     const path = normalized.path;
     if (isJunkPath(path)) continue;
+    if (excludeConfigRootFiles && isExcludedConfigRootFile(path)) continue;
 
     // Detect duplicates from the ordered entry inventory before decoding.
     if (seenPaths.has(path)) {
@@ -414,23 +422,26 @@ function decodeArchive(
   }
 
   const root = resolveRoot(decoded.map(entry => entry.path));
-  if (!root) return { entries: decoded, issues };
+  const unwrap = (path: string) =>
+    root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+  const entries = decoded
+    .map(entry => ({ path: unwrap(entry.path), content: entry.content }))
+    .filter(entry => !excludeConfigRootFiles || !isExcludedConfigRootFile(entry.path));
+  if (!root) return { entries, issues };
 
   // Issue paths use the same root as entry paths, so callers can match them.
-  const unwrap = (path: string) =>
-    path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
   return {
-    entries: decoded.map(entry => ({ path: unwrap(entry.path), content: entry.content })),
+    entries,
     issues: issues.map(issue => (issue.path ? { ...issue, path: unwrap(issue.path) } : issue)),
   };
 }
 
 /** Decode a config directory archive, keeping an unwrapped single-category root. */
 export function decodeConfigArchive(zipBytes: Uint8Array): DecodedConfigArchive {
-  return decodeArchive(zipBytes, resolveConfigRoot);
+  return decodeArchive(zipBytes, resolveConfigRoot, true);
 }
 
 /** Decode a skill bundle archive, stripping its sole outer wrapper directory. */
 export function decodeSkillBundleArchive(zipBytes: Uint8Array): DecodedConfigArchive {
-  return decodeArchive(zipBytes, resolveSkillBundleRoot);
+  return decodeArchive(zipBytes, resolveSkillBundleRoot, false);
 }

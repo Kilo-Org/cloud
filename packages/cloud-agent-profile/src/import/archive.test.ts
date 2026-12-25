@@ -48,6 +48,11 @@ describe('resolveConfigRoot', () => {
     expect(resolveConfigRoot(['kilo.jsonc'])).toBeNull();
     expect(resolveConfigRoot(['kilo.json', 'agent/reviewer.md'])).toBeNull();
   });
+
+  test('ignores excluded root files when resolving a wrapper directory', () => {
+    expect(resolveConfigRoot(['package.json', 'my-config/agent/reviewer.md'])).toBe('my-config');
+    expect(resolveConfigRoot(['package.json', 'agent/reviewer.md'])).toBeNull();
+  });
 });
 
 describe('resolveSkillBundleRoot', () => {
@@ -141,6 +146,73 @@ describe('decodeConfigArchive', () => {
       })
     );
     expect(decoded.entries.map(entry => entry.path)).toEqual(['agent/reviewer.md']);
+  });
+
+  test('skips excluded root config files while preserving same-named nested files', () => {
+    const decoded = decodeConfigArchive(
+      buildZip({
+        'package.json': '{}',
+        'pnpm-lock.yaml': 'lock',
+        'tui.json': '{}',
+        'agent/reviewer.md': 'Review.',
+        'agent/package.json': '{"nested":true}',
+        'skills/deploy/tui.json': '{}',
+      })
+    );
+    expect(decoded.entries.map(entry => entry.path).sort()).toEqual([
+      'agent/package.json',
+      'agent/reviewer.md',
+      'skills/deploy/tui.json',
+    ]);
+  });
+
+  test('skips excluded root config files under a wrapper directory', () => {
+    const decoded = decodeConfigArchive(
+      buildZip({
+        'my-config/package.json': '{}',
+        'my-config/tui.json': '{}',
+        'my-config/pnpm-lock.yaml': 'lock',
+        'my-config/agent/reviewer.md': 'Review.',
+        'my-config/agent/package.json': '{"nested":true}',
+      })
+    );
+    expect(decoded.entries.map(entry => entry.path).sort()).toEqual([
+      'agent/package.json',
+      'agent/reviewer.md',
+    ]);
+  });
+
+  test('skips excluded root files that sit beside a wrapper directory', () => {
+    const decoded = decodeConfigArchive(
+      buildZip({
+        'package.json': '{}',
+        'my-config/package.json': '{}',
+        'my-config/tui.json': '{}',
+        'my-config/kilo.json': '{}',
+        'my-config/agent/reviewer.md': 'Review.',
+      })
+    );
+    expect(decoded.entries.map(entry => entry.path).sort()).toEqual([
+      'agent/reviewer.md',
+      'kilo.json',
+    ]);
+  });
+
+  test('keeps root companion files in a skill bundle while skipping metadata and directories', () => {
+    const decoded = decodeSkillBundleArchive(
+      buildZip({
+        'deploy/SKILL.md': '# Skill',
+        'deploy/package.json': '{}',
+        'deploy/tui.json': '{}',
+        'deploy/._package.json': 'junk',
+        'deploy/node_modules/pkg/index.js': 'junk',
+      })
+    );
+    expect(decoded.entries.map(entry => entry.path).sort()).toEqual([
+      'SKILL.md',
+      'package.json',
+      'tui.json',
+    ]);
   });
 
   test('decodes a skill bundle rooted under a reserved config directory name', () => {

@@ -23,6 +23,17 @@ export {
 } from './types';
 
 export {
+  ARCHIVE_EXCLUDED_DIRECTORIES,
+  ARCHIVE_EXCLUDED_METADATA,
+  ARCHIVE_EXCLUDED_ROOT_FILES,
+  isExcludedArchiveDirectorySegment,
+  isExcludedArchiveMetadataName,
+  isExcludedArchiveRootFile,
+  tarArchiveExclusionPatterns,
+  zipArchiveExclusionPatterns,
+} from './archive-exclusions';
+
+export {
   decodeConfigArchive,
   decodeSkillBundleArchive,
   resolveConfigRoot,

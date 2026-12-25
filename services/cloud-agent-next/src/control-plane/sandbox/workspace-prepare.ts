@@ -1,3 +1,4 @@
+import { withTimeout } from '@kilocode/worker-utils';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { workspaceAnchorSessionId } from '@kilocode/session-ingest-contracts';
 import type { EnvironmentRepositoryIdentity } from '@kilocode/cloud-agent-profile';
@@ -1058,12 +1059,29 @@ export async function workspaceDiskCanRestore(
   )
     return true;
   const disk = readWorkspaceSnapshotAllocation(db);
-  return (
-    disk?.owner.workspaceId === workspace.workspaceId &&
-    disk.owner.directory === workspace.spec.directory &&
-    retainedWorkspaceRestore(disk, disk.owner, stop?.retainedDisk?.allocationId) !== undefined &&
-    (await owners.provider
-      .adapter()
-      .retainedWorkspace?.available(stop?.retainedDisk?.providerRef)) === true
-  );
+  if (
+    disk?.owner.workspaceId !== workspace.workspaceId ||
+    disk.owner.directory !== workspace.spec.directory ||
+    retainedWorkspaceRestore(disk, disk.owner, stop?.retainedDisk?.allocationId) === undefined
+  )
+    return false;
+  const retained = owners.provider.adapter().retainedWorkspace;
+  if (retained === undefined) return false;
+  let timedOut = false;
+  try {
+    const available = await withTimeout(
+      retained.available(stop?.retainedDisk?.providerRef),
+      platform.timers().providerStopAttemptMs,
+      'Retained workspace availability check timed out',
+      () => {
+        timedOut = true;
+      }
+    );
+    return available === true;
+  } catch (error) {
+    // An inconclusive provider disk check is a retryable disk state, not a
+    // fresh-disk answer that would overwrite the retained disk.
+    if (timedOut) throw new ProviderCreationError('stopping');
+    throw error;
+  }
 }

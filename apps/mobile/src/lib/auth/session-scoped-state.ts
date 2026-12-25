@@ -43,6 +43,7 @@ import { clearAllNeedsInputReplyDrafts } from '@/lib/needs-input-reply-draft';
 import { clearConversationRetention } from '@/lib/pr-review/discussion/conversation-retention';
 import { clearHighlightCache } from '@/lib/pr-review/diff/highlight';
 import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
+import { clearSideBySideRowCache } from '@/lib/pr-review/diff/side-by-side';
 import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearPrLinkDraft } from '@/lib/pr-review/pr-link-draft';
@@ -242,9 +243,11 @@ export async function clearSessionScopedState(): Promise<void> {
     clearPrLinkDraft,
     // Highlighted private diff lines, typed replies, and the repository, branch
     // and picker values a route holds are account-scoped memory. Cached diff
-    // list slices also hold private patch text and must not cross the boundary.
+    // list slices and built side-by-side rows also hold private patch text and
+    // must not cross the boundary.
     clearHighlightCache,
     clearDiffFileSliceCache,
+    clearSideBySideRowCache,
     clearAllNeedsInputReplyDrafts,
     resetSelectedBranchOverrides,
     clearAllRouteSlots,

@@ -200,6 +200,11 @@ import {
   diffFileSliceCacheStatsForTests,
   getOrBuildDiffFileSlice,
 } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
+import {
+  buildSideBySideRows,
+  clearSideBySideRowCache,
+  sideBySideRowCacheStatsForTests,
+} from '@/lib/pr-review/diff/side-by-side';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import {
   clearAllMergePartialSuccess,
@@ -430,6 +435,7 @@ async function flushMicrotasks(turns: number): Promise<void> {
 beforeEach(async () => {
   vi.clearAllMocks();
   clearDiffFileSliceCache();
+  clearSideBySideRowCache();
   clearHighlightCacheForTests();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
@@ -582,6 +588,32 @@ describe('clearSessionScopedState', () => {
     void clearSessionScopedState();
 
     expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 0, items: 0 });
+  });
+
+  it('clears cached side-by-side diff rows', () => {
+    const hunk = {
+      header: '@@ -1,1 +1,1 @@',
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [
+        {
+          type: 'context' as const,
+          oldLine: 1,
+          newLine: 1,
+          text: 'private diff line',
+          noNewlineAtEndOfFile: false,
+        },
+      ],
+    };
+    const first = buildSideBySideRows(hunk);
+    expect(sideBySideRowCacheStatsForTests().entries).toBe(1);
+
+    void clearSessionScopedState();
+
+    expect(sideBySideRowCacheStatsForTests()).toEqual({ entries: 0, rows: 0, characters: 0 });
+    expect(buildSideBySideRows(hunk)).not.toBe(first);
   });
 
   it('awaits every durable SecureStore clear scheduled at the boundary', async () => {

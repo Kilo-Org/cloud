@@ -185,6 +185,26 @@ describe('SessionNotifications', () => {
     expect(retirement).toBeLessThan(build);
   });
 
+  it('retires the earlier build once per followed session and clears the marker on cancel', () => {
+    // Routine updates have nothing left to retire after the first pass, so the
+    // cleanup is skipped by a per-session marker; cancelling still cleans up
+    // unconditionally and drops the marker so a re-followed session retires it.
+    const prefix = /private const val LEGACY_RETIRED_PREFIX = "([^"]+)"/.exec(NOTIFICATIONS)?.[1];
+    expect(prefix).toBeDefined();
+    expect(prefix?.startsWith('session:')).toBe(false);
+    const post = body(NOTIFICATIONS, 'fun post(');
+    const guard = post.indexOf(`getBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, false)`);
+    const retirement = post.indexOf('cancelLegacy(context, card.sessionId, card)');
+    const marker = post.indexOf('putBoolean(LEGACY_RETIRED_PREFIX + card.sessionId, true)');
+    expect(guard).toBeGreaterThan(-1);
+    expect(retirement).toBeGreaterThan(guard);
+    expect(marker).toBeGreaterThan(retirement);
+    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    expect(cancel).toContain('.remove(LEGACY_RETIRED_PREFIX + sessionId)');
+    expect(cancel).toContain('cancelLegacy(context, sessionId, card)');
+    expect(cancel).not.toContain('getBoolean(LEGACY_RETIRED_PREFIX');
+  });
+
   it('retires a card under both Approve identities a build could have posted it', () => {
     // A card posted before the Approve record carried its ask keeps that record
     // under the session alone, so a teardown that cancelled only the ask-keyed

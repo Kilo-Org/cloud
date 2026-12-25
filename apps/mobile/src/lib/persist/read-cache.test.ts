@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
+import { utf8ByteLength } from '@/lib/utf8-utils';
 
 // The read cache calls the encrypted-kv module directly; the mock below is an
 // in-memory per-scope store with the real map semantics, and it also keeps the
@@ -677,6 +678,38 @@ describe('publication budget', () => {
     // Never written partially: the previous blob for the scope is removed.
     expect(kv.removeItem).toHaveBeenCalledWith(readCacheScope('u1'), 'read-cache');
     expect(kv.setItem).not.toHaveBeenCalled();
+    expect(scopes.get(readCacheScope('u1'))?.has('read-cache')).toBe(false);
+  });
+
+  it('applies the 2 MB budget to UTF-8 bytes rather than UTF-16 code units', async () => {
+    const emptyJson = JSON.stringify(makePersistedClient({ payload: '' }));
+    const remaining = READ_CACHE_MAX_BYTES - utf8ByteLength(emptyJson);
+    const filler = 'é'.repeat(Math.floor(remaining / 2)) + 'a'.repeat(remaining % 2);
+    const exact = makePersistedClient({ payload: filler });
+    expect(utf8ByteLength(JSON.stringify(exact))).toBe(READ_CACHE_MAX_BYTES);
+
+    const { kv, scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+
+    await persister.persistClient(exact);
+    expect(kv.setItem).toHaveBeenCalledTimes(1);
+    expect(scopes.get(readCacheScope('u1'))?.has('read-cache')).toBe(true);
+
+    const exactQuery = exact.clientState.queries[0];
+    if (!exactQuery) {
+      throw new Error('fixture query missing');
+    }
+    const oversized = makePersistedClient({
+      payload: `${(exactQuery.state.data as { payload: string }).payload}a`,
+    });
+    expect(utf8ByteLength(JSON.stringify(oversized))).toBe(READ_CACHE_MAX_BYTES + 1);
+    await persister.persistClient(oversized);
+    expect(kv.removeItem).toHaveBeenCalledWith(readCacheScope('u1'), 'read-cache');
     expect(scopes.get(readCacheScope('u1'))?.has('read-cache')).toBe(false);
   });
 

@@ -60,8 +60,15 @@ import {
   getSwapCredentialDialogCopy,
   getTerminateSubscriptionCompleteToast,
   getTerminateSubscriptionDialogCopy,
-  type InsightsRangeDays,
 } from '@/app/admin/coding-plans/coding-plan-operations';
+import {
+  CODING_PLAN_EXTENSION_DAYS_MAX,
+  CODING_PLAN_EXTENSION_DAYS_MIN,
+  CODING_PLAN_INSIGHTS_RANGE_DAYS,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  type InsightsRangeDays,
+} from '@/lib/coding-plans/admin-contract';
 import {
   formatCodingPlanPrice,
   formatDateLabel,
@@ -145,7 +152,9 @@ function updateOperationsState(state: OperationsState, update: Partial<Operation
 export function CodingPlansOperationsContent() {
   const trpc = useTRPC();
   const [state, updateState] = useReducer(updateOperationsState, INITIAL_OPERATIONS_STATE);
-  const [insightsRangeDays, setInsightsRangeDays] = useState<InsightsRangeDays>(7);
+  const [insightsRangeDays, setInsightsRangeDays] = useState<InsightsRangeDays>(
+    CODING_PLAN_INSIGHTS_RANGE_DAYS[0]
+  );
   const {
     providerId,
     planId,
@@ -739,7 +748,7 @@ const INVENTORY_STATUS_ORDER = [
   'revoked',
 ];
 
-const INSIGHTS_RANGE_OPTIONS = [7, 14, 30] satisfies InsightsRangeDays[];
+const INSIGHTS_RANGE_OPTIONS = CODING_PLAN_INSIGHTS_RANGE_DAYS;
 
 type RevocationWorkItem = {
   inventoryKeyId: string;
@@ -2041,8 +2050,8 @@ function OperationsDialogs({
             <Input
               id="extend-subscription-days"
               type="number"
-              min={1}
-              max={90}
+              min={CODING_PLAN_EXTENSION_DAYS_MIN}
+              max={CODING_PLAN_EXTENSION_DAYS_MAX}
               value={extendDays}
               onChange={event => onExtendDaysChange(event.target.value)}
             />
@@ -2115,8 +2124,11 @@ function OperationsDialogs({
             <Input
               id="reduce-inventory-count"
               type="number"
-              min={1}
-              max={reduceSelection?.availableCount ?? 1}
+              min={CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN}
+              max={Math.min(
+                reduceSelection?.availableCount ?? CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+                CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX
+              )}
               value={reduceCount}
               onChange={event => onReduceCountChange(event.target.value)}
               disabled={reducePending}

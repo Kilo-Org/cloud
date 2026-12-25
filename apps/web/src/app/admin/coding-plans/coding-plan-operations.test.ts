@@ -137,6 +137,11 @@ describe('reduce inventory copy', () => {
     expect(canSubmitReduceCount('abc', 5)).toBe(false);
   });
 
+  it('caps the requested count at 1,000 even when more credentials are available', () => {
+    expect(canSubmitReduceCount('1000', 2000)).toBe(true);
+    expect(canSubmitReduceCount('1001', 2000)).toBe(false);
+  });
+
   it('reports the exact queued count and upstream plan IDs on success', () => {
     expect(getReduceInventoryCompleteToast(3, 3, ['plan-a', 'plan-b', 'plan-c'])).toBe(
       'Queued 3 credentials for removal in Pending Key Rotation. Deprovision using upstream plan IDs: plan-a, plan-b, plan-c'

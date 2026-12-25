@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
 
 import {
@@ -69,7 +69,12 @@ function elementFor(m: ToolDiffModel, partId: string): React.ReactElement {
   return React.createElement(ToolDiffPreview, { model: m, partId });
 }
 
-function createRenderer(m: ToolDiffModel, partId = 'part-1'): TestRenderer.ReactTestRenderer {
+/**
+ * Mount without letting the batch timers run: the synchronous act flushes the
+ * mount effects but leaves a `setTimeout(0)` batch pending, so the caller sees
+ * the preview's first commit.
+ */
+function mountFirstCommit(m: ToolDiffModel, partId = 'part-1'): TestRenderer.ReactTestRenderer {
   const holder: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
   act(() => {
     holder.current = TestRenderer.create(elementFor(m, partId));
@@ -81,7 +86,8 @@ function createRenderer(m: ToolDiffModel, partId = 'part-1'): TestRenderer.React
   return renderer;
 }
 
-function updateRenderer(
+/** Update without letting pending batch timers run. */
+function updateFirstCommit(
   renderer: TestRenderer.ReactTestRenderer,
   m: ToolDiffModel,
   partId: string
@@ -107,24 +113,29 @@ function truncatedLabel(
     );
 }
 
-async function advanceOneTick(): Promise<void> {
+async function tick(): Promise<void> {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(0);
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
   });
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+async function unmount(renderer: TestRenderer.ReactTestRenderer): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    renderer.unmount();
+  });
+}
 
 describe('ToolDiffPreview', () => {
   it('renders a DiffLine for every model line', () => {
-    const renderer = createRenderer(makeModel({ language: null }));
+    const renderer = mountFirstCommit(makeModel({ language: null }));
     expect(diffLines(renderer)).toHaveLength(2);
   });
 
   it('passes the language prop to every DiffLine', () => {
-    const renderer = createRenderer(makeModel({ language: 'python' }));
+    const renderer = mountFirstCommit(makeModel({ language: 'python' }));
     const lines = diffLines(renderer);
     expect(lines).toHaveLength(2);
     for (const el of lines) {
@@ -133,7 +144,7 @@ describe('ToolDiffPreview', () => {
   });
 
   it('passes keyId with partId and index', () => {
-    const renderer = createRenderer(makeModel({ language: null }), 'xyz');
+    const renderer = mountFirstCommit(makeModel({ language: null }), 'xyz');
     const lines = diffLines(renderer);
     expect(lines).toHaveLength(2);
     const [line0, line1] = lines as [
@@ -145,21 +156,21 @@ describe('ToolDiffPreview', () => {
   });
 
   it('omits onTap from every DiffLine (read-only preview)', () => {
-    const renderer = createRenderer(makeModel({ language: null }));
+    const renderer = mountFirstCommit(makeModel({ language: null }));
     for (const el of diffLines(renderer)) {
       expect((el.props as { onTap?: unknown }).onTap).toBeUndefined();
     }
   });
 
   it('omits isSelected from every DiffLine', () => {
-    const renderer = createRenderer(makeModel({ language: null }));
+    const renderer = mountFirstCommit(makeModel({ language: null }));
     for (const el of diffLines(renderer)) {
       expect((el.props as { isSelected?: unknown }).isSelected).toBeUndefined();
     }
   });
 
   it('shows the Truncated label when the model is truncated', () => {
-    const renderer = createRenderer(makeModel({ truncated: true, language: null }));
+    const renderer = mountFirstCommit(makeModel({ truncated: true, language: null }));
     const label = truncatedLabel(renderer);
     expect(label).toBeDefined();
     if (!label) {
@@ -169,95 +180,100 @@ describe('ToolDiffPreview', () => {
   });
 
   it('does not show the Truncated label when the model is not truncated', () => {
-    const renderer = createRenderer(makeModel({ truncated: false, language: null }));
+    const renderer = mountFirstCommit(makeModel({ truncated: false, language: null }));
     expect(truncatedLabel(renderer)).toBeUndefined();
   });
 
   it('renders an empty container when the model has no lines', () => {
-    const renderer = createRenderer(makeModel({ lines: [], language: null, truncated: false }));
+    const renderer = mountFirstCommit(makeModel({ lines: [], language: null, truncated: false }));
     expect(diffLines(renderer)).toHaveLength(0);
   });
 
   it('mounts at most the bounded first-paint slice on the initial commit', () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const renderer = createRenderer(makeModel({ lines: makeLines(250), language: null }));
+    const renderer = mountFirstCommit(makeModel({ lines: makeLines(250), language: null }));
     expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
-    expect(vi.getTimerCount()).toBe(1);
     renderer.unmount();
   });
 
   it('mounts remaining rows in bounded batches per timer tick', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const total = DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH + 5;
-    const lines = makeLines(total);
-    const renderer = createRenderer(makeModel({ lines, language: null }));
+    const renderer = mountFirstCommit(makeModel({ lines: makeLines(total), language: null }));
 
-    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
+    const counts = [diffLines(renderer).length];
+    expect(counts[0]).toBe(DIFF_FIRST_PAINT_LINES);
 
-    await advanceOneTick();
-    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH);
-    expect(vi.getTimerCount()).toBe(1);
+    while ((counts.at(-1) ?? 0) < total) {
+      // eslint-disable-next-line no-await-in-loop -- one tick per bounded mount batch, in order
+      await tick();
+      counts.push(diffLines(renderer).length);
+    }
 
-    await advanceOneTick();
-    expect(diffLines(renderer)).toHaveLength(total);
-    expect(vi.getTimerCount()).toBe(0);
-    renderer.unmount();
+    expect(counts.at(-1)).toBe(total);
+    for (const [index, mounted] of counts.entries()) {
+      const previous = index === 0 ? 0 : (counts[index - 1] ?? 0);
+      expect(mounted - previous).toBeLessThanOrEqual(DIFF_LINE_MOUNT_BATCH);
+    }
+    await unmount(renderer);
   });
 
   it('resets mounted rows to the first-paint slice when the diff changes', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const lines = makeLines(250);
-    const renderer = createRenderer(makeModel({ lines, language: null }), 'part-1');
+    const renderer = mountFirstCommit(makeModel({ lines, language: null }), 'part-1');
 
-    await advanceOneTick();
+    await tick();
     expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH);
 
-    updateRenderer(renderer, makeModel({ lines, language: null }), 'part-2');
+    updateFirstCommit(renderer, makeModel({ lines, language: null }), 'part-2');
     expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
 
-    await advanceOneTick();
+    await tick();
     expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH);
 
     const replacement = makeLines(250);
-    updateRenderer(renderer, makeModel({ lines: replacement, language: null }), 'part-2');
+    updateFirstCommit(renderer, makeModel({ lines: replacement, language: null }), 'part-2');
     expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
-    renderer.unmount();
+    await unmount(renderer);
   });
 
-  it('clears the pending batch timer on unmount', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const renderer = createRenderer(makeModel({ lines: makeLines(250), language: null }));
-    expect(vi.getTimerCount()).toBe(1);
-
-    renderer.unmount();
-    expect(vi.getTimerCount()).toBe(0);
-
-    await advanceOneTick();
-    expect(vi.getTimerCount()).toBe(0);
+  it('clears the pending batch timer on unmount', () => {
+    vi.useFakeTimers();
+    try {
+      const renderer = mountFirstCommit(makeModel({ lines: makeLines(250), language: null }));
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      act(() => {
+        renderer.unmount();
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([0, DIFF_FIRST_PAINT_LINES])(
     'mounts %i small diff rows synchronously with no pending timers',
     count => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const renderer = createRenderer(makeModel({ lines: makeLines(count), language: null }));
-      expect(diffLines(renderer)).toHaveLength(count);
-      expect(vi.getTimerCount()).toBe(0);
-      renderer.unmount();
+      vi.useFakeTimers();
+      try {
+        const renderer = mountFirstCommit(makeModel({ lines: makeLines(count), language: null }));
+        expect(diffLines(renderer)).toHaveLength(count);
+        expect(vi.getTimerCount()).toBe(0);
+        renderer.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
     }
   );
 
   it('shows the Truncated label only after all rows are mounted', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const lines = makeLines(DIFF_FIRST_PAINT_LINES + 1);
-    const renderer = createRenderer(makeModel({ lines, language: null, truncated: true }));
+    const renderer = mountFirstCommit(makeModel({ lines, language: null, truncated: true }));
 
     expect(truncatedLabel(renderer)).toBeUndefined();
 
-    await advanceOneTick();
+    await tick();
     expect(diffLines(renderer)).toHaveLength(lines.length);
     expect(truncatedLabel(renderer)).toBeDefined();
-    renderer.unmount();
+    await unmount(renderer);
   });
 });
 

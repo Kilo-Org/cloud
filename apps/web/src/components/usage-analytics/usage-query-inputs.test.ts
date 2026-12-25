@@ -1,12 +1,14 @@
 import {
+  DIMENSION_FILTER_KEYS,
   EMPTY_FILTERS,
   accountTypeOf,
   commonFilters,
+  filterKeyFor,
   personalUsageQueryInputs,
   type UsageFilters,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
-import type { AccountFilter } from './types';
+import { VALID_DIMENSIONS, type AccountFilter, type FilterDirection } from './types';
 
 const dateRange = {
   startDate: '2026-01-01T00:00:00.000Z',
@@ -17,6 +19,31 @@ const filters: UsageFilters = {
   ...EMPTY_FILTERS,
   models: ['kilo/model'],
 };
+
+describe('DIMENSION_FILTER_KEYS', () => {
+  it('covers every canonical dimension and direction with a UsageFilters key', () => {
+    const directions: readonly FilterDirection[] = ['include', 'exclude'];
+    const keys = new Set<string>();
+
+    expect(Object.keys(DIMENSION_FILTER_KEYS)).toEqual([...VALID_DIMENSIONS]);
+    for (const dimension of VALID_DIMENSIONS) {
+      for (const direction of directions) {
+        const key = filterKeyFor(dimension, direction);
+        expect(key).toBe(DIMENSION_FILTER_KEYS[dimension][direction]);
+        expect(Object.keys(EMPTY_FILTERS)).toContain(key);
+        keys.add(key);
+      }
+    }
+
+    expect(keys.size).toBe(Object.keys(EMPTY_FILTERS).length);
+  });
+
+  it('maps include and exclude directions to distinct keys for each dimension', () => {
+    for (const dimension of VALID_DIMENSIONS) {
+      expect(filterKeyFor(dimension, 'include')).not.toBe(filterKeyFor(dimension, 'exclude'));
+    }
+  });
+});
 
 describe('accountTypeOf', () => {
   it('returns undefined for omitted and "all" filters', () => {

@@ -54,6 +54,7 @@ import {
   USAGE_BREAKDOWN_LIMITS,
   USAGE_TABLE_DISPLAY_ROWS,
   USAGE_TABLE_EXPORT_ROWS,
+  filterKeyFor,
 } from './usage-query-inputs';
 import { cappedTotalFor } from './breakdown-total';
 import { UsagePanelError } from './UsagePanelError';
@@ -75,7 +76,6 @@ import {
   useUsageTable,
   useUsageTimeseries,
   type UsageCoverage,
-  type UsageFilters,
   type ViewAs,
 } from './hooks';
 import {
@@ -86,6 +86,7 @@ import {
 import {
   DIMENSION_LABELS,
   PERIOD_LABELS,
+  VALID_DIMENSIONS,
   type AccountFilter,
   type CostSource,
   type Dimension,
@@ -487,21 +488,12 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const activeFilters = useMemo((): ActiveFilter[] => {
     const list: ActiveFilter[] = [];
-    for (const [dim, dir, vals] of [
-      ['feature', 'include', filters.features],
-      ['feature', 'exclude', filters.excludedFeatures],
-      ['model', 'include', filters.models],
-      ['model', 'exclude', filters.excludedModels],
-      ['mode', 'include', filters.modes],
-      ['mode', 'exclude', filters.excludedModes],
-      ['user', 'include', filters.userIds],
-      ['user', 'exclude', filters.excludedUserIds],
-      ['inferenceProvider', 'include', filters.inferenceProviders],
-      ['inferenceProvider', 'exclude', filters.excludedInferenceProviders],
-      ['project', 'include', filters.projects],
-      ['project', 'exclude', filters.excludedProjects],
-    ] as const) {
-      for (const v of vals) list.push({ dimension: dim, direction: dir, value: v });
+    for (const dimension of VALID_DIMENSIONS) {
+      for (const direction of ['include', 'exclude'] as const) {
+        for (const value of filters[filterKeyFor(dimension, direction)]) {
+          list.push({ dimension, direction, value });
+        }
+      }
     }
     return list;
   }, [filters]);
@@ -579,7 +571,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     (dimension: Dimension, direction: FilterDirection, value: string): void => {
       setState({
         filters: (() => {
-          const key = keyFor(dimension, direction);
+          const key = filterKeyFor(dimension, direction);
           const current = filters[key] as string[];
           if (current.includes(value)) return filters;
           return { ...filters, [key]: [...current, value] };
@@ -593,7 +585,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     (filter: ActiveFilter): void => {
       setState({
         filters: (() => {
-          const key = keyFor(filter.dimension, filter.direction);
+          const key = filterKeyFor(filter.dimension, filter.direction);
           const current = filters[key] as string[];
           return { ...filters, [key]: current.filter(v => v !== filter.value) };
         })(),
@@ -604,7 +596,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const toggleFilter = useCallback(
     (dimension: Dimension, value: string): void => {
-      if ((filters[keyFor(dimension, 'include')] as string[]).includes(value)) {
+      if (filters[filterKeyFor(dimension, 'include')].includes(value)) {
         removeFilter({ dimension, direction: 'include', value });
       } else {
         addFilter(dimension, 'include', value);
@@ -1471,9 +1463,7 @@ function UsageDetailedReport({
         loading={timeseriesLoading}
         splitByLabel={splitByDimension ? DIMENSION_LABELS[splitByDimension] : undefined}
         seriesLabelFor={seriesLabelFor}
-        selectedSeries={
-          splitByDimension && (filters[keyFor(splitByDimension, 'include')] as string[])
-        }
+        selectedSeries={splitByDimension && filters[filterKeyFor(splitByDimension, 'include')]}
         onToggleSeries={onToggleSeries}
         period={period}
         isError={timeseriesError}
@@ -1607,21 +1597,4 @@ function UsageDetailedReport({
       />
     </>
   );
-}
-
-function keyFor(dimension: Dimension, direction: FilterDirection): keyof UsageFilters {
-  switch (dimension) {
-    case 'feature':
-      return direction === 'include' ? 'features' : 'excludedFeatures';
-    case 'model':
-      return direction === 'include' ? 'models' : 'excludedModels';
-    case 'mode':
-      return direction === 'include' ? 'modes' : 'excludedModes';
-    case 'user':
-      return direction === 'include' ? 'userIds' : 'excludedUserIds';
-    case 'inferenceProvider':
-      return direction === 'include' ? 'inferenceProviders' : 'excludedInferenceProviders';
-    case 'project':
-      return direction === 'include' ? 'projects' : 'excludedProjects';
-  }
 }

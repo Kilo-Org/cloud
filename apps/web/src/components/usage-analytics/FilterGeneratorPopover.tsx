@@ -21,9 +21,10 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { accountTypeOf } from './usage-query-inputs';
+import { accountTypeOf, filterKeyFor } from './usage-query-inputs';
 import {
   DIMENSION_LABELS,
+  VALID_DIMENSIONS,
   type AccountFilter,
   type CostSource,
   type Dimension,
@@ -65,22 +66,6 @@ type FilterGeneratorPopoverProps = {
   granularity?: Granularity;
 };
 
-const DIMENSIONS_PERSONAL: Dimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'inferenceProvider',
-  'project',
-];
-const DIMENSIONS_ORG: Dimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'inferenceProvider',
-  'project',
-];
-
 export function FilterGeneratorPopover({
   organizationId,
   organizationIds,
@@ -100,7 +85,9 @@ export function FilterGeneratorPopover({
   const [dimension, setDimension] = useState<Dimension>('feature');
   const [direction, setDirection] = useState<FilterDirection>('include');
 
-  const dimensionOptions = canFilterByUser ? DIMENSIONS_ORG : DIMENSIONS_PERSONAL;
+  const dimensionOptions = canFilterByUser
+    ? VALID_DIMENSIONS
+    : VALID_DIMENSIONS.filter(dimension => dimension !== 'user');
 
   const scopeOrganizationIds =
     organizationIds && organizationIds.length > 0 ? organizationIds : undefined;
@@ -164,23 +151,8 @@ export function FilterGeneratorPopover({
   );
 
   const activeSet = useMemo(() => {
-    const keyFor = (d: Dimension, dir: FilterDirection): keyof UsageFilters => {
-      switch (d) {
-        case 'feature':
-          return dir === 'include' ? 'features' : 'excludedFeatures';
-        case 'model':
-          return dir === 'include' ? 'models' : 'excludedModels';
-        case 'mode':
-          return dir === 'include' ? 'modes' : 'excludedModes';
-        case 'user':
-          return dir === 'include' ? 'userIds' : 'excludedUserIds';
-        case 'inferenceProvider':
-          return dir === 'include' ? 'inferenceProviders' : 'excludedInferenceProviders';
-        case 'project':
-          return dir === 'include' ? 'projects' : 'excludedProjects';
-      }
-    };
-    return new Set((activeFilters[keyFor(dimension, direction)] as string[]) ?? []);
+    const active: string[] = activeFilters[filterKeyFor(dimension, direction)] ?? [];
+    return new Set(active);
   }, [activeFilters, dimension, direction]);
 
   const handleSelect = (value: string): void => {

@@ -1,5 +1,12 @@
 import type { DateRange } from './date-range';
-import type { AccountFilter, CostSource, Dimension, Granularity, MetricKey } from './types';
+import type {
+  AccountFilter,
+  CostSource,
+  Dimension,
+  FilterDirection,
+  Granularity,
+  MetricKey,
+} from './types';
 
 export type UsageFilters = {
   features: string[];
@@ -15,6 +22,26 @@ export type UsageFilters = {
   projects: string[];
   excludedProjects: string[];
 };
+
+/** Maps each filter dimension and direction to its canonical `UsageFilters` key. */
+export const DIMENSION_FILTER_KEYS: Record<
+  Dimension,
+  Record<FilterDirection, keyof UsageFilters>
+> = {
+  feature: { include: 'features', exclude: 'excludedFeatures' },
+  model: { include: 'models', exclude: 'excludedModels' },
+  mode: { include: 'modes', exclude: 'excludedModes' },
+  user: { include: 'userIds', exclude: 'excludedUserIds' },
+  inferenceProvider: {
+    include: 'inferenceProviders',
+    exclude: 'excludedInferenceProviders',
+  },
+  project: { include: 'projects', exclude: 'excludedProjects' },
+};
+
+export function filterKeyFor(dimension: Dimension, direction: FilterDirection): keyof UsageFilters {
+  return DIMENSION_FILTER_KEYS[dimension][direction];
+}
 
 export const EMPTY_FILTERS: UsageFilters = {
   features: [],

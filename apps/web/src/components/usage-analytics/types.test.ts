@@ -11,6 +11,7 @@ import {
   DIMENSION_LABELS,
   GRANULARITY_LABELS,
   METRIC_LABELS,
+  VALID_DIMENSIONS,
   parseAccountFilter,
   parseCostSource,
   type Dimension,
@@ -40,6 +41,8 @@ describe('usage analytics types', () => {
       (dimension): dimension is Dimension => dimension !== 'autoModel' && dimension !== 'provider'
     );
     expect(Object.keys(DIMENSION_LABELS).sort()).toEqual([...uiDimensions].sort());
+    expect([...VALID_DIMENSIONS].sort()).toEqual([...uiDimensions].sort());
+    expect(Object.keys(DIMENSION_LABELS)).toEqual([...VALID_DIMENSIONS]);
   });
 
   it('parses valid account filters and falls back to all', () => {

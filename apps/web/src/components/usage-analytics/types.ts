@@ -32,6 +32,16 @@ export const VALID_USAGE_VIEWS: readonly UsageView[] = [
 
 export type Dimension = Exclude<RouterDimension, 'autoModel' | 'provider'>;
 
+/** Ordered list of UI filter dimensions; matches `DimensionSchema` except `autoModel` and `provider`. */
+export const VALID_DIMENSIONS: readonly Dimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'inferenceProvider',
+  'project',
+];
+
 export type MetricKey = Metric;
 
 /** Which accounts organization-wide usage covers. */

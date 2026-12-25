@@ -369,7 +369,8 @@ describe('agent memories storage', () => {
   });
 
   it('invalidates snapshot cache on local memory mutations', async () => {
-    const storage = createStorage();
+    // Watchable storage would serve the cached snapshot without local invalidation because setItem does not fire watchers.
+    const { storage } = createWatchableStorage(new Map<string, unknown>());
     await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
 
     const added = await addAgentMemory(storage, baseInput);
@@ -386,18 +387,19 @@ describe('agent memories storage', () => {
   });
 
   it('does not commit a stale in-flight snapshot read after invalidation', async () => {
-    const storage = createStorage();
+    // Watchable storage serves a committed stale snapshot without re-reading, so the fence must block the commit.
     const stale: AgentMemory = { ...baseInput, id: 'stale' };
     const fresh: AgentMemory = { ...baseInput, id: 'fresh' };
-    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [stale]);
+    const values = new Map<string, unknown>([[AGENT_MEMORIES_STORAGE_KEY, [stale]]]);
+    const { storage } = createWatchableStorage(values);
 
     const started = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
-    const getItem = storage.getItem.bind(storage);
+    const read = storage.getItem.bind(storage);
     let reads = 0;
     storage.getItem = async key => {
       reads += 1;
-      const value = getItem(key);
+      const value = await read(key);
       if (reads === 1) {
         started.resolve();
         await gate.promise;
@@ -408,7 +410,7 @@ describe('agent memories storage', () => {
     const load = loadAgentMemories(storage);
     await started.promise;
     invalidateAgentMemoriesCache(storage);
-    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [fresh]);
+    values.set(AGENT_MEMORIES_STORAGE_KEY, [fresh]);
     gate.resolve();
     await expect(load).resolves.toStrictEqual([stale]);
 
@@ -453,13 +455,19 @@ describe('agent memories storage', () => {
       )
     );
 
-    for (const item of storages) {
+    for (const item of storages.slice(0, AGENT_MEMORIES_CACHE_MAX_SIZE)) {
       // eslint-disable-next-line no-await-in-loop -- Cache eviction order depends on sequential access.
       await loadAgentMemories(item.storage);
     }
 
-    // eslint-disable-next-line vitest/prefer-called-times -- The evicted entry unwatches exactly once.
-    expect(storages[0]?.unwatch).toHaveBeenCalledOnce();
+    // Touch the oldest cached storage so LRU refreshes it instead of evicting it first.
+    await loadAgentMemories(storages[0]!.storage);
+
+    await loadAgentMemories(storages[AGENT_MEMORIES_CACHE_MAX_SIZE]!.storage);
+
+    // eslint-disable-next-line vitest/prefer-called-times -- The untouched oldest entry unwatches exactly once.
+    expect(storages[1]?.unwatch).toHaveBeenCalledOnce();
+    expect(storages[0]?.unwatch).not.toHaveBeenCalled();
     expect(storages.at(-1)?.unwatch).not.toHaveBeenCalled();
   });
 

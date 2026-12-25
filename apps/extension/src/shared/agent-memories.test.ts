@@ -244,23 +244,38 @@ describe('agent memory search', () => {
       // eslint-disable-next-line vitest/prefer-called-once -- One tokenization for two calls proves the cache hit.
       expect(toLowerCase).toHaveBeenCalledTimes(1);
 
-      extractMemorySearchTokens({ ...entry, text: 'Alpha Gamma' });
+      const textVariant = { ...entry, text: 'Alpha Gamma' };
+      extractMemorySearchTokens(textVariant);
       expect(toLowerCase).toHaveBeenCalledTimes(2);
-
-      extractMemorySearchTokens({ ...entry, text: 'Alpha Gamma' });
+      extractMemorySearchTokens(textVariant);
       // eslint-disable-next-line vitest/prefer-called-times -- Revision change re-tokenizes once, then hits again.
       expect(toLowerCase).toHaveBeenCalledTimes(2);
 
-      extractMemorySearchTokens({ ...entry, createdAt: entry.createdAt + 1 });
+      const noteVariant = { ...textVariant, note: 'Adds note' };
+      extractMemorySearchTokens(noteVariant);
       expect(toLowerCase).toHaveBeenCalledTimes(3);
 
-      invalidateMemorySearchTokenCache(entry.id);
-      extractMemorySearchTokens({ ...entry, text: 'Alpha Beta' });
+      const urlVariant = { ...noteVariant, pageUrl: 'https://example.com' };
+      extractMemorySearchTokens(urlVariant);
       expect(toLowerCase).toHaveBeenCalledTimes(4);
 
-      now.mockReturnValue(1_000_000 + MEMORY_SEARCH_TOKENS_CACHE_TTL_MS + 1);
-      extractMemorySearchTokens({ ...entry, text: 'Alpha Beta' });
+      extractMemorySearchTokens({ ...urlVariant, createdAt: entry.createdAt + 1 });
       expect(toLowerCase).toHaveBeenCalledTimes(5);
+
+      // Re-cache the exact original revision so invalidation, not a revision mismatch, causes the miss below.
+      extractMemorySearchTokens(entry);
+      expect(toLowerCase).toHaveBeenCalledTimes(6);
+      extractMemorySearchTokens(entry);
+      // eslint-disable-next-line vitest/prefer-called-times -- Exact original revision is cached before invalidation.
+      expect(toLowerCase).toHaveBeenCalledTimes(6);
+
+      invalidateMemorySearchTokenCache(entry.id);
+      extractMemorySearchTokens(entry);
+      expect(toLowerCase).toHaveBeenCalledTimes(7);
+
+      now.mockReturnValue(1_000_000 + MEMORY_SEARCH_TOKENS_CACHE_TTL_MS + 1);
+      extractMemorySearchTokens(entry);
+      expect(toLowerCase).toHaveBeenCalledTimes(8);
     } finally {
       toLowerCase.mockRestore();
       now.mockRestore();
@@ -276,17 +291,23 @@ describe('agent memory search', () => {
         { length: MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1 },
         (_unused, index) => memory({ id: `lru-${index}`, text: `token ${index}` })
       );
-      for (const entry of entries) {
+      for (const entry of entries.slice(0, MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE)) {
         extractMemorySearchTokens(entry);
       }
-      // eslint-disable-next-line vitest/prefer-called-times -- One tokenization per unique memory.
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE);
+
+      // Touch the oldest entry so a recency-aware cache refreshes it to the most recent position.
+      extractMemorySearchTokens(entries[0]!);
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE);
+
+      // Inserting past the cap evicts the oldest untouched entry (index 1), not the touched one.
+      extractMemorySearchTokens(entries[MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE]!);
       expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1);
 
       extractMemorySearchTokens(entries[0]!);
-      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 2);
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1);
 
-      extractMemorySearchTokens(entries.at(-1)!);
-      // eslint-disable-next-line vitest/prefer-called-times -- Most recently used entry stays cached.
+      extractMemorySearchTokens(entries[1]!);
       expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 2);
     } finally {
       toLowerCase.mockRestore();

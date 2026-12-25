@@ -22,7 +22,13 @@ import {
 const USER_PEPPER_READ_ATTEMPTS = 2;
 
 const USER_PEPPER_CACHE_MAX_ENTRIES = 1_024;
-const USER_PEPPER_CACHE_TTL_MS = 30_000;
+
+/**
+ * Short revalidation window: block and pepper-rotation notifications only reach one isolate, so
+ * other warm isolates must re-read the account row before this bound. Explicit invalidation still
+ * drops rows immediately on the isolate that receives the notification.
+ */
+const USER_PEPPER_CACHE_TTL_MS = 2_000;
 
 type CachedUserPepper = {
   result: KiloUserPepperResult;
@@ -30,9 +36,9 @@ type CachedUserPepper = {
 };
 
 /**
- * Non-blocked account rows keyed by connection string and user id. Missing, blocked, and
- * failed lookups are never cached; a previously cached active entry remains until its 30s TTL
- * expires or an explicit invalidation clears it on this isolate.
+ * Non-blocked account rows keyed by connection string and user id. Missing, blocked, and failed
+ * lookups are never cached; a previously cached active entry remains until the revalidation
+ * window expires or an explicit invalidation clears it on this isolate.
  */
 const userPepperCache = new Map<string, CachedUserPepper>();
 

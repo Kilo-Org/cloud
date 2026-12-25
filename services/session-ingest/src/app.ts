@@ -519,6 +519,9 @@ app.post(DEVICE_CLOSE_PATH, async c => {
   }
 
   if (parsed.data.userIds) {
+    // Block and pepper-rotation notifications arrive here as account-only batches. Drop the
+    // named rows on this isolate immediately; other isolates revalidate within the short TTL.
+    for (const kiloUserId of parsed.data.userIds) invalidateKiloUserPepperCache(kiloUserId);
     return c.json(
       await closeDeviceSessionsBatch('session-ingest', parsed.data.userIds, async kiloUserId =>
         getUserConnectionDO(c.env, { kiloUserId }).closeAllSockets()
@@ -526,6 +529,7 @@ app.post(DEVICE_CLOSE_PATH, async c => {
     );
   }
   const { kiloUserId, deviceSessionId } = parsed.data;
+  invalidateKiloUserPepperCache(kiloUserId);
   try {
     const stub = getUserConnectionDO(c.env, { kiloUserId });
     if (deviceSessionId) await stub.closeDeviceSockets(deviceSessionId);

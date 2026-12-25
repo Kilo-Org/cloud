@@ -140,7 +140,7 @@ describe('readKiloUserPepper', () => {
     findKiloUserPepper.mockResolvedValue(account);
 
     await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
-    now += 29_999;
+    now += 1_999;
     await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
     expect(findKiloUserPepper).toHaveBeenCalledTimes(1);
 

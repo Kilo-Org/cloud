@@ -329,6 +329,7 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
+  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -1986,6 +1987,28 @@ describe('kv behavior', () => {
     await expect(listOldestKeys('', 1)).rejects.toThrow(TypeError);
     await expect(listOldestKeys('s', -1)).rejects.toThrow(RangeError);
     await expect(listOldestKeys('s', 1.5)).rejects.toThrow(RangeError);
+  });
+
+  it('listEntryValues pairs each key with its stored value oldest-first', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'older', 'a');
+      vi.setSystemTime(2000);
+      await setItem('s', 'newer-b', 'b');
+      await setItem('s', 'newer-a', 'a');
+      await setItem('other', 'elsewhere', 'c');
+
+      const entries = await listEntryValues('s');
+
+      expect(entries).toEqual([
+        { k: 'older', v: 'a', updatedAt: 1000 },
+        { k: 'newer-a', v: 'a', updatedAt: 2000 },
+        { k: 'newer-b', v: 'b', updatedAt: 2000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('listEntries uses the covering index without a temporary sort', async () => {

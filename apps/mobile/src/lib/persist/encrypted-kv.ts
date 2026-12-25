@@ -100,7 +100,10 @@ export type KVPair = {
   updatedAt: number;
 };
 
-/** One entry that carries its stored value, such as a blank-draft candidate. */
+/**
+ * One entry that carries its stored value, as returned by {@link listEntryValues}
+ * and {@link listBlankStringCandidates}.
+ */
 export type KVValuePair = {
   k: string;
   v: string;
@@ -1126,6 +1129,22 @@ export async function listBlankStringCandidates(
     .where(sql`${kv.scope} = ${scope} AND ${predicate} ${cursor}`)
     .orderBy(asc(kv.updatedAt), asc(kv.k))
     .limit(limit)
+    .all();
+}
+
+/**
+ * Lists one scope's entries with their values oldest-first (by `updated_at`,
+ * then key) — the full-scope hydration read, for callers that need every key
+ * and value.
+ */
+export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt), asc(kv.k))
     .all();
 }
 

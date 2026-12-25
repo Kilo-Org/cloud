@@ -11,11 +11,7 @@ import {
 const serializationFailure = () =>
   Object.assign(new Error('could not serialize access'), { code: '40001' });
 
-function fakeDb(
-  failures: number,
-  events: string[],
-  error: () => unknown = serializationFailure
-) {
+function fakeDb(failures: number, events: string[], error: () => unknown = serializationFailure) {
   let attempts = 0;
   const db = {
     transaction: async <T>(run: () => Promise<T>) => {

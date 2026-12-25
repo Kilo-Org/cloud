@@ -47,7 +47,7 @@ resource "cloudflare_d1_database" "pages_auth_enam" {
   name       = "pages-auth-enam"
 
   read_replication = {
-    mode = "disabled"
+    mode = "auto"
   }
 
   lifecycle {
@@ -65,7 +65,7 @@ resource "cloudflare_d1_database" "pages_usage_enam" {
   name       = "pages-usage-enam"
 
   read_replication = {
-    mode = "disabled"
+    mode = "auto"
   }
 
   lifecycle {

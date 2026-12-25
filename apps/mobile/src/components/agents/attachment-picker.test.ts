@@ -289,6 +289,23 @@ describe('agent attachment picker', () => {
       extra: { source: 'library', surface: 'agent-chat', hasSession: true },
     });
   });
+
+  it('attempts both launch record writes even when the first one rejects', async () => {
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('store write failed'));
+    const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
+      canceled: false,
+      assets: [{ uri: 'file:///cache/photo.jpg', width: 100, height: 100 }],
+    };
+    vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(result);
+
+    await pickWithSheetSelection(1);
+
+    expect(vi.mocked(SecureStore.setItemAsync).mock.calls.map(([key]) => key)).toEqual([
+      PICKER_LAUNCH_CONTEXT_KEY,
+      PICKER_RESTORE_RECORD_KEY,
+    ]);
+  });
 });
 
 describe('agent attachment picker (document MIME derivation)', () => {

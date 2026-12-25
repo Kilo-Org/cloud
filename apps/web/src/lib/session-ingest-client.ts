@@ -947,10 +947,14 @@ async function resolveSharedSessionMetadataFallback(
  * transcript cannot be read still resolves with its metadata and
  * `transcriptUnavailable: true`. Older workers ignore `include_metadata=1`
  * and answer with the raw snapshot, so the metadata is then read separately.
- * The token is intentionally never included in errors or Sentry context.
+ * `budgetMs` defaults to the full upstream budget; a caller sharing one budget
+ * across earlier work passes what is left so the whole call stays bounded by
+ * that single budget. The token is intentionally never included in errors or
+ * Sentry context.
  */
 export async function fetchSharedSessionWithMetadata(
-  shareToken: string
+  shareToken: string,
+  budgetMs: number = CONTROL_PLANE_UPSTREAM_BUDGET_MS
 ): Promise<SharedSessionWithMetadata | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
@@ -960,8 +964,7 @@ export async function fetchSharedSessionWithMetadata(
   // read it needs, so a rolling-deploy fallback never spends two full budgets
   // and trips the control-plane procedure deadline.
   const startedAt = Date.now();
-  const remainingBudgetMs = (): number =>
-    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt));
+  const remainingBudgetMs = (): number => Math.max(0, budgetMs - (Date.now() - startedAt));
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}?include_metadata=1`;
   const response = await fetchSessionIngest(url, { cache: 'no-store' }, remainingBudgetMs());
 
@@ -973,11 +976,7 @@ export async function fetchSharedSessionWithMetadata(
     if (response.status === 503) {
       let body: unknown;
       try {
-        body = await readJsonWithinBudget(
-          response,
-          remainingBudgetMs(),
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS
-        );
+        body = await readJsonWithinBudget(response, remainingBudgetMs(), budgetMs);
       } catch (error) {
         if (error instanceof ServiceFetchTimeoutError) throw error;
         body = undefined;
@@ -1012,11 +1011,7 @@ export async function fetchSharedSessionWithMetadata(
 
   let body: unknown;
   try {
-    body = await readJsonWithinBudget(
-      response,
-      remainingBudgetMs(),
-      CONTROL_PLANE_UPSTREAM_BUDGET_MS
-    );
+    body = await readJsonWithinBudget(response, remainingBudgetMs(), budgetMs);
   } catch (error) {
     // A stalled body must not hold the shared-session read past the one
     // upstream budget, so the timeout propagates as the retryable upstream
@@ -1271,16 +1266,23 @@ function sameSharedSessionMetadata(a: SharedSessionMetadata, b: SharedSessionMet
  */
 async function validateCachedSharedSession(
   shareToken: string,
-  cached: SharedSessionCacheEntry
+  cached: SharedSessionCacheEntry,
+  budgetMs: number
 ): Promise<'live' | 'gone' | 'stale'> {
   try {
-    const metadata = await fetchSharedSessionMetadata(shareToken);
+    const metadata = await fetchSharedSessionMetadata(shareToken, budgetMs);
     if (metadata === null) {
       invalidateSharedSessionCache(shareToken);
       return 'gone';
     }
     return sameSharedSessionMetadata(metadata, cached.metadata) ? 'live' : 'stale';
-  } catch {
+  } catch (error) {
+    // A metadata lookup that exhausted the shared upstream budget must surface
+    // as the retryable timeout instead of starting a fresh full read with a
+    // second budget and holding the procedure past the client deadline.
+    if (error instanceof ServiceFetchTimeoutError) {
+      throw error;
+    }
     // An unvalidated cache entry must never be served: fall through to the
     // full read so the caller sees its normal failure path.
     return 'stale';
@@ -1317,9 +1319,14 @@ export async function fetchSharedSession(
   shareToken: string,
   options?: SharedSessionPageOptions
 ): Promise<SharedSessionRead | null> {
+  // One upstream budget covers cache revalidation and any full read it falls
+  // through to, so a cache hit never spends two budgets before its timeout.
+  const startedAt = Date.now();
+  const remainingBudgetMs = (): number =>
+    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt));
   const cached = readSharedSessionCache(shareToken);
   if (cached) {
-    const validation = await validateCachedSharedSession(shareToken, cached);
+    const validation = await validateCachedSharedSession(shareToken, cached, remainingBudgetMs());
     if (validation === 'gone') {
       return null;
     }
@@ -1341,7 +1348,7 @@ export async function fetchSharedSession(
   };
   sharedSessionLoads.add(fence);
   try {
-    const shared = await fetchSharedSessionWithMetadata(shareToken);
+    const shared = await fetchSharedSessionWithMetadata(shareToken, remainingBudgetMs());
     if (!shared) {
       return null;
     }

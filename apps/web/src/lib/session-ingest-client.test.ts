@@ -1579,6 +1579,112 @@ describe('fetchSharedSession', () => {
     expect(urls[1]).toMatch(/\/metadata$/);
     expect(urls[2]).not.toMatch(/\/metadata$/);
   });
+
+  it('bounds a stalled cached-share revalidation by the one upstream budget', async () => {
+    jest.useFakeTimers();
+    try {
+      const urls: string[] = [];
+      mockFetch.mockImplementation((input: unknown) => {
+        const url = String(input);
+        urls.push(url);
+        if (urls.length === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve({
+                metadata,
+                snapshot: { info: {}, messages: [makeMessage('msg_1', 1)] },
+              }),
+          });
+        }
+        return new Promise<Response>(() => {});
+      });
+
+      await fetchSharedSession('share.budget.token', { limit: 50 });
+      expect(urls).toHaveLength(1);
+
+      const outcome = fetchSharedSession('share.budget.token', { limit: 50 }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(await outcome).toBeInstanceOf(ServiceFetchTimeoutError);
+      // The stalled revalidation propagates its timeout instead of falling
+      // through to a fresh full read that would spend a second budget.
+      expect(urls).toHaveLength(2);
+      expect(urls[1]).toMatch(/\/metadata$/);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shares one upstream budget between a stale cache revalidation and the full read', async () => {
+    jest.useFakeTimers();
+    try {
+      const urls: string[] = [];
+      mockFetch.mockImplementation((input: unknown) => {
+        const url = String(input);
+        urls.push(url);
+        if (urls.length === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve({
+                metadata,
+                snapshot: { info: {}, messages: [makeMessage('msg_1', 1)] },
+              }),
+          });
+        }
+        if (urls.length === 2) {
+          return new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                json: () => Promise.resolve({ ...metadata, title: 'Renamed' }),
+              });
+            }, 5_000);
+          });
+        }
+        return new Promise<Response>(() => {});
+      });
+
+      await fetchSharedSession('share.shared-budget.token', { limit: 50 });
+
+      const outcome = fetchSharedSession('share.shared-budget.token', { limit: 50 }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+
+      await jest.advanceTimersByTimeAsync(5_000);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(urls).toHaveLength(3);
+      expect(urls[1]).toMatch(/\/metadata$/);
+      expect(urls[2]).not.toMatch(/\/metadata$/);
+
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 5_000 - 1);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(await outcome).toBeInstanceOf(ServiceFetchTimeoutError);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('fetchSessionMessages', () => {

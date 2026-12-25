@@ -32,8 +32,8 @@ export type TodoTrpcQueries = {
       list: TodoPathFilter & TodoQueryKey<TodoListQueryInput>;
     };
     items: {
-      list: TodoQueryKey<{ listId: string }>;
-      get: TodoQueryKey<{ id: string }>;
+      list: TodoQueryKey<{ listId: string }> & TodoPathFilter;
+      get: TodoQueryKey<{ id: string }> & TodoPathFilter;
       upNext: TodoPathFilter;
       forSession: TodoPathFilter & TodoQueryKey<{ sessionId: string }>;
       candidatesForSession: TodoPathFilter;
@@ -63,6 +63,7 @@ export type TodoInvalidationTarget =
       itemId: string;
       doneChanged: boolean;
       titleChanged: boolean;
+      notesChanged: boolean;
     }
   | { kind: 'items.move'; listId: string; itemId: string }
   | { kind: 'items.delete'; listId: string; itemId: string; sessionIds: readonly string[] }
@@ -164,8 +165,10 @@ export async function invalidateTodoQueries(
       if (target.titleChanged) {
         add(items.forSession.pathFilter());
       }
-      if (target.doneChanged || target.titleChanged) {
+      if (target.doneChanged || target.titleChanged || target.notesChanged) {
         addUpNext();
+      }
+      if (target.doneChanged || target.titleChanged) {
         addCandidates();
       }
       break;
@@ -197,7 +200,14 @@ export async function invalidateTodoQueries(
       }
       addItem(target.itemId);
       addSession(target.sessionId);
-      if (previous && previous.id !== target.itemId) {
+      addUpNext();
+      if (previous === undefined) {
+        // The session's previous link was never cached (linking from the
+        // to-do detail reads sessions from the stored session list), so the
+        // move can leave any cached to-do list or detail stale.
+        add(items.list.pathFilter());
+        add(items.get.pathFilter());
+      } else if (previous && previous.id !== target.itemId) {
         addList(previous.listId);
         addItem(previous.id);
       }
@@ -209,6 +219,7 @@ export async function invalidateTodoQueries(
       }
       addItem(target.itemId);
       addSession(target.sessionId);
+      addUpNext();
       break;
     }
     default: {
@@ -286,7 +297,10 @@ function useOptimisticArray<TRow>(queryKey: readonly unknown[]) {
     apply: (rows: TRow[], input: TInput) => TRow[],
     /** The mutation's failure surface; the shared toast unless a form shows it inline. */
     reportFailure: MutationFailureReporter,
-    invalidationTarget: (input: TInput) => TodoInvalidationTarget
+    invalidationTarget: (
+      input: TInput,
+      previous: readonly TRow[] | undefined
+    ) => TodoInvalidationTarget
   ) {
     const write = async (input: TInput, epoch: number) => {
       const isCurrent = () => isCurrentAuthEpoch(epoch) && !isSignOutActive();
@@ -327,12 +341,16 @@ function useOptimisticArray<TRow>(queryKey: readonly unknown[]) {
         _data: unknown,
         _error: unknown,
         input: TInput,
-        context: MutationAuthContext | undefined
+        context: (MutationAuthContext & { previous?: TRow[] }) | undefined
       ) => {
         if (!isMutationSessionCurrent(context?.epoch)) {
           return;
         }
-        await invalidateTodoQueries(queryClient, trpc, invalidationTarget(input));
+        await invalidateTodoQueries(
+          queryClient,
+          trpc,
+          invalidationTarget(input, context?.previous)
+        );
       },
     };
   };
@@ -417,14 +435,22 @@ export function useTodoListMutations(
             return { ...list, ...patch, archivedAt };
           }),
         reportFailure,
-        input => ({
-          kind: 'lists.update',
-          organizationId,
-          nameChanged: input.name !== undefined,
-          archivedChanged: input.archived !== undefined,
-          emojiChanged: input.emoji !== undefined,
-          gitUrlChanged: input.gitUrl !== undefined,
-        })
+        (input, previous) => {
+          const existing = previous?.find(list => list.id === input.id);
+          return {
+            kind: 'lists.update',
+            organizationId,
+            nameChanged:
+              input.name !== undefined && (existing === undefined || input.name !== existing.name),
+            archivedChanged: input.archived !== undefined,
+            emojiChanged:
+              input.emoji !== undefined &&
+              (existing === undefined || input.emoji !== existing.emoji),
+            gitUrlChanged:
+              input.gitUrl !== undefined &&
+              (existing === undefined || input.gitUrl !== existing.gitUrl),
+          };
+        }
       )
     )
   );
@@ -553,6 +579,7 @@ export function useTodoItemMutations(listId: string) {
       itemId: input.id,
       doneChanged: input.done !== undefined,
       titleChanged: input.title !== undefined,
+      notesChanged: input.notes !== undefined,
     })
   );
   const update = useMutation(

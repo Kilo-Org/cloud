@@ -5,7 +5,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
-import { type TodoItem, type TodoLinkedSession } from '@/lib/todos/todo-types';
+import { type TodoItem, type TodoLinkedSession, type TodoList } from '@/lib/todos/todo-types';
 
 import { useTodoItemMutations, useTodoListMutations } from './use-todos';
 
@@ -133,6 +133,26 @@ const candidatesKey = (sessionId: string) => [
   { sessionId },
 ];
 
+function list(id: string, overrides: Partial<TodoList> = {}): TodoList {
+  return {
+    id,
+    organizationId: 'org-1',
+    name: id,
+    emoji: null,
+    gitUrl: null,
+    mode: null,
+    model: null,
+    variant: null,
+    position: '',
+    archivedAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    openCount: 0,
+    totalCount: 0,
+    ...overrides,
+  };
+}
+
 function todo(id: string, listId = 'list-1', sessionIds: readonly string[] = []): TodoItem {
   return {
     id,
@@ -259,6 +279,52 @@ describe('todo list mutation invalidation scopes', () => {
     }
   );
 
+  it('scopes a settings-style list update to the lists when only defaults change', async () => {
+    seedQueries();
+    client.setQueryData(listsKey('org-1'), [
+      list('list-1', { name: 'Saved name', emoji: 'x', gitUrl: 'kilo-org/cloud' }),
+    ]);
+    const { update } = useTodoListMutations('org-1');
+
+    await settle(update, {
+      id: 'list-1',
+      name: 'Saved name',
+      emoji: 'x',
+      gitUrl: 'kilo-org/cloud',
+      mode: 'code',
+      model: 'model-1',
+      variant: null,
+    });
+
+    expect(isInvalidated(listsKey('org-1'))).toBe(true);
+    expect(isInvalidated(listsKey('org-2'))).toBe(false);
+    expect(isInvalidated(sessionKey('session-1'))).toBe(false);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(false);
+    expect(isInvalidated(candidatesKey('session-1'))).toBe(false);
+    expect(isInvalidated(itemsKey('list-1'))).toBe(false);
+  });
+
+  it('refreshes candidates when gitUrl differs from the cached list', async () => {
+    seedQueries();
+    client.setQueryData(listsKey('org-1'), [list('list-1', { name: 'Saved name' })]);
+    const { update } = useTodoListMutations('org-1');
+
+    await settle(update, {
+      id: 'list-1',
+      name: 'Saved name',
+      emoji: null,
+      gitUrl: 'kilo-org/cloud',
+      mode: null,
+      model: null,
+      variant: null,
+    });
+
+    expect(isInvalidated(listsKey('org-1'))).toBe(true);
+    expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(false);
+    expect(isInvalidated(sessionKey('session-1'))).toBe(false);
+  });
+
   it('refreshes up next for emoji changes without touching candidates or sessions', async () => {
     seedQueries();
     const { update } = useTodoListMutations('org-1');
@@ -328,7 +394,7 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(sessionKey('session-1'))).toBe(false);
   });
 
-  it('refreshes only the item and its list when items.update changes notes', async () => {
+  it('refreshes the item, its list, and up next when items.update changes notes', async () => {
     seedQueries();
     const { update } = useTodoItemMutations('list-1');
 
@@ -336,6 +402,8 @@ describe('todo item mutation invalidation scopes', () => {
 
     expect(isInvalidated(itemsKey('list-1'))).toBe(true);
     expect(isInvalidated(itemKey('item-1'))).toBe(true);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
+    expect(isInvalidated(candidatesKey('session-1'))).toBe(false);
     expect(isInvalidated(itemsKey('list-2'))).toBe(false);
     expect(isInvalidated(itemKey('item-2'))).toBe(false);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
@@ -376,6 +444,28 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(itemKey('item-2'))).toBe(false);
     expect(isInvalidated(sessionKey('session-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-2'))).toBe(false);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
+    expect(isInvalidated(listsKey('org-1'))).toBe(false);
+  });
+
+  it('refreshes cached item views when the previous link was never cached', async () => {
+    seedQueries();
+    // A session query that is observed before its first response has no data,
+    // so the previous link is unknown while the query itself is still cached.
+    client.removeQueries({ queryKey: sessionKey('session-1'), exact: true });
+    client.getQueryCache().build(client, { queryKey: sessionKey('session-1') });
+    const { linkSession } = useTodoItemMutations('list-1');
+
+    await settle(linkSession, { id: 'item-1', sessionId: 'session-1', origin: 'linked' });
+
+    expect(isInvalidated(itemsKey('list-1'))).toBe(true);
+    expect(isInvalidated(itemsKey('list-2'))).toBe(true);
+    expect(isInvalidated(itemsKey('list-old'))).toBe(true);
+    expect(isInvalidated(itemKey('item-1'))).toBe(true);
+    expect(isInvalidated(itemKey('item-2'))).toBe(true);
+    expect(isInvalidated(itemKey('item-old'))).toBe(true);
+    expect(isInvalidated(sessionKey('session-1'))).toBe(true);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
   });
 
@@ -391,6 +481,7 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(itemKey('item-2'))).toBe(false);
     expect(isInvalidated(sessionKey('session-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-2'))).toBe(false);
+    expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
   });
 

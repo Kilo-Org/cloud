@@ -78,7 +78,9 @@ function SessionTodoCandidatesSheet({
   const queryClient = useQueryClient();
   const bottomClearance = useDetailScreenBottomPadding();
   const candidates = useTodoCandidates(sessionId, visible);
-  const linkedListId = useRef<string | undefined>(undefined);
+  // Keyed by item so a second attempt cannot overwrite the list the first
+  // attempt needs when its response is lost.
+  const selectedListIds = useRef(new Map<string, string>());
   const linkSession = useMutation(
     trpc.todos.items.linkSession.mutationOptions({
       onError: error => {
@@ -88,7 +90,7 @@ function SessionTodoCandidatesSheet({
       onSettled: async (data, _error, input) => {
         await invalidateTodoQueries(queryClient, trpc, {
           kind: 'items.linkSession',
-          listId: data?.listId ?? linkedListId.current,
+          listId: data?.listId ?? selectedListIds.current.get(input.id),
           itemId: input.id,
           sessionId: input.sessionId,
         });
@@ -134,7 +136,7 @@ function SessionTodoCandidatesSheet({
             key={item.id}
             onPress={() => {
               onClose();
-              linkedListId.current = group.listId;
+              selectedListIds.current.set(item.id, group.listId);
               linkSession.mutate({ id: item.id, sessionId, origin: 'linked' });
             }}
             accessibilityRole="button"

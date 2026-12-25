@@ -111,8 +111,8 @@ import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
-  isLiveOrganization,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { isLiveOrganization } from '@kilocode/web-shared/lib/admin/support-access-resolver';
 import {
   assertOrganizationSso,
   personalUtsBearerSsoContext,

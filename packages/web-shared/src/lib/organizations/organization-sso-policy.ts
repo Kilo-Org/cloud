@@ -672,6 +672,17 @@ export async function assertOrganizationSso(
     });
   }
   if (!admitsSsoPolicy(policy, proof)) {
+    // A credential with no SSO proof carries no policy answer for an organization that does
+    // not exist (missing or soft-deleted): there is no live policy to enforce, and the
+    // membership and visibility checks that call this helper already refuse or hide such an
+    // organization. Required and misconfigured policies on a live organization still refuse.
+    if (
+      proof.kind === 'none' &&
+      policy.status === 'misconfigured' &&
+      policy.reason === 'organization_not_found'
+    ) {
+      return;
+    }
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',

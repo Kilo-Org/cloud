@@ -1016,7 +1016,7 @@ export function assertSignedOrganizationScope(
   assertSignedOrganizationTarget(ctx, organizationId);
 }
 
-export { assertOrganizationSso, isLiveOrganization };
+export { assertOrganizationSso };
 
 /**
  * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy
@@ -1041,6 +1041,16 @@ export async function assertOrganizationsSso(
   }
   for (const organizationId of canonicalIds) {
     const policy = policies.get(organizationId);
+    // Mirrors assertOrganizationSso: a credential with no SSO proof has no policy answer
+    // for a missing or soft-deleted organization, whose membership checks already refuse
+    // or hide it; a required or misconfigured policy on a live organization still refuses.
+    if (
+      proof.kind === 'none' &&
+      policy?.status === 'misconfigured' &&
+      policy.reason === 'organization_not_found'
+    ) {
+      continue;
+    }
     if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
       throw new TRPCError({
         code: 'FORBIDDEN',

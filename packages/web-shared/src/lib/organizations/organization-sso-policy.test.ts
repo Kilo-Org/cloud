@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
+import { assertOrganizationsSso } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   assertOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
@@ -252,6 +253,31 @@ describe('organization SSO policy', () => {
     ]) {
       await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
     }
+  });
+
+  test('leaves a missing organization to the membership checks for credentials with no SSO proof', async () => {
+    const missingOrganizationId = randomUUID();
+
+    for (const ctx of [{}, { userBearerFamily: 'uts' }, { credential: 'delegated_workload' }]) {
+      await expect(assertOrganizationSso(ctx, missingOrganizationId)).resolves.toBeUndefined();
+    }
+    // A credential that carries browser provenance keeps the refusal it had before: only a
+    // required or misconfigured policy on a live organization is decided here, and a missing
+    // organization still refuses a browser credential at this helper.
+    await expect(
+      assertOrganizationSso({ browserSso: {} }, missingOrganizationId)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('leaves a missing organization to the membership checks for batched credentials with no SSO proof', async () => {
+    const missingOrganizationId = randomUUID();
+
+    for (const ctx of [{}, { userBearerFamily: 'uts' }, { credential: 'delegated_workload' }]) {
+      await expect(assertOrganizationsSso(ctx, [missingOrganizationId])).resolves.toBeUndefined();
+    }
+    await expect(
+      assertOrganizationsSso({ browserSso: {} }, [missingOrganizationId])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   test("reads the claiming organization's WorkOS binding", async () => {

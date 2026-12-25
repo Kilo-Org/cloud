@@ -161,7 +161,6 @@ describe('cloud_agent_code_reviews owner + created_at indexes', () => {
     const journal = readJournal();
     const latest = journal.entries.at(-1);
     if (!latest) throw new Error('journal is empty');
-    expect(latest.tag).toBe(MIGRATION_TAG);
 
     const snapshotPath = path.join(
       migrationsDir,

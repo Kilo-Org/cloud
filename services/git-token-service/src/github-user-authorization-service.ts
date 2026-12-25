@@ -10,6 +10,7 @@ import {
   isExpiredProvidedToken,
   lockGitHubIdentity,
   lockGitHubGrant,
+  normalizeGitHubApiBaseUrl,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
 import { and, eq, exists, getTableColumns, isNull, lte, or } from 'drizzle-orm';
@@ -112,7 +113,6 @@ export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
-const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS = 60_000;
 const RepositoryAccessSchema = z.object({
@@ -305,9 +305,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       // empty override counts as unset — `.dev.vars.example` ships
       // `GITHUB_API_BASE_URL=`, and `??` would keep it, making the probe target
       // a relative URL.
-      const apiBaseUrl = (
-        this.env.GITHUB_API_BASE_URL?.trim() || DEFAULT_GITHUB_API_BASE_URL
-      ).replace(/\/+$/, '');
+      const apiBaseUrl = normalizeGitHubApiBaseUrl(this.env.GITHUB_API_BASE_URL);
       const pushPermissionCache = this.repoPushPermissionCache();
       const pushPermissionCacheKey = JSON.stringify([
         apiBaseUrl,

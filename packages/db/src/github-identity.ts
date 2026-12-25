@@ -34,15 +34,21 @@ function stripTrailingSlashes(url: string): string {
   return url.slice(0, end);
 }
 
+export function normalizeGitHubApiBaseUrl(apiBaseUrl?: string | null): string {
+  const trimmed = apiBaseUrl?.trim() ?? '';
+  const normalized = stripTrailingSlashes(trimmed);
+  return normalized || GITHUB_API_BASE_URL;
+}
+
 export function buildGitHubOAuthAccessTokenUrl(baseUrl: string = GITHUB_OAUTH_BASE_URL): string {
   return `${stripTrailingSlashes(baseUrl)}/login/oauth/access_token`;
 }
 
 export function buildGitHubAppGrantRevocationUrl(
   clientId: string,
-  apiBaseUrl: string = GITHUB_API_BASE_URL
+  apiBaseUrl: string | null = GITHUB_API_BASE_URL
 ): string {
-  return `${stripTrailingSlashes(apiBaseUrl)}/applications/${encodeURIComponent(clientId)}/grant`;
+  return `${normalizeGitHubApiBaseUrl(apiBaseUrl)}/applications/${encodeURIComponent(clientId)}/grant`;
 }
 
 /**

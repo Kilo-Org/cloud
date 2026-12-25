@@ -840,7 +840,7 @@ export class GitHubAppCredentialLifecycle {
     const { clientId, clientSecret } = credentials ?? (await this.requireGitHubAppCredentials());
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
     const response = await fetch(
-      buildGitHubAppGrantRevocationUrl(clientId, this.env.GITHUB_API_BASE_URL?.trim() || undefined),
+      buildGitHubAppGrantRevocationUrl(clientId, this.env.GITHUB_API_BASE_URL),
       {
         method: 'DELETE',
         headers: {

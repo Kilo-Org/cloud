@@ -6,6 +6,7 @@ import {
   GITHUB_OAUTH_BASE_URL,
   GitHubOAuthAccessTokenResponseSchema,
   GitHubUserTokenResponseSchema,
+  normalizeGitHubApiBaseUrl,
 } from './github-identity';
 
 const validTokenResponse = {
@@ -38,6 +39,25 @@ describe('GitHub OAuth endpoint builders', () => {
     expect(
       buildGitHubAppGrantRevocationUrl('client/id with spaces', 'https://github.example.test///')
     ).toBe('https://github.example.test/applications/client%2Fid%20with%20spaces/grant');
+  });
+
+  it.each([undefined, null, '', '   ', '/', '///', '  ///  '])(
+    'normalizes %p to the default GitHub API base URL',
+    apiBaseUrl => {
+      expect(normalizeGitHubApiBaseUrl(apiBaseUrl)).toBe('https://api.github.com');
+    }
+  );
+
+  it('trims whitespace and strips trailing slashes from a configured API base URL', () => {
+    expect(normalizeGitHubApiBaseUrl('  https://github.example.test/api///  ')).toBe(
+      'https://github.example.test/api'
+    );
+  });
+
+  it('falls back to api.github.com when revocation receives an empty API base URL', () => {
+    expect(buildGitHubAppGrantRevocationUrl('synthetic-client', '')).toBe(
+      'https://api.github.com/applications/synthetic-client/grant'
+    );
   });
 });
 

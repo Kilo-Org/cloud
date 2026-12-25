@@ -10,6 +10,7 @@ import {
   type GitHubTaskGrant,
   type GitHubTaskScope,
 } from '@kilocode/worker-utils/github-task-grant';
+import { normalizeGitHubApiBaseUrl } from '@kilocode/db/github-identity';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { SessionRepositoryPermissions } from './github-token-service.js';
@@ -67,7 +68,7 @@ export class GitHubTaskResources {
      */
     private readonly githubFetch: GitHubEgressFetch | null = null
   ) {
-    this.root = (env.GITHUB_API_BASE_URL?.trim() || 'https://api.github.com').replace(/\/+$/, '');
+    this.root = normalizeGitHubApiBaseUrl(env.GITHUB_API_BASE_URL);
   }
 
   private async readJson(response: Response): Promise<unknown> {

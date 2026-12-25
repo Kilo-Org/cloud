@@ -164,7 +164,7 @@ function queryOptionsFor(fixture: QueryOptions['fixture']): QueryOptions {
 }
 
 function renderDetail(initialPaymentProvider?: KiloPassPaymentProvider) {
-  renderToStaticMarkup(
+  return renderToStaticMarkup(
     initialPaymentProvider === undefined
       ? createElement(KiloPassDetail)
       : createElement(KiloPassDetail, { initialPaymentProvider })
@@ -226,5 +226,24 @@ describe('KiloPassDetail', () => {
 
     expect(mockQueryOptions.some(options => options.fixture === 'scheduled')).toBe(false);
     expect(queryOptionsFor('billing').enabled).toBe(false);
+  });
+
+  it('shows the endedAt date for an ended subscription instead of the empty next billing date', () => {
+    mockStateQuery = {
+      data: {
+        subscription: subscriptionFixture({
+          status: 'canceled',
+          nextBillingAt: null,
+          endedAt: '2026-11-08',
+        }),
+        isEligibleForFirstMonthPromo: false,
+      },
+      isLoading: false,
+    };
+
+    const html = renderDetail();
+
+    expect(html).toContain('Ended');
+    expect(html).toContain('Nov 8, 2026');
   });
 });

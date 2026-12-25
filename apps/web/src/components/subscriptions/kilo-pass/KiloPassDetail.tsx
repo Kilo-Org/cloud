@@ -129,11 +129,13 @@ export function KiloPassDetail({
 
   const nextBillingDateLabel = formatIsoDateString_UsaDateOnlyFormat(subscription.nextBillingAt);
   const resumesAtLabel = formatIsoDateString_UsaDateOnlyFormat(subscription.resumesAt);
+  const endedAtLabel = formatIsoDateString_UsaDateOnlyFormat(subscription.endedAt);
   const subscriptionDisplay = getKiloPassSubscriptionDisplayModel({
     status: subscription.status,
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
     nextBillingLabel: nextBillingDateLabel,
     resumesAtLabel,
+    endedAtLabel,
   });
   const providerManagementModel =
     providerManagement ?? getKiloPassProviderManagementModel(subscription.paymentProvider);

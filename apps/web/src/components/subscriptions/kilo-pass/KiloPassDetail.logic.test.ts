@@ -64,6 +64,7 @@ describe('KiloPassDetail.logic', () => {
       cancelAtPeriodEnd: true,
       nextBillingLabel: 'May 10, 2026',
       resumesAtLabel: '—',
+      endedAtLabel: '—',
     });
 
     expect(model).toEqual({
@@ -87,6 +88,7 @@ describe('KiloPassDetail.logic', () => {
       cancelAtPeriodEnd: true,
       nextBillingLabel: 'May 10, 2026',
       resumesAtLabel: 'Jun 10, 2026',
+      endedAtLabel: '—',
     });
 
     expect(model).toEqual({
@@ -110,6 +112,7 @@ describe('KiloPassDetail.logic', () => {
       cancelAtPeriodEnd: false,
       nextBillingLabel: 'May 10, 2026',
       resumesAtLabel: 'Jun 10, 2026',
+      endedAtLabel: '—',
     });
 
     expect(model).toEqual({
@@ -132,6 +135,7 @@ describe('KiloPassDetail.logic', () => {
       cancelAtPeriodEnd: false,
       nextBillingLabel: 'May 10, 2026',
       resumesAtLabel: '—',
+      endedAtLabel: '—',
     });
 
     expect(model).toEqual({
@@ -154,6 +158,7 @@ describe('KiloPassDetail.logic', () => {
       cancelAtPeriodEnd: false,
       nextBillingLabel: 'May 10, 2026',
       resumesAtLabel: '—',
+      endedAtLabel: '—',
     });
 
     expect(model).toEqual({
@@ -173,21 +178,42 @@ describe('KiloPassDetail.logic', () => {
       const model = getKiloPassSubscriptionDisplayModel({
         status,
         cancelAtPeriodEnd: true,
-        nextBillingLabel: 'May 10, 2026',
+        nextBillingLabel: '—',
         resumesAtLabel: '—',
+        endedAtLabel: 'Nov 8, 2026',
       });
 
       expect(model).toEqual({
         status: 'ended',
         detailDateLabel: 'Ended',
-        detailDateValue: 'May 10, 2026',
+        detailDateValue: 'Nov 8, 2026',
         cardDateLabel: 'Ended',
-        cardDateValue: 'May 10, 2026',
+        cardDateValue: 'Nov 8, 2026',
         cardNotice: 'Subscription ended.',
         detailAlert: null,
       });
     }
   );
+
+  test('renders an ended subscription without a stored end date as unavailable', () => {
+    const model = getKiloPassSubscriptionDisplayModel({
+      status: 'canceled',
+      cancelAtPeriodEnd: false,
+      nextBillingLabel: '—',
+      resumesAtLabel: '—',
+      endedAtLabel: '—',
+    });
+
+    expect(model).toEqual({
+      status: 'ended',
+      detailDateLabel: 'Ended',
+      detailDateValue: '—',
+      cardDateLabel: 'Ended',
+      cardDateValue: '—',
+      cardNotice: 'Subscription ended.',
+      detailAlert: null,
+    });
+  });
 
   test.each([
     [
@@ -206,6 +232,7 @@ describe('KiloPassDetail.logic', () => {
       cancelAtPeriodEnd: false,
       nextBillingLabel: 'May 10, 2026',
       resumesAtLabel: '—',
+      endedAtLabel: '—',
     });
 
     expect(model).toEqual({

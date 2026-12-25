@@ -84,6 +84,7 @@ export function KiloPassGroup({
           isKiloPassTerminal(subscription.status) ? 'Subscription ended' : '—'
         ),
         resumesAtLabel: formatDateLabel(subscription.resumesAt),
+        endedAtLabel: formatDateLabel(subscription.endedAt),
       })
     : null;
   const providerManagement = subscription

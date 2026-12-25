@@ -36,6 +36,7 @@ export function getKiloPassSubscriptionDisplayModel(params: {
   cancelAtPeriodEnd: boolean;
   nextBillingLabel: string;
   resumesAtLabel: string;
+  endedAtLabel?: string;
 }): KiloPassSubscriptionDisplayModel {
   const kind = classifyKiloPassSubscriptionStatus(params);
 
@@ -98,16 +99,18 @@ export function getKiloPassSubscriptionDisplayModel(params: {
       };
     }
 
-    case 'ended':
+    case 'ended': {
+      const endedAtLabel = params.endedAtLabel ?? '—';
       return {
         status: 'ended',
         detailDateLabel: 'Ended',
-        detailDateValue: params.nextBillingLabel,
+        detailDateValue: endedAtLabel,
         cardDateLabel: 'Ended',
-        cardDateValue: params.nextBillingLabel,
+        cardDateValue: endedAtLabel,
         cardNotice: 'Subscription ended.',
         detailAlert: null,
       };
+    }
 
     case 'active':
     case 'trialing':

@@ -76,6 +76,7 @@ vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/utils', () => ({
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
+  parseTimestamp: (value: string) => new Date(value),
 }));
 
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));

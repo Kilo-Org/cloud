@@ -55,6 +55,7 @@ import {
 } from '@/lib/glanceable/action-notice';
 import { getWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { parseTimestamp } from '@/lib/utils';
 
 import { getActiveAgentsLiveActivity, OPEN_AGENTS_URL } from './active-agents-live-activity';
 import {
@@ -553,7 +554,7 @@ function snapshotOwnsSurface(snapshot: GlanceableAgentsSnapshot | null, now: num
   if (snapshot === null || isTerminalGlanceableStatus(snapshot.status)) {
     return false;
   }
-  return snapshot.status !== 'expired' && now < Date.parse(snapshot.expiresAt);
+  return snapshot.status !== 'expired' && now < parseTimestamp(snapshot.expiresAt).getTime();
 }
 
 /**

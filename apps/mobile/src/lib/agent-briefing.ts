@@ -26,6 +26,7 @@ import { useRouteFocused } from '@/lib/navigation/route-focus';
 import { readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { useTRPC } from '@/lib/trpc';
+import { parseTimestamp } from '@/lib/utils';
 
 export type BriefingReport = inferRouterOutputs<MobileRouter>['agentBriefing']['get'];
 export type BriefingPreferences = inferRouterOutputs<MobileRouter>['agentBriefing']['preferences'];
@@ -134,7 +135,7 @@ export function useBriefingDismissals() {
           reportId: report.id,
           organizationId: report.context.organizationId,
           expiresAt: new Date(
-            Date.parse(report.morningEndAt) + 30 * 24 * 60 * 60 * 1000
+            parseTimestamp(report.morningEndAt).getTime() + 30 * 24 * 60 * 60 * 1000
           ).toISOString(),
           synced: false,
         },

@@ -4,6 +4,7 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { parseLocalizedNumber } from '@/lib/format';
 import { numberFormat } from '@/lib/intl-cache';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { parseTimestamp } from '@/lib/utils';
 
 type BriefingMembership = Pick<
   inferRouterOutputs<MobileRouter>['organizations']['list'][number],
@@ -33,7 +34,7 @@ export function visibleHomeBriefing(
     report =>
       report.context.organizationId === organizationId &&
       isBriefingVisible(report, now) &&
-      Date.parse(report.morningEndAt) > now &&
+      parseTimestamp(report.morningEndAt).getTime() > now &&
       !dismissedReportIds.includes(report.id)
   );
 }

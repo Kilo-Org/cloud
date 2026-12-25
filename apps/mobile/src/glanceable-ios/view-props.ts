@@ -34,6 +34,7 @@ import {
   type GlanceableActionFeedback,
   type GlanceableSurfaceExtras,
 } from '@/lib/glanceable/surface-extras';
+import { parseTimestamp } from '@/lib/utils';
 
 /** One translated count line. `kind` picks the glyph and the color. */
 type GlanceableCount = { label: string; kind: GlanceableStatusKind; count: number };
@@ -342,8 +343,8 @@ export function staleTimelineFrame(
   if (snapshot.status !== 'happy') {
     return [];
   }
-  const staleAt = Date.parse(snapshot.updatedAt) + GLANCEABLE_STALE_MS;
-  return staleAt >= Date.parse(snapshot.expiresAt)
+  const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
+  return staleAt >= parseTimestamp(snapshot.expiresAt).getTime()
     ? []
     : [{ date: new Date(staleAt), props: buildStaleWidgetProps(snapshot, translate) }];
 }
@@ -368,7 +369,7 @@ export function buildExpiredWidgetProps(
       {},
       translate,
       { snapshot, details: emptyHomeWidgetDetails() },
-      Date.parse(snapshot.expiresAt)
+      parseTimestamp(snapshot.expiresAt).getTime()
     )
   );
 }
@@ -393,10 +394,10 @@ function frameStatus(
   snapshot: GlanceableAgentsSnapshot,
   time: number
 ): GlanceableAgentsSnapshot['status'] {
-  if (time >= Date.parse(snapshot.expiresAt)) {
+  if (time >= parseTimestamp(snapshot.expiresAt).getTime()) {
     return 'expired';
   }
-  if (time >= Date.parse(snapshot.updatedAt) + GLANCEABLE_STALE_MS) {
+  if (time >= parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS) {
     return 'stale';
   }
   return snapshot.status;
@@ -426,7 +427,7 @@ export function widgetTimelineFrames(
   const boundaries = [
     ...staleTimelineFrame(snapshot, translate).map(entry => entry.date.getTime()),
     ...buildHomeWidgetPresentationTimeline(data, now).map(entry => entry.at),
-    Date.parse(snapshot.expiresAt),
+    parseTimestamp(snapshot.expiresAt).getTime(),
   ];
   const later = [...new Set(boundaries)]
     .filter(time => Number.isFinite(time) && time > now)
@@ -442,7 +443,7 @@ export function widgetTimelineFrames(
           data,
           time
         ),
-        ...(time >= Date.parse(snapshot.expiresAt)
+        ...(time >= parseTimestamp(snapshot.expiresAt).getTime()
           ? { countLines: [], primaryCount: 0, primaryKind: null, primaryLabel: null }
           : {}),
         home: buildHomeWidgetPresentation(data, time),

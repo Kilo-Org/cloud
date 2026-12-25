@@ -107,6 +107,7 @@ export function parseRetryAfterMs(
   if (/^\d+$/u.test(trimmed)) {
     return Number(trimmed) * 1000;
   }
+  // eslint-disable-next-line no-date-parse/no-date-parse -- RFC 7231 HTTP-date Retry-After values are not backend timestamps, and parseTimestamp's space-to-T normalization targets backend forms.
   const parsed = Date.parse(trimmed);
   if (Number.isNaN(parsed)) {
     return undefined;

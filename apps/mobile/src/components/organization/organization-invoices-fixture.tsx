@@ -9,6 +9,7 @@ import { OrganizationInvoicesScreen } from '@/components/organization/invoices-s
 import { Text } from '@/components/ui/text';
 import { useOrganization } from '@/lib/organization-context';
 import { TRPCProvider } from '@/lib/trpc';
+import { parseTimestamp } from '@/lib/utils';
 
 // In a development build, open dev/organization-invoices-fixture/<state> through
 // the app's native link scheme, where <state> is `listed`, `empty` or `error`.
@@ -60,7 +61,7 @@ const INVOICES: InvoicesPage['entries'] = [
     status: 'open',
     amount_due: 4900,
     currency: 'usd',
-    created: Date.parse('2026-06-01T12:00:00Z') / 1000,
+    created: parseTimestamp('2026-06-01T12:00:00Z').getTime() / 1000,
     hosted_invoice_url: 'https://billing.example.com/in_fixture_open',
     invoice_pdf: null,
     invoice_type: 'seats',
@@ -72,7 +73,7 @@ const INVOICES: InvoicesPage['entries'] = [
     status: 'paid',
     amount_due: 4900,
     currency: 'usd',
-    created: Date.parse('2026-05-01T12:00:00Z') / 1000,
+    created: parseTimestamp('2026-05-01T12:00:00Z').getTime() / 1000,
     hosted_invoice_url: 'https://billing.example.com/in_fixture_paid',
     invoice_pdf: 'https://billing.example.com/in_fixture_paid.pdf',
     invoice_type: 'seats',
@@ -84,7 +85,7 @@ const INVOICES: InvoicesPage['entries'] = [
     status: 'void',
     amount_due: 1900,
     currency: 'usd',
-    created: Date.parse('2026-04-01T12:00:00Z') / 1000,
+    created: parseTimestamp('2026-04-01T12:00:00Z').getTime() / 1000,
     hosted_invoice_url: null,
     invoice_pdf: null,
     invoice_type: 'topup',

@@ -4,6 +4,7 @@ import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
+import { parseTimestamp } from '@/lib/utils';
 
 export const BRIEFING_DISMISSALS_KEY = 'agent-briefing-dismissals';
 const dismissalsSchema = z.array(
@@ -47,5 +48,5 @@ export async function readBriefingDismissals(
     await encryptedKv.removeItem(scope, BRIEFING_DISMISSALS_KEY);
     return [];
   }
-  return parsed.data.filter(item => Date.parse(item.expiresAt) > Date.now());
+  return parsed.data.filter(item => parseTimestamp(item.expiresAt).getTime() > Date.now());
 }

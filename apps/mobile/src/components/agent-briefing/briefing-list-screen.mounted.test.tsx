@@ -30,7 +30,12 @@ vi.mock('react-native', () => ({
   useColorScheme: () => 'light',
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: requests.push }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+  // `@/lib/agent-briefing-state` reaches `@/lib/utils`, whose i18n import
+  // registers this plugin at module load. The mock must keep the export.
+  initReactI18next: { type: '3rdParty', init: () => undefined },
+}));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/empty-state', () => ({
   StateAction: ({ label, onPress }: { label: string; onPress: () => void }) =>

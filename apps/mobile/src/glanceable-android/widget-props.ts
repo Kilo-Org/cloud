@@ -23,6 +23,7 @@ import {
   resolveGlanceableStatus,
 } from '@/lib/glanceable/presentation';
 import { getSurfaceExtras, type GlanceableActionFeedback } from '@/lib/glanceable/surface-extras';
+import { parseTimestamp } from '@/lib/utils';
 
 import {
   type AndroidWidgetCount,
@@ -127,7 +128,7 @@ export function buildCurrentWidgetProps(
   formatClock: GlanceableClockFormat,
   homeData?: HomeWidgetData
 ): AndroidWidgetProps {
-  const expiresAt = Date.parse(snapshot.expiresAt);
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
   let activitySnapshot = snapshot;
   if (snapshot.status === 'happy' || snapshot.status === 'stale') {
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
@@ -143,7 +144,7 @@ export function buildCurrentWidgetProps(
       };
     } else if (
       snapshot.status === 'happy' &&
-      Date.parse(snapshot.updatedAt) + GLANCEABLE_STALE_MS <= Date.now()
+      parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS <= Date.now()
     ) {
       activitySnapshot = { ...snapshot, status: 'stale' };
     }

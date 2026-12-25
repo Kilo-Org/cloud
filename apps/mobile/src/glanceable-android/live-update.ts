@@ -8,6 +8,7 @@ import { requireOptionalNativeModule } from 'expo';
 
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { launcherSessionUrl } from '@/lib/launcher-surfaces';
+import { parseTimestamp } from '@/lib/utils';
 
 /**
  * JS wrapper over the local `ActiveAgentsLiveUpdate` native module. The native
@@ -169,7 +170,7 @@ let lastWrittenWidgetSnapshot: GlanceableAgentsSnapshot | null = null;
 export function setWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   widgetSnapshotWriteEpoch += 1;
   lastWrittenWidgetSnapshot = snapshot;
-  const expiresAt = Date.parse(snapshot.expiresAt);
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
   const needsExpiry =
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
     isEligibleGlanceableWork(snapshot) &&

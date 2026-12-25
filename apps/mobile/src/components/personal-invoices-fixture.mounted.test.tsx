@@ -151,6 +151,7 @@ vi.mock('@/lib/utils', () => ({
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
   firstNonEmpty: (...args: (string | null | undefined)[]) =>
     args.find(value => value != null && value !== '') ?? '',
+  parseTimestamp: (value: string) => new Date(value),
 }));
 
 beforeEach(() => {

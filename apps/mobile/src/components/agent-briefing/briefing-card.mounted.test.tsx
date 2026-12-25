@@ -50,6 +50,7 @@ vi.mock('@/lib/organization-context', () => ({
 }));
 vi.mock('@/lib/utils', () => ({
   cn: (...classes: (string | undefined)[]) => classes.filter(Boolean).join(' '),
+  parseTimestamp: (value: string) => new Date(value),
 }));
 
 type Scorecard = Parameters<typeof BriefingScorecard>[0]['report']['scorecard'];

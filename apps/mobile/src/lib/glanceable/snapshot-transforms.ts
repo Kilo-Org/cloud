@@ -6,6 +6,8 @@ import {
   NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { parseTimestamp } from '@/lib/utils';
+
 /**
  * Pure snapshot transforms shared by the publisher and the side effects that
  * reason about a previous snapshot (cleanup, view props). Kept out of
@@ -22,7 +24,8 @@ export function withStatus(
     if (isTerminalGlanceableStatus(snapshot.status)) {
       return snapshot;
     }
-    const expired = snapshot.status === 'expired' || now >= Date.parse(snapshot.expiresAt);
+    const expired =
+      snapshot.status === 'expired' || now >= parseTimestamp(snapshot.expiresAt).getTime();
     return {
       ...snapshot,
       revision: snapshot.revision + 1,

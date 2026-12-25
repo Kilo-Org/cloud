@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
+import { parseTimestamp } from '@/lib/utils';
 
 import {
   adoptGlanceableScopeKey,
@@ -112,7 +113,7 @@ function readStatusTime(statusUpdatedAt: string | null | undefined): number {
   if (statusUpdatedAt == null) {
     return Number.POSITIVE_INFINITY;
   }
-  const at = Date.parse(statusUpdatedAt);
+  const at = parseTimestamp(statusUpdatedAt).getTime();
   return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
 }
 

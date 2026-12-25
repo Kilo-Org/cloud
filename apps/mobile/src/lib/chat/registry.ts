@@ -48,13 +48,14 @@ import { countSessionUsage } from './chat-usage';
 import {
   ensureKiloMcp,
   forgetMcpEnabled,
+  kiloMcpToolNames,
   mcpChoiceFor,
   mcpEnabledFor,
   moveMcpEnabled,
   setMcpEnabled as persistMcpEnabled,
 } from './kilo-mcp';
 import { releaseNativeModelRound } from './native-round-slot';
-import { ensureRemoteMcp } from './remote-mcp';
+import { ensureRemoteMcp, remoteServerToolNames } from './remote-mcp';
 import { type ChatPlace } from './scope';
 import { questionSearches } from './web-search-budget';
 import {
@@ -342,6 +343,40 @@ async function discoverServers(place: ChatPlace, kiloEnabled: boolean): Promise<
     kiloEnabled && KILO_MCP_URL !== undefined ? ensureKiloMcp(place, 'automatic') : undefined,
     ensureRemoteMcp(place),
   ]);
+}
+
+/**
+ * Discovers the servers after a stored chat has already published its local
+ * history, so the open never waits on the network. When discovery finishes,
+ * finds server tools, and the chat is still live in this place, its tools are
+ * marked pending so the next question moves onto whatever was discovered.
+ */
+function discoverInBackground(place: ChatPlace, sessionId: string): void {
+  if (!targetSupportsTools(snapshotOf(sessionId).model)) {
+    return;
+  }
+  void (async () => {
+    let kiloEnabled = false;
+    try {
+      kiloEnabled = await mcpEnabledFor(sessionId);
+      await discoverServers(place, kiloEnabled);
+    } catch {
+      /* Discovery is best-effort: the chat stays usable on the tools it has. */
+      return;
+    }
+    const current = resolveSessionId(sessionId);
+    const live = chats.get(current);
+    if (live === undefined || live.closing || live.chatScope !== place.chatScope) {
+      return;
+    }
+    /* A discovery that found no server tools changes nothing about what the
+       next question can name, so it does not mark the chat for a move. */
+    const foundKilo = kiloEnabled && kiloMcpToolNames().length > 0;
+    if (!foundKilo && remoteServerToolNames().length === 0) {
+      return;
+    }
+    live.tools = pendingToolsChange();
+  })();
 }
 
 /**
@@ -725,9 +760,9 @@ async function openRecords(sessionId: string, turns: readonly Turn[]) {
 
 async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
   /* The row is what says whose chat this is. It is read on the same handle the
-     rest of the open reads, before the session, its servers or its history are
-     asked for anything: a chat this place did not record is settled as not
-     here, and nothing of it is opened. */
+     rest of the open reads, before the session or its history is asked for
+     anything: a chat this place did not record is settled as not here, and
+     nothing of it is opened. */
   if (scopeOfChat(await open(), sessionId) !== place.chatScope) {
     await settleUnavailable(sessionId);
     return;
@@ -737,12 +772,6 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
   if (storedModel !== null) {
     await migrateAsked(sessionId, storedModel);
   }
-  /* An open, so the four-second bound: a server that is slow or down leaves the
-     chat opening on the base tools rather than holding it here. The stored
-     names are what the session was opened with, and a continued session may
-     not change them. Discovering the servers first is what makes them resolve
-     again after a restart. */
-  await discoverServers(place, await mcpEnabledFor(sessionId));
   const opened = await openOrMissing(runtime, continueSession(sessionId));
   if (!opened.opened) {
     /* The stored names no longer resolve: the server's tool list moved on, or
@@ -774,6 +803,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       failureKey: asked?.failureKey ?? null,
       record: recordOfChat(database, current),
     });
+    discoverInBackground(place, current);
     return;
   }
   const { handle, scope } = opened;
@@ -810,6 +840,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       askedEffort: asked?.effort ?? null,
       failureKey: asked?.failureKey ?? null,
     });
+    discoverInBackground(place, sessionId);
   } catch (error) {
     /* Reading the history or the pending question failed after the session
        opened. The screen settles idle with the reason, so entering the chat

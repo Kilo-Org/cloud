@@ -1063,6 +1063,45 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     expect(clonedWith).toBeUndefined();
     expect(snapshotOf(opened).sessionId).toBe('s1');
   });
+
+  it('opens a stored chat on its local history while discovery is pending, then adopts discovered tools', async () => {
+    await releaseChat(opened);
+    storedChat('stored', place);
+    storedTools = [...BASE, ...SETTINGS];
+    mcp.tools.push(discovered);
+    const discovery = Promise.withResolvers<undefined>();
+    mcp.ensure.mockImplementationOnce(async () => {
+      await discovery.promise;
+      return { status: 'ready' as const, tools: mcp.tools };
+    });
+
+    const entering = enterChat(place, 'stored');
+    try {
+      await settled();
+      expect(snapshotOf('stored')).toMatchObject({
+        status: 'idle',
+        turns: [TURN],
+        failed: null,
+      });
+      expect(continued).toContain('stored');
+    } finally {
+      discovery.resolve(undefined);
+      await entering;
+    }
+    await settled();
+
+    expect(mcp.ensure).toHaveBeenCalledWith(place, 'automatic');
+    await say(
+      'stored',
+      { text: 'after discovery', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS, 'mcp_kilo_read-file'] });
+    expect(asked.at(-1)?.sessionId).toBe(snapshotOf('stored').sessionId);
+    await releaseChat('stored');
+  });
 });
 
 describe('web search in a chat', () => {
@@ -3919,17 +3958,21 @@ describe('remote servers after a restart', () => {
     await fresh.releaseChat(started);
   });
 
-  it('discovers the remote servers before a stored chat continues on their names', async () => {
+  it('discovers the remote servers after a stored chat opens on the names it holds now', async () => {
     const fresh = await import('./registry');
+    const freshState = await import('./state');
     remote.offered.push(ALPHA);
     continuesWith = ['mcp_alpha_read'];
     storedChat('s9', place);
 
     await fresh.enterChat(place, 's9');
+    await settled();
 
     expect(remote.ensure).toHaveBeenCalledWith(place);
-    // The stored names resolved, so the chat continued rather than being moved.
-    expect(clonedWith).toBeUndefined();
+    // Discovery did not run first, so the stored names did not resolve yet and
+    // the chat opened immediately on the names the registry held locally.
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
+    expect(freshState.snapshotOf('s9')).toMatchObject({ status: 'idle', turns: [TURN] });
     await fresh.releaseChat('s9');
   });
 });

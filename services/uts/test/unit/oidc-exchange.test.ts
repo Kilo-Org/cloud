@@ -2,6 +2,8 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  UTS_OIDC_MAX_TTL_SECONDS,
 } from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -33,6 +35,7 @@ import {
 import {
   WORKLOAD_OIDC_ALLOWED_SCOPE,
   WORKLOAD_OIDC_AUDIENCE,
+  WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS,
   exchangeWorkloadOidcToken,
   mintForTrustPolicies,
   policyAllowsWorkloadScope,
@@ -2429,6 +2432,30 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       tokenRefs: [signedJti],
     });
     expect(JSON.stringify(data)).not.toContain('repo:acme/app:main');
+  });
+
+  it('clamps a trust policy TTL above the effective access-token lifetime when signing', async () => {
+    const signedTtls: number[] = [];
+    const result = await auditedMint(
+      auditedStore(),
+      { maxTtlSeconds: UTS_OIDC_MAX_TTL_SECONDS },
+      {
+        expiresIn: UTS_OIDC_MAX_TTL_SECONDS,
+        signInferenceToken: async claims => {
+          signedTtls.push(claims.expiresInSeconds);
+          return { status: 'signed', token: 'minted-jwt' };
+        },
+      }
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      expiresIn: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    });
+    expect(signedTtls).toEqual([UTS_ACCESS_TOKEN_LIFETIME_SECONDS]);
+    expect(WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS).toBeLessThanOrEqual(
+      UTS_ACCESS_TOKEN_LIFETIME_SECONDS
+    );
   });
 
   it('hashes a valid string external jti into externalTokenRef without leaking the raw claim', async () => {

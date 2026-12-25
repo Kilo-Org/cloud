@@ -4,10 +4,11 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
-  UTS_OIDC_MAX_TTL_SECONDS,
+  UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
 } from '@kilocode/uts-contracts';
 import type * as PanelModule from './ServiceAccountCredentialsPanel';
@@ -235,16 +236,16 @@ describe('ServiceAccountCredentialsPanel contract constants', () => {
     }
   });
 
-  it('accepts OIDC policy TTLs up to the shared maximum and renders bounds', async () => {
+  it('accepts OIDC policy TTLs up to the effective issued maximum and renders bounds', async () => {
     const panel = mount();
     try {
       await openTab(panel.container, 'OIDC Trust Policies');
       const ttl = input(panel.container, `sa-oidc-ttl-${BASE.botUserId}`);
       expect(ttl.value).toBe(String(UTS_OIDC_DEFAULT_TTL_SECONDS));
       expect(ttl.getAttribute('min')).toBe(String(UTS_OIDC_MIN_TTL_SECONDS));
-      expect(ttl.getAttribute('max')).toBe(String(UTS_OIDC_MAX_TTL_SECONDS));
+      expect(ttl.getAttribute('max')).toBe(String(UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS));
       expect(panel.container.textContent).toContain(
-        `Max Token TTL (${UTS_OIDC_MIN_TTL_SECONDS}–${UTS_OIDC_MAX_TTL_SECONDS}s)`
+        `Max Token TTL (${UTS_OIDC_MIN_TTL_SECONDS}–${UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS}s)`
       );
 
       setInput(input(panel.container, `sa-oidc-name-${BASE.botUserId}`), 'prod-deploy-ci');
@@ -253,20 +254,20 @@ describe('ServiceAccountCredentialsPanel contract constants', () => {
         'https://idp.example.com'
       );
       setInput(input(panel.container, `sa-oidc-sub-${BASE.botUserId}`), 'my-service:*');
-      setInput(ttl, String(UTS_OIDC_MAX_TTL_SECONDS));
+      setInput(ttl, String(UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS));
       await submitForm(panel.container);
 
       const posts = postCalls();
       expect(posts).toHaveLength(1);
       expect(posts[0]?.url).toContain('/oidc-policies');
-      expect(posts[0]?.body.max_ttl_seconds).toBe(UTS_OIDC_MAX_TTL_SECONDS);
-      expect(UTS_OIDC_MAX_TTL_SECONDS).toBeGreaterThan(600);
+      expect(posts[0]?.body.max_ttl_seconds).toBe(UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS);
+      expect(UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS).toBe(UTS_ACCESS_TOKEN_LIFETIME_SECONDS);
     } finally {
       panel.cleanup();
     }
   });
 
-  it('rejects OIDC trust policy TTLs outside the shared bounds', async () => {
+  it('rejects OIDC trust policy TTLs above the effective issued maximum', async () => {
     const panel = mount();
     try {
       await openTab(panel.container, 'OIDC Trust Policies');
@@ -278,13 +279,13 @@ describe('ServiceAccountCredentialsPanel contract constants', () => {
       setInput(input(panel.container, `sa-oidc-sub-${BASE.botUserId}`), 'my-service:*');
       setInput(
         input(panel.container, `sa-oidc-ttl-${BASE.botUserId}`),
-        String(UTS_OIDC_MAX_TTL_SECONDS + 1)
+        String(UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS + 1)
       );
       await submitForm(panel.container);
 
       expect(postCalls()).toHaveLength(0);
       expect(panel.container.textContent).toContain(
-        `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_MAX_TTL_SECONDS} seconds.`
+        `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS} seconds.`
       );
     } finally {
       panel.cleanup();

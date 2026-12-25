@@ -7,7 +7,7 @@ import {
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
-  UTS_OIDC_MAX_TTL_SECONDS,
+  UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
 } from '@kilocode/uts-contracts';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
@@ -384,10 +384,10 @@ export function ServiceAccountCredentialsPanel({
     if (
       !Number.isInteger(ttl) ||
       ttl < UTS_OIDC_MIN_TTL_SECONDS ||
-      ttl > UTS_OIDC_MAX_TTL_SECONDS
+      ttl > UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS
     ) {
       setPoliciesError(
-        `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_MAX_TTL_SECONDS} seconds.`
+        `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS} seconds.`
       );
       return;
     }
@@ -635,13 +635,13 @@ export function ServiceAccountCredentialsPanel({
               </div>
               <div>
                 <Label htmlFor={`sa-oidc-ttl-${botUserId}`} className="text-xs">
-                  {`Max Token TTL (${UTS_OIDC_MIN_TTL_SECONDS}–${UTS_OIDC_MAX_TTL_SECONDS}s)`}
+                  {`Max Token TTL (${UTS_OIDC_MIN_TTL_SECONDS}–${UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS}s)`}
                 </Label>
                 <Input
                   id={`sa-oidc-ttl-${botUserId}`}
                   type="number"
                   min={UTS_OIDC_MIN_TTL_SECONDS}
-                  max={UTS_OIDC_MAX_TTL_SECONDS}
+                  max={UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS}
                   value={maxTtl}
                   onChange={e => setMaxTtl(e.target.value)}
                 />

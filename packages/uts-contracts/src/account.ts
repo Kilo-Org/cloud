@@ -9,7 +9,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { ServiceAccountUserIdSchema, StoredServiceAccountUserIdSchema } from './bot-identities';
-import { UtsAudienceSchema, UtsScopeSchema } from './token';
+import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
  * The UTS account API manages personal access tokens, org bot keys, and org OIDC trust policies.
@@ -147,6 +147,14 @@ const BotKeyFieldsSchema = z.object({
 export const UTS_OIDC_MIN_TTL_SECONDS = 60;
 export const UTS_OIDC_MAX_TTL_SECONDS = 3600;
 export const UTS_OIDC_DEFAULT_TTL_SECONDS = 600;
+/**
+ * The longest TTL an OIDC trust policy can actually have issued: a UTS access token lives
+ * `UTS_ACCESS_TOKEN_LIFETIME_SECONDS`, so an exchange clamps larger policy ceilings to it.
+ */
+export const UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS = Math.min(
+  UTS_OIDC_MAX_TTL_SECONDS,
+  UTS_ACCESS_TOKEN_LIFETIME_SECONDS
+);
 export const UTS_ID_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:id_token';
 export const UTS_JWT_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:jwt';
 

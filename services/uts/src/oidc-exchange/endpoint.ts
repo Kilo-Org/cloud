@@ -4,6 +4,7 @@ import {
   UTS_ID_JAG_JWT_TYPE,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_JWT_TOKEN_TYPE_URN,
+  UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
   audienceOfScope,
   isServiceAccountUserId,
@@ -53,7 +54,8 @@ export {
   isWorkloadExtAuthScope,
   policyAllowsWorkloadScope,
 };
-export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
+/** The gateway admits only UTS access tokens, so an exchanged token cannot outlive one. */
+export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = UTS_OIDC_EFFECTIVE_MAX_TTL_SECONDS;
 
 /** RFC 8707: whether `resources` name the exact target for `scope` in `environment`. */
 export function namesWorkloadTarget(

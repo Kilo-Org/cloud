@@ -220,9 +220,9 @@ const reaches = (target, file) =>
 // extensionless regular file, such as a shell script) is code, not data.
 const CODE_TARGET_EXTENSION = /\.[cm]?[tj]sx?$/;
 const SCRIPT_TARGET_EXTENSION = /\.(?:sh|bash|zsh|py)$/;
-const statKind = target => {
+const statKind = (target, root = process.cwd()) => {
   try {
-    const stat = statSync(target);
+    const stat = statSync(join(root, target));
     return stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
   } catch {
     return 'none';
@@ -1059,6 +1059,7 @@ export function selectAffected({
   references,
   targetClosures,
   deletedFiles = [],
+  root = process.cwd(),
 }) {
   const dirs = items.map(item => item.dir);
   const ownerOf = ownerLookup(dirs);
@@ -1391,7 +1392,7 @@ export function selectAffected({
   // module closure cannot see the siblings they may source or run.
   const testReadCovers = (target, workspace, file) => {
     if (reaches(target, file)) return true;
-    const kind = statKind(target);
+    const kind = statKind(target, root);
     const extensionless = !target.slice(target.lastIndexOf('/') + 1).includes('.');
     if (SCRIPT_TARGET_EXTENSION.test(target)) return true;
     if (kind === 'file' && extensionless) return true;
@@ -1636,6 +1637,7 @@ function detect(base, worktree) {
         references,
         targetClosures,
         deletedFiles,
+        root: git('rev-parse', '--show-toplevel').trim() || process.cwd(),
       }),
     })
   );

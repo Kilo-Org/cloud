@@ -3,9 +3,31 @@
 /* eslint-disable consistent-type-imports, no-unsafe-type-assertion, no-unsafe-call, no-unsafe-member-access, no-unsafe-assignment, no-unsafe-argument, id-length, prefer-destructuring, jest/no-untyped-mock-factory, no-useless-undefined, vitest/prefer-called-once, vitest/prefer-called-times, import/first -- test mock factories and fixture constraints */
 import { describe, expect, it, vi } from 'vitest';
 
+const browserMocks = vi.hoisted(() => ({
+  onUpdatedListeners: [] as ((tabId: number, changeInfo: object) => void)[],
+  tabsGet: vi.fn(),
+}));
+
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
-  browser: { runtime: { sendMessage: vi.fn() }, tabs: { get: vi.fn(), query: vi.fn() } },
+  browser: {
+    runtime: { sendMessage: vi.fn() },
+    tabs: {
+      get: browserMocks.tabsGet,
+      onUpdated: {
+        addListener: (listener: (tabId: number, changeInfo: object) => void) => {
+          browserMocks.onUpdatedListeners.push(listener);
+        },
+        removeListener: (listener: (tabId: number, changeInfo: object) => void) => {
+          const index = browserMocks.onUpdatedListeners.indexOf(listener);
+          if (index !== -1) {
+            browserMocks.onUpdatedListeners.splice(index, 1);
+          }
+        },
+      },
+      query: vi.fn(),
+    },
+  },
   storage: {
     getItem: vi.fn(),
     setItem: vi.fn(),
@@ -14,6 +36,12 @@ vi.mock('#imports', () => ({
     }),
   },
 }));
+
+const fireTabUpdated = (tabId: number, changeInfo: { status?: string; url?: string }): void => {
+  for (const listener of browserMocks.onUpdatedListeners) {
+    listener(tabId, changeInfo);
+  }
+};
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-llm-turn-runner-core', () => ({
@@ -62,6 +90,8 @@ import { discoverWebMcpTools, executeWebMcpToolCall } from './agent-web-mcp-tool
 import type { KiloGatewayToolDefinition, KiloGatewayToolName } from '@/src/shared/kilo-api-client';
 // eslint-disable-next-line import/first
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
+// eslint-disable-next-line import/first
+import { createToolCall } from '@/src/shared/agent-conversation';
 
 const makeToolDef = (name: string): KiloGatewayToolDefinition =>
   ({
@@ -326,18 +356,900 @@ describe('safe turn runner workflow wiring', () => {
     await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
 
     const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
-    const { prepareTools, toToolCallEvents, tools } = firstCall[0];
+    const { executeToolCall, prepareTools, toToolCallEvents, tools } = firstCall[0];
 
     const firstPrepared = await prepareTools!();
     expect(firstPrepared).toHaveLength(tools.length + 1);
 
+    // A page-mutating browser call invalidates the cached discovery so the next prepare refreshes.
+    await executeToolCall(createToolCall({ arguments: {}, name: 'kilo_browser_click', tabId: 7 }));
+
     const secondPrepared = await prepareTools!();
     expect(secondPrepared).toBe(tools);
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
 
     const events = toToolCallEvents([
       { arguments: { value: 21 }, id: 'tc-1', name: 'double' as KiloGatewayToolName },
     ]);
     expect(events).toHaveLength(0);
+  });
+
+  it('reuses a cached WebMCP discovery across prepareTools calls within the TTL', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(discoverWebMcpTools).mockResolvedValue({
+      documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
+      tools: [
+        {
+          description: 'D',
+          inputSchema: {},
+          name: 'double',
+          origin: 'https://example.com',
+          title: 'Double',
+        },
+      ],
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { prepareTools, toToolCallEvents, tools } = firstCall[0];
+
+    const firstPrepared = await prepareTools!();
+    const secondPrepared = await prepareTools!();
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(1);
+    expect(secondPrepared).toBe(firstPrepared);
+    expect(secondPrepared).toHaveLength(tools.length + 1);
+
+    const events = toToolCallEvents([
+      { arguments: { value: 21 }, id: 'tc-1', name: 'double' as KiloGatewayToolName },
+    ]);
+    expect(events).toHaveLength(1);
+  });
+
+  it('rediscovers WebMCP tools when the selected tab changes document within the TTL', async () => {
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({ url: 'https://example.com/one' });
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-2',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { prepareTools, toToolCallEvents } = firstCall[0];
+
+    const firstPrepared = await prepareTools!();
+    expect(firstPrepared.at(-1)!.function.name).toBe('double');
+
+    browserMocks.tabsGet.mockResolvedValue({ url: 'https://example.com/two' });
+
+    const secondPrepared = await prepareTools!();
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+    expect(
+      toToolCallEvents([{ arguments: {}, id: 'tc-1', name: 'double' as KiloGatewayToolName }])
+    ).toHaveLength(0);
+
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('invalidates cached WebMCP discovery when the selected tab reloads mid-turn', async () => {
+    browserMocks.tabsGet.mockReset();
+    browserMocks.onUpdatedListeners.length = 0;
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-2',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      const firstPrepared = await options.prepareTools!();
+      expect(firstPrepared.at(-1)!.function.name).toBe('double');
+
+      fireTabUpdated(7, { status: 'loading' });
+
+      const secondPrepared = await options.prepareTools!();
+      expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(browserMocks.onUpdatedListeners).toHaveLength(0);
+  });
+
+  it('keeps advertised WebMCP routes resolvable when the selected tab URL changes mid-response', async () => {
+    browserMocks.onUpdatedListeners.length = 0;
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({
+      status: 'complete',
+      url: 'https://example.com/app',
+    });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(executeWebMcpToolCall).mockReset().mockResolvedValue({ ok: true, value: 'webmcp' });
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      const firstPrepared = await options.prepareTools!();
+      expect(firstPrepared.at(-1)!.function.name).toBe('double');
+
+      // A same-document URL update arrives while the model response is still streaming.
+      fireTabUpdated(7, { url: 'https://example.com/app/details' });
+
+      const [toolCallEvent] = options.toToolCallEvents([
+        { arguments: { value: 21 }, id: 'tc-1', name: 'double' as KiloGatewayToolName },
+      ]);
+      expect(toolCallEvent).toMatchObject({ name: 'double', type: 'tool-call' });
+
+      const result = await options.executeToolCall(
+        toolCallEvent as Parameters<typeof options.executeToolCall>[0]
+      );
+      expect(result.ok).toBe(true);
+      expect(executeWebMcpToolCall).toHaveBeenCalledOnce();
+
+      const secondPrepared = await options.prepareTools!();
+      expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(browserMocks.onUpdatedListeners).toHaveLength(0);
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('invalidates cached WebMCP discovery when the selected tab finishes loading mid-turn', async () => {
+    browserMocks.onUpdatedListeners.length = 0;
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({
+      status: 'complete',
+      url: 'https://example.com/one',
+    });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      const firstPrepared = await options.prepareTools!();
+      expect(firstPrepared.at(-1)!.function.name).toBe('double');
+
+      fireTabUpdated(7, { status: 'complete' });
+
+      const secondPrepared = await options.prepareTools!();
+      expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(browserMocks.onUpdatedListeners).toHaveLength(0);
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('does not cache WebMCP discovery while the selected tab is loading or has a pending navigation', async () => {
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({
+      status: 'loading',
+      url: 'https://example.com/current',
+    });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(discoverWebMcpTools).mockResolvedValue({
+      documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
+      tools: [
+        {
+          description: 'D',
+          inputSchema: {},
+          name: 'double',
+          origin: 'https://example.com',
+          title: 'Double',
+        },
+      ],
+    });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      await options.prepareTools!();
+      expect(discoverWebMcpTools).toHaveBeenCalledTimes(1);
+
+      browserMocks.tabsGet.mockResolvedValue({
+        pendingUrl: 'https://example.com/next',
+        url: 'https://example.com/current',
+      });
+      await options.prepareTools!();
+      expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+
+      browserMocks.tabsGet.mockResolvedValue({
+        status: 'complete',
+        url: 'https://example.com/next',
+      });
+      const settledPrepared = await options.prepareTools!();
+      expect(discoverWebMcpTools).toHaveBeenCalledTimes(3);
+
+      const cachedPrepared = await options.prepareTools!();
+      expect(cachedPrepared).toBe(settledPrepared);
+      expect(discoverWebMcpTools).toHaveBeenCalledTimes(3);
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('does not reuse cached WebMCP discovery when the selected tab URL becomes unreadable', async () => {
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({
+      status: 'complete',
+      url: 'https://example.com/one',
+    });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { prepareTools } = firstCall[0];
+
+    const firstPrepared = await prepareTools!();
+    expect(firstPrepared.at(-1)!.function.name).toBe('double');
+
+    browserMocks.tabsGet.mockResolvedValue({});
+    const secondPrepared = await prepareTools!();
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('does not cache WebMCP discovery when the tab navigates during the location lookup', async () => {
+    browserMocks.onUpdatedListeners.length = 0;
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({
+      status: 'complete',
+      url: 'https://example.com/one',
+    });
+    browserMocks.tabsGet.mockImplementationOnce(() => {
+      fireTabUpdated(7, { status: 'loading' });
+      return Promise.resolve({ status: 'complete', url: 'https://example.com/one' });
+    });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      const firstPrepared = await options.prepareTools!();
+      // The discovery ran after the location lookup raced the event, so it is advertised for this request but not cached.
+      expect(firstPrepared.at(-1)!.function.name).toBe('double');
+      expect(firstPrepared).not.toBe(options.tools);
+
+      const secondPrepared = await options.prepareTools!();
+      expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(browserMocks.onUpdatedListeners).toHaveLength(0);
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('advertises WebMCP tools discovered after the tab finishes loading during the location lookup', async () => {
+    browserMocks.onUpdatedListeners.length = 0;
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({
+      status: 'complete',
+      url: 'https://example.com/one',
+    });
+    browserMocks.tabsGet.mockImplementationOnce(() => {
+      fireTabUpdated(7, { status: 'complete' });
+      return Promise.resolve({ status: 'complete', url: 'https://example.com/one' });
+    });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      const firstPrepared = await options.prepareTools!();
+      expect(firstPrepared.at(-1)!.function.name).toBe('double');
+
+      // The raced lookup is not cached, so the next round rediscovers the document.
+      const secondPrepared = await options.prepareTools!();
+      expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(browserMocks.onUpdatedListeners).toHaveLength(0);
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('retries WebMCP discovery once when the selected tab finishes loading during discovery', async () => {
+    browserMocks.onUpdatedListeners.length = 0;
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet
+      .mockResolvedValueOnce({
+        status: 'loading',
+        url: 'https://example.com/one',
+      })
+      .mockResolvedValue({
+        status: 'complete',
+        url: 'https://example.com/one',
+      });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(discoverWebMcpTools)
+      .mockImplementationOnce(() => {
+        fireTabUpdated(7, { status: 'complete' });
+        return Promise.resolve({
+          documentId: 'doc-1',
+          tabOrigin: 'https://example.com',
+          tools: [
+            {
+              description: 'D',
+              inputSchema: {},
+              name: 'double',
+              origin: 'https://example.com',
+              title: 'Double',
+            },
+          ],
+        });
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      const firstPrepared = await options.prepareTools!();
+      const routed = options.toToolCallEvents([
+        { arguments: {}, id: 'tc-stale', name: 'double' as KiloGatewayToolName },
+        { arguments: { value: 3 }, id: 'tc-fresh', name: 'triple' as KiloGatewayToolName },
+      ]);
+      // The retry observed the settled document, so the next round reuses its cached entry.
+      const secondPrepared = await options.prepareTools!();
+
+      expect({
+        cachedSecondRound: secondPrepared === firstPrepared,
+        count: firstPrepared.length,
+        lastTool: firstPrepared.at(-1)?.function.name,
+        routedCount: routed.length,
+      }).toStrictEqual({
+        cachedSecondRound: true,
+        count: options.tools.length + 1,
+        lastTool: 'triple',
+        routedCount: 1,
+      });
+      expect(routed[0]).toMatchObject({
+        name: 'triple',
+        webMcpOrigin: 'https://example.com',
+      });
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(browserMocks.onUpdatedListeners).toHaveLength(0);
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('falls back to fixed tools if a second tab update races the WebMCP discovery retry', async () => {
+    browserMocks.onUpdatedListeners.length = 0;
+    browserMocks.tabsGet.mockReset();
+    browserMocks.tabsGet.mockResolvedValue({
+      status: 'complete',
+      url: 'https://example.com/one',
+    });
+    vi.mocked(runLlmTurn).mockReset().mockResolvedValue(undefined);
+    vi.mocked(discoverWebMcpTools).mockReset();
+    vi.mocked(discoverWebMcpTools)
+      .mockImplementationOnce(() => {
+        fireTabUpdated(7, { status: 'complete' });
+        return Promise.resolve({
+          documentId: 'doc-1',
+          tabOrigin: 'https://example.com',
+          tools: [
+            {
+              description: 'D',
+              inputSchema: {},
+              name: 'double',
+              origin: 'https://example.com',
+              title: 'Double',
+            },
+          ],
+        });
+      })
+      .mockImplementationOnce(() => {
+        fireTabUpdated(7, { status: 'loading' });
+        return Promise.resolve({
+          documentId: 'doc-1',
+          tabOrigin: 'https://example.com',
+          tools: [
+            {
+              description: 'T',
+              inputSchema: {},
+              name: 'triple',
+              origin: 'https://example.com',
+              title: 'Triple',
+            },
+          ],
+        });
+      });
+    vi.mocked(runLlmTurn).mockImplementationOnce(async options => {
+      const prepared = await options.prepareTools!();
+      expect(prepared).toBe(options.tools);
+      expect(
+        options.toToolCallEvents([
+          { arguments: {}, id: 'tc-stale', name: 'double' as KiloGatewayToolName },
+          { arguments: {}, id: 'tc-raced', name: 'triple' as KiloGatewayToolName },
+        ])
+      ).toHaveLength(0);
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(browserMocks.onUpdatedListeners).toHaveLength(0);
+    browserMocks.tabsGet.mockReset();
+  });
+
+  it('rediscovers WebMCP tools after the cached discovery TTL expires', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      vi.mocked(runLlmTurn).mockClear();
+      vi.mocked(discoverWebMcpTools).mockClear();
+      vi.mocked(discoverWebMcpTools).mockResolvedValue({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      });
+
+      await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+      const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+      const { prepareTools } = firstCall[0];
+
+      await prepareTools!();
+      nowSpy.mockReturnValue(1_000_000 + 120_000);
+      await prepareTools!();
+
+      expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('invalidates cached WebMCP discovery after run_workflow executes', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(discoverWebMcpTools).mockResolvedValue({
+      documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
+      tools: [
+        {
+          description: 'D',
+          inputSchema: {},
+          name: 'double',
+          origin: 'https://example.com',
+          title: 'Double',
+        },
+      ],
+    });
+
+    await runAgentLlmTurn(
+      buildOptions({
+        mode: 'dangerous',
+        workflowToolContext: makeWorkflowCtx(),
+        workflowTools: [makeToolDef('run_workflow')],
+      })
+    );
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { executeToolCall, prepareTools } = firstCall[0];
+
+    await prepareTools!();
+    await executeToolCall({
+      arguments: { workflowId: 'wf-1' },
+      id: 'tc-workflow',
+      name: 'run_workflow',
+      tabId: 7,
+      type: 'tool-call',
+    });
+    await prepareTools!();
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached WebMCP discovery after a successful WebMCP call changes the page tool set', async () => {
+    browserMocks.tabsGet.mockReset();
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(executeWebMcpToolCall).mockReset().mockResolvedValue({ ok: true, value: 'webmcp' });
+    vi.mocked(discoverWebMcpTools)
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'D',
+            inputSchema: {},
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
+        tools: [
+          {
+            description: 'T',
+            inputSchema: {},
+            name: 'triple',
+            origin: 'https://example.com',
+            title: 'Triple',
+          },
+        ],
+      });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { executeToolCall, prepareTools, toToolCallEvents } = firstCall[0];
+
+    const firstPrepared = await prepareTools!();
+    expect(firstPrepared.at(-1)!.function.name).toBe('double');
+
+    const result = await executeToolCall({
+      arguments: { value: 21 },
+      definitionSignature: 'sig',
+      documentId: 'doc-1',
+      id: 'tc-webmcp',
+      name: 'double',
+      tabId: 7,
+      type: 'tool-call',
+      webMcpOrigin: 'https://example.com',
+    });
+    expect(result.ok).toBe(true);
+
+    const secondPrepared = await prepareTools!();
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+    expect(secondPrepared.at(-1)!.function.name).toBe('triple');
+    expect([
+      toToolCallEvents([{ arguments: {}, id: 'tc-1', name: 'double' as KiloGatewayToolName }])
+        .length,
+      toToolCallEvents([{ arguments: {}, id: 'tc-2', name: 'triple' as KiloGatewayToolName }])
+        .length,
+    ]).toStrictEqual([0, 1]);
+  });
+
+  it('invalidates cached WebMCP discovery after a failed or stale WebMCP tool call', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(executeWebMcpToolCall).mockClear();
+    vi.mocked(executeWebMcpToolCall).mockResolvedValueOnce({
+      error: 'WebMCP tool "double" changed; refresh the page tools.',
+      ok: false,
+    });
+    vi.mocked(discoverWebMcpTools).mockResolvedValue({
+      documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
+      tools: [
+        {
+          description: 'D',
+          inputSchema: {},
+          name: 'double',
+          origin: 'https://example.com',
+          title: 'Double',
+        },
+      ],
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { executeToolCall, prepareTools } = firstCall[0];
+
+    await prepareTools!();
+    await executeToolCall({
+      arguments: { value: 21 },
+      definitionSignature: 'sig',
+      documentId: 'doc-1',
+      id: 'tc-webmcp',
+      name: 'double',
+      tabId: 7,
+      type: 'tool-call',
+      webMcpOrigin: 'https://example.com',
+    });
+    await prepareTools!();
+
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps browser calls serialized while proven non-browser read-only tool calls run concurrently', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+
+    await runAgentLlmTurn(
+      buildOptions({
+        mode: 'dangerous',
+        workflowToolContext: makeWorkflowCtx(),
+        workflowTools: [
+          makeToolDef('search_workflows'),
+          makeToolDef('get_workflow'),
+          makeToolDef('run_workflow'),
+        ],
+      })
+    );
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { isReadOnlyToolCall } = firstCall[0];
+    expect(isReadOnlyToolCall).toBeTypeOf('function');
+    const isReadOnly = (event: Parameters<NonNullable<typeof isReadOnlyToolCall>>[0]): boolean =>
+      isReadOnlyToolCall!(event);
+
+    const cases: [Parameters<typeof isReadOnly>[0], boolean][] = [
+      // Browser reads share the per-tab runtime, lease queue and single take-over prompt, so they stay barriers.
+      [createToolCall({ arguments: {}, name: 'kilo_browser_snapshot', tabId: 7 }), false],
+      [createToolCall({ arguments: {}, name: 'kilo_browser_find', tabId: 7 }), false],
+      [createToolCall({ arguments: {}, name: 'kilo_browser_take_screenshot', tabId: 7 }), false],
+      [createToolCall({ arguments: {}, name: 'kilo_browser_click', tabId: 7 }), false],
+      [
+        {
+          arguments: { query: 'kilo' },
+          id: 'tc-search',
+          name: 'web_search',
+          tabId: 7,
+          type: 'tool-call',
+        },
+        true,
+      ],
+      [
+        {
+          arguments: {},
+          id: 'tc-list',
+          name: 'search_workflows',
+          tabId: 7,
+          type: 'tool-call',
+        },
+        true,
+      ],
+      [
+        {
+          arguments: { workflowId: 'wf-1' },
+          id: 'tc-run',
+          name: 'run_workflow',
+          tabId: 7,
+          type: 'tool-call',
+        },
+        false,
+      ],
+      [
+        {
+          arguments: {},
+          definitionSignature: 'sig',
+          documentId: 'doc-1',
+          id: 'tc-webmcp',
+          name: 'double',
+          tabId: 7,
+          type: 'tool-call',
+          webMcpOrigin: 'https://example.com',
+        },
+        false,
+      ],
+      [
+        {
+          arguments: { query: 'x' },
+          id: 'tc-mcp',
+          name: 'mcp_acme_search',
+          remoteToolName: 'search',
+          serverId: 'server-1',
+          serverName: 'Acme',
+          tabId: 7,
+          type: 'tool-call',
+        },
+        false,
+      ],
+    ];
+
+    expect(cases.map(([event]) => isReadOnly(event))).toStrictEqual(
+      cases.map(([, expected]) => expected)
+    );
   });
 
   it('routes a WebMCP event to executeWebMcpToolCall before any other branch', async () => {
@@ -606,13 +1518,17 @@ describe('dangerous turn runner workflow wiring', () => {
     await runAgentLlmTurn(buildOptions({ mode: 'dangerous' }));
 
     const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
-    const [{ prepareTools, toToolCallEvents, tools }] = firstCall;
+    const [{ executeToolCall, prepareTools, toToolCallEvents, tools }] = firstCall;
 
     const firstPrepared = await prepareTools!();
     expect(firstPrepared).toHaveLength(tools.length + 1);
 
+    // A page-mutating browser call invalidates the cached discovery so the next prepare refreshes.
+    await executeToolCall(createToolCall({ arguments: {}, name: 'kilo_browser_click', tabId: 7 }));
+
     const secondPrepared = await prepareTools!();
     expect(secondPrepared).toBe(tools);
+    expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
 
     const events = toToolCallEvents([
       { arguments: { value: 21 }, id: 'tc-1', name: 'double' as KiloGatewayToolName },

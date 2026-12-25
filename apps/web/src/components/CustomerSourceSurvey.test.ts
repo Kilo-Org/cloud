@@ -63,8 +63,27 @@ describe('shouldShowCustomerSourceSurvey', () => {
     ).toBe(false);
   });
 
+  it('does not cover the integrations surfaces', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/integrations')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/integrations/')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/integrations/slack')).toBe(false);
+    expect(
+      shouldShowCustomerSourceSurvey(
+        null,
+        '/organizations/00000000-0000-0000-0000-000000000000/integrations'
+      )
+    ).toBe(false);
+    expect(
+      shouldShowCustomerSourceSurvey(
+        null,
+        '/organizations/00000000-0000-0000-0000-000000000000/integrations/slack'
+      )
+    ).toBe(false);
+  });
+
   it('shows on routes adjacent to product setup flows', () => {
     expect(shouldShowCustomerSourceSurvey(null, '/code-reviews-extra')).toBe(true);
+    expect(shouldShowCustomerSourceSurvey(null, '/integrations-extra')).toBe(true);
     expect(
       shouldShowCustomerSourceSurvey(
         null,

@@ -378,18 +378,21 @@
     @apply border-border outline-ring;
     color-scheme: dark;
   }
-  html {
-    scrollbar-gutter: stable;
-  }
   body {
     @apply bg-background text-foreground;
-    scrollbar-gutter: stable;
   }
 
   /* Prevent Radix UI Dialog from removing scrollbar and causing layout shift */
   body[data-scroll-locked] {
-    scrollbar-gutter: stable;
     margin-right: 0 !important;
+  }
+
+  @media (min-width: 768px) {
+    html,
+    body,
+    body[data-scroll-locked] {
+      scrollbar-gutter: stable;
+    }
   }
   .font-jetbrains {
     font-family: var(--font-jetbrains);

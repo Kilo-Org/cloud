@@ -27,6 +27,10 @@ const ORGANIZATIONS_LIST_PATH = /^\/organizations\/?$/;
 // steps in dense cards; a floating survey would cover them on desktop and mobile.
 const CODE_REVIEWS_PATH =
   /^(?:\/code-reviews|\/organizations\/[0-9a-f-]{36}\/code-reviews)(?:\/|$)/;
+// Integrations render action cards in a two-column mobile layout; a floating
+// survey would cover their copy and configuration buttons on small viewports.
+const INTEGRATIONS_PATH =
+  /^(?:\/integrations|\/organizations\/[0-9a-f-]{36}\/integrations)(?:\/|$)/;
 
 export function shouldShowCustomerSourceSurvey(
   customerSource: string | null | undefined,
@@ -39,7 +43,8 @@ export function shouldShowCustomerSourceSurvey(
     !USAGE_PATH.test(pathname) &&
     !BYOK_PATH.test(pathname) &&
     !ORGANIZATIONS_LIST_PATH.test(pathname) &&
-    !CODE_REVIEWS_PATH.test(pathname)
+    !CODE_REVIEWS_PATH.test(pathname) &&
+    !INTEGRATIONS_PATH.test(pathname)
   );
 }
 

@@ -8,7 +8,8 @@ import type { AppTopbar as AppTopbarComponent } from '@/app/(app)/components/App
 Object.assign(globalThis, { React });
 
 jest.mock('@/components/ui/sidebar', () => ({
-  SidebarTrigger: () => createElement('button', { 'aria-label': 'Toggle sidebar' }),
+  SidebarTrigger: ({ className }: { className?: string }) =>
+    createElement('button', { 'aria-label': 'Toggle sidebar', className }),
 }));
 
 let AppTopbar: typeof AppTopbarComponent;
@@ -83,6 +84,18 @@ describe('page title subtitle', () => {
     expect(container.textContent).toContain('Cost $0.42');
     expect(container.textContent).toContain('Settings');
     expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('centers the sidebar trigger inside its topbar slot without a negative margin', () => {
+    act(() => root.render(createElement(Surface)));
+
+    const trigger = container.querySelector('button[aria-label="Toggle sidebar"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger?.parentElement?.className).toContain('aspect-square');
+    expect(trigger?.parentElement?.className).toContain('h-14');
+    expect(trigger?.parentElement?.className).toContain('items-center');
+    expect(trigger?.parentElement?.className).toContain('justify-center');
+    expect(trigger?.getAttribute('class') ?? '').not.toContain('-ml-1');
   });
 
   it('renders a subtitle beneath, not within, the title breadcrumb and preserves controls', () => {

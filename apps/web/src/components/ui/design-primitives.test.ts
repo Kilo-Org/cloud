@@ -51,6 +51,24 @@ describe('design primitive defaults', () => {
     expect(globalsCss).not.toContain('var(--color-gray-200');
   });
 
+  it('scopes stable scrollbar gutters to desktop viewports and keeps dialog scroll lock margin reset', () => {
+    const globalsCss = readFileSync(join(process.cwd(), 'src/app/globals.css'), 'utf8');
+    const desktopMedia = globalsCss.match(/@media\s*\(\s*min-width:\s*768px\s*\)\s*\{([^}]*)\}/);
+
+    expect(desktopMedia).not.toBeNull();
+    const mediaBlock = desktopMedia?.[1] ?? '';
+    expect(mediaBlock).toContain('html,');
+    expect(mediaBlock).toContain('body,');
+    expect(mediaBlock).toContain('body[data-scroll-locked]');
+    expect(mediaBlock).toContain('scrollbar-gutter: stable;');
+
+    const outsideDesktopMedia = globalsCss.replace(desktopMedia?.[0] ?? '', '');
+    expect(outsideDesktopMedia).not.toContain('scrollbar-gutter: stable;');
+    expect(outsideDesktopMedia).toMatch(
+      /body\[data-scroll-locked\]\s*\{[^}]*margin-right:\s*0\s*!important;/
+    );
+  });
+
   it('keeps cards on raised surface without default shadow depth', () => {
     expectClasses(cardClassName, [
       'bg-card',

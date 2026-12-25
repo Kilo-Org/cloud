@@ -12,7 +12,7 @@ import {
 } from '@kilocode/sts-contracts';
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { BuildAttribution } from '../env';
-import type { SecretSource } from '../types';
+import { UNKNOWN_SECRET_SOURCE, encodeSharedReferenceSource, type SecretSource } from '../types';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
@@ -62,8 +62,8 @@ export function bundleDeliveredSource(secret: {
   sharedTarget?: SecretName;
 }): string {
   return secret.sharedTarget === undefined
-    ? (secret.source ?? 'unknown')
-    : `ref:/shared/${secret.sharedTarget}`;
+    ? (secret.source ?? UNKNOWN_SECRET_SOURCE)
+    : encodeSharedReferenceSource(secret.sharedTarget);
 }
 
 const validatedAuditEvents = new WeakSet<AuditEvent>();

@@ -5,6 +5,7 @@ import {
   bundleAuditStream,
   bundleAuditStreamPrefix,
   bundleDeliveredEvent,
+  bundleDeliveredSource,
   encodeBundleDeliveredSecretAttributes,
 } from '../../src/audit/events';
 import {
@@ -46,7 +47,10 @@ import { servedPolicies } from '../fixtures/served-policies';
 import { loadPolicies } from '../../src/policy/load';
 import {
   BundleSecretsSchema,
+  UNKNOWN_SECRET_SOURCE,
   WorkloadBundleSchema,
+  encodeSharedReferenceSource,
+  parseSharedReferenceSource,
   type BuildBundleRequest,
   type PutBundleResult,
   type RetainedSinceMap,
@@ -3317,16 +3321,28 @@ describe('bundle delivered key index (B2-M01)', () => {
   it('projects ref targets in sources past the secret list and rejects an empty target', () => {
     const delivered = (attributes: Record<string, unknown>) =>
       ({ type: 'ai.kilo.sts.bundle.delivered', data: { attributes } }) as AuditEvent;
+    expect(bundleDeliveredSource({ sharedTarget: 'EXTRA_REF' })).toBe(
+      encodeSharedReferenceSource('EXTRA_REF')
+    );
+    expect(bundleDeliveredSource({})).toBe(UNKNOWN_SECRET_SOURCE);
+    expect(parseSharedReferenceSource(encodeSharedReferenceSource('EXTRA_REF'))).toBe('EXTRA_REF');
+    expect(parseSharedReferenceSource(encodeSharedReferenceSource(''))).toBe('');
+    expect(parseSharedReferenceSource('own')).toBeUndefined();
     expect(
       projectBundleDeliveredKeys(
-        delivered({ secrets: ['OWN_KEY:1'], sources: ['own', 'ref:/shared/EXTRA_REF'] })
+        delivered({
+          secrets: ['OWN_KEY:1'],
+          sources: ['own', encodeSharedReferenceSource('EXTRA_REF')],
+        })
       )
     ).toEqual([
       { key: 'OWN_KEY', ownFolder: 1 },
       { key: 'EXTRA_REF', ownFolder: 0 },
     ]);
     expect(() =>
-      projectBundleDeliveredKeys(delivered({ secrets: [], sources: ['ref:/shared/'] }))
+      projectBundleDeliveredKeys(
+        delivered({ secrets: [], sources: [encodeSharedReferenceSource('')] })
+      )
     ).toThrow('malformed bundle.delivered audit attributes');
   });
 

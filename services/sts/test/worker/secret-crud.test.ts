@@ -83,6 +83,7 @@ import {
   stsSource,
 } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
+import { encodeSharedReferenceSource } from '../../src/types';
 import {
   AUDIT_TABLE_SPECS,
   auditEvent,
@@ -1023,6 +1024,7 @@ describe('axiom delete gate', () => {
     expect(prod).toContain('mv-expand named');
     expect(prod).toContain(`tostring(named) startswith 'SHARED_KEY:'`);
     expect(prod).toContain(`tostring(named) == 'ref:/shared/SHARED_KEY'`);
+    expect(prod).toContain(`tostring(named) == '${encodeSharedReferenceSource('SHARED_KEY')}'`);
     expect(prod).not.toContain(`contains '"SHARED_KEY:'`);
 
     const development = deleteGateApl('/shared', 'SHARED_KEY', 'development');

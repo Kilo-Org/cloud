@@ -2,7 +2,7 @@ import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
-import { NON_OWN_SECRET_SOURCES } from '../types';
+import { NON_OWN_SECRET_SOURCES, encodeSharedReferenceSource } from '../types';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
@@ -95,7 +95,7 @@ export function deleteGateApl(
     ...head,
     `| extend named = array_concat(column_ifexists('data.attributes.secrets', dynamic([])), column_ifexists('data.attributes.sources', dynamic([])))`,
     `| mv-expand named`,
-    `| where tostring(named) startswith '${key}:' or tostring(named) == 'ref:/shared/${key}'`,
+    `| where tostring(named) startswith '${key}:' or tostring(named) == '${encodeSharedReferenceSource(key)}'`,
     `| summarize reads = dcount(id)`,
   ].join(' ');
 }

@@ -1,8 +1,8 @@
-// Mounted regression for the orphaned-findings delete phase (12-12): two
-// repositories delete through one mutation instance, so each row owns its own
-// busy state and one refusal cannot dim another row.
+// Mounted regression for the orphaned-findings card: bounded initial rows with
+// on-demand loading, per-scope page reset, memoized parent updates, and the
+// delete phase where each row owns its own busy state and refusal.
 
-import { createElement } from 'react';
+import { createElement, type ReactNode, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as SurfaceFeedbackModule from '@/lib/surface-feedback';
@@ -11,53 +11,25 @@ import { i18n } from '@/i18n';
 import { act, type TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
-import { OrphanedFindingsCard } from './orphaned-findings-card';
+import { ORPHANED_REPOSITORIES_PAGE_SIZE, OrphanedFindingsCard } from './orphaned-findings-card';
 
 /** One delete call the transport recorded, with the handle its test settles. */
 type DeleteCall = { repoFullName: string; settle: (ok: boolean) => void };
 
 type ConfirmRequest = { onConfirm: () => void };
 
-const world = vi.hoisted(() => ({
-  deletes: [] as DeleteCall[],
-  confirm: vi.fn<(request: ConfirmRequest) => void>(),
-}));
+type Repository = { repoFullName: string; findingCount: number };
 
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, Pressable: 'Pressable', View: 'View' }));
-
-vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({
-    confirm: (request: ConfirmRequest) => {
-      world.confirm(request);
-    },
-    dialog: null,
-  }),
-}));
-
-vi.mock('@/components/ui/icons', () => ({ ShieldAlert: 'ShieldAlert' }));
-
-vi.mock('@/components/ui/text', async () => {
-  const React = await import('react');
-  return { Text: 'Text', TextClassContext: React.createContext<string | undefined>(undefined) };
-});
-
-vi.mock('@/lib/format', () => ({ formatNumber: String }));
-
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
-}));
-
-vi.mock('@/lib/hooks/use-security-orphaned-findings', () => ({
-  useOrphanedRepositories: () => ({
-    data: [
-      { repoFullName: 'acme/one', findingCount: 3 },
-      { repoFullName: 'acme/two', findingCount: 5 },
-    ],
-  }),
-  useDeleteFindingsByRepository: () => ({
+const world = vi.hoisted(() => {
+  const deletes: DeleteCall[] = [];
+  return {
+    deletes,
+    confirm: vi.fn<(request: ConfirmRequest) => void>(),
+    repositories: [] as Repository[],
+    textRenders: [] as ReactNode[],
     mutateAsync: (repoFullName: string) =>
-      new Promise((resolve, reject) => {
-        world.deletes.push({
+      new Promise<{ deletedCount: number }>((resolve, reject) => {
+        deletes.push({
           repoFullName,
           settle: (ok: boolean) => {
             if (ok) {
@@ -68,7 +40,42 @@ vi.mock('@/lib/hooks/use-security-orphaned-findings', () => ({
           },
         });
       }),
+  };
+});
+
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, Pressable: 'Pressable', View: 'View' }));
+
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+
+vi.mock('@/components/ui/dialog', () => ({
+  useConfirmDialog: () => ({
+    confirm: world.confirm,
+    dialog: null,
   }),
+}));
+
+vi.mock('@/components/ui/icons', () => ({ ShieldAlert: 'ShieldAlert' }));
+
+vi.mock('@/components/ui/text', async () => {
+  const React = await import('react');
+  return {
+    Text: (props: { children?: ReactNode }) => {
+      world.textRenders.push(props.children);
+      return React.createElement('Text', null, props.children);
+    },
+    TextClassContext: React.createContext<string | undefined>(undefined),
+  };
+});
+
+vi.mock('@/lib/format', () => ({ formatNumber: String }));
+
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
+}));
+
+vi.mock('@/lib/hooks/use-security-orphaned-findings', () => ({
+  useOrphanedRepositories: () => ({ data: world.repositories }),
+  useDeleteFindingsByRepository: () => ({ mutateAsync: world.mutateAsync }),
 }));
 
 vi.mock('@/lib/a11y/announcing-toast', () => ({
@@ -94,6 +101,13 @@ vi.mock('@/lib/surface-feedback', async importOriginal => {
   };
 });
 
+function makeRepositories(count: number): Repository[] {
+  return Array.from({ length: count }, (_, index) => ({
+    repoFullName: `acme/repo-${String(index + 1).padStart(2, '0')}`,
+    findingCount: index + 1,
+  }));
+}
+
 /** The Clear control of one repository row. */
 function clearButton(renderer: TestRenderer.ReactTestRenderer, repoFullName: string) {
   const label = i18n.t('securityAgent.orphanedFindings.clearLabel', { repository: repoFullName });
@@ -102,6 +116,43 @@ function clearButton(renderer: TestRenderer.ReactTestRenderer, repoFullName: str
     throw new Error(`no Clear control for ${repoFullName}`);
   }
   return found;
+}
+
+/** How many repository rows currently mount their Clear control. */
+function visibleRowCount(renderer: TestRenderer.ReactTestRenderer): number {
+  return world.repositories.filter(repo => {
+    const label = i18n.t('securityAgent.orphanedFindings.clearLabel', {
+      repository: repo.repoFullName,
+    });
+    return renderer.root.findAll(node => node.props.accessibilityLabel === label).length > 0;
+  }).length;
+}
+
+function loadMoreButton(renderer: TestRenderer.ReactTestRenderer) {
+  return renderer.root.findAll(
+    node =>
+      String(node.type) === 'Button' && node.props.accessibilityLabel === i18n.t('common.loadMore')
+  );
+}
+
+/** Presses the visible Load more button. */
+function pressLoadMore(renderer: TestRenderer.ReactTestRenderer) {
+  const [button] = loadMoreButton(renderer);
+  if (!button) {
+    throw new Error('no Load more button');
+  }
+  const onPress = button.props.onPress;
+  if (typeof onPress !== 'function') {
+    throw new TypeError('the Load more button has no press handler');
+  }
+  act(() => {
+    (onPress as () => void)();
+  });
+}
+
+/** How many times a repository's name text rendered since the counter was reset. */
+function nameTextRenders(repoFullName: string): number {
+  return world.textRenders.filter(children => children === repoFullName).length;
 }
 
 /** Whether each row's Clear control is disabled, in render order. */
@@ -131,7 +182,112 @@ async function confirmClear(renderer: TestRenderer.ReactTestRenderer, repoFullNa
 beforeEach(() => {
   world.deletes.length = 0;
   world.confirm.mockReset();
+  world.textRenders.length = 0;
+  world.repositories = [
+    { repoFullName: 'acme/one', findingCount: 3 },
+    { repoFullName: 'acme/two', findingCount: 5 },
+  ];
   stores.all.length = 0;
+});
+
+describe('OrphanedFindingsCard paging and memoization', () => {
+  it('mounts one page initially and reveals the rest through Load more', async () => {
+    world.repositories = makeRepositories(ORPHANED_REPOSITORIES_PAGE_SIZE * 2 + 5);
+    const mounted = await renderWithProviders(
+      createElement(OrphanedFindingsCard, { scope: 'org-1', canManage: true })
+    );
+    const renderer = mounted.renderer;
+
+    expect(visibleRowCount(renderer)).toBe(ORPHANED_REPOSITORIES_PAGE_SIZE);
+    expect(loadMoreButton(renderer)).toHaveLength(1);
+
+    pressLoadMore(renderer);
+    expect(visibleRowCount(renderer)).toBe(ORPHANED_REPOSITORIES_PAGE_SIZE * 2);
+    expect(loadMoreButton(renderer)).toHaveLength(1);
+
+    pressLoadMore(renderer);
+    expect(visibleRowCount(renderer)).toBe(ORPHANED_REPOSITORIES_PAGE_SIZE * 2 + 5);
+    expect(loadMoreButton(renderer)).toHaveLength(0);
+
+    renderer.unmount();
+  });
+
+  it('resets the visible page when scope changes', async () => {
+    world.repositories = makeRepositories(ORPHANED_REPOSITORIES_PAGE_SIZE * 2);
+    const mounted = await renderWithProviders(
+      createElement(OrphanedFindingsCard, { scope: 'org-1', canManage: true })
+    );
+    const renderer = mounted.renderer;
+
+    pressLoadMore(renderer);
+    expect(visibleRowCount(renderer)).toBe(ORPHANED_REPOSITORIES_PAGE_SIZE * 2);
+
+    act(() => {
+      renderer.update(createElement(OrphanedFindingsCard, { scope: 'org-2', canManage: true }));
+    });
+    expect(visibleRowCount(renderer)).toBe(ORPHANED_REPOSITORIES_PAGE_SIZE);
+
+    pressLoadMore(renderer);
+    expect(visibleRowCount(renderer)).toBe(ORPHANED_REPOSITORIES_PAGE_SIZE * 2);
+
+    act(() => {
+      renderer.update(createElement(OrphanedFindingsCard, { scope: 'org-1', canManage: true }));
+    });
+    expect(visibleRowCount(renderer)).toBe(ORPHANED_REPOSITORIES_PAGE_SIZE);
+
+    renderer.unmount();
+  });
+
+  it('skips rendering the card when an unrelated parent update keeps its props', async () => {
+    let parentRenders = 0;
+    let rerenderParent: () => void = () => undefined;
+    function Parent() {
+      parentRenders += 1;
+      const [, setTick] = useState(0);
+      rerenderParent = () => {
+        setTick(value => value + 1);
+      };
+      return createElement(OrphanedFindingsCard, { scope: 'org-1', canManage: true });
+    }
+
+    const mounted = await renderWithProviders(createElement(Parent));
+    const renderer = mounted.renderer;
+    expect(visibleRowCount(renderer)).toBe(2);
+    world.textRenders.length = 0;
+
+    const rendersBefore = parentRenders;
+    act(() => {
+      rerenderParent();
+    });
+
+    expect(parentRenders).toBe(rendersBefore + 1);
+    expect(world.textRenders).toEqual([]);
+
+    renderer.unmount();
+  });
+
+  it('re-renders only the row whose delete state changes', async () => {
+    const mounted = await renderWithProviders(
+      createElement(OrphanedFindingsCard, { scope: 'org-1', canManage: true })
+    );
+    const renderer = mounted.renderer;
+    world.textRenders.length = 0;
+
+    await confirmClear(renderer, 'acme/one');
+    expect(nameTextRenders('acme/one')).toBeGreaterThan(0);
+    expect(nameTextRenders('acme/two')).toBe(0);
+
+    world.textRenders.length = 0;
+    await act(async () => {
+      world.deletes[0]?.settle(false);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(nameTextRenders('acme/one')).toBeGreaterThan(0);
+    expect(nameTextRenders('acme/two')).toBe(0);
+
+    renderer.unmount();
+  });
 });
 
 describe('OrphanedFindingsCard delete phase', () => {

@@ -1,6 +1,6 @@
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profile_vars } from '@kilocode/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   buildAgentProfileNetworkSecretAad,
@@ -111,9 +111,10 @@ export async function setVars(
   encryption: SecretEncryption,
   profileId: string,
   vars: readonly ProfileVarSetInput[],
-  owner: ProfileOwner
+  owner: ProfileOwner,
+  deleteKeys: readonly string[] = []
 ): Promise<void> {
-  if (vars.length === 0) return;
+  if (vars.length === 0 && deleteKeys.length === 0) return;
 
   const seen = new Set<string>();
   for (const variable of vars) {
@@ -124,6 +125,17 @@ export async function setVars(
       });
     }
     seen.add(variable.key);
+  }
+
+  const deleted = new Set<string>();
+  for (const key of deleteKeys) {
+    if (deleted.has(key) || seen.has(key)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Duplicate or overlapping key in batch write: ${key}`,
+      });
+    }
+    deleted.add(key);
   }
 
   // A caller that does not hold the profile is refused before any Cloud KMS call; the locked
@@ -144,6 +156,21 @@ export async function setVars(
     // Lock the owning profile row so ownership, the key lookup, the cap check
     // and the write are one serialized unit, keeping concurrent writes within the cap.
     await lockProfileOwnership(tx, profileId, owner);
+
+    if (deleteKeys.length > 0) {
+      // Deletions run before the cap and key-space checks so replacing secrets at a limit
+      // succeeds in one transaction.
+      await tx
+        .delete(agent_environment_profile_vars)
+        .where(
+          and(
+            eq(agent_environment_profile_vars.profile_id, profileId),
+            inArray(agent_environment_profile_vars.key, [...deleteKeys])
+          )
+        );
+    }
+
+    if (rows.length === 0) return;
 
     const heldKeys = await tx
       .select({

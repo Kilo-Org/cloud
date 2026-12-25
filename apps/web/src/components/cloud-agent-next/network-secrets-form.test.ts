@@ -1,12 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
-import type { NetworkSecretChange } from '@kilocode/worker-utils/network-secrets';
 import {
   emptyNetworkSecretForm,
   hasPendingNetworkSecret,
   buildNetworkSecretChanges,
-  draftAfterFailedSave,
-  networkSecretSaveFailureMessage,
-  saveNetworkSecretChanges,
   validateNetworkSecretForm,
 } from './network-secrets-form';
 
@@ -32,128 +28,6 @@ describe('network secret form state', () => {
     ];
     expect(buildNetworkSecretChanges(saved, saved)).toEqual([]);
     expect(buildNetworkSecretChanges(saved, [])).toEqual([{ key: 'NPM_TOKEN', delete: true }]);
-  });
-  it('applies every change after a failure and retries only the failed change', async () => {
-    const locations: ['header'] = ['header'];
-    const saved = [{ key: 'OLD_TOKEN', allowedHosts: ['old.example.com'], locations }];
-    const draft = [
-      { key: 'NEW_TOKEN', allowedHosts: ['new.example.com'], locations, value: 'synthetic-new' },
-      { key: 'API_KEY', allowedHosts: ['api.example.com'], locations, value: 'synthetic-api' },
-    ];
-    const applied: string[] = [];
-    const failures = await saveNetworkSecretChanges(
-      buildNetworkSecretChanges(saved, draft),
-      async change => {
-        applied.push(change.key);
-        if (change.key === 'NEW_TOKEN') throw new Error('Profiles are limited to 50 variables');
-      }
-    );
-
-    expect(applied).toEqual(['OLD_TOKEN', 'NEW_TOKEN', 'API_KEY']);
-    expect(failures).toEqual([
-      { key: 'NEW_TOKEN', message: 'Profiles are limited to 50 variables' },
-    ]);
-    expect(networkSecretSaveFailureMessage(failures, 3)).toBe(
-      'Could not save NEW_TOKEN: Profiles are limited to 50 variables. Your other changes were saved.'
-    );
-
-    const savedAfter = [{ key: 'API_KEY', allowedHosts: ['api.example.com'], locations }];
-    expect(buildNetworkSecretChanges(savedAfter, draftAfterFailedSave(draft, failures))).toEqual([
-      { key: 'NEW_TOKEN', allowedHosts: ['new.example.com'], locations, value: 'synthetic-new' },
-    ]);
-  });
-  it('saves concurrently, deletes before upserts, and keeps failure order', async () => {
-    const locations: ['header'] = ['header'];
-    const changes: NetworkSecretChange[] = [
-      { key: 'DELETE_A', delete: true },
-      { key: 'DELETE_B', delete: true },
-      { key: 'NEW_A', allowedHosts: ['a.example.com'], locations, value: 'synthetic-a' },
-      { key: 'NEW_B', allowedHosts: ['b.example.com'], locations, value: 'synthetic-b' },
-      { key: 'NEW_C', allowedHosts: ['c.example.com'], locations, value: 'synthetic-c' },
-    ];
-    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-    const started: string[] = [];
-    const pending = new Map<string, () => void>();
-    let active = 0;
-    let maxActive = 0;
-    let completedDeletes = 0;
-    let upsertStartedBeforeDeletesFinished = false;
-
-    const failuresPromise = saveNetworkSecretChanges(
-      changes,
-      change =>
-        new Promise<void>((resolve, reject) => {
-          started.push(change.key);
-          active += 1;
-          maxActive = Math.max(maxActive, active);
-          const isDelete = 'delete' in change;
-          if (!isDelete && completedDeletes < 2) upsertStartedBeforeDeletesFinished = true;
-          pending.set(change.key, () => {
-            active -= 1;
-            if (isDelete) completedDeletes += 1;
-            if (change.key === 'NEW_A') reject(new Error('First failure'));
-            else if (change.key === 'NEW_B') reject(new Error('Second failure'));
-            else resolve();
-          });
-        }),
-      2
-    );
-
-    await settle();
-    expect(started).toEqual(['DELETE_A', 'DELETE_B']);
-    expect(maxActive).toBe(2);
-
-    pending.get('DELETE_A')?.();
-    await settle();
-    expect(started).toEqual(['DELETE_A', 'DELETE_B']);
-
-    pending.get('DELETE_B')?.();
-    await settle();
-    expect(started).toEqual(['DELETE_A', 'DELETE_B', 'NEW_A', 'NEW_B']);
-    expect(upsertStartedBeforeDeletesFinished).toBe(false);
-
-    pending.get('NEW_B')?.();
-    await settle();
-    pending.get('NEW_A')?.();
-    await settle();
-    expect(started).toEqual(['DELETE_A', 'DELETE_B', 'NEW_A', 'NEW_B', 'NEW_C']);
-    pending.get('NEW_C')?.();
-
-    expect(await failuresPromise).toEqual([
-      { key: 'NEW_A', message: 'First failure' },
-      { key: 'NEW_B', message: 'Second failure' },
-    ]);
-    expect(maxActive).toBe(2);
-  });
-  it('applies changes concurrently by default within a bounded limit', async () => {
-    const locations: ['header'] = ['header'];
-    const changes: NetworkSecretChange[] = Array.from({ length: 10 }, (_, index) => ({
-      key: `KEY_${index}`,
-      allowedHosts: ['example.com'],
-      locations,
-      value: `synthetic-${index}`,
-    }));
-    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-    let release = () => {};
-    const gate = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    let active = 0;
-    let maxActive = 0;
-
-    const promise = saveNetworkSecretChanges(changes, async () => {
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      await gate;
-      active -= 1;
-    });
-    await settle();
-    expect(maxActive).toBeGreaterThan(1);
-    expect(maxActive).toBeLessThan(changes.length);
-    release();
-
-    expect(await promise).toEqual([]);
-    expect(active).toBe(0);
   });
   it('reports clear validation errors for the first invalid field in form order', () => {
     expect(validateNetworkSecretForm(emptyNetworkSecretForm)).toEqual({

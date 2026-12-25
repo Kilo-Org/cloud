@@ -142,6 +142,81 @@ function keyOf(row: unknown): string | undefined {
   return undefined;
 }
 
+/** The delivery of one inserted variable row; older seeds default to env. */
+function deliveryOf(row: unknown): 'env' | 'network' {
+  if (
+    typeof row === 'object' &&
+    row !== null &&
+    'delivery' in row &&
+    (row.delivery === 'env' || row.delivery === 'network')
+  ) {
+    return row.delivery;
+  }
+  return 'env';
+}
+
+/** One seeded variable row: a bare key is an env variable. */
+export type InitialProfileVar = string | { key: string; delivery?: 'env' | 'network' };
+
+/**
+ * Collects the values a drizzle condition compares a column to, across both
+ * `eq` and `inArray` nodes. The fake only needs this for variable deletes,
+ * where the condition is `profile_id = ? and key in (?, ...)`.
+ */
+function conditionValuesByColumn(condition: unknown): Map<string, unknown[]> {
+  const values = new Map<string, unknown[]>();
+  const add = (column: string, value: unknown): void => {
+    const existing = values.get(column);
+    if (existing) existing.push(value);
+    else values.set(column, [value]);
+  };
+  const visit = (node: unknown, inheritedColumn: string | null = null): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, inheritedColumn);
+      return;
+    }
+    if (typeof node !== 'object' || node === null) return;
+    if (
+      'name' in node &&
+      typeof node.name === 'string' &&
+      'table' in node &&
+      !('queryChunks' in node)
+    ) {
+      return;
+    }
+    if ('value' in node && 'encoder' in node) {
+      if (inheritedColumn !== null) add(inheritedColumn, node.value);
+      return;
+    }
+    if (!('queryChunks' in node)) return;
+    const chunks: unknown = node.queryChunks;
+    if (!Array.isArray(chunks)) return;
+    let column = inheritedColumn;
+    for (const chunk of chunks as readonly unknown[]) {
+      if (
+        typeof chunk === 'object' &&
+        chunk !== null &&
+        'name' in chunk &&
+        typeof chunk.name === 'string' &&
+        'table' in chunk
+      ) {
+        column = chunk.name;
+      } else if (
+        typeof chunk === 'object' &&
+        chunk !== null &&
+        'value' in chunk &&
+        'encoder' in chunk
+      ) {
+        if (column !== null) add(column, chunk.value);
+      } else {
+        visit(chunk, column);
+      }
+    }
+  };
+  visit(condition);
+  return values;
+}
+
 /**
  * In-memory stand-in for the pool-backed `WorkerDb` used by the profile
  * create services.
@@ -173,7 +248,7 @@ function keyOf(row: unknown): string | undefined {
  */
 export function createLimitTestDb(
   initialRowCount: number,
-  initialVarKeys: readonly string[] = [],
+  initialVarKeys: readonly InitialProfileVar[] = [],
   initialProfiles: readonly LimitTestProfileRow[] = [],
   initialCommands: readonly string[] = []
 ) {
@@ -185,7 +260,16 @@ export function createLimitTestDb(
     command,
     sequence,
   }));
-  const varKeys = new Set(initialVarKeys);
+  const varKeys = new Map<string, 'env' | 'network'>(
+    initialVarKeys.map(variable => {
+      const row: [string, 'env' | 'network'] =
+        typeof variable === 'string'
+          ? [variable, 'env']
+          : [variable.key, variable.delivery ?? 'env'];
+      return row;
+    })
+  );
+  const deletedKeys: string[] = [];
   const profileRows: LimitTestProfileRow[] = initialProfiles.map(row => ({ ...row }));
   const defaultWrites: LimitTestDefaultWrite[] = [];
   const state = {
@@ -194,6 +278,10 @@ export function createLimitTestDb(
     },
     get upserts() {
       return upserts;
+    },
+    /** The variable keys the profile currently holds, in insertion order. */
+    get varKeys() {
+      return [...varKeys.keys()];
     },
     get profileRows(): readonly LimitTestProfileRow[] {
       return profileRows.map(row => ({ ...row }));
@@ -214,6 +302,10 @@ export function createLimitTestDb(
     lockCalls: 0,
     /** `execute`d statements, counted because the creation lock is one. */
     advisoryLocks: 0,
+    /** Variable `delete` statements this fake executed. */
+    varDeletes: 0,
+    /** Keys removed by variable deletes that committed. */
+    deletedKeys,
     commandDeletes: 0,
     /** Command `insert`s this fake executed; a whole-list replace may run none. */
     commandInserts: 0,
@@ -226,7 +318,7 @@ export function createLimitTestDb(
       where: (condition?: unknown) => {
         const resolve = () => {
           if (table === agent_environment_profile_vars) {
-            return [...varKeys].map(key => ({ key, delivery: 'env' }));
+            return [...varKeys.entries()].map(([key, delivery]) => ({ key, delivery }));
           }
           // A profile read that names one id answers from the seeded rows, so
           // an ownership lookup can miss. Every other read, such as the owner
@@ -280,9 +372,9 @@ export function createLimitTestDb(
           const rows = Array.isArray(row) ? row : [row];
           for (const item of rows) {
             const key = keyOf(item);
-            if (key !== undefined && !varKeys.has(key)) {
-              varKeys.add(key);
-              rowCount += 1;
+            if (key !== undefined) {
+              if (!varKeys.has(key)) rowCount += 1;
+              varKeys.set(key, deliveryOf(item));
             }
           }
           return Promise.resolve();
@@ -311,11 +403,43 @@ export function createLimitTestDb(
   });
 
   const remove = (table: unknown) => ({
-    where: (): Promise<void> => {
+    where: (condition?: unknown) => {
       if (table === agent_environment_profile_commands) {
         state.commandDeletes += 1;
         storedCommandRows = [];
         return Promise.resolve();
+      }
+      if (table === agent_environment_profile_vars) {
+        state.varDeletes += 1;
+        const compared = conditionValuesByColumn(condition).get('key') ?? [];
+        const keys: string[] = [];
+        for (const value of compared) {
+          if (typeof value === 'string') {
+            keys.push(value);
+          } else if (Array.isArray(value)) {
+            for (const item of value) {
+              if (typeof item === 'string') {
+                keys.push(item);
+              }
+            }
+          }
+        }
+        const removed: string[] = [];
+        for (const key of keys) {
+          if (varKeys.delete(key)) {
+            rowCount -= 1;
+            removed.push(key);
+            deletedKeys.push(key);
+          }
+        }
+        const result = removed.map(key => ({ key }));
+        return {
+          returning: () => Promise.resolve(result),
+          then: (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (error: unknown) => unknown
+          ) => Promise.resolve(result).then(onFulfilled, onRejected),
+        };
       }
       throw new Error('profile limit test db: unexpected delete');
     },
@@ -370,7 +494,41 @@ export function createLimitTestDb(
     delete: remove,
     execute,
     transaction: <T>(work: (tx: ProfileTransaction) => Promise<T>): Promise<T> => {
-      const run = tail.then(() => work(channel as unknown as ProfileTransaction));
+      const run = tail.then(async () => {
+        const snapshot = {
+          rowCount,
+          nextId,
+          upserts,
+          profileInserts,
+          storedCommandRows: storedCommandRows.map(row => ({ ...row })),
+          varKeys: new Map(varKeys),
+          deletedKeys: [...deletedKeys],
+          profileRows: profileRows.map(row => ({ ...row })),
+          defaultWriteCount: defaultWrites.length,
+          commandDeletes: state.commandDeletes,
+          commandInserts: state.commandInserts,
+        };
+        try {
+          return await work(channel as unknown as ProfileTransaction);
+        } catch (error) {
+          rowCount = snapshot.rowCount;
+          nextId = snapshot.nextId;
+          upserts = snapshot.upserts;
+          profileInserts = snapshot.profileInserts;
+          storedCommandRows = snapshot.storedCommandRows;
+          varKeys.clear();
+          for (const [key, delivery] of snapshot.varKeys) varKeys.set(key, delivery);
+          deletedKeys.splice(0, deletedKeys.length, ...snapshot.deletedKeys);
+          profileRows.splice(0, profileRows.length, ...snapshot.profileRows);
+          defaultWrites.splice(
+            snapshot.defaultWriteCount,
+            defaultWrites.length - snapshot.defaultWriteCount
+          );
+          state.commandDeletes = snapshot.commandDeletes;
+          state.commandInserts = snapshot.commandInserts;
+          throw error;
+        }
+      });
       tail = run.then(
         () => undefined,
         () => undefined

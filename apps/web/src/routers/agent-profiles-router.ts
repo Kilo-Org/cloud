@@ -596,6 +596,7 @@ export const agentProfilesRouter = createTRPCRouter({
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
         vars: z.array(profileVarInputSchema).max(MAX_PROFILE_VARS),
+        deleteKeys: z.array(z.string().min(1).max(256)).max(MAX_PROFILE_VARS).optional(),
       })
     )
     .output(z.object({ success: z.boolean() }))
@@ -606,7 +607,8 @@ export const agentProfilesRouter = createTRPCRouter({
         agentSecretEncryption(),
         input.profileId,
         input.vars,
-        owner
+        owner,
+        input.deleteKeys
       );
       return { success: true };
     }),

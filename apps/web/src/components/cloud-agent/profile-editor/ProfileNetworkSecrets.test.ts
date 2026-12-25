@@ -114,34 +114,126 @@ async function mountProfileNetworkSecrets(
   }
 }
 
+function clickButton(container: HTMLElement, label: string): Promise<void> {
+  return act(async () => {
+    const button = Array.from(container.querySelectorAll('button')).find(
+      element => element.textContent === label
+    );
+    if (!button) throw new Error(`Missing button: ${label}`);
+    button.click();
+  });
+}
+
+function changeInput(container: HTMLElement, index: number, value: string): Promise<void> {
+  return act(async () => {
+    const input = container.querySelectorAll<HTMLInputElement>('input')[index];
+    if (!input) throw new Error(`Missing input at index ${index}`);
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (!setter) throw new Error('Input value setter missing');
+    if (input.getAttribute('type') === null) input.setAttribute('type', 'text');
+    setter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
 it('only deletes the selected network secret when the profile refetches during an edit', async () => {
-  const deleteVar = jest.fn(async () => ({ success: true }));
+  const setVars = jest.fn(async () => ({ success: true }));
   const mounted = await mountProfileNetworkSecrets(
     {
-      deleteVar: { mutateAsync: deleteVar },
-      setVar: { mutateAsync: jest.fn(async () => ({ success: true })) },
+      setVars: { mutateAsync: setVars },
     },
     []
   );
-  const click = (label: string) =>
-    act(async () => {
-      const button = Array.from(mounted.container.querySelectorAll('button')).find(
-        element => element.textContent === label
-      );
-      if (!button) throw new Error(`Missing button: ${label}`);
-      button.click();
-    });
 
   try {
     const original = networkVar('ORIGINAL_TOKEN');
     await mounted.render([original]);
-    await click('Delete');
+    await clickButton(mounted.container, 'Delete');
     await mounted.render([original, networkVar('NEW_TOKEN')]);
-    await click('Save network secrets');
+    await clickButton(mounted.container, 'Save network secrets');
 
-    expect(deleteVar.mock.calls).toEqual([
-      [{ profileId: 'test-profile', organizationId: undefined, key: 'ORIGINAL_TOKEN' }],
-    ]);
+    expect(setVars).toHaveBeenCalledTimes(1);
+    expect(setVars).toHaveBeenCalledWith({
+      profileId: 'test-profile',
+      organizationId: undefined,
+      deleteKeys: ['ORIGINAL_TOKEN'],
+      vars: [],
+    });
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('saves multiple network secret deletes and upserts in one setVars mutation', async () => {
+  const setVars = jest.fn(async () => ({ success: true }));
+  const mounted = await mountProfileNetworkSecrets(
+    {
+      setVars: { mutateAsync: setVars },
+    },
+    []
+  );
+
+  try {
+    await mounted.render([networkVar('FIRST_TOKEN'), networkVar('SECOND_TOKEN')]);
+    await clickButton(mounted.container, 'Delete');
+    await clickButton(mounted.container, 'Delete');
+    await changeInput(mounted.container, 0, 'NEW_TOKEN');
+    await changeInput(mounted.container, 1, 'synthetic-new');
+    await changeInput(mounted.container, 2, 'new.example.com');
+    await clickButton(mounted.container, 'Add network secret');
+    await clickButton(mounted.container, 'Save network secrets');
+
+    expect(setVars).toHaveBeenCalledTimes(1);
+    expect(setVars).toHaveBeenCalledWith({
+      profileId: 'test-profile',
+      organizationId: undefined,
+      deleteKeys: ['FIRST_TOKEN', 'SECOND_TOKEN'],
+      vars: [
+        {
+          key: 'NEW_TOKEN',
+          value: 'synthetic-new',
+          isSecret: true,
+          networkSecret: { allowedHosts: ['new.example.com'], locations: ['header'] },
+        },
+      ],
+    });
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('keeps the user draft and retries the same batch after a failed save', async () => {
+  const setVars = jest.fn(async () => {
+    throw new Error('Profiles are limited to 50 variables');
+  });
+  const mounted = await mountProfileNetworkSecrets(
+    {
+      setVars: { mutateAsync: setVars },
+    },
+    []
+  );
+
+  try {
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+    await clickButton(mounted.container, 'Delete');
+    await clickButton(mounted.container, 'Save network secrets');
+
+    expect(setVars).toHaveBeenCalledTimes(1);
+    expect(
+      Array.from(mounted.container.querySelectorAll('button')).some(
+        button => button.textContent === 'Save network secrets'
+      )
+    ).toBe(true);
+
+    await clickButton(mounted.container, 'Save network secrets');
+    expect(setVars).toHaveBeenCalledTimes(2);
+    expect(setVars).toHaveBeenNthCalledWith(2, {
+      profileId: 'test-profile',
+      organizationId: undefined,
+      deleteKeys: ['ORIGINAL_TOKEN'],
+      vars: [],
+    });
   } finally {
     mounted.cleanup();
   }
@@ -150,43 +242,20 @@ it('only deletes the selected network secret when the profile refetches during a
 it('shows human-readable validation errors when submitting an empty network secret form', async () => {
   const mounted = await mountProfileNetworkSecrets(
     {
-      deleteVar: { mutateAsync: jest.fn(async () => ({ success: true })) },
-      setVar: { mutateAsync: jest.fn(async () => ({ success: true })) },
+      setVars: { mutateAsync: jest.fn(async () => ({ success: true })) },
     },
     []
   );
-  const click = (label: string) =>
-    act(async () => {
-      const button = Array.from(mounted.container.querySelectorAll('button')).find(
-        element => element.textContent === label
-      );
-      if (!button) throw new Error(`Missing button: ${label}`);
-      button.click();
-    });
-  const changeInput = (index: number, value: string) =>
-    act(async () => {
-      const input = mounted.container.querySelectorAll<HTMLInputElement>('input')[index];
-      if (!input) throw new Error(`Missing input at index ${index}`);
-      const setter = Object.getOwnPropertyDescriptor(
-        window.HTMLInputElement.prototype,
-        'value'
-      )?.set;
-      if (!setter) throw new Error('Input value setter missing');
-      if (input.getAttribute('type') === null) input.setAttribute('type', 'text');
-      setter.call(input, value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    });
   const alertText = () => mounted.container.querySelector('[role="alert"]')?.textContent ?? null;
 
   try {
-    await click('Add network secret');
+    await clickButton(mounted.container, 'Add network secret');
     expect(alertText()).toBe('Variable name is required.');
     expect(alertText()).not.toContain('Too small');
 
-    await changeInput(0, 'NPM_TOKEN');
-    await changeInput(1, 'synthetic-secret');
-    await click('Add network secret');
+    await changeInput(mounted.container, 0, 'NPM_TOKEN');
+    await changeInput(mounted.container, 1, 'synthetic-secret');
+    await clickButton(mounted.container, 'Add network secret');
     expect(alertText()).toBe('Enter at least one allowed domain.');
     expect(alertText()).not.toContain('Too small');
   } finally {

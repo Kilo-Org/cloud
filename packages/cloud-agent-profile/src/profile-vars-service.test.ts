@@ -9,6 +9,7 @@ import {
   GcpKmsTransientError,
   parseGcpKmsEnvelope,
 } from '@kilocode/encryption';
+import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 import { inMemoryKmsSealer } from './kms-test-double';
 import { createProfileWithContent } from './profile-create-service';
 
@@ -427,5 +428,167 @@ describe('setVars batch writes', () => {
     expect(state.lockCalls).toBe(1);
     expect(state.upserts).toBe(1);
     expect(state.rowCount).toBe(2);
+  });
+
+  test('applies combined deletes and upserts in one transaction and lock', async () => {
+    const { db, state } = createLimitTestDb(2, ['OLD_ONE', 'OLD_TWO']);
+
+    await setVars(
+      db,
+      PUBLIC_KEY,
+      TEST_PROFILE_ID,
+      [{ key: 'NEW_ONE', value: 'one', isSecret: false }],
+      OWNER,
+      ['OLD_ONE', 'OLD_TWO']
+    );
+
+    expect(state.lockCalls).toBe(1);
+    expect(state.varDeletes).toBe(1);
+    expect(state.deletedKeys).toEqual(['OLD_ONE', 'OLD_TWO']);
+    expect(state.upserts).toBe(1);
+    expect(state.rowCount).toBe(1);
+    expect(state.varKeys).toEqual(['NEW_ONE']);
+  });
+
+  test('deletes a batch without issuing an upsert', async () => {
+    const { db, state } = createLimitTestDb(2, ['OLD_ONE', 'OLD_TWO']);
+
+    await setVars(db, PUBLIC_KEY, TEST_PROFILE_ID, [], OWNER, ['OLD_ONE']);
+
+    expect(state.lockCalls).toBe(1);
+    expect(state.varDeletes).toBe(1);
+    expect(state.upserts).toBe(0);
+    expect(state.rowCount).toBe(1);
+    expect(state.varKeys).toEqual(['OLD_TWO']);
+  });
+
+  test('frees cap slots with the delete phase before checking the profile cap', async () => {
+    const keys = storedKeys(MAX_PROFILE_VARS);
+    const { db, state } = createLimitTestDb(MAX_PROFILE_VARS, keys);
+
+    await setVars(
+      db,
+      PUBLIC_KEY,
+      TEST_PROFILE_ID,
+      [{ key: 'NEW_VAR', value: 'value', isSecret: false }],
+      OWNER,
+      [keys[0]!]
+    );
+
+    expect(state.varDeletes).toBe(1);
+    expect(state.upserts).toBe(1);
+    expect(state.rowCount).toBe(MAX_PROFILE_VARS);
+    expect(state.varKeys).toContain('NEW_VAR');
+    expect(state.varKeys).not.toContain(keys[0]);
+  });
+
+  test('frees a network-secret slot with the delete phase before checking the secret cap', async () => {
+    const networkVars = Array.from({ length: NETWORK_SECRET_LIMITS.MAX_SECRETS }, (_, index) => ({
+      key: `NET_${String(index)}`,
+      delivery: 'network' as const,
+    }));
+    const { db, state } = createLimitTestDb(NETWORK_SECRET_LIMITS.MAX_SECRETS, networkVars);
+
+    await setVars(
+      db,
+      RSA_PUBLIC_KEY,
+      TEST_PROFILE_ID,
+      [
+        {
+          key: 'NEW_NET',
+          value: 'synthetic-value',
+          isSecret: true,
+          networkSecret: { allowedHosts: ['registry.example.com'], locations: ['header'] },
+        },
+      ],
+      OWNER,
+      [networkVars[0]!.key]
+    );
+
+    expect(state.varDeletes).toBe(1);
+    expect(state.upserts).toBe(1);
+    expect(state.rowCount).toBe(NETWORK_SECRET_LIMITS.MAX_SECRETS);
+    expect(state.varKeys).toContain('NEW_NET');
+    expect(state.varKeys).not.toContain(networkVars[0]!.key);
+  });
+
+  test('rolls back the delete when the batched upsert exceeds the cap', async () => {
+    const keys = storedKeys(MAX_PROFILE_VARS);
+    const { db, state } = createLimitTestDb(MAX_PROFILE_VARS, keys);
+
+    await expect(
+      setVars(
+        db,
+        PUBLIC_KEY,
+        TEST_PROFILE_ID,
+        [
+          { key: 'NEW_ONE', value: 'one', isSecret: false },
+          { key: 'NEW_TWO', value: 'two', isSecret: false },
+        ],
+        OWNER,
+        [keys[0]!]
+      )
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    expect(state.varDeletes).toBe(1);
+    expect(state.upserts).toBe(0);
+    expect(state.rowCount).toBe(MAX_PROFILE_VARS);
+    expect(state.deletedKeys).toEqual([]);
+    expect(state.varKeys).toEqual(keys);
+  });
+
+  test('rejects a key that both upserts and deletes before KMS or Postgres', async () => {
+    const { db, state } = createLimitTestDb(0);
+    let seals = 0;
+    const sealer = {
+      seal() {
+        seals += 1;
+        return Promise.reject(new Error('Cloud KMS must not be called'));
+      },
+    };
+
+    await expect(
+      setVars(
+        db,
+        sealer,
+        TEST_PROFILE_ID,
+        [{ key: 'OVERLAP', value: 'secret', isSecret: true }],
+        OWNER,
+        ['OVERLAP']
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(seals).toBe(0);
+    expect(state.lockCalls).toBe(0);
+    expect(state.advisoryLocks).toBe(0);
+    expect(state.varDeletes).toBe(0);
+    expect(state.upserts).toBe(0);
+  });
+
+  test('rejects duplicate delete keys before touching Postgres', async () => {
+    const { db, state } = createLimitTestDb(0);
+
+    await expect(
+      setVars(db, PUBLIC_KEY, TEST_PROFILE_ID, [], OWNER, ['DUP', 'DUP'])
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(state.lockCalls).toBe(0);
+    expect(state.advisoryLocks).toBe(0);
+    expect(state.varDeletes).toBe(0);
+  });
+
+  test('refuses a batched delete for a profile the caller does not hold', async () => {
+    const { db, state } = createLimitTestDb(
+      1,
+      ['OLD_KEY'],
+      [{ id: TEST_PROFILE_ID, ownerType: 'user', ownerId: 'someone-else', isDefault: false }]
+    );
+
+    await expect(
+      setVars(db, PUBLIC_KEY, TEST_PROFILE_ID, [], OWNER, ['OLD_KEY'])
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(state.varDeletes).toBe(0);
+    expect(state.varKeys).toEqual(['OLD_KEY']);
   });
 });

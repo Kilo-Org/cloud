@@ -210,12 +210,16 @@ describe('SessionTraceViewer', () => {
   let Viewer: typeof SessionTraceViewerComponent;
   let root: Root;
 
-  async function renderAt(search: string) {
-    mockSearchParams = new URLSearchParams(search);
+  async function rerender() {
     await act(async () => {
       root.render(createElement(Viewer));
       await Promise.resolve();
     });
+  }
+
+  async function renderAt(search: string) {
+    mockSearchParams = new URLSearchParams(search);
+    await rerender();
   }
 
   async function setInputAndSearch(value: string) {
@@ -290,14 +294,25 @@ describe('SessionTraceViewer', () => {
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
   });
 
-  it('ignores a raced cloud agent resolution after navigating to a direct session', async () => {
+  it('ignores an in-flight cloud agent resolution when the user searches another session', async () => {
     mockTracesById[UUID_TWO] = traceData('Direct Trace');
     await renderAt('?sessionId=agent_race');
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    await setInputAndSearch(UUID_TWO);
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockReplace).toHaveBeenCalledWith(
+      `/admin/session-traces?sessionId=${encodeURIComponent(UUID_TWO)}`
+    );
+
+    // Resolution for agent_race finishes before the URL navigation commits.
     mockResolveDataByAgent['agent_race'] = { session_id: UUID_RACE };
+    await rerender();
+
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockReplace).not.toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_RACE}`);
 
     await renderAt(`?sessionId=${UUID_TWO}`);
-
-    expect(mockReplace).not.toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_RACE}`);
     expect(dom.container.textContent).toContain('Direct Trace');
     expect(dom.container.textContent).not.toContain('Resolved from cloud agent session');
   });

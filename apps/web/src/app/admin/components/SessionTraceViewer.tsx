@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
@@ -164,21 +164,24 @@ export function SessionTraceViewer() {
   const permissions = useAdminPermissions();
   const canViewSessions = permissions.canViewSessions;
 
+  const latestRequestedSessionIdRef = useRef<string | null>(sessionIdFromUrl ?? null);
+
+  useEffect(() => {
+    latestRequestedSessionIdRef.current = sessionIdFromUrl ?? null;
+    setInputValue(sessionIdFromUrl ?? '');
+    setSubmitError(null);
+  }, [sessionIdFromUrl]);
+
   const resolveQuery = useAdminResolveCloudAgentSession(pendingAgentId, canViewSessions);
 
   useEffect(() => {
     const resolved = resolveQuery.data?.session_id;
     if (!pendingAgentId || !resolved) return;
-    // The URL is the source of truth: only follow through when it still points at this
-    // cloud agent session (pendingAgentId is derived from the active URL param).
+    // Ignore in-flight resolutions for a session the user has already searched away from.
+    if (latestRequestedSessionIdRef.current !== pendingAgentId) return;
     setResolvedFromAgent({ agentId: pendingAgentId, sessionId: resolved });
     router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(resolved)}`);
   }, [pendingAgentId, resolveQuery.data?.session_id, router]);
-
-  useEffect(() => {
-    setInputValue(sessionIdFromUrl ?? '');
-    setSubmitError(null);
-  }, [sessionIdFromUrl]);
 
   const validationError =
     submitError ?? (parsedSessionId.kind === 'invalid' ? INVALID_SESSION_ID_MESSAGE : null);
@@ -210,6 +213,7 @@ export function SessionTraceViewer() {
     }
 
     setSubmitError(null);
+    latestRequestedSessionIdRef.current = trimmed;
     router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(trimmed)}`);
   };
 

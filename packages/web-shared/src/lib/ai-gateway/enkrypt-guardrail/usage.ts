@@ -631,27 +631,27 @@ function resolved<K, V>(map: Map<K, V>, key: K, name: string): V {
 }
 
 /**
- * Writes a bounded batch of Enkrypt usage rows in one transaction. Dictionary values are inserted
- * in the same deadlock-free table order as a single write (decision, guardrail, model, project,
- * session, detector), sorted within each table. Only rows returned by the idempotent insert are
- * marked recorded and debited; debits are aggregated per debited (organization, user) pair.
+ * Writes Enkrypt usage rows for one (organization, user) pair in one transaction, so each
+ * transaction locks at most one organization row and one organization_user_usage row. Dictionary
+ * values are inserted in the same deadlock-free table order as a single write (decision,
+ * guardrail, model, project, session, detector), sorted within each table. Only rows returned by
+ * the idempotent insert are marked recorded and debited, with at most one aggregated debit.
  */
-export async function recordEnkryptUsageBatchLocally(
+async function recordEnkryptUsagePairLocally(
   usageWrites: EnkryptUsageWrite[],
-  fromDb: typeof db = db
-): Promise<EnkryptUsageWriteResponse['status'][]> {
-  if (usageWrites.length === 0) return [];
+  fromDb: typeof db
+): Promise<{
+  statuses: EnkryptUsageWriteResponse['status'][];
+  organizationUsage: OrganizationUsageResult | null;
+}> {
   const chargedMicrodollars = usageWrites.map(usageWrite =>
     usageWrite.benchmarkCase ? 0 : enkryptCreditsToMicrodollars(usageWrite.creditsCost)
   );
   const dimensions = usageWrites.map(usageDimensions);
 
-  const outcome = await fromDb.transaction(async tx => {
-    // PostgreSQL uuid equality is case-insensitive, while returned uuid text is lowercase, so
-    // normalize caller keys to compare against the warm lookup rows and aggregate debits
-    // consistently.
-    const normalizedOrganizationIds = usageWrites.map(write => write.organizationId.toLowerCase());
-    const organizationIds = [...new Set(normalizedOrganizationIds)];
+  return fromDb.transaction(async tx => {
+    const organizationId = usageWrites[0].organizationId.toLowerCase();
+    const organizationIds = [organizationId];
     const userIds = [...new Set(usageWrites.map(write => write.kiloUserId))];
     const requestedModelKeys = [
       ...new Set(
@@ -714,7 +714,7 @@ export async function recordEnkryptUsageBatchLocally(
       const id = Number(row.id);
       switch (row.kind) {
         case 'organization':
-          warmOrganizationIds.set(row.key, id);
+          warmOrganizationIds.set(row.key.toLowerCase(), id);
           break;
         case 'user':
           warmUserIds.set(row.key, id);
@@ -740,11 +740,8 @@ export async function recordEnkryptUsageBatchLocally(
       }
     }
     if (
-      usageWrites.some(
-        (write, index) =>
-          !warmOrganizationIds.has(normalizedOrganizationIds[index]) ||
-          !warmUserIds.has(write.kiloUserId)
-      )
+      !warmOrganizationIds.has(organizationId) ||
+      usageWrites.some(write => !warmUserIds.has(write.kiloUserId))
     ) {
       throw new Error('Enkrypt usage organization or user not found');
     }
@@ -861,11 +858,7 @@ export async function recordEnkryptUsageBatchLocally(
       const dims = dimensions[index];
       return {
         id: usageWrite.id,
-        organization_numeric_id: resolved(
-          warmOrganizationIds,
-          normalizedOrganizationIds[index],
-          'organization'
-        ),
+        organization_numeric_id: resolved(warmOrganizationIds, organizationId, 'organization'),
         user_numeric_id: resolved(warmUserIds, usageWrite.kiloUserId, 'user'),
         requested_model_id:
           dims.requestedModel === null
@@ -909,67 +902,89 @@ export async function recordEnkryptUsageBatchLocally(
       return 'recorded' as const;
     });
 
-    const debits = new Map<
-      string,
-      {
-        organizationId: string;
-        kiloUserId: string;
-        amountMicrodollars: number;
-        occurredAt: string;
-        sourceId: string;
-      }
-    >();
-    usageWrites.forEach((usageWrite, index) => {
-      if (statuses[index] !== 'recorded' || chargedMicrodollars[index] === 0) return;
-      const organizationId = normalizedOrganizationIds[index];
-      const key = `${organizationId}\0${usageWrite.kiloUserId}`;
-      const existing = debits.get(key);
-      if (existing) {
-        existing.amountMicrodollars += chargedMicrodollars[index];
-      } else {
-        debits.set(key, {
-          organizationId,
-          kiloUserId: usageWrite.kiloUserId,
-          amountMicrodollars: chargedMicrodollars[index],
-          occurredAt: usageWrite.occurredAt,
-          sourceId: usageWrite.id,
-        });
-      }
-    });
+    const firstChargedIndex = usageWrites.findIndex(
+      (_, index) => statuses[index] === 'recorded' && chargedMicrodollars[index] !== 0
+    );
+    const debitWrite = firstChargedIndex < 0 ? null : usageWrites[firstChargedIndex];
+    const amountMicrodollars = usageWrites.reduce(
+      (total, _, index) =>
+        statuses[index] === 'recorded' ? total + chargedMicrodollars[index] : total,
+      0
+    );
 
-    const organizationUsages = new Map<string, OrganizationUsageResult>();
-    // Lock rows in a deterministic (organization, user) order so concurrent multi-pair batches
-    // cannot deadlock, and merge per-organization results so no debit's alert is overwritten.
-    const sortedDebits = [...debits.values()].sort((a, b) => {
-      if (a.organizationId !== b.organizationId)
-        return a.organizationId < b.organizationId ? -1 : 1;
-      if (a.kiloUserId !== b.kiloUserId) return a.kiloUserId < b.kiloUserId ? -1 : 1;
-      return 0;
-    });
-    for (const debit of sortedDebits) {
+    let organizationUsage: OrganizationUsageResult | null = null;
+    if (debitWrite !== null && amountMicrodollars > 0) {
       const consumption = await recordOrganizationConsumption(tx, {
-        organizationId: debit.organizationId,
-        kiloUserId: debit.kiloUserId,
-        amountMicrodollars: debit.amountMicrodollars,
-        occurredAt: debit.occurredAt,
+        organizationId,
+        kiloUserId: debitWrite.kiloUserId,
+        amountMicrodollars,
+        occurredAt: debitWrite.occurredAt,
         source: 'enkrypt-guardrail',
-        sourceId: debit.sourceId,
+        sourceId: debitWrite.id,
       });
-      if (!consumption.organizationUsage) continue;
-      const previous = organizationUsages.get(debit.organizationId);
-      organizationUsages.set(
-        debit.organizationId,
-        previous
-          ? mergeOrganizationUsage(previous, consumption.organizationUsage)
-          : consumption.organizationUsage
-      );
+      organizationUsage = consumption.organizationUsage ?? null;
     }
-    return { statuses, organizationUsages };
+    return { statuses, organizationUsage };
+  });
+}
+
+/**
+ * Writes a bounded batch by running one transaction per (organization, user) pair, sequentially
+ * in order of first appearance, so a transaction never locks two organization_user_usage rows
+ * against the organizations row in opposite orders. Repeated conflict keys within the batch are
+ * duplicates. Per-organization usage results merge across pairs, and alerts and auto-top-ups are
+ * scheduled once per organization for every pair that committed, even if a later pair throws.
+ */
+export async function recordEnkryptUsageBatchLocally(
+  writes: EnkryptUsageWrite[],
+  fromDb: typeof db = db
+): Promise<EnkryptUsageWriteResponse['status'][]> {
+  if (writes.length === 0) return [];
+  const results = new Array<EnkryptUsageWriteResponse['status']>(writes.length);
+  const seenConflictKeys = new Set<string>();
+  const groups = new Map<string, { organizationId: string; indices: number[] }>();
+  writes.forEach((write, index) => {
+    const conflictKey = usageConflictKey(write.id, write.occurredAt);
+    if (seenConflictKeys.has(conflictKey)) {
+      results[index] = 'duplicate';
+      return;
+    }
+    seenConflictKeys.add(conflictKey);
+    const organizationId = write.organizationId.toLowerCase();
+    const key = `${organizationId}\0${write.kiloUserId}`;
+    const group = groups.get(key);
+    if (group) group.indices.push(index);
+    else groups.set(key, { organizationId, indices: [index] });
   });
 
-  for (const [organizationId, organizationUsage] of outcome.organizationUsages) {
-    scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
-    scheduleOrganizationUsageAutoTopUp(organizationUsage);
+  const organizationUsages = new Map<string, OrganizationUsageResult>();
+  try {
+    for (const group of groups.values()) {
+      const outcome = await recordEnkryptUsagePairLocally(
+        group.indices.map(index => writes[index]),
+        fromDb
+      );
+      outcome.statuses.forEach((status, offset) => {
+        results[group.indices[offset]] = status;
+      });
+      if (outcome.organizationUsage === null) continue;
+      const previous = organizationUsages.get(group.organizationId);
+      organizationUsages.set(
+        group.organizationId,
+        previous
+          ? mergeOrganizationUsage(previous, outcome.organizationUsage)
+          : outcome.organizationUsage
+      );
+    }
+  } finally {
+    for (const [organizationId, organizationUsage] of organizationUsages) {
+      try {
+        scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
+        scheduleOrganizationUsageAutoTopUp(organizationUsage);
+      } catch {
+        continue;
+      }
+    }
   }
-  return outcome.statuses;
+  return results;
 }

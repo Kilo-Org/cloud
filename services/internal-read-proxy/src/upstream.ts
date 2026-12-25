@@ -282,8 +282,10 @@ const IP = '[ip]';
 type PatternTier =
   | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
   | { guard: (text: string) => boolean; redact: (text: string) => string };
-const SECRET_HINT_RE =
+export const SECRET_HINT_RE =
   /token|secret|pass|key|auth|cookie|credential|session|jwt|connection|database|dsn|bearer|(?<![A-Za-z0-9])pat(?![A-Za-z0-9])/i;
+/** Whole-line Cookie/Set-Cookie header matcher shared by the redactor and Sentry projections. */
+export const COOKIE_HEADER_RE = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 // Canonical credential-prefix matcher shared by query guards and audit scrubbers.
 export function hasCredentialPrefix(text: string): boolean {
   return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
@@ -291,14 +293,26 @@ export function hasCredentialPrefix(text: string): boolean {
 
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
 const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
-export function isSensitiveFieldKey(key: string): boolean {
-  if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
+  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_.-])(?:bearer|pat)(?:$|[_.-]))/i;
+const SESSION_FIELD_KEY_RE = /(?:^|[_.-])session(?:$|[_.-])/i;
+// Preserves camelCase/PascalCase session fields (`userSession`, `appSession`, `sessionValue`)
+// while leaving unrelated plain text like `xsession` untouched.
+const CAMEL_CASE_SESSION_FIELD_KEY_RE = /(?:[a-z]Session|session[A-Z]|^Session[A-Z])/;
+export function isSensitiveFieldKey(key: string, options?: { includeSession?: boolean }): boolean {
+  if (
+    !SENSITIVE_FIELD_KEY_RE.test(key) &&
+    !(
+      options?.includeSession === true &&
+      (SESSION_FIELD_KEY_RE.test(key) || CAMEL_CASE_SESSION_FIELD_KEY_RE.test(key))
+    )
+  )
+    return false;
   // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
   // a trailing count segment with no harder secret segment is a measurement, not a credential.
   const lower = key.toLowerCase();
   if (
-    /(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) &&
+    (/(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) ||
+      /(?:^|[a-z0-9])(?:Count|Total|Sum|Avg|Number)$/.test(key)) &&
     !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
       lower
     )
@@ -1108,7 +1122,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
     // would leave every subsequent cookie in the header readable.
     guard: text => /cookie/i.test(text),
-    pattern: /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi,
+    pattern: COOKIE_HEADER_RE,
     replacement: SECRET,
   },
   {

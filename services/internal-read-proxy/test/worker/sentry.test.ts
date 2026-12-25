@@ -645,6 +645,58 @@ describe('Sentry internal read proxy', () => {
     }
   });
 
+  it('redacts credential-named fields shared with the upstream redactor', () => {
+    const marker = 'opaque-fixture';
+    const credentialFields = [
+      'credential',
+      'passphrase',
+      'connection_string',
+      'database_url',
+      'dsn',
+      'encryption_key',
+      'auth_header',
+      'bearer',
+      'pat',
+      'session',
+    ];
+    for (const field of credentialFields) {
+      const payload = JSON.stringify({ [field]: marker, status: 'failed' });
+      const tuple = `(${JSON.stringify(field)}, ${JSON.stringify(marker)})`;
+      expect(Event.parse({ eventID: EVENT_ID, title: payload }).title, field).toBe(
+        '{"[redacted-header]":"[secret]","status":"failed"}'
+      );
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: JSON.stringify([field, marker]) }).message,
+        field
+      ).toBe('["[redacted-header]","[secret]"]');
+      expect(Event.parse({ eventID: EVENT_ID, message: tuple }).message, field).toBe(
+        '("[redacted-header]","[secret]")'
+      );
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${field}: ${marker}` }).message,
+        field
+      ).not.toContain(marker);
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${field}=${marker}` }).message,
+        field
+      ).not.toContain(marker);
+    }
+  });
+
+  it('redacts dotted and camelCase session keys', () => {
+    const marker = 'opaque-fixture';
+    for (const key of ['req.session', 'auth.bearer', 'auth.pat', 'userSession']) {
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${key}: ${marker}` }).message,
+        key
+      ).not.toContain(marker);
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: JSON.stringify({ [key]: marker }) }).message,
+        key
+      ).not.toContain(marker);
+    }
+  });
+
   it('redacts encoded and internationalized email addresses but preserves numeric release versions', () => {
     const emails = 'élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local';
     expect(Event.parse({ eventID: EVENT_ID, message: emails, release: 'app@1.2.3' })).toMatchObject(

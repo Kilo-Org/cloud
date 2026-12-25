@@ -178,6 +178,26 @@ describe('isSensitiveFieldKey', () => {
       expect(isSensitiveFieldKey(key)).toBe(false);
     }
   );
+
+  it('classifies bare session keys only when includeSession is requested', () => {
+    expect(isSensitiveFieldKey('session')).toBe(false);
+    expect(isSensitiveFieldKey('session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('user_session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('req.session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('userSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('appSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('sessionValue', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('session_count', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('sessionTotal', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('session_key')).toBe(true);
+  });
+
+  it.each(['auth.bearer', 'auth.pat', 'req.session'])(
+    'treats dotted key %s as sensitive for Sentry projections',
+    key => {
+      expect(isSensitiveFieldKey(key, { includeSession: true })).toBe(true);
+    }
+  );
 });
 
 describe('redactSensitive', () => {

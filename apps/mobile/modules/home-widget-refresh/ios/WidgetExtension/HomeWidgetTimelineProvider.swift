@@ -27,39 +27,14 @@ struct HomeWidgetTimelineProvider: TimelineProvider {
     Task {
       await HomeWidgetRefreshStore.refresh()
       base.getTimeline(in: context) { timeline in
-        guard HomeWidgetRefreshStore.refreshable() else {
-          // Neither the cached access token nor the refresh token is usable. A pending
-          // revocation still needs a wake to drain it; otherwise keep the last snapshot and
-          // stop asking WidgetKit to wake until the app installs a replacement.
-          completion(
-            Timeline(
-              entries: timeline.entries,
-              policy: HomeWidgetRefreshStore.hasPendingRevocations()
-                ? .after(Date().addingTimeInterval(900)) : .never
-            )
-          )
-          return
+        // One locked snapshot decides whether to wake and when; WidgetKit budgets
+        // requests, so the requested wake is not an exact alarm.
+        switch HomeWidgetRefreshStore.timelinePolicy(now: Date()) {
+        case .never:
+          completion(Timeline(entries: timeline.entries, policy: .never))
+        case .after(let wake):
+          completion(Timeline(entries: timeline.entries, policy: .after(wake)))
         }
-        let next = HomeWidgetRefreshStore.locked { defaults -> Double? in
-          guard !defaults.bool(forKey: "homeWidgetFixture"),
-                HomeWidgetRefreshStore.context() != nil else { return nil }
-          return defaults.double(forKey: "homeWidgetRefreshAt")
-        } ?? nil
-        guard let next else {
-          completion(
-            Timeline(
-              entries: timeline.entries,
-              policy: HomeWidgetRefreshStore.hasPendingRevocations()
-                ? .after(Date().addingTimeInterval(900)) : .never
-            )
-          )
-          return
-        }
-        // WidgetKit budgets requests; the requested wake is not an exact alarm.
-        let now = Date().timeIntervalSince1970
-        let retryDelay = HomeWidgetRefreshStore.locked { $0.double(forKey: "homeWidgetRefreshDelay") } ?? 0
-        let wake = Date(timeIntervalSince1970: next / 1000 > now ? max(now + 900, next / 1000) : now + max(900, retryDelay))
-        completion(Timeline(entries: timeline.entries, policy: .after(wake)))
       }
     }
   }

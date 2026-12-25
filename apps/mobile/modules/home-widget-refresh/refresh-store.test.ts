@@ -9,6 +9,10 @@ const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
   'utf8'
 );
+const PROVIDER_SOURCE = readFileSync(
+  new URL('ios/WidgetExtension/HomeWidgetTimelineProvider.swift', import.meta.url),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -62,4 +66,30 @@ it('keeps the snapshot early exits inside refreshSnapshot', () => {
   );
   expect(refreshSnapshotBody).toContain('try await widgetToken(config, generation)');
   expect(refreshSnapshotBody).toContain('try await session.data(for: request)');
+});
+
+it('evaluates the timeline policy from one lock and one keychain read', () => {
+  const policyBody = swiftBlock(STORE_SOURCE, 'static func timelinePolicy(');
+  const timelineBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');
+
+  // One cross-process lock acquisition and at most one keychain context read per
+  // timeline evaluation; pending revocations reuse that same locked snapshot.
+  expect(policyBody.match(/\blocked\s*[({]/g) ?? []).toHaveLength(1);
+  expect(policyBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(policyBody).toContain('hasPendingRevocationsLocked()');
+  expect(policyBody).not.toContain('hasPendingRevocations()');
+
+  // The timeline provider delegates entirely to timelinePolicy and never takes
+  // its own lock or reads Keychain state directly.
+  expect(timelineBody.match(/HomeWidgetRefreshStore\.timelinePolicy\(/g) ?? []).toHaveLength(1);
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.refreshable()');
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.hasPendingRevocations()');
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.locked');
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.context()');
+});
+
+it('removes the superseded timeline policy helpers', () => {
+  expect(STORE_SOURCE).not.toContain('static func refreshable()');
+  expect(STORE_SOURCE).not.toContain('static func hasPendingRevocations()');
+  expect(STORE_SOURCE).not.toContain('enum RefreshCredential');
 });

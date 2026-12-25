@@ -162,40 +162,23 @@ function AuthenticatedImpactAdvocateWidget({
   // Publish the token to the browser global before gating the embed on it. The ready state only
   // renders once the published token matches the query token, so an embed never mounts with a
   // stale or missing global, and a token change unmounts the previous embed before replacing it.
+  // The cleanup is keyed on the published token value, so unmounting before the state update
+  // commits still clears the global this effect actually wrote.
   useEffect(() => {
     if (readyTokenValue === null) {
-      if (publishedToken !== null) {
-        if (window.impactToken === publishedToken) {
-          delete window.impactToken;
-        }
-        setPublishedToken(null);
-      }
+      setPublishedToken(null);
       return;
     }
 
-    if (publishedToken !== readyTokenValue) {
-      if (publishedToken !== null && window.impactToken === publishedToken) {
-        delete window.impactToken;
-      }
-      window.impactToken = readyTokenValue;
-      setPublishedToken(readyTokenValue);
-      return;
-    }
+    window.impactToken = readyTokenValue;
+    setPublishedToken(readyTokenValue);
 
-    if (window.impactToken !== readyTokenValue) {
-      window.impactToken = readyTokenValue;
-    }
-  }, [readyTokenValue, publishedToken]);
-
-  // Only clear the global if this instance still owns the token it published.
-  useEffect(() => {
-    if (publishedToken === null) return;
     return () => {
-      if (window.impactToken === publishedToken) {
+      if (window.impactToken === readyTokenValue) {
         delete window.impactToken;
       }
     };
-  }, [publishedToken]);
+  }, [readyTokenValue]);
 
   const isPublished = readyToken !== null && publishedToken === readyToken.token;
   const state: WidgetState = tokenQuery.isPending

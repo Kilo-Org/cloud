@@ -221,6 +221,29 @@ describe('SessionShareSection offline distribution', () => {
     expect(state.shares).toEqual([]);
   });
 
+  it('enables Copy and Share while the post-create session read is still pending', async () => {
+    const renderer = await mount();
+    await waitFor(() => nodes(renderer, 'session-share-create').length === 1);
+
+    const postCreateRead = deferred<ShareRow>();
+    state.share.mockImplementation(() => {
+      state.get.mockImplementation(() => postCreateRead.promise);
+      return Promise.resolve({ share_token: 'tok_1', public_id: 'share_1' });
+    });
+    const readsBefore = state.get.mock.calls.length;
+
+    press(renderer, 'session-share-create');
+    await waitFor(() => nodes(renderer, 'session-share-url').length === 1);
+    await settle();
+
+    expect(state.get.mock.calls.length - readsBefore).toBe(1);
+    expect(only(renderer, 'session-share-copy').props.disabled).toBe(false);
+    expect(only(renderer, 'session-share-sheet').props.disabled).toBe(false);
+
+    postCreateRead.resolve({ public_id: 'share_1' });
+    await settle();
+  });
+
   it('runs one distribution for same-tick presses and disables every entry point while it runs', async () => {
     const renderer = await mount();
     await createLink(renderer);

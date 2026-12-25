@@ -160,10 +160,10 @@ export function SessionShareSection({
       setActionError(null);
       setFreshness({ kind: 'unchecked' });
       notificationHaptic(Haptics.NotificationFeedbackType.Success);
-      /* Awaited, so the read that can judge this link has started before the
-         mutation reports success: the panel then compares against a read taken
-         after the create rather than against the one before it. */
-      await invalidateShareState();
+      /* Started synchronously, so the read that can judge this link is already
+         in flight, but not awaited: the link's actions do not wait for the
+         read's answer. Copy and Share take their own fresh read first. */
+      void invalidateShareState();
     },
     onError: (error, _input, context) => {
       if (context?.version !== presentationRef.current.version) {

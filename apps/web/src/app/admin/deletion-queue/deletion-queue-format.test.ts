@@ -218,7 +218,7 @@ describe('deletionNotifyChannel', () => {
       expect(deletionNotifyStepSkipped('completion_email', 'none')).toBe(true);
       expect(deletionNotifyStepSkipped('pylon_reply', 'none')).toBe(true);
       expect(deletionNotifyStepSkipped('pylon_finalize', 'none')).toBe(true);
-      expect(deletionNotifyStepSkipped('pylon_contact', 'none')).toBe(true);
+      expect(deletionNotifyStepSkipped('pylon_contact', 'none')).toBe(false);
       expect(deletionNotifyStepSkipped('anonymize', 'none')).toBe(false);
     }
   );
@@ -270,7 +270,7 @@ describe('deletionNotifyStepSkipped', () => {
     expect(deletionNotifyStepSkipped('completion_email', 'email')).toBe(false);
     expect(deletionNotifyStepSkipped('pylon_contact', 'email')).toBe(false);
     expect(deletionNotifyStepSkipped('completion_email', 'none')).toBe(true);
-    expect(deletionNotifyStepSkipped('pylon_contact', 'none')).toBe(true);
+    expect(deletionNotifyStepSkipped('pylon_contact', 'none')).toBe(false);
   });
 });
 
@@ -331,6 +331,10 @@ describe('buildDeletionProgressGroups', () => {
     expect(noneGroups.map(group => group.phase)).toEqual([
       UserDeletionPhase.Teardown,
       UserDeletionPhase.Anonymize,
+      UserDeletionPhase.Finalize,
+    ]);
+    expect(noneGroups[2].tasks.map(task => task.stepKey)).toEqual([
+      UserDeletionStepKey.PylonContact,
     ]);
   });
 

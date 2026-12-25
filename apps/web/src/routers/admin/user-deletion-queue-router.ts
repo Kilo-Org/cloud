@@ -612,12 +612,14 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
         return {
           ...task,
           phase: entry.phase,
-          unlocked: isCatalogEntryUnlocked({
-            entry,
-            requestStatus: request.status,
-            materializedStepKeys,
-            successfulStepKeys,
-          }),
+          unlocked:
+            step !== undefined &&
+            isCatalogEntryUnlocked({
+              entry,
+              requestStatus: request.status,
+              materializedStepKeys,
+              successfulStepKeys,
+            }),
           manualEvidence: evidence
             ? {
                 reason: evidence.reason,

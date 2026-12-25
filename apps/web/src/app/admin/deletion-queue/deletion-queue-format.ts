@@ -130,7 +130,6 @@ const NOTIFICATION_STEP_KEYS: ReadonlySet<string> = new Set([
   UserDeletionStepKey.PylonReply,
   UserDeletionStepKey.PylonFinalize,
   UserDeletionStepKey.CompletionEmail,
-  UserDeletionStepKey.PylonContact,
 ]);
 
 export function deletionNotifyStepSkipped(

@@ -972,6 +972,46 @@ describe('POST /admin/api/users/add-credit', () => {
       await expectCategoryStillWarm(warmCategory);
     });
 
+    it('reflects reconciled overdue lots when an idempotent debit replay is refused', async () => {
+      const categoryKey = `stats-debit-replay-${crypto.randomUUID()}`;
+      const lookup = promoCategories.getPromoCreditCategory;
+      const template = await lookup('manual_decrement');
+      const spy = jest
+        .spyOn(promoCategories, 'getPromoCreditCategory')
+        .mockImplementation(async key =>
+          key === categoryKey && template
+            ? {
+                ...template,
+                credit_category: categoryKey,
+                adminUI_label: 'Stats replay debit',
+                expect_negative_amount: true,
+                is_idempotent: true,
+              }
+            : lookup(key)
+        );
+      try {
+        const recipient = await fundedRecipient();
+        const debit = {
+          email: recipient.google_user_email,
+          credit_category: categoryKey,
+          amount_usd: -2,
+          description: 'Correction',
+        };
+        expect((await POST(request(debit))).status).toBe(200);
+        await addOverdueCreditLot(recipient.id, 5_000_000, 15_000_000);
+        const warmCategory = await warmUnrelatedCategory();
+        const before = await warmExpirationStats();
+
+        const replay = await POST(request(debit));
+
+        expect(replay.status).toBe(400);
+        await expectExpirationStatsRefreshed(before, -5);
+        await expectCategoryStillWarm(warmCategory);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('reflects reconciled overdue lots when an idempotent grant replay is refused', async () => {
       const categoryKey = `stats-replay-${crypto.randomUUID()}`;
       const lookup = promoCategories.getPromoCreditCategory;

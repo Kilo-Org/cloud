@@ -193,6 +193,116 @@ describe('production ingress timing', () => {
   });
 });
 
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const PARENT_ID = '00f067aa0ba902b7';
+const TRACEPARENT = `00-${TRACE_ID}-${PARENT_ID}-01`;
+const TRACESTATE = 'kilo=test';
+
+describe('trace context propagation', () => {
+  function requestWithHeaders(headers: Record<string, string>) {
+    return new Request('https://test.invalid/usage', {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret', ...headers },
+      body: JSON.stringify(usage),
+    });
+  }
+
+  function parseLogs(info: { mock: { calls: unknown[][] } }) {
+    return info.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+  }
+
+  it('attaches a valid trace context to the queued message and logs trace_id', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(
+      requestWithHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+      env
+    );
+
+    expect(response.status).toBe(202);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({
+      core: { id: usage.core.id },
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+    const logs = parseLogs(info);
+    expect(logs.find(log => log.event === 'usage_ingest_enqueue_start')).toMatchObject({
+      trace_id: TRACE_ID,
+    });
+    expect(logs.find(log => log.event === 'usage_ingest_enqueue')).toMatchObject({
+      trace_id: TRACE_ID,
+    });
+  });
+
+  it('drops the whole context for a malformed traceparent', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(
+      requestWithHeaders({
+        traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`,
+        tracestate: TRACESTATE,
+      }),
+      env
+    );
+
+    expect(response.status).toBe(202);
+    expect(send.mock.calls[0][0]).not.toHaveProperty('trace_context');
+    for (const log of parseLogs(info)) expect(log).not.toHaveProperty('trace_id');
+  });
+
+  it('drops only a malformed tracestate while keeping a valid traceparent', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(
+      requestWithHeaders({ traceparent: TRACEPARENT, tracestate: 'k'.repeat(513) }),
+      env
+    );
+
+    expect(response.status).toBe(202);
+    expect(send.mock.calls[0][0]).toMatchObject({
+      trace_context: { traceparent: TRACEPARENT },
+    });
+    expect(send.mock.calls[0][0].trace_context).not.toHaveProperty('tracestate');
+    expect(parseLogs(info).find(log => log.event === 'usage_ingest_enqueue_start')).toMatchObject({
+      trace_id: TRACE_ID,
+    });
+  });
+
+  it('adds no trace fields for an untraced request', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(requestWithHeaders({}), env);
+
+    expect(response.status).toBe(202);
+    expect(send.mock.calls[0][0]).not.toHaveProperty('trace_context');
+    for (const log of parseLogs(info)) expect(log).not.toHaveProperty('trace_id');
+  });
+});
+
 describe('readBoundedJsonBody', () => {
   function request(body?: BodyInit) {
     return new Request('https://test.invalid/usage', { method: 'POST', body });

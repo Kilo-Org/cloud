@@ -463,14 +463,17 @@ describe('runPendingWidgetActions', () => {
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
   });
 
-  it('reads the timeline once for a live widget press', async () => {
+  it('revalidates the timeline before clearing a live widget press', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
     mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
     widgetState.timelineReads = 0;
 
     await runPendingWidgetActions({ source: WIDGET_NAME });
 
-    expect(widgetState.timelineReads).toBe(1);
+    // One read checks the live event's marker; the sweep reads again so its
+    // clearing write can never be built from a snapshot a concurrent press
+    // already outdated.
+    expect(widgetState.timelineReads).toBe(2);
     expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
     expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
   });
@@ -488,14 +491,15 @@ describe('runPendingWidgetActions', () => {
     });
 
     // The racing press is read at delivery, then the follow-up pass reads the
-    // timeline fresh instead of reusing the first press's pre-read snapshot.
+    // timeline fresh instead of reusing the first press's validation snapshot.
     widgetState.timeline = [{ date: new Date(2), props: { pendingAction: 'new-agent' } }];
     const live = runPendingWidgetActions({ source: WIDGET_NAME });
     await live;
     gate.resolve({ kind: 'approved' });
     await sweep;
 
-    expect(widgetState.timelineReads).toBe(3);
+    // Validation read, sweep read, racing press delivery read, follow-up pass.
+    expect(widgetState.timelineReads).toBe(4);
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
   });
 
@@ -528,6 +532,29 @@ describe('runPendingWidgetActions', () => {
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
     expect(widgetState.timelineReads).toBe(3);
     expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
+  });
+
+  it('does not clear a press whose marker landed after the live validation snapshot', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    widgetState.timelineReads = 0;
+    // The live event's validation read captures the approve marker and stays
+    // in flight while another press patches its new-agent marker into storage.
+    const firstRead = Promise.withResolvers<null>();
+    widgetState.timelineReadGate = firstRead.promise;
+    const first = runPendingWidgetActions({ source: WIDGET_NAME });
+
+    widgetState.timeline = [{ date: new Date(2), props: { pendingAction: 'new-agent' } }];
+    firstRead.resolve(null);
+    await first;
+
+    // The sweep re-read the timeline rather than clearing from the stale
+    // snapshot, so it answered the newer press and left no marker to drop.
+    expect(mocks.linkingOpenURL).toHaveBeenCalledExactlyOnceWith('kiloapp:///cloud/sessions/new');
+    expect(widgetState.timeline).toEqual([{ date: new Date(2), props: {} }]);
+    // The newer press's own event arrives after that write: the press must not
+    // be answered a second time.
+    await runPendingWidgetActions({ source: WIDGET_NAME });
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
   });
 
   it('maps a live interaction event through the marker and runs it once', async () => {

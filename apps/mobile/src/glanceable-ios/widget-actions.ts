@@ -309,8 +309,6 @@ function takeResweepRequest(): boolean {
   return requested;
 }
 
-type WidgetTimeline = Awaited<ReturnType<typeof ActiveAgentsWidget.getTimeline>>;
-
 /**
  * One pass: run every press the timeline still carries, plus every press held
  * from a read taken while a previous pass was in flight. The run set and the
@@ -322,12 +320,18 @@ type WidgetTimeline = Awaited<ReturnType<typeof ActiveAgentsWidget.getTimeline>>
  * press never runs twice. The marker is cleared before the action is invoked, so
  * a crash mid-action reads as a dropped press instead of a repeated one.
  *
+ * The pass reads the timeline itself instead of reusing a snapshot taken while
+ * validating a live event: another press may have patched a marker in after that
+ * snapshot, and the clearing write would replace the timeline and erase it. The
+ * fresh read picks that marker up, so the newer press is answered rather than
+ * dropped when its own event arrives after the write.
+ *
  * A marker past its TTL is cleared by that same write but never run: the
  * extension stops carrying a press after `PENDING_ACTION_TTL_MS`, and a marker
  * that somehow outlived one must not be answered late.
  */
-async function sweepPendingActions(prefetchedTimeline?: WidgetTimeline): Promise<void> {
-  const timeline = prefetchedTimeline ?? (await ActiveAgentsWidget.getTimeline());
+async function sweepPendingActions(): Promise<void> {
+  const timeline = await ActiveAgentsWidget.getTimeline();
   const pending = new Set<number>();
   const pressed: PressedEntry[] = [];
   for (const [index, entry] of timeline.entries()) {
@@ -402,8 +406,9 @@ export async function runPendingWidgetActions(
   }
   sweeping = true;
   try {
-    let initialTimeline: WidgetTimeline | undefined = undefined;
     if (event !== undefined) {
+      // Validation only: the sweep reads the timeline again before clearing,
+      // so a marker patched after this snapshot is still in the write's base.
       const timeline = await ActiveAgentsWidget.getTimeline();
       if (pendingActionForEvent(event, timeline) === null) {
         // A press may have landed while this read was in flight. Settle its
@@ -412,15 +417,11 @@ export async function runPendingWidgetActions(
         if (!takeResweepRequest()) {
           return;
         }
-      } else {
-        initialTimeline = timeline;
       }
     }
     do {
-      const prefetchedTimeline = initialTimeline;
-      initialTimeline = undefined;
       // eslint-disable-next-line no-await-in-loop -- a pass republishes the surface, so passes must not overlap
-      await sweepPendingActions(prefetchedTimeline);
+      await sweepPendingActions();
       // The running pass may have finished while a press it has to answer was
       // still reading the timeline. Wait that read out before deciding to stop,
       // so the pass below answers the held press instead of the next launch.

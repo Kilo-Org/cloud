@@ -490,6 +490,32 @@ describe('github-app-relay deploy resilience', () => {
     assert.match(curlLog, /http:\/\/127\.0\.0\.1:9123\/healthz/);
   });
 
+  it('uses restored unit defaults instead of deploy overrides during rollback health checks', () => {
+    const fixture = createFixture();
+    const result = runDeploy(fixture, {
+      RELAY_LOOPBACK_HOST: '127.0.0.3',
+      RELAY_PORT: '19090',
+      FAKE_EXTERNAL_HEALTH: 'down',
+      FAKE_LOOPBACK_BASE: 'http://127.0.0.3:19090',
+      FAKE_LOOPBACK_BASE_2: 'http://127.0.0.1:8080',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /External-check rollback restored healthy loopback/);
+    const curlLog = readFileSync(join(fixture.stateDir, 'curl.log'), 'utf8');
+    assert.match(curlLog, /http:\/\/127\.0\.0\.1:8080\/healthz/);
+  });
+
+  it('rejects malformed and non-loopback hosts before invoking gcloud', () => {
+    const fixture = createFixture();
+    const invalidHosts = ['127.0.0.1:8080', '0.0.0.0', '::', '::1::', 'relay.example.test'];
+    for (const loopbackHost of invalidHosts) {
+      const result = runDeploy(fixture, { RELAY_LOOPBACK_HOST: loopbackHost });
+      assert.notEqual(result.status, 0, loopbackHost);
+      assert.match(result.stderr, /Invalid loopbackHost/, loopbackHost);
+      assert.equal(readLog(fixture), '', loopbackHost);
+    }
+  });
+
   it('passes validated SSH/SCP timeout flags and bounds deploy health curls', () => {
     const fixture = createFixture();
     const result = runDeploy(fixture, {

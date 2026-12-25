@@ -319,6 +319,32 @@ describe('relay deployment defaults', () => {
       port: config.loopbackPort,
     });
   });
+
+  it('ignores an empty RELAY_LOOPBACK_HOST and rejects non-loopback hosts', async () => {
+    const previous = process.env.RELAY_LOOPBACK_HOST;
+    const options = {
+      port: 0,
+      publicUrl: 'https://github-app-relay.test',
+      verifiers: [verifierOf(production)],
+      fetch: async () => new Response(null, { status: 500 }),
+      log: () => undefined,
+      onListening: () => undefined,
+      exit: () => undefined,
+    };
+    try {
+      process.env.RELAY_LOOPBACK_HOST = '';
+      running = startRelay(options);
+      await once(running.server, 'listening');
+      expect((running.server.address() as AddressInfo).address).toBe(RELAY_DEFAULTS.loopbackHost);
+      for (const host of ['0.0.0.0', '::', '127.0.0.1:8080', '::1::', 'relay.example.test']) {
+        process.env.RELAY_LOOPBACK_HOST = host;
+        expect(() => startRelay(options)).toThrow(/loopback IP address/);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.RELAY_LOOPBACK_HOST;
+      else process.env.RELAY_LOOPBACK_HOST = previous;
+    }
+  });
 });
 
 describe('the relay process shutdown lifecycle', () => {

@@ -72,6 +72,7 @@ fi
 if ! "$NODE_BIN" - "$CONFIG_FILE" \
   "${RELAY_PUBLIC_URL:-}" "${RELAY_LOOPBACK_HOST:-}" "${RELAY_PORT:-}" <<'NODE' > "$TMP_DIR/config-values"
 const fs = require('node:fs');
+const net = require('node:net');
 const [configPath, publicOverride, hostOverride, portOverride] = process.argv.slice(2);
 const fail = message => {
   console.error(`::error::${message}`);
@@ -108,8 +109,14 @@ if (
 ) {
   fail(`publicOrigin must be an http(s) origin without path, query, or credentials: ${publicRaw}`);
 }
-if (typeof loopbackHost !== 'string' || !/^[A-Za-z0-9.:-]+$/.test(loopbackHost)) {
-  fail(`Invalid loopbackHost: ${String(loopbackHost)}`);
+function isLoopbackHost(host) {
+  const family = net.isIP(host);
+  if (family === 4) return host.startsWith('127.');
+  if (family === 6) return new URL(`http://[${host}]`).hostname === '[::1]';
+  return false;
+}
+if (typeof loopbackHost !== 'string' || !isLoopbackHost(loopbackHost)) {
+  fail(`Invalid loopbackHost (must be 127.0.0.0/8 or ::1): ${String(loopbackHost)}`);
 }
 if (!/^[0-9]+$/.test(portRaw) || Number(portRaw) < 1 || Number(portRaw) > 65535) {
   fail(`Invalid loopbackPort: ${portRaw}`);
@@ -127,7 +134,10 @@ NODE
 then
   exit 1
 fi
-mapfile -t CONFIG_VALUES < "$TMP_DIR/config-values"
+CONFIG_VALUES=()
+while IFS= read -r CONFIG_VALUES_LINE; do
+  CONFIG_VALUES+=("$CONFIG_VALUES_LINE")
+done < "$TMP_DIR/config-values"
 RELAY_PUBLIC_URL="${CONFIG_VALUES[0]}"
 RELAY_PUBLIC_HOST="${CONFIG_VALUES[1]}"
 RELAY_LOOPBACK_HOST="${CONFIG_VALUES[2]}"
@@ -383,8 +393,6 @@ CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
 OPT_DIR=${RELAY_OPT_DIR}
 SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
 CADDY_DIR=${RELAY_CADDY_DIR}
-LOOPBACK_HOST=${RELAY_LOOPBACK_HOST}
-LOOPBACK_PORT=${RELAY_PORT}
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
@@ -438,8 +446,9 @@ $RESTORE_CADDY
 unit_loopback_health_url() {
   local unit="\$1"
   local unit_file="\${SYSTEMD_DIR}/\${unit}.service"
-  local host="\$LOOPBACK_HOST"
-  local port="\$LOOPBACK_PORT"
+  # Restored units fall back to the relay's built-in loopback defaults, not this deploy's values.
+  local host="127.0.0.1"
+  local port="8080"
   local value
   if sudo test -f "\$unit_file"; then
     value="\$(sudo sed -n 's/^Environment="\{0,1\}RELAY_LOOPBACK_HOST=\([^"]*\)"\{0,1\}\$/\1/p' "\$unit_file" | tail -n1)"
@@ -591,8 +600,6 @@ CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
 OPT_DIR=${RELAY_OPT_DIR}
 SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
 CADDY_DIR=${RELAY_CADDY_DIR}
-LOOPBACK_HOST=${RELAY_LOOPBACK_HOST}
-LOOPBACK_PORT=${RELAY_PORT}
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
@@ -627,8 +634,9 @@ $RESTORE_CADDY
 unit_loopback_health_url() {
   local unit="\$1"
   local unit_file="\${SYSTEMD_DIR}/\${unit}.service"
-  local host="\$LOOPBACK_HOST"
-  local port="\$LOOPBACK_PORT"
+  # Restored units fall back to the relay's built-in loopback defaults, not this deploy's values.
+  local host="127.0.0.1"
+  local port="8080"
   local value
   if sudo test -f "\$unit_file"; then
     value="\$(sudo sed -n 's/^Environment="\{0,1\}RELAY_LOOPBACK_HOST=\([^"]*\)"\{0,1\}\$/\1/p' "\$unit_file" | tail -n1)"

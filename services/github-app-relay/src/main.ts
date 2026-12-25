@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import type { Server } from 'node:http';
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STS_GITHUB_APP_RELAY_STS_MINT, STS_ISSUERS } from '@kilocode/sts-contracts';
@@ -25,6 +26,13 @@ export const RELAY_DEFAULTS = {
 const SERVER_CLOSE_TIMEOUT_MS = 35_000;
 /** Above the 10 s compensating revocation deadline, so waitUntil tasks settle normally. */
 const BACKGROUND_DRAIN_TIMEOUT_MS = 15_000;
+
+function isLoopbackHost(host: string): boolean {
+  const family = isIP(host);
+  if (family === 4) return host.startsWith('127.');
+  if (family === 6) return new URL(`http://[${host}]`).hostname === '[::1]';
+  return false;
+}
 
 const writeLog = (line: RelayLog | RelayInternalErrorLog) =>
   process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
@@ -103,7 +111,12 @@ async function drainBackground(
 export function startRelay(options: StartRelayOptions = {}): RunningRelay {
   const publicUrl = options.publicUrl ?? process.env.RELAY_PUBLIC_URL ?? RELAY_DEFAULTS.publicUrl;
   const loopbackHost =
-    options.loopbackHost ?? process.env.RELAY_LOOPBACK_HOST ?? RELAY_DEFAULTS.loopbackHost;
+    options.loopbackHost || process.env.RELAY_LOOPBACK_HOST || RELAY_DEFAULTS.loopbackHost;
+  if (!isLoopbackHost(loopbackHost)) {
+    throw new Error(
+      `loopbackHost must be a loopback IP address (127.0.0.0/8 or ::1): ${loopbackHost}`
+    );
+  }
   const port = options.port ?? Number(process.env.RELAY_PORT ?? String(RELAY_DEFAULTS.port));
   const log = options.log ?? writeLog;
   const fetchImpl = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));

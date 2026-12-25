@@ -10,16 +10,50 @@ fetch_caddy "$dir"
 [[ $CADDY_VERSION =~ ^2\.([0-9]+)\.[0-9]+$ && ${BASH_REMATCH[1]} -ge 10 ]]
 
 config="$deploy/config.json"
-RELAY_PUBLIC_URL=$(jq -er '.publicOrigin' "$config")
-RELAY_PUBLIC_HOST="${RELAY_PUBLIC_URL#*://}"
-RELAY_PUBLIC_HOST="${RELAY_PUBLIC_HOST%%/*}"
-RELAY_LOOPBACK_HOST=$(jq -er '.loopbackHost' "$config")
-RELAY_PORT=$(jq -er '.loopbackPort' "$config")
-if [[ "$RELAY_LOOPBACK_HOST" == *:* ]]; then
-  RELAY_LOOPBACK_ADDR="[${RELAY_LOOPBACK_HOST}]:${RELAY_PORT}"
-else
-  RELAY_LOOPBACK_ADDR="${RELAY_LOOPBACK_HOST}:${RELAY_PORT}"
-fi
+config_values="$(
+  node - "$config" <<'NODE'
+const fs = require('node:fs');
+const net = require('node:net');
+const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const url = new URL(config.publicOrigin);
+if (
+  (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+  url.username !== '' ||
+  url.password !== '' ||
+  url.search !== '' ||
+  url.hash !== '' ||
+  (url.pathname !== '/' && url.pathname !== '')
+) {
+  console.error(`Invalid publicOrigin: ${config.publicOrigin}`);
+  process.exit(1);
+}
+const host = config.loopbackHost;
+const family = typeof host === 'string' ? net.isIP(host) : 0;
+const loopback =
+  family === 4
+    ? host.startsWith('127.')
+    : family === 6
+      ? new URL(`http://[${host}]`).hostname === '[::1]'
+      : false;
+if (!loopback) {
+  console.error(`Invalid loopbackHost: ${host}`);
+  process.exit(1);
+}
+const dialHost = family === 6 ? `[${host}]` : host;
+console.log(url.origin);
+console.log(url.host);
+console.log(host);
+console.log(`${dialHost}:${config.loopbackPort}`);
+console.log(config.loopbackPort);
+NODE
+)"
+{
+  IFS= read -r RELAY_PUBLIC_URL
+  IFS= read -r RELAY_PUBLIC_HOST
+  IFS= read -r RELAY_LOOPBACK_HOST
+  IFS= read -r RELAY_LOOPBACK_ADDR
+  IFS= read -r RELAY_PORT
+} <<< "$config_values"
 export RELAY_PUBLIC_HOST RELAY_PUBLIC_URL RELAY_LOOPBACK_HOST RELAY_LOOPBACK_ADDR RELAY_PORT
 
 "$dir/caddy" validate --config "$deploy/Caddyfile" --adapter caddyfile

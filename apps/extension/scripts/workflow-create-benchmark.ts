@@ -22,9 +22,15 @@
  * - Chat-completions traffic must have the exact `https://app.kilo.ai`
  *   origin (parsed, not prefix-matched); the first URL with any other
  *   origin aborts the batch as a blocker.
- * - Artifacts are allowlist-redacted: no user/assistant text, no tool
- *   arguments or results beyond pinned metadata and byte counts, no raw
- *   storage values.
+ * - Artifacts are allowlist-redacted: user/assistant/thinking text is reduced
+ *   to character counts and no raw storage values are included. `save_workflow`
+ *   keeps pinned metadata (capped at 120 chars) and `scriptChars`;
+ *   `kilo_browser_evaluate` keeps `codeChars`; other tool calls keep all
+ *   top-level scalar arguments (strings capped at 120 chars, non-scalars
+ *   dropped). Tool results keep byte counts for page-content tools,
+ *   `resultChars` and optional `pagesVisited` for `run_workflow`, and
+ *   allowlisted metadata keys plus `scriptChars`/`textChars` for other tool
+ *   results.
  */
 import { chromium, expect } from '@playwright/test';
 import type { BrowserContext, Page, Request } from '@playwright/test';
@@ -239,9 +245,12 @@ interface BlockerRecord {
   readonly wallClockSeconds: number;
   /**
    * The profile directory of this run. It is still present when `outcome` is
-   * `profile-unverified`; when `outcome` is `browser-unsettled` the absence check
-   * passed, so it is the location to re-check in case an unsettled browser writes
-   * it again.
+   * `profile-unverified`; when `outcome` is `browser-unsettled` for a throwaway
+   * profile, the absence check passed, so it is the location to re-check in case
+   * an unsettled browser writes it again. For a reused/preserved profile
+   * (`preserveProfile: true` / `EXTENSION_BENCH_PROFILE_DIR`), removal is skipped
+   * and the directory is intentionally left in place while the browser never
+   * settled.
    */
   readonly profilePath?: string;
   readonly outcome?: CleanupOutcome;
@@ -301,8 +310,11 @@ class GatewayBlockerError extends BatchBlockerError {
 /**
  * Which half of cleanup failed. `profile-unverified` means removal itself was
  * not verified, so the directory may still exist. `browser-unsettled` means the
- * directory was verified absent, but the browser never settled, so the session
- * it held may still be live and can write the directory again.
+ * browser never settled. For a throwaway profile it also means the directory
+ * was verified absent, so the session it held may still be live and can write
+ * the directory again. For a reused/preserved profile (`preserveProfile: true`
+ * / `EXTENSION_BENCH_PROFILE_DIR`), removal is skipped and the directory is
+ * intentionally left in place.
  */
 export type CleanupOutcome = 'browser-unsettled' | 'profile-unverified';
 
@@ -830,9 +842,15 @@ export const snapshotTurn = async (
 // ── Setup stage budget ──────────────────────────────────────────────────────
 //
 // The whole setup stage (panel, page, target-tab, credit-account, model, and
-// mode readiness) shares one enforced 30-second budget. Every internal
-// Playwright wait derives its timeout from the remaining budget so the stage
-// stops itself when the budget is exhausted; no sub-step starts after it.
+// mode readiness) shares one enforced 30-second budget. Explicit setup waits
+// and polls (`waitFor`, `expect.poll`, `expect` assertions, and scenarioPage.goto)
+// cap their timeout via `budget.waitTimeoutFor(...)`; other Playwright
+// operations (`click`, `fill`, `selectOption`, `sidePanel.goto`, `reload`, and
+// the fixed 2-second `waitForTimeout` calls in `dismissConsent` and
+// `openScenarioTab`) use fixed or default Playwright timeouts. `runSetupStep`
+// gates sub-step starts and races each sub-step against `budget.remainingMs()`,
+// so the stage stops itself when the budget is exhausted; no sub-step starts
+// after it.
 
 interface SetupBudget {
   readonly budgetMs: number;
@@ -855,11 +873,11 @@ const makeSetupBudget = (budgetMs: number): SetupBudget => {
 };
 
 // Runs one setup sub-step inside the shared stage budget. A sub-step never
-// starts once the budget is exhausted, and its Playwright operations are
-// bounded by the remaining budget, so the stage stops itself before cleanup
-// starts. When the budget fires first, the started operation is still awaited
-// to settlement before the stage returns, so no late Playwright work outlives
-// the stage result.
+// starts once the budget is exhausted, and the sub-step is raced against the
+// remaining budget, so the stage stops itself before cleanup starts. When the
+// budget fires first, the started operation is still awaited to settlement
+// before the stage returns, so no late Playwright work outlives the stage
+// result.
 const runSetupStep = async <Value>(
   budget: SetupBudget,
   label: string,

@@ -1,7 +1,7 @@
 import {
   UserDeletionRequestStatus,
+  UserDeletionStepKey,
   UserDeletionStepStatus,
-  type UserDeletionStepKey,
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
 import { ACTIVE_DELETION_REQUEST_STATUSES } from '@kilocode/web-shared/lib/user/account-status';
@@ -146,3 +146,44 @@ export function isAttentionTaskStatus(status: string): boolean {
 }
 
 export const DUPLICATE_OF_ACTIVE_REQUEST_ATTENTION_CODE = 'duplicate_of_active_request';
+
+export type DeletionNotifyChannel = 'pylon' | 'email' | 'none';
+
+const USED_NOTIFY_STATUSES: ReadonlySet<string> = new Set([
+  UserDeletionStepStatus.Succeeded,
+  UserDeletionStepStatus.ManuallyVerified,
+  UserDeletionStepStatus.Running,
+  UserDeletionStepStatus.NeedsAttention,
+  UserDeletionStepStatus.ManualActionRequired,
+  UserDeletionStepStatus.RetryWait,
+]);
+
+export function deletionNotifyChannelForTicket(pylonTicket: string | null): DeletionNotifyChannel {
+  return pylonTicket ? 'pylon' : 'email';
+}
+
+export function deletionNotifyChannel(input: {
+  pylonTicket: string | null;
+  tasks: readonly { stepKey: string; status: string }[];
+}): DeletionNotifyChannel {
+  const reply = input.tasks.find(task => task.stepKey === UserDeletionStepKey.PylonReply);
+  const email = input.tasks.find(task => task.stepKey === UserDeletionStepKey.CompletionEmail);
+  if (!reply && !email) return 'none';
+  if (input.pylonTicket) return 'pylon';
+  if (email?.status === UserDeletionStepStatus.NotApplicable && reply) return 'pylon';
+  if (reply?.status === UserDeletionStepStatus.NotApplicable && email) return 'email';
+  if (reply && USED_NOTIFY_STATUSES.has(reply.status)) return 'pylon';
+  if (email && USED_NOTIFY_STATUSES.has(email.status)) return 'email';
+  return 'email';
+}
+
+export function deletionNotifyStepSkipped(
+  stepKey: string,
+  channel: DeletionNotifyChannel
+): boolean {
+  if (channel === 'pylon') return stepKey === UserDeletionStepKey.CompletionEmail;
+  if (channel === 'none' && stepKey === UserDeletionStepKey.CompletionEmail) return true;
+  return (
+    stepKey === UserDeletionStepKey.PylonReply || stepKey === UserDeletionStepKey.PylonFinalize
+  );
+}

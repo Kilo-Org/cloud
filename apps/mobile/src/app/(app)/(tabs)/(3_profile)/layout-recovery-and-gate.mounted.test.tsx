@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -18,8 +19,13 @@ vi.mock('@/components/centered-state-surface', () => ({
   NativeStateSurface: ({ children }: { children: ReactElement }) => children,
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
+const foregroundRefresh = vi.hoisted(() => ({
+  keys: [] as readonly (readonly unknown[])[],
+}));
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: () => undefined,
+  useRouteForegroundRefresh: (keys: readonly (readonly unknown[])[]) => {
+    foregroundRefresh.keys = keys;
+  },
 }));
 
 /**
@@ -91,6 +97,7 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 
 beforeEach(() => {
   scene.setFocused(true);
+  foregroundRefresh.keys = [];
 });
 
 it('keeps the recovery boundary around the navigator that the gate covers', () => {
@@ -102,6 +109,37 @@ it('keeps the recovery boundary around the navigator that the gate covers', () =
     accessibilityElementsHidden: false,
     importantForAccessibility: 'auto',
   });
+  act(() => {
+    renderer.unmount();
+  });
+});
+
+it('refreshes only organizations.list so organization page lists keep their own page-one refresh', async () => {
+  const renderer = mount();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const listKey = [['organizations', 'list'], { input: {}, type: 'query' }];
+  const creditKey = [
+    ['organizations', 'creditTransactionsPage'],
+    { input: { organizationId: 'org-1' }, type: 'query' },
+  ];
+  const invoicesKey = [
+    ['organizations', 'invoicesPage'],
+    { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
+  ];
+  queryClient.setQueryData(listKey, []);
+  queryClient.setQueryData(creditKey, { pages: [], pageParams: [] });
+  queryClient.setQueryData(invoicesKey, { pages: [], pageParams: [] });
+
+  expect(foregroundRefresh.keys).toContainEqual([['organizations', 'list']]);
+  expect(foregroundRefresh.keys).not.toContainEqual([['organizations']]);
+
+  await Promise.all(
+    foregroundRefresh.keys.map(queryKey => queryClient.invalidateQueries({ queryKey }))
+  );
+
+  expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
+  expect(queryClient.getQueryState(invoicesKey)?.isInvalidated).not.toBe(true);
   act(() => {
     renderer.unmount();
   });

@@ -778,7 +778,7 @@ function observeCreditPages(
   const requests: number[] = [];
   const observer = new InfiniteQueryObserver(queryClient, {
     queryKey: creditTransactionsKey(organizationId),
-    queryFn: ({ pageParam }: { pageParam: number }) => {
+    queryFn: ({ pageParam }: { pageParam: number }): Promise<CreditPage> => {
       requests.push(pageParam);
       return respond(pageParam);
     },
@@ -926,7 +926,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
     const requests: number[] = [];
     const observer = new InfiniteQueryObserver(queryClient, {
       queryKey: creditTransactionsKey('org-2'),
-      queryFn: ({ pageParam }: { pageParam: number }) => {
+      queryFn: ({ pageParam }: { pageParam: number }): Promise<CreditPage> => {
         requests.push(pageParam);
         return Promise.resolve(creditPage(pageParam));
       },

@@ -50,7 +50,11 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
 export default function ProfileLayout() {
   useRouteForegroundRefresh([
     [['user']],
-    [['organizations']],
+    // The profile tab's organization row and balance read the membership list.
+    // Organization sub-screens own the paginated organization reads (credit
+    // activity, invoices) so this broad stack layout never replays every
+    // retained page on foreground or focus regain.
+    [['organizations', 'list']],
     [['personalReviewAgent']],
     [['securityAgent']],
     [['kiloPass']],

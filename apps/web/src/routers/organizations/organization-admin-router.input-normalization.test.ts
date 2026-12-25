@@ -1,6 +1,7 @@
 import {
   GrantCreditInputSchema,
   OrganizationCreateInputSchema,
+  OrganizationListInputSchema,
   SetParentOrganizationInputSchema,
   UpdateFreeTrialEndAtInputSchema,
 } from './organization-admin-router';
@@ -93,5 +94,28 @@ describe('organization admin router input normalization', () => {
         parentOrganizationId: 'not-a-uuid',
       })
     ).toThrow();
+  });
+
+  it('accepts every organization sort field and rejects unknown sort fields', () => {
+    for (const sortBy of [
+      'name',
+      'microdollars_used',
+      'balance',
+      'member_count',
+      'plan',
+      'kilo_pass_tier',
+      'latest_stripe_status',
+      'subscription_amount_usd',
+    ]) {
+      expect(OrganizationListInputSchema.parse({ sortBy }).sortBy).toBe(sortBy);
+    }
+    expect(() => OrganizationListInputSchema.parse({ sortBy: 'unknown_field' })).toThrow();
+  });
+
+  it('accepts canonical organization plans and clears the plan filter with an empty string', () => {
+    for (const plan of ['enterprise', 'teams', '']) {
+      expect(OrganizationListInputSchema.parse({ plan }).plan).toBe(plan);
+    }
+    expect(() => OrganizationListInputSchema.parse({ plan: 'free' })).toThrow();
   });
 });

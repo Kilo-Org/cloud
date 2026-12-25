@@ -601,6 +601,7 @@ export const STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE = stsScope(
   'device-sessions.close'
 );
 
+export const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';

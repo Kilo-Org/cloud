@@ -1,4 +1,5 @@
 import 'server-only';
+import { STS_GIT_TOKEN_SERVICE_AUDIENCE } from '@kilocode/sts-contracts';
 import { resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   existingBrowserSessionSetup,
@@ -8,7 +9,6 @@ import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff
 import { BITBUCKET_REPOSITORIES_READ_SCOPE } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 
-const GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
 const CLOCK_SKEW_SECONDS = 30;
 
 /**
@@ -17,7 +17,9 @@ const CLOCK_SKEW_SECONDS = 30;
  */
 export function forgeTokenServiceOrigin(): string | null {
   const setup = existingBrowserSessionSetup();
-  return setup === null ? null : resourceOriginOf(setup.environment, GIT_TOKEN_SERVICE_AUDIENCE);
+  return setup === null
+    ? null
+    : resourceOriginOf(setup.environment, STS_GIT_TOKEN_SERVICE_AUDIENCE);
 }
 
 /**
@@ -71,7 +73,10 @@ export async function mintForgeAccountToken(
   }
 
   const setup = existingBrowserSessionSetup();
-  if (setup === null || resourceOriginOf(setup.environment, GIT_TOKEN_SERVICE_AUDIENCE) === null) {
+  if (
+    setup === null ||
+    resourceOriginOf(setup.environment, STS_GIT_TOKEN_SERVICE_AUDIENCE) === null
+  ) {
     return { kind: 'refused' };
   }
 

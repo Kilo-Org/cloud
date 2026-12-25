@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 
@@ -28,6 +29,8 @@ describe('git-token-service wrangler.jsonc', () => {
       GITHUB_LITE_APP_ID: '2745442',
     });
     expect(production.vars?.BITBUCKET_CLIENT_ID).toBe('Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5');
+    expect(new URL(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).hostname).toBe(PRODUCTION_HOST);
+    expect(production.vars?.STS_RESOURCE_ORIGIN).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);

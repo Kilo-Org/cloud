@@ -14,6 +14,18 @@ export const NON_OWN_SECRET_SOURCES = SecretSourceSchema.options.filter(source =
 export function isNonOwnSecretSource(source: string | undefined): boolean {
   return source !== undefined && (NON_OWN_SECRET_SOURCES as readonly string[]).includes(source);
 }
+/** Provenance fallback when a delivered secret names no source and no shared target. */
+export const UNKNOWN_SECRET_SOURCE = 'unknown';
+/** Audit `sources[i]` encoding of a delivered secret's shared-reference target. */
+export const SHARED_REF_SOURCE_PREFIX = 'ref:/shared/';
+export function formatSharedRefSource(target: string): string {
+  return `${SHARED_REF_SOURCE_PREFIX}${target}`;
+}
+export function parseSharedRefSource(source: string | undefined): string | undefined {
+  return source?.startsWith(SHARED_REF_SOURCE_PREFIX)
+    ? source.slice(SHARED_REF_SOURCE_PREFIX.length)
+    : undefined;
+}
 const BundleSecretSchema = SharedBundleSecretSchema.extend({
   id: z.string().min(1),
   sharedTarget: SecretNameSchema.optional(),

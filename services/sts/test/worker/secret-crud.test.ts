@@ -82,6 +82,7 @@ import {
   stsSource,
 } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
+import { formatSharedRefSource, parseSharedRefSource } from '../../src/types';
 import {
   AUDIT_TABLE_SPECS,
   auditEvent,
@@ -1067,6 +1068,35 @@ describe('axiom delete gate', () => {
     const shared = deleteGateApl('/shared', 'POSTGRES_URL', 'production', null, 'fly-app');
     expect(shared).not.toContain('data.attributes.workload');
     expect(shared).not.toContain('with_itemindex');
+  });
+
+  it('round-trips shared-reference source encoding across producer, projection, and delete gate', () => {
+    const event = bundleDeliveredEvent({
+      environment: 'production',
+      workload: 'fly-app',
+      etag: 'etag-1',
+      stale: false,
+      secrets: [
+        { name: 'ALIAS_KEY', version: 1, sharedTarget: 'SHARED_KEY' },
+        { name: 'LEGACY_KEY', version: 1 },
+      ],
+      missing: [],
+      run: null,
+    });
+    expect(event.data.attributes).toMatchObject({
+      sources: [formatSharedRefSource('SHARED_KEY'), 'unknown'],
+    });
+    expect(parseSharedRefSource(formatSharedRefSource('SHARED_KEY'))).toBe('SHARED_KEY');
+    expect(projectBundleDeliveredKeys(event)).toEqual(
+      expect.arrayContaining([
+        { key: 'ALIAS_KEY', ownFolder: 1 },
+        { key: 'SHARED_KEY', ownFolder: 0 },
+        { key: 'LEGACY_KEY', ownFolder: 1 },
+      ])
+    );
+    expect(deleteGateApl('/shared', 'SHARED_KEY', 'production')).toContain(
+      `tostring(named) == '${formatSharedRefSource('SHARED_KEY')}'`
+    );
   });
 
   const NOW = Date.parse('2026-12-08T12:00:00.000Z');

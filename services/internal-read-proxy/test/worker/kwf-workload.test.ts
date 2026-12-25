@@ -15,7 +15,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import type { AuthDeps } from '../../src/auth';
+import { verifyQueryWorkloadToken, verifyStsWorkload, type AuthDeps } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
@@ -419,5 +419,72 @@ describe('kwf-scanner STS workload authentication', () => {
     const limited = await proxy.post(PATHS.dbExplain, EXPLAIN_BODY);
     expect(limited.status).toBe(429);
     expect(limited.body).toMatchObject({ status: 'rate_limited' });
+  });
+});
+
+describe('shared STS workload verification', () => {
+  const waitUntil = () => {};
+  const scope = 'synthetic:read';
+  const workload = 'synthetic-service';
+  const queryTarget = { scope, workloads: [workload] };
+  const request = (headers?: HeadersInit) =>
+    new Request('https://example.test/resource', { headers });
+  const authorized = () => request({ authorization: 'Bearer synthetic-token' });
+
+  it('rejects a missing authorization header without calling the verifier', async () => {
+    const verifier = stsVerifier({ workload });
+    await expect(
+      verifyStsWorkload(request(), scope, workload, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'identity_rejected' });
+    await expect(
+      verifyQueryWorkloadToken(request(), queryTarget, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'unauthorized' });
+    expect(verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it('maps a verifier outage to unavailable', async () => {
+    const verifier = failingVerifier(503);
+    await expect(
+      verifyStsWorkload(authorized(), scope, workload, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'unavailable', retryAfterSeconds: 15 });
+    await expect(
+      verifyQueryWorkloadToken(authorized(), queryTarget, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'unavailable', retryAfterSeconds: 15 });
+    expect(verifier.verify).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a mismatched credential, issuer, or workload in both paths', async () => {
+    for (const overrides of [
+      { workload, credential: 'pat' },
+      { workload, issuerKind: 'uts' },
+      { workload: 'other-service' },
+    ]) {
+      await expect(
+        verifyStsWorkload(authorized(), scope, workload, stsVerifier(overrides), waitUntil)
+      ).resolves.toEqual({ ok: false, kind: 'identity_rejected' });
+      await expect(
+        verifyQueryWorkloadToken(authorized(), queryTarget, stsVerifier(overrides), waitUntil)
+      ).resolves.toEqual({ ok: false, kind: 'unauthorized' });
+    }
+  });
+
+  it('returns the matched workload, token id, and expiry for a query token', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const result = await verifyQueryWorkloadToken(
+      authorized(),
+      queryTarget,
+      stsVerifier({ workload }),
+      waitUntil
+    );
+    expect(result).toEqual({
+      ok: true,
+      workload,
+      jti: currentJti,
+      expiresAtMs: expect.any(Number),
+    });
+    if (result.ok) {
+      expect(result.expiresAtMs).toBeGreaterThanOrEqual((now + 299) * 1000);
+      expect(result.expiresAtMs).toBeLessThanOrEqual((now + 301) * 1000);
+    }
   });
 });

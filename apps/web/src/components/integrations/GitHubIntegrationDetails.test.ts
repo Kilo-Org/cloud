@@ -80,6 +80,7 @@ describe('GitHub installation management input', () => {
 });
 
 const mockMint = jest.fn();
+const mockMutate = jest.fn();
 const mockButtons: Array<{
   children?: React.ReactNode;
   onClick?: () => void | Promise<void>;
@@ -90,6 +91,10 @@ let mockInstallationIsLoading = false;
 const mockIdentityCardProps: Array<{ isInstalled?: boolean }> = [];
 const mockModelSelectorCalls: Array<{ organizationId?: string; enabled?: boolean }> = [];
 const mockQueryEnabledCalls: Array<{ name?: string; enabled?: boolean }> = [];
+const mockComboboxProps: Array<{
+  value?: string;
+  onValueChange?: (value: string) => void;
+}> = [];
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -133,7 +138,7 @@ jest.mock('@tanstack/react-query', () => ({
       refetch: jest.fn(),
     };
   },
-  useMutation: () => ({ mutateAsync: mockMint, isPending: false }),
+  useMutation: () => ({ mutate: mockMutate, mutateAsync: mockMint, isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
 jest.mock('@/app/api/organizations/hooks', () => ({ useOrganizationWithMembers: () => ({}) }));
@@ -169,7 +174,19 @@ jest.mock('./GitHubIdentityCard', () => {
     },
   };
 });
-jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
+jest.mock('@/components/shared/ModelCombobox', () => ({
+  ModelCombobox: (props: { value?: string; onValueChange?: (value: string) => void }) => {
+    mockComboboxProps.push(props);
+    return React.createElement(
+      'button',
+      {
+        'data-model-selector': 'true',
+        onClick: () => props.onValueChange?.('synthetic/optimistic-selection'),
+      },
+      props.value
+    );
+  },
+}));
 jest.mock('@/components/ui/button', () => ({
   Button: (props: Record<string, unknown> & { children?: React.ReactNode }) => {
     mockButtons.push({
@@ -319,6 +336,7 @@ const activeInstallation = {
     repositorySelection: 'all',
     installedAt: '2026-01-01T00:00:00.000Z',
     installationId: 1,
+    modelSlug: 'synthetic/model',
   },
 };
 
@@ -332,6 +350,7 @@ const notInstalled = { installed: false, installation: null };
 function renderGated(props: React.ComponentProps<typeof GitHubIntegrationDetails>) {
   mockModelSelectorCalls.length = 0;
   mockQueryEnabledCalls.length = 0;
+  mockComboboxProps.length = 0;
   return renderToStaticMarkup(React.createElement(GitHubIntegrationDetails, props));
 }
 
@@ -342,6 +361,63 @@ function latestModelSelectorEnabled() {
 function mockQueryEnabled(name: string) {
   return mockQueryEnabledCalls.filter(call => call.name === name).at(-1)?.enabled;
 }
+
+describe('GitHubIntegrationDetails model selection state', () => {
+  beforeEach(() => {
+    mockInstallationData = activeInstallation;
+    mockPendingCheck = undefined;
+    mockMutate.mockReset();
+  });
+
+  test('renders the saved server model synchronously and reflects a cleared modelSlug', () => {
+    renderGated({});
+    expect(mockComboboxProps.at(-1)?.value).toBe('synthetic/model');
+
+    mockInstallationData = {
+      ...activeInstallation,
+      installation: { ...activeInstallation.installation, modelSlug: null },
+    };
+    renderGated({});
+    expect(mockComboboxProps.at(-1)?.value).toBe('');
+  });
+
+  test('keeps the server model displayed when the update mutation fails', () => {
+    mockMutate.mockImplementation(
+      (_input: unknown, options?: { onError?: (error: Error) => void }) => {
+        options?.onError?.(new Error('synthetic update failure'));
+      }
+    );
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        const selector = dom.container.querySelector<HTMLButtonElement>('[data-model-selector]');
+        expect(selector?.textContent).toBe('synthetic/model');
+
+        act(() => selector?.click());
+
+        expect(mockMutate).toHaveBeenCalledTimes(1);
+        expect(selector?.textContent).toBe('synthetic/model');
+
+        mockInstallationData = {
+          ...activeInstallation,
+          installation: { ...activeInstallation.installation, modelSlug: null },
+        };
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        expect(selector?.textContent).toBe('');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+});
 
 describe('GitHubIntegrationDetails query gating', () => {
   beforeEach(() => {

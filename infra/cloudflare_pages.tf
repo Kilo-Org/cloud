@@ -47,7 +47,7 @@ resource "cloudflare_d1_database" "pages_auth_enam" {
   name       = "pages-auth-enam"
 
   read_replication = {
-    mode = "disabled"
+    mode = "auto"
   }
 
   lifecycle {
@@ -65,7 +65,43 @@ resource "cloudflare_d1_database" "pages_usage_enam" {
   name       = "pages-usage-enam"
 
   read_replication = {
-    mode = "disabled"
+    mode = "auto"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+import {
+  to = cloudflare_d1_database.pages_dev_auth
+  id = "e115e769bcdd4c3d66af59d3332cb394/13db1af4-e01e-447d-ae51-cc37625d5f77"
+}
+
+resource "cloudflare_d1_database" "pages_dev_auth" {
+  account_id = var.cloudflare_account_id
+  name       = "pages-dev-auth"
+
+  read_replication = {
+    mode = "auto"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+import {
+  to = cloudflare_d1_database.pages_dev_usage
+  id = "e115e769bcdd4c3d66af59d3332cb394/8691d489-5105-49f4-bbec-63ecbca319e9"
+}
+
+resource "cloudflare_d1_database" "pages_dev_usage" {
+  account_id = var.cloudflare_account_id
+  name       = "pages-dev-usage"
+
+  read_replication = {
+    mode = "auto"
   }
 
   lifecycle {

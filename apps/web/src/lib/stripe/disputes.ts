@@ -49,6 +49,7 @@ import {
   resolveStripeCustomerOwner,
   type StripeCustomerOwnerResolution as OwnerResolution,
 } from './customer-owner';
+import { ACCEPTABLE_DISPUTE_CASE_STATUSES, DISPUTE_ACTION_RETRY_DELAY_MS } from './dispute-policy';
 
 type StripeReference = string | { id: string } | null | undefined;
 
@@ -111,7 +112,6 @@ export function isStripeDisputeCaseActionError(
   return error instanceof StripeDisputeCaseActionError;
 }
 
-const DISPUTE_ACTION_RETRY_DELAY_MS = 5 * 60 * 1000;
 const DISPUTE_KILOCLAW_DESTRUCTION_GRACE_DAYS = 7;
 const DISPUTE_ENFORCEMENT_REASON = 'stripe_dispute_accepted';
 
@@ -1153,11 +1153,7 @@ export async function acceptStripeDisputeCase(params: {
       and(
         eq(stripe_dispute_cases.id, params.caseId),
         or(
-          inArray(stripe_dispute_cases.status, [
-            StripeDisputeCaseStatus.NeedsAction,
-            StripeDisputeCaseStatus.AcceptanceFailed,
-            StripeDisputeCaseStatus.EnforcementFailed,
-          ]),
+          inArray(stripe_dispute_cases.status, [...ACCEPTABLE_DISPUTE_CASE_STATUSES]),
           and(
             eq(stripe_dispute_cases.status, StripeDisputeCaseStatus.Processing),
             or(

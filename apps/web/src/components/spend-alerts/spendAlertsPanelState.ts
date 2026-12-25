@@ -28,6 +28,8 @@ import {
   type SpendAlertRuleKind,
   type SpendAlertWindowHours,
 } from '@kilocode/app-shared/organizations';
+import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import type { RootRouter } from '@/routers/root-router';
 import { effectivePushFor } from '../../lib/spend-alerts/push';
 
 export { effectivePushFor };
@@ -189,42 +191,26 @@ export const SPEND_ALERTS_PANEL_SLOT_CLASS =
  */
 export const SPEND_ALERTS_CTA_SLOT_CLASS = 'min-h-[3.625rem]';
 
+type SpendAlertsRouterOutput = inferRouterOutputs<RootRouter>['spendAlerts']['get'];
+type SpendAlertsRouterInput = inferRouterInputs<RootRouter>['spendAlerts']['save'];
+
 /** One rule as the router returns it: USD threshold, basis-point multiplier. */
-export type SpendAlertRuleWire = {
-  kind: SpendAlertRuleKind;
-  enabled: boolean;
-  threshold: number | null;
-  windowHours: number | null;
-  multiplierBasisPoints: number | null;
-  emailEnabled: boolean;
-  pushEnabled: boolean;
-  firing: boolean;
-};
+export type SpendAlertRuleWire = NonNullable<SpendAlertsRouterOutput['rules']>[number];
 
 /**
- * What the settings query resolved to. Structural on purpose: the component
- * passes the tRPC result straight in, and a caller who may not manage the scope
- * simply has no `enabled`/`rules`.
+ * What the settings query resolved to, derived from the router output. The
+ * component passes the tRPC result straight in, and a caller who may not
+ * manage the scope simply has no `enabled`/`rules`. `scope` and `scopeName`
+ * stay optional for callers that have not resolved the owner yet.
  */
-export type SpendAlertsQueryData = {
-  canManage: boolean;
-  /** The viewer's own mobile notification category, the push delivery gate. */
-  pushCategoryEnabled: boolean;
-  /**
-   * True when the viewer has no registered mobile device, so push cannot reach
-   * them whatever the category says (`isPushChannelBlocked` in
-   * `apps/web/src/routers/spend-alert-router.ts`).
-   */
-  pushChannelBlocked: boolean;
+export type SpendAlertsQueryData = Omit<SpendAlertsRouterOutput, 'scope' | 'scopeName'> & {
   /**
    * Which scope these settings belong to. The router returns it for every
    * readable scope; {@link scopeLine} turns it into the title's owner line.
    */
-  scope?: 'personal' | 'organization';
+  scope?: SpendAlertsRouterOutput['scope'];
   /** The owner's display name: the account name or the organization name. */
-  scopeName?: string;
-  enabled?: boolean;
-  rules?: SpendAlertRuleWire[];
+  scopeName?: SpendAlertsRouterOutput['scopeName'];
 };
 
 /** One rule as the panel edits it. Numeric fields stay text while being typed. */
@@ -346,18 +332,13 @@ export function parseMultiplierInput(raw: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+type SpendAlertSaveRouterRule = SpendAlertsRouterInput['rules'][number];
+
 export type SpendAlertSaveRule = {
-  kind: SpendAlertRuleKind;
-  enabled: boolean;
-  threshold: number | null;
-  windowHours: SpendAlertWindowHours | null;
-  multiplierBasisPoints: number | null;
-  emailEnabled: boolean;
-  pushEnabled: boolean;
+  [K in keyof SpendAlertSaveRouterRule]-?: Exclude<SpendAlertSaveRouterRule[K], undefined>;
 };
 
-export type SpendAlertSaveInput = {
-  enabled: boolean;
+export type SpendAlertSaveInput = Omit<SpendAlertsRouterInput, 'organizationId' | 'rules'> & {
   rules: SpendAlertSaveRule[];
 };
 

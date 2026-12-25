@@ -1,3 +1,5 @@
+import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import type { RootRouter } from '@/routers/root-router';
 import {
   MAX_MULTIPLIER_BASIS_POINTS,
   MAX_THRESHOLD_USD,
@@ -56,6 +58,9 @@ function draft(overrides: Partial<SpendAlertsDraft> = {}): SpendAlertsDraft {
   };
 }
 
+type SpendAlertsGetOutput = inferRouterOutputs<RootRouter>['spendAlerts']['get'];
+type SpendAlertsSaveRouterInput = inferRouterInputs<RootRouter>['spendAlerts']['save'];
+
 function queryData(overrides: Partial<SpendAlertsQueryData> = {}): SpendAlertsQueryData {
   return {
     canManage: true,
@@ -68,6 +73,65 @@ function queryData(overrides: Partial<SpendAlertsQueryData> = {}): SpendAlertsQu
 }
 
 const idleMutation = { isPending: false, isError: false };
+
+describe('router wire contract', () => {
+  it('accepts the exact spendAlerts.get output and emits a router-valid save input', () => {
+    const wire: SpendAlertsGetOutput = {
+      scope: 'organization',
+      scopeName: 'Example Organization',
+      canManage: true,
+      pushCategoryEnabled: true,
+      pushChannelBlocked: false,
+      enabled: true,
+      spend: {
+        spend24hMicrodollars: 1_000_000,
+        spend7dMicrodollars: 5_000_000,
+        baselineHourlyMicrodollars: null,
+      },
+      rules: [
+        {
+          kind: 'threshold',
+          enabled: true,
+          threshold: 50,
+          windowHours: 24,
+          multiplierBasisPoints: null,
+          emailEnabled: true,
+          pushEnabled: false,
+          firing: false,
+        },
+        {
+          kind: 'anomaly',
+          enabled: false,
+          threshold: null,
+          windowHours: null,
+          multiplierBasisPoints: 300,
+          emailEnabled: false,
+          pushEnabled: false,
+          firing: false,
+        },
+      ],
+    };
+
+    const view = derivePanelView(
+      { isLoading: false, isError: false, data: wire },
+      undefined,
+      idleMutation
+    );
+    expect(view.status).toBe('ready');
+
+    const validation = toSaveInput(draft());
+    expect(validation.ok).toBe(true);
+    if (!validation.ok) return;
+    const saveInput: SpendAlertsSaveRouterInput = validation.input;
+    expect(saveInput).toMatchObject({
+      enabled: true,
+      rules: [
+        { kind: 'threshold', threshold: 50, windowHours: 24 },
+        { kind: 'anomaly', multiplierBasisPoints: 300 },
+      ],
+    });
+  });
+});
 
 describe('derivePanelView states', () => {
   it('shows a reserved loading slot while the settings query is in flight', () => {

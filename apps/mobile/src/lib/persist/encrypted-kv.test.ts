@@ -329,6 +329,7 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
+  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -391,6 +392,7 @@ describe('scope and key validation', () => {
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
+    await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
   });
 
@@ -1837,6 +1839,29 @@ describe('kv behavior', () => {
 
   it('listEntries returns an empty array for an absent scope', async () => {
     await expect(listEntries('nope')).resolves.toEqual([]);
+  });
+
+  it('listEntryValues reads one scope key/value/updatedAt oldest-first with one statement', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(2000);
+      await setItem('s', 'newer', 'new');
+      vi.setSystemTime(1000);
+      await setItem('s', 'older', 'old');
+      await setItem('other', 'older', 'private');
+      sqlLog.length = 0;
+
+      const entries = await listEntryValues('s');
+      expect(entries.map(({ k, v }) => ({ k, v }))).toEqual([
+        { k: 'older', v: 'old' },
+        { k: 'newer', v: 'new' },
+      ]);
+      expect(entries.every(entry => typeof entry.updatedAt === 'number')).toBe(true);
+      expect(sqlLog).toHaveLength(1);
+      await expect(listEntryValues('missing')).resolves.toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('listValues reads only the requested scope oldest-first with one statement', async () => {

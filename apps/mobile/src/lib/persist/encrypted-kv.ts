@@ -1129,6 +1129,21 @@ export async function listBlankStringCandidates(
     .all();
 }
 
+/**
+ * Lists one scope's entries with their keys and stored values oldest-first (by
+ * `updated_at`), for hydration reads that need each row's key and blob.
+ */
+export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt))
+    .all();
+}
+
 /** Reads one scope's values oldest-first in one statement, for cache hydration. */
 export async function listValues(scope: string): Promise<string[]> {
   validateScope(scope);

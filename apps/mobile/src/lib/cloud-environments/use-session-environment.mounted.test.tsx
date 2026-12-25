@@ -466,6 +466,105 @@ describe('useSessionEnvironment build status batching', () => {
     expect(state.individualStatusCalls).toBe(0);
   });
 
+  it('clears a snapshot chunk failure once an active build poll succeeds', async () => {
+    state.environments = [ENVIRONMENT, SECOND_ENVIRONMENT];
+    state.batchResponse = batchStatuses([
+      [ENVIRONMENT.id, true],
+      [SECOND_ENVIRONMENT.id, false],
+    ]);
+
+    const queryClient = createTestQueryClient();
+    mountProbe(queryClient);
+    const snapshotKey = [
+      'cloudEnvironments',
+      'buildStatuses',
+      { environmentIds: [ENVIRONMENT.id, SECOND_ENVIRONMENT.id] },
+    ];
+    const activeKey = ['cloudEnvironments', 'buildStatuses', { environmentIds: [ENVIRONMENT.id] }];
+    await waitFor(
+      () =>
+        Boolean(session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild) &&
+        (queryClient.getQueryState(activeKey)?.dataUpdatedAt ?? 0) > 0
+    );
+
+    // Make the snapshot failure newer than the retained active status.
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 5);
+    });
+    state.batchResponse = new Error('snapshot unavailable');
+    await TestRenderer.act(async () => {
+      await queryClient.refetchQueries({ queryKey: snapshotKey, exact: true });
+    });
+    await waitFor(() => session?.buildStatusFailedFor(ENVIRONMENT.id) === true);
+    expect(session?.buildStatusFailedFor(SECOND_ENVIRONMENT.id)).toBe(true);
+    expect(session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild).toBeTruthy();
+
+    // Make the successful poll newer than the snapshot failure.
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 5);
+    });
+    state.batchResponse = batchStatuses([
+      [ENVIRONMENT.id, false],
+      [SECOND_ENVIRONMENT.id, false],
+    ]);
+    await TestRenderer.act(async () => {
+      await queryClient.refetchQueries({ queryKey: activeKey, exact: true });
+    });
+    await waitFor(
+      () =>
+        session?.buildStatusFailedFor(ENVIRONMENT.id) === false &&
+        session.buildStatusFor(ENVIRONMENT.id)?.activeBuild === null
+    );
+
+    // The completed poll keeps the snapshot failure cleared even after the
+    // environment drops out of active polling and the hook re-renders.
+    TestRenderer.act(() => {
+      renderer?.update(
+        <QueryClientProvider client={queryClient}>
+          <SessionEnvironmentProbe />
+        </QueryClientProvider>
+      );
+    });
+
+    expect(session?.buildStatusFailedFor(ENVIRONMENT.id)).toBe(false);
+    expect(session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild).toBeNull();
+    expect(session?.buildStatusFailedFor(SECOND_ENVIRONMENT.id)).toBe(true);
+  });
+
+  it('refetches a cached active-only poll chunk when the snapshot reports a new active build', async () => {
+    state.environments = [ENVIRONMENT, SECOND_ENVIRONMENT];
+    state.batchResponse = batchStatuses([
+      [ENVIRONMENT.id, true],
+      [SECOND_ENVIRONMENT.id, false],
+    ]);
+
+    const queryClient = createTestQueryClient();
+    const activeInput = { environmentIds: [ENVIRONMENT.id] };
+    const activeKey = ['cloudEnvironments', 'buildStatuses', activeInput];
+    queryClient.setQueryData(
+      activeKey,
+      batchStatuses([
+        [ENVIRONMENT.id, false],
+        [SECOND_ENVIRONMENT.id, false],
+      ])
+    );
+
+    const activeCached = () =>
+      queryClient.getQueryData<ReturnType<typeof batchStatuses>>(activeKey);
+    mountProbe(queryClient);
+    await waitFor(
+      () =>
+        state.batchStatusCalls === 2 &&
+        activeCached()?.statuses[ENVIRONMENT.id]?.ok === true &&
+        Boolean(session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild)
+    );
+
+    const cached = activeCached();
+    expect(cached?.statuses[ENVIRONMENT.id]?.ok).toBe(true);
+    expect(pollIntervalFor(activeInput, cached)).toBe(3_000);
+    expect(state.individualStatusCalls).toBe(0);
+  });
+
   it('keeps idle environments unaffected when an active build poll fails', async () => {
     state.environments = [ENVIRONMENT, SECOND_ENVIRONMENT];
     state.batchResponse = batchStatuses([

@@ -142,13 +142,16 @@ export function useSessionEnvironment({
     ),
   });
 
-  const failed = new Set<string>();
+  // Failures carry the time they were learned so a newer successful poll can
+  // clear a stale snapshot failure, even after that environment stops polling.
+  const failed = new Map<string, number>();
   const snapshotLatest = new Map<string, KnownBuildStatus>();
   for (const [chunkIndex, chunk] of environmentChunks.entries()) {
     const query = snapshotQueries[chunkIndex];
     const statuses = query?.data?.statuses;
     const batchFailed = query?.isError === true;
     const updatedAt = query?.dataUpdatedAt ?? 0;
+    const failureAt = Math.max(updatedAt, query?.errorUpdatedAt ?? 0);
     for (const environmentId of chunk) {
       const previous = knownStatuses.get(retentionKey(environmentId));
       const entry =
@@ -156,7 +159,9 @@ export function useSessionEnvironment({
           ? statuses[environmentId]
           : undefined;
       if (batchFailed || entry?.ok === false) {
-        failed.add(environmentId);
+        if (previous === undefined || failureAt > previous.updatedAt) {
+          failed.set(environmentId, failureAt);
+        }
         if (previous !== undefined) {
           snapshotLatest.set(environmentId, previous);
         }
@@ -179,6 +184,9 @@ export function useSessionEnvironment({
     return latest !== undefined && isBuildActive(latest.status.activeBuild);
   });
   const activeChunks = chunkEnvironmentIds(activeIds);
+  const snapshotChunkKeys = new Set(
+    environmentChunks.map(environmentIdsChunk => JSON.stringify(environmentIdsChunk))
+  );
   const pollQueries = useQueries({
     queries: activeChunks.map(environmentIdsChunk =>
       trpc.cloudEnvironments.buildStatuses.queryOptions(
@@ -186,9 +194,11 @@ export function useSessionEnvironment({
         {
           enabled: environmentIdsChunk.length > 0,
           staleTime: 0,
-          // When every environment in a snapshot chunk is active, the poll chunk
-          // has the same key; the snapshot read already covers the mount.
-          refetchOnMount: false,
+          // A poll chunk identical to a snapshot chunk shares its query key, and
+          // the snapshot read already covers the mount. An active-only chunk must
+          // still fetch on mount so a cached completed status cannot hide a newly
+          // active build from the poll interval.
+          refetchOnMount: !snapshotChunkKeys.has(JSON.stringify(environmentIdsChunk)),
           refetchInterval: query => {
             const statuses = query.state.data?.statuses;
             if (statuses === undefined) {
@@ -199,11 +209,21 @@ export function useSessionEnvironment({
               const entry = Object.hasOwn(statuses, environmentId)
                 ? statuses[environmentId]
                 : undefined;
-              const retained = knownStatuses.get(retentionKey(environmentId));
-              let latest = retained;
+              // The snapshot read has the newest status before the post-render
+              // effect updates the retained map; interval evaluation must see it
+              // so a newly active build schedules a poll timer on the same render.
+              let baseline = knownStatuses.get(retentionKey(environmentId));
+              const snapshot = snapshotLatest.get(environmentId);
+              if (
+                snapshot !== undefined &&
+                (baseline === undefined || snapshot.updatedAt >= baseline.updatedAt)
+              ) {
+                baseline = snapshot;
+              }
+              let latest = baseline;
               if (
                 entry?.ok === true &&
-                (retained === undefined || updatedAt >= retained.updatedAt)
+                (baseline === undefined || updatedAt >= baseline.updatedAt)
               ) {
                 latest = { status: entry.status, updatedAt };
               }
@@ -224,6 +244,7 @@ export function useSessionEnvironment({
     const statuses = query?.data?.statuses;
     const batchFailed = query?.isError === true;
     const updatedAt = query?.dataUpdatedAt ?? 0;
+    const failureAt = Math.max(updatedAt, query?.errorUpdatedAt ?? 0);
     for (const environmentId of chunk) {
       const previous = latestStatuses.get(environmentId);
       const entry =
@@ -231,7 +252,9 @@ export function useSessionEnvironment({
           ? statuses[environmentId]
           : undefined;
       if (batchFailed || entry?.ok === false) {
-        failed.add(environmentId);
+        if (previous === undefined || failureAt >= previous.updatedAt) {
+          failed.set(environmentId, failureAt);
+        }
         if (previous !== undefined) {
           latestStatuses.set(environmentId, previous);
         }
@@ -241,8 +264,13 @@ export function useSessionEnvironment({
         }
       } else {
         const polled = { status: entry.status, updatedAt };
-        if (previous === undefined || polled.updatedAt >= previous.updatedAt) {
+        const newest = previous === undefined || polled.updatedAt >= previous.updatedAt;
+        if (newest) {
           latestStatuses.set(environmentId, polled);
+        }
+        const failedAt = failed.get(environmentId);
+        if (newest && (failedAt === undefined || polled.updatedAt >= failedAt)) {
+          failed.delete(environmentId);
         }
       }
     }

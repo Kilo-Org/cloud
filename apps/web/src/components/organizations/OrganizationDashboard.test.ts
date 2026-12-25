@@ -5,6 +5,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { OrganizationDashboard as OrganizationDashboardComponent } from './OrganizationDashboard';
 
 const mockUseOrganizationWithMembers = jest.fn();
+const mockUseQuery = jest.fn((_options: unknown) => ({ data: [], isError: false }));
 let mockIsKiloAdmin = false;
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 
@@ -33,7 +34,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: [], isError: false }),
+  useQuery: (options: unknown) => mockUseQuery(options),
 }));
 jest.mock('./OrganizationPageHeader', () => ({ OrganizationPageHeader: () => null }));
 jest.mock('./OrganizationInfoCard', () => ({ OrganizationInfoCard: () => null }));
@@ -163,6 +164,24 @@ describe('OrganizationDashboard effective role gates', () => {
     expect(html).toContain('data-card="local-sync" data-readonly="true"');
     expect(html).not.toContain('data-card="guardrails"');
     expect(html).not.toContain('data-card="email-preferences"');
+  });
+
+  it('keeps billing panels role-gated for a platform admin with a member role', () => {
+    mockIsKiloAdmin = true;
+    const html = renderDashboard('member');
+
+    expect(html).not.toContain('data-card="child-organizations"');
+    expect(html).not.toContain('data-card="kilopass"');
+    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('hides billing panels while role-testing a member', () => {
+    mockIsKiloAdmin = true;
+    mockAssumedRole = 'member';
+    const html = renderDashboard('owner');
+
+    expect(html).not.toContain('data-card="child-organizations"');
+    expect(html).not.toContain('data-card="kilopass"');
   });
 
   it.each(['owner', 'admin'] as const)(

@@ -8,11 +8,6 @@ import {
   type ChatGptConnectionCardCopy,
   type ChatGptConnectionCardViewProps,
 } from '@/components/chatgpt/ChatGptConnectionCard';
-import {
-  openAiChatGptByokPath,
-  openAiChatGptErrorParam,
-  stripSearchParam,
-} from '@/lib/auth/openai/connect';
 
 /**
  * The BYOK entry for a delegated "Sign in with ChatGPT" connection. It is not a
@@ -50,23 +45,6 @@ const COPY: ChatGptConnectionCardCopy = {
     'Turned off. Requests do not use this ChatGPT subscription until you turn it back on.',
   setEnabledErrorMessage: "We couldn't update your ChatGPT connection. Try again.",
 };
-
-/** Reads only the personal card's OAuth error parameter (legacy fallback). */
-export function openAiChatGptCardErrorCode(searchParams: Pick<URLSearchParams, 'get'>) {
-  return searchParams.get(openAiChatGptErrorParam('personal'));
-}
-
-/** Clears only the personal card's OAuth error parameter from the URL. */
-export function openAiChatGptCardClearErrorPath(
-  organizationId: string | undefined,
-  searchParams: Pick<URLSearchParams, 'toString'>
-): string {
-  return stripSearchParam(
-    openAiChatGptByokPath(organizationId),
-    searchParams,
-    openAiChatGptErrorParam('personal')
-  );
-}
 
 export type OpenAiChatGptCardViewProps = Omit<ChatGptConnectionCardViewProps, 'copy'>;
 

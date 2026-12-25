@@ -10,11 +10,6 @@ import {
   type ChatGptConnectionCardCopy,
   type ChatGptConnectionCardViewProps,
 } from '@/components/chatgpt/ChatGptConnectionCard';
-import {
-  openAiChatGptByokPath,
-  openAiChatGptErrorParam,
-  stripSearchParam,
-} from '@/lib/auth/openai/connect';
 
 /**
  * The organization's shared-services ChatGPT connection. It is one connection
@@ -57,23 +52,6 @@ const COPY: ChatGptConnectionCardCopy = {
  */
 export function canManageSharedServices(role: string | undefined): boolean {
   return canManageOrganization(role as OrganizationRole | undefined);
-}
-
-/** Reads only the shared-services card's OAuth error parameter. */
-export function chatGptSharedServicesCardErrorCode(searchParams: Pick<URLSearchParams, 'get'>) {
-  return searchParams.get(openAiChatGptErrorParam('shared_services'));
-}
-
-/** Clears only the shared-services card's OAuth error parameter from the URL. */
-export function chatGptSharedServicesCardClearErrorPath(
-  organizationId: string,
-  searchParams: Pick<URLSearchParams, 'toString'>
-): string {
-  return stripSearchParam(
-    openAiChatGptByokPath(organizationId),
-    searchParams,
-    openAiChatGptErrorParam('shared_services')
-  );
 }
 
 export type ChatGptSharedServicesCardViewProps = Omit<ChatGptConnectionCardViewProps, 'copy'>;

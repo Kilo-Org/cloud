@@ -257,7 +257,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       const classification = classifyPrReviewMutationError(submitReview.error);
       if (classification.kind === 'terms-required') {
         void (async () => {
-          const outcome = await ensureTermsAcceptedOutcome();
+          const outcome = await ensureTermsAcceptedOutcome({ forceRefresh: true });
           if (outcome.kind === 'accepted') {
             setInlineError(null);
             setInlineErrorKind(null);

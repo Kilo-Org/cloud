@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n';
 
 import { AccessibleStatus } from '@/components/ui/accessible-status';
-import { ReplyInput } from './reply-input';
+import { invalidateTermsAcceptanceCache, ReplyInput } from './reply-input';
 import {
   failureCopy,
   hasReconnectNotice,
@@ -97,6 +97,7 @@ function makeReply(mutateAsync: (input: unknown) => Promise<unknown>): ReplyMuta
 }
 
 beforeEach(() => {
+  invalidateTermsAcceptanceCache();
   connectivity.value = 'online';
   gate.status.mockReset();
   gate.status.mockResolvedValue({ accepted: true, currentVersion: 'v1' });

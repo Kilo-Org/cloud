@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n';
 import { act } from '@/test/renderer';
 
-import { ReplyInput } from './reply-input';
+import { invalidateTermsAcceptanceCache, ReplyInput } from './reply-input';
 import {
   field,
   mount,
@@ -105,6 +105,7 @@ function makeReply(mutateAsync: (input: unknown) => Promise<unknown>): ReplyMuta
 }
 
 beforeEach(() => {
+  invalidateTermsAcceptanceCache();
   draftLoad.value = { settled: true, value: null };
   connectivity.value = 'online';
   gate.status.mockReset();
@@ -136,6 +137,21 @@ describe('ReplyInput submit', () => {
       body: 'hello',
     });
     expect(clearDraft).toHaveBeenCalledWith('u1', 'pr-reply:key');
+  });
+
+  it('reads Terms status once across consecutive reply submits', async () => {
+    const mutateAsync = vi.fn<() => Promise<unknown>>();
+    mutateAsync.mockResolvedValue({});
+    const renderer = await mount(
+      createElement(ReplyInput, { ...baseProps, reply: makeReply(mutateAsync) })
+    );
+    typeBody(renderer, 'first');
+    await pressReplyAndSettle(renderer);
+    typeBody(renderer, 'second');
+    await pressReplyAndSettle(renderer);
+
+    expect(mutateAsync).toHaveBeenCalledTimes(2);
+    expect(gate.status).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the draft when the reply is rejected', async () => {

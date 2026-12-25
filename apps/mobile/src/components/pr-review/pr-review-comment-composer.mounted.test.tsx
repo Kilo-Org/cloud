@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import { invalidateTermsAcceptanceCache } from '@/components/pr-review/discussion/reply-input';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 
 import {
@@ -189,6 +190,7 @@ const BODY_EMPTY = 'Comment body cannot be empty.';
 const NOT_RECORDED = 'We could not record this action. Please try again later.';
 
 beforeEach(() => {
+  invalidateTermsAcceptanceCache();
   confirmRequests.length = 0;
   createComment.publish.current = null;
   diffSelection.value = null;

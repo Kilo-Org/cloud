@@ -14,7 +14,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import type * as ReactI18next from 'react-i18next';
-import { ensureTermsAcceptedOutcome } from './reply-input';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { ensureTermsAcceptedOutcome, invalidateTermsAcceptanceCache } from './reply-input';
 
 type AlertButton = { text: string; style?: string; onPress?: () => void };
 type AlertCall = { title: string; message: string; buttons: AlertButton[] };
@@ -125,6 +127,8 @@ describe('ensureTermsAcceptedOutcome', () => {
     legalNavigation.push.mockClear();
     getTermsStatusMock.mockReset();
     acceptTermsMock.mockReset();
+    invalidateTermsAcceptanceCache();
+    setSignOutActive(false);
   });
 
   it('happy: resolves accepted when the user accepts now', async () => {
@@ -226,5 +230,142 @@ describe('ensureTermsAcceptedOutcome', () => {
 
     await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'unknown' });
     expect(alertCalls).toHaveLength(0);
+  });
+
+  it('reuses confirmed acceptance across consecutive checks', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches acceptance confirmed by acceptTerms', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: false, currentVersion: 'v1' });
+    acceptTermsMock.mockResolvedValue({ ok: true });
+
+    const promise = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Accept');
+    await flush();
+    await expect(promise).resolves.toEqual({ kind: 'accepted' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+    expect(acceptTermsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires cached acceptance after the TTL', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(1_000_000 + 10 * 60 * 1000 + 1);
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+    now.mockRestore();
+  });
+
+  it('does not cache non-accepted outcomes', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: false, currentVersion: 'v1' });
+
+    const first = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(first).resolves.toEqual({ kind: 'dismissed' });
+
+    const second = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(second).resolves.toEqual({ kind: 'dismissed' });
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('misses the cache after the auth epoch changes', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    bumpAuthEpoch();
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears cached acceptance when invalidated explicitly', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    invalidateTermsAcceptanceCache();
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes cached acceptance when forceRefresh is requested', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    await expect(ensureTermsAcceptedOutcome({ forceRefresh: true })).resolves.toEqual({
+      kind: 'accepted',
+    });
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an in-flight status response from before an auth epoch change', async () => {
+    const roundTrip = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock
+      .mockReturnValueOnce(roundTrip.promise)
+      .mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    const promise = ensureTermsAcceptedOutcome();
+    bumpAuthEpoch();
+    roundTrip.resolve({ accepted: true, currentVersion: 'v1' });
+    await expect(promise).resolves.toEqual({ kind: 'accepted' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an in-flight status response that settles during sign-out', async () => {
+    const roundTrip = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock
+      .mockReturnValueOnce(roundTrip.promise)
+      .mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    setSignOutActive(true);
+    const promise = ensureTermsAcceptedOutcome();
+    roundTrip.resolve({ accepted: true, currentVersion: 'v1' });
+    await expect(promise).resolves.toEqual({ kind: 'accepted' });
+    setSignOutActive(false);
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an in-flight accept response from before an auth epoch change', async () => {
+    const acceptRoundTrip = Promise.withResolvers<unknown>();
+    getTermsStatusMock
+      .mockResolvedValueOnce({ accepted: false, currentVersion: 'v1' })
+      .mockResolvedValueOnce({ accepted: true, currentVersion: 'v1' });
+    acceptTermsMock.mockReturnValueOnce(acceptRoundTrip.promise);
+
+    const promise = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Accept');
+    bumpAuthEpoch();
+    acceptRoundTrip.resolve({ ok: true });
+    await flush();
+    await expect(promise).resolves.toEqual({ kind: 'accepted' });
+
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
   });
 });

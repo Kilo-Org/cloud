@@ -181,6 +181,7 @@ describe('classifyPrInlineFailure', () => {
       { surface: 'composer', announce: 'toast' }
     );
     expect(outcome).toEqual({ kind: 'abandoned' });
+    expect(gate.ensureTermsAcceptedOutcome).toHaveBeenCalledWith({ forceRefresh: true });
   });
 
   it('reports a stale terms version as a terminal bad-request', async () => {

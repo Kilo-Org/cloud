@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the reply composer pairs the Terms gate cache with thread reply state and submission recovery in one cohesive surface. */
 // Reply input for a single review thread. The input is uncontrolled
 // (iOS ref pattern) per the repo's iOS rule. Submit calls the
 // (non-optimistic) reply mutation and re-fetches the list on settle.
@@ -13,6 +14,8 @@ import { ComposerInlineError } from '@/components/pr-review/composer-inline-erro
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
@@ -40,27 +43,75 @@ export type TermsGateOutcome =
   | { kind: 'outdated' }
   | { kind: 'unknown' };
 
+const TERMS_ACCEPTANCE_CACHE_MAX_ENTRIES = 1;
+const TERMS_ACCEPTANCE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+type TermsAcceptanceCacheEntry = { readonly expiresAt: number };
+
 /**
- * Best-effort UGC Terms gate. Returns `accepted` when the current version is
- * already accepted, or when the user accepts now. A transient accept failure
- * re-prompts with a Retry CTA; an outdated-version reject returns `outdated`
- * (terminal). A `getTermsStatus` failure returns `unknown`: the write may still
- * be attempted (the server enforces Terms), but a pending Terms error must stay
- * visible instead of being cleared as if acceptance was confirmed.
+ * Confirmed acceptance for the active auth epoch. Bounded to one epoch and a
+ * short TTL; only confirmed acceptance is stored, never dismissed/outdated/
+ * unknown outcomes, and stale in-flight responses never populate it.
  */
-export async function ensureTermsAcceptedOutcome(): Promise<TermsGateOutcome> {
+const termsAcceptanceCache = new Map<number, TermsAcceptanceCacheEntry>();
+
+/** Clears any cached Terms acceptance so the next check queries the server. */
+export function invalidateTermsAcceptanceCache(): void {
+  termsAcceptanceCache.clear();
+}
+
+function isTermsAcceptanceCached(epoch: number): boolean {
+  const entry = termsAcceptanceCache.get(epoch);
+  if (!entry) {
+    return false;
+  }
+  if (entry.expiresAt <= Date.now()) {
+    termsAcceptanceCache.delete(epoch);
+    return false;
+  }
+  return true;
+}
+
+function cacheConfirmedTermsAcceptance(epoch: number): void {
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    return;
+  }
+  if (!termsAcceptanceCache.has(epoch)) {
+    while (termsAcceptanceCache.size >= TERMS_ACCEPTANCE_CACHE_MAX_ENTRIES) {
+      const oldest = termsAcceptanceCache.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      termsAcceptanceCache.delete(oldest);
+    }
+  }
+  termsAcceptanceCache.set(epoch, {
+    expiresAt: Date.now() + TERMS_ACCEPTANCE_CACHE_TTL_MS,
+  });
+}
+
+export async function ensureTermsAcceptedOutcome(
+  options: { readonly forceRefresh?: boolean } = {}
+): Promise<TermsGateOutcome> {
+  const epoch = currentAuthEpoch();
+  if (options.forceRefresh) {
+    invalidateTermsAcceptanceCache();
+  } else if (!isSignOutActive() && isCurrentAuthEpoch(epoch) && isTermsAcceptanceCached(epoch)) {
+    return { kind: 'accepted' };
+  }
   try {
     const status = await trpcClient.moderation.getTermsStatus.query();
     if (status.accepted) {
+      cacheConfirmedTermsAcceptance(epoch);
       return { kind: 'accepted' };
     }
-    return await promptTermsAcceptance(status.currentVersion);
+    return await promptTermsAcceptance(status.currentVersion, epoch);
   } catch {
     return { kind: 'unknown' };
   }
 }
 
-async function promptTermsAcceptance(version: string): Promise<TermsGateOutcome> {
+async function promptTermsAcceptance(version: string, epoch: number): Promise<TermsGateOutcome> {
   const outcome = await new Promise<TermsGateOutcome>(resolve => {
     async function accept() {
       try {
@@ -68,6 +119,7 @@ async function promptTermsAcceptance(version: string): Promise<TermsGateOutcome>
           version,
           agePosture: UGC_AGE_POSTURE,
         });
+        cacheConfirmedTermsAcceptance(epoch);
         resolve({ kind: 'accepted' });
       } catch (error) {
         // A BAD_REQUEST reject is the server's stale-version marker: terminal.

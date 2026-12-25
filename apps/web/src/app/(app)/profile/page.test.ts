@@ -32,6 +32,12 @@ function collectPropsByType(node: React.ReactNode, type: unknown, out: unknown[]
   return out;
 }
 
+const KILO_PASS_STATE_WITH_USAGE_QUERY_KEY = [
+  'kiloPass',
+  'getState',
+  { includeAverageMonthlyUsage: true },
+];
+
 function hydratedKiloPass(nodes: React.ReactNode) {
   const boundary = collectPropsByType(nodes, HydrationBoundary)[0] as
     | { state: Parameters<typeof hydrate>[1] }
@@ -39,10 +45,9 @@ function hydratedKiloPass(nodes: React.ReactNode) {
   if (!boundary) throw new Error('missing HydrationBoundary');
   const client = new QueryClient();
   hydrate(client, boundary.state);
-  const state = client.getQueryData(['kiloPass', 'getState']);
-  const usage = client.getQueryData(['kiloPass', 'getAverageMonthlyUsageLast3Months']);
+  const state = client.getQueryData(KILO_PASS_STATE_WITH_USAGE_QUERY_KEY);
   client.clear();
-  return { state, usage };
+  return state;
 }
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -155,13 +160,14 @@ describe('ProfilePage', () => {
     mockKiloPassGetState.mockResolvedValue({
       subscription: null,
       isEligibleForFirstMonthPromo: true,
+      averageMonthlyUsageUsd: 12.5,
     });
     mockKiloPassGetAverageUsage.mockResolvedValue({ averageMonthlyUsageUsd: 12.5 });
     mockCreateTRPCOptionsProxy.mockImplementation(() => ({
       kiloPass: {
         getState: {
-          queryOptions: () => ({
-            queryKey: ['kiloPass', 'getState'],
+          queryOptions: (input?: { includeAverageMonthlyUsage?: boolean }) => ({
+            queryKey: ['kiloPass', 'getState', input],
             queryFn: mockKiloPassGetState,
           }),
         },
@@ -326,7 +332,7 @@ describe('ProfilePage', () => {
         ) === JSON.stringify({ status: 'ready', devices })
     );
     expect(deviceClient).toBeDefined();
-    expect(deviceClient?.getQueryData(['kiloPass', 'getState'])).toBeUndefined();
+    expect(deviceClient?.getQueryData(KILO_PASS_STATE_WITH_USAGE_QUERY_KEY)).toBeUndefined();
   });
 
   it('starts credential and profile loads in parallel and prefetches devices after the session reference resolves', async () => {
@@ -417,7 +423,7 @@ describe('ProfilePage', () => {
     }
   });
 
-  it('prefetches state and usage for a non-subscriber and hydrates both around Kilo Pass', async () => {
+  it('prefetches state with usage for a non-subscriber in one query around Kilo Pass', async () => {
     const user = { id: 'profile-user', personal_account_disabled: false };
     const auth = { user };
     mockCredentialIssuance.mockResolvedValue(auth);
@@ -434,15 +440,16 @@ describe('ProfilePage', () => {
       expect.objectContaining({ router: {}, ctx: { user } })
     );
     expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
-    expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
+    expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
     expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
     expect(hydratedKiloPass(page)).toEqual({
-      state: { subscription: null, isEligibleForFirstMonthPromo: true },
-      usage: { averageMonthlyUsageUsd: 12.5 },
+      subscription: null,
+      isEligibleForFirstMonthPromo: true,
+      averageMonthlyUsageUsd: 12.5,
     });
   });
 
-  it('prefetches usage when the stored subscription has ended', async () => {
+  it('includes usage in the single prefetch when the stored subscription has ended', async () => {
     const user = { id: 'profile-user', personal_account_disabled: false };
     const auth = { user };
     mockCredentialIssuance.mockResolvedValue(auth);
@@ -451,6 +458,7 @@ describe('ProfilePage', () => {
     mockKiloPassGetState.mockResolvedValue({
       subscription: { status: 'canceled' },
       isEligibleForFirstMonthPromo: false,
+      averageMonthlyUsageUsd: 12.5,
     });
     const { default: ProfilePage } = await import('./page');
 
@@ -459,10 +467,12 @@ describe('ProfilePage', () => {
       searchParams: Promise.resolve({}),
     });
 
-    expect(mockKiloPassGetAverageUsage).toHaveBeenCalledTimes(1);
+    expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
+    expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
     expect(hydratedKiloPass(page)).toEqual({
-      state: { subscription: { status: 'canceled' }, isEligibleForFirstMonthPromo: false },
-      usage: { averageMonthlyUsageUsd: 12.5 },
+      subscription: { status: 'canceled' },
+      isEligibleForFirstMonthPromo: false,
+      averageMonthlyUsageUsd: 12.5,
     });
   });
 
@@ -486,8 +496,8 @@ describe('ProfilePage', () => {
     expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
     expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
     expect(hydratedKiloPass(page)).toEqual({
-      state: { subscription: { status: 'active' }, isEligibleForFirstMonthPromo: false },
-      usage: undefined,
+      subscription: { status: 'active' },
+      isEligibleForFirstMonthPromo: false,
     });
   });
 
@@ -497,9 +507,11 @@ describe('ProfilePage', () => {
     mockCredentialIssuance.mockResolvedValue(auth);
     mockGetCredentialCardReference.mockResolvedValue(null);
     mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-    mockKiloPassGetAverageUsage.mockRejectedValue(
-      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'usage history unavailable' })
-    );
+    mockKiloPassGetState.mockResolvedValue({
+      subscription: null,
+      isEligibleForFirstMonthPromo: true,
+      averageMonthlyUsageUsd: null,
+    });
     const { default: ProfilePage } = await import('./page');
 
     const page = await ProfilePage({
@@ -509,8 +521,9 @@ describe('ProfilePage', () => {
 
     expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
     expect(hydratedKiloPass(page)).toEqual({
-      state: { subscription: null, isEligibleForFirstMonthPromo: true },
-      usage: undefined,
+      subscription: null,
+      isEligibleForFirstMonthPromo: true,
+      averageMonthlyUsageUsd: null,
     });
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
@@ -568,6 +581,7 @@ describe('ProfilePage', () => {
       const state = Promise.withResolvers<{
         subscription: null;
         isEligibleForFirstMonthPromo: boolean;
+        averageMonthlyUsageUsd: number | null;
       }>();
       mockKiloPassGetState.mockReturnValue(state.promise);
       const { default: ProfilePage } = await import('./page');
@@ -580,9 +594,13 @@ describe('ProfilePage', () => {
       const page = await pagePromise;
 
       expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
-      expect(hydratedKiloPass(page)).toEqual({ state: undefined, usage: undefined });
+      expect(hydratedKiloPass(page)).toBeUndefined();
 
-      state.resolve({ subscription: null, isEligibleForFirstMonthPromo: true });
+      state.resolve({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: 12.5,
+      });
       await jest.advanceTimersByTimeAsync(0);
       expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();

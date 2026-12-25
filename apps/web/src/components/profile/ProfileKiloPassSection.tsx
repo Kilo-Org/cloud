@@ -15,16 +15,7 @@ import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass
 
 export function ProfileKiloPassSection() {
   const trpc = useTRPC();
-  const query = useQuery(trpc.kiloPass.getState.queryOptions());
-
-  const subscriptionFromQuery = query.data?.subscription;
-  const hasActiveSubscription =
-    subscriptionFromQuery != null && !isStripeSubscriptionEnded(subscriptionFromQuery.status);
-
-  const averageMonthlyUsageQuery = useQuery({
-    ...trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions(),
-    enabled: query.isSuccess && !hasActiveSubscription,
-  });
+  const query = useQuery(trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsage: true }));
 
   const [cadence, setCadence] = useState<KiloPassCadence>(KiloPassCadence.Monthly);
 
@@ -58,7 +49,7 @@ export function ProfileKiloPassSection() {
   if (!activeSubscription) {
     const pending = checkoutMutation.isPending;
     const showFirstMonthPromo = query.data.isEligibleForFirstMonthPromo;
-    const averageMonthlyUsageUsd = averageMonthlyUsageQuery.data?.averageMonthlyUsageUsd;
+    const averageMonthlyUsageUsd = query.data.averageMonthlyUsageUsd;
     const recommendedTier =
       typeof averageMonthlyUsageUsd === 'number'
         ? recommendKiloPassTierFromAverageMonthlyUsageUsd({ averageMonthlyUsageUsd })

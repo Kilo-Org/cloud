@@ -48,7 +48,6 @@ import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { rootRouter } from '@/routers/root-router';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
@@ -69,21 +68,13 @@ function reportKiloPassPrefetchError(error: unknown) {
 
 async function prefetchKiloPass(
   queryClient: QueryClient,
-  user: Awaited<ReturnType<typeof userOrRedirect>>,
-  isPastDeadline: () => boolean
+  user: Awaited<ReturnType<typeof userOrRedirect>>
 ): Promise<void> {
   try {
     const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
-    const state = await queryClient.fetchQuery(trpc.kiloPass.getState.queryOptions());
-    if (isPastDeadline()) return;
-    const subscription = state.subscription;
-    const hasActiveSubscription =
-      subscription != null && !isStripeSubscriptionEnded(subscription.status);
-    if (!hasActiveSubscription) {
-      await queryClient
-        .fetchQuery(trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions())
-        .catch(reportKiloPassPrefetchError);
-    }
+    await queryClient.fetchQuery(
+      trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsage: true })
+    );
   } catch (error) {
     reportKiloPassPrefetchError(error);
   }
@@ -109,16 +100,11 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const devicesQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const prefetchDeadlineAt = Date.now() + KILO_PASS_PREFETCH_TIMEOUT_MS;
-  let prefetchTimedOut = false;
   let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
   const kiloPassPrefetch = Promise.race([
-    prefetchKiloPass(queryClient, user, () => prefetchTimedOut || Date.now() >= prefetchDeadlineAt),
+    prefetchKiloPass(queryClient, user),
     new Promise<void>(resolve => {
-      prefetchTimer = setTimeout(() => {
-        prefetchTimedOut = true;
-        resolve();
-      }, KILO_PASS_PREFETCH_TIMEOUT_MS);
+      prefetchTimer = setTimeout(resolve, KILO_PASS_PREFETCH_TIMEOUT_MS);
     }),
   ]).finally(() => clearTimeout(prefetchTimer));
   const sessionRefPromise = getCredentialCardReference(user.id, auth);

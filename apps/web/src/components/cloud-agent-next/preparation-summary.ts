@@ -1,4 +1,5 @@
 import {
+  PREPARATION_CANCELLED_MESSAGE,
   PREPARATION_STEP_KEYS,
   isPreparationCancellation,
   type PreparationAttempt,
@@ -141,6 +142,6 @@ function lastFailedStepError(steps: readonly PreparationStepSnapshot[]): string 
 export function preparationFailureText(error: string | undefined): string | undefined {
   if (error === undefined) return undefined;
   return isPreparationCancellation(error)
-    ? 'Environment preparation was stopped'
+    ? PREPARATION_CANCELLED_MESSAGE
     : readableSessionError(error);
 }

@@ -1,4 +1,5 @@
 import { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/worker-utils/cloud-agent-failure';
+import { PREPARATION_CANCELLED_MESSAGE } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import {
   CONTROL_PLANE_FAILURE_REASON_VALUES,
   type ControlPlaneFailureReason,
@@ -21,7 +22,7 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   environment_restore_unavailable:
     'Prepared environment restoration was interrupted. Send a new message to retry. If the failure continues, contact Kilo.',
   preparation_timeout: 'Environment preparation timed out',
-  preparation_cancelled: 'Environment preparation was stopped',
+  preparation_cancelled: PREPARATION_CANCELLED_MESSAGE,
   workspace_setup_failed: 'Workspace setup failed',
   factory_authorization_unavailable: 'Factory workflow authorization could not be verified',
   credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,

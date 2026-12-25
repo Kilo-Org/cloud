@@ -28,8 +28,8 @@ export function isNoOpCompletedPreparationAttempt(attempt: PreparationAttempt): 
  * Stop. It stores the reason code itself, so a reader that renders the attempt
  * or the replayed cloud status would otherwise show the raw code as a failure.
  */
-const PREPARATION_CANCELLED_CODE = 'preparation_cancelled';
-const PREPARATION_CANCELLED_MESSAGE = 'Environment preparation was stopped';
+export const PREPARATION_CANCELLED_CODE = 'preparation_cancelled';
+export const PREPARATION_CANCELLED_MESSAGE = 'Environment preparation was stopped';
 
 export function isPreparationCancellation(value: string | undefined): boolean {
   if (value === undefined) return false;

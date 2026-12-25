@@ -178,41 +178,21 @@ export const PREPARING_STEPS = [
 
 export type PreparingStep = (typeof PREPARING_STEPS)[number];
 
-export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
-export type PreparationStepKind = 'phase' | 'setup_command';
-export type PreparationStepStatus = 'running' | 'completed' | 'failed';
+import type {
+  PreparationAttemptStatus,
+  PreparationStepKind,
+  PreparationStepStatus,
+  PreparationStepSnapshot as SdkPreparationStepSnapshot,
+  PreparationAttempt as SdkPreparationAttempt,
+} from '@kilocode/cloud-agent-sdk/preparation-step';
 
-export type PreparationStepSnapshot = {
-  id: string;
+export type { PreparationAttemptStatus, PreparationStepKind, PreparationStepStatus };
+
+export type PreparationStepSnapshot = Omit<SdkPreparationStepSnapshot, 'key'> & {
   key: PreparingStep;
-  kind: PreparationStepKind;
-  label: string;
-  status: PreparationStepStatus;
-  startedAt: number;
-  startedRevision?: number;
-  completedAt?: number;
-  revision: number;
-  latestDetail?: string;
-  /** Capture time of the selected snapshot, in Unix epoch milliseconds. */
-  snapshotCapturedAt?: number;
-  safeError?: string;
-  command?: string;
-  commandIndex?: number;
-  commandCount?: number;
-  parentStepId?: string;
-  outputTail?: string;
-  outputTruncated?: boolean;
-  exitCode?: number;
 };
 
-export type PreparationAttempt = {
-  id: string;
-  triggerMessageId: string;
-  status: PreparationAttemptStatus;
-  startedAt: number;
-  completedAt?: number;
-  safeError?: string;
-  revision: number;
+export type PreparationAttempt = Omit<SdkPreparationAttempt, 'steps'> & {
   steps: PreparationStepSnapshot[];
 };
 

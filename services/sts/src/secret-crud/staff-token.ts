@@ -1,17 +1,13 @@
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
   LOCAL_STS_ISSUER,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   STS_UTS_FEED_REVOCATION_READ,
+  SecretCrudDecisionBindingSchema,
+  type SecretCrudDecisionBinding,
 } from '@kilocode/sts-contracts';
-import {
-  SECRET_CRUD_APPROVAL_ACTIONS,
-  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
-  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
-  SECRET_CRUD_EXECUTE_WRITE_ACTION,
-  SECRET_CRUD_VALUE_SHA256_PATTERN,
-} from '@kilocode/sts-contracts/service-names';
 import {
   createVerifier,
   inspectBearerScope,
@@ -23,14 +19,15 @@ import {
   type WaitUntil,
 } from '@kilocode/verify';
 import {
+  KILO_WEB_CLIENT_ID,
   UTS_ENDPOINTS,
+  UtsClientAccessTokenClaimsSchema,
   feedReaderSources,
   isFreshPasskeyAuth,
   utsVerifierScopeRegistry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { z } from 'zod';
 import { serveWorkerMint } from '../broker';
 import type { Env, StsConfig } from '../env';
 import { defaultMintAuthority, type MintAuthority } from '../tokens/mint';
@@ -55,34 +52,7 @@ export const isStaffScope = (v: string): v is StaffScope => STAFF_SCOPES.some(s 
 export const staffScopeRequiresDecisionBinding = (scope: StaffScope): boolean =>
   scope === STS_SECRET_CRUD_APPROVE.scope;
 
-const StaffDecisionBindingSchema = z.discriminatedUnion('action', [
-  z.strictObject({
-    action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
-    request_id: z.uuid(),
-    nonce: z
-      .string()
-      .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
-      .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
-  }),
-  z.strictObject({
-    action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
-    request_id: z.uuid(),
-    value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
-  }),
-]);
-export type StaffDecisionBinding = z.infer<typeof StaffDecisionBindingSchema>;
-
-const StaffClaimsSchema = z.looseObject({
-  sub: z.string().min(1),
-  aud: z.literal(STS_SECRET_CRUD.audience),
-  scope: z.enum(STAFF_SCOPES),
-  client_id: z.literal('kilo-web'),
-  sid: z.string().min(1),
-  jti: z.string().min(1),
-  auth_time: z.number().int().nonnegative(),
-  amr: z.array(z.string().min(1)).min(1).max(8),
-  decision_binding: StaffDecisionBindingSchema.optional(),
-});
+export type StaffDecisionBinding = SecretCrudDecisionBinding;
 
 export type StaffIdentity = {
   sub: string;
@@ -157,12 +127,28 @@ async function verifyWith(
   ) {
     return { ok: false, kind: 'rejected' };
   }
-  const claims = StaffClaimsSchema.safeParse(result.claims);
+  const claims = UtsClientAccessTokenClaimsSchema.safeParse(result.claims);
   if (!claims.success) return { ok: false, kind: 'rejected' };
+  const { sub, jti, sid, scope: claimScope, auth_time, amr, decision_binding } = claims.data;
+  if (
+    claims.data.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.data.aud !== STS_SECRET_CRUD.audience ||
+    !isStaffScope(claimScope) ||
+    sid === undefined ||
+    auth_time === undefined ||
+    amr === undefined
+  ) {
+    return { ok: false, kind: 'rejected' };
+  }
+  let binding: StaffDecisionBinding | undefined;
+  if (decision_binding !== undefined) {
+    const parsedBinding = SecretCrudDecisionBindingSchema.safeParse(decision_binding);
+    if (!parsedBinding.success) return { ok: false, kind: 'rejected' };
+    binding = parsedBinding.data;
+  }
   // The approve scope requires an approval decision binding; the base scope allows either no
   // binding (non-write routes) or a blind-write digest binding (required by execute-write).
-  const binding = claims.data.decision_binding;
-  if (staffScopeRequiresDecisionBinding(claims.data.scope)) {
+  if (staffScopeRequiresDecisionBinding(claimScope)) {
     if (binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION) {
       return { ok: false, kind: 'rejected' };
     }
@@ -172,15 +158,13 @@ async function verifyWith(
   return {
     ok: true,
     staff: {
-      sub: claims.data.sub,
-      jti: claims.data.jti,
-      sid: claims.data.sid,
-      scope: claims.data.scope,
-      ...(claims.data.decision_binding === undefined
-        ? {}
-        : { decisionBinding: claims.data.decision_binding }),
-      authTimeSeconds: claims.data.auth_time,
-      amr: claims.data.amr,
+      sub,
+      jti,
+      sid,
+      scope: claimScope,
+      ...(binding === undefined ? {} : { decisionBinding: binding }),
+      authTimeSeconds: auth_time,
+      amr,
     },
   };
 }

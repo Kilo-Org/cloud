@@ -3,15 +3,13 @@ import {
   DpopConfirmationSchema,
   InternalReadProxyMintDecisionBindingSchema,
   NumericDateSchema as StsNumericDateSchema,
+  SecretCrudApprovalDecisionBindingSchema,
+  SecretCrudExecuteWriteDecisionBindingSchema,
   StrictActorSchema,
 } from '@kilocode/sts-contracts';
 import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
-  SECRET_CRUD_APPROVAL_ACTIONS,
-  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
-  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
-  SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   STS_UTS_RECOVERY_CLEAR,
@@ -190,19 +188,8 @@ const UtsAccessTokenClaimShape = {
    */
   decision_binding: z
     .discriminatedUnion('action', [
-      z.strictObject({
-        action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
-        request_id: z.uuid(),
-        nonce: z
-          .string()
-          .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
-          .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
-      }),
-      z.strictObject({
-        action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
-        request_id: z.uuid(),
-        value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
-      }),
+      SecretCrudApprovalDecisionBindingSchema,
+      SecretCrudExecuteWriteDecisionBindingSchema,
       z.strictObject({
         action: z.literal('recovery_clear'),
         subject: z.string().min(1),

@@ -1479,6 +1479,8 @@ describe('UTS staff token verification', () => {
       },
     };
   }
+  const STAFF_JTI = '00000000-0000-4000-8000-000000000010';
+  const STAFF_SID = '00000000-0000-4000-8000-000000000020';
   function staffClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     const now = Math.floor(Date.now() / 1000);
     return {
@@ -1488,9 +1490,9 @@ describe('UTS staff token verification', () => {
       client_id: 'kilo-web',
       iat: now,
       exp: now + 300,
-      jti: 'jti-1',
+      jti: STAFF_JTI,
       scope: STS_SECRET_CRUD.scope,
-      sid: 'session-1',
+      sid: STAFF_SID,
       env: 'production',
       auth_time: now - 60,
       amr: ['passkey'],
@@ -1515,8 +1517,8 @@ describe('UTS staff token verification', () => {
     const verified = await verify(token, sources);
     if (!verified.ok) throw new Error('staff token refused');
     expect(verified.staff.sub).toBe('admin-1');
-    expect(verified.staff.jti).toBe('jti-1');
-    expect(verified.staff.sid).toBe('session-1');
+    expect(verified.staff.jti).toBe(STAFF_JTI);
+    expect(verified.staff.sid).toBe(STAFF_SID);
     expect(approverRefusal(verified.staff, ['admin-1', 'admin-2'], nowSeconds)).toBeNull();
     expect(approverRefusal(verified.staff, ['admin-2'], nowSeconds)).toBe('not_super_admin');
     const stale: StaffIdentity = { ...verified.staff, authTimeSeconds: nowSeconds - 11 * 60 };
@@ -1591,8 +1593,47 @@ describe('UTS staff token verification', () => {
     ).resolves.toEqual({ ok: false, kind: 'rejected' });
   });
 
+  it('rejects malformed or foreign UTS staff claims and accepts unknown future claims', async () => {
+    const sources = await staffSources();
+    const refusedCases: Record<string, unknown>[] = [
+      { client_id: 'kilo-mobile' },
+      { jti: 'not-a-uuid' },
+      { sid: 'not-a-uuid' },
+      { sid: undefined },
+      { auth_time: undefined },
+      { amr: undefined },
+      {
+        scope: STS_SECRET_CRUD_APPROVE.scope,
+        decision_binding: {
+          action: 'secret_crud_approve',
+          request_id: 'not-a-uuid',
+          nonce: 'x'.repeat(43),
+        },
+      },
+    ];
+    for (const overrides of refusedCases) {
+      const token = await sign(sources.tokenSigner, staffClaims(overrides));
+      const scope =
+        overrides.scope === STS_SECRET_CRUD_APPROVE.scope
+          ? STS_SECRET_CRUD_APPROVE.scope
+          : STS_SECRET_CRUD.scope;
+      await expect(verify(token, sources, scope)).resolves.toEqual({
+        ok: false,
+        kind: 'rejected',
+      });
+    }
+
+    const forwardCompatible = await sign(
+      sources.tokenSigner,
+      staffClaims({ future_claim: 'accepted' })
+    );
+    const verified = await verify(forwardCompatible, sources);
+    expect(verified.ok).toBe(true);
+    if (verified.ok) expect(verified.staff.sub).toBe('admin-1');
+  });
+
   it.each<[string, (sources: Sources, iat: number) => void]>([
-    ['a revoked session', sources => sources.feed.list.revokedSids.add('session-1')],
+    ['a revoked session', sources => sources.feed.list.revokedSids.add(STAFF_SID)],
     [
       'a subject revoked at the token issue time',
       (sources, iat) => sources.feed.list.revokedBefore.set('admin-1', iat),
@@ -4301,8 +4342,8 @@ describe('secret-crud serve flow', () => {
       sub: 'requester-serve',
       client_id: 'kilo-web',
       scope: STS_SECRET_CRUD.scope,
-      sid: 'http-session-1',
-      jti: 'http-staff-1',
+      sid: '00000000-0000-4000-8000-000000000031',
+      jti: '00000000-0000-4000-8000-000000000030',
       iat: nowSeconds,
       exp: nowSeconds + 300,
       env: config.environment,
@@ -4380,8 +4421,8 @@ describe('secret-crud serve flow', () => {
       sub: 'admin-1',
       client_id: 'kilo-web',
       scope: 'sts:secret-crud.approve',
-      sid: 'http-session-stale',
-      jti: 'http-staff-stale',
+      sid: '00000000-0000-4000-8000-000000000033',
+      jti: '00000000-0000-4000-8000-000000000032',
       iat: nowSeconds,
       exp: nowSeconds + 300,
       env: config.environment,

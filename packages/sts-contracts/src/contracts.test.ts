@@ -62,6 +62,9 @@ import { WorkloadNameSchema } from './service-names';
 import {
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
+  SecretCrudApprovalDecisionBindingSchema,
+  SecretCrudDecisionBindingSchema,
+  SecretCrudExecuteWriteDecisionBindingSchema,
   SecretCrudResultSchema,
 } from './secret-crud';
 import { MintResultSchema } from './token';
@@ -566,6 +569,46 @@ describe('UTS verification contract', () => {
 });
 
 describe('secret CRUD lifecycle contract', () => {
+  it('accepts only the shared secret-CRUD decision binding branches', () => {
+    const requestId = '00000000-0000-4000-8000-000000000001';
+    const approval = {
+      action: 'secret_crud_approve',
+      request_id: requestId,
+      nonce: 'x'.repeat(43),
+    };
+    const write = {
+      action: 'secret_crud_execute_write',
+      request_id: requestId,
+      value_sha256: 'a'.repeat(64),
+    };
+
+    expect(SecretCrudApprovalDecisionBindingSchema.safeParse(approval).success).toBe(true);
+    expect(
+      SecretCrudApprovalDecisionBindingSchema.safeParse({ ...approval, nonce: 'short' }).success
+    ).toBe(false);
+    expect(SecretCrudExecuteWriteDecisionBindingSchema.safeParse(write).success).toBe(true);
+    expect(
+      SecretCrudExecuteWriteDecisionBindingSchema.safeParse({ ...write, value_sha256: 'nope' })
+        .success
+    ).toBe(false);
+    expect(SecretCrudDecisionBindingSchema.safeParse(approval).success).toBe(true);
+    expect(SecretCrudDecisionBindingSchema.safeParse(write).success).toBe(true);
+    expect(
+      SecretCrudDecisionBindingSchema.safeParse({ ...approval, action: 'secret_crud_reject' })
+        .success
+    ).toBe(true);
+    expect(
+      SecretCrudDecisionBindingSchema.safeParse({ ...approval, request_id: 'not-a-uuid' }).success
+    ).toBe(false);
+    expect(
+      SecretCrudDecisionBindingSchema.safeParse({
+        action: 'recovery_clear',
+        subject: 'user-1',
+        operation_id: 'op-1',
+      }).success
+    ).toBe(false);
+  });
+
   it('derives the active status subset from the canonical lifecycle enum', () => {
     expect(SECRET_CHANGE_REQUEST_ACTIVE_STATUSES).toEqual([
       'pending_approvals',

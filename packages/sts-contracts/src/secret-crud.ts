@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { RetryAfterSchema } from './bundle';
 import {
+  SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_DECISIONS,
@@ -96,6 +97,36 @@ export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
 export const PENDING_REQUEST_TTL_MS = 72 * 60 * 60 * 1000;
 /** Most active (pending/approved/executing) requests one requester may hold at once. */
 export const MAX_ACTIVE_REQUESTS_PER_REQUESTER = 5;
+
+/** Signed `decision_binding` claim for an approval or rejection of one secret-CRUD request. */
+export const SecretCrudApprovalDecisionBindingSchema = z.strictObject({
+  action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
+  request_id: z.uuid(),
+  nonce: z
+    .string()
+    .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+    .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+});
+export type SecretCrudApprovalDecisionBinding = z.infer<
+  typeof SecretCrudApprovalDecisionBindingSchema
+>;
+
+/** Signed `decision_binding` claim for one secret-CRUD blind write of an exact value digest. */
+export const SecretCrudExecuteWriteDecisionBindingSchema = z.strictObject({
+  action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
+  request_id: z.uuid(),
+  value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
+});
+export type SecretCrudExecuteWriteDecisionBinding = z.infer<
+  typeof SecretCrudExecuteWriteDecisionBindingSchema
+>;
+
+/** The one secret-CRUD `decision_binding` contract shared by UTS issuance and STS verification. */
+export const SecretCrudDecisionBindingSchema = z.discriminatedUnion('action', [
+  SecretCrudApprovalDecisionBindingSchema,
+  SecretCrudExecuteWriteDecisionBindingSchema,
+]);
+export type SecretCrudDecisionBinding = z.infer<typeof SecretCrudDecisionBindingSchema>;
 
 const utf8Encoder = new TextEncoder();
 /** Secret values are bounded by UTF-8 byte length, not UTF-16 code units. */

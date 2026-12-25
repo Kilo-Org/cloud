@@ -127,7 +127,11 @@ export function vercelExchange(fetchFn: typeof fetch = fetch): Exchange {
       }
       if (!response.ok) {
         await response.body?.cancel();
-        return { kind: 'failed', detail: `the exchange answered ${response.status}` };
+        return {
+          kind: 'failed',
+          detail: `the exchange answered ${response.status}`,
+          status: response.status,
+        };
       }
       const body: unknown = await readBoundedJson(
         response,

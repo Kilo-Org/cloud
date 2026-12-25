@@ -215,7 +215,7 @@ describe('managed-indexing smoke fixture', () => {
       requestedUrls.push(url);
       if (url.includes('/manifest')) {
         return jsonResponse(200, {
-          organizationId: null,
+          organizationId,
           projectId: 'fixture-project',
           gitBranch: 'smoke/test',
           files: {},

@@ -76,6 +76,14 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItems: vi.fn(async (_scope: string, _keys: string[]): Promise<void> => undefined),
+  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
+  listBlankJsonStringCandidates: vi.fn(
+    async (
+      _scope: string,
+      _options: { limit: number; after?: { updatedAt: number; k: string } }
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  ),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
 }));
 
@@ -87,6 +95,14 @@ vi.mock('@sentry/react-native', () => ({
 
 function storageKey(scope: string, k: string): string {
   return `${scope}\u0000${k}`;
+}
+
+// Mirrors the bounded SQL pre-filter for possible blank JSON string drafts.
+function isBlankCandidateValue(value: string): boolean {
+  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) {
+    return false;
+  }
+  return value.includes('\\') || !/[\u0021-\u007E]/.test(value.slice(1, -1));
 }
 
 let nextUpdatedAt = 1;
@@ -173,6 +189,28 @@ describe('share navigation durable persistence', () => {
     });
     kvMock.removeItem.mockImplementation(async (scope, k) => {
       kvStore.delete(storageKey(scope, k));
+    });
+    kvMock.removeItems.mockImplementation(async (scope, keys) => {
+      for (const key of keys) {
+        kvStore.delete(storageKey(scope, key));
+      }
+    });
+    kvMock.countEntries.mockImplementation(
+      async scope => [...kvStore.values()].filter(entry => entry.scope === scope).length
+    );
+    kvMock.listBlankJsonStringCandidates.mockImplementation(async (scope, options) => {
+      const after = options.after;
+      return [...kvStore.values()]
+        .filter(entry => entry.scope === scope && isBlankCandidateValue(entry.v))
+        .toSorted((a, b) => a.updatedAt - b.updatedAt || a.k.localeCompare(b.k))
+        .filter(
+          entry =>
+            !after ||
+            entry.updatedAt > after.updatedAt ||
+            (entry.updatedAt === after.updatedAt && entry.k > after.k)
+        )
+        .slice(0, options.limit)
+        .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }));
     });
     kvMock.listEntries.mockImplementation(async scope =>
       [...kvStore.values()]

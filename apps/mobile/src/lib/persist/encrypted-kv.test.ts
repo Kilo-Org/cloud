@@ -322,9 +322,11 @@ import {
   clearPersistedResetNotice,
   clearScope,
   clearScopePrefix,
+  countEntries,
   getItem,
   getItems,
   isValidDbKey,
+  listBlankJsonStringCandidates,
   listEntries,
   listEntryValues,
   listValues,
@@ -388,6 +390,8 @@ describe('scope and key validation', () => {
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
+    await expect(countEntries('')).rejects.toThrow(TypeError);
+    await expect(listBlankJsonStringCandidates('', { limit: 10 })).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
   });
 
@@ -532,6 +536,8 @@ describe('single-flight open contract', () => {
     expect(createSql).toContain('`scope` text NOT NULL');
     expect(createSql).toContain('`k` text NOT NULL');
     expect(createSql).toContain('`v` text NOT NULL');
+    const indexSql = sqlLog.find(sql => sql.includes('CREATE INDEX `kv_scope_updated_at`'));
+    expect(indexSql).toContain('ON `kv` (`scope`,`updated_at`)');
   });
 
   it('reopens the file without re-running the schema migration', async () => {
@@ -1762,6 +1768,81 @@ describe('kv behavior', () => {
 
   it('listEntries returns an empty array for an absent scope', async () => {
     await expect(listEntries('nope')).resolves.toEqual([]);
+  });
+
+  it('listEntries supports a bounded oldest-first limit', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'first', 'a');
+      vi.setSystemTime(2000);
+      await setItem('s', 'second', 'b');
+      vi.setSystemTime(3000);
+      await setItem('s', 'third', 'c');
+      await expect(listEntries('s', { limit: 2 })).resolves.toEqual([
+        { k: 'first', updatedAt: 1000 },
+        { k: 'second', updatedAt: 2000 },
+      ]);
+      await expect(listEntries('s', { limit: 0 })).resolves.toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('countEntries counts only the requested scope', async () => {
+    await expect(countEntries('s')).resolves.toBe(0);
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    await setItem('other', 'a', 'z');
+    await expect(countEntries('s')).resolves.toBe(2);
+    await expect(countEntries('other')).resolves.toBe(1);
+  });
+
+  it('listBlankJsonStringCandidates keeps every possible blank JSON string and skips plain text', async () => {
+    const blankValues = [
+      '""',
+      '"   "',
+      String.raw`"\t\n\r\b\f"`,
+      String.raw`"\u200b"`,
+      String.raw`"\u00a0"`,
+      String.raw`"\u115f"`,
+      '"  \u200B\u00A0\u3000\uFEFF  "',
+      String.raw`"\"`,
+    ];
+    for (let index = 0; index < blankValues.length; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- modified_at order follows the value order
+      await setItem('s', `blank-${index}`, blankValues[index] ?? '');
+    }
+    await setItem('s', 'text-a', '"hello"');
+    await setItem('s', 'text-b', '"a b"');
+    await setItem('s', 'structured', '{"a":""}');
+    await setItem('s', 'number', '123');
+    await setItem('other', 'blank-other', '""');
+
+    const candidates = await listBlankJsonStringCandidates('s', { limit: 100 });
+    const keys = candidates.map(entry => entry.k);
+    for (let index = 0; index < blankValues.length; index += 1) {
+      expect(keys).toContain(`blank-${index}`);
+    }
+    expect(keys).not.toContain('text-a');
+    expect(keys).not.toContain('text-b');
+    expect(keys).not.toContain('structured');
+    expect(keys).not.toContain('number');
+    expect(keys).not.toContain('blank-other');
+
+    const firstPage = await listBlankJsonStringCandidates('s', { limit: 3 });
+    expect(firstPage).toHaveLength(3);
+    const last = firstPage.at(-1);
+    if (!last) {
+      throw new Error('expected a cursor entry');
+    }
+    const secondPage = await listBlankJsonStringCandidates('s', {
+      limit: 100,
+      after: { updatedAt: last.updatedAt, k: last.k },
+    });
+    expect(new Set([...firstPage, ...secondPage].map(entry => entry.k))).toEqual(
+      new Set(candidates.map(entry => entry.k))
+    );
   });
 
   it('listValues reads only the requested scope oldest-first with one statement', async () => {

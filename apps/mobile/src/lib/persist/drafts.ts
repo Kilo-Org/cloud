@@ -384,32 +384,70 @@ function holdsNoVisibleText(raw: string): boolean {
   return isStringDraft(parsed) && !hasVisibleComposerText(parsed);
 }
 
+// How many possible blank JSON-string drafts each indexed SQL batch returns.
+const DRAFT_EVICTION_CANDIDATE_BATCH = 50;
+
 async function evictOldestBeyondCap(scope: string): Promise<void> {
-  // The keys-only read is the cheap check every committed write makes; the
-  // values below are read only once the scope is actually over the cap.
-  const listed = await encryptedKv.listEntries(scope);
-  if (listed.length <= DRAFT_MAX_ENTRIES) {
-    return;
-  }
-  const stored = await encryptedKv.listEntryValues(scope);
-  const overflow = stored.length - DRAFT_MAX_ENTRIES;
+  // The covering-index count is the cheap check every committed write makes;
+  // no keys or values are read while the scope is at or below the cap.
+  const total = await encryptedKv.countEntries(scope);
+  const overflow = total - DRAFT_MAX_ENTRIES;
   if (overflow <= 0) {
     return;
   }
   // A draft with nothing visible in it goes before any draft that holds text,
   // then the oldest text draft goes; each group keeps `updated_at` order.
-  const empty: encryptedKv.KVValuePair[] = [];
-  const withText: encryptedKv.KVValuePair[] = [];
-  for (const entry of stored) {
-    (holdsNoVisibleText(entry.v) ? empty : withText).push(entry);
+  // Blank JSON-string candidates are read in bounded index-ordered batches,
+  // stopping as soon as enough truly blank drafts are found.
+  const evictedKeys: string[] = [];
+  let cursor: { updatedAt: number; k: string } | undefined = undefined;
+  while (evictedKeys.length < overflow) {
+    // Each page's cursor depends on the previous page, so the reads are sequential.
+    // eslint-disable-next-line no-await-in-loop -- cursor pagination is sequential
+    const batch = await encryptedKv.listBlankJsonStringCandidates(scope, {
+      limit: DRAFT_EVICTION_CANDIDATE_BATCH,
+      ...(cursor ? { after: cursor } : {}),
+    });
+    if (batch.length === 0) {
+      break;
+    }
+    for (const entry of batch) {
+      if (evictedKeys.length >= overflow) {
+        break;
+      }
+      if (holdsNoVisibleText(entry.v)) {
+        evictedKeys.push(entry.k);
+      }
+    }
+    const last = batch.at(-1);
+    if (!last || batch.length < DRAFT_EVICTION_CANDIDATE_BATCH) {
+      break;
+    }
+    cursor = { updatedAt: last.updatedAt, k: last.k };
   }
-  const evicted = [...empty, ...withText].slice(0, overflow);
-  await Promise.all(
-    evicted.map(async entry => {
-      await encryptedKv.removeItem(scope, entry.k);
-      forgetShapeMismatch(scope, entry.k);
-    })
-  );
+  // Any remaining overflow evicts the oldest non-empty drafts. The bounded
+  // keys-only read is wide enough to include every already-picked blank key,
+  // so skipping those still yields the needed non-empty keys.
+  const remaining = overflow - evictedKeys.length;
+  if (remaining > 0) {
+    const picked = new Set(evictedKeys);
+    const listed = await encryptedKv.listEntries(scope, { limit: overflow });
+    for (const entry of listed) {
+      if (evictedKeys.length >= overflow) {
+        break;
+      }
+      if (!picked.has(entry.k)) {
+        evictedKeys.push(entry.k);
+      }
+    }
+  }
+  if (evictedKeys.length === 0) {
+    return;
+  }
+  await encryptedKv.removeItems(scope, evictedKeys);
+  for (const key of evictedKeys) {
+    forgetShapeMismatch(scope, key);
+  }
 }
 
 /**

@@ -21,7 +21,10 @@ export const kv = sqliteTable(
     v: text('v').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
-  table => [primaryKey({ columns: [table.scope, table.k] })]
+  table => [
+    primaryKey({ columns: [table.scope, table.k] }),
+    index('kv_scope_updated_at').on(table.scope, table.updatedAt),
+  ]
 );
 
 /**

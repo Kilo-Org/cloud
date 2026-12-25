@@ -95,6 +95,16 @@ const kvMock = vi.hoisted(() => ({
     Promise.resolve(undefined)
   ),
   removeItem: vi.fn((_scope: string, _k: string): Promise<void> => Promise.resolve(undefined)),
+  removeItems: vi.fn((_scope: string, _keys: string[]): Promise<void> =>
+    Promise.resolve(undefined)
+  ),
+  countEntries: vi.fn((_scope: string): Promise<number> => Promise.resolve(0)),
+  listBlankJsonStringCandidates: vi.fn(
+    (
+      _scope: string,
+      _options: { limit: number; after?: { updatedAt: number; k: string } }
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => Promise.resolve([])
+  ),
   listEntries: vi.fn((_scope: string): Promise<{ k: string; updatedAt: number }[]> =>
     Promise.resolve([])
   ),
@@ -107,6 +117,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
 
 function storageKey(scope: string, k: string): string {
   return `${scope}\u0000${k}`;
+}
+
+// Mirrors the bounded SQL pre-filter for possible blank JSON string drafts.
+function isBlankCandidateValue(value: string): boolean {
+  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) {
+    return false;
+  }
+  return value.includes('\\') || !/[\u0021-\u007E]/.test(value.slice(1, -1));
 }
 
 let nextUpdatedAt = 1;
@@ -125,6 +143,31 @@ function armDraftStorage(): void {
   kvMock.removeItem.mockImplementation((scope, k) => {
     kvStore.delete(storageKey(scope, k));
     return Promise.resolve();
+  });
+  kvMock.removeItems.mockImplementation((scope, keys) => {
+    for (const key of keys) {
+      kvStore.delete(storageKey(scope, key));
+    }
+    return Promise.resolve();
+  });
+  kvMock.countEntries.mockImplementation(scope =>
+    Promise.resolve([...kvStore.values()].filter(entry => entry.scope === scope).length)
+  );
+  kvMock.listBlankJsonStringCandidates.mockImplementation((scope, options) => {
+    const after = options.after;
+    return Promise.resolve(
+      [...kvStore.values()]
+        .filter(entry => entry.scope === scope && isBlankCandidateValue(entry.v))
+        .toSorted((a, b) => a.updatedAt - b.updatedAt || a.k.localeCompare(b.k))
+        .filter(
+          entry =>
+            !after ||
+            entry.updatedAt > after.updatedAt ||
+            (entry.updatedAt === after.updatedAt && entry.k > after.k)
+        )
+        .slice(0, options.limit)
+        .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
+    );
   });
   kvMock.listEntries.mockImplementation(scope =>
     Promise.resolve(

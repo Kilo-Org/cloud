@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one encrypted store: the key, the open recovery, and every kv query share one module-level open */
 import * as Sentry from '@sentry/react-native';
-import { and, asc, eq, inArray, like, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, like, or, sql } from 'drizzle-orm';
 // The `drizzle-orm/expo-sqlite` barrel also pulls in `useLiveQuery`, which
 // imports expo-sqlite for change listeners this store never uses; the driver
 // subpath is the same `drizzle()` without that.
@@ -991,18 +991,94 @@ export async function clearScopePrefix(prefix: string): Promise<void> {
     .run();
 }
 
+/** Options for {@link listEntries}. */
+export type KVListOptions = {
+  /** Maximum number of entries to return; omitted returns every entry. */
+  limit?: number;
+};
+
 /**
- * Lists one scope's entries oldest-first (by `updated_at`), without values —
- * the eviction read path.
+ * Lists one scope's entries oldest-first (by `updated_at`, then key), without
+ * values — the eviction read path. An optional limit bounds the scan.
  */
-export async function listEntries(scope: string): Promise<KVPair[]> {
+export async function listEntries(scope: string, options: KVListOptions = {}): Promise<KVPair[]> {
   validateScope(scope);
+  if (options.limit !== undefined && options.limit <= 0) {
+    return [];
+  }
   const db = await openDatabase();
-  return db
+  const query = db
     .select({ k: kv.k, updatedAt: kv.updatedAt })
     .from(kv)
     .where(eq(kv.scope, scope))
-    .orderBy(asc(kv.updatedAt))
+    .orderBy(asc(kv.updatedAt), asc(kv.k));
+  return options.limit === undefined ? query.all() : query.limit(options.limit).all();
+}
+
+/**
+ * Counts one scope's entries through the `(scope, updated_at)` covering index,
+ * so the draft cap check never reads or allocates the stored rows.
+ */
+export async function countEntries(scope: string): Promise<number> {
+  validateScope(scope);
+  const db = await openDatabase();
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .get();
+  return row?.count ?? 0;
+}
+
+/**
+ * SQL pre-filter for JSON string values that can possibly hold no visible
+ * text. It is intentionally wider than the authoritative JS check: any value
+ * carrying a backslash (a JSON escape, which can encode whitespace or invisible
+ * code points), or whose body has no printable ASCII characters (ASCII spaces
+ * and controls, raw non-ASCII invisible code points), stays a candidate. Plain
+ * printable text is excluded, so a scope with many written drafts returns only
+ * a bounded set of keys and values to inspect.
+ */
+const BLANK_JSON_STRING_CANDIDATE = sql`${kv.v} GLOB '"*"' AND (instr(${kv.v}, ${'\\'}) > 0 OR substr(${kv.v}, 2, length(${kv.v}) - 2) NOT GLOB '*[!-~]*')`;
+
+/** Options for {@link listBlankJsonStringCandidates}. */
+export type BlankJsonStringCandidateOptions = {
+  /** Maximum number of candidates to return in this bounded batch. */
+  limit: number;
+  /** Return candidates strictly after this `(updated_at, k)` cursor. */
+  after?: { updatedAt: number; k: string };
+};
+
+/**
+ * Lists bounded, oldest-first batches of stored values that the SQL pre-filter
+ * marks as possible blank JSON strings. The caller still applies the
+ * authoritative JS blank check; this only narrows what has to be read.
+ */
+export async function listBlankJsonStringCandidates(
+  scope: string,
+  options: BlankJsonStringCandidateOptions
+): Promise<KVValuePair[]> {
+  validateScope(scope);
+  if (options.limit <= 0) {
+    return [];
+  }
+  const db = await openDatabase();
+  const where = options.after
+    ? and(
+        eq(kv.scope, scope),
+        BLANK_JSON_STRING_CANDIDATE,
+        or(
+          gt(kv.updatedAt, options.after.updatedAt),
+          and(eq(kv.updatedAt, options.after.updatedAt), gt(kv.k, options.after.k))
+        )
+      )
+    : and(eq(kv.scope, scope), BLANK_JSON_STRING_CANDIDATE);
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(where)
+    .orderBy(asc(kv.updatedAt), asc(kv.k))
+    .limit(options.limit)
     .all();
 }
 

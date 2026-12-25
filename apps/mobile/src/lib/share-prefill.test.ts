@@ -61,7 +61,16 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItems: vi.fn(async (_scope: string, _keys: string[]): Promise<void> => undefined),
+  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
+  listBlankJsonStringCandidates: vi.fn(
+    async (
+      _scope: string,
+      _options: { limit: number; after?: { updatedAt: number; k: string } }
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  ),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  isStorageEnvironmentError: vi.fn(() => false),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);

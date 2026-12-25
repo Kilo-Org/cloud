@@ -16,6 +16,14 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn((_scope: string, _k: string): Promise<string | null> => Promise.resolve(null)),
   setItem: vi.fn((_scope: string, _k: string, _v: string): Promise<void> => Promise.resolve()),
   removeItem: vi.fn((_scope: string, _k: string): Promise<void> => Promise.resolve()),
+  removeItems: vi.fn((_scope: string, _keys: string[]): Promise<void> => Promise.resolve()),
+  countEntries: vi.fn((_scope: string): Promise<number> => Promise.resolve(0)),
+  listBlankJsonStringCandidates: vi.fn(
+    (
+      _scope: string,
+      _options: { limit: number; after?: { updatedAt: number; k: string } }
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => Promise.resolve([])
+  ),
   listEntries: vi.fn((_scope: string): Promise<{ k: string; updatedAt: number }[]> =>
     Promise.resolve([])
   ),
@@ -169,6 +177,15 @@ beforeEach(() => {
     kvStore.delete(`${scope}\u0000${k}`);
     return Promise.resolve();
   });
+  kvMock.removeItems.mockImplementation((scope, keys) => {
+    for (const key of keys) {
+      kvStore.delete(`${scope}\u0000${key}`);
+    }
+    return Promise.resolve();
+  });
+  kvMock.countEntries.mockImplementation(scope =>
+    Promise.resolve([...kvStore.keys()].filter(key => key.startsWith(`${scope}\u0000`)).length)
+  );
 });
 
 describe('DismissFindingScreen typing re-render', () => {

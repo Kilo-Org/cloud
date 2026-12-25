@@ -1,7 +1,70 @@
-import { type ModelRequest } from '@kilocode/harness-sdk';
+import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 
 import { type NativeTool, nativeTools } from './native-tool-schema';
 import { offeredTools } from './offered-tools';
+
+const NATIVE_TOOL_SCHEMA_CACHE_LIMIT = 128;
+const NATIVE_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type NativeToolCacheEntry = {
+  readonly tool: NativeTool | undefined;
+  readonly expiresAt: number;
+};
+
+const nativeToolSchemaCache = new Map<string, NativeToolCacheEntry>();
+
+/** Drops every converted tool schema, for sign-out and account switches. */
+export function clearNativeToolSchemaCache(): void {
+  nativeToolSchemaCache.clear();
+}
+
+function dropExpired(now: number): void {
+  for (const [key, entry] of nativeToolSchemaCache) {
+    if (entry.expiresAt <= now) {
+      nativeToolSchemaCache.delete(key);
+    }
+  }
+}
+
+function toolCacheKey(tool: ToolDefinition): string | undefined {
+  try {
+    return JSON.stringify(tool);
+  } catch {
+    return undefined;
+  }
+}
+
+function convertedNativeTool(tool: ToolDefinition): NativeTool | undefined {
+  const key = toolCacheKey(tool);
+  if (key === undefined) {
+    return nativeTools([tool]).tools[0];
+  }
+  const now = Date.now();
+  const cached = nativeToolSchemaCache.get(key);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) {
+      // Refresh the entry's position so eviction drops the least recently used one.
+      nativeToolSchemaCache.delete(key);
+      nativeToolSchemaCache.set(key, cached);
+      return cached.tool;
+    }
+    nativeToolSchemaCache.delete(key);
+  }
+  const converted = nativeTools([tool]).tools[0];
+  dropExpired(now);
+  while (nativeToolSchemaCache.size >= NATIVE_TOOL_SCHEMA_CACHE_LIMIT) {
+    const oldest = nativeToolSchemaCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    nativeToolSchemaCache.delete(oldest);
+  }
+  nativeToolSchemaCache.set(key, {
+    tool: converted,
+    expiresAt: now + NATIVE_TOOL_SCHEMA_CACHE_TTL_MS,
+  });
+  return converted;
+}
 
 /**
  * What a model gets in place of an image over its per-request limit. The
@@ -138,7 +201,12 @@ export function nativeRequest(request: ModelRequest, options: RequestOptions): N
     }
   }
   const toolSchemas =
-    tools && request.tools !== undefined ? nativeTools(offeredTools(request.tools)).tools : [];
+    tools && request.tools !== undefined
+      ? offeredTools(request.tools).flatMap(tool => {
+          const converted = convertedNativeTool(tool);
+          return converted === undefined ? [] : [converted];
+        })
+      : [];
   return {
     id,
     system: request.prompt.system.map(block => block.text).join('\n\n'),

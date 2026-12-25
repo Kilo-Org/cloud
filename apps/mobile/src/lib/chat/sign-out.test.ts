@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the account-boundary suite keeps every sign-out cache alongside its shared mock harness. */
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -32,6 +33,9 @@ import {
 vi.mock('./registry', () => ({
   releaseEveryChat: vi.fn().mockResolvedValue(undefined),
 }));
+
+const nativeToolCache = vi.hoisted(() => ({ clear: vi.fn() }));
+vi.mock('./native-request', () => ({ clearNativeToolSchemaCache: nativeToolCache.clear }));
 
 vi.mock('./store', () => ({
   wipeChats: vi.fn(() => Promise.resolve(['gone'])),
@@ -384,6 +388,22 @@ describe('the remote MCP connection and its stored servers', () => {
       expect(secureStore.disk.has(REMOTE_MCP_SERVERS_KEY)).toBe(false);
       expect(secureStore.disk.has(SETTINGS_TOOLS_ENABLED_KEY)).toBe(false);
     });
+  });
+});
+
+describe('converted native tool schemas', () => {
+  it.each([
+    [
+      'sign-out',
+      async () => {
+        await clearChatsForSignOut('user-1');
+      },
+    ],
+    ['account switch', releaseChatsForAccountSwitch],
+  ])('are dropped on %s', async (_boundary, clear) => {
+    nativeToolCache.clear.mockClear();
+    await clear();
+    expect(nativeToolCache.clear).toHaveBeenCalledOnce();
   });
 });
 

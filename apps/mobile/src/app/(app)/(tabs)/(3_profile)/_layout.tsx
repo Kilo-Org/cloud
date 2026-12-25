@@ -23,9 +23,10 @@ export const unstable_settings = {
 /**
  * The reads the screens under this stack render. A render throw can come from
  * any of their payloads, and the crashed screen is unmounted by the time Retry
- * runs, so the recovery refetches each prefix with `type: 'all'` (inactive
- * observers included) instead of rebuilding the payload that broke the render.
- * The list is every tRPC root the stack's screens read: the tab itself (user,
+ * runs, so the recovery evicts inactive entries under each prefix and refreshes
+ * only active reads (reconciling page one for infinite queries) instead of
+ * rebuilding the payload that broke the render. The list is every tRPC root the
+ * stack's screens read: the tab itself (user,
  * organizations, the pass and agent-profile reads) plus the code-reviewer,
  * profile-management (including its GitHub and GitLab repository reads),
  * security-agent, spend-alert and Cloud Agent trigger screens.

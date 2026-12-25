@@ -4,8 +4,21 @@ import { type FilePart } from '@kilocode/cloud-agent-sdk';
 import { createElement, type FC } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FilePartCacheModule from './file-part-cache';
 
 const getAttachmentDownloadUrlMutate = vi.hoisted(() => vi.fn());
+const listCacheEntriesCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('./file-part-cache', async importOriginal => {
+  const actual = await importOriginal<typeof FilePartCacheModule>();
+  return {
+    ...actual,
+    listFilePartCacheEntries: (...args: Parameters<typeof actual.listFilePartCacheEntries>) => {
+      listCacheEntriesCalls.count += 1;
+      return actual.listFilePartCacheEntries(...args);
+    },
+  };
+});
 
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
@@ -196,6 +209,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   __resetFilePartCacheForTests();
   __resetFilePartUrlResolverForTests();
+  listCacheEntriesCalls.count = 0;
   getAttachmentDownloadUrlMutate.mockReset();
   getAttachmentDownloadUrlMutate.mockResolvedValue({
     signedUrl: `${R2_URL}/signed`,
@@ -274,6 +288,102 @@ describe('useResolvedFilePartUrl sweeper', () => {
     expect(setIntervalSpy).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(1);
     expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 900_000 - 120_000);
+  });
+
+  it('tracks earliest deadlines incrementally without copying or scanning the cache', async () => {
+    const base = Date.now();
+    const parts = Array.from({ length: 12 }, (_, index) => ({
+      id: `part-${index + 1}`,
+      uuid: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      filename: `file-${index + 1}.png`,
+    }));
+    for (const [index, { id, uuid, filename }] of parts.entries()) {
+      cacheRenewableEntry(
+        id,
+        { uuid, filename },
+        { urlExpiresAt: base + 900_000 + index * 60_000 }
+      );
+    }
+    for (const { id, uuid, filename } of parts) {
+      // eslint-disable-next-line no-await-in-loop -- each mount must commit sequentially under act
+      await mountProbe(makeFilePart(id, uuid, filename));
+    }
+    expect(listCacheEntriesCalls.count).toBe(0);
+
+    advance(900_000 - 120_000);
+    await flushMicrotasks();
+
+    // Only the earliest deadline is due; other entries are neither scanned nor renewed.
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+    expect(listCacheEntriesCalls.count).toBe(0);
+  });
+
+  it('re-arms the shared timer only when the earliest deadline, generation, or timer changes', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const sharedTimerDelays = (): number[] =>
+      setTimeoutSpy.mock.calls
+        .map(call => call[1])
+        .filter((delay): delay is number => typeof delay === 'number' && delay >= 30_000);
+    const uuidA = '00000000-0000-4000-8000-000000000001';
+    const uuidB = '00000000-0000-4000-8000-000000000002';
+    const uuidC = '00000000-0000-4000-8000-000000000003';
+    const uuidD = '00000000-0000-4000-8000-000000000004';
+    const farExpiry = Date.parse('2099-01-01T00:00:00Z');
+
+    cacheRenewableEntry(
+      'part-a',
+      { uuid: uuidA, filename: 'a.png' },
+      { url: `${R2_URL}/a`, urlExpiresAt: farExpiry }
+    );
+    await mountProbe(makeFilePart('part-a', uuidA, 'a.png'));
+    expect(sharedTimerDelays()).toEqual([2_147_483_647]);
+
+    // A later mount sharing the earliest deadline performs no timer work.
+    cacheRenewableEntry(
+      'part-b',
+      { uuid: uuidB, filename: 'b.png' },
+      { url: `${R2_URL}/b`, urlExpiresAt: farExpiry }
+    );
+    await mountProbe(makeFilePart('part-b', uuidB, 'b.png'));
+    expect(sharedTimerDelays()).toEqual([2_147_483_647]);
+
+    // A presign whose fresh expiry keeps the same earliest deadline is also a no-op.
+    await refreshFilePartUrl('part-a');
+    expect(sharedTimerDelays()).toEqual([2_147_483_647]);
+
+    // An earlier deadline re-arms the one shared timer.
+    const earlierExpiry = Date.now() + 900_000;
+    cacheRenewableEntry(
+      'part-c',
+      { uuid: uuidC, filename: 'c.png' },
+      { url: `${R2_URL}/c`, urlExpiresAt: earlierExpiry }
+    );
+    await mountProbe(makeFilePart('part-c', uuidC, 'c.png'));
+    expect(sharedTimerDelays()).toEqual([2_147_483_647, 900_000 - 120_000]);
+
+    // A cache clear invalidates the armed generation even with the same deadline.
+    clearFilePartCache();
+    cacheRenewableEntry(
+      'part-d',
+      { uuid: uuidD, filename: 'd.png' },
+      { url: `${R2_URL}/d`, urlExpiresAt: earlierExpiry }
+    );
+    await mountProbe(makeFilePart('part-d', uuidD, 'd.png'));
+    expect(sharedTimerDelays()).toEqual([2_147_483_647, 900_000 - 120_000, 900_000 - 120_000]);
+
+    // Timer expiry renews the due entry and re-arms for its advanced deadline.
+    advance(900_000 - 120_000);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledWith({
+      messageUuid: uuidD,
+      filename: 'd.png',
+    });
+    expect(sharedTimerDelays()).toEqual([
+      2_147_483_647,
+      900_000 - 120_000,
+      900_000 - 120_000,
+      2_147_483_647,
+    ]);
   });
 
   it('waits for the trusted far-future expiry instead of sweeping every 30s', async () => {

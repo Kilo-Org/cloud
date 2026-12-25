@@ -4,7 +4,7 @@ import {
   type BundleRequest,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 import {
@@ -292,5 +292,32 @@ describe('workerSecretBindings', () => {
     for (const name of WORKER_POLICY_SECRETS['kilo-chat']) {
       expect(bindings[name]).toBe(name);
     }
+  });
+
+  it('aligns its declared binding types with runtime precedence and undefined overrides', () => {
+    const bindings = workerSecretBindings('auto-routing', {
+      bindings: { OPENROUTER_API_KEY: undefined },
+    });
+    expectTypeOf(bindings.OPENROUTER_API_KEY).toEqualTypeOf<'OPENROUTER_API_KEY'>();
+    expect(bindings.OPENROUTER_API_KEY).toBe('OPENROUTER_API_KEY');
+
+    const overlap = workerSecretBindings('kilo-chat', {
+      bindings: { NEXTAUTH_SECRET: 'OVERRIDDEN_NEXTAUTH_SECRET' },
+      localOnly: { NEXTAUTH_SECRET: 'LOCAL_NEXTAUTH_SECRET' },
+    });
+    expectTypeOf(overlap.NEXTAUTH_SECRET).toEqualTypeOf<'LOCAL_NEXTAUTH_SECRET'>();
+    expect(overlap.NEXTAUTH_SECRET).toBe('LOCAL_NEXTAUTH_SECRET');
+
+    const optionalOverride: { OPENROUTER_API_KEY?: 'CUSTOM' } = {};
+    const optional = workerSecretBindings('auto-routing', { bindings: optionalOverride });
+    expectTypeOf(optional.OPENROUTER_API_KEY).toEqualTypeOf<'CUSTOM' | 'OPENROUTER_API_KEY'>();
+    expect(optional.OPENROUTER_API_KEY).toBe('OPENROUTER_API_KEY');
+
+    const conditionalOverride = (): 'CUSTOM' | undefined => undefined;
+    const conditional = workerSecretBindings('auto-routing', {
+      bindings: { OPENROUTER_API_KEY: conditionalOverride() },
+    });
+    expectTypeOf(conditional.OPENROUTER_API_KEY).toEqualTypeOf<'CUSTOM' | 'OPENROUTER_API_KEY'>();
+    expect(conditional.OPENROUTER_API_KEY).toBe('OPENROUTER_API_KEY');
   });
 });

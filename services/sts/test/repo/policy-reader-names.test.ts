@@ -42,29 +42,94 @@ const BINDINGS_MAPS = [
 
 /** A reader that derives its map from the compiled policy manifest with `workerSecretBindings`. */
 const WORKER_SECRET_BINDINGS_CALL =
-  /^(?:export )?const [A-Z][A-Z0-9_]* = workerSecretBindings\(\s*'([^']+)'/m;
+  /^(?:export )?const [A-Z][A-Z0-9_]*(?:\s*:\s*[^=]+?)?\s*=\s*workerSecretBindings\s*\(\s*(['"])([^'"]+)\1/m;
 
-const LITERAL_ENTRY = /([A-Z][A-Z0-9_]*)\s*:\s*'([A-Z][A-Z0-9_]*)'/g;
+/** Any `workerSecretBindings(` call site, matched independently so an unparsed call fails closed. */
+const WORKER_SECRET_BINDINGS_CALL_SITE = /\bworkerSecretBindings\s*\(/;
 
-/** The entries of an object literal named `key` inside a call body, or empty when absent. */
-function objectLiteralEntries(body: string, key: string): Array<[string, string]> {
-  const start = new RegExp(`\\b${key}\\s*:\\s*\\{`).exec(body);
-  if (start === null) return [];
-  const open = body.indexOf('{', start.index);
+/** An import of `workerSecretBindings`, including an aliased one, so an unparsed call fails closed. */
+const WORKER_SECRET_BINDINGS_IMPORT =
+  /\bimport\s*(?:type\s*)?\{[^}]*\bworkerSecretBindings\b[^}]*\}\s*from\b/;
+
+const LITERAL_ENTRY = /([A-Z][A-Z0-9_]*)\s*:\s*(['"])([A-Z][A-Z0-9_]*)\2/g;
+
+/** The entries of an uppercase entry map, or throw when the literal holds anything else. */
+function literalEntries(literal: string, label: string): Array<[string, string]> {
+  const entries = [...literal.matchAll(LITERAL_ENTRY)].map((match): [string, string] => [
+    match[1],
+    match[3],
+  ]);
+  const residue = literal.replace(LITERAL_ENTRY, '').replace(/[{},\s]/g, '');
+  if (residue !== '')
+    throw new Error(`unparseable workerSecretBindings ${label}: unexpected ${residue}`);
+  return entries;
+}
+
+/** The index of the `}` closing the object literal that opens at `open`. */
+function closingBrace(source: string, open: number, label: string): number {
   let depth = 0;
-  let end = -1;
-  for (let index = open; index < body.length; index++) {
-    if (body[index] === '{') depth++;
-    else if (body[index] === '}') {
+  for (let index = open; index < source.length; index++) {
+    if (source[index] === '{') depth++;
+    else if (source[index] === '}') {
       depth--;
-      if (depth === 0) {
-        end = index;
-        break;
-      }
+      if (depth === 0) return index;
     }
   }
-  if (end === -1) throw new Error(`unclosed ${key} object literal`);
-  return [...body.slice(open, end + 1).matchAll(LITERAL_ENTRY)].map(match => [match[1], match[2]]);
+  throw new Error(`unclosed ${label} object literal`);
+}
+
+/**
+ * The options a `workerSecretBindings(workload, options)` call passes: only object-literal
+ * `bindings` and `localOnly` maps. A dynamic argument, spread, variable or extra key throws so a
+ * reader whose map cannot be read fails the guard instead of disappearing from it.
+ */
+function callOptionsEntries(body: string): {
+  bindings: Array<[string, string]>;
+  localOnly: Array<[string, string]>;
+} {
+  const clean = body.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '');
+  const workload = /^\s*(['"])([^'"]+)\1/.exec(clean);
+  if (workload === null) throw new Error('unparseable workerSecretBindings call: missing workload');
+  const rest = clean.slice(workload[0].length).trim();
+  if (rest === '') return { bindings: [], localOnly: [] };
+  if (!rest.startsWith(',')) {
+    throw new Error('unparseable workerSecretBindings call: expected options');
+  }
+  const options = rest.slice(1).trim().replace(/,\s*$/, '').trim();
+  if (
+    !options.startsWith('{') ||
+    closingBrace(options, 0, 'workerSecretBindings options') !== options.length - 1
+  ) {
+    throw new Error('unparseable workerSecretBindings call: expected an options object literal');
+  }
+  const literal = options.slice(1, -1);
+  const result: {
+    bindings: Array<[string, string]>;
+    localOnly: Array<[string, string]>;
+  } = { bindings: [], localOnly: [] };
+  const seen = new Set<string>();
+  let cursor = 0;
+  while (cursor < literal.length) {
+    while (cursor < literal.length && /[\s,]/.test(literal[cursor]!)) cursor++;
+    if (cursor >= literal.length) break;
+    const key = /^(bindings|localOnly)\s*:\s*/.exec(literal.slice(cursor));
+    if (key === null) {
+      throw new Error(
+        `unparseable workerSecretBindings options: unexpected ${literal.slice(cursor).trim()}`
+      );
+    }
+    const name = key[1] as 'bindings' | 'localOnly';
+    if (seen.has(name)) throw new Error(`duplicate workerSecretBindings ${name}`);
+    seen.add(name);
+    const open = cursor + key[0].length;
+    if (literal[open] !== '{') {
+      throw new Error(`unparseable workerSecretBindings ${name}: expected an object literal`);
+    }
+    const end = closingBrace(literal, open, `workerSecretBindings ${name}`);
+    result[name] = literalEntries(literal.slice(open, end + 1), name);
+    cursor = end + 1;
+  }
+  return result;
 }
 
 type ReaderBindings = {
@@ -78,8 +143,16 @@ type ReaderBindings = {
 /** The bindings a `workerSecretBindings(workload, options)` call derives, or null when absent. */
 function workerSecretBindingsReader(source: string): ReaderBindings | null {
   const found = WORKER_SECRET_BINDINGS_CALL.exec(source);
-  if (found === null) return null;
-  const callWorkload = found[1];
+  if (found === null) {
+    if (
+      WORKER_SECRET_BINDINGS_CALL_SITE.test(source) ||
+      WORKER_SECRET_BINDINGS_IMPORT.test(source)
+    ) {
+      throw new Error('unparseable workerSecretBindings call: expected a const declaration');
+    }
+    return null;
+  }
+  const callWorkload = found[2];
   const open = source.indexOf('(', found.index);
   let depth = 0;
   let end = -1;
@@ -95,11 +168,14 @@ function workerSecretBindingsReader(source: string): ReaderBindings | null {
   }
   if (end === -1) throw new Error('unclosed workerSecretBindings call');
   const body = source.slice(open + 1, end);
-  const overrides = objectLiteralEntries(body, 'bindings');
-  const localOnly = objectLiteralEntries(body, 'localOnly');
-  const policyNames = WORKER_POLICY_SECRETS[callWorkload as WorkerPolicyWorkload] ?? ([] as const);
+  const { bindings: overrides, localOnly } = callOptionsEntries(body);
+  const policyNames: readonly string[] =
+    WORKER_POLICY_SECRETS[callWorkload as WorkerPolicyWorkload] ?? [];
   const map = new Map<string, string>(
-    policyNames.map(name => [name, overrides.find(([key]) => key === name)?.[1] ?? name])
+    policyNames.map((name): [string, string] => [
+      name,
+      overrides.find(([key]) => key === name)?.[1] ?? name,
+    ])
   );
   for (const [name, binding] of localOnly) map.set(name, binding);
   return {
@@ -329,5 +405,42 @@ describe('policy secrets match the reader that serves them', () => {
   it('serves every reader from an active policy', () => {
     const granted = new Set(policies.map(({ policy }) => policy.workload));
     expect([...readerOf.keys()].filter(workload => !granted.has(workload))).toEqual([]);
+  });
+});
+
+describe('workerSecretBindingsReader', () => {
+  it('parses double-quoted workloads, type annotations and both option maps', () => {
+    const source = [
+      'export const BINDINGS: WorkerSecretBindings = workerSecretBindings("auto-routing", {',
+      '  bindings: { OPENROUTER_API_KEY: "OVERRIDE_KEY" },',
+      "  localOnly: { INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' },",
+      '});',
+    ].join('\n');
+    const reader = workerSecretBindingsReader(source);
+    expect(reader?.callWorkload).toBe('auto-routing');
+    expect(reader?.overrideNames).toEqual(['OPENROUTER_API_KEY']);
+    expect(reader?.localOnlyNames).toEqual(['INTERNAL_API_SECRET']);
+  });
+
+  it('fails closed when an aliased import call cannot be parsed', () => {
+    const source = [
+      "import { workerSecretBindings as bind } from '@kilocode/secrets-client';",
+      "const BINDINGS = bind('auto-routing');",
+    ].join('\n');
+    expect(() => workerSecretBindingsReader(source)).toThrow(/expected a const declaration/);
+  });
+
+  it('fails closed on dynamic options instead of skipping entries', () => {
+    const sources = [
+      'const BINDINGS = workerSecretBindings(workload);',
+      "const BINDINGS = workerSecretBindings('auto-routing', options);",
+      "const BINDINGS = workerSecretBindings('auto-routing', { bindings: overrides });",
+      "const BINDINGS = workerSecretBindings('auto-routing', { ...options });",
+      "const BINDINGS = workerSecretBindings('auto-routing', { localOnly: { ...overrides } });",
+      "const BINDINGS = workerSecretBindings('auto-routing', { bindings: { OPENROUTER_API_KEY: 'OPENROUTER_API_KEY', ...overrides } });",
+    ];
+    for (const source of sources) {
+      expect(() => workerSecretBindingsReader(source)).toThrow(/unparseable workerSecretBindings/);
+    }
   });
 });

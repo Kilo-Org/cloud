@@ -81,7 +81,13 @@ export type WorkerSecretBindings<
   TOverrides extends WorkerSecretBindingsOverrides<W>,
   TLocal extends Record<string, string>,
 > = Readonly<
-  { [K in WorkerPolicySecretName<W>]: K extends keyof TOverrides ? TOverrides[K] : K } & TLocal
+  {
+    [K in Exclude<WorkerPolicySecretName<W>, keyof TLocal>]: K extends keyof TOverrides
+      ? undefined extends TOverrides[K]
+        ? Exclude<TOverrides[K], undefined> | K
+        : TOverrides[K]
+      : K;
+  } & TLocal
 >;
 
 /**

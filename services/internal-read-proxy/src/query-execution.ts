@@ -1,5 +1,7 @@
 import {
   type INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
+  type InternalReadProxyQueryAuditShard,
   internalReadProxyAuditSource,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
@@ -39,10 +41,13 @@ function serviceResponse(output: RouteExecutionOutput): Response {
   });
 }
 
-export function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
+export function queryAuditShard(tokenId: string): InternalReadProxyQueryAuditShard {
   let acc = 0;
   for (let i = 0; i < tokenId.length; i += 1) acc = (acc * 31 + tokenId.charCodeAt(i)) & 0xff;
-  return (acc & 3) as 0 | 1 | 2 | 3;
+  const shard =
+    INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS[acc % INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.length];
+  if (shard === undefined) throw new RangeError('invalid query audit shard index');
+  return shard;
 }
 
 type QueryAuditEventType = Extract<

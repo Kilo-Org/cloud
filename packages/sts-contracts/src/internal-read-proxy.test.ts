@@ -7,6 +7,8 @@ import {
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT,
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
@@ -458,6 +460,22 @@ describe('internal-read-proxy contracts', () => {
     for (const type of INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES) {
       expect(type.startsWith(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX)).toBe(true);
     }
+  });
+
+  it('derives query audit shards and stream validation from one canonical list', () => {
+    expect(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS).toEqual([0, 1, 2, 3]);
+    expect(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT).toBe(
+      INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.length
+    );
+    for (const shard of INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS) {
+      expect(isValidInternalReadProxyStreamRest(`query:${shard}`)).toBe(true);
+      expect(INTERNAL_READ_PROXY_AUDIT_STREAMS.query('production', shard)).toBe(
+        `internal-read-proxy:production:query:${shard}`
+      );
+    }
+    expect(
+      isValidInternalReadProxyStreamRest(`query:${INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT}`)
+    ).toBe(false);
   });
 
   it('validates proxy streams and rejects forbidden audit attributes', () => {

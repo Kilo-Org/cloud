@@ -1,5 +1,10 @@
 import { Buffer } from 'node:buffer';
-import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
+  internalReadProxyAuditSource,
+  isValidInternalReadProxyStreamRest,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -9,7 +14,7 @@ import {
   serializeCell,
 } from '../../src/db/query';
 import type { ProxyConfig } from '../../src/env';
-import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
+import { buildQueryAuditEvent, queryAuditShard, runAdmittedQuery } from '../../src/query-execution';
 import { encodeRouteOutput } from '../../src/routes';
 
 const config: ProxyConfig = {
@@ -95,6 +100,22 @@ describe('serializeCell', () => {
     expect(serializeCell('text')).toBe('text');
     const obj = { a: 1 };
     expect(serializeCell(obj)).toBe(obj);
+  });
+});
+
+describe('queryAuditShard', () => {
+  it('selects the shard from the canonical shard list and covers every shard', () => {
+    const seen = new Set<number>();
+    for (let i = 0; i < 256; i += 1) {
+      const tokenId = `token-${i}`;
+      let acc = 0;
+      for (let j = 0; j < tokenId.length; j += 1) acc = (acc * 31 + tokenId.charCodeAt(j)) & 0xff;
+      const shard = queryAuditShard(tokenId);
+      expect(shard).toBe(acc % INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.length);
+      expect(isValidInternalReadProxyStreamRest(`query:${shard}`)).toBe(true);
+      seen.add(shard);
+    }
+    expect([...seen].sort()).toEqual([...INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS]);
   });
 });
 

@@ -19,6 +19,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
+import { resolveBreakdownUserLabels } from '@/lib/usage-analytics/user-labels';
 import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 import { usageAnalyticsRouter } from './usage-analytics-router';
 
@@ -216,6 +217,30 @@ describe('getBreakdown user labels', () => {
         [aliasId]: aliasId,
       });
     }
+  });
+
+  test('uses the roles resolved with the plan instead of authorizing label lookups again', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Resolved roles org', owner.id, 0);
+    const member = await insertTestUserAndGoogleAuth({
+      google_user_name: 'Member Name',
+      google_user_email: 'member@example.test',
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+
+    const labels = await resolveBreakdownUserLabels(
+      { user },
+      [org.id.toUpperCase()],
+      [member.id],
+      false,
+      new Map([[org.id, 'owner' as const]])
+    );
+
+    expect(labels.get(member.id)).toBe(member.google_user_email);
   });
 
   test('resolves legacy oauth aliases in an org-wide multi-org breakdown', async () => {

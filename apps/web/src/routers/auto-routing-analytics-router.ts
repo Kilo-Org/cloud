@@ -428,7 +428,8 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
               ctx,
               organizationIds,
               values.map(r => r.key),
-              plan.mode === 'live'
+              plan.mode === 'live',
+              plan.organizationRoles
             )
           : undefined;
 

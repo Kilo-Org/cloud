@@ -51,7 +51,7 @@ export async function orgUserLabelAccessByOrg(
 /** Only owner/billing_manager of every requested org may resolve other members' labels. */
 export function canSeeAllOrgMembers(
   organizationIds: readonly string[],
-  accessByOrg: Map<string, OrganizationRole>
+  accessByOrg: ReadonlyMap<string, OrganizationRole>
 ): boolean {
   return (
     organizationIds.length > 0 &&
@@ -184,12 +184,13 @@ export async function resolveBreakdownUserLabels(
   ctx: TRPCContext,
   rawOrganizationIds: readonly string[],
   userIds: readonly string[],
-  preferNameOverEmail: boolean
+  preferNameOverEmail: boolean,
+  resolvedAccessByOrg?: ReadonlyMap<string, OrganizationRole>
 ): Promise<Map<string, string>> {
   if (userIds.length === 0 || rawOrganizationIds.length === 0) return new Map();
 
   const organizationIds = canonicalOrganizationIds(rawOrganizationIds);
-  const accessByOrg = await orgUserLabelAccessByOrg(ctx, organizationIds);
+  const accessByOrg = resolvedAccessByOrg ?? (await orgUserLabelAccessByOrg(ctx, organizationIds));
   const canSeeAllMembers = canSeeAllOrgMembers(organizationIds, accessByOrg);
   const allowedIds = allowedOrgUserLookupIds(canSeeAllMembers, ctx.user.id, [...userIds]);
   const usersById = await lookupOrgUsers(organizationIds, allowedIds, canSeeAllMembers);

@@ -122,6 +122,37 @@ describe('ensureScopeAccess', () => {
       ensureScopeAccess(ctx, { ...filters, personalScope: 'personal-only' })
     ).resolves.toBeUndefined();
   });
+
+  test('returns the resolved organization roles and carries them into the plan', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Role map org', user.id, 0);
+    const secondOrg = await createTestOrganization('Second role map org', user.id, 0);
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+      organizationId: org.id,
+      viewAs: 'org-wide',
+    });
+    const multiOrgFilters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+      organizationIds: [org.id, secondOrg.id],
+    });
+
+    await expect(ensureScopeAccess({ user }, filters)).resolves.toEqual(
+      new Map([[org.id, 'owner']])
+    );
+    await expect(ensureScopeAccess({ user }, multiOrgFilters)).resolves.toEqual(
+      new Map([
+        [org.id, 'owner'],
+        [secondOrg.id, 'owner'],
+      ])
+    );
+    const plan = await authorizeAndPlan({ user }, filters, 'test');
+    expect(plan?.organizationRoles?.get(org.id)).toBe('owner');
+  });
 });
 
 describe('authorizeAndPlan', () => {

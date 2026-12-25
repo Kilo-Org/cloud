@@ -2,11 +2,14 @@ import { TRPCError } from '@trpc/server';
 import { sql, type SQL } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
-  ensureOrganizationsAccess,
+  resolveOrganizationsAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
@@ -59,7 +62,7 @@ export function isOrgScope(filters: UsageAnalyticsFilters): boolean {
 export async function ensureScopeAccess(
   ctx: TRPCContext,
   filters: UsageAnalyticsFilters
-): Promise<void> {
+): Promise<Map<string, OrganizationRole> | undefined> {
   // The account-wide scope names no organization, and a credential bound to one acts only in
   // it. A named scope is decided by the organization checks below.
   if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
@@ -81,13 +84,12 @@ export async function ensureScopeAccess(
   // Batched into a fixed number of queries so a large org list cannot fan out
   // into one authorization query per id.
   if (filters.organizationIds && filters.organizationIds.length > 0) {
-    await ensureOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_BILLING_ROLES);
-    return;
+    return resolveOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_BILLING_ROLES);
   }
 
   if (filters.organizationId) {
     const requiredRoles = filters.viewAs === 'org-wide' ? ORGANIZATION_BILLING_ROLES : undefined;
-    await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
+    const role = await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
 
     if (filters.viewAs === 'self') {
       const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -98,7 +100,9 @@ export async function ensureScopeAccess(
         });
       }
     }
-    return;
+    // The role map uses the canonical lowercase id so callers can look up the
+    // organization however it was spelled.
+    return new Map([[filters.organizationId.toLowerCase(), role]]);
   }
 
   const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -108,6 +112,7 @@ export async function ensureScopeAccess(
       message: 'Personal analytics can only filter to own user.',
     });
   }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -235,8 +240,16 @@ export type UsagePlan =
       builtEnd: string;
       /** The caller's admitted organizations for personal `include-orgs` reads. */
       accessibleOrganizationIds?: string[];
+      /** The caller's effective role in each requested organization. */
+      organizationRoles?: Map<string, OrganizationRole>;
     }
-  | { mode: 'live'; window: HourWindow; organizationIds: string[] };
+  | {
+      mode: 'live';
+      window: HourWindow;
+      organizationIds: string[];
+      /** The caller's effective role in each requested organization. */
+      organizationRoles?: Map<string, OrganizationRole>;
+    };
 
 /** The caller's verified SSO provenance, as the SSO policy admits it. */
 function ssoProof(ctx: TRPCContext): SsoProof {
@@ -339,22 +352,25 @@ export async function authorizeAndPlan(
     !organizationIds && filters.personalScope === 'include-orgs';
   let salesDemo = false;
   let accessibleOrganizationIds: string[] | undefined;
+  let organizationRoles: Map<string, OrganizationRole> | undefined;
   if (includeAccessibleOrganizations) {
     // Deny a mismatched credential before resolving memberships or SSO policies.
-    await ensureScopeAccess(ctx, filters);
+    organizationRoles = await ensureScopeAccess(ctx, filters);
     const loadAccessibleOrganizationIds = () => resolveAccessibleOrganizationIds(ctx);
     accessibleOrganizationIds = scope
       ? await scope.get(accessibleOrganizationsKey(ctx), loadAccessibleOrganizationIds)
       : await loadAccessibleOrganizationIds();
   } else {
     salesDemo = await alongsideAccess(
-      ensureScopeAccess(ctx, filters),
+      ensureScopeAccess(ctx, filters).then(roles => {
+        organizationRoles = roles;
+      }),
       organizationIds ? isSalesDemoScope(organizationIds) : false
     );
   }
   if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
-    return window && { mode: 'live', window, organizationIds };
+    return window && { mode: 'live', window, organizationIds, organizationRoles };
   }
   let { coverage, builtEnd } = await readableCoverage();
   if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
@@ -389,6 +405,7 @@ export async function authorizeAndPlan(
       mode: 'rollup',
       window,
       builtEnd,
+      organizationRoles,
       ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
     }
   );

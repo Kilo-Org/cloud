@@ -89,8 +89,12 @@ type SafeRetryRowInput = {
 
 /** The caller-owned pieces `prepareAgentSession` needs. */
 export type PrepareAgentSessionDeps = {
-  /** One key per submit intent; the in-app creators hoist it, the action path mints it. */
-  getKey: (fingerprint: string) => string;
+  /**
+   * One key per submit intent; the in-app creators hoist it, the action path
+   * mints it. `null` means the hoisted map is full of unresolved intents and
+   * refused this new one, so the write must not be sent.
+   */
+  getKey: (fingerprint: string) => string | null;
   /** Ends the current intent so the next submit mints a fresh key. */
   rotateKey: () => void;
   getStoredOperationKey: (fingerprint: string) => string | null;
@@ -238,7 +242,22 @@ export async function prepareAgentSession(
       }
     }
   }
-  operationKey ??= deps.getKey(fingerprint);
+  if (operationKey === null) {
+    const minted = deps.getKey(fingerprint);
+    if (minted === null) {
+      // The hoisted map is full of unresolved intents and may not evict one to
+      // make room: sending with a fresh key would lose this write's dedupe
+      // identity. Nothing was persisted or sent, and a retry cannot free a slot.
+      return {
+        ok: false,
+        reason: 'prepare-failed',
+        retryable: false,
+        message: i18n.t('common.actionNotRecorded'),
+        trialRefusal: false,
+      };
+    }
+    operationKey = minted;
+  }
 
   const body = prepareSessionBody(input, operationKey);
   try {

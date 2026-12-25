@@ -5,6 +5,7 @@ import {
 } from '@kilocode/app-shared/security-agent';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { i18n } from '@/i18n';
 import { trackSecurityAgentCommand } from '@/lib/hooks/use-security-agent-commands';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
@@ -178,6 +179,12 @@ export function useDismissSecurityFinding(scope: string) {
       vars: Parameters<typeof trpcClient.securityAgent.dismissFinding.mutate>[0]
     ) => {
       const operationKey = getKey(dismissFindingIntentFingerprint(scope, vars));
+      if (operationKey === null) {
+        // The hoisted map is full of unresolved intents and never evicts one to
+        // make room: sending with a fresh key would lose this write's dedupe
+        // identity, so refuse before the request.
+        throw new Error(i18n.t('securityAgent.mutations.actionFailed'));
+      }
       try {
         const result = isPersonalSecurityScope(scope)
           ? await trpcClient.securityAgent.dismissFinding.mutate({ ...vars, operationKey })

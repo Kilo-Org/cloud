@@ -54,7 +54,9 @@ import {
 } from '@/lib/pr-review/provider-write-identity';
 import {
   isPrMutationRetryable,
+  isPrOperationNotAdmitted,
   mapPrOperationError,
+  prOperationNotAdmittedError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 
@@ -185,6 +187,18 @@ type ProviderSubmitReviewVars = {
 };
 export type SubmitReviewVars = SubmitReviewInput | ProviderSubmitReviewVars;
 
+/** Refuses the write when the hoisted key map is full of unresolved intents. */
+function admitOperationKey(
+  getKey: (fingerprint: string) => string | null,
+  fingerprint: string
+): string {
+  const operationKey = getKey(fingerprint);
+  if (operationKey === null) {
+    throw prOperationNotAdmittedError(i18n.t('prReview.operation.couldNotCompleteAction'));
+  }
+  return operationKey;
+}
+
 export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
@@ -198,7 +212,10 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
           const vars = input as CreateReviewCommentInput;
           const result = await trpcClient.githubPrReview.createReviewComment.mutate({
             ...vars,
-            operationKey: getKey(prIntentFingerprint('create_review_comment', vars)),
+            operationKey: admitOperationKey(
+              getKey,
+              prIntentFingerprint('create_review_comment', vars)
+            ),
           });
           rotateKey();
           return result;
@@ -216,7 +233,8 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
           ...providerWriteIdentity(scope),
           body: vars.body,
           ...(vars.anchor ? { anchor: vars.anchor } : {}),
-          operationKey: getKey(
+          operationKey: admitOperationKey(
+            getKey,
             prIntentFingerprint(
               'create_review_comment',
               providerFingerprintInput(scope.ref, { body: vars.body, ...vars.anchor })
@@ -227,7 +245,9 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
         rotateKey();
         return result;
       } catch (error) {
-        if (!isPrMutationRetryable(error)) {
+        // A refusal before the write (full key map) minted nothing to rotate
+        // and must leave the last admitted intent's slot untouched.
+        if (!isPrMutationRetryable(error) && !isPrOperationNotAdmitted(error)) {
           rotateKey();
         }
         throw mapPrOperationError(error, 'create-comment');
@@ -261,7 +281,7 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
           const vars = input as SubmitReviewInput;
           const result = await trpcClient.githubPrReview.submitReview.mutate({
             ...vars,
-            operationKey: getKey(prIntentFingerprint('submit_review', vars)),
+            operationKey: admitOperationKey(getKey, prIntentFingerprint('submit_review', vars)),
           });
           rotateKey();
           return result;
@@ -279,7 +299,8 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
           event: vars.event,
           ...(vars.body !== undefined && vars.body.length > 0 ? { body: vars.body } : {}),
           ...(comments ? { comments } : {}),
-          operationKey: getKey(
+          operationKey: admitOperationKey(
+            getKey,
             prIntentFingerprint(
               'submit_review',
               providerFingerprintInput(scope.ref, { event: vars.event, body: vars.body, comments })
@@ -290,7 +311,7 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         rotateKey();
         return result;
       } catch (error) {
-        if (!isPrMutationRetryable(error)) {
+        if (!isPrMutationRetryable(error) && !isPrOperationNotAdmitted(error)) {
           rotateKey();
         }
         throw mapPrOperationError(error, 'submit-review');

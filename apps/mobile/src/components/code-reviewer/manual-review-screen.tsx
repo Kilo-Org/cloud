@@ -193,6 +193,22 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
         return false;
       }
       const instructions = instructionsRef.current.trim() || undefined;
+      const operationKey = getKey(
+        JSON.stringify([
+          platform,
+          url,
+          effectiveModel.modelSlug,
+          effectiveModel.thinkingEffort,
+          instructions ?? null,
+        ])
+      );
+      if (operationKey === null) {
+        // The hoisted map is full of unresolved intents and never evicts one to
+        // make room: sending with a fresh key would lose this review's dedupe
+        // identity, so refuse before starting it.
+        settle({ message: t('common.actionNotRecorded'), retryable: false });
+        return false;
+      }
       createReview.mutate(
         {
           platform,
@@ -200,15 +216,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
           modelSlug: effectiveModel.modelSlug,
           thinkingEffort: effectiveModel.thinkingEffort,
           instructions,
-          operationKey: getKey(
-            JSON.stringify([
-              platform,
-              url,
-              effectiveModel.modelSlug,
-              effectiveModel.thinkingEffort,
-              instructions ?? null,
-            ])
-          ),
+          operationKey,
         },
         {
           onSuccess: ({ reviewId }) => {

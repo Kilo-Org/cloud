@@ -304,12 +304,19 @@ export function useTriggerSecuritySync(scope: string) {
       if (!(await whenLoaded())) {
         throw new Error(i18n.t('securityAgent.mutations.couldNotReadPendingSyncs'));
       }
+      const proposedKey = vars.operationKey ?? getKey(fingerprint);
+      if (proposedKey === null) {
+        // The hoisted map is full of unresolved intents and never evicts one to
+        // make room: sending with a fresh key would lose this write's dedupe
+        // identity, so refuse before the row or the request.
+        throw new Error(i18n.t('securityAgent.mutations.actionFailed'));
+      }
       // Persist the reconcile-first row BEFORE the POST and resolve the row's
       // own operationKey: a stored row keeps its key, so the wire never POSTs
       // a fresh in-memory key over a crash row. The row carries the scope so
       // the dashboard shows only its own rows.
       const operationKey = await writeReconcileFirst({
-        operationKey: vars.operationKey ?? getKey(fingerprint),
+        operationKey: proposedKey,
         fingerprint,
         scope,
         input: vars,

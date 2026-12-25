@@ -38,6 +38,7 @@ import { trpcClient, useTRPC } from '@/lib/trpc';
 import {
   type GitHubPrRef,
   type ProviderPrPlatform,
+  type ProviderPrRef,
   type ProviderPrScope,
   providerPrTriple,
 } from '@/lib/pr-review/provider-pr-ref';
@@ -58,6 +59,7 @@ import {
 } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import {
   isPrMutationRetryable,
+  isPrOperationNotAdmitted,
   mapPrOperationError,
   prOperationNotAdmittedError,
   prOperationToastMessage,
@@ -328,38 +330,59 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
  * auto-merge API, so the server answers `{supported: false, reason}` —
  * the sheet shows the reason instead of celebrating.
  */
+type ProviderRouteRef = Exclude<ProviderPrRef, GitHubPrRef>;
+
+function useProviderAutoMerge(
+  action: 'enable_auto_merge' | 'disable_auto_merge',
+  scope: ProviderPrScope
+): (expectedHeadSha: string) => Promise<AutoMergeOutcome> {
+  const { getKey, rotateKey } = useHoistedOperationKey();
+  return async expectedHeadSha => {
+    try {
+      // Callers reach this only on provider routes; GitHub keeps its own arm.
+      const operationKey = getKey(
+        prIntentFingerprint(
+          action,
+          providerFingerprintInput(scope.ref as ProviderRouteRef, { expectedHeadSha })
+        )
+      );
+      if (operationKey === null) {
+        throw prOperationNotAdmittedError(i18n.t('prReview.operation.couldNotCompleteAction'));
+      }
+      const input = {
+        ...providerWriteIdentity(scope),
+        expectedHeadSha,
+        operationKey,
+      };
+      const result =
+        action === 'enable_auto_merge'
+          ? await trpcClient.providerReview.enableAutoMerge.mutate(input)
+          : await trpcClient.providerReview.disableAutoMerge.mutate(input);
+      rotateKey();
+      return result;
+    } catch (error) {
+      // A refusal before the write (full key map) minted nothing to rotate
+      // and must leave the last admitted intent's slot untouched.
+      if (!isPrMutationRetryable(error) && !isPrOperationNotAdmitted(error)) {
+        rotateKey();
+      }
+      throw mapPrOperationError(error, 'merge');
+    }
+  };
+}
+
 export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
   const keys = useMergeKeys(scope);
-  const { getKey, rotateKey } = useHoistedOperationKey();
+  const runProviderAutoMerge = useProviderAutoMerge('enable_auto_merge', scope);
 
   return useMutation<AutoMergeOutcome, Error, EnableAutoMergeVars>({
-    mutationFn: async (vars: EnableAutoMergeVars) => {
+    mutationFn: (vars: EnableAutoMergeVars) => {
       if (scope.ref.platform === 'github') {
         return trpcClient.githubPrReview.enableAutoMerge.mutate(vars as GithubAutoMergeInput);
       }
-      try {
-        const result = await trpcClient.providerReview.enableAutoMerge.mutate({
-          ...providerWriteIdentity(scope),
-          expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-          operationKey: getKey(
-            prIntentFingerprint(
-              'enable_auto_merge',
-              providerFingerprintInput(scope.ref, {
-                expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-              })
-            )
-          ),
-        });
-        rotateKey();
-        return result;
-      } catch (error) {
-        if (!isPrMutationRetryable(error)) {
-          rotateKey();
-        }
-        throw mapPrOperationError(error, 'merge');
-      }
+      return runProviderAutoMerge((vars as ProviderAutoMergeVars).expectedHeadSha);
     },
     onSuccess: (result: AutoMergeOutcome) => {
       // Bare success announcement beside the merge sheet's existing
@@ -384,36 +407,16 @@ export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
   const keys = useMergeKeys(scope);
-  const { getKey, rotateKey } = useHoistedOperationKey();
+  const runProviderAutoMerge = useProviderAutoMerge('disable_auto_merge', scope);
 
   return useMutation({
-    mutationFn: async (vars: DisableAutoMergeVars) => {
+    mutationFn: (vars: DisableAutoMergeVars) => {
       if (scope.ref.platform === 'github') {
         return trpcClient.githubPrReview.disableAutoMerge.mutate(
           vars as GithubDisableAutoMergeInput
         );
       }
-      try {
-        const result = await trpcClient.providerReview.disableAutoMerge.mutate({
-          ...providerWriteIdentity(scope),
-          expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-          operationKey: getKey(
-            prIntentFingerprint(
-              'disable_auto_merge',
-              providerFingerprintInput(scope.ref, {
-                expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-              })
-            )
-          ),
-        });
-        rotateKey();
-        return result;
-      } catch (error) {
-        if (!isPrMutationRetryable(error)) {
-          rotateKey();
-        }
-        throw mapPrOperationError(error, 'merge');
-      }
+      return runProviderAutoMerge((vars as ProviderAutoMergeVars).expectedHeadSha);
     },
     onError: (error: { message: string }) => {
       announcingToast.error(error.message);

@@ -388,6 +388,16 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
         const operationKey = getKey(
           JSON.stringify({ connectionId: instance.connectionId, shareId })
         );
+        if (operationKey === null) {
+          // The hoisted map is full of unresolved intents and never evicts one
+          // to make room: sending with a fresh key would lose this spawn's
+          // dedupe identity, so refuse before dispatching.
+          if (spawnAttemptRef.current === attempt) {
+            setSpawningConnectionId(null);
+          }
+          toast.error(t('common.actionNotRecorded'));
+          return;
+        }
         try {
           const outcome = await spawn(instance.connectionId, undefined, { operationKey });
           // Gate has no "Run on" selection; ignore selection-reset flags.
@@ -450,6 +460,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       rotateKey,
       shareId,
       spawn,
+      t,
       validation,
     ]
   );

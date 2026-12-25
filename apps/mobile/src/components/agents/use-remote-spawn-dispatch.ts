@@ -218,6 +218,11 @@ export function useRemoteSpawnDispatch({
         clearWatchdog();
         setIsResolvingInstance(false);
       };
+      const fail = (failure: RemoteSpawnFailure) => {
+        settle();
+        setRemoteSpawnFailure(failure);
+        onSpawnFailedRef.current?.();
+      };
       try {
         // Refetch the live instance list so a rebooted host's new
         // connectionId replaces the stale selection before spawn.
@@ -232,9 +237,7 @@ export function useRemoteSpawnDispatch({
           // No live row matches the selection (neither the connectionId nor
           // the name + projectName pair). Surface the retryable copy and let
           // the next Start tap re-resolve against a refreshed list.
-          settle();
-          setRemoteSpawnFailure({ retryable: true, message: remoteSpawnRetryableToast() });
-          onSpawnFailedRef.current?.();
+          fail({ retryable: true, message: remoteSpawnRetryableToast() });
           return;
         }
         // The live row can differ from the press-time row (a rebooted host
@@ -248,9 +251,7 @@ export function useRemoteSpawnDispatch({
           payload: submitPayload,
         });
         if (!liveAdmission.allowed) {
-          settle();
-          setRemoteSpawnFailure({ retryable: false, message: liveAdmission.toast });
-          onSpawnFailedRef.current?.();
+          fail({ retryable: false, message: liveAdmission.toast });
           return;
         }
         const liveCloneRefusal = resolveCloneCapabilityRefusal(fields, live);
@@ -279,6 +280,13 @@ export function useRemoteSpawnDispatch({
             cloneUpToMessageId: fields.cloneUpToMessageId ?? undefined,
           })
         );
+        if (operationKey === null) {
+          // The hoisted map is full of unresolved intents and never evicts one
+          // to make room: sending with a fresh key would lose this spawn's
+          // dedupe identity, so refuse before dispatching.
+          fail({ retryable: false, message: i18n.t('common.actionNotRecorded') });
+          return;
+        }
         const outcome = await remoteSpawn.spawn(selectedConnectionId, createInput, {
           operationKey,
         });

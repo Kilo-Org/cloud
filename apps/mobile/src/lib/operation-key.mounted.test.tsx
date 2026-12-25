@@ -6,7 +6,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { expect, test, vi } from 'vitest';
 
-import { useHoistedOperationKey } from './operation-key';
+import { MAX_HOISTED_KEYS, useHoistedOperationKey } from './operation-key';
 
 vi.mock('expo-crypto', () => {
   let n = 0;
@@ -100,16 +100,24 @@ test('each mount holds its own key, never a module-level shared one', () => {
   secondMount.renderer.unmount();
 });
 
-test('bounds the key map by evicting the oldest slot past the cap', () => {
+test('refuses a new intent once the map is full instead of evicting an unresolved one', () => {
   const { renderer, api } = mountHarness();
 
   const first = api.getKey('fp-0');
-  for (let index = 1; index <= 64; index += 1) {
-    api.getKey(`fp-${index}`);
+  expect(first).not.toBeNull();
+  for (let index = 1; index < MAX_HOISTED_KEYS; index += 1) {
+    expect(api.getKey(`fp-${index}`)).not.toBeNull();
   }
 
-  // The map holds the newest 64 slots; the oldest intent is regenerated.
-  expect(api.getKey('fp-0')).not.toBe(first);
+  // The map holds 64 unresolved keys; a 65th intent is refused and the oldest
+  // retryable intent keeps its key so a retry still dedupes on the ledger.
+  expect(api.getKey('fp-overflow')).toBeNull();
+  expect(api.getKey('fp-0')).toBe(first);
+
+  // A settled intent frees its slot for the refused intent.
+  api.rotateKey('fp-1');
+  expect(api.getKey('fp-overflow')).not.toBeNull();
+  expect(api.getKey('fp-0')).toBe(first);
 
   renderer.unmount();
 });

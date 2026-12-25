@@ -88,6 +88,7 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import {
   isPrMutationRetryable,
   mapPrOperationError,
+  prOperationNotAdmittedError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { withUiDeadline } from '@/lib/ui-deadline';
@@ -304,6 +305,18 @@ type ProviderReplyVars = {
 };
 export type ReplyVars = ReplyToCommentInput | ProviderReplyVars;
 
+/** Refuses the write when the hoisted key map is full of unresolved intents. */
+function admitOperationKey(
+  getKey: (fingerprint: string) => string | null,
+  fingerprint: string
+): string {
+  const operationKey = getKey(fingerprint);
+  if (operationKey === null) {
+    throw prOperationNotAdmittedError(i18n.t('prReview.operation.couldNotCompleteAction'));
+  }
+  return operationKey;
+}
+
 function replyIntentFingerprint(scope: ProviderPrScope, input: ReplyVars): string {
   const { ref } = scope;
   if (ref.platform === 'github') {
@@ -327,11 +340,12 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
     mutationFn: async (input: ReplyVars) => {
       const fingerprint = replyIntentFingerprint(scope, input);
       try {
+        const operationKey = admitOperationKey(getKey, fingerprint);
         if (scope.ref.platform === 'github') {
           const vars = input as ReplyToCommentInput;
           const result = await trpcClient.githubPrReview.replyToComment.mutate({
             ...vars,
-            operationKey: getKey(fingerprint),
+            operationKey,
           });
           rotateKey(fingerprint);
           return result;
@@ -347,13 +361,13 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
                 ...identity,
                 discussionId: vars.threadId,
                 body: vars.body,
-                operationKey: getKey(fingerprint),
+                operationKey,
               })
             : await trpcClient.providerReview.replyToComment.mutate({
                 ...identity,
                 commentId: vars.commentNodeId,
                 body: vars.body,
-                operationKey: getKey(fingerprint),
+                operationKey,
               });
         rotateKey(fingerprint);
         return result;
@@ -414,13 +428,14 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
     mutationFn: async (input: AddPrCommentInput) => {
       const fingerprint = addPrCommentIntentFingerprint(scope, input);
       try {
+        const operationKey = admitOperationKey(getKey, fingerprint);
         if (scope.ref.platform !== 'github') {
           const identity = providerWriteIdentity(scope);
           const result = await withUiDeadline(
             trpcClient.providerReview.addComment.mutate({
               ...identity,
               body: input.body,
-              operationKey: getKey(fingerprint),
+              operationKey,
             }),
             PR_COMMENT_UI_DEADLINE_MS
           );
@@ -430,7 +445,7 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
         const result = await withUiDeadline(
           trpcClient.githubPrReview.addIssueComment.mutate({
             ...input,
-            operationKey: getKey(fingerprint),
+            operationKey,
           }),
           PR_COMMENT_UI_DEADLINE_MS
         );
@@ -499,7 +514,7 @@ function useResolveToggleMutation(
           try {
             const input = providerResolveInput(scope, {
               threadId: vars.threadId,
-              operationKey: getKey(fingerprint),
+              operationKey: admitOperationKey(getKey, fingerprint),
             });
             const result = resolved
               ? await trpcClient.providerReview.resolveThread.mutate(input)

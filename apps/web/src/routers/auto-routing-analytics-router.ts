@@ -36,9 +36,11 @@ import {
 } from '@/lib/usage-analytics/query';
 import {
   authorizeAndPlan,
+  breakdownUserLabel,
   isOrgScope,
   isSalesDemoScope,
   queryUsage,
+  resolveBreakdownUserLabels,
   scopeOrganizationIds,
   stringValue,
   toSafeNumber,
@@ -421,10 +423,24 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       // Percentages are relative to the *returned* rows (limited by input.limit).
       const totalValue = values.reduce((s, r) => s + r.value, 0);
 
+      // `authorizeAndPlan` already authorized the scope and decided whether
+      // the caller is owner/billing_manager of it, so a user breakdown resolves
+      // labels without a second authorization check.
+      const organizationIds = scopeOrganizationIds(input);
+      const userLabelsById =
+        input.dimension === 'user' && organizationIds
+          ? await resolveBreakdownUserLabels({
+              organizationIds,
+              userIds: values.map(r => r.key),
+              canSeeAllMembers: plan.canSeeAllMembers,
+              callerUserId: ctx.user.id,
+            })
+          : undefined;
+
       return {
         breakdown: values.map(r => ({
           key: r.key,
-          label: r.key,
+          label: breakdownUserLabel(r.key, userLabelsById),
           value: r.value,
           percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
         })),

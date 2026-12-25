@@ -13,6 +13,7 @@ const mockSignedInDevicesCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
 const mockGetSandboxCredentialAccess = jest.fn();
 const mockListSignedInDevicesForRender = jest.fn();
+const mockListPatsForRender = jest.fn();
 const mockSummarizeUserPayments = jest.fn();
 const mockGetUserOrganizationsWithSeats = jest.fn();
 const mockGetOAuthDisplayNames = jest.fn();
@@ -55,6 +56,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockGetCredentialCardReference,
   getSandboxCredentialAccess: mockGetSandboxCredentialAccess,
   listSignedInDevicesForRender: mockListSignedInDevicesForRender,
+  listPatsForRender: mockListPatsForRender,
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: mockGenerateApiToken,
@@ -145,6 +147,7 @@ describe('ProfilePage', () => {
     jest.mocked(headers).mockResolvedValue(new Headers());
     mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
     mockListSignedInDevicesForRender.mockResolvedValue(null);
+    mockListPatsForRender.mockResolvedValue(null);
     mockSummarizeUserPayments.mockResolvedValue({
       payments_count: 0,
       payments_total_microdollars: 0,
@@ -377,6 +380,66 @@ describe('ProfilePage', () => {
       cookieHeader: null,
       signal: expect.any(AbortSignal),
     });
+  });
+
+  it('passes the server-rendered PAT list to the personal credential card', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    const keys = [
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        name: 'Laptop',
+        org: null,
+        scope: 'kilo-gateway:inference',
+        last_four: 'abcd',
+        expires_at: '2027-01-01T00:00:00Z',
+        last_used_at: null,
+      },
+    ];
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockListPatsForRender.mockResolvedValue(keys);
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(mockListPatsForRender).toHaveBeenCalledWith({
+      userId: 'profile-user',
+      auth,
+      sessionRef: 'render-session-reference',
+      cookieHeader: null,
+      signal: expect.any(AbortSignal),
+    });
+    const cards = collectPropsByType(page, mockAccountCredentialsCard) as {
+      initialKeys?: unknown;
+    }[];
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.initialKeys).toEqual(keys);
+  });
+
+  it('leaves the credential card unseeded when the PAT list is refused', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    mockCredentialIssuance.mockResolvedValue({ user });
+    mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockListPatsForRender.mockResolvedValue(null);
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(mockListPatsForRender).toHaveBeenCalledTimes(1);
+    const cards = collectPropsByType(page, mockAccountCredentialsCard) as {
+      initialKeys?: unknown;
+    }[];
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.initialKeys).toBeUndefined();
   });
 
   it('renders without seeded device data when the devices prefetch is slow or fails', async () => {

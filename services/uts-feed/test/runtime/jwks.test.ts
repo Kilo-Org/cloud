@@ -452,14 +452,16 @@ describe('reads', () => {
   });
 
   it('lets a waiting request take the result of a read that replaced a hung one', async () => {
+    const hung = Promise.withResolvers<MintResult>();
     let call = 0;
     const mint = mintBinding(async () => {
       call += 1;
-      if (call === 1) return await new Promise<MintResult>(() => undefined);
+      if (call === 1) return await hung.promise;
       return okAnswer();
     });
     const clock = vi.spyOn(Date, 'now').mockReturnValue(T0);
-    void handleRequest(jwksRequest(), envWith(mint), createExecutionContext());
+    const abandonedCtx = createExecutionContext();
+    const abandoned = handleRequest(jwksRequest(), envWith(mint), abandonedCtx);
     clock.mockReturnValue(T0 + 1);
     const waiter = handleRequest(jwksRequest(), envWith(mint), createExecutionContext());
     await scheduler.wait(50);
@@ -468,6 +470,9 @@ describe('reads', () => {
     expect(starter.status).toBe(200);
     expect((await waiter).status).toBe(200);
     expect(mint.calls).toBe(2);
+    hung.resolve(okAnswer());
+    await abandoned;
+    await waitOnExecutionContext(abandonedCtx);
   });
 });
 

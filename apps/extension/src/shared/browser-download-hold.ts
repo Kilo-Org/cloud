@@ -20,12 +20,18 @@
  * - `byExtensionId` set: another extension's download, or this extension's own
  *   `chrome.downloads.download` call. Never an agent click: pass.
  * - No agent tab registered: nothing the agent could have started. Pass.
- * - A CDP announcement (`Browser.downloadWillBegin`) already names the file on
- *   an agent tab: owned by that tab, whichever way the referrer points.
+ * - A CDP announcement (`Browser.downloadWillBegin`) names the file on an agent
+ *   tab, whether it arrives before or after its item: owned by that tab,
+ *   whichever way the referrer points. A late announcement naming a download
+ *   the tab already settled is that download's own event and is swallowed.
  * - A referrer naming an agent tab's page, or an agent tab's origin (a
  *   cross-origin attachment's referrer is origin-only): owned, fail closed.
- * - An empty referrer, which any page that sets `no-referrer` produces: wait
- *   {@link ATTRIBUTION_WAIT_MS} for an announcement, then pass if none came.
+ * - An empty referrer with a live navigation expectation on an agent tab
+ *   (`tabByNavigation`) matching the item's page, or the newest live
+ *   expectation when no url matches: owned, fail closed.
+ * - An empty referrer without a live expectation, which any page that sets
+ *   `no-referrer` produces: wait {@link ATTRIBUTION_WAIT_MS} for an announcement,
+ *   then pass if none came.
  * - A referrer naming no agent tab: another page's download. Pass.
  */
 import { z } from 'zod';
@@ -71,7 +77,11 @@ export const downloadStepSchema = z.object({
 
 export type DownloadStep = Readonly<z.infer<typeof downloadStepSchema>>;
 
-/** The browser announced a download on an agent tab, before its item existed. */
+/**
+ * The browser announced a download on an agent tab. It may arrive before or after
+ * its item; a late announcement naming a download the tab already settled is
+ * recognized as that download's own event and swallowed.
+ */
 export interface DownloadHoldAnnouncement {
   /** Chrome's own identity for the download, when the announcement carries one. */
   readonly guid?: string;
@@ -267,7 +277,7 @@ export interface SettleWindow {
 }
 
 export interface DownloadHold {
-  /** The browser announced a download on an agent tab, before its item existed. */
+  /** The browser announced a download on an agent tab; it may arrive before or after its item. */
   readonly announce: (download: DownloadHoldAnnouncement) => void;
   /** Arms the need a redeemed step token carries, replacing the session's earlier one. */
   readonly arm: (need: ApprovalNeed) => void;
@@ -286,7 +296,11 @@ export interface DownloadHold {
    * no sign answers after the short grace; a signed one waits for its item.
    */
   readonly settle: (session: string, window: SettleWindow) => Promise<DownloadSettle>;
-  /** Registers an agent tab, or refreshes its page and step; `undefined` forgets it. */
+  /**
+   * Registers an agent tab, or refreshes its page and step. `{ detach: tabId }`
+   * forgets the tab and clears its announcements, settled files, and navigation
+   * expectation.
+   */
   readonly tab: (input: DownloadHoldTab | { readonly detach: number }) => void;
   /**
    * Records the navigation a call is about to send on its tab, before it is sent:
@@ -313,8 +327,8 @@ export const TRIPWIRE_MS = 1500;
 export const SETTLE_QUIET_MS = 400;
 
 /**
- * How long a settle that entered with no sign keeps listening for one: measured on real Chrome, a click's
- * `downloadWillBegin` landed at most 25 ms after the tool answered, so a grace measured from the call start misses it.
+ * Retained for callers that import it; settle grace is configured through
+ * `SettleWindow.graceMs` rather than this constant.
  */
 export const DOWNLOAD_SIGN_GRACE_MS = 30;
 

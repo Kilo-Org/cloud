@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   mkdtempSync,
   mkdirSync,
@@ -99,14 +100,14 @@ function packageCopy(t) {
   };
 }
 
-function fixture(t, overrides = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'benchmark-deploy-'));
-  const bin = join(directory, 'bin');
-  mkdirSync(bin);
-  const wrangler = join(bin, 'wrangler');
-  writeFileSync(wrangler, `#!${process.execPath}\nimport ${JSON.stringify(fixtureUrl)};\n`);
-  chmodSync(wrangler, 0o755);
-  const path = join(directory, 'fixture.sqlite');
+// Replaying the 4.7 MB of migrations takes ~390ms and every fixture used to do it again.
+// One migrated template copied per test removes ~20s of CPU from this file alone, which
+// otherwise starves the CLI processes the tests spawn when the CI runner is contended.
+let migratedTemplate;
+function migratedFixtureDatabase() {
+  if (migratedTemplate !== undefined) return migratedTemplate;
+  const directory = mkdtempSync(join(tmpdir(), 'benchmark-template-'));
+  const path = join(directory, 'template.sqlite');
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000');
   const migrations = new URL('../migrations/', import.meta.url);
@@ -129,16 +130,36 @@ function fixture(t, overrides = {}) {
     VALUES ('fixture-run', 'efficient', 'decider', 'platform', 'running', '2026-01-01T00:00:00.000Z',
       0.7, 3, 4, 1, 'deployment-smoke', 'deployment-smoke');
     INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '1970-01-01T00:00:00.000Z');`);
+  db.close();
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+  migratedTemplate = path;
+  return path;
+}
+
+function fixture(t, overrides = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'benchmark-deploy-'));
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  const wrangler = join(bin, 'wrangler');
+  writeFileSync(wrangler, `#!${process.execPath}\nimport ${JSON.stringify(fixtureUrl)};\n`);
+  chmodSync(wrangler, 0o755);
+  const path = join(directory, 'fixture.sqlite');
+  copyFileSync(migratedFixtureDatabase(), path);
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000');
   const env = {
     ...process.env,
     PATH: `${bin}:${process.env.PATH ?? ''}`,
     BENCHMARK_DEPLOY_FIXTURE_DB: path,
+    // Every wrangler invocation is a fresh Node process. A loaded CI runner can stretch
+    // one from ~50ms to seconds, so the lease, command and deploy budgets keep several
+    // times the idle latency instead of colliding with it.
     BENCHMARK_DEPLOY_LOCK_TIMEOUT_MS: '30000',
     BENCHMARK_DEPLOY_DRAIN_TIMEOUT_MS: '30000',
-    BENCHMARK_DEPLOY_LEASE_MS: '6000',
+    BENCHMARK_DEPLOY_LEASE_MS: '12000',
     BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '50',
-    BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '2500',
-    BENCHMARK_DEPLOY_DEPLOY_TIMEOUT_MS: '6000',
+    BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '5000',
+    BENCHMARK_DEPLOY_DEPLOY_TIMEOUT_MS: '15000',
     BENCHMARK_DEPLOY_ROLLOUT_TIMEOUT_MS: '60000',
     ...overrides,
   };
@@ -231,7 +252,7 @@ function fixture(t, overrides = {}) {
 }
 
 async function until(predicate) {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 30_000;
   while (!predicate()) {
     if (Date.now() >= deadline) assert.fail('Fixture event did not arrive');
     await sleep(20);
@@ -274,7 +295,14 @@ function failed(result, reason, options) {
   assert.equal(diagnostics(result, options).at(-1).reason, reason);
 }
 
-describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism())) }, () => {
+migratedFixtureDatabase();
+
+// Each test runs `deploy.mjs`, which spawns one `wrangler` Node process per command, so
+// every concurrent test keeps two more processes busy. Capping the fan-out at four avoids
+// the 8-slot oversubscription that starved spawned commands on a 4-vCPU CI runner.
+const DEPLOY_CONCURRENCY = Math.min(4, Math.max(2, availableParallelism()));
+
+describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
   test('scheduler lock identifiers match the persisted database contract', () => {
     assert.deepEqual(
       [
@@ -291,7 +319,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'drains queued and active chunks under the dispatch lease before migrations and deployment',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_DRAIN_AFTER: '3' });
       state.addLive();
@@ -317,7 +345,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'does not steal a contended lease and does not deploy after lock timeout',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_LOCK_TIMEOUT_MS: '500' });
       state.db
@@ -337,7 +365,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'a real scheduler dispatch pass claims nothing while the deploy holds the lease',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_DEPLOY_UNTIL: 'test_released:1' });
       const db = sqliteD1(state.db);
@@ -378,7 +406,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'acquires an expired dispatch lease without changing operator state',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       state.db.exec(
@@ -426,7 +454,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'takes the lease from back-to-back dispatch passes within one dispatch lease',
-    { timeout: 30_000 },
+    { timeout: 45_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_LOCK_TIMEOUT_MS: '8000' });
       let holds = 0;
@@ -461,9 +489,9 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'bounds the deploy intent by the lock wait so a dead deploy cannot hold dispatch',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
-      const state = fixture(t, { BENCHMARK_DEPLOY_LOCK_TIMEOUT_MS: '2000' });
+      const state = fixture(t, { BENCHMARK_DEPLOY_LOCK_TIMEOUT_MS: '8000' });
       state.db
         .prepare(
           "UPDATE scheduler_dispatch_lock SET token = 'replacement-owner', lease_until = ? WHERE id = 1"
@@ -476,7 +504,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
       assert.equal((await result).signal, 'SIGKILL');
       const intent = intentRow(state);
       assert.match(intent.token, /^deploy-intent-/);
-      assert.ok(intent.lease_until <= Date.now() + 2000);
+      assert.ok(intent.lease_until <= Date.now() + 8000);
       assert.ok(intent.lease_until >= startedAt);
     }
   );
@@ -496,7 +524,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'retains an operator pause unchanged and verifies it at every deployment checkpoint',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_DRAIN_AFTER: '3',
@@ -549,7 +577,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
   ]) {
     test(
       `fails closed without touching the lock when an operator pause is ${change}d during ${checkpoint}`,
-      { timeout: 15_000 },
+      { timeout: 30_000 },
       async t => {
         const state = fixture(t, {
           BENCHMARK_DEPLOY_FIXTURE_PAUSE_CHANGE_AT: checkpoint,
@@ -587,7 +615,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
   ]) {
     test(
       `treats unexpired owner ${token} as contention, not an operator pause`,
-      { timeout: 15_000 },
+      { timeout: 30_000 },
       async t => {
         const state = fixture(t, { BENCHMARK_DEPLOY_LOCK_TIMEOUT_MS: '500' });
         const held = pause(state, token, Date.now() + 60_000);
@@ -602,7 +630,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'acquires an expired operator pause like any expired lease',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       pause(state, 'operator-pause-expired', 1);
@@ -616,7 +644,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'fails closed when queued or active chunks do not drain in time',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_DRAIN_TIMEOUT_MS: '400' });
       state.addLive();
@@ -638,7 +666,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'a queued claim whose queue lease expired does not hold the drain',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       state.addChunk('undelivered-claim', 'queued', 0, Date.now() - 1_000);
@@ -667,7 +695,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'a queued claim with a live queue lease holds the drain until it times out',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_DRAIN_TIMEOUT_MS: '400' });
       state.addChunk('delivering-claim', 'queued', 0, Date.now() + 60_000);
@@ -683,7 +711,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'rolls containers on an unmarked deployment, then skips the rollout when container inputs are unchanged',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_ROLLOUT_POLLS: '2' });
       const first = await state.start();
@@ -715,7 +743,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'rolls containers when the rolled-out version carries different container inputs',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       state.rollOut(`container-inputs:${'0'.repeat(64)}`);
@@ -733,7 +761,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     're-runs the container rollout once when the Worker is live but the rollout did not apply',
-    { timeout: 30_000 },
+    { timeout: 45_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_HALF_APPLY: 'once' });
       state.rollOut(`container-inputs:${'0'.repeat(64)}`);
@@ -758,7 +786,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'reports a failed rollout re-run and does not let the next deploy trust the marker',
-    { timeout: 30_000 },
+    { timeout: 45_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_HALF_APPLY: 'always' });
       state.rollOut(`container-inputs:${'0'.repeat(64)}`);
@@ -786,7 +814,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'does not re-run the rollout when the applied container state is unknown',
-    { timeout: 30_000 },
+    { timeout: 45_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_HALF_APPLY: 'once',
@@ -810,7 +838,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'does not trust the marker of a deploy whose image never reached the containers',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       state.rollOut(`container-inputs:${'0'.repeat(64)}`);
@@ -833,7 +861,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'container inputs change with the image build context and the containers configuration only',
-    { timeout: 30_000 },
+    { timeout: 45_000 },
     async t => {
       const state = fixture(t);
       const copy = packageCopy(t);
@@ -868,7 +896,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'container inputs follow a Dockerfile that sits outside its build context',
-    { timeout: 30_000 },
+    { timeout: 45_000 },
     async t => {
       const state = fixture(t);
       const copy = packageCopy(t);
@@ -918,7 +946,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
   ]) {
     test(
       `rolls containers when the deployed container inputs are unknown because ${name}`,
-      { timeout: 15_000 },
+      { timeout: 30_000 },
       async t => {
         const state = fixture(t);
         const first = await state.start();
@@ -942,7 +970,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'deploys without draining or taking the dispatch lease when container inputs and migrations are unchanged',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       assert.equal((await state.start()).code, 0);
@@ -979,7 +1007,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'drains under the lease when a migration is pending even though container inputs are unchanged',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_DRAIN_AFTER: '3' });
       assert.equal((await state.start()).code, 0);
@@ -1006,7 +1034,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
     ['cannot be read', { BENCHMARK_DEPLOY_FIXTURE_APPLIED_MIGRATIONS: 'fail' }],
     ['are malformed', { BENCHMARK_DEPLOY_FIXTURE_BAD_JSON: 'applied_migrations' }],
   ]) {
-    test(`drains under the lease when applied migrations ${name}`, { timeout: 15_000 }, async t => {
+    test(`drains under the lease when applied migrations ${name}`, { timeout: 30_000 }, async t => {
       const state = fixture(t);
       assert.equal((await state.start()).code, 0);
       const result = await state.start([], runEnv);
@@ -1026,7 +1054,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'falls back to a rolling deploy when the deploy without a container rollout fails',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       assert.equal((await state.start()).code, 0);
@@ -1047,7 +1075,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'holds the dispatch lease until the container rollout finishes',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_ROLLOUT_POLLS: '3' });
       const result = await state.start();
@@ -1067,7 +1095,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'stops waiting for a rollout at its deadline and still releases the lease',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_ROLLOUT_POLLS: '1000000',
@@ -1084,7 +1112,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'keeps polling through unreadable rollout state until the rollout is observed finished',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_CONTAINER_INFO: 'fail:2' });
       const result = await state.start();
@@ -1104,7 +1132,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'does not wait when the container application is absent from the listing',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_CONTAINERS: 'missing' });
       const result = await state.start();
@@ -1119,7 +1147,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'renews the lease while draining and throughout a long deployment',
-    { timeout: 60_000 },
+    { timeout: 90_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_DEPLOY_TIMEOUT_MS: '30000',
@@ -1144,7 +1172,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'retries transient renewal failures without aborting a deploy whose lease is still held',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_RENEW_FAILURES_DURING_DEPLOY: '2',
@@ -1165,7 +1193,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'retries a transient renewal failure on the post-deploy check',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_RENEW_FAILURES_AFTER_DEPLOY: '1',
@@ -1187,7 +1215,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'reports a completed deploy whose lease cannot be confirmed afterwards distinctly',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_LOSE_AFTER_DEPLOY: '1' });
       const result = await state.start();
@@ -1204,7 +1232,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'prints the last wrangler output with secrets redacted when the deploy command fails',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_DEPLOY_FAIL: '1',
@@ -1223,7 +1251,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'does not deploy and prints redacted output when migrations fail',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_MIGRATION_FAIL: '1',
@@ -1238,7 +1266,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'keeps a successful deploy quiet and does not print command output',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t);
       const result = await state.start();
@@ -1251,7 +1279,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'lease loss before migrations prevents any deployment work',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_LOSE_ON_RENEW: '1' });
       const result = await state.start();
@@ -1264,7 +1292,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'rechecks lease ownership after migrations before deployment',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_LOSE_AFTER_MIGRATION: '1' });
       const result = await state.start();
@@ -1277,7 +1305,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'aborts an in-flight deploy when another owner replaces its lease',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
         BENCHMARK_DEPLOY_FIXTURE_LOSE_DURING_DEPLOY: '1',
@@ -1294,12 +1322,12 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'aborts deployment on a stalled renewal rather than allowing lease expiry',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, {
-        BENCHMARK_DEPLOY_LEASE_MS: '2400',
-        BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '900',
-        BENCHMARK_DEPLOY_FIXTURE_RENEW_DELAY_MS: '5000',
+        BENCHMARK_DEPLOY_LEASE_MS: '8000',
+        BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '3000',
+        BENCHMARK_DEPLOY_FIXTURE_RENEW_DELAY_MS: '12000',
         BENCHMARK_DEPLOY_FIXTURE_DEPLOY_UNTIL: 'never',
       });
       const result = await state.start();
@@ -1310,7 +1338,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
     }
   );
 
-  test('rejects malformed D1 output without exposing it', { timeout: 15_000 }, async t => {
+  test('rejects malformed D1 output without exposing it', { timeout: 30_000 }, async t => {
     const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_BAD_JSON: 'drain' });
     const result = await state.start();
     failed(result, 'invalid_d1_response');
@@ -1320,7 +1348,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'handles interruption by aborting deployment and releasing its lease',
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async t => {
       const state = fixture(t, { BENCHMARK_DEPLOY_FIXTURE_DEPLOY_UNTIL: 'never' });
       const result = state.start();
@@ -1334,11 +1362,11 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'process death leaves a finite lease that expires without queue mutations',
-    { timeout: 20_000 },
+    { timeout: 45_000 },
     async t => {
       const state = fixture(t, {
-        BENCHMARK_DEPLOY_LEASE_MS: '6000',
-        BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '900',
+        BENCHMARK_DEPLOY_LEASE_MS: '8000',
+        BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '3000',
       });
       state.addLive();
       const result = state.start();
@@ -1347,7 +1375,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
       assert.equal((await result).signal, 'SIGKILL');
       const lock = { ...state.lock() };
       assert.ok(lock.lease_until > Date.now());
-      assert.ok(lock.lease_until <= Date.now() + 6000);
+      assert.ok(lock.lease_until <= Date.now() + 8000);
       await sleep(Math.max(1, lock.lease_until - Date.now() + 30));
       const recovered = state.db
         .prepare(`INSERT INTO scheduler_dispatch_lock (id, token, lease_until)
@@ -1394,7 +1422,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
     assert.equal(manifest.scripts.deploy, 'node scripts/deploy.mjs');
     assert.equal(manifest.scripts.predeploy, undefined);
     // The package CI command must run BOTH deploy-proof suites; keep the assertion about that
-    // contract instead of pinning the whole `tsx --test …` line.
+    // contract instead of pinning the whole runner line.
     for (const suite of ['scripts/deploy.test.mjs', 'scripts/legacy-cancel.test.mjs']) {
       assert.match(manifest.scripts['test:deploy'], new RegExp(`(^|\\s)${suite}(\\s|$)`));
     }
@@ -1441,8 +1469,8 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test('stops retrying initial D1 authentication errors once the auth-ready budget expires', async t => {
     const state = fixture(t, {
-      BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '600',
-      BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '50',
+      BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '3000',
+      BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '100',
       BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '99',
     });
     const result = await state.start();
@@ -1474,24 +1502,24 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
     const result = await running;
     const elapsedMs = Date.now() - started;
     assert.equal(result.code, 1);
-    assert.ok(elapsedMs < 3_000, `cleanup hung for ${elapsedMs}ms`);
+    assert.ok(elapsedMs < 5_000, `cleanup hung for ${elapsedMs}ms`);
     assert.equal(state.count('release'), 1);
   });
 
   test('caps stalled D1 authentication retries at the auth-ready deadline', async t => {
     const state = fixture(t, {
-      BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '600',
+      BENCHMARK_DEPLOY_AUTH_READY_TIMEOUT_MS: '1500',
       BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '10000',
       BENCHMARK_DEPLOY_LEASE_MS: '30000',
       BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '50',
       BENCHMARK_DEPLOY_FIXTURE_D1_AUTH_FAILURES: '1',
-      BENCHMARK_DEPLOY_FIXTURE_D1_RETRY_DELAY_MS: '4000',
+      BENCHMARK_DEPLOY_FIXTURE_D1_RETRY_DELAY_MS: '8000',
     });
     const started = Date.now();
     const result = await state.start();
     const elapsedMs = Date.now() - started;
     assert.equal(result.code, 0, result.stderr);
     assert.equal(state.count('d1_retry_delayed'), 1);
-    assert.ok(elapsedMs < 3_000, `stalled D1 retry outlived auth-ready deadline (${elapsedMs}ms)`);
+    assert.ok(elapsedMs < 6_000, `stalled D1 retry outlived auth-ready deadline (${elapsedMs}ms)`);
   });
 });

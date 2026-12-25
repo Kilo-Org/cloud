@@ -721,6 +721,7 @@ describe('session metrics RPC', () => {
         compaction_count: 1,
         stuck_tool_call_count: 0,
         auto_compaction_count: 1,
+        metrics_bounded: false,
         ingest_version: 1,
         created_at: expect.any(Number) as number,
       },
@@ -782,7 +783,11 @@ describe('session metrics RPC', () => {
 
   it('marks a record whose counted figures cover only part of the session', async () => {
     const aeSpy = makeWriteDataPointSpy();
-    const env = makeTestEnv({ O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset });
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
     const ctx = createExecutionContext();
     const instance = new Worker(ctx, env);
 
@@ -790,10 +795,14 @@ describe('session metrics RPC', () => {
       ...makeValidSessionMetrics(),
       metricsBounded: true,
     });
+    await waitOnExecutionContext(ctx);
 
     const call = aeSpy.writeDataPoint.mock.calls[0][0];
     expect(call.doubles[11]).toBe(1);
-    // The exported stream keeps its immutable schema; the flag rides the AE point.
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    expect(pipelineSpy.send.mock.calls[0][0][0]).toMatchObject({
+      metrics_bounded: true,
+    });
   });
 
   it('defaults ingestVersion to 0 when omitted', async () => {

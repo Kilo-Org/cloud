@@ -138,6 +138,7 @@ export function writeSessionMetricsDataPoint(
     compaction_count: params.compactionCount,
     stuck_tool_call_count: params.stuckToolCallCount,
     auto_compaction_count: params.autoCompactionCount,
+    metrics_bounded: params.metricsBounded,
     ingest_version: params.ingestVersion,
     created_at: Date.now(),
   };

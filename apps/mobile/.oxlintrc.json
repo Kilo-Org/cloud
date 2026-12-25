@@ -34,6 +34,10 @@
     {
       "name": "hermes-compat",
       "specifier": "../../tools/oxlint/hermes-compat/index.ts"
+    },
+    {
+      "name": "no-date-parse",
+      "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     }
   ],
   "options": {
@@ -373,6 +377,7 @@
     "no-literal-copy/no-literal-copy": "error",
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
+    "no-date-parse/no-date-parse": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -532,6 +537,7 @@
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
         "hermes-compat/no-es2023-array-methods": "off",
+        "no-date-parse/no-date-parse": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
@@ -574,6 +580,23 @@
       }
     },
     {
+      // The admission and access-token overlap keeps its deferred-gate suite beside
+      // the wire tests for the same actions.
+      "files": ["src/lib/auth/passkey-management.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Passkey management keeps the admission proof, token acquisition, and all
+      // four wire actions in one module so their failure classification shares a
+      // single owner.
+      "files": ["src/lib/auth/passkey-management.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 380, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The floor poll keeps its payload comparison, refusal publishing, and
       // self-scheduling backoff in one module so the cache and abort fences
       // share a single owner.
@@ -602,6 +625,14 @@
       // Reviewer config writes wrap their optimistic, network, error, and
       // settle callbacks with auth-epoch fences; keep the hooks together.
       "files": ["src/lib/hooks/use-code-reviewer.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Review list and detail hooks share the review polling cadence and
+      // consecutive-failure budget, so keep both surfaces in one module.
+      "files": ["src/lib/hooks/use-code-reviews.ts"],
       "rules": {
         "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
       }

@@ -61,6 +61,13 @@ type SandboxControlNamespace = {
 export const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
   .SANDBOX_CONTROL;
 
+function runInSandbox<T>(
+  stub: SandboxControlStub,
+  callback: (instance: SandboxControlV2, state: DurableObjectState) => T | Promise<T>
+): Promise<T> {
+  return runInDurableObject<SandboxControlV2, T>(stub as unknown as DurableObjectStub, callback);
+}
+
 /** Wrapper sockets this test opened; the reset closes them before storage. */
 const openWrappers = new Set<FakeWrapper>();
 
@@ -126,7 +133,7 @@ export function fakeProvider(): {
       async logs() {
         return '';
       },
-    } as ProviderAdapter,
+    },
   };
 }
 
@@ -228,7 +235,7 @@ export async function installTestDoubles(
   provider: ReturnType<typeof fakeProvider>,
   testEnv: Record<string, unknown> = {}
 ) {
-  await runInDurableObject(stub, async instance => {
+  await runInSandbox(stub, async instance => {
     await instance.getAllocationState();
     installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
       RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
@@ -362,7 +369,7 @@ export async function readyEc2Workspace(
   });
   wrapper.heartbeat(false, false, []);
   await waitFor(async () =>
-    runInDurableObject(stub, async (_instance, state) => {
+    runInSandbox(stub, async (_instance, state) => {
       const current = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
       expect(current).toMatchObject({ prepared: true });
       expect(current?.idleConnectionId).toBeTruthy();
@@ -513,7 +520,7 @@ export function prepareAnswer(
   spec: SandboxPrepareSpec,
   credentials?: SandboxPrepareCredentials
 ): Promise<string> {
-  return runInDurableObject(stub, instance =>
+  return runInSandbox(stub, instance =>
     answerOf(
       instance.prepareV1WorkspaceSandbox({
         spec,
@@ -527,11 +534,11 @@ export function wakeAnswer(
   stub: SandboxStub,
   input: Parameters<SandboxControlV2['wakeWorkspaceSandbox']>[0] = {}
 ): Promise<string> {
-  return runInDurableObject(stub, instance => answerOf(instance.wakeWorkspaceSandbox(input)));
+  return runInSandbox(stub, instance => answerOf(instance.wakeWorkspaceSandbox(input)));
 }
 
 export function stopAnswer(stub: SandboxStub): Promise<string> {
-  return runInDurableObject(stub, instance => answerOf(instance.stopWorkspaceSandbox()));
+  return runInSandbox(stub, instance => answerOf(instance.stopWorkspaceSandbox()));
 }
 
 /** A blank sandbox the test never adopted a workspace on. */
@@ -555,7 +562,7 @@ export async function stoppedWorkspace(
 
 /** Leaves the stopped allocation's stop unconfirmed, as an exhausted stop ladder does. */
 export async function seedUnconfirmedStop(stub: SandboxStub): Promise<void> {
-  await runInDurableObject(stub, async (instance, state) => {
+  await runInSandbox(stub, async (instance, state) => {
     const current = await instance.getAllocationState();
     expect(current.kind).toBe('stopped');
     seedAllocation(state, { ...current, unconfirmedProviderRef: 'mem_unconfirmed' });
@@ -563,7 +570,7 @@ export async function seedUnconfirmedStop(stub: SandboxStub): Promise<void> {
 }
 
 export function seedDeleted(stub: SandboxStub): Promise<void> {
-  return runInDurableObject(stub, (_instance, state) => {
+  return runInSandbox(stub, (_instance, state) => {
     markWorkspaceDeleted(sandboxDb(state));
   });
 }
@@ -595,7 +602,7 @@ export function whileQueued(
   call: (instance: SandboxControlV2) => Promise<string>,
   meanwhile: (instance: SandboxControlV2, state: DurableObjectState) => Promise<void> | void
 ): Promise<string> {
-  return runInDurableObject(stub, async (instance, state) => {
+  return runInSandbox(stub, async (instance, state) => {
     const release = await holdQueue(instance, provider.adapter);
     let started: { answer: Promise<string> };
     try {
@@ -632,7 +639,7 @@ export function computeCheckRuns(
     | Awaited<ReturnType<SandboxControlV2['computeAdmissionFor']>>
     | Promise<Awaited<ReturnType<SandboxControlV2['computeAdmissionFor']>>>
 ): Promise<void> {
-  return runInDurableObject(stub, (instance, state) => {
+  return runInSandbox(stub, (instance, state) => {
     let first = true;
     setComputeAdmission(instance, async () => {
       if (!first) return { ok: true };
@@ -666,7 +673,7 @@ export async function runningEc2WithSecretHost() {
 }
 
 export function deleteAnswer(stub: SandboxStub, workspaceId: string, kiloUserId: string) {
-  return runInDurableObject(stub, instance =>
+  return runInSandbox(stub, instance =>
     answerOf(instance.deleteWorkspaceSandbox({ workspaceId, kiloUserId }).then(() => ({})))
   );
 }

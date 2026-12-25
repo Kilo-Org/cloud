@@ -16,7 +16,12 @@
  * The notification names the raise it presents (`raiseId`, the waiting row's
  * own status time). An action answers that raise, and the answer is sent only
  * while the session waits on it. A payload posted before the field existed
- * carries no identity and keeps the earlier path.
+ * carries no identity and keeps the earlier path, including the initial session
+ * read that supplies its organization scope and ack identity. With a raise id
+ * that initial read is skipped: the manager resolves its own organization
+ * scope, and the raise is checked just before answering, or after one poll
+ * interval without a request, so a stale notification opens the session before
+ * it is reported unavailable and nothing is sent.
  *
  * Outcomes:
  * - `ok` — the matching raise was answered and acked; or an approve found the
@@ -77,8 +82,11 @@ import {
 } from '@/lib/context-scope';
 import {
   presentedRaiseGate,
+  presentedRaiseStaleChecker,
+  readPendingRequestId,
   readPresentedRaiseState,
-  rowWaitsOnPresentedRaise,
+  unavailableWhenRaiseStale,
+  waitForPendingRequestId,
 } from '@/lib/notification-raise';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
@@ -259,10 +267,9 @@ export async function runNeedsInputInteraction({
   const pollIntervalMs = deps?.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const missingRaiseSettleMs = deps?.missingRaiseSettleMs ?? DEFAULT_MISSING_RAISE_SETTLE_MS;
   const fencedAck = (sessionId: string, status: string, statusUpdatedAt?: string | null): void => {
-    if (!isFenceCurrent()) {
-      return;
+    if (isFenceCurrent()) {
+      ack(sessionId, status, statusUpdatedAt);
     }
-    ack(sessionId, status, statusUpdatedAt);
   };
 
   // The raise the notification offered. A card's Approve answers a permission
@@ -275,36 +282,32 @@ export async function runNeedsInputInteraction({
   const answeredStatus = action === 'approve' ? 'permission' : 'question';
   let organizationId: string | undefined = undefined;
   let ackRaiseId: string | null = raiseId ?? null;
-  try {
-    const session = await getSession(kiloSessionId);
-    if (!isFenceCurrent()) {
-      return 'retryable';
-    }
-    organizationId = session.organization_id ?? undefined;
-    // A row already reporting a different status has moved on from this raise:
-    // its time names the next one, so the ack keeps the status alone.
-    const stored = session.status === answeredStatus ? (session.status_updated_at ?? null) : null;
-    ackRaiseId = raiseId ?? stored;
-    // The answer is sent only while the row waits on the raise the
-    // notification presents; the ack names that raise.
-    if (!rowWaitsOnPresentedRaise(session, raiseId)) {
+  // A payload that names its raise skips this read: the manager resolves its
+  // organization scope and the gate checks the raise before anything is sent.
+  // Only the legacy payload without a raise id needs the row for its ack here.
+  if (raiseId === undefined) {
+    try {
+      const session = await getSession(kiloSessionId);
       if (!isFenceCurrent()) {
         return 'retryable';
       }
-      fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
-      return 'unavailable';
-    }
-  } catch (error) {
-    if (!isFenceCurrent()) {
+      organizationId = session.organization_id ?? undefined;
+      // A row already reporting a different status has moved on from this raise:
+      // its time names the next one, so the ack keeps the status alone.
+      const stored = session.status === answeredStatus ? (session.status_updated_at ?? null) : null;
+      ackRaiseId = stored;
+    } catch (error) {
+      if (!isFenceCurrent()) {
+        return 'retryable';
+      }
+      // A session the user can no longer see is stale, not retryable; every
+      // other read failure (deadline, 5xx, offline) may succeed on a later tap.
+      if (readTrpcErrorField(error, 'code') === 'NOT_FOUND') {
+        fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
+        return 'unavailable';
+      }
       return 'retryable';
     }
-    // A session the user can no longer see is stale, not retryable; every
-    // other read failure (deadline, 5xx, offline) may succeed on a later tap.
-    if (readTrpcErrorField(error, 'code') === 'NOT_FOUND') {
-      fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
-      return 'unavailable';
-    }
-    return 'retryable';
   }
 
   try {
@@ -323,9 +326,10 @@ export async function runNeedsInputInteraction({
       if (!isFenceCurrent()) {
         return 'retryable';
       }
-      // The id arrives from the notification payload as a plain string; the
-      // session read above proved it is a real session, which is the invariant
-      // the branded type stands for.
+      // The id arrives from the notification payload as a plain string. A
+      // payload without a raise id proved it is a real session above; one with
+      // a raise id is validated by the answer-time gate before anything is
+      // sent, so a stale notification may open the session before rejection.
       await manager.switchSession(kiloSessionId as KiloSessionId);
       if (!isFenceCurrent()) {
         return 'retryable';
@@ -339,9 +343,16 @@ export async function runNeedsInputInteraction({
         waitBudgetMs,
         pollIntervalMs,
         isCurrent: isFenceCurrent,
+        checkStale: presentedRaiseStaleChecker({
+          getSession,
+          kiloSessionId,
+          action,
+          raiseId,
+          ack: fencedAck,
+        }),
       });
-      if (wait.kind === 'aborted') {
-        return 'retryable';
+      if (wait.kind === 'aborted' || wait.kind === 'stale') {
+        return wait.kind === 'stale' && isFenceCurrent() ? 'unavailable' : 'retryable';
       }
       let requestId = wait.kind === 'found' ? wait.requestId : null;
       if (requestId === null) {
@@ -373,7 +384,14 @@ export async function runNeedsInputInteraction({
         } else if (resolution.kind === 'ended') {
           return resolution.outcome;
         } else {
-          return 'retryable';
+          return await unavailableWhenRaiseStale({
+            getSession,
+            kiloSessionId,
+            action,
+            raiseId,
+            ack: fencedAck,
+            isCurrent: isFenceCurrent,
+          });
         }
       }
       const gate = await presentedRaiseGate({
@@ -404,60 +422,6 @@ export async function runNeedsInputInteraction({
     // Manager setup, the switch, the answer, and the ticket mint can all throw
     // on a dead transport. The raise is untouched, so a retry is safe.
     return 'retryable';
-  }
-}
-
-/**
- * Read the request id of the pending raise that matches `action`, or null when
- * the manager's atoms hold no matching raise yet.
- */
-function readPendingRequestId(
-  store: JotaiStore,
-  manager: NeedsInputSessionManager,
-  action: NeedsInputAction
-): string | null {
-  const atom = action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion;
-  return store.get(atom)?.requestId ?? null;
-}
-
-/**
- * Wait for the matching raise to reach the atoms the in-app card reads. Polling
- * (rather than an atom subscription) keeps the whole wait on the injectable
- * clock, so tests settle deterministically.
- */
-type PendingWaitResult =
-  | { kind: 'found'; requestId: string }
-  | { kind: 'timeout' }
-  | { kind: 'aborted' };
-
-async function waitForPendingRequestId(args: {
-  store: JotaiStore;
-  manager: NeedsInputSessionManager;
-  action: NeedsInputAction;
-  now: () => number;
-  sleep: (ms: number) => Promise<void>;
-  waitBudgetMs: number;
-  pollIntervalMs: number;
-  isCurrent: () => boolean;
-}): Promise<PendingWaitResult> {
-  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs, isCurrent } = args;
-  const deadlineMs = now() + waitBudgetMs;
-  for (;;) {
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
-    }
-    const requestId = readPendingRequestId(store, manager, action);
-    if (requestId !== null) {
-      return { kind: 'found', requestId };
-    }
-    if (now() >= deadlineMs) {
-      return { kind: 'timeout' };
-    }
-    // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
-    await sleep(pollIntervalMs);
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
-    }
   }
 }
 

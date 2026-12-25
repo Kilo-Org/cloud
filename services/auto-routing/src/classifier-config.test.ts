@@ -358,6 +358,41 @@ describe('shadow routing table config', () => {
     expect(configPut).not.toHaveBeenCalled();
     expect(benchmarkFetch).not.toHaveBeenCalled();
   });
+
+  it('logs a failed KV read with the config key and error attribution', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { env, configGet } = makeEnv({});
+      configGet.mockRejectedValueOnce(new Error('shadow KV unavailable'));
+      await expect(getShadowRoutingTable(env)).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'auto_routing_config_read_failed',
+        key: SHADOW_ROUTING_TABLE_CONFIG_KEY,
+        error: 'shadow KV unavailable',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a malformed shadow table JSON parse failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { env, configGet } = makeEnv({});
+      configGet.mockResolvedValue('{');
+      await expect(getShadowRoutingTable(env)).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const payload = JSON.parse(String(warn.mock.calls[0]?.[0]));
+      expect(payload).toMatchObject({
+        event: 'auto_routing_config_read_failed',
+        key: SHADOW_ROUTING_TABLE_CONFIG_KEY,
+      });
+      expect(payload.error).toEqual(expect.any(String));
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('manual rate config', () => {

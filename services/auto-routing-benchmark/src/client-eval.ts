@@ -404,8 +404,31 @@ async function settleStoredClientCase(
 
 function recordGraderUsage(deps: ClientEvalDeps, usage: UsageRecordRequest): Promise<boolean> {
   return deps.writeUsage(usage).then(
-    outcome => outcome.kind !== 'unavailable',
-    () => false
+    outcome => {
+      if (outcome.kind !== 'unavailable') return true;
+      console.error(
+        JSON.stringify({
+          event: 'client_eval_grader_usage_write_failed',
+          usageId: usage.core.id,
+          reason: outcome.reason,
+          ...(outcome.status === undefined ? {} : { status: outcome.status }),
+          ...(outcome.admissionReason === undefined
+            ? {}
+            : { admissionReason: outcome.admissionReason }),
+        })
+      );
+      return false;
+    },
+    error => {
+      console.error(
+        JSON.stringify({
+          event: 'client_eval_grader_usage_write_failed',
+          usageId: usage.core.id,
+          ...formatError(error),
+        })
+      );
+      return false;
+    }
   );
 }
 

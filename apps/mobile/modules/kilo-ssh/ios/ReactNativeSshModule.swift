@@ -374,7 +374,8 @@ public final class ReactNativeSshModule: Module {
     }
 
     release.shells.forEach { closeShell($0.id, $0.source) }
-    await release.shutDown()
+    release.shutDownRemoteResources()
+    await release.stopLocalForwards()
     try await translateAsync { try await release.session.disconnect() }
   }
 
@@ -454,7 +455,8 @@ private func releaseDisconnectedSession(_ notice: DisconnectNotice) {
   }
 
   release.shells.forEach { closeShell($0.id, $0.source) }
-  Task { await release.shutDown() }
+  release.shutDownRemoteResources()
+  Task { await release.stopLocalForwards() }
 }
 
 /// Unhooks a shell the registry still holds, whichever way its channel ended.

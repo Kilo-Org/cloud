@@ -1,5 +1,9 @@
 import type { SessionDataItem } from '../types/session-sync';
-import type { SessionMetricsParams, TerminationReasons } from '@kilocode/worker-utils';
+import {
+  KNOWN_SESSION_PLATFORMS,
+  type SessionMetricsParams,
+  type TerminationReasons,
+} from '@kilocode/worker-utils';
 import {
   storedAssistantMessageSchema,
   storedCompactionPartSchema,
@@ -104,69 +108,97 @@ export function clampAssistantCostUsd(cost: number): number {
   return Math.min(cost, MAX_ASSISTANT_COST_USD);
 }
 
-function processKiloMeta(acc: Accumulator, raw: unknown) {
-  const parsed = storedKiloMetaSchema.safeParse(raw);
-  if (!parsed.success) return;
-  if (parsed.data.platform) acc.platform = parsed.data.platform;
+const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_SESSION_PLATFORMS);
+
+function normalizeMetricsPlatform(platform: string): string {
+  if (KNOWN_SESSION_PLATFORM_SET.has(platform)) return platform;
+  const normalized = platform.trim().toLowerCase();
+  return KNOWN_SESSION_PLATFORM_SET.has(normalized) ? normalized : 'unknown';
 }
 
-function processSession(acc: Accumulator, raw: unknown) {
+type MetricsSkipCategory =
+  | 'malformed_json'
+  | 'invalid_kilo_meta'
+  | 'invalid_session'
+  | 'invalid_user_message'
+  | 'invalid_assistant_message'
+  | 'invalid_message'
+  | 'invalid_tool_part'
+  | 'invalid_compaction_part'
+  | 'invalid_part';
+
+type MetricsSkipCounts = Partial<Record<MetricsSkipCategory, number>>;
+
+function recordSkip(counts: MetricsSkipCounts, category: MetricsSkipCategory): void {
+  counts[category] = (counts[category] ?? 0) + 1;
+}
+
+function processKiloMeta(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
+  const parsed = storedKiloMetaSchema.safeParse(raw);
+  if (!parsed.success) return 'invalid_kilo_meta';
+  if (parsed.data.platform) acc.platform = normalizeMetricsPlatform(parsed.data.platform);
+  return null;
+}
+
+function processSession(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
   const parsed = storedSessionSchema.safeParse(raw);
-  if (!parsed.success) return;
+  if (!parsed.success) return 'invalid_session';
   acc.sessionCreatedAt = parsed.data.time.created;
   acc.sessionUpdatedAt = parsed.data.time.updated;
+  return null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function processMessage(acc: Accumulator, raw: unknown) {
-  if (!isRecord(raw)) return;
+function processMessage(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
+  if (!isRecord(raw)) return 'invalid_message';
 
   if (raw.role === 'user') {
     const parsed = storedUserMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      acc.totalTurns++;
-      const t = parsed.data.time.created;
-      if (acc.firstUserMessageCreatedAt === undefined || t < acc.firstUserMessageCreatedAt) {
-        acc.firstUserMessageCreatedAt = t;
-      }
+    if (!parsed.success) return 'invalid_user_message';
+    acc.totalTurns++;
+    const t = parsed.data.time.created;
+    if (acc.firstUserMessageCreatedAt === undefined || t < acc.firstUserMessageCreatedAt) {
+      acc.firstUserMessageCreatedAt = t;
     }
-    return;
+    return null;
   }
 
   if (raw.role === 'assistant') {
     const parsed = storedAssistantMessageSchema.safeParse(raw);
-    if (parsed.success) {
-      const msg = parsed.data;
-      const t = msg.time?.created;
-      if (
-        t !== undefined &&
-        (acc.firstAssistantMessageCreatedAt === undefined || t < acc.firstAssistantMessageCreatedAt)
-      ) {
-        acc.firstAssistantMessageCreatedAt = t;
-      }
-
-      if (msg.tokens) {
-        acc.totalTokens.input += nonNegative(msg.tokens.input ?? 0);
-        acc.totalTokens.output += nonNegative(msg.tokens.output ?? 0);
-        acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning ?? 0);
-        acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache?.read ?? 0);
-        acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache?.write ?? 0);
-      }
-      if (msg.cost !== undefined) acc.totalCost += clampAssistantCostUsd(msg.cost);
-
-      if (msg.error) {
-        acc.totalErrors++;
-        acc.errorsByType[msg.error.name] = (acc.errorsByType[msg.error.name] ?? 0) + 1;
-      }
+    if (!parsed.success) return 'invalid_assistant_message';
+    const msg = parsed.data;
+    const t = msg.time?.created;
+    if (
+      t !== undefined &&
+      (acc.firstAssistantMessageCreatedAt === undefined || t < acc.firstAssistantMessageCreatedAt)
+    ) {
+      acc.firstAssistantMessageCreatedAt = t;
     }
+
+    if (msg.tokens) {
+      acc.totalTokens.input += nonNegative(msg.tokens.input ?? 0);
+      acc.totalTokens.output += nonNegative(msg.tokens.output ?? 0);
+      acc.totalTokens.reasoning += nonNegative(msg.tokens.reasoning ?? 0);
+      acc.totalTokens.cacheRead += nonNegative(msg.tokens.cache?.read ?? 0);
+      acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache?.write ?? 0);
+    }
+    if (msg.cost !== undefined) acc.totalCost += clampAssistantCostUsd(msg.cost);
+
+    if (msg.error) {
+      acc.totalErrors++;
+      acc.errorsByType[msg.error.name] = (acc.errorsByType[msg.error.name] ?? 0) + 1;
+    }
+    return null;
   }
+
+  return null;
 }
 
-function processPart(acc: Accumulator, raw: unknown) {
-  if (!isRecord(raw)) return;
+function processPart(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
+  if (!isRecord(raw)) return 'invalid_part';
 
   switch (raw.type) {
     case 'step-finish': {
@@ -175,7 +207,7 @@ function processPart(acc: Accumulator, raw: unknown) {
     }
     case 'tool': {
       const parsed = storedToolPartSchema.safeParse(raw);
-      if (!parsed.success) break;
+      if (!parsed.success) return 'invalid_tool_part';
       const { tool, state } = parsed.data;
 
       acc.toolCallsByType[tool] = (acc.toolCallsByType[tool] ?? 0) + 1;
@@ -193,17 +225,19 @@ function processPart(acc: Accumulator, raw: unknown) {
     }
     case 'compaction': {
       const parsed = storedCompactionPartSchema.safeParse(raw);
-      if (!parsed.success) break;
+      if (!parsed.success) return 'invalid_compaction_part';
       acc.compactionCount++;
       if (parsed.data.auto) acc.autoCompactionCount++;
       break;
     }
   }
+  return null;
 }
 
 /**
  * Compute aggregate session metrics from ingested items.
- * Each row's item_data is parsed with Zod — malformed rows are silently skipped.
+ * Each row's item_data is parsed with Zod — malformed and schema-invalid rows are skipped and
+ * reported once per aggregation through a bounded structured warning.
  *
  * `bounded` marks a partial item set: the caller read only the newest part of the session, so
  * every count covers that part and the time to first response cannot be computed at all.
@@ -215,29 +249,45 @@ export function computeSessionMetrics(
 ): SessionMetrics {
   const bounded = options.bounded === true;
   const acc = freshAccumulator();
+  const skipCounts: MetricsSkipCounts = {};
+  let skippedTotal = 0;
+
+  const recordCategory = (category: MetricsSkipCategory | null) => {
+    if (!category) return;
+    recordSkip(skipCounts, category);
+    skippedTotal++;
+  };
 
   for (const row of items) {
     let raw: unknown;
     try {
       raw = JSON.parse(row.item_data);
     } catch {
+      recordCategory('malformed_json');
       continue;
     }
 
     switch (row.item_type) {
       case 'kilo_meta':
-        processKiloMeta(acc, raw);
+        recordCategory(processKiloMeta(acc, raw));
         break;
       case 'session':
-        processSession(acc, raw);
+        recordCategory(processSession(acc, raw));
         break;
       case 'message':
-        processMessage(acc, raw);
+        recordCategory(processMessage(acc, raw));
         break;
       case 'part':
-        processPart(acc, raw);
+        recordCategory(processPart(acc, raw));
         break;
     }
+  }
+
+  if (skippedTotal > 0) {
+    console.warn('computeSessionMetrics skipped invalid session metric rows', {
+      skippedRows: skippedTotal,
+      skippedByCategory: skipCounts,
+    });
   }
 
   let stuckToolCallCount = 0;

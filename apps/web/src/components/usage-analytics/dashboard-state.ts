@@ -152,9 +152,9 @@ export function parseGroupBy(value: string | null): Dimension | 'none' | null {
 }
 
 /**
- * Parses the dashboard's initial state from URL search params. Shared by the
- * client state hook and the server prefetch so both resolve the same query
- * inputs on first render.
+ * Parses the dashboard state from URL search params. Shared by the client state
+ * hook (initial hydration and browser back/forward restoration) and the server
+ * prefetch so all paths resolve the same query inputs.
  */
 export function parseDashboardStateFromParams(
   params: URLSearchParams,

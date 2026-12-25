@@ -97,6 +97,13 @@ function messageFor(body: unknown) {
 
 function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Error } = {}) {
   const sqlite = new DatabaseSync(':memory:');
+  sqlite.function('greatest', { varargs: true }, (...values: unknown[]) => {
+    const defined = values.filter(
+      (value): value is string | number => typeof value === 'string' || typeof value === 'number'
+    );
+    if (defined.length === 0) return null;
+    return defined.reduce((best, value) => (String(value) > String(best) ? value : best));
+  });
   for (const table of [
     cli_sessions_v2,
     cloud_agent_sessions,

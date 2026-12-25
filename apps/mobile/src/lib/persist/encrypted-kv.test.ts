@@ -1861,6 +1861,24 @@ describe('kv behavior', () => {
     }
   });
 
+  it('listEntryValues breaks equal updated_at ties by key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'zeta', 'z');
+      await setItem('s', 'alpha', 'a');
+
+      const entries = await listEntryValues('s');
+
+      expect(entries).toEqual([
+        { k: 'alpha', v: 'a', updatedAt: 1000 },
+        { k: 'zeta', v: 'z', updatedAt: 1000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('listValues reads only the requested scope oldest-first with one statement', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {
@@ -2117,5 +2135,21 @@ describe('kv behavior', () => {
     await expect(listBlankStringCandidates('s', null, 0)).resolves.toEqual([]);
     await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
+  });
+
+  it('listEntryValues orders entries sharing an updated_at by key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'b', 'second');
+      await setItem('s', 'a', 'first');
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'a', v: 'first', updatedAt: 1000 },
+        { k: 'b', v: 'second', updatedAt: 1000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

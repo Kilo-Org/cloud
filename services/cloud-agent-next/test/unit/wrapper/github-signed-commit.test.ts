@@ -14,6 +14,8 @@ const mockGit = vi.mocked(git);
 
 const ok = (stdout = '', stderr = ''): Utils.ExecResult => ({ stdout, stderr, exitCode: 0 });
 const raw = (stdout: string): Utils.ExecResult => ({ ...ok(), stdoutBytes: Buffer.from(stdout) });
+const requestUrl = (url: string | URL | Request): string =>
+  typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
 
 const branch = 'feature/topic';
 const localHead = 'c'.repeat(40);
@@ -380,7 +382,7 @@ describe('publishSignedCommit response handling', () => {
     setupGit({ remoteHead: null });
     const requests: string[] = [];
     const fetchImpl = (async (url: string | URL | Request) => {
-      requests.push(String(url));
+      requests.push(requestUrl(url));
       return Response.json({ message: 'Bad Gateway' }, { status: 502 });
     }) as unknown as typeof fetch;
 
@@ -474,11 +476,12 @@ describe('publishSignedCommit response handling', () => {
     const requests: Array<{ url: string; body: unknown }> = [];
     let graphqlResponse: () => Response = truncatedJsonResponse;
     const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const urlString = requestUrl(url);
       requests.push({
-        url: String(url),
+        url: urlString,
         body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
       });
-      if (!String(url).endsWith('/graphql')) throw new Error(`unexpected request ${String(url)}`);
+      if (!urlString.endsWith('/graphql')) throw new Error(`unexpected request ${urlString}`);
       return graphqlResponse();
     }) as unknown as typeof fetch;
 

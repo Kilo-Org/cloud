@@ -46,6 +46,17 @@ if [[ -z "$EVENT_PREFIX" ]]; then
   EVENT_PREFIX="github_egress_"
 fi
 
+# The published AMI Purpose tag lives in the template metadata so pruning cannot drift from
+# baking and the CI bootstrap IAM condition. Legacy templates without the metadata keep the old
+# value.
+IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
+if [[ -z "$IMAGE_PURPOSE" ]]; then
+  IMAGE_PURPOSE="github-egress"
+fi
+if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+fi
+
 if [[ ! -f "$STACK_POLICY_PATH" ]]; then
   die "stack policy not found at ${STACK_POLICY_PATH}"
 fi
@@ -469,7 +480,7 @@ prune_old_amis() {
     aws ec2 describe-images \
       --region "$AWS_REGION" \
       --owners self \
-      --filters "Name=tag:Purpose,Values=github-egress" \
+      --filters "Name=tag:Purpose,Values=${IMAGE_PURPOSE}" \
       --query 'Images' \
       --output json
   )"

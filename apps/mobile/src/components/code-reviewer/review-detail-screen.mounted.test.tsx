@@ -111,6 +111,25 @@ const githubAuthorization = vi.hoisted(() => ({
 const spectatorStream = vi.hoisted(() => ({
   createReviewSpectatorStream: vi.fn(),
 }));
+const appState = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    listeners,
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      listeners.add(listener);
+      return {
+        remove: () => {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emit: (state: string): void => {
+      for (const listener of listeners) {
+        listener(state);
+      }
+    },
+  };
+});
 
 vi.mock('react-native', () => ({
   // Sheet registers the app-level Android Back listener while it is visible.
@@ -124,7 +143,7 @@ vi.mock('react-native', () => ({
   // SheetHeader reads the synchronous Android status-bar height the same way
   // the form-sheet detents do (src/lib/form-sheet.ts).
   StatusBar: { currentHeight: 24 },
-  AppState: { addEventListener: () => ({ remove: vi.fn() }) },
+  AppState: { addEventListener: appState.addEventListener },
   Alert: alertMock,
 }));
 vi.mock('react-native-safe-area-context', () => ({
@@ -184,7 +203,11 @@ vi.mock('react-native-reanimated', () => ({
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => routerMock,
-  useNavigation: () => ({ addListener: () => () => undefined }),
+  useNavigation: () => ({
+    addListener: () => () => undefined,
+    isFocused: () => true,
+    getParent: () => undefined,
+  }),
   useFocusEffect: () => undefined,
 }));
 vi.mock('expo-haptics', () => ({
@@ -462,6 +485,7 @@ beforeEach(() => {
   githubAuthorization.enabled = [];
   vi.mocked(openExternalUrl).mockClear();
   nativePlatform.OS = 'ios';
+  appState.listeners.clear();
   sessionListRenders.list = [];
   composerRenders.list = [];
   statusHelpers.cancellable = false;
@@ -1340,6 +1364,44 @@ describe('ReviewDetailScreen error states', () => {
 
     expect(screenHeaders.rendered[0]?.subtitle).toBe('org/repo');
     expect(screenHeaders.rendered[0]?.reserveSubtitle).toBe(true);
+  });
+
+  it('offers a Retry action on the stale-data banner that refetches the review', () => {
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+    detail.isError = true;
+    detail.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+
+    const texts = renderScreen();
+
+    expect(texts).toContain(i18n.t('codeReviewer.reviewDetail.couldNotGetLatest'));
+    const retry = stateActions.rendered.find(action => action.label === i18n.t('common.retry'));
+    expect(retry).toBeDefined();
+    act(() => {
+      retry?.onPress?.();
+    });
+    expect(detail.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches the review when the route regains the foreground', () => {
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    mountScreen();
+    expect(detail.refetch).not.toHaveBeenCalled();
+
+    act(() => {
+      appState.emit('background');
+      appState.emit('active');
+    });
+
+    expect(detail.refetch).toHaveBeenCalledTimes(1);
   });
 });
 

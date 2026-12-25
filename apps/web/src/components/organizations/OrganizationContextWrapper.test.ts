@@ -10,7 +10,11 @@ import {
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
 import { useLockableContainerContext } from '@/contexts/LockableContainerContext';
-import { useIsKiloAdmin, useUserOrganizationRole } from './OrganizationContext';
+import {
+  useCanManageOrganizationBilling,
+  useIsKiloAdmin,
+  useUserOrganizationRole,
+} from './OrganizationContext';
 import type { OrganizationAdminContextProvider as OrganizationAdminContextProviderComponent } from './OrganizationContextWrapper';
 import type { OrganizationTrialWrapper as OrganizationTrialWrapperComponent } from './OrganizationTrialWrapper';
 
@@ -136,6 +140,7 @@ function Permissions() {
     'data-role': role,
     'data-manage-members': canManageOrganization(role),
     'data-manage-billing': canManageOrganizationBilling(role),
+    'data-context-manage-billing': useCanManageOrganizationBilling(),
     'data-kilo-admin': useIsKiloAdmin(),
   });
 }
@@ -205,6 +210,7 @@ describe('OrganizationAdminContextProvider effective roles', () => {
     const html = renderPermissions('owner');
 
     expect(html).toContain('data-role="member"');
+    expect(html).toContain('data-context-manage-billing="false"');
     expect(html).toContain('data-kilo-admin="false"');
   });
 
@@ -221,6 +227,7 @@ describe('OrganizationAdminContextProvider effective roles', () => {
     const html = renderPermissions('member');
 
     expect(html).toContain('data-role="member"');
+    expect(html).toContain('data-context-manage-billing="true"');
     expect(html).toContain('data-kilo-admin="true"');
   });
 });

@@ -1,3 +1,4 @@
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { ServiceAccountsManager } from '@/components/organizations/ServiceAccountsManager';
@@ -11,7 +12,7 @@ async function ServiceAccountsWithSession({
   auth: AuthorizedOrgData;
 }) {
   const sessionRef =
-    auth.access.kind === 'member' && (auth.access.role === 'owner' || auth.access.role === 'admin')
+    auth.access.kind === 'member' && canManageOrganization(auth.access.role)
       ? await getCredentialCardReference(auth.user.id, auth)
       : null;
   return <ServiceAccountsManager organizationId={organizationId} sessionRef={sessionRef} />;
@@ -26,7 +27,7 @@ export default async function OrganizationServiceAccountsPage({
     <OrganizationByPageLayout
       params={params}
       render={({ role, organization, auth }) =>
-        role === 'owner' || role === 'admin' ? (
+        canManageOrganization(role) ? (
           <ServiceAccountsWithSession organizationId={organization.id} auth={auth} />
         ) : (
           <div className="rounded-md border p-6 text-sm text-muted-foreground">

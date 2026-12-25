@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  copyFileSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -39,10 +40,12 @@ const ENGINE = 'efficient:v1:6649fed2';
  * migration, so it is excluded: the operation must work on today's database, and every
  * fixture here proves it does.
  */
+let liveMigrations;
 function liveMigrationNames() {
-  return readdirSync(migrations)
+  liveMigrations ??= readdirSync(migrations)
     .filter(name => name.endsWith('.sql') && name < '0038')
     .sort();
+  return liveMigrations;
 }
 
 function migrate(sqlite) {
@@ -51,12 +54,30 @@ function migrate(sqlite) {
   }
 }
 
-function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), 'legacy-cancel-'));
-  const path = join(directory, 'benchmark.sqlite');
+// Every fixture used to replay all live migrations (~350ms each, 51 fixtures). Build the
+// finished schema once and copy it per test instead of spending ~18s of CPU replaying it.
+let migratedTemplate;
+function migratedDatabase() {
+  if (migratedTemplate !== undefined) return migratedTemplate;
+  const directory = mkdtempSync(join(tmpdir(), 'legacy-cancel-template-'));
+  const path = join(directory, 'template.sqlite');
   const sqlite = new DatabaseSync(path);
   sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000');
   migrate(sqlite);
+  sqlite.close();
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+  migratedTemplate = path;
+  return path;
+}
+
+migratedDatabase();
+
+function fixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'legacy-cancel-'));
+  const path = join(directory, 'benchmark.sqlite');
+  copyFileSync(migratedTemplate, path);
+  const sqlite = new DatabaseSync(path);
+  sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000');
   return {
     directory,
     path,

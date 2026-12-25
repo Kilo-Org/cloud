@@ -8506,6 +8506,21 @@ export const shared_cloud_agent_sessions = pgTable(
 
 export type SharedCloudAgentSession = typeof shared_cloud_agent_sessions.$inferSelect;
 
+/**
+ * Live-recency timestamp for a cloud-agent session: recorded activity, or the
+ * idle-status transition when the session is warm `idle`. The partial index
+ * `IDX_cli_sessions_v2_user_cloud_agent_live_recency` indexes this expression
+ * so the active-sessions candidate query can bound recency without scanning
+ * stale cloud-session history.
+ */
+export function cloudAgentLiveRecencyAt(t: {
+  last_activity_at: AnyPgColumn;
+  status: AnyPgColumn;
+  status_updated_at: AnyPgColumn;
+}) {
+  return sql`greatest(${t.last_activity_at}, CASE WHEN ${t.status} = 'idle' THEN ${t.status_updated_at} END)`;
+}
+
 export const cli_sessions_v2 = pgTable(
   'cli_sessions_v2',
   {
@@ -8713,6 +8728,19 @@ export const cli_sessions_v2 = pgTable(
     // `cli_sessions_v2` is large.
     index('IDX_cli_sessions_v2_user_cloud_agent_created')
       .on(table.kilo_user_id, table.created_at.desc().nullsFirst())
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports the bounded liveness prefilter of the active-sessions
+    // cloud-agent candidate query (`cloudCandidateQuery`), whose recency
+    // branch tests `cloudAgentLiveRecencyAt(...) > now() - interval '15
+    // minutes'` for one user. The open-run branch is bounded through the open
+    // runs' `cloud_agent_session_id`, so the candidate scan no longer walks the
+    // user's stale cloud history. Built concurrently — `cli_sessions_v2` is
+    // large.
+    index('IDX_cli_sessions_v2_user_cloud_agent_live_recency')
+      .on(table.kilo_user_id, cloudAgentLiveRecencyAt(table))
       .where(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )

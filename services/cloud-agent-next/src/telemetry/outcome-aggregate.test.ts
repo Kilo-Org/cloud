@@ -127,6 +127,23 @@ function setupRow(input: {
 
 const usageDb = () => getWorkerDb('postgres://unused:unused@localhost:0/unused');
 
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super('private database detail');
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
+class DrizzleQueryError extends Error {
+  constructor(cause: unknown) {
+    super('private query detail');
+    this.cause = cause;
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   loggerMock.withFields.mockReturnValue(loggerMock);
@@ -956,7 +973,48 @@ describe('runCloudAgentOutcomeCollection emission', () => {
       collector: AGENT_EXECUTION_METRIC,
       observedAt: '2026-02-01T00:10:00.000Z',
       status: 'failed',
+      errorName: 'Error',
     });
+  });
+
+  it('logs bounded SQLSTATE diagnostics for a wrapped PostgreSQL collection failure', async () => {
+    getPgDbMock.mockReturnValue(makeDb([[], new DrizzleQueryError(new DatabaseError('57014'))]).db);
+
+    await expect(
+      runCloudAgentOutcomeCollection({} as never, new Date('2026-02-01T00:10:00.000Z'))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_EXECUTION_METRIC,
+      observedAt: '2026-02-01T00:10:00.000Z',
+      status: 'failed',
+      errorName: 'DrizzleQueryError',
+      sqlState: '57014',
+    });
+    expect(JSON.stringify(loggerMock.withFields.mock.calls)).not.toContain('private');
+  });
+
+  it('omits sqlState for a non-PostgreSQL socket collection failure', async () => {
+    const cause = Object.assign(new Error('socket secret'), { code: 'EPIPE' });
+    getPgDbMock.mockReturnValue(makeDb([[], new DrizzleQueryError(cause)]).db);
+
+    await expect(
+      runCloudAgentOutcomeCollection({} as never, new Date('2026-02-01T00:10:00.000Z'))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_EXECUTION_METRIC,
+      observedAt: '2026-02-01T00:10:00.000Z',
+      status: 'failed',
+      errorName: 'DrizzleQueryError',
+    });
+    expect(JSON.stringify(loggerMock.withFields.mock.calls)).not.toContain('secret');
   });
 });
 

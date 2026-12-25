@@ -70,6 +70,22 @@ describe('canManageOrganizationBilling', () => {
     expect(canManageOrganizationBilling('member')).toBe(false);
     expect(canManageOrganizationBilling(undefined)).toBe(false);
   });
+
+  it('is true for Kilo admins regardless of role', () => {
+    const roles = ['owner', 'admin', 'billing_manager', 'member', undefined] as const;
+    for (const role of roles) {
+      expect(canManageOrganizationBilling(role, { isKiloAdmin: true })).toBe(true);
+    }
+  });
+
+  it('treats explicit isKiloAdmin false the same as omitting options', () => {
+    const roles = ['owner', 'admin', 'billing_manager', 'member', undefined] as const;
+    for (const role of roles) {
+      expect(canManageOrganizationBilling(role, { isKiloAdmin: false })).toBe(
+        canManageOrganizationBilling(role)
+      );
+    }
+  });
 });
 
 describe('canManageOrganizationOwners', () => {

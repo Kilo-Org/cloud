@@ -8,7 +8,7 @@ import {
 } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import * as Sentry from '@sentry/nextjs';
 import {
   ORGANIZATIONS_PREFETCH_TIMEOUT_MS,
@@ -21,7 +21,7 @@ import {
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({ createTRPCContext: jest.fn() }));
-jest.mock('@/lib/auth/server-component-auth', () => ({ getServerComponentAuth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@trpc/tanstack-react-query', () => ({
@@ -31,6 +31,8 @@ jest.mock('@trpc/tanstack-react-query', () => ({
     },
   })),
 }));
+
+const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
 type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
 type TestElement = React.ReactElement<TestElementProps>;
@@ -59,9 +61,12 @@ describe('PrefetchedOrganizations user seed', () => {
     'only seeds a resolved user: %s',
     async state => {
       const user = { id: 'user-1' };
-      const auth = { user: state === 'signed-out' ? null : user };
+      const auth =
+        state === 'signed-out'
+          ? { user: null, authFailedResponse: { status: 401 } }
+          : { user, authFailedResponse: null };
       const context = jest.mocked(createTRPCContext);
-      jest.mocked(getServerComponentAuth).mockResolvedValueOnce(auth as never);
+      mockedGetUserFromAuth.mockResolvedValueOnce(auth as never);
       if (state === 'context-failed')
         context.mockRejectedValueOnce(new Error('Transient context failure'));
       else if (state !== 'signed-out')
@@ -79,6 +84,10 @@ describe('PrefetchedOrganizations user seed', () => {
         React.createElement(QueryClientProvider, { client: queryClient }, tree)
       );
       expect(html).toContain('app shell');
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        requestPathname: '/api/user',
+      });
       expect(queryClient.getQueryData(['user'])).toEqual(
         state === 'signed-in' || state === 'org-prefetch-failed' ? user : undefined
       );
@@ -98,12 +107,49 @@ describe('PrefetchedOrganizations user seed', () => {
       queryClient.clear();
     }
   );
+
+  it('seeds the delegated cloud agent authority shape returned by /api/user', async () => {
+    const user = { id: '00000000-0000-4000-8000-000000000004' };
+    const cloudAgentAuthority = {
+      version: 1,
+      ownerId: user.id,
+      parentSessionId: 'workspace_fixture-parent',
+      organizationId: null,
+      authorizationId: '00000000-0000-4000-8000-000000000005',
+      expiresAt: 1_900_000_000,
+    };
+    const auth = { user, authFailedResponse: null, cloudAgentAuthority };
+    mockedGetUserFromAuth.mockResolvedValueOnce(auth as never);
+    jest
+      .mocked(createTRPCContext)
+      .mockResolvedValueOnce({ user } as Awaited<ReturnType<typeof createTRPCContext>>);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+
+    const tree = await PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+    renderToStaticMarkup(React.createElement(QueryClientProvider, { client: queryClient }, tree));
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      requestPathname: '/api/user',
+    });
+    expect(createTRPCContext).toHaveBeenCalledWith({ resolvedAuth: auth });
+    expect(queryClient.getQueryData(['user'])).toEqual({
+      id: user.id,
+      cloudAgentAuthority,
+    });
+    queryClient.clear();
+  });
 });
 
 describe('PrefetchedOrganizations prefetch bounds', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(getServerComponentAuth).mockResolvedValue({ user: { id: 'user-1' } } as never);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-1' },
+      authFailedResponse: null,
+    } as never);
   });
 
   afterEach(() => {
@@ -165,9 +211,9 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
 
   it('skips context creation when the deadline elapses while resolving auth', async () => {
     jest.useFakeTimers();
-    type ResolvedAuth = Awaited<ReturnType<typeof getServerComponentAuth>>;
+    type ResolvedAuth = Awaited<ReturnType<typeof getUserFromAuth>>;
     let resolveAuth!: (auth: ResolvedAuth) => void;
-    jest.mocked(getServerComponentAuth).mockReturnValueOnce(
+    mockedGetUserFromAuth.mockReturnValueOnce(
       new Promise<ResolvedAuth>(resolve => {
         resolveAuth = resolve;
       })
@@ -180,7 +226,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     await prefetch;
     expect(createTRPCContext).not.toHaveBeenCalled();
 
-    resolveAuth({ user: { id: 'user-1' } } as ResolvedAuth);
+    resolveAuth({ user: { id: 'user-1' }, authFailedResponse: null } as ResolvedAuth);
     await jest.advanceTimersByTimeAsync(0);
     expect(createTRPCContext).not.toHaveBeenCalled();
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();

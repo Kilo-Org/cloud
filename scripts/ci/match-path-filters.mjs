@@ -42,9 +42,9 @@ const RELATED_WEB_ROOTS = [
 ];
 
 // Shared web roots where --findRelatedTests typically matches 50-400 suites:
-// 8 shards keeps per-shard work fast while cutting jobs/slot-seconds 4.5x vs 36 full shards.
+// 16 shards keeps per-shard work fast while cutting jobs/slot-seconds 2.25x vs 36 full shards.
 const SHARDED_RELATED_WEB_PATTERNS = ['apps/web/src/lib/**', 'packages/web-shared/src/**'];
-const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
+const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
 // Source-scanning guardrail tests read repository files via readdirSync/readFileSync
 // rather than static imports, so Jest --findRelatedTests cannot discover them from a

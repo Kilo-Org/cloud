@@ -9,6 +9,7 @@ import type {
   manageOrgOidcPolicies as ManageOrgOidcPolicies,
   getSandboxCredentialAccess as GetSandboxCredentialAccess,
   listSignedInDevicesForRender as ListSignedInDevicesForRender,
+  listPatsForRender as ListPatsForRender,
 } from './credential-management';
 
 const mockAuth = jest.fn();
@@ -49,6 +50,7 @@ jest.mock('./web-browser-authority', () => ({
     authority.reservation_live === true,
 }));
 let setupAppOrigin = 'http://app.example.test';
+const mintSignals: (AbortSignal | undefined)[] = [];
 
 jest.mock('./browser-session', () => ({
   ...jest.requireActual('./browser-session'),
@@ -59,7 +61,12 @@ jest.mock('./browser-session', () => ({
     cookies: { session: 'kilo-uts-session' },
     client: {
       mintAccountToken: mockMint,
-      mintAccountTokenWithDeadline: async (handle: string, target: unknown) => {
+      mintAccountTokenWithDeadline: async (
+        handle: string,
+        target: unknown,
+        signal?: AbortSignal
+      ) => {
+        mintSignals.push(signal);
         const minted = await mockMint(handle, target);
         return minted.kind === 'ok'
           ? { kind: 'ok', value: { token: minted.value, sessionDeadline: null } }
@@ -94,6 +101,7 @@ let manageDevices: typeof ManageDeviceGrants;
 let manageOidc: typeof ManageOrgOidcPolicies;
 let getSandboxAccess: typeof GetSandboxCredentialAccess;
 let listDevicesForRender: typeof ListSignedInDevicesForRender;
+let listPatsRender: typeof ListPatsForRender;
 const fixtureGeneration = {
   kind: 'current',
   credential: `${HANDLE}.none`,
@@ -162,6 +170,7 @@ beforeAll(async () => {
     manageOrgOidcPolicies: manageOidc,
     getSandboxCredentialAccess: getSandboxAccess,
     listSignedInDevicesForRender: listDevicesForRender,
+    listPatsForRender: listPatsRender,
   } = await import('./credential-management'));
 });
 
@@ -1158,6 +1167,142 @@ describe('listSignedInDevicesForRender', () => {
     ).resolves.toBeNull();
     expect(mockListDevices).toHaveBeenCalledWith(HANDLE, controller.signal);
     expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('listPatsForRender', () => {
+  const sessionRef = credentialSessionRef(fixtureGeneration.authority.generation);
+  const params = () => ({
+    userId: SUBJECT,
+    auth: fixtureAuth,
+    sessionRef,
+    cookieHeader: 'kilo-web-binding=synthetic',
+  });
+  const row = {
+    id: KEY,
+    name: summary.name,
+    scope: INFERENCE,
+    org: null,
+    last_four: summary.last_four,
+    expires_at: summary.expires_at,
+    last_used_at: null,
+  };
+
+  beforeEach(async () => {
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+  });
+
+  it('lists validated PATs after live-session, pre-mint and post-list authority checks', async () => {
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ pats: [{ ...summary, last_used_at: null }] }));
+    await expect(listPatsRender(params())).resolves.toEqual([row]);
+    expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: PAT_SCOPE });
+    expect(fetch).toHaveBeenCalledWith(
+      `${UTS}/account/pats`,
+      expect.objectContaining({ method: 'GET', redirect: 'error', cache: 'no-store' })
+    );
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
+    expect(mockBrowserAuthority).toHaveBeenCalledWith('kilo-web-binding=synthetic', false);
+  });
+
+  it('never mints when a sign-out reservation landed before the render', async () => {
+    mockBrowserAuthority.mockResolvedValue({
+      ...fixtureGeneration,
+      authority: { ...fixtureGeneration.authority, reservation_live: true },
+    });
+    expect(await listPatsRender(params())).toBeNull();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the generation retires during the list', async () => {
+    mockBrowserAuthority
+      .mockResolvedValueOnce(fixtureGeneration)
+      .mockResolvedValueOnce({ kind: 'ended' });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ pats: [{ ...summary, last_used_at: null }] }));
+    expect(await listPatsRender(params())).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null when the mint is refused', async () => {
+    mockMint.mockResolvedValue({
+      kind: 'failed',
+      reason: 'refused',
+      error: 'access_denied',
+      httpStatus: 403,
+    });
+    expect(await listPatsRender(params())).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns null for an unavailable or malformed issuer list', async () => {
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }));
+    expect(await listPatsRender(params())).toBeNull();
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json({ pats: [{ id: 'not-a-pat' }] }));
+    expect(await listPatsRender(params())).toBeNull();
+    jest.mocked(fetch).mockRejectedValueOnce(new Error('network'));
+    expect(await listPatsRender(params())).toBeNull();
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns null without reads for a stale or non-matching session', async () => {
+    const { webSessionId: _webSessionId, ...withoutWebSession } = fixtureAuth;
+    expect(await listPatsRender({ ...params(), sessionRef: null })).toBeNull();
+    expect(await listPatsRender({ ...params(), sessionRef: 'another-session' })).toBeNull();
+    expect(await listPatsRender({ ...params(), userId: 'other-user' })).toBeNull();
+    expect(await listPatsRender({ ...params(), auth: withoutWebSession })).toBeNull();
+    expect(mockBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('stops without reads when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    expect(await listPatsRender({ ...params(), signal: controller.signal })).toBeNull();
+    expect(mockBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('forwards the abort signal to the PAT mint and cancels when aborted mid-mint', async () => {
+    mintSignals.length = 0;
+    const controller = new AbortController();
+    mockMint.mockImplementationOnce(async () => {
+      controller.abort();
+      return { kind: 'ok', value: await accountBearer(PAT_SCOPE) };
+    });
+    expect(await listPatsRender({ ...params(), signal: controller.signal })).toBeNull();
+    const mintSignal = mintSignals.at(-1);
+    expect(mintSignal).toBeDefined();
+    expect(mintSignal?.aborted).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('discards the list when the signal aborts during the fetch and forwards signal to fetch', async () => {
+    mintSignals.length = 0;
+    const controller = new AbortController();
+    let abortedBefore: boolean | undefined;
+    jest.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      abortedBefore = init?.signal?.aborted;
+      controller.abort();
+      return Response.json({ pats: [{ ...summary, last_used_at: null }] });
+    });
+    expect(await listPatsRender({ ...params(), signal: controller.signal })).toBeNull();
+    expect(mintSignals.at(-1)).toBeDefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = jest.mocked(fetch).mock.calls[0] ?? [];
+    expect(url).toBe(`${UTS}/account/pats`);
+    expect(init?.method).toBe('GET');
+    expect(abortedBefore).toBe(false);
+    expect(init?.signal?.aborted).toBe(true);
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(1);
   });
 });
 

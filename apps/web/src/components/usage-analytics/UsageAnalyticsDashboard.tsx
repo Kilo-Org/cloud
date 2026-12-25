@@ -358,6 +358,11 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       : isOrgAdmin && (scopeListPending || validOrgScopeValues.has(orgScope))
         ? orgScope
         : ORG_SCOPE_SELF;
+  useEffect(() => {
+    if (isOrgContext && !scopeListPending && resolvedOrgScope !== orgScope) {
+      setState({ orgScope: resolvedOrgScope });
+    }
+  }, [isOrgContext, scopeListPending, resolvedOrgScope, orgScope, setState]);
   const isAllOrgsScope = isOrgContext && resolvedOrgScope === ORG_SCOPE_ALL_ORGS;
   const isSelfOrgScope = resolvedOrgScope === ORG_SCOPE_SELF;
 

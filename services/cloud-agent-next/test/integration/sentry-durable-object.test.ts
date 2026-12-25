@@ -552,10 +552,10 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
 
   it('reports the first method when two calls await one shared rejection', async () => {
     const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_shared_rejection');
-    const first = expect(async () => await stub.sharedFirst()).rejects.toThrow(
+    const first = expect(async () => stub.sharedFirst()).rejects.toThrow(
       'private-shared-rejection'
     );
-    const second = expect(async () => await stub.sharedSecond()).rejects.toThrow(
+    const second = expect(async () => stub.sharedSecond()).rejects.toThrow(
       'private-shared-rejection'
     );
     await Promise.all([first, second]);

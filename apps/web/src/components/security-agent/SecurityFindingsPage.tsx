@@ -22,6 +22,7 @@ import { FindingDetailDialog } from './FindingDetailDialog';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { useSecurityAgent } from './SecurityAgentContext';
+import { getSecurityAgentBasePath } from './security-agent-setup-state';
 import {
   countOptimisticAdditionalAnalyses,
   tryReserveManualAnalysisCapacity,
@@ -380,7 +381,7 @@ export function SecurityFindingsPage() {
     dispatch({ type: 'set-sort', sortBy });
   };
 
-  const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
+  const basePath = getSecurityAgentBasePath(isOrg, organizationId);
   const handleOpenFinding = (findingId: string) => {
     const params = new URLSearchParams(searchParams.toString());
     params.set('findingId', findingId);

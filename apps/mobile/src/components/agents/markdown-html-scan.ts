@@ -1,8 +1,9 @@
 /**
- * Reads the HTML tags of a markdown value into a small element tree, skipping
- * every region markdown treats as code: fenced and indented code blocks, code
- * spans, and HTML comments. `markdown-html-convert` turns the elements it can
- * express in markdown into markdown and copies every other byte verbatim.
+ * Finds the protected regions of a markdown value — fenced and indented code
+ * blocks, code spans, and HTML comments — as `MaskRange`s, and declares the
+ * element tree node types. `markdown-html-tree` builds the element tree and
+ * `markdown-html-convert` turns the elements it can express in markdown into
+ * markdown and copies every other byte verbatim.
  */
 
 /**

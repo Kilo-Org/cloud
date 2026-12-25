@@ -25,6 +25,7 @@ import {
   SESSION_ATTENTION_EXPIRY_MS,
   subscribe,
 } from '@/lib/session-attention';
+import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 type Mount = Awaited<ReturnType<typeof renderWithProviders>>;
@@ -106,7 +107,7 @@ describe('Agents needs-input badge and live rows', () => {
     organization.isLoaded = true;
     fetchSessions.mockReset();
     fetchSessions.mockReturnValue(new Promise(() => undefined));
-    attentionKv.getItem.mockReset().mockResolvedValue(null);
+    attentionKv.listEntryValues.mockReset().mockResolvedValue([]);
     __resetSessionAttentionForTests();
     // The reset returns the store to `loading`, and the module-init hydrate
     // does not re-arm. Every row holds its badge until the phase settles, so
@@ -208,8 +209,8 @@ describe('Agents needs-input badge and live rows', () => {
   ] as const)(
     'reconciles hydrated $raiseId acknowledgments against $status',
     async ({ status, raiseId, suppresses }) => {
-      const pending = Promise.withResolvers<string | null>();
-      attentionKv.getItem.mockReturnValueOnce(pending.promise);
+      const pending = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+      attentionKv.listEntryValues.mockReturnValueOnce(pending.promise);
       // Back to `loading` and hydrate by hand: the gated read below is what
       // keeps the phase open while the mount paints.
       __resetSessionAttentionForTests();
@@ -217,20 +218,21 @@ describe('Agents needs-input badge and live rows', () => {
       const result = await mount();
       await updateSessions(result, sessions([status, 'permission']));
       // The store has not hydrated, so every row holds: a badge drawn here
-      // would count a raise the stored blob may already answer.
+      // would count a raise the stored row may already answer.
       expectCounts(result.renderer, undefined, 2);
       await act(async () => {
-        pending.resolve(
-          JSON.stringify([
-            {
-              sessionId: 'personal-0',
+        pending.resolve([
+          {
+            k: 'entry:personal-0',
+            v: JSON.stringify({
               raiseId,
               status: 'question',
               ackedAt: Date.now(),
               expiresAt: Date.now() + SESSION_ATTENTION_EXPIRY_MS,
-            },
-          ])
-        );
+            }),
+            updatedAt: 0,
+          },
+        ]);
         await hydration;
       });
       // The row the dropped ack named is answered only when the ack survived.
@@ -252,7 +254,8 @@ describe('Agents needs-input badge and live rows', () => {
       ackSessionAttention('personal-1', 'question');
     });
     await __flushSessionAttentionWritesForTests();
-    attentionKv.setItem.mockClear();
+    attentionKv.setItems.mockClear();
+    attentionKv.removeItems.mockClear();
 
     const listener = vi.fn<() => void>();
     const unsubscribe = subscribe(listener);
@@ -263,8 +266,12 @@ describe('Agents needs-input badge and live rows', () => {
     unsubscribe();
     await __flushSessionAttentionWritesForTests();
 
-    expect(attentionKv.setItem).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(attentionKv.setItem.mock.calls[0]?.[2]))).toEqual([]);
+    expect(attentionKv.setItems).not.toHaveBeenCalled();
+    expect(attentionKv.removeItems).toHaveBeenCalledTimes(1);
+    expect(attentionKv.removeItems).toHaveBeenCalledWith(SESSION_ATTENTION_KEY, [
+      'entry:personal-0',
+      'entry:personal-1',
+    ]);
     expect(__peekSessionAttentionForTests('personal-0')).toBeUndefined();
     expect(__peekSessionAttentionForTests('personal-1')).toBeUndefined();
   });
@@ -290,8 +297,8 @@ describe('Agents needs-input badge and live rows', () => {
     // The stored read is open, so the store stays in `loading` across the
     // mount: an unhydrated store answers "not acked" for every raise, so the
     // badge has to wait rather than count a raise the blob may answer.
-    const pending = Promise.withResolvers<string | null>();
-    attentionKv.getItem.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ k: string; v: string; updatedAt: number }[]>();
+    attentionKv.listEntryValues.mockReturnValueOnce(pending.promise);
     // Back to `loading`, then hydrate by hand against the gated read.
     __resetSessionAttentionForTests();
     const hydration = __hydrateSessionAttentionForTests();
@@ -299,10 +306,10 @@ describe('Agents needs-input badge and live rows', () => {
     await updateSessions(result, sessions(['question', 'permission', 'busy']));
     expectCounts(result.renderer, undefined, 3);
 
-    // Released with no stored blob: the store settles empty and every raise
+    // Released with no stored rows: the store settles empty and every raise
     // counts.
     await act(async () => {
-      pending.resolve(null);
+      pending.resolve([]);
       await hydration;
     });
     expectCounts(result.renderer, 2, 3);

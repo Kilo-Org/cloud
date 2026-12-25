@@ -38,6 +38,7 @@ import { openExternalUrl } from '@/lib/external-link';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useOrganization } from '@/lib/organization-context';
+import { parseParam } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
@@ -75,7 +76,8 @@ function BriefingSourceDetail({
 }
 
 export function BriefingDetailScreen() {
-  const { 'report-id': reportId } = useLocalSearchParams<{ 'report-id': string }>();
+  const { 'report-id': rawReportId } = useLocalSearchParams<{ 'report-id': string }>();
+  const reportId = parseParam(rawReportId) ?? '';
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const router = useRouter();
@@ -98,7 +100,7 @@ export function BriefingDetailScreen() {
     retry: (failureCount, error) => !briefingReportMissing(error) && failureCount < 3,
   });
   useBriefingInvalidation(query.error);
-  const missing = gone || briefingReportMissing(query.error);
+  const missing = gone || reportId === '' || briefingReportMissing(query.error);
   useEffect(() => {
     if (!briefingReportMissing(query.error) || gone) {
       return;

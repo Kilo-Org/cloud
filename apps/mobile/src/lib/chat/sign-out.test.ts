@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one account-boundary suite shares its in-test encrypted-kv and secure-store disks */
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -90,6 +91,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   removeItem: (scope: string, key: string) => {
     encryptedKv.delete(`${scope}:${key}`);
     return Promise.resolve();
+  },
+  listEntries: (scope: string) => {
+    const prefix = `${scope}:`;
+    return Promise.resolve(
+      [...encryptedKv.keys()]
+        .filter(full => full.startsWith(prefix))
+        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
+    );
   },
 }));
 
@@ -230,6 +239,19 @@ describe('remembered question targets', () => {
       images: [],
       failureKey: null,
     });
+  });
+
+  it('drops orphaned image rows left by a wiped chat', async () => {
+    encryptedKv.set(
+      'chat-kept-question-images:gone:orphan-ref',
+      JSON.stringify({ media: 'image/png', data: 'eA==' })
+    );
+
+    await clearChatsForSignOut('user-1');
+
+    expect(
+      [...encryptedKv.keys()].filter(key => key.startsWith('chat-kept-question-images:'))
+    ).toEqual([]);
   });
 
   it('keeps the questions and targets when an account switch retains its stored chats', async () => {

@@ -1,12 +1,14 @@
 import type { ServiceTokens } from '@kilocode/service-token-client';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
+  GITHUB_EGRESS_CALLER_PATTERN,
   GITHUB_EGRESS_CLIENT_FAILED_EVENT,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REFUSAL_HEADER,
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
+  GITHUB_EGRESS_UUID_PATTERN,
   githubEgressAudience,
   isGitHubEgressReason,
   type GitHubEgressClientFailedLog,
@@ -21,10 +23,6 @@ import { GitHubEgressError } from './errors';
  * this client's timeout. It bounds the time to the response headers, not a streamed body.
  */
 export const GITHUB_EGRESS_TIMEOUT_MS = 30_000;
-
-/** A lowercase slug, also the scope's permission part: `github-egress-rest:git-token-service`. */
-const CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The network call under the client; `globalThis.fetch` by default. */
 export type GitHubEgressTransport = (input: Request, init: RequestInit) => Promise<Response>;
@@ -224,10 +222,10 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
     emitClientFailure(options.log, 'egress_invalid_configuration');
     throw new TypeError(message);
   };
-  if (!CALLER_PATTERN.test(options.caller)) {
+  if (!GITHUB_EGRESS_CALLER_PATTERN.test(options.caller)) {
     invalidConfiguration('caller must be a lowercase slug such as git-token-service');
   }
-  if (!ORGANIZATION_ID_PATTERN.test(options.organizationId)) {
+  if (!GITHUB_EGRESS_UUID_PATTERN.test(options.organizationId)) {
     invalidConfiguration('organizationId must be a UUID');
   }
 

@@ -1,5 +1,5 @@
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -77,6 +77,21 @@ export function OrganizationProvidersAndModelsScreen() {
     () => Object.fromEntries((providerNameRows.data ?? []).map(row => [row.slug, row.displayName])),
     [providerNameRows.data]
   );
+  // The catalog query has no cached data when it fails, so TanStack Query flips
+  // it back to pending while its retry runs. Remember the failure for this
+  // organization so the form keeps the retry notice and its loading state up.
+  const catalogFailureRef = useRef<{ organizationId: string | null; failed: boolean }>({
+    organizationId,
+    failed: false,
+  });
+  if (catalogFailureRef.current.organizationId !== organizationId) {
+    catalogFailureRef.current = { organizationId, failed: false };
+  }
+  if (catalog.data != null) {
+    catalogFailureRef.current.failed = false;
+  } else if (catalog.isError) {
+    catalogFailureRef.current.failed = true;
+  }
 
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t(TITLE_KEY)} />;
@@ -114,10 +129,13 @@ export function OrganizationProvidersAndModelsScreen() {
     );
   }
 
-  // The names query is part of the guard so the Providers tab never paints slug
-  // titles and then swaps them for display names. An error is not: the form
-  // renders the slugs it already holds.
-  if (models.isPending || catalog.isPending || providerNameRows.isPending) {
+  // The saved lists and organization models come from the membership and
+  // available-models payloads, so the form can paint before the heavy catalog
+  // query settles: it receives `catalogIsPending` and keeps provider switches
+  // read-only until the catalog arrives. The names query stays in the guard so
+  // the Providers tab never paints slug titles and then swaps them for display
+  // names. An error is not: the form renders the slugs it already holds.
+  if (models.isPending || providerNameRows.isPending) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t(TITLE_KEY)} />
@@ -162,7 +180,10 @@ export function OrganizationProvidersAndModelsScreen() {
         canManageBilling={isMoneyRole(role)}
         models={models.data.data}
         catalog={catalog.data ?? []}
-        catalogUnavailable={catalog.data == null && catalog.isError}
+        catalogIsPending={catalog.isPending}
+        catalogUnavailable={
+          catalog.data == null && (catalog.isError || catalogFailureRef.current.failed)
+        }
         catalogIsFetching={catalog.isFetching}
         onRetryCatalog={() => void catalog.refetch()}
         providerAllowList={membership.data.settings.provider_allow_list}

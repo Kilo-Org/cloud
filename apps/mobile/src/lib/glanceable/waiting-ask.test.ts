@@ -121,6 +121,27 @@ describe('selectWaitingAsk', () => {
     expect(ask?.statusUpdatedAt).toBeUndefined();
   });
 
+  it('carries a non-empty cloudAgentSessionId from the tray row', () => {
+    const ask = selectWaitingAsk(
+      [{ id: 's9', status: 'permission', cloudAgentSessionId: 'agent_known' }],
+      CTX,
+      NOW
+    );
+    expect(ask?.cloudAgentSessionId).toBe('agent_known');
+  });
+
+  it.each([undefined, null, '', '   '])(
+    'omits cloudAgentSessionId when the row carries %j',
+    cloudAgentSessionId => {
+      const ask = selectWaitingAsk(
+        [{ id: 's9', status: 'permission', cloudAgentSessionId }],
+        CTX,
+        NOW
+      );
+      expect(ask).not.toHaveProperty('cloudAgentSessionId');
+    }
+  );
+
   it('breaks a tie on tray order', () => {
     const ask = selectWaitingAsk(
       [
@@ -362,6 +383,14 @@ describe('waiting ask store', () => {
     await expect(readWaitingAsk()).resolves.toEqual(ask);
   });
 
+  it('keeps the tray cloud-agent session id through a mirror round trip', async () => {
+    setLocalScope(CTX);
+    const ask = askFor({ cloudAgentSessionId: 'agent_known' });
+    store.set(ASK_KEY, JSON.stringify(ask));
+
+    await expect(readWaitingAsk()).resolves.toEqual(ask);
+  });
+
   it('parses a mirror written before asks named their request', async () => {
     setLocalScope(CTX);
     // A release without bindings wrote neither key. The record still names the
@@ -389,6 +418,7 @@ describe('waiting ask store', () => {
     // session and status alone.
     expect(ask?.statusUpdatedAt).toBeUndefined();
     expect(ask?.boundCloudAgentSessionId).toBeUndefined();
+    expect(ask?.cloudAgentSessionId).toBeUndefined();
   });
 
   it('drops a mirrored ask recorded for another scope', async () => {

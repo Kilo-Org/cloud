@@ -31,6 +31,8 @@ import {
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import { settleCodeReviewLedgerRow } from '@/lib/code-reviews/code-review-ledger';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
+import { captureException } from '@sentry/nextjs';
+import { runAfterResponse } from '@/lib/after-response';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { fetchBitbucketPullRequestFromTokenService } from '@/lib/integrations/platforms/bitbucket/token-service-client';
 import {
@@ -576,11 +578,20 @@ export async function POST(request: NextRequest, context: RouteContext) {
         triggerSource: 'webhook',
       });
     }
-    try {
-      await tryDispatchPendingReviews(ownerWithBot);
-    } catch {
-      // The pending review remains available to the existing dispatcher.
-    }
+    await runAfterResponse(
+      async () => {
+        await tryDispatchPendingReviews(ownerWithBot);
+      },
+      dispatchError => {
+        captureException(dispatchError, {
+          tags: { source: 'bitbucket_pullrequest_webhook_dispatch' },
+          extra: {
+            reviewId: transactionResult.reviewId,
+            owner: ownerWithBot,
+          },
+        });
+      }
+    );
   }
 
   if (transactionResult.created) {

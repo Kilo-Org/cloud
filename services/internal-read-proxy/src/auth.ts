@@ -16,6 +16,7 @@ import {
 import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_ENDPOINTS,
+  UtsClientAccessTokenClaimsSchema,
   feedReaderSources,
   isFreshPasskeyAuth,
   utsVerifierScopeRegistry,
@@ -27,17 +28,17 @@ import { z } from 'zod';
 
 const ELIGIBILITY_TIMEOUT_MS = 5_000;
 
-const StaffClaimsSchema = z.looseObject({
-  sub: z.string().min(1).max(256),
-  aud: z.literal(INTERNAL_READ_PROXY_AUDIENCE),
-  scope: z.literal(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE),
-  client_id: z.literal('kilo-web'),
-  sid: z.string().min(1),
-  jti: z.string().min(1),
-  auth_time: z.number().int().nonnegative(),
-  amr: z.array(z.string().min(1)).min(1).max(8),
-  decision_binding: InternalReadProxyMintDecisionBindingSchema.optional(),
-});
+const StaffClaimsSchema = UtsClientAccessTokenClaimsSchema.and(
+  z.looseObject({
+    aud: z.literal(INTERNAL_READ_PROXY_AUDIENCE),
+    scope: z.literal(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE),
+    client_id: z.literal('kilo-web'),
+    sid: UtsClientAccessTokenClaimsSchema.shape.sid.nonoptional(),
+    auth_time: UtsClientAccessTokenClaimsSchema.shape.auth_time.nonoptional(),
+    amr: UtsClientAccessTokenClaimsSchema.shape.amr.nonoptional(),
+    decision_binding: InternalReadProxyMintDecisionBindingSchema.optional(),
+  })
+);
 
 export type VerifiedStaff = {
   sub: string;

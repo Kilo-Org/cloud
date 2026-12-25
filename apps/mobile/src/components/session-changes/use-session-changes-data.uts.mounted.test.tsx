@@ -29,10 +29,15 @@ vi.mock('@/lib/trpc', () => ({
   trpcClient: {},
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getWithRuntimeState: {
         queryOptions: () => ({
-          queryKey: ['cliSessionsV2', 'get'],
-          queryFn: () => Promise.resolve({ cloud_agent_session_id: null, organization_id: null }),
+          queryKey: ['cliSessionsV2', 'getWithRuntimeState'],
+          queryFn: () =>
+            Promise.resolve({
+              cloud_agent_session_id: null,
+              organization_id: null,
+              runtimeState: null,
+            }),
         }),
       },
       getSessionDiff: {

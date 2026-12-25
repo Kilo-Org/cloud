@@ -1,6 +1,5 @@
 /* eslint-disable max-lines -- The context sheet composes the usage ring, token totals, and per-model cost rows. */
 import { useQuery } from '@tanstack/react-query';
-import { type Href } from 'expo-router';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -418,7 +417,12 @@ export function SessionContextSheet({
             </Suspense>
           ) : null}
 
-          <SessionChangesRow sessionId={sessionId} onClose={onClose} />
+          <SessionChangesRow
+            sessionId={sessionId}
+            cloudAgentSessionId={cloudAgentSessionId}
+            organizationId={organizationId}
+            onClose={onClose}
+          />
 
           {cloudAgentSessionId === null ? null : (
             <SandboxTerminalRow
@@ -679,8 +683,15 @@ function CopyRow({
  */
 function SessionChangesRow({
   sessionId,
+  cloudAgentSessionId,
+  organizationId,
   onClose,
-}: Readonly<{ sessionId: string; onClose: () => void }>) {
+}: Readonly<{
+  sessionId: string;
+  cloudAgentSessionId: string | null;
+  organizationId: string | undefined;
+  onClose: () => void;
+}>) {
   const { t } = useTranslation();
   const { utsUserId } = useAuth();
   if (utsUserId === undefined) {
@@ -698,7 +709,14 @@ function SessionChangesRow({
         onClose();
         void (async () => {
           const { router } = await import('expo-router');
-          router.push(`/(app)/session-changes/${sessionId}` as Href);
+          router.push({
+            pathname: '/(app)/session-changes/[session-id]',
+            params: {
+              'session-id': sessionId,
+              ...(cloudAgentSessionId === null ? {} : { cloudAgentSessionId }),
+              ...(organizationId === undefined ? {} : { organizationId }),
+            },
+          });
         })();
       }}
     />

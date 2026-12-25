@@ -2452,8 +2452,8 @@ production deploy policy (step 5) follows the proof.
    and so obtain a working value; the value itself is shown once, at creation. The tokens act in
    the one account production uses.
 2. **Minting token.** In **Manage account > Account API tokens > Create Token**, create
-   `sts-minting-<env>` (`sts-minting-production`) with exactly these
-   permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
+    `sts-minting-<env>` (`sts-minting-production`) with these first
+    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
    Tokens` Edit, `Workers Scripts` Edit, `Containers` Edit, `Access: Apps and Policies Read`,
    `Access: Identity Providers Read`, `D1 Read`, `Hyperdrive Read`, `Queues Read`,
    `Workers KV Storage Read` and `Workers R2 Storage Read`; on every zone the environment's
@@ -2461,10 +2461,11 @@ production deploy policy (step 5) follows the proof.
    `Zone WAF Read` and `Dynamic URL Redirects Read`; and `Workers Routes` Edit on
    `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com` and
    `kilo-sts.dev` (reserved for `ci-deploy-sts` and pinned `ci-infra-*` read plans), but
-   `Workers Routes` Read (not Edit) on `pinchbench.com` for production. These permissions are
-   added to the existing live `sts-minting-<env>` token; do not rebuild or recreate that token from
-   this list. No other permission, zone or account; no IP filter (Workers have no fixed egress
-   address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
+    `Workers Routes` Read (not Edit) on `pinchbench.com` for production. The live production token
+    also holds the write groups that were added for later deploy policies. If a token already
+    exists, add the missing permissions to it and keep every other one; never rebuild it from this
+    list. No permission, zone or account that no policy needs; no IP filter (Workers have no fixed
+    egress address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.
 3. **Permission-group ids.** In the same dashboard session (Super Administrator), read `GET
@@ -2626,7 +2627,8 @@ production deploy policy (step 5) follows the proof.
    script can write its outputs pages from a static message and reads no API history.
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
-token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then
+token with the same permissions and zones as the current live token, not from the list in step 2,
+which is shorter. They put it into `/ci/minting`, and wait 5 minutes (STS reads it within 4). Then
 they wait 1 hour and 5 minutes more, so every token the old credential minted has expired and its
 deletion or sweep has run, and look in **Account API tokens** (a Super Administrator sees every
 account token) for any `sts-<env>-` token still there. Setup check 6 found that a minting

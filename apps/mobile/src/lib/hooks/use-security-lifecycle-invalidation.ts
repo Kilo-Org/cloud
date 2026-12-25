@@ -18,6 +18,12 @@ type SecurityLifecycleInvalidationDeps = {
 };
 
 /**
+ * Leading-edge window during which overlapping foreground and reconnect
+ * triggers share one full-family invalidation burst.
+ */
+export const FULL_INVALIDATION_COALESCE_MS = 1000;
+
+/**
  * Invalidates the findings list, finding details, and command-status queries
  * for one scope after a `security_lifecycle` push changed that scope's state.
  * Reuses `invalidateSecurityQueryScopes` for the findings/finding-details
@@ -82,11 +88,23 @@ export function invalidateAllSecurityLifecycleScopes(
  * foreground push receipt (scope-specific), AppState return to `active`, and
  * React Query reconnect (both family-wide). The notification data is
  * Zod-parsed first, so an old or unknown event value is dropped without any
- * invalidation.
+ * invalidation. Overlapping foreground and reconnect triggers coalesce into one
+ * leading-edge full-family burst within `FULL_INVALIDATION_COALESCE_MS`.
  */
 export function subscribeToSecurityLifecycleInvalidation(
   deps: SecurityLifecycleInvalidationDeps
 ): () => void {
+  let lastFullInvalidationAt = Number.NEGATIVE_INFINITY;
+
+  const invalidateAllOnRecovery = () => {
+    const now = Date.now();
+    if (now - lastFullInvalidationAt < FULL_INVALIDATION_COALESCE_MS) {
+      return;
+    }
+    lastFullInvalidationAt = now;
+    invalidateAllSecurityLifecycleScopes(deps);
+  };
+
   const notificationSubscription = Notifications.addNotificationReceivedListener(notification => {
     const data = parseNotificationData(notification.request.content.data);
     if (data?.type !== 'security_lifecycle') {
@@ -97,14 +115,16 @@ export function subscribeToSecurityLifecycleInvalidation(
 
   const appStateSubscription = AppState.addEventListener('change', nextState => {
     if (nextState === 'active') {
-      invalidateAllSecurityLifecycleScopes(deps);
+      invalidateAllOnRecovery();
     }
   });
 
   const unsubscribeOnline = onlineManager.subscribe(online => {
     if (online) {
-      invalidateAllSecurityLifecycleScopes(deps);
+      invalidateAllOnRecovery();
+      return;
     }
+    lastFullInvalidationAt = Number.NEGATIVE_INFINITY;
   });
 
   return () => {

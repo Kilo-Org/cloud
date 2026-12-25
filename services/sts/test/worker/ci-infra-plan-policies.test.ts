@@ -173,6 +173,39 @@ describe('shipped infra plan policies', () => {
     }
   });
 
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload stays pinned when its Cloudflare grant is removed',
+    workload => {
+      const source = SOURCES[workload.workload];
+      if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
+      const withoutGrant = source.replace(/^dynamic:\n(?: .*\n)+/m, '');
+      expect(withoutGrant).not.toBe(source);
+      const extraEvent = withoutGrant.replace(
+        / {2}events: \[[^\]]*\]/,
+        `  events: [${[...workload.events, 'push'].join(', ')}]`
+      );
+      expect(extraEvent).not.toBe(withoutGrant);
+      // The cloud policy holds no key, so a new one stands in for the moved key.
+      const names = [...workload.localOnlySecrets, ...workload.secrets];
+      const keys = names.length === 0 ? ['EXTRA_SECRET'] : [...new Set<string>(names)];
+      const sharedKeys = `${withoutList(withoutList(withoutGrant, 'secrets'), 'localOnlySecrets')}secrets: [${keys.join(', ')}]\n`;
+      for (const [name, mutated] of Object.entries({ withoutGrant, extraEvent, sharedKeys })) {
+        expect(() => loadPolicies({ [`${workload.workload}.yaml`]: mutated }), name).toThrow(
+          /infra plan policy must match/
+        );
+      }
+    }
+  );
+
+  it('refuses a Cloudflare grant for an infra workload without a pin', () => {
+    const source = SOURCES['ci-infra-bouncer-drift'];
+    if (source === undefined) throw new Error('missing bouncer source');
+    const unlisted = source.replace(/^workload: .*$/m, 'workload: ci-infra-unlisted');
+    expect(() => loadPolicies({ 'ci-infra-unlisted.yaml': unlisted })).toThrow(
+      /infra plan policy must match/
+    );
+  });
+
   it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
     '%s refuses a bouncer key that could fall back to /shared',
     workload => {

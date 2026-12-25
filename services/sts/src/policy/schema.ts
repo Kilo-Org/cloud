@@ -2619,9 +2619,11 @@ function appliedPolicyProblems(
       );
     }
   }
+  // A listed workload is pinned whatever it grants, so removing its grant cannot skip the pin. Any
+  // other ci-infra-* workload may hold no Cloudflare grant.
   if (
-    policy.workload.startsWith('ci-infra-') &&
-    cloudflareDeployGrant(policy) !== undefined &&
+    (INFRA_PLAN_POLICIES.some(pin => pin.workload === policy.workload) ||
+      (policy.workload.startsWith('ci-infra-') && cloudflareDeployGrant(policy) !== undefined)) &&
     !(policy.identity.kind === 'github-oidc' && isPinnedInfraPlanPolicy(policy, policy.identity))
   ) {
     problems.push(

@@ -562,7 +562,6 @@ describe('clearSessionScopedState', () => {
     getOrBuildDiffFileSlice({
       file,
       expanded: false,
-      viewed: null,
       viewMode: 'unified',
       source: { kind: 'session' },
       now: Date.now(),
@@ -573,7 +572,6 @@ describe('clearSessionScopedState', () => {
           file,
           expanded: false,
           hasDiff: false,
-          viewed: null,
         },
       ],
     });

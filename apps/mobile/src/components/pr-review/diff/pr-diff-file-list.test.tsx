@@ -15,6 +15,15 @@ const insetsState = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }))
 // the provider-scoped keying (s6, identity rule 17) is proven at the call
 // site rather than only in the store's unit tests.
 const viewedFilesCalls = vi.hoisted(() => [] as unknown[][]);
+// A tiny viewed-files store behind the mocked hook: toggling notifies every
+// component that subscribed through `usePrReviewViewedFiles`, so the test can
+// prove only the header and rows re-render on a toggle.
+const viewedHookState = vi.hoisted(() => ({
+  listeners: new Set<() => void>(),
+  paths: new Set<string>(),
+  version: 0,
+}));
+const builderCalls = vi.hoisted(() => ({ fileItems: 0 }));
 // Records the args the list passes to the selection hook, the scroll hook,
 // and the selection-clear bridge, so the bridge identity wiring (rule 17)
 // is proven at the call site too.
@@ -95,7 +104,10 @@ vi.mock('@/components/pr-review/diff/pr-diff-rows', () => ({
   TabStateMessage: 'TabStateMessage',
 }));
 vi.mock('@/lib/pr-review/diff/pr-diff-list-builder', () => ({
-  buildFileItems: () => [],
+  buildFileItems: () => {
+    builderCalls.fileItems += 1;
+    return [];
+  },
   buildPaginationItem: () => ({ key: 'pagination' }),
 }));
 vi.mock('@/lib/pr-review/diff/sticky-file-headers', () => ({
@@ -108,27 +120,46 @@ vi.mock('@/lib/pr-review/diff/use-pr-diff-context-loader', () => ({
     handleLoadContext: vi.fn(),
   }),
 }));
-vi.mock('@/lib/pr-review/diff/pr-review-file-list-state', () => ({
-  // React Query returns a fresh result object on every render, with a stable
-  // `fetchNextPage`; the hook mock mirrors that so a callback that closed over
-  // one render's `query` is caught reading a stale `hasNextPage`.
-  usePrReviewFileListQuery: () => ({
-    query: { ...listQueryState.query },
-    files: listQueryState.files,
-    firstPageErrorState: listQueryState.firstPageErrorState,
-  }),
-  usePrReviewViewedFiles: (...args: unknown[]) => {
+vi.mock('@/lib/pr-review/diff/pr-review-file-list-state', async () => {
+  const { useCallback, useSyncExternalStore } = await import('react');
+  function usePrReviewViewedFiles(...args: unknown[]) {
     viewedFilesCalls.push(args);
-    return { isViewed: () => false, toggle: vi.fn(), isLoading: false };
-  },
-  useFetchToCompletion: () => ({
-    run: vi.fn(),
-    feedback: { status: 'idle' },
-    loadedFiles: 0,
-    totalFiles: null,
-    failure: null,
-  }),
-}));
+    const subscribe = useCallback((listener: () => void) => {
+      viewedHookState.listeners.add(listener);
+      return () => {
+        viewedHookState.listeners.delete(listener);
+      };
+    }, []);
+    const getSnapshot = useCallback(() => viewedHookState.version, []);
+    useSyncExternalStore(subscribe, getSnapshot);
+    return {
+      isViewed: (path: string) => viewedHookState.paths.has(path),
+      toggle: (path: string) => {
+        toggleViewedPath(path);
+        return Promise.resolve();
+      },
+      isLoading: false,
+    };
+  }
+  return {
+    // React Query returns a fresh result object on every render, with a stable
+    // `fetchNextPage`; the hook mock mirrors that so a callback that closed over
+    // one render's `query` is caught reading a stale `hasNextPage`.
+    usePrReviewFileListQuery: () => ({
+      query: { ...listQueryState.query },
+      files: listQueryState.files,
+      firstPageErrorState: listQueryState.firstPageErrorState,
+    }),
+    usePrReviewViewedFiles,
+    useFetchToCompletion: () => ({
+      run: vi.fn(),
+      feedback: { status: 'idle' },
+      loadedFiles: 0,
+      totalFiles: null,
+      failure: null,
+    }),
+  };
+});
 vi.mock('@/lib/pr-review/diff/use-pr-diff-list-scroll', () => ({
   usePrDiffListScroll: (...args: unknown[]) => {
     listScrollArgs.push(args);
@@ -206,11 +237,29 @@ function resetState(): void {
   listQueryState.firstPageErrorState = null;
 }
 
+function toggleViewedPath(path: string): void {
+  if (viewedHookState.paths.has(path)) {
+    viewedHookState.paths.delete(path);
+  } else {
+    viewedHookState.paths.add(path);
+  }
+  viewedHookState.version += 1;
+  for (const listener of viewedHookState.listeners) {
+    listener();
+  }
+}
+
 function flashListProps(renderer: TestRenderer.ReactTestRenderer): {
   contentContainerStyle?: Record<string, number | undefined>;
+  data?: unknown;
+  renderItem?: unknown;
+  stickyHeaderIndices?: unknown;
 } {
   return renderer.root.find(node => String(node.type) === 'FlashList').props as {
     contentContainerStyle?: Record<string, number | undefined>;
+    data?: unknown;
+    renderItem?: unknown;
+    stickyHeaderIndices?: unknown;
   };
 }
 
@@ -218,6 +267,10 @@ beforeEach(() => {
   insetsState.bottom = 0;
   insetsState.left = 0;
   insetsState.right = 0;
+  viewedHookState.listeners.clear();
+  viewedHookState.paths.clear();
+  viewedHookState.version = 0;
+  builderCalls.fileItems = 0;
   resetState();
 });
 
@@ -532,6 +585,40 @@ describe('PrReviewFileList pagination gate', () => {
     // that path too — it is the one the live drag-on-A/open-B round uses.
     touchDrag(renderer);
     expect(listQueryState.query.fetchNextPage).toHaveBeenCalledOnce();
+  });
+});
+
+describe('PrReviewFileList viewed state scope', () => {
+  beforeEach(() => {
+    listQueryState.files = [{ path: 'src/file.ts' }];
+  });
+
+  it('updates the header count without rebuilding list data or renderItem on a toggle', () => {
+    const renderer = mountList();
+    try {
+      const before = flashListProps(renderer);
+      const callsBefore = builderCalls.fileItems;
+      expect(
+        renderer.root.find(node => String(node.type) === 'PrDiffFileListHeader').props.viewedCount
+      ).toBe(0);
+
+      act(() => {
+        toggleViewedPath('src/file.ts');
+      });
+
+      const after = flashListProps(renderer);
+      expect(builderCalls.fileItems).toBe(callsBefore);
+      expect(after.data).toBe(before.data);
+      expect(after.renderItem).toBe(before.renderItem);
+      expect(after.stickyHeaderIndices).toBe(before.stickyHeaderIndices);
+      expect(
+        renderer.root.find(node => String(node.type) === 'PrDiffFileListHeader').props.viewedCount
+      ).toBe(1);
+    } finally {
+      act(() => {
+        renderer.unmount();
+      });
+    }
   });
 });
 

@@ -3030,6 +3030,9 @@
       "condensedLabel": "{{itemCount}} item; {{last}}",
       "condensedLabel_other": "{{itemCount}} item; {{last}}",
       "condensedLabel_one": "{{itemCount}} elemen; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Keputusan dipotong."
     }
   },
   "bootstrap": {

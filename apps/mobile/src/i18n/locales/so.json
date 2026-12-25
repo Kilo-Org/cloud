@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} qaybood; {{last}}",
       "condensedLabel_one": "{{itemCount}} qaybood; {{last}}",
       "condensedLabel_other": "{{itemCount}} qaybood; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Natiijada waa la gaabiyay."
     }
   },
   "bootstrap": {

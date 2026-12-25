@@ -3328,6 +3328,9 @@
       "condensedLabel_two": "{{itemCount}} eitem; {{last}}",
       "condensedLabel_few": "{{itemCount}} eitem; {{last}}",
       "condensedLabel_many": "{{itemCount}} eitem; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Canlyniad wedi'i dorri."
     }
   },
   "bootstrap": {

@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} بڕگە؛ {{last}}",
       "condensedLabel_one": "{{itemCount}} بڕگە؛ {{last}}",
       "condensedLabel_other": "{{itemCount}} بڕگە؛ {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ئەنجامەکە کورتکرایەوە."
     }
   },
   "bootstrap": {

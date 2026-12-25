@@ -3206,6 +3206,9 @@
       "condensedLabel_other": "{{itemCount}} elementų; {{last}}",
       "condensedLabel_few": "{{itemCount}} elementai; {{last}}",
       "condensedLabel_many": "{{itemCount}} elementų; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Rezultatas sutrumpintas."
     }
   },
   "bootstrap": {

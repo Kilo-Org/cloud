@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} üksust; {{last}}",
       "condensedLabel_one": "{{itemCount}} üksus; {{last}}",
       "condensedLabel_other": "{{itemCount}} üksust; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Tulemus on kärbitud."
     }
   },
   "bootstrap": {

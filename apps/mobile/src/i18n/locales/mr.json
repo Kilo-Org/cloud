@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} नोंदी; {{last}}",
       "condensedLabel_one": "{{itemCount}} नोंद; {{last}}",
       "condensedLabel_other": "{{itemCount}} नोंदी; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "निकाल छोटा केला."
     }
   },
   "bootstrap": {

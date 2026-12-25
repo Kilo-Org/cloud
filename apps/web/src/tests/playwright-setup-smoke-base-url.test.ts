@@ -92,4 +92,30 @@ describe('resolveBaseUrl', () => {
 
     expect(resolveBaseUrl(webDir(), {})).toBe('http://10.0.0.9:3000');
   });
+
+  it('normalises an override URL to its origin', () => {
+    writeEnvFile('apps/web/.env.local', 'APP_URL_OVERRIDE="https://example.test:3123/path?a=1"\n');
+
+    expect(resolveBaseUrl(webDir(), {})).toBe('https://example.test:3123');
+  });
+
+  it('lets an empty exported APP_URL_OVERRIDE fall through to the env files', () => {
+    writeEnvFile('apps/web/.env.local', 'APP_URL_OVERRIDE=https://example.test:3000\n');
+
+    expect(resolveBaseUrl(webDir(), { APP_URL_OVERRIDE: '' })).toBe('https://example.test:3000');
+  });
+
+  it('ignores dotenv-only colon syntax that scripts/dev.sh does not export', () => {
+    const fallback = resolveBaseUrl(webDir(), {});
+    writeEnvFile('apps/web/.env.local', 'APP_URL_OVERRIDE: https://example.test:3000\n');
+
+    expect(resolveBaseUrl(webDir(), {})).toBe(fallback);
+  });
+
+  it('ignores a UTF-8 BOM before the key, matching scripts/dev.sh', () => {
+    const fallback = resolveBaseUrl(webDir(), {});
+    writeEnvFile('apps/web/.env.local', '\uFEFFAPP_URL_OVERRIDE=https://example.test:3000\n');
+
+    expect(resolveBaseUrl(webDir(), {})).toBe(fallback);
+  });
 });

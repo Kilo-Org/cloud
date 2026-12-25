@@ -48,26 +48,13 @@ done
 # NEXTAUTH_URL set in .env.local (e.g. a LAN IP for phone testing) are
 # silently shadowed by the localhost default below.
 read_env_value() {
-  local key="$1"
-  local file
-  local value
-
-  for file in .env.development.local .env.local "$REPO_ROOT/.env.development.local" "$REPO_ROOT/.env.local"; do
-    if [ -f "$file" ]; then
-      value=$(awk -F= -v key="$key" '
-        $1 == key {
-          value = substr($0, length(key) + 2)
-          gsub(/^["'\'']|["'\'']$/, "", value)
-          print value
-          exit
-        }
-      ' "$file")
-      if [ -n "$value" ]; then
-        echo "$value"
-        return
-      fi
-    fi
-  done
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [, modulePath, key, repoRoot] = process.argv;
+    const { readLocalAppEnvValue } = await import(pathToFileURL(modulePath).href);
+    const value = readLocalAppEnvValue(key, { dir: process.cwd(), repoRoot });
+    if (value) process.stdout.write(value);
+  ' "$REPO_ROOT/packages/web-shared/src/lib/dev-app-env.mjs" "$1" "$REPO_ROOT"
 }
 
 export PORT

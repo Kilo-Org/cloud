@@ -245,6 +245,13 @@ const loadSnapshotWithEntry = async (
   storageArea: AgentMemoriesStorageArea,
   entry: MemoriesCacheEntry
 ): Promise<AgentMemoriesSnapshot> => {
+  /*
+   * A storage change notifies every watcher synchronously in one task. Yield a
+   * microtask so a load started by an earlier watcher still observes the cache
+   * invalidation from a sibling watcher in that same event, regardless of
+   * listener registration order.
+   */
+  await Promise.resolve();
   const fresh = entry.expiresAt > Date.now();
   if (entry.watchable && fresh && entry.source !== undefined) {
     return entry.source.snapshot;

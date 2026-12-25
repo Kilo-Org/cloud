@@ -431,6 +431,27 @@ describe('agent memories storage', () => {
     }
   });
 
+  it('does not serve a cached snapshot to a load started before a same-event invalidation', async () => {
+    const storage = createWatchableStorage();
+    const initial: AgentMemory = { ...baseInput, id: 'ordered', text: 'before' };
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [initial]);
+    try {
+      const cached = await loadAgentMemoriesSnapshot(storage);
+      storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [{ ...initial, text: 'after' }]);
+
+      // A watcher that runs before the cache watcher starts its load while the
+      // same storage-change event has not yet invalidated the cache.
+      const pending = loadAgentMemoriesSnapshot(storage);
+      notifyWatchers(storage, AGENT_MEMORIES_STORAGE_KEY);
+      const loaded = await pending;
+
+      expect(loaded).not.toBe(cached);
+      expect(loaded.byId.get('ordered')?.text).toBe('after');
+    } finally {
+      invalidateAgentMemoriesCache();
+    }
+  });
+
   it('invalidates watchable cached snapshots after local mutations', async () => {
     const storage = createWatchableStorage();
     try {

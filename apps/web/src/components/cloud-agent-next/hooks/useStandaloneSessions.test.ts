@@ -3,7 +3,9 @@ import {
   getSessionActivityRefetchInterval,
   getStandaloneSessionRefetchInterval,
   nextPrLinkVerification,
+  nextPrLinkVerificationBatch,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
+  PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
   shouldRetryPrLinkVerification,
 } from './useStandaloneSessions';
@@ -110,5 +112,30 @@ describe('PR verification', () => {
     expect(shouldRetryPrLinkVerification(0, error)).toBe(true);
     expect(shouldRetryPrLinkVerification(1, error)).toBe(false);
     expect(shouldRetryPrLinkVerification(0, new Error('Unknown failure'))).toBe(false);
+  });
+  it('collects up to the bounded batch size of unverified sessions, skipping attempted keys', () => {
+    const sessions = Array.from({ length: 25 }, (_, index) => ({
+      session_id: `ses_${index}`,
+      prLinkVerificationKey: `key_${index}`,
+    }));
+    const attempted = new Map([
+      ['ses_0', 'key_0'],
+      ['ses_2', 'key_2'],
+    ]);
+
+    const batch = nextPrLinkVerificationBatch(sessions, attempted);
+
+    expect(PR_LINK_VERIFICATION_BATCH_LIMIT).toBe(20);
+    expect(batch).toHaveLength(20);
+    expect(batch.map(candidate => candidate.session_id)).toEqual(
+      sessions
+        .slice(1, 22)
+        .filter(session => session.session_id !== 'ses_2')
+        .map(session => session.session_id)
+    );
+    expect(nextPrLinkVerificationBatch(sessions, attempted, 1)).toEqual([
+      { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
+    ]);
+    expect(nextPrLinkVerificationBatch(sessions, attempted, 0)).toEqual([]);
   });
 });

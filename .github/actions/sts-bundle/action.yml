@@ -40,6 +40,9 @@ outputs:
   KWF_SLACK_ALERT_WEBHOOK_URL:
     description: 'Slack alert webhook of the byok_lambda daily OpenTofu drift check (Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml, ci-infra-byok-apply)'
     value: ${{ steps.bundle.outputs.KWF_SLACK_ALERT_WEBHOOK_URL }}
+  BOUNCER_INFRA_STRIPE_KEY:
+    description: 'Read-only Stripe key of the OpenTofu plans (Kilo-Org/bouncer/.github/workflows/infra-apply.yml, ci-infra-bouncer-apply)'
+    value: ${{ steps.bundle.outputs.BOUNCER_INFRA_STRIPE_KEY }}
 runs:
   using: 'composite'
   steps:

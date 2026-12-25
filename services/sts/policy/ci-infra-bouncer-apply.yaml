@@ -12,7 +12,8 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [workflow_dispatch]
-secrets: []
+# A restricted Stripe key that can only read webhook endpoints.
+secrets: [BOUNCER_INFRA_STRIPE_KEY]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-infra-read

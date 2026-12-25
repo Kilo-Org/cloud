@@ -277,7 +277,6 @@ import {
 } from './preview-target.js';
 import { type SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
 import {
-  clearWorkspaceArtifactsForDeletion,
   commitArtifact,
   createWorkspaceArtifactIndex,
   deleteArtifact,
@@ -332,10 +331,13 @@ import {
   createWorkspaceTeardownState,
   deleteWorkspace,
   deleteWorktree,
+  markRetainedWorkspaceReleaseScheduleRetry,
   readRetainedWorkspaceReleaseTarget,
   readRetainedWorkspaceTarget,
   recordRetainedWorkspaceDeletion,
   retainedWorkspaceReleaseScheduleReady,
+  sameRetainedAllocation,
+  scheduleRetainedWorkspaceDeletionCleanup,
 } from './workspace-teardown.js';
 import {
   createSharedWorktreeChanges,
@@ -1157,7 +1159,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
             await this.platform.reschedule(current);
             return null;
           }
-          return { allocation: { kind: current.kind, allocationId: current.allocationId } };
+          return {
+            allocation: { kind: current.kind, allocationId: current.allocationId },
+            diskAllocationId: readWorkspaceSnapshotAllocation(this.db)?.allocationId ?? null,
+          };
         } catch (error) {
           logControlDiagnostic(
             'retained_workspace_release_schedule_failed',
@@ -1184,19 +1189,38 @@ export class SandboxControlV2 extends DurableObject<Env> {
           },
           'warn'
         );
-        // The route is already retired, so rearm the alarm from the current
-        // state even though the release could not be scheduled.
-        await this.enqueue(async () => {
-          await this.platform.reschedule(await this.owners.allocation.read());
-        });
+        // The route is already retired, so persist a durable retry marker and
+        // rearm from the current state. A rearm failure must not fail a release
+        // whose route is gone.
+        try {
+          await this.enqueue(async () => {
+            const current = await this.owners.allocation.read();
+            if (await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current)) {
+              await markRetainedWorkspaceReleaseScheduleRetry(
+                this.platform,
+                this.allOwners,
+                (this.owners.teardown.releaseScheduleRetry()?.attempts ?? 0) + 1
+              );
+            }
+            await this.platform.reschedule(current);
+          });
+        } catch (rearmError) {
+          logControlDiagnostic(
+            'retained_workspace_release_schedule_failed',
+            {
+              sandboxId: this.sandboxId,
+              errorName: rearmError instanceof Error ? rearmError.name : 'unknown',
+              phase: 'rearm',
+            },
+            'warn'
+          );
+        }
         return;
       }
       await this.enqueue(async () => {
         try {
           const current = await this.owners.allocation.read();
-          const allocationUnchanged =
-            current.kind === prepared.allocation.kind &&
-            current.allocationId === prepared.allocation.allocationId;
+          const allocationUnchanged = sameRetainedAllocation(prepared.allocation, current);
           // A wake or replacement allocation may have moved the state while the
           // provider read ran. Only commit the release against the state that
           // passed the readiness check, and only for a disk that belongs to the
@@ -1204,13 +1228,28 @@ export class SandboxControlV2 extends DurableObject<Env> {
           const diskBelongsToAllocation =
             prepared.allocation.allocationId === null ||
             disk?.allocationId === prepared.allocation.allocationId;
-          if (disk !== undefined && allocationUnchanged && diskBelongsToAllocation) {
-            await commitRetainedWorkspaceRelease(
+          const committed =
+            disk !== undefined && allocationUnchanged && diskBelongsToAllocation
+              ? await commitRetainedWorkspaceRelease(
+                  this.platform,
+                  this.db,
+                  this.allOwners,
+                  current,
+                  disk,
+                  prepared.diskAllocationId
+                )
+              : false;
+          if (
+            !committed &&
+            disk !== undefined &&
+            (await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current))
+          ) {
+            // A state change raced the target read; keep a durable retry so the
+            // release is scheduled from a fresh provider read.
+            await markRetainedWorkspaceReleaseScheduleRetry(
               this.platform,
-              this.db,
               this.allOwners,
-              current,
-              disk
+              (this.owners.teardown.releaseScheduleRetry()?.attempts ?? 0) + 1
             );
           }
           await this.platform.reschedule(current);
@@ -1237,69 +1276,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const allocation = await this.owners.allocation.read();
       return {
         allocation: { kind: allocation.kind, allocationId: allocation.allocationId },
+        diskAllocationId: readWorkspaceSnapshotAllocation(this.db)?.allocationId ?? null,
         readTarget: canScheduleRetainedWorkspaceDeletion(this.allOwners),
       };
     });
     if (prepared === null) return;
-    let disk: RetainedWorkspaceTarget | undefined;
-    let targetReadFailed = false;
-    if (prepared.readTarget) {
-      try {
-        // Read the provider target off the serial queue, bounded by the stop timer.
-        disk = await readRetainedWorkspaceTarget(this.platform, this.allOwners);
-      } catch (error) {
-        targetReadFailed = true;
-        logControlDiagnostic(
-          'retained_workspace_deletion_schedule_failed',
-          {
-            sandboxId: this.sandboxId,
-            errorName: error instanceof Error ? error.name : 'unknown',
-          },
-          'warn'
-        );
-      }
-    }
-    await this.enqueue(async () => {
-      // A route may have attached while the provider target read ran; leave it live.
-      if ((await listRoutes(this.db)).length !== 0) return;
-      const current = await this.owners.allocation.read();
-      if (targetReadFailed) {
-        // Never stop the sandbox without recording the retained disk when one
-        // may exist; leave the existing allocation running for a later retry.
-        await this.platform.reschedule(current);
-        return;
-      }
-      const allocationUnchanged =
-        current.allocationId === null
-          ? current.kind === 'stopped'
-          : current.kind === prepared.allocation.kind &&
-            current.allocationId === prepared.allocation.allocationId;
-      if (!allocationUnchanged) {
-        // A new allocation started while the provider read ran; do not stop it
-        // or queue its disk for deletion.
-        await this.platform.reschedule(current);
-        return;
-      }
-      const diskMatchesAllocation =
-        disk !== undefined &&
-        (prepared.allocation.allocationId !== null
-          ? disk.allocationId === prepared.allocation.allocationId
-          : disk.retained);
-      if (disk !== undefined && diskMatchesAllocation) {
-        recordRetainedWorkspaceDeletion(this.allOwners, current, disk);
-      }
-      await this.platform.dispatch({
-        type: 'stop-requested',
-        at: Date.now(),
-        reason: 'sandbox_stopped',
-      });
-      await clearWorkspaceArtifactsForDeletion(
-        this.platform,
-        this.ctx.storage,
-        this.db,
-        this.owners
-      );
-    });
+    await scheduleRetainedWorkspaceDeletionCleanup(
+      this.platform,
+      this.ctx.storage,
+      this.db,
+      this.allOwners,
+      prepared
+    );
   }
 
   /**
@@ -1375,10 +1363,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const route = await readRoute(this.db, parsed.sessionId);
       const owner = this.routeWorkspaceSnapshotIdentity(route);
       const stateUnchanged =
-        state.allocationId === null
-          ? state.kind === 'stopped'
-          : state.kind === prepared.expectedAllocation.kind &&
-            state.allocationId === prepared.expectedAllocation.allocationId;
+        sameRetainedAllocation(prepared.expectedAllocation, state) ||
+        (state.kind === 'stopped' &&
+          state.allocationId === null &&
+          prepared.expectedAllocation.allocationId === prepared.recoveryAllocationId);
       const routeUnchanged =
         route !== null &&
         route.state !== 'preparing' &&
@@ -1415,7 +1403,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           await this.platform.reschedule(state);
           return;
         }
-        recordRetainedWorkspaceDeletion(this.allOwners, state, target);
+        recordRetainedWorkspaceDeletion(this.allOwners, target);
       }
       // The sandbox that failed the restore must not be adopted by the next
       // start; Start fresh promises a new sandbox.

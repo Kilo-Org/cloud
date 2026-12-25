@@ -19,6 +19,7 @@ import {
   deleteWorktree,
   reconcileRetainedWorkspaceRelease,
   resumeWorkspaceTeardown,
+  sameRetainedAllocation,
   scheduleRetainedWorkspaceDeletion,
   scheduleRetainedWorkspaceRelease,
   workspaceDeletionRetryAt,
@@ -954,10 +955,12 @@ describe('retained workspace provider timeout recovery', () => {
       teardown,
       provider: { adapter: vi.fn(() => adapter) },
     } as never;
-    const platform = createPlatform(allocation, { providerStopAttemptMs: 25 });
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 500 });
 
     await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
     await destroyCalled.promise;
+    // The persisted deadline covers the bounded destroy call plus the 15 s backoff.
+    expect(teardown.release()!.retryAt - Date.now()).toBeGreaterThan(15_100);
     await settlesWithin(Promise.all(platform.backgroundTasks));
 
     expect(target).not.toHaveBeenCalled();
@@ -990,14 +993,17 @@ describe('retained workspace provider timeout recovery', () => {
         })),
       },
     } as never;
-    const platform = createPlatform(allocation, { providerStopAttemptMs: 25 });
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 500 });
 
     await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
     await destroyCalled.promise;
+    const deadline = teardown.retained()!.retryAt;
+    // The persisted deadline covers the bounded destroy call plus the 15 s backoff.
+    expect(deadline - Date.now()).toBeGreaterThan(15_100);
     await settlesWithin(Promise.all(platform.backgroundTasks));
 
     expect(destroy).toHaveBeenCalledTimes(1);
-    expect(teardown.retained()?.retryAt).toBeGreaterThan(Date.now());
+    expect(deadline - Date.now()).toBeGreaterThan(14_000);
     expect(platform.reschedule).toHaveBeenCalledTimes(1);
   });
 
@@ -1153,6 +1159,8 @@ describe('retained workspace provider timeout recovery', () => {
       settlesWithin(scheduleRetainedWorkspaceRelease(platform, {} as never, owners, allocation))
     ).rejects.toThrow('Retained workspace target read timed out');
     expect(teardown.release()).toBeUndefined();
+    expect(teardown.releaseScheduleRetry()).toMatchObject({ attempts: 1 });
+    expect(teardown.releaseScheduleRetry()!.retryAt).toBeGreaterThan(Date.now());
   });
 });
 
@@ -1253,6 +1261,19 @@ describe('retained workspace lifecycle state', () => {
     teardown.forgetRetained();
     expect(teardown.retained()).toBeUndefined();
     expect(values.has(LIFECYCLE_KEY)).toBe(false);
+  });
+
+  it('matches a retained allocation across transient kinds and stopped state explicitly', () => {
+    const live = {
+      ...initialAllocationState(),
+      kind: 'creating' as const,
+      allocationId: ALLOCATION_ID,
+    };
+    expect(sameRetainedAllocation(live, { ...live, kind: 'connected' })).toBe(true);
+    expect(sameRetainedAllocation(live, { ...live, kind: 'disconnected' })).toBe(true);
+    expect(sameRetainedAllocation(live, initialAllocationState())).toBe(false);
+    expect(sameRetainedAllocation(initialAllocationState(), initialAllocationState())).toBe(true);
+    expect(sameRetainedAllocation(initialAllocationState(), live)).toBe(false);
   });
 
   it('replaces an unstarted release with immediate deletion and preserves a started release', () => {
@@ -1393,7 +1414,10 @@ describe('retained workspace lifecycle state', () => {
     await destroyCalled.promise;
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(destroy).toHaveBeenCalledTimes(1);
-    expect(destroy).toHaveBeenCalledWith({ generation: GENERATION });
+    expect(destroy).toHaveBeenCalledWith({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
     expect(teardown.retained()?.retryAt).toBeGreaterThan(Date.now());
 
     destroyed.resolve('destroyed');
@@ -2296,7 +2320,10 @@ describe('workspace teardown alarm resume', () => {
     expect(platform.backgroundTasks).toHaveLength(1);
     await Promise.all(platform.backgroundTasks);
     expect(destroy).toHaveBeenCalledTimes(1);
-    expect(destroy).toHaveBeenCalledWith({ generation: GENERATION });
+    expect(destroy).toHaveBeenCalledWith({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
     expect(platform.reschedule).toHaveBeenCalled();
     expect(teardown.retained()).toBeUndefined();
   });

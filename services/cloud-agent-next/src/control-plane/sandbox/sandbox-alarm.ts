@@ -664,8 +664,14 @@ async function alarmCandidates(
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
       at: firstAlarmAt(
-        owners.teardown.retained()?.retryAt ?? null,
-        owners.teardown.release()?.retryAt ?? null
+        firstAlarmAt(
+          owners.teardown.retained()?.retryAt ?? null,
+          owners.teardown.release()?.retryAt ?? null
+        ),
+        firstAlarmAt(
+          owners.teardown.deletionScheduleRetry?.()?.retryAt ?? null,
+          owners.teardown.releaseScheduleRetry?.()?.retryAt ?? null
+        )
       ),
     },
     {

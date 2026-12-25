@@ -10,6 +10,7 @@ import { writeRoute, type RouteRecord } from '../../src/control-plane/sandbox/ro
 import {
   reconcileRetainedWorkspaceRelease,
   retainedWorkspaceReleaseBlockerFor,
+  retryRetainedWorkspaceReleaseSchedule,
   scheduleRetainedWorkspaceRelease,
 } from '../../src/control-plane/sandbox/workspace-teardown.js';
 import { workspaceDiskCanRestore } from '../../src/control-plane/sandbox/workspace-prepare.js';
@@ -856,9 +857,10 @@ describe('retained workspace release', () => {
     );
     const first = await release(stub);
     expect(first).toMatchObject({ attempts: 1, startedAt: expect.any(Number) });
-    // The first retry is 15 s out; the exact delta depends on when the claim ran.
-    expect(first!.retryAt - Date.now()).toBeGreaterThan(14_000);
-    expect(first!.retryAt - Date.now()).toBeLessThanOrEqual(15_000);
+    // The first retry is 30 s provider bound plus 15 s backoff; the exact delta
+    // depends on when the claim ran.
+    expect(first!.retryAt - Date.now()).toBeGreaterThan(44_000);
+    expect(first!.retryAt - Date.now()).toBeLessThanOrEqual(45_000);
     expect(destroyed).toEqual([GENERATION]);
 
     await evictDurableObject(stub);
@@ -879,7 +881,7 @@ describe('retained workspace release', () => {
       );
       const second = await release(stub);
       expect(second).toMatchObject({ attempts: 2, startedAt: first!.startedAt });
-      expect(second!.retryAt - first!.retryAt).toBe(30_000);
+      expect(second!.retryAt - first!.retryAt).toBe(60_000);
       expect(destroyed).toEqual([GENERATION, GENERATION]);
 
       vi.setSystemTime(second!.retryAt);
@@ -930,6 +932,7 @@ describe('retained workspace release', () => {
     expect(await release(stub)).toMatchObject({ allocationId: RETAINED_ALLOCATION });
 
     // A provider read failure after the route is gone must not fail the RPC.
+    const originalTarget = provider.adapter.retainedWorkspace!.target;
     await clearRelease();
     await addRoute();
     provider.adapter.retainedWorkspace!.target = async () => {
@@ -940,6 +943,77 @@ describe('retained workspace release', () => {
     await runInDurableObject(stub, instance => {
       expect(instance['db'].select().from(routesTable).all()).toEqual([]);
     });
+    // The failed read left a durable retry marker; a retry schedules release.
+    const pending = await runInDurableObject(stub, instance => {
+      const record = instance['owners'].teardown.releaseScheduleRetry();
+      if (record === undefined) throw new Error('expected release schedule retry');
+      instance['owners'].teardown.putReleaseScheduleRetry({
+        ...record,
+        retryAt: Date.now() - 1,
+      });
+      return record;
+    });
+    expect(pending).toMatchObject({ attempts: 1 });
+    provider.adapter.retainedWorkspace!.target = originalTarget;
+    await runInDurableObject(stub, instance =>
+      retryRetainedWorkspaceReleaseSchedule(
+        instance['platform'],
+        instance['db'],
+        instance['owners']
+      )
+    );
+    expect(await release(stub)).toMatchObject({ allocationId: RETAINED_ALLOCATION });
+    await runInDurableObject(stub, instance => {
+      expect(instance['owners'].teardown.releaseScheduleRetry()).toBeUndefined();
+    });
+  });
+
+  it('persists a durable release retry when the stop target read fails', async () => {
+    const { stub, provider, destroyed } = await adoptedRetained(3_600_000);
+    const { wrapper } = await prepareToReady(stub, provider);
+    wrapper.close();
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
+    const originalTarget = provider.adapter.retainedWorkspace!.target;
+    provider.adapter.retainedWorkspace!.target = async () => {
+      throw new Error('provider read failed');
+    };
+    await runInDurableObject(stub, instance =>
+      instance['platform'].enqueue(() =>
+        instance['platform'].dispatch({
+          type: 'stop-requested',
+          at: Date.now(),
+          reason: 'sandbox_stopped',
+        })
+      )
+    );
+    await waitFor(async () =>
+      expect(
+        await runInDurableObject(stub, instance =>
+          instance['owners'].teardown.releaseScheduleRetry()
+        )
+      ).toBeDefined()
+    );
+    expect(await release(stub)).toBeUndefined();
+    const pending = await runInDurableObject(stub, instance => {
+      const record = instance['owners'].teardown.releaseScheduleRetry();
+      if (record === undefined) throw new Error('expected release schedule retry');
+      instance['owners'].teardown.putReleaseScheduleRetry({
+        ...record,
+        retryAt: Date.now() - 1,
+      });
+      return record;
+    });
+    expect(pending).toMatchObject({ attempts: 1 });
+    expect(pending.retryAt).toBeGreaterThan(Date.now());
+    provider.adapter.retainedWorkspace!.target = originalTarget;
+    await runInDurableObject(stub, async instance => {
+      await instance['platform'].reschedule(await instance['owners'].allocation.read());
+    });
+    await runDurableObjectAlarm(stub);
+    await waitFor(async () =>
+      expect(await release(stub)).toMatchObject({ allocationId: RETAINED_ALLOCATION })
+    );
+    expect(destroyed).toEqual([]);
   });
 
   it('keeps explicit workspace deletion on its immediate path', async () => {
@@ -1071,7 +1145,7 @@ describe('retained workspace release', () => {
           failedAt: Date.now(),
         },
       });
-      setTimers(instance, { providerStopAttemptMs: 100 });
+      setTimers(instance, { providerStopAttemptMs: 500 });
     });
     const disk = Promise.withResolvers<{
       generation: string;
@@ -1091,13 +1165,15 @@ describe('retained workspace release', () => {
       await targetCalled.promise;
       const sibling = Promise.withResolvers<void>();
       const queued = instance['platform'].enqueue(async () => sibling.resolve());
+      // Shorter than the 500 ms provider timeout: a queued read would still
+      // block the sibling past this deadline when the timeout releases it.
       const progressed = await Promise.race([
         sibling.promise.then(() => true),
-        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 300)),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 200)),
       ]);
       const settled = await Promise.race([
         removing,
-        new Promise<'deadline'>(resolve => setTimeout(() => resolve('deadline'), 1_000)),
+        new Promise<'deadline'>(resolve => setTimeout(() => resolve('deadline'), 2_000)),
       ]);
       disk.resolve({ generation: GENERATION, allocationId: RETAINED_ALLOCATION, retained: true });
       await removing;
@@ -1297,10 +1373,71 @@ describe('retained workspace release', () => {
     });
   });
 
+  it('does not commit a stale release target when the workspace cycles while the target is read', async () => {
+    const { stub, provider, destroyed, destroyCalls } = await adoptedRetained(3_600_000);
+    await prepareAndStop(stub, provider);
+    await runInDurableObject(stub, instance => {
+      instance['owners'].teardown.forgetRelease();
+      writeRoute(instance['db'], chatRoute('webhook'));
+    });
+    const disk = Promise.withResolvers<{
+      generation: string;
+      allocationId: string;
+      retained: boolean;
+    }>();
+    const targetCalled = Promise.withResolvers<void>();
+    provider.adapter.retainedWorkspace!.target = () => {
+      targetCalled.resolve();
+      return disk.promise;
+    };
+
+    const { settled, record, retry, diskRecord } = await runInDurableObject(
+      stub,
+      async (instance, state) => {
+        const releasing = instance.release({ sessionId: SESSION });
+        await targetCalled.promise;
+        const current = await instance.getAllocationState();
+        const previous = readWorkspaceSnapshotAllocation(instance['db']);
+        if (previous === undefined) throw new Error('expected a tracked workspace disk');
+        // Simulate a full stopped -> creating -> stopped cycle: the allocation
+        // is cleared back to stopped/null, but a newer allocation owns the disk.
+        writeWorkspaceSnapshotAllocation(instance['db'], {
+          ...previous,
+          allocationId: '00000000-0000-4000-8000-000000000009',
+        });
+        seedAllocation(state, { ...current, kind: 'stopped', allocationId: null });
+        disk.resolve({
+          generation: GENERATION,
+          allocationId: RETAINED_ALLOCATION,
+          retained: true,
+        });
+        const settled = await Promise.race([
+          releasing.then(() => 'resolved' as const),
+          new Promise<'deadline'>(resolve => setTimeout(() => resolve('deadline'), 1_000)),
+        ]);
+        await releasing;
+        return {
+          settled,
+          record: instance['owners'].teardown.release(),
+          retry: instance['owners'].teardown.releaseScheduleRetry(),
+          diskRecord: readWorkspaceSnapshotAllocation(instance['db']),
+        };
+      }
+    );
+
+    expect(settled).toBe('resolved');
+    expect(record).toBeUndefined();
+    expect(retry).toMatchObject({ attempts: 1 });
+    expect(retry!.retryAt).toBeGreaterThan(Date.now());
+    expect(diskRecord?.allocationId).toBe('00000000-0000-4000-8000-000000000009');
+    expect(destroyCalls).toEqual([]);
+    expect(destroyed).toEqual([]);
+  });
+
   it('resolves a standalone last-route release without stopping when the target read times out', async () => {
     // A non-shared sandbox id reaches the standalone cleanup branch; the
     // fixture sandbox id is legacy-shared and intentionally returns early.
-    const sandboxId = `dind-${crypto.randomUUID().replaceAll('-', '')}`;
+    const sandboxId = 'dind-00000000000040008000000000000004';
     const provider = fakeProvider();
     const stub = sandboxNamespace.getByName(sandboxId);
     await installTestDoubles(stub, provider, { BYOC_RETAINED_DISK_IDLE_MS: '3600000' });
@@ -1311,6 +1448,7 @@ describe('retained workspace release', () => {
       spec: spec(),
     });
     const targetCalled = Promise.withResolvers<void>();
+    const destroyCalls: Array<{ generation: string; allocationId?: string }> = [];
     Object.assign(provider.adapter, {
       retainedWorkspace: {
         diskSizeGiB: 32,
@@ -1319,7 +1457,10 @@ describe('retained workspace release', () => {
           targetCalled.resolve();
           return new Promise<never>(() => {});
         },
-        destroy: vi.fn(async () => 'destroyed' as const),
+        destroy: async (disk: { generation: string; allocationId?: string }) => {
+          destroyCalls.push(disk);
+          return 'destroyed' as const;
+        },
       },
     });
     await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
@@ -1372,6 +1513,51 @@ describe('retained workspace release', () => {
     expect(settled).toBe('resolved');
     expect(state.kind).toBe('connected');
     expect(retained).toBeUndefined();
+
+    // The failed read left a durable retry marker; the retry records the disk
+    // with the allocation that owns it and stops the sandbox.
+    const retainedGeneration = '00000000-0000-4000-8000-000000000004';
+    provider.adapter.retainedWorkspace!.target = async () => ({
+      generation: retainedGeneration,
+      allocationId,
+      retained: true,
+    });
+    const pending = await runInDurableObject(stub, instance => {
+      const record = instance['owners'].teardown.deletionScheduleRetry();
+      if (record === undefined) throw new Error('expected deletion schedule retry');
+      instance['owners'].teardown.putDeletionScheduleRetry({
+        ...record,
+        retryAt: Date.now() - 1,
+      });
+      return record;
+    });
+    expect(pending).toMatchObject({ attempts: 1 });
+    await runInDurableObject(stub, async instance => {
+      await instance['platform'].reschedule(await instance['owners'].allocation.read());
+    });
+    await runDurableObjectAlarm(stub);
+    await waitFor(async () =>
+      expect((await runInDurableObject(stub, instance => instance.getAllocationState())).kind).toBe(
+        'stopped'
+      )
+    );
+    // The retry records the disk with the allocation that owns it, stops the
+    // sandbox and destroys only that disk. A due alarm may run on its own, so
+    // drive the deletion until the provider confirms it instead of reading the
+    // intermediate lifecycle record.
+    await waitFor(async () => {
+      if (destroyCalls.length === 0) await runDurableObjectAlarm(stub);
+      expect(destroyCalls).toContainEqual({ generation: retainedGeneration, allocationId });
+      expect(
+        await runInDurableObject(stub, instance => instance['owners'].teardown.retained())
+      ).toBeUndefined();
+      expect(
+        await runInDurableObject(stub, instance =>
+          instance['owners'].teardown.deletionScheduleRetry()
+        )
+      ).toBeUndefined();
+    });
+    expect(destroyCalls).toEqual([{ generation: retainedGeneration, allocationId }]);
   });
 
   it('bounds a hung retained-disk availability check and reports retryable pending recovery', async () => {

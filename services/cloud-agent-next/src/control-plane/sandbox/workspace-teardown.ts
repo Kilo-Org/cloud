@@ -22,6 +22,7 @@ import type { AgentSandboxProvider } from '../../types.js';
 import { getWorktreeWorkspacePath } from '../../workspace.js';
 import { worktreeLocationProvider } from '../../sandbox-v1-catalog.js';
 import { ALARM_FAILURE_BACKOFF_MS } from '../alarm-failure-backoff.js';
+import { classifySandboxId } from '../../sandbox-id.js';
 import type { AllocationState } from './allocation.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
@@ -80,6 +81,29 @@ const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
 const RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS = 5 * 60_000;
 /** Bounded retry of an immediate retained-disk deletion. */
 const RETAINED_WORKSPACE_DELETION_RETRY_MS = 15_000;
+/** Bounded retry when scheduling retained-disk teardown could not read the provider target. */
+const RETAINED_WORKSPACE_SCHEDULE_RETRY_BASE_MS = 15_000;
+const RETAINED_WORKSPACE_SCHEDULE_RETRY_MAX_MS = 5 * 60_000;
+const RETAINED_WORKSPACE_RELEASE_SCHEDULE_RETRY_KEY = 'retained_workspace_release_schedule_retry';
+const RETAINED_WORKSPACE_DELETION_SCHEDULE_RETRY_KEY = 'retained_workspace_deletion_schedule_retry';
+/** A durable retry deadline for a retained-disk teardown that could not be scheduled. */
+const retainedWorkspaceScheduleRetrySchema = z.object({
+  retryAt: z.number(),
+  attempts: z.number().int().positive(),
+});
+type RetainedWorkspaceScheduleRetry = z.infer<typeof retainedWorkspaceScheduleRetrySchema>;
+function retainedWorkspaceScheduleRetryDelay(attempts: number): number {
+  return Math.min(
+    RETAINED_WORKSPACE_SCHEDULE_RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1),
+    RETAINED_WORKSPACE_SCHEDULE_RETRY_MAX_MS
+  );
+}
+function retainedWorkspaceReleaseRetryDelay(attempts: number): number {
+  return Math.min(
+    RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1),
+    RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
+  );
+}
 /** The immediate deletion phase of the retained-disk lifecycle. */
 const retainedWorkspaceDeletionSchema = z.object({
   generation: z.string(),
@@ -201,15 +225,21 @@ type WorktreeDeletionResult = { deleted: true; sessionIds: string[] };
 export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
   const flights = new Map<string, Promise<WorktreeDeletionResult>>();
   const nextRetryAt = (): number => Date.now() + ALARM_FAILURE_BACKOFF_MS;
+  const clearScheduleRetries = (): void => {
+    kv.delete(RETAINED_WORKSPACE_RELEASE_SCHEDULE_RETRY_KEY);
+    kv.delete(RETAINED_WORKSPACE_DELETION_SCHEDULE_RETRY_KEY);
+  };
   const writeLifecycle = (lifecycle: RetainedWorkspaceLifecycle): void => {
     kv.put(RETAINED_WORKSPACE_LIFECYCLE_KEY, lifecycle);
     kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
     kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+    clearScheduleRetries();
   };
   const clearLifecycle = (): void => {
     kv.delete(RETAINED_WORKSPACE_LIFECYCLE_KEY);
     kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
     kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+    clearScheduleRetries();
   };
   const readRelease = (): RetainedWorkspaceRelease | undefined => {
     const lifecycle = readRetainedWorkspaceLifecycle(kv);
@@ -295,6 +325,28 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
       // Never clear a deletion phase that replaced a canceled release.
       if (readRetainedWorkspaceLifecycle(kv)?.phase !== 'release') return;
       clearLifecycle();
+    },
+    /** The durable retry marker for an unattended release that could not read its target. */
+    releaseScheduleRetry: (): RetainedWorkspaceScheduleRetry | undefined =>
+      retainedWorkspaceScheduleRetrySchema
+        .optional()
+        .parse(kv.get(RETAINED_WORKSPACE_RELEASE_SCHEDULE_RETRY_KEY)),
+    putReleaseScheduleRetry(retry: RetainedWorkspaceScheduleRetry): void {
+      kv.put(RETAINED_WORKSPACE_RELEASE_SCHEDULE_RETRY_KEY, retry);
+    },
+    forgetReleaseScheduleRetry(): void {
+      kv.delete(RETAINED_WORKSPACE_RELEASE_SCHEDULE_RETRY_KEY);
+    },
+    /** The durable retry marker for an immediate deletion that could not read its target. */
+    deletionScheduleRetry: (): RetainedWorkspaceScheduleRetry | undefined =>
+      retainedWorkspaceScheduleRetrySchema
+        .optional()
+        .parse(kv.get(RETAINED_WORKSPACE_DELETION_SCHEDULE_RETRY_KEY)),
+    putDeletionScheduleRetry(retry: RetainedWorkspaceScheduleRetry): void {
+      kv.put(RETAINED_WORKSPACE_DELETION_SCHEDULE_RETRY_KEY, retry);
+    },
+    forgetDeletionScheduleRetry(): void {
+      kv.delete(RETAINED_WORKSPACE_DELETION_SCHEDULE_RETRY_KEY);
     },
     /**
      * True once an interactive route attached to this workspace. It survives
@@ -1077,19 +1129,35 @@ export function canScheduleRetainedWorkspaceDeletion(
   );
 }
 
+/**
+ * True when the current state still names the allocation a caller prepared
+ * against. A live allocation keeps its identity across transient kind changes
+ * (`creating -> starting -> connected -> disconnected`); a confirmed stop is
+ * the explicit stopped/null state.
+ */
+export function sameRetainedAllocation(
+  expected: Pick<AllocationState, 'kind' | 'allocationId'>,
+  current: Pick<AllocationState, 'kind' | 'allocationId'>
+): boolean {
+  if (expected.allocationId === null) {
+    return current.allocationId === null && current.kind === 'stopped';
+  }
+  return current.allocationId === expected.allocationId;
+}
+
 /** Records a retained disk for immediate deletion, re-checking lifecycle ownership. */
 export function recordRetainedWorkspaceDeletion(
   owners: Pick<TeardownOwners, 'teardown'>,
-  state: AllocationState,
   disk: RetainedWorkspaceTarget
 ): boolean {
   if (owners.teardown.retained() !== undefined) return false;
   // A started release already owns the provider teardown; never replace it.
   if (owners.teardown.releaseStarted()) return false;
-  // Immediate deletion atomically replaces an unstarted release.
+  // Immediate deletion atomically replaces an unstarted release. The provider
+  // target's allocation is the disk's identity, not the cleared stopped state.
   owners.teardown.retain({
     generation: disk.generation,
-    allocationId: state.allocationId,
+    allocationId: disk.allocationId,
     retryAt: Date.now(),
   });
   return true;
@@ -1098,7 +1166,7 @@ export function recordRetainedWorkspaceDeletion(
 /** Records the retained provider disk for the alarm to destroy, unless one is already recorded. */
 export async function scheduleRetainedWorkspaceDeletion(
   owners: TeardownOwners,
-  state: AllocationState,
+  _state: AllocationState,
   timeoutMs: number = CONTROL_PLANE_TIMERS.sandbox.providerStopAttemptMs
 ): Promise<void> {
   if (!canScheduleRetainedWorkspaceDeletion(owners)) return;
@@ -1107,7 +1175,31 @@ export async function scheduleRetainedWorkspaceDeletion(
     timeoutMs
   );
   if (!disk) return;
-  recordRetainedWorkspaceDeletion(owners, state, disk);
+  recordRetainedWorkspaceDeletion(owners, disk);
+}
+
+/** Persists a durable retry for an immediate retained-disk deletion that could not be scheduled. */
+export async function markRetainedWorkspaceDeletionScheduleRetry(
+  platform: Platform,
+  owners: Pick<TeardownOwners, 'teardown'>,
+  attempts = 1
+): Promise<void> {
+  const retryAt = Date.now() + retainedWorkspaceScheduleRetryDelay(attempts);
+  try {
+    await platform.armBy(retryAt);
+  } catch (error) {
+    // The marker is still persisted; a later reschedule arms it from storage.
+    logControlDiagnostic(
+      'retained_workspace_deletion_schedule_failed',
+      {
+        sandboxId: platform.sandboxId,
+        errorName: error instanceof Error ? error.name : 'unknown',
+        phase: 'arm',
+      },
+      'warn'
+    );
+  }
+  owners.teardown.putDeletionScheduleRetry?.({ retryAt, attempts });
 }
 
 /** The release record's operations, as the release flows and their callers use them. */
@@ -1120,6 +1212,9 @@ export type RetainedWorkspaceReleaseState = Pick<
   | 'putRelease'
   | 'forgetRelease'
   | 'retained'
+  | 'releaseScheduleRetry'
+  | 'putReleaseScheduleRetry'
+  | 'forgetReleaseScheduleRetry'
   | 'resetMarker'
   | 'writeResetMarker'
   | 'forgetResetMarker'
@@ -1193,15 +1288,51 @@ export async function readRetainedWorkspaceReleaseTarget(
   return disk?.retained ? disk : undefined;
 }
 
+/** Persists a durable retry for a release that could not read its provider target. */
+export async function markRetainedWorkspaceReleaseScheduleRetry(
+  platform: Platform,
+  owners: Pick<RetainedWorkspaceReleaseOwners, 'teardown'>,
+  attempts = 1
+): Promise<void> {
+  const retryAt = Date.now() + retainedWorkspaceScheduleRetryDelay(attempts);
+  try {
+    await platform.armBy(retryAt);
+  } catch (error) {
+    // The marker is still persisted; a later reschedule arms it from storage.
+    logControlDiagnostic(
+      'retained_workspace_release_schedule_failed',
+      {
+        sandboxId: platform.sandboxId,
+        errorName: error instanceof Error ? error.name : 'unknown',
+        phase: 'arm',
+      },
+      'warn'
+    );
+  }
+  owners.teardown.putReleaseScheduleRetry?.({ retryAt, attempts });
+}
+
+/** The workspace disk identity that must stay unchanged while a target read runs. */
+function retainedWorkspaceDiskAllocationId(db: TeardownDatabase): string | null {
+  return readWorkspaceSnapshotAllocation(db)?.allocationId ?? null;
+}
+
 /** Writes a checked release record and its diagnostic, re-checking lifecycle and policy. */
 export async function commitRetainedWorkspaceRelease(
   platform: Platform,
   db: TeardownDatabase,
   owners: RetainedWorkspaceReleaseOwners,
   state: AllocationState,
-  disk: RetainedWorkspaceTarget
+  disk: RetainedWorkspaceTarget,
+  expectedDiskAllocationId?: string | null
 ): Promise<boolean> {
   if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, state))) return false;
+  if (
+    expectedDiskAllocationId !== undefined &&
+    retainedWorkspaceDiskAllocationId(db) !== expectedDiskAllocationId
+  ) {
+    return false;
+  }
   const now = Date.now();
   const grace = retainedWorkspaceGrace(platform.env(), owners.teardown.interactive());
   owners.teardown.putRelease({
@@ -1233,10 +1364,244 @@ export async function scheduleRetainedWorkspaceRelease(
   owners: RetainedWorkspaceReleaseOwners,
   state: AllocationState
 ): Promise<void> {
-  if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, state))) return;
-  const disk = await readRetainedWorkspaceReleaseTarget(platform, owners);
-  if (!disk) return;
-  await commitRetainedWorkspaceRelease(platform, db, owners, state, disk);
+  if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, state))) {
+    owners.teardown.forgetReleaseScheduleRetry?.();
+    return;
+  }
+  const diskAllocationId = retainedWorkspaceDiskAllocationId(db);
+  let disk: RetainedWorkspaceTarget | undefined;
+  try {
+    disk = await readRetainedWorkspaceReleaseTarget(platform, owners);
+  } catch (error) {
+    await markRetainedWorkspaceReleaseScheduleRetry(
+      platform,
+      owners,
+      (owners.teardown.releaseScheduleRetry?.()?.attempts ?? 0) + 1
+    );
+    throw error;
+  }
+  if (disk === undefined) {
+    owners.teardown.forgetReleaseScheduleRetry?.();
+    return;
+  }
+  const committed = await commitRetainedWorkspaceRelease(
+    platform,
+    db,
+    owners,
+    state,
+    disk,
+    diskAllocationId
+  );
+  if (!committed && (await retainedWorkspaceReleaseScheduleReady(db, owners, state))) {
+    await markRetainedWorkspaceReleaseScheduleRetry(
+      platform,
+      owners,
+      (owners.teardown.releaseScheduleRetry?.()?.attempts ?? 0) + 1
+    );
+    return;
+  }
+  owners.teardown.forgetReleaseScheduleRetry?.();
+}
+
+/**
+ * Retries scheduling an unattended release after a target read could not
+ * complete. The attempt is leased past the bounded provider read so a
+ * concurrent alarm pass cannot start a second read for the same retry.
+ */
+export async function retryRetainedWorkspaceReleaseSchedule(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners
+): Promise<void> {
+  const pending = owners.teardown.releaseScheduleRetry?.();
+  if (pending === undefined || pending.retryAt > Date.now()) return;
+  const timeoutMs = platform.timers().providerStopAttemptMs;
+  const claimed = await platform.enqueue(async () => {
+    const current = owners.teardown.releaseScheduleRetry?.();
+    if (current === undefined || current.retryAt !== pending.retryAt) return undefined;
+    if (current.retryAt > Date.now()) return undefined;
+    const state = await owners.allocation.read();
+    if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, state))) {
+      owners.teardown.forgetReleaseScheduleRetry?.();
+      return undefined;
+    }
+    owners.teardown.putReleaseScheduleRetry?.({
+      ...current,
+      retryAt: Date.now() + timeoutMs + retainedWorkspaceScheduleRetryDelay(current.attempts),
+    });
+    return {
+      attempts: current.attempts,
+      state,
+      diskAllocationId: retainedWorkspaceDiskAllocationId(db),
+    };
+  });
+  if (claimed === undefined) return;
+  let disk: RetainedWorkspaceTarget | undefined;
+  try {
+    disk = await readRetainedWorkspaceReleaseTarget(platform, owners);
+  } catch (error) {
+    await platform.enqueue(async () => {
+      await markRetainedWorkspaceReleaseScheduleRetry(platform, owners, claimed.attempts + 1);
+    });
+    throw error;
+  }
+  await platform.enqueue(async () => {
+    const current = await owners.allocation.read();
+    if (disk === undefined) {
+      owners.teardown.forgetReleaseScheduleRetry?.();
+      await platform.reschedule(current);
+      return;
+    }
+    const committed = sameRetainedAllocation(claimed.state, current)
+      ? await commitRetainedWorkspaceRelease(
+          platform,
+          db,
+          owners,
+          current,
+          disk,
+          claimed.diskAllocationId
+        )
+      : false;
+    if (!committed) {
+      if (await retainedWorkspaceReleaseScheduleReady(db, owners, current)) {
+        await markRetainedWorkspaceReleaseScheduleRetry(platform, owners, claimed.attempts + 1);
+      } else {
+        owners.teardown.forgetReleaseScheduleRetry?.();
+      }
+    }
+    await platform.reschedule(current);
+  });
+}
+
+/** Everything the immediate retained-disk cleanup prepared before reading the provider target. */
+export type RetainedWorkspaceDeletionCleanupPreparation = {
+  allocation: Pick<AllocationState, 'kind' | 'allocationId'>;
+  diskAllocationId: string | null;
+  readTarget: boolean;
+};
+
+/**
+ * Reads the provider target off-queue and records the immediate deletion for
+ * the stopped standalone sandbox. A failed target read persists a durable
+ * retry so the alarm retries the disk and artifact cleanup.
+ */
+export async function scheduleRetainedWorkspaceDeletionCleanup(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: TeardownDatabase,
+  owners: TeardownOwners,
+  prepared: RetainedWorkspaceDeletionCleanupPreparation,
+  attempts = 0
+): Promise<void> {
+  let disk: RetainedWorkspaceTarget | undefined;
+  let targetReadFailed = false;
+  if (prepared.readTarget) {
+    try {
+      // Read the provider target off the serial queue, bounded by the stop timer.
+      disk = await readRetainedWorkspaceTarget(platform, owners);
+    } catch (error) {
+      targetReadFailed = true;
+      logControlDiagnostic(
+        'retained_workspace_deletion_schedule_failed',
+        {
+          sandboxId: platform.sandboxId,
+          errorName: error instanceof Error ? error.name : 'unknown',
+        },
+        'warn'
+      );
+    }
+  }
+  await platform.enqueue(async () => {
+    // A route may have attached while the provider target read ran; leave it live.
+    if ((await listRoutes(db)).length !== 0) {
+      owners.teardown.forgetDeletionScheduleRetry?.();
+      return;
+    }
+    const current = await owners.allocation.read();
+    const diskRecordUnchanged = retainedWorkspaceDiskAllocationId(db) === prepared.diskAllocationId;
+    const allocationMatches =
+      sameRetainedAllocation(prepared.allocation, current) ||
+      // The allocation that owned the disk stopped while the target was read.
+      // A stopped/null state alone cannot name a new allocation; the disk
+      // record above keeps a completed replacement cycle out.
+      (diskRecordUnchanged && current.kind === 'stopped' && current.allocationId === null);
+    if (!allocationMatches || !diskRecordUnchanged) {
+      // A new allocation started while the provider read ran; do not stop it
+      // or queue its disk for deletion.
+      owners.teardown.forgetDeletionScheduleRetry?.();
+      await platform.reschedule(current);
+      return;
+    }
+    if (targetReadFailed) {
+      if (canScheduleRetainedWorkspaceDeletion(owners)) {
+        // Never stop the sandbox without recording the retained disk when one
+        // may exist; keep the durable retry so the alarm retries the cleanup.
+        await markRetainedWorkspaceDeletionScheduleRetry(platform, owners, attempts + 1);
+        await platform.reschedule(current);
+        return;
+      }
+      owners.teardown.forgetDeletionScheduleRetry?.();
+    }
+    const diskMatchesAllocation =
+      disk !== undefined &&
+      (prepared.allocation.allocationId !== null
+        ? disk.allocationId === prepared.allocation.allocationId
+        : disk.retained);
+    if (disk !== undefined && diskMatchesAllocation) {
+      recordRetainedWorkspaceDeletion(owners, disk);
+    }
+    owners.teardown.forgetDeletionScheduleRetry?.();
+    await platform.dispatch({
+      type: 'stop-requested',
+      at: Date.now(),
+      reason: 'sandbox_stopped',
+    });
+    await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
+  });
+}
+
+async function retryRetainedWorkspaceDeletionSchedule(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: TeardownDatabase,
+  owners: TeardownOwners,
+  pending: RetainedWorkspaceScheduleRetry
+): Promise<void> {
+  const sandboxClass = classifySandboxId(platform.sandboxId);
+  if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;
+  const timeoutMs = platform.timers().providerStopAttemptMs;
+  const claimed = await platform.enqueue(async () => {
+    const current = owners.teardown.deletionScheduleRetry?.();
+    if (current === undefined || current.retryAt !== pending.retryAt) return undefined;
+    if (current.retryAt > Date.now()) return undefined;
+    // A route means the sandbox is in use again; abandon the cleanup retry.
+    if ((await listRoutes(db)).length !== 0) {
+      owners.teardown.forgetDeletionScheduleRetry?.();
+      return undefined;
+    }
+    owners.teardown.putDeletionScheduleRetry?.({
+      ...current,
+      retryAt: Date.now() + timeoutMs + retainedWorkspaceScheduleRetryDelay(current.attempts),
+    });
+    const allocation = await owners.allocation.read();
+    return {
+      attempts: current.attempts,
+      prepared: {
+        allocation: { kind: allocation.kind, allocationId: allocation.allocationId },
+        diskAllocationId: retainedWorkspaceDiskAllocationId(db),
+        readTarget: canScheduleRetainedWorkspaceDeletion(owners),
+      },
+    };
+  });
+  if (claimed === undefined) return;
+  await scheduleRetainedWorkspaceDeletionCleanup(
+    platform,
+    storage,
+    db,
+    owners,
+    claimed.prepared,
+    claimed.attempts
+  );
 }
 
 /**
@@ -1278,6 +1643,7 @@ export async function reconcileRetainedWorkspaceRelease(
   if (!release || release.retryAt > Date.now()) return;
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
+  const timeoutMs = platform.timers().providerStopAttemptMs;
   const cancel = (current: RetainedWorkspaceRelease, reason: string) => {
     owners.teardown.forgetRelease();
     logControlDiagnostic('retained_workspace_release_cancelled', {
@@ -1295,17 +1661,13 @@ export async function reconcileRetainedWorkspaceRelease(
     // A concurrent pass may have claimed this attempt after the outer read.
     if (current.retryAt > Date.now()) return { kind: 'not_due' as const };
     const attempts = (current.attempts ?? 0) + 1;
-    // Persist the backoff before any provider read. A throw then leaves a
-    // future retryAt, so the alarm never re-arms at the past deadline.
+    // Persist the backoff before any provider read. The deadline also covers
+    // the bounded provider call, so an alarm at retryAt cannot overlap a still
+    // in-flight attempt or retry without backoff after a timeout.
     const paced = {
       ...current,
       attempts,
-      retryAt:
-        Date.now() +
-        Math.min(
-          RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** (attempts - 1),
-          RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
-        ),
+      retryAt: Date.now() + timeoutMs + retainedWorkspaceReleaseRetryDelay(attempts),
     };
     if (current.startedAt !== undefined) {
       // A started release does not re-read the target: the provider's teardown
@@ -1337,7 +1699,7 @@ export async function reconcileRetainedWorkspaceRelease(
     // leaves the persisted retry deadline intact for the next alarm.
     const disk = await withTimeout(
       provider.target(),
-      platform.timers().providerStopAttemptMs,
+      timeoutMs,
       'Retained workspace target read timed out'
     );
     const reason = !disk?.retained
@@ -1363,7 +1725,13 @@ export async function reconcileRetainedWorkspaceRelease(
         cancel(current, blocker);
         return { kind: 'cancelled' as const };
       }
-      const started = { ...current, startedAt: Date.now() };
+      const now = Date.now();
+      const started = {
+        ...current,
+        startedAt: now,
+        // Refresh the deadline from the start of the bounded destroy call.
+        retryAt: now + timeoutMs + retainedWorkspaceReleaseRetryDelay(current.attempts ?? 1),
+      };
       owners.teardown.putRelease(started);
       return { kind: 'claimed' as const, claimed: started };
     });
@@ -1376,7 +1744,7 @@ export async function reconcileRetainedWorkspaceRelease(
         generation: claimed.generation,
         allocationId: claimed.allocationId,
       }),
-      platform.timers().providerStopAttemptMs,
+      timeoutMs,
       'Retained workspace release timed out'
     );
     if (destroyed !== 'retryable') {
@@ -1450,25 +1818,31 @@ async function reconcileRetainedWorkspaceDeletion(
   if (!deletion || deletion.retryAt > Date.now()) return;
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
+  const timeoutMs = platform.timers().providerStopAttemptMs;
   const claimed = await platform.enqueue(async () => {
     const current = owners.teardown.retained();
     // The record must still be the one read outside: a concurrent pass may have
     // claimed this attempt, or an unstarted replacement may own the disk.
     if (!isSameRetainedWorkspaceDeletion(current, deletion)) return undefined;
     if (current.retryAt > Date.now()) return undefined;
-    // Persist the next retry deadline before the off-queue provider call, so a
-    // throw leaves a future deadline and another pass cannot claim it again.
+    // Persist the next retry deadline before the off-queue provider call. The
+    // deadline also covers the bounded call so a timed-out attempt cannot run
+    // concurrently with, or without backoff ahead of, the next alarm.
     const next = {
       ...current,
-      retryAt: Date.now() + RETAINED_WORKSPACE_DELETION_RETRY_MS,
+      retryAt: Date.now() + timeoutMs + RETAINED_WORKSPACE_DELETION_RETRY_MS,
     };
     owners.teardown.retain(next);
     return next;
   });
   if (claimed === undefined) return;
   const destroyed = await withTimeout(
-    provider.destroy({ generation: claimed.generation }),
-    platform.timers().providerStopAttemptMs,
+    provider.destroy(
+      claimed.allocationId === null
+        ? { generation: claimed.generation }
+        : { generation: claimed.generation, allocationId: claimed.allocationId }
+    ),
+    timeoutMs,
     'Retained workspace deletion timed out'
   );
   if (destroyed === 'retryable') return;
@@ -1511,12 +1885,38 @@ export async function resumeWorkspaceTeardown(
         .finally(() => platform.enqueue(async () => platform.reschedule()))
     );
   }
+  const deletionScheduleRetry = owners.teardown.deletionScheduleRetry?.();
+  if (deletionScheduleRetry !== undefined && deletionScheduleRetry.retryAt <= now) {
+    platform.waitUntil(
+      retryRetainedWorkspaceDeletionSchedule(platform, storage, db, owners, deletionScheduleRetry)
+        .catch(error => {
+          logControlDiagnostic('retained_workspace_deletion_schedule_failed', {
+            sandboxId: platform.sandboxId,
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+        })
+        .finally(() => platform.enqueue(async () => platform.reschedule()))
+    );
+  }
   const release = owners.teardown.release();
   if (release !== undefined && release.retryAt <= now) {
     platform.waitUntil(
       reconcileRetainedWorkspaceRelease(platform, db, owners)
         .catch(error => {
           logControlDiagnostic('retained_workspace_release_failed', {
+            sandboxId: platform.sandboxId,
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+        })
+        .finally(() => platform.enqueue(async () => platform.reschedule()))
+    );
+  }
+  const releaseScheduleRetry = owners.teardown.releaseScheduleRetry?.();
+  if (releaseScheduleRetry !== undefined && releaseScheduleRetry.retryAt <= now) {
+    platform.waitUntil(
+      retryRetainedWorkspaceReleaseSchedule(platform, db, owners)
+        .catch(error => {
+          logControlDiagnostic('retained_workspace_release_schedule_failed', {
             sandboxId: platform.sandboxId,
             error: error instanceof Error ? error.name : 'unknown',
           });

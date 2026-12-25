@@ -22,7 +22,7 @@ import { renderIntegrationDetail } from './integration-detail-registry';
 import type { IntegrationDetailSearchParams } from './integration-detail-registry';
 
 export type { IntegrationDetailSearchParams };
-export { PrefetchedBitbucketIntegrationDetails } from './integration-detail-registry';
+export { PrefetchedBitbucketIntegrationDetails } from './PrefetchedBitbucketIntegrationDetails';
 
 type DetailRenderProps = {
   organizationId?: string;

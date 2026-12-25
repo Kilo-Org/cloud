@@ -4,6 +4,7 @@ import { describe, expect, jest, test } from '@jest/globals';
 import type * as LayoutModule from './layout';
 import React, { createElement, Fragment, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 
 jest.mock('./components/shell-providers', () => ({
   ShellProviders: ({ children }: { children: ReactNode }) =>
@@ -17,6 +18,33 @@ Object.assign(globalThis, { React });
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the layout is required after the provider mock is registered.
 const AppShellLayout = jest.requireActual<typeof LayoutModule>('./layout').default;
+
+const mockGitHubIntegrationDetails = jest.fn(() => null);
+const mockGitLabIntegrationDetails = jest.fn(() => null);
+const mockSlackIntegrationDetails = jest.fn(() => null);
+const mockDiscordIntegrationDetails = jest.fn(() => null);
+const mockLinearIntegrationDetails = jest.fn(() => null);
+
+jest.mock('next/navigation', () => ({
+  notFound: () => {
+    throw new Error('NEXT_NOT_FOUND');
+  },
+}));
+jest.mock('@/components/integrations/GitHubIntegrationDetails', () => ({
+  GitHubIntegrationDetails: mockGitHubIntegrationDetails,
+}));
+jest.mock('@/components/integrations/GitLabIntegrationDetails', () => ({
+  GitLabIntegrationDetails: mockGitLabIntegrationDetails,
+}));
+jest.mock('@/components/integrations/SlackIntegrationDetails', () => ({
+  SlackIntegrationDetails: mockSlackIntegrationDetails,
+}));
+jest.mock('@/components/integrations/DiscordIntegrationDetails', () => ({
+  DiscordIntegrationDetails: mockDiscordIntegrationDetails,
+}));
+jest.mock('@/components/integrations/LinearIntegrationDetails', () => ({
+  LinearIntegrationDetails: mockLinearIntegrationDetails,
+}));
 
 const SHELL_ROOT = join(__dirname, '..', 'app-shell');
 const WEB_SRC = join(__dirname, '..', '..', '..');
@@ -202,17 +230,6 @@ describe('app shell reused components', () => {
     expect(detail).toContain("surface: 'app-shell'");
     expect(detail).toContain('selfPath');
 
-    // Both surfaces render through the shared registry, which owns the shell
-    // scoping props for the reused provider detail components.
-    const registry = readFileSync(
-      join(WEB_SRC, 'components/integrations/integration-detail-registry.tsx'),
-      'utf8'
-    );
-    expect(registry).toContain('connectPath=');
-    expect(registry).toContain('appReturnPath=');
-    expect(registry).toContain('installStartPath=');
-    expect(registry).toContain('shell');
-
     const cards = readFileSync(join(SHELL_COMPONENTS_ROOT, 'organization-cards.tsx'), 'utf8');
     expect(cards).toContain('<SSOSignupCard');
     expect(cards).toContain('shell');
@@ -223,5 +240,79 @@ describe('app shell reused components', () => {
     );
     expect(connectedAccounts).toContain('callbackPath=');
     expect(connectedAccounts).toContain('shell');
+  });
+
+  test.each([
+    {
+      platform: PLATFORM.GITHUB,
+      component: mockGitHubIntegrationDetails,
+      props: {
+        organizationId: 'org-1',
+        fromApp: true,
+        success: false,
+        appReturnPath: '/app-shell/integrations/github',
+        installStartPath: '/app-shell/github-app/start',
+      },
+    },
+    {
+      platform: PLATFORM.GITLAB,
+      component: mockGitLabIntegrationDetails,
+      props: {
+        organizationId: 'org-1',
+        success: true,
+        error: 'failed',
+        connectPath: '/app-shell/connect/gitlab',
+        shell: true,
+        canManage: true,
+      },
+    },
+    {
+      platform: PLATFORM.SLACK,
+      component: mockSlackIntegrationDetails,
+      props: {
+        organizationId: 'org-1',
+        success: true,
+        error: 'failed',
+        connectPath: '/app-shell/connect/slack?organizationId=org-1',
+        canManage: false,
+      },
+    },
+    {
+      platform: PLATFORM.DISCORD,
+      component: mockDiscordIntegrationDetails,
+      props: {
+        organizationId: 'org-1',
+        success: true,
+        error: 'failed',
+      },
+    },
+    {
+      platform: PLATFORM.LINEAR,
+      component: mockLinearIntegrationDetails,
+      props: {
+        organizationId: 'org-1',
+        success: true,
+        error: 'failed',
+        connectPath: '/app-shell/connect/linear?organizationId=org-1',
+        canManage: false,
+      },
+    },
+  ])('$platform receives its shell scoping props', async ({ platform, component, props }) => {
+    const { renderIntegrationDetail } =
+      await import('@/components/integrations/integration-detail-registry');
+    const node = await renderIntegrationDetail({
+      surface: 'app-shell',
+      platform,
+      organizationId: 'org-1',
+      role: 'billing_manager',
+      success: true,
+      error: 'failed',
+      selfPath: '/app-shell/integrations/github',
+    });
+
+    expect(React.isValidElement(node)).toBe(true);
+    const element = node as React.ReactElement<Record<string, unknown>>;
+    expect(element.type).toBe(component);
+    expect(element.props).toEqual(props);
   });
 });

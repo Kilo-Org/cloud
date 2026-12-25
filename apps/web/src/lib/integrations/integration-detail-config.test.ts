@@ -27,6 +27,9 @@ describe('integration detail config', () => {
   });
 
   it('assigns each platform its canonical management scope', () => {
+    expect([...ORGANIZATION_MANAGED, ...BILLING_MANAGED].sort()).toEqual(
+      [...integrationDetailPlatforms].sort()
+    );
     for (const platform of ORGANIZATION_MANAGED) {
       expect(integrationDetailConfig[platform].management).toBe('organization');
     }

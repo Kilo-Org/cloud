@@ -901,7 +901,11 @@ describe('batched access token supply', () => {
 
     expect(tokens).toHaveLength(EXTENSION_UTS_SCOPE_LIST.length);
     expect(EXTENSION_UTS_SCOPE_LIST.length).toBeGreaterThan(8);
-    expect(requests.map(scopes => scopes.length)).toStrictEqual([8, 1]);
+    expect(requests.map(scopes => scopes.length)).toStrictEqual(
+      Array.from({ length: Math.ceil(EXTENSION_UTS_SCOPE_LIST.length / 8) }, (_, index) =>
+        Math.min(8, EXTENSION_UTS_SCOPE_LIST.length - index * 8)
+      )
+    );
     expect(requests.flat().toSorted()).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST].toSorted());
   });
 

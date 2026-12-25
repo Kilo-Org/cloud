@@ -368,7 +368,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('the personal history page hydrates under its own scope and the organization page reads passively', () => {
+  test('the personal and organization history pages hydrate under their own scopes', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
     ).toEqual({
@@ -381,9 +381,25 @@ describe('kiloApiUtsProcedurePolicy', () => {
         calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
       )
     ).toEqual({
-      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      allowedClients: ['kilo-extension', 'kilo-mobile', 'kilo-cli'],
+      scope: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
       requiresSession: true,
+    });
+  });
+
+  test('an organization history page binds a signed organization', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage'),
+        null,
+        organizationId
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
+      requiresSession: true,
+      organizationId,
     });
   });
 

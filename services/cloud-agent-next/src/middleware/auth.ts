@@ -95,7 +95,7 @@ const cloudAgentOperationRoutes = {
 
 /**
  * The Web receivers forward the caller's `kilo-api` grant, not a Worker token. These are the only
- * two `kilo-api` scopes the Worker admits, and only on the Cloud Agent procedures they name; every
+ * `kilo-api` scopes the Worker admits, and only on the Cloud Agent procedures they name; every
  * other route stays on the `cloud-agent-next` gate.
  */
 const kiloApiOperationRoutes = {
@@ -111,6 +111,12 @@ const kiloApiOperationRoutes = {
   'sessions.history.hydrate': operationRoute(
     'kilo-api:cloud-agent.session-history.hydrate',
     'forbidden'
+  ),
+  // Organization-bound history hydration stays separate from passive reads and personal
+  // hydration; the route takes the token's organization and the request organization together.
+  'sessions.history.hydrate.org': operationRoute(
+    'kilo-api:cloud-agent.org-session-history.hydrate',
+    'required'
   ),
 } as const satisfies Record<string, UtsUserRoute>;
 
@@ -181,6 +187,13 @@ const personalSessionHistoryHydrate = {
   scope: 'cloud-agent-next:session-history.hydrate',
   requiresSession: true,
   org: 'forbidden',
+} as const;
+
+/** Effectful organization history hydration: the credential, request and session agree on org. */
+const organizationSessionHistoryHydrate = {
+  scope: 'cloud-agent-next:org-session-history.hydrate',
+  requiresSession: true,
+  org: 'required',
 } as const;
 
 const soleWorktreeDelete = {
@@ -285,6 +298,7 @@ const cloudAgentGate = createUtsUserGate({
     'getMessageResult.org': orgMessageResultRead,
     getSandboxSelectionOptions: allocationOffersRead,
     getSessionMessagesPage: personalSessionHistoryHydrate,
+    'getSessionMessagesPage.org': organizationSessionHistoryHydrate,
     deleteWorktree: soleWorktreeDelete,
     'worktreeChatCreate.personal': worktreeChatCreateRoutes.personal,
     'worktreeChatCreate.organization': worktreeChatCreateRoutes.organization,
@@ -313,6 +327,7 @@ const readerMetadataGate = createUtsUserGate({
     getSandboxSelectionOptions: allocationOffersRead,
     personalMessageResult: personalMessageResultRead,
     getSessionMessagesPage: personalSessionHistoryHydrate,
+    'getSessionMessagesPage.org': organizationSessionHistoryHydrate,
     worktreeChatCreatePersonal: worktreeChatCreateRoutes.personal,
     worktreeChatCreateOrganization: worktreeChatCreateRoutes.organization,
     ...personalRuntimeControlRoutes,
@@ -750,7 +765,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
           : undefined;
       const messageResultRead = messageResultPath && messageResultTokenOrg !== undefined;
       const personalMessageResultRead = messageResultPath && messageResultTokenOrg === undefined;
-      const personalHistoryHydrate = pathname === '/trpc/getSessionMessagesPage';
+      const historyHydratePath = pathname === '/trpc/getSessionMessagesPage';
+      const historyHydrateTokenOrg =
+        family === 'uts' && token !== null && historyHydratePath
+          ? readRoutingClaims(token)?.claims?.org
+          : undefined;
+      const organizationHistoryHydrateRead =
+        historyHydratePath && historyHydrateTokenOrg !== undefined;
+      const personalHistoryHydrate = historyHydratePath && historyHydrateTokenOrg === undefined;
       // Each personal route decides under its own scope only.
       const personalRoute = personalMessageResultRead
         ? 'getMessageResult'
@@ -800,7 +822,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiWriteOperation ||
           kiloApiReadOperation ||
           kiloApiPrepareOperation ||
-          kiloApiHistoryHydrateOperation)
+          kiloApiHistoryHydrateOperation ||
+          historyHydratePath)
           ? (botRoute ?? readRoutingClaims(token))
           : undefined;
       const claims = routing?.claims;
@@ -838,19 +861,43 @@ export const authMiddleware = createMiddleware<HonoContext>(
           );
         }
       }
-      // Hydration is its own personal-only authority: it never joins the read/write selector and
-      // never derives an organization-bound route. Any organization on the credential or request
-      // is refused outright.
-      const kiloApiHistoryHydrateRoute = kiloApiOperation === 'sessions.history.hydrate';
-      if (kiloApiHistoryHydrateRoute && (signedOrg !== undefined || requestOrg !== undefined)) {
+      // Hydration is its own authority: personal hydration stays personal-only, while a token
+      // carrying an organization takes the organization-bound hydration route. Neither joins the
+      // read/write selector.
+      const kiloApiHistoryHydrateRoute:
+        | 'sessions.history.hydrate'
+        | 'sessions.history.hydrate.org'
+        | null =
+        kiloApiOperation === 'sessions.history.hydrate'
+          ? signedOrg === undefined
+            ? 'sessions.history.hydrate'
+            : 'sessions.history.hydrate.org'
+          : null;
+      if (
+        kiloApiHistoryHydrateRoute === 'sessions.history.hydrate' &&
+        (signedOrg !== undefined || requestOrg !== undefined)
+      ) {
         return buildTrpcErrorResponse(403, 'Session access denied', procedureName ?? undefined);
       }
+      if (
+        kiloApiHistoryHydrateRoute === 'sessions.history.hydrate.org' &&
+        requestOrg !== undefined &&
+        requestOrg !== signedOrg
+      ) {
+        return buildTrpcErrorResponse(
+          403,
+          'Organization does not match the credential',
+          procedureName ?? undefined
+        );
+      }
       const kiloApiRoute = kiloApiHistoryHydrateRoute
-        ? 'sessions.history.hydrate'
+        ? kiloApiHistoryHydrateRoute
         : kiloApiBaseRoute === null
           ? null
           : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
-      const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
+      const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org')
+        ? (requestOrg ?? signedOrg)
+        : undefined;
       if (
         kiloApiRoute !== null ||
         personalDelete !== null ||
@@ -861,6 +908,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             previewOptionsReadRoute ||
             offersRead ||
             messageResultRead ||
+            organizationHistoryHydrateRead ||
             personalRoute !== null ||
             environmentBuildRead !== undefined))
       ) {
@@ -882,17 +930,19 @@ export const authMiddleware = createMiddleware<HonoContext>(
                 ? 'deleteWorktree'
                 : messageResultRead
                   ? 'getMessageResult.org'
-                  : personalRoute !== null
-                    ? personalRoute
-                    : offersRead
-                      ? 'getSandboxSelectionOptions'
-                      : readRoute !== null
-                        ? readRoute.route
-                        : previewOptionsReadRoute
-                          ? 'getPreviewOptions'
-                          : environmentBuildRead !== undefined
-                            ? environmentBuildRead
-                            : 'getPendingInteractions';
+                  : organizationHistoryHydrateRead
+                    ? 'getSessionMessagesPage.org'
+                    : personalRoute !== null
+                      ? personalRoute
+                      : offersRead
+                        ? 'getSandboxSelectionOptions'
+                        : readRoute !== null
+                          ? readRoute.route
+                          : previewOptionsReadRoute
+                            ? 'getPreviewOptions'
+                            : environmentBuildRead !== undefined
+                              ? environmentBuildRead
+                              : 'getPendingInteractions';
         legacyRoute = utsRoute;
         const decision =
           personalDelete !== null
@@ -905,38 +955,51 @@ export const authMiddleware = createMiddleware<HonoContext>(
                 ? await cloudAgentGate.decide(token, env, 'deleteWorktree', waitUntil)
                 : messageResultRead
                   ? await cloudAgentGate.decide(token, env, 'getMessageResult.org', waitUntil)
-                  : personalRoute !== null
-                    ? await cloudAgentGate.decide(token, env, personalRoute, waitUntil)
-                    : offersRead
-                      ? await cloudAgentGate.decide(
-                          token,
-                          env,
-                          'getSandboxSelectionOptions',
-                          waitUntil
-                        )
-                      : readRoute !== null
+                  : organizationHistoryHydrateRead
+                    ? await cloudAgentGate.decide(
+                        token,
+                        env,
+                        'getSessionMessagesPage.org',
+                        waitUntil,
+                        requestOrg ?? undefined
+                      )
+                    : personalRoute !== null
+                      ? await cloudAgentGate.decide(token, env, personalRoute, waitUntil)
+                      : offersRead
                         ? await cloudAgentGate.decide(
                             token,
                             env,
-                            readRoute.route,
-                            waitUntil,
-                            readRoute.requestOrg
+                            'getSandboxSelectionOptions',
+                            waitUntil
                           )
-                        : previewOptionsReadRoute
-                          ? await cloudAgentGate.decide(token, env, 'getPreviewOptions', waitUntil)
-                          : environmentBuildRead !== undefined
+                        : readRoute !== null
+                          ? await cloudAgentGate.decide(
+                              token,
+                              env,
+                              readRoute.route,
+                              waitUntil,
+                              readRoute.requestOrg
+                            )
+                          : previewOptionsReadRoute
                             ? await cloudAgentGate.decide(
                                 token,
                                 env,
-                                environmentBuildRead,
+                                'getPreviewOptions',
                                 waitUntil
                               )
-                            : await cloudAgentGate.decide(
-                                token,
-                                env,
-                                'getPendingInteractions',
-                                waitUntil
-                              );
+                            : environmentBuildRead !== undefined
+                              ? await cloudAgentGate.decide(
+                                  token,
+                                  env,
+                                  environmentBuildRead,
+                                  waitUntil
+                                )
+                              : await cloudAgentGate.decide(
+                                  token,
+                                  env,
+                                  'getPendingInteractions',
+                                  waitUntil
+                                );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

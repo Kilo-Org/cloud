@@ -1758,21 +1758,22 @@ describe('an organization-bound token from the browser session', () => {
     expect(await scopedMint('admin')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
   });
 
-  it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(
-    'issues %s to a target member only',
-    async scope => {
-      const { accountId, sessionId, handle } = await webSession();
-      const orgId = await joinOrg(accountId, 'member');
-      expect(await mint(handle, scope, orgId)).toMatchObject({
-        outcome: 'issued',
-        sessionId,
-        orgId,
-        orgRole: 'member',
-        scopes: [scope],
-      });
-      expect((await mint(handle, scope, randomUUID())).outcome).toBe('org_denied');
-    }
-  );
+  it.each([
+    'cloud-agent-next:allocation-offers.read',
+    'cloud-agent-next:org-message-result.read',
+    'cloud-agent-next:org-session-history.hydrate',
+  ])('issues %s to a target member only', async scope => {
+    const { accountId, sessionId, handle } = await webSession();
+    const orgId = await joinOrg(accountId, 'member');
+    expect(await mint(handle, scope, orgId)).toMatchObject({
+      outcome: 'issued',
+      sessionId,
+      orgId,
+      orgRole: 'member',
+      scopes: [scope],
+    });
+    expect((await mint(handle, scope, randomUUID())).outcome).toBe('org_denied');
+  });
 
   it('refuses a non-member, and a member of another account, and writes no audit row', async () => {
     const { accountId, handle } = await webSession();

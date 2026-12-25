@@ -7,6 +7,7 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import type * as TrpcInitModule from '@kilocode/web-shared/lib/trpc/init';
 import type { createWorktreeChat as CreateWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import type * as CloudAgentClientModule from '@/lib/cloud-agent-next/cloud-agent-client';
+import type * as ScopedBrowserReadModule from '@/lib/cloud-agent-next/scoped-browser-read';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as MinimumVersionModule from '@kilocode/web-shared/lib/trpc/min-version';
 import type * as OrganizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
@@ -285,12 +286,21 @@ const mockCreateControlTokenForRequest = jest.fn<
 
 const mockLoadSandboxCapabilities =
   jest.fn<(...args: unknown[]) => Promise<SandboxSelectionCapabilities>>();
+const mockQueryScopedOrganizationSessionMessagesPage =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: mockCreateControlTokenForRequest,
 }));
 jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
   loadSandboxCapabilities: (...args: unknown[]) => mockLoadSandboxCapabilities(...args),
+}));
+jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
+  ...jest.requireActual<typeof ScopedBrowserReadModule>(
+    '@/lib/cloud-agent-next/scoped-browser-read'
+  ),
+  queryScopedOrganizationSessionMessagesPage: (...args: unknown[]) =>
+    mockQueryScopedOrganizationSessionMessagesPage(...args),
 }));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
@@ -688,9 +698,10 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
       .mockReset()
       .mockResolvedValue({ kiloSessionId: page.info.id });
     mockGetSessionMessagesPage.mockReset().mockResolvedValue(page);
+    mockQueryScopedOrganizationSessionMessagesPage.mockReset().mockResolvedValue(page);
   });
 
-  it('requires organization membership and ownership then forwards only the Worker page input', async () => {
+  it('requires organization membership and ownership then forwards the page input with the request organization', async () => {
     await expect(createCaller({ user }).getSessionMessagesPage(input)).resolves.toEqual(page);
     expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ user }),
@@ -704,11 +715,45 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
     );
     expect(mockGetSessionMessagesPage).toHaveBeenCalledWith(
       { sessionId, cursor: 'older', limit: 25 },
-      undefined
+      ORGANIZATION_ID
     );
     expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('cloud-agent-token');
+    expect(mockQueryScopedOrganizationSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockRequireActiveSubscription).not.toHaveBeenCalled();
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
+  });
+
+  it('reads a scoped browser session under its organization hydration grant and request organization', async () => {
+    const ctx = {
+      user,
+      headersList: new Headers(),
+      scopedUtsBrowserSession: true as const,
+    };
+    await expect(createCaller(ctx).getSessionMessagesPage(input)).resolves.toEqual(page);
+    expect(mockQueryScopedOrganizationSessionMessagesPage).toHaveBeenCalledWith(
+      expect.objectContaining({ user, scopedUtsBrowserSession: true }),
+      { sessionId, cursor: 'older', limit: 25 },
+      ORGANIZATION_ID,
+      expect.any(Function),
+      expect.any(AbortSignal)
+    );
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to a control token when the scoped organization read is refused', async () => {
+    mockQueryScopedOrganizationSessionMessagesPage.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' })
+    );
+    await expect(
+      createCaller({
+        user,
+        headersList: new Headers(),
+        scopedUtsBrowserSession: true,
+      }).getSessionMessagesPage(input)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
   });
 
   it('denies a removed member before checking ownership or calling the DO', async () => {
@@ -737,7 +782,7 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
         cursor: input.cursor,
         limit: input.limit,
       },
-      undefined
+      ORGANIZATION_ID
     );
   });
 

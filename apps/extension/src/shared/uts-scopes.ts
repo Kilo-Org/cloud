@@ -13,6 +13,7 @@ import {
  */
 export const EXTENSION_UTS_SCOPES = {
   cloudAgentHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+  cloudAgentOrgHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
   cloudAgentRead: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   cloudAgentWrite: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   exaSearch: KILO_API_UTS_SCOPES.exaSearch,
@@ -26,7 +27,7 @@ export const EXTENSION_UTS_SCOPES = {
 export type ExtensionUtsScope = (typeof EXTENSION_UTS_SCOPES)[keyof typeof EXTENSION_UTS_SCOPES];
 
 /**
- * The exact pair of scopes one selected organization's grant carries. An org-bound authorization
+ * The exact scopes one selected organization's grant carries. An org-bound authorization
  * asks for these and only these, so the token names one organization and cannot act personally.
  */
 export const EXTENSION_ORG_AGENT_SCOPES = KILO_EXTENSION_ORG_AGENT_SCOPES;

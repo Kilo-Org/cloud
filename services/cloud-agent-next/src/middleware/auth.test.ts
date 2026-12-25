@@ -887,6 +887,38 @@ describe('UTS session-reader admission', () => {
     });
   });
 
+  it('dispatches organization history hydration by the token tenant', async () => {
+    const path = '/trpc/getSessionMessagesPage';
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:org-session-history.hydrate',
+      org: organization,
+    });
+    const allowed = await request(orgToken, { path });
+    expect(await allowed.response.json()).toEqual({
+      scoped: claims.sub,
+      organization,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    // A personal scope never reaches the organization route, nor the reverse.
+    const wrongPersonal = await mint({
+      scope: 'cloud-agent-next:session-history.hydrate',
+      org: organization,
+    });
+    expect((await request(wrongPersonal, { path })).response.status).toBe(403);
+    const wrongOrg = await mint({ scope: 'cloud-agent-next:org-session-history.hydrate' });
+    expect((await request(wrongOrg, { path })).response.status).toBe(403);
+    // A request organization different from the credential organization is refused.
+    const headers = { 'x-kilocode-organizationid': '33333333-3333-4333-8333-333333333333' };
+    expect((await request(orgToken, { path, headers })).response.status).toBe(403);
+    expect((await request(orgToken, { path, method: 'POST' })).response.status).toBe(401);
+    expect((await request(orgToken, { path: `${path},getSession?batch=1` })).response.status).toBe(
+      401
+    );
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it('admits only an exact preview-options GET with its own personal scope', async () => {
     const path = '/trpc/getPreviewOptions';
     const token = await mint({ scope: 'cloud-agent-next:preview-options.read' });
@@ -969,6 +1001,7 @@ describe('UTS session-reader admission', () => {
         'cloud-agent-next:allocation-offers.read',
         'cloud-agent-next:message-result.read',
         'cloud-agent-next:session-history.hydrate',
+        'cloud-agent-next:org-session-history.hydrate',
         WORKTREE_CHAT_SCOPE,
         'cloud-agent-next:sessions.interrupt',
         'cloud-agent-next:queue.cancel',
@@ -1454,6 +1487,37 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       org: '22222222-2222-4222-8222-222222222222',
     });
     expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(403);
+  });
+
+  it('admits organization history hydration only under its own org-bound scope', async () => {
+    const path = '/trpc/getSessionMessagesPage';
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const orgHydrate = await mint({
+      scope: 'kilo-api:cloud-agent.org-session-history.hydrate',
+      client_id: 'kilo-extension',
+      org: organization,
+    });
+    const allowed = await request(orgHydrate, { path });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toEqual({
+      scoped: readClaims.sub,
+      userId: readClaims.sub,
+      organization,
+      hasToken: false,
+    });
+    // The passive read scope never selects organization hydration.
+    expect((await request(await mint({ org: organization }), { path })).status).toBe(403);
+    // A personal credential on the organization route is refused.
+    const personalOrgScope = await mint({
+      scope: 'kilo-api:cloud-agent.org-session-history.hydrate',
+      client_id: 'kilo-extension',
+    });
+    expect((await request(personalOrgScope, { path })).status).toBe(403);
+    // A request organization different from the credential organization is refused.
+    const wrongHeader = { 'x-kilocode-organizationid': '33333333-3333-4333-8333-333333333333' };
+    expect((await request(orgHydrate, { path, headers: wrongHeader })).status).toBe(403);
+    const matchingHeader = { 'x-kilocode-organizationid': organization.toUpperCase() };
+    expect((await request(orgHydrate, { path, headers: matchingHeader })).status).toBe(200);
   });
 
   async function request(

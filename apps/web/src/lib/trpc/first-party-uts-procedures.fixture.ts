@@ -146,6 +146,9 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.cloudAgentNext.listRepositoryBranches',
     ],
     'kilo-api:cloud-agent.session-history.hydrate': ['cloudAgentNext.getSessionMessagesPage'],
+    'kilo-api:cloud-agent.org-session-history.hydrate': [
+      'organizations.cloudAgentNext.getSessionMessagesPage',
+    ],
     'kilo-api:cloud-agent.sessions.read': [
       'activeSessions.list',
       'activeSessions.listInstances',
@@ -169,7 +172,6 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'cloudEnvironments.list',
       'organizations.cloudAgentNext.getSandboxStatus',
       'organizations.cloudAgentNext.getSession',
-      'organizations.cloudAgentNext.getSessionMessagesPage',
       'organizations.cloudAgentNext.getWorktreeChanges',
       'organizations.cloudAgentNext.getWorktreeFile',
       'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery',
@@ -474,6 +476,9 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.cloudAgentNext.listGitHubRepositories',
     ],
     'kilo-api:cloud-agent.session-history.hydrate': ['cloudAgentNext.getSessionMessagesPage'],
+    'kilo-api:cloud-agent.org-session-history.hydrate': [
+      'organizations.cloudAgentNext.getSessionMessagesPage',
+    ],
     'kilo-api:cloud-agent.sessions.read': [
       'activeSessions.list',
       'activeSessions.listInstances',
@@ -485,7 +490,6 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'cliSessionsV2.search',
       'cloudAgentNext.getSession',
       'organizations.cloudAgentNext.getSession',
-      'organizations.cloudAgentNext.getSessionMessagesPage',
     ],
     'kilo-api:cloud-agent.sessions.write': [
       'activeSessions.createWebTicket',
@@ -539,6 +543,10 @@ export const UTS_SCOPE_SAMPLES = [
   ['kilo-api:byok.write', 'byok.create'],
   ['kilo-api:cloud-agent.repositories.read', 'cloudAgentNext.listGitHubRepositories'],
   ['kilo-api:cloud-agent.session-history.hydrate', 'cloudAgentNext.getSessionMessagesPage'],
+  [
+    'kilo-api:cloud-agent.org-session-history.hydrate',
+    'organizations.cloudAgentNext.getSessionMessagesPage',
+  ],
   ['kilo-api:cloud-agent.sessions.read', 'activeSessions.list'],
   ['kilo-api:cloud-agent.sessions.write', 'activeSessions.createWebTicket'],
   ['kilo-api:code-reviews.read', 'codeReviews.analytics.getDashboard'],

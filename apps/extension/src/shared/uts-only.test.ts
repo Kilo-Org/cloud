@@ -104,12 +104,12 @@ describe('every product call runs on a UTS token', () => {
     }
   });
 
-  it('reads the personal transcript page under the hydration scope and the organization page under the read scope', () => {
+  it('reads the personal transcript page under the hydration scope and the organization page under its organization hydration scope', () => {
     expect(cloudAgentScopeFor('cloudAgentNext.getSessionMessagesPage')).toBe(
       'kilo-api:cloud-agent.session-history.hydrate'
     );
     expect(cloudAgentScopeFor('organizations.cloudAgentNext.getSessionMessagesPage')).toBe(
-      'kilo-api:cloud-agent.sessions.read'
+      'kilo-api:cloud-agent.org-session-history.hydrate'
     );
   });
 
@@ -128,6 +128,7 @@ describe('every product call runs on a UTS token', () => {
   it('matches the canonical scopes admitted for the extension', () => {
     expect(EXTENSION_UTS_SCOPES).toStrictEqual({
       cloudAgentHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      cloudAgentOrgHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
       cloudAgentRead: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
       cloudAgentWrite: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
       exaSearch: KILO_API_UTS_SCOPES.exaSearch,

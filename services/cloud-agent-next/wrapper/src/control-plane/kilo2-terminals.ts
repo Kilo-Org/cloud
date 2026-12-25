@@ -6,6 +6,7 @@ import {
   type ControlDiagnosticReporter,
   type TerminalFailureCode,
 } from '../../../src/shared/control-diagnostics.js';
+import { terminalPtyStatusSchema } from '../../../src/shared/sandbox-control-protocol.js';
 import type { HarnessTerminal, HarnessTerminals } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
 import { mapWithConcurrency } from '../utils.js';
@@ -28,7 +29,7 @@ const persistentPtySchema = z.object({
   command: z.string(),
   args: z.array(z.string()),
   cwd: z.string(),
-  status: z.enum(['running', 'exited']),
+  status: terminalPtyStatusSchema,
   pid: z.number(),
   sessionID: z.string(),
   size: terminalSizeSchema,

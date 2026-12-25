@@ -24,6 +24,7 @@ import {
   Settings2,
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { type PersonalReviewPlatform } from '@kilocode/app-shared/code-review';
@@ -35,24 +36,6 @@ import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
 
 type Platform = PersonalReviewPlatform;
-
-const NON_RETRYABLE_ERROR_CODES = new Set([
-  'BAD_REQUEST',
-  'FORBIDDEN',
-  'METHOD_NOT_SUPPORTED',
-  'NOT_FOUND',
-  'UNAUTHORIZED',
-]);
-
-function isRetryableQueryError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return true;
-  const candidate = error as {
-    data?: { code?: unknown };
-    shape?: { data?: { code?: unknown } };
-  };
-  const code = candidate.data?.code ?? candidate.shape?.data?.code;
-  return typeof code !== 'string' || !NON_RETRYABLE_ERROR_CODES.has(code);
-}
 
 const PROVIDER_TABS_LIST_CLASS =
   'grid h-auto w-full max-w-md grid-cols-2 gap-1 rounded-lg border border-border bg-surface-raised p-1 sm:inline-grid sm:w-auto sm:max-w-none';

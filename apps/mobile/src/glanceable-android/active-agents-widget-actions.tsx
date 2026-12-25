@@ -135,6 +135,8 @@ export function newAgentPill(
       />
     </FlexWidget>,
   ];
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  const orderedChildren = f.paint.rtl ? [...children].reverse() : children;
   return [
     <FlexWidget
       key="new-agent-pill"
@@ -146,7 +148,7 @@ export function newAgentPill(
         alignItems: 'center',
       }}
     >
-      {f.paint.rtl ? children.toReversed() : children}
+      {orderedChildren}
     </FlexWidget>,
     createTarget(f, { x, width, ...band(f, spec.y + spec.height / 2) }),
   ];

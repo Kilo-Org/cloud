@@ -26,7 +26,9 @@ import {
   UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
 } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
+import type * as StsServiceNames from '@kilocode/sts-contracts/service-names';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS as CanonicalApproverStepUpMaxAgeSeconds,
   BotKeyRecordSchema,
   CLOUD_AGENT_NEXT_AUDIENCE as CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_API_AUDIENCE as CANONICAL_KILO_API_AUDIENCE,
@@ -315,8 +317,10 @@ import {
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD_SCOPE,
   UTS_BROWSER_READ_PROXY_MINT_PARAM,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
@@ -3201,6 +3205,26 @@ describe('the native email start', () => {
 });
 
 describe('the staff scope step-up policy', () => {
+  it('derives the staff step-up window from the canonical STS approver window', () => {
+    expect(UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(CanonicalApproverStepUpMaxAgeSeconds);
+    expect(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS).toBe(600);
+  });
+
+  it('derives the staff step-up window from the sts service-names module, not a local literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts/service-names', async importOriginal => {
+      const actual = await importOriginal<typeof StsServiceNames>();
+      return { ...actual, APPROVER_STEP_UP_MAX_AGE_SECONDS: 4321 };
+    });
+    try {
+      const browserSessions = await import('./browser-sessions');
+      expect(browserSessions.UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(4321);
+      expect(browserSessions.UTS_BROWSER_REAUTH_MAX_AGE_SECONDS).toBe(600);
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts/service-names');
+      vi.resetModules();
+    }
+  });
   it('leaves the recovery clear to the Web target-bound step-up and keeps the UTS mint step-up on the key removal', () => {
     // The Web repair binds its own target-bound passkey step-up to the account before it mints
     // this token, so UTS must not demand a second ceremony from an SSO browser session.

@@ -17,6 +17,7 @@ on:
           - infra
           - infra/gcp
           - infra/vercel
+          - infra/self-serve
       mode:
         description: 'Run plan-only or apply'
         required: true
@@ -267,7 +268,7 @@ jobs:
 
       - name: Mint read-only Cloudflare token from STS
         id: sts
-        if: inputs.root == 'infra'
+        if: inputs.root == 'infra' || inputs.root == 'infra/self-serve'
         env:
           STS_ENVIRONMENT: production
         run: bash scripts/ci/sts-deploy-token.sh mint
@@ -291,7 +292,7 @@ jobs:
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          if [ "$TF_ROOT" = "infra" ]; then
+          if [ "$TF_ROOT" = "infra" ] || [ "$TF_ROOT" = "infra/self-serve" ]; then
             : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
           if [ "$TF_ROOT" = "infra/vercel" ]; then
@@ -346,7 +347,7 @@ jobs:
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          if [ "$TF_ROOT" = "infra" ]; then
+          if [ "$TF_ROOT" = "infra" ] || [ "$TF_ROOT" = "infra/self-serve" ]; then
             : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
           if [ "$TF_ROOT" = "infra/vercel" ]; then

@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { blockedAtBackfillCandidates } from '@/lib/backfills/blocked-at';
@@ -7,38 +7,40 @@ import {
   emailDomainBackfillCandidates,
   normalizedEmailBackfillCandidates,
 } from '@/lib/backfills/email-candidates';
+import {
+  BACKFILL_MANIFEST,
+  MISSING_BACKFILL_JOBS,
+  type MissingBackfillCounts,
+  type MissingBackfillJob,
+} from '@/lib/backfills/manifest';
 import { safetyIdentifierBackfillCandidates } from '@/lib/backfills/safety-identifiers';
 
-export const MISSING_BACKFILL_JOBS = [
-  'normalized-email',
-  'email-domain',
-  'blocked-at',
-  'blocked-user-pepper',
-  'safety-identifiers',
-] as const;
+export { MISSING_BACKFILL_JOBS, type MissingBackfillCounts, type MissingBackfillJob };
 
-export type MissingBackfillJob = (typeof MISSING_BACKFILL_JOBS)[number];
-
-export type MissingBackfillCounts = Record<MissingBackfillJob, number>;
+// Exhaustive: adding a missing-count job to the manifest fails compilation until its predicate
+// is registered here.
+const missingBackfillPredicates: Record<MissingBackfillJob, SQL | undefined> = {
+  'normalized-email': normalizedEmailBackfillCandidates,
+  'email-domain': emailDomainBackfillCandidates,
+  'blocked-at': blockedAtBackfillCandidates,
+  'blocked-user-pepper': blockedUserPepperBackfillCandidates,
+  'safety-identifiers': safetyIdentifierBackfillCandidates,
+};
 
 export async function countMissingUserBackfills(): Promise<MissingBackfillCounts> {
   // One round trip, but each count keeps its own WHERE predicate so the planner can use the
   // matching sparse partial index on kilocode_users instead of scanning the whole table.
-  const { rows } = await db.execute(sql`
-    SELECT
-      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${normalizedEmailBackfillCandidates}) AS normalized_email,
-      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${emailDomainBackfillCandidates}) AS email_domain,
-      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${blockedAtBackfillCandidates}) AS blocked_at,
-      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${blockedUserPepperBackfillCandidates}) AS blocked_user_pepper,
-      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${safetyIdentifierBackfillCandidates}) AS safety_identifiers
-  `);
-  const row = rows[0];
+  const counts = MISSING_BACKFILL_JOBS.map(
+    job =>
+      sql`(SELECT count(*)::int FROM ${kilocode_users} WHERE ${missingBackfillPredicates[job]}) AS ${sql.raw(BACKFILL_MANIFEST[job].scheduledName)}`
+  );
+  const { rows } = await db.execute(sql`SELECT ${sql.join(counts, sql`, `)}`);
+  const row = rows[0] as Record<string, unknown> | undefined;
+  const result = {} as MissingBackfillCounts;
 
-  return {
-    'normalized-email': Number(row?.normalized_email ?? 0),
-    'email-domain': Number(row?.email_domain ?? 0),
-    'blocked-at': Number(row?.blocked_at ?? 0),
-    'blocked-user-pepper': Number(row?.blocked_user_pepper ?? 0),
-    'safety-identifiers': Number(row?.safety_identifiers ?? 0),
-  };
+  for (const job of MISSING_BACKFILL_JOBS) {
+    result[job] = Number(row?.[BACKFILL_MANIFEST[job].scheduledName] ?? 0);
+  }
+
+  return result;
 }

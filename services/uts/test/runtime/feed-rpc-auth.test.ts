@@ -3,6 +3,7 @@ import {
   FEED_DEPLOYMENTS,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  FeedReadsListsSchema,
   UTS_RPC_AUTH_BUCKET_MS,
   mintFeedRpcProof,
   type FeedRpcOperation,
@@ -514,7 +515,7 @@ describe('UTS feed RPC caller admission', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  describe('head call budget', () => {
+  describe('feed read call budgets', () => {
     const listHash = 'A'.repeat(43);
     const headAnswer = (nowMs: number) => ({
       status: 'ok' as const,
@@ -664,6 +665,23 @@ describe('UTS feed RPC caller admission', () => {
       }
     });
 
+    it('gives a fast-prep head call the full 1350 ms object budget', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      const ctx = createExecutionContext();
+      const presented = await proof(head, CURRENT, NOW);
+      const captured = [] as Parameters<typeof captureNamespace>[0];
+      const answer = headAnswer(NOW);
+      const result = await headCall(ctx, {
+        bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+        feedAuth: presented,
+        call: async () => answer,
+      });
+      expect(result).toEqual(answer);
+      expect(captured).toHaveLength(1);
+      expect(Object.values(captured[0] ?? {})).toEqual([{ timeoutMs: 1350 }]);
+      await waitOnExecutionContext(ctx);
+    });
+
     it('returns an admission refusal without waiting for the eligible speculative mint', async () => {
       const ctx = createExecutionContext();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -703,6 +721,154 @@ describe('UTS feed RPC caller admission', () => {
         authGate.onMintDone = null;
         await waitOnExecutionContext(ctx);
       }
+    });
+
+    describe('list and lists call budget', () => {
+      type CapturedOptions = Parameters<typeof captureNamespace>[0][number];
+      const operationFor = (method: 'list' | 'lists'): FeedRpcOperation => ({
+        entrypoint: 'FeedReads',
+        method,
+      });
+      const answerFor = (method: 'list' | 'lists') =>
+        method === 'list'
+          ? { status: 'not_found' as const }
+          : { status: 'ok' as const, lists: [{ status: 'not_found' as const }] };
+      const listCall = (
+        method: 'list' | 'lists',
+        ctx: ExecutionContext,
+        options: {
+          bindings?: Env;
+          feedAuth?: unknown;
+          call?: () => Promise<unknown>;
+        } = {}
+      ) =>
+        feedCall(
+          options.bindings ?? configuredEnv,
+          config,
+          ctx,
+          { caller: CALLER },
+          0,
+          method === 'list' ? FeedReadsListSchema : FeedReadsListsSchema,
+          `uts.feed_reads.${method}`,
+          method,
+          options.call ?? (async () => answerFor(method)),
+          options.feedAuth
+        );
+
+      it.each(['list', 'lists'] as const)(
+        'lets a %s read complete between 800 ms and 950 ms',
+        async method => {
+          vi.useFakeTimers({ now: NOW });
+          const ctx = createExecutionContext();
+          try {
+            const presented = await proof(operationFor(method), CURRENT, NOW);
+            const answer = answerFor(method);
+            const callGate = Promise.withResolvers<unknown>();
+            const started = Promise.withResolvers<void>();
+            const call = vi.fn(() => {
+              started.resolve();
+              return callGate.promise;
+            });
+            const pending = listCall(method, ctx, { feedAuth: presented, call });
+            await started.promise;
+            await vi.advanceTimersByTimeAsync(850);
+            callGate.resolve(answer);
+            await expect(pending).resolves.toEqual(answer);
+          } finally {
+            vi.useRealTimers();
+            await waitOnExecutionContext(ctx);
+          }
+        }
+      );
+
+      it.each([
+        { method: 'list' as const, elapsed: 400, expected: { timeoutMs: 550 } },
+        { method: 'list' as const, elapsed: 500, expected: { maxRetries: 0 } },
+        { method: 'lists' as const, elapsed: 400, expected: { timeoutMs: 550 } },
+        { method: 'lists' as const, elapsed: 500, expected: { maxRetries: 0 } },
+      ])(
+        'charges admission and mint to the $method budget ($elapsed ms elapsed)',
+        async ({ method, elapsed, expected }) => {
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+          const ctx = createExecutionContext();
+          const presented = await proof(operationFor(method), CURRENT, NOW);
+          const gate = Promise.withResolvers<void>();
+          const entered = Promise.withResolvers<void>();
+          authGate.gate = gate.promise;
+          authGate.onEnter = () => {
+            if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+          };
+          const captured: CapturedOptions[] = [];
+          const answer = answerFor(method);
+          const pending = listCall(method, ctx, {
+            bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+            feedAuth: presented,
+            call: async () => answer,
+          });
+          try {
+            await entered.promise;
+            expect(authCalls).toEqual({ admit: 1, mint: 1 });
+            clock.mockReturnValue(NOW + elapsed);
+            gate.resolve();
+            await expect(pending).resolves.toEqual(answer);
+            expect(captured).toHaveLength(1);
+            expect(Object.values(captured[0] ?? {})).toEqual([expected]);
+          } finally {
+            gate.resolve();
+            authGate.gate = null;
+            authGate.onEnter = null;
+            await waitOnExecutionContext(ctx);
+          }
+        }
+      );
+
+      it.each(['list', 'lists'] as const)(
+        'returns unavailable with no object call when %s preparation outlasts 950 ms',
+        async method => {
+          vi.useFakeTimers({ now: NOW });
+          const ctx = createExecutionContext();
+          const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+          const presented = await proof(operationFor(method), CURRENT, NOW);
+          const gate = Promise.withResolvers<void>();
+          const entered = Promise.withResolvers<void>();
+          const minted = Promise.withResolvers<void>();
+          authGate.gate = gate.promise;
+          authGate.onEnter = () => {
+            if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+          };
+          authGate.onMintDone = () => minted.resolve();
+          const captured: CapturedOptions[] = [];
+          const call = vi.fn(async () => answerFor(method));
+          const pending = listCall(method, ctx, {
+            bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+            feedAuth: presented,
+            call,
+          });
+          try {
+            await entered.promise;
+            await vi.advanceTimersByTimeAsync(950);
+            await expect(pending).resolves.toEqual({ status: 'unavailable' });
+            expect(call).not.toHaveBeenCalled();
+            expect(captured).toHaveLength(0);
+            gate.resolve();
+            await minted.promise;
+            await vi.advanceTimersByTimeAsync(10);
+            expect(call).not.toHaveBeenCalled();
+            expect(captured).toHaveLength(0);
+            expect(error).toHaveBeenCalledWith(
+              expect.stringContaining(`uts.feed_reads.${method}_failed`)
+            );
+          } finally {
+            gate.resolve();
+            authGate.gate = null;
+            authGate.onEnter = null;
+            authGate.onMintDone = null;
+            await pending;
+            vi.useRealTimers();
+            await waitOnExecutionContext(ctx);
+          }
+        }
+      );
     });
   });
 

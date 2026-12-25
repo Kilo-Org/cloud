@@ -131,6 +131,7 @@ import { adminModelEvalIngestRouter } from '@/routers/admin-model-eval-ingest-ro
 import { adminUserDataExportsRouter } from '@/routers/admin/user-data-exports-router';
 import { adminSupportAccessRouter } from '@/routers/admin/admin-support-access-router';
 import { adminUserDeletionQueueRouter } from '@/routers/admin/user-deletion-queue-router';
+import { STYTCH_FINGERPRINT_TYPES } from '@/types/admin';
 import { workerInstanceId } from '@/lib/kiloclaw/instance-registry';
 import { clearTrialInactivityStopAfterStart } from '@/lib/kiloclaw/instance-lifecycle';
 import * as z from 'zod';
@@ -556,14 +557,7 @@ async function assertNotLastUnblockedSuperadmin(
 
 const GetStytchFingerprintsSchema = z.object({
   kilo_user_id: z.string(),
-  fingerprint_type: z
-    .enum([
-      'visitor_fingerprint',
-      'browser_fingerprint',
-      'network_fingerprint',
-      'hardware_fingerprint',
-    ])
-    .default('visitor_fingerprint'),
+  fingerprint_type: z.enum(STYTCH_FINGERPRINT_TYPES).default('visitor_fingerprint'),
 });
 
 const UpsertEnrichmentDataSchema = z.object({

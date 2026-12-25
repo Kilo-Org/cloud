@@ -9,6 +9,17 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 
 import type { RootRouter } from '@/routers/root-router';
+import {
+  StripeDisputeCaseStatus,
+  StripeDisputeOwnerClassification,
+} from '@kilocode/db/schema-types';
+import {
+  canAcceptDisputeCase,
+  parseDisputeOwnerFilter,
+  parseDisputeStatusFilter,
+  type DisputeOwnerFilter,
+  type DisputeStatusFilter,
+} from '@/lib/stripe/dispute-policy';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatCents } from '@/lib/utils';
 import {
@@ -42,72 +53,55 @@ import {
 } from '@/components/ui/table';
 
 const PAGE_SIZE = 25;
-const PROCESSING_RETRY_DELAY_MS = 5 * 60 * 1000;
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 export type DisputeRow = RouterOutputs['admin']['disputes']['list']['rows'][number];
-type DisputeStatusFilter =
-  | 'all'
-  | 'needs_action'
-  | 'processing'
-  | 'accepted'
-  | 'acceptance_failed'
-  | 'enforcement_failed'
-  | 'review_required'
-  | 'closed';
-type OwnerFilter = 'all' | 'personal' | 'organization' | 'ambiguous' | 'unmatched';
 
-const statusOptions: Array<{ value: DisputeStatusFilter; label: string }> = [
-  { value: 'needs_action', label: 'Needs action' },
-  { value: 'processing', label: 'Processing' },
-  { value: 'enforcement_failed', label: 'Enforcement failed' },
-  { value: 'acceptance_failed', label: 'Acceptance failed' },
-  { value: 'review_required', label: 'Review required' },
-  { value: 'accepted', label: 'Accepted' },
-  { value: 'closed', label: 'Closed' },
-  { value: 'all', label: 'All statuses' },
-];
+const statusLabels: Record<DisputeStatusFilter, string> = {
+  [StripeDisputeCaseStatus.NeedsAction]: 'Needs action',
+  [StripeDisputeCaseStatus.Processing]: 'Processing',
+  [StripeDisputeCaseStatus.EnforcementFailed]: 'Enforcement failed',
+  [StripeDisputeCaseStatus.AcceptanceFailed]: 'Acceptance failed',
+  [StripeDisputeCaseStatus.ReviewRequired]: 'Review required',
+  [StripeDisputeCaseStatus.Accepted]: 'Accepted',
+  [StripeDisputeCaseStatus.Closed]: 'Closed',
+  all: 'All statuses',
+};
 
-const ownerOptions: Array<{ value: OwnerFilter; label: string }> = [
-  { value: 'all', label: 'All owners' },
-  { value: 'personal', label: 'Personal' },
-  { value: 'organization', label: 'Organization' },
-  { value: 'ambiguous', label: 'Ambiguous' },
-  { value: 'unmatched', label: 'Unmatched' },
-];
+const ownerLabels: Record<DisputeOwnerFilter, string> = {
+  all: 'All owners',
+  [StripeDisputeOwnerClassification.Personal]: 'Personal',
+  [StripeDisputeOwnerClassification.Organization]: 'Organization',
+  [StripeDisputeOwnerClassification.Ambiguous]: 'Ambiguous',
+  [StripeDisputeOwnerClassification.Unmatched]: 'Unmatched',
+};
+
+const statusOptions: Array<{ value: DisputeStatusFilter; label: string }> = (
+  [
+    StripeDisputeCaseStatus.NeedsAction,
+    StripeDisputeCaseStatus.Processing,
+    StripeDisputeCaseStatus.EnforcementFailed,
+    StripeDisputeCaseStatus.AcceptanceFailed,
+    StripeDisputeCaseStatus.ReviewRequired,
+    StripeDisputeCaseStatus.Accepted,
+    StripeDisputeCaseStatus.Closed,
+    'all',
+  ] satisfies DisputeStatusFilter[]
+).map(value => ({ value, label: statusLabels[value] }));
+
+const ownerOptions: Array<{ value: DisputeOwnerFilter; label: string }> = (
+  [
+    'all',
+    StripeDisputeOwnerClassification.Personal,
+    StripeDisputeOwnerClassification.Organization,
+    StripeDisputeOwnerClassification.Ambiguous,
+    StripeDisputeOwnerClassification.Unmatched,
+  ] satisfies DisputeOwnerFilter[]
+).map(value => ({ value, label: ownerLabels[value] }));
 
 function parsePage(value: string | null): number {
   const page = Number.parseInt(value ?? '', 10);
   return Number.isFinite(page) && page > 0 ? page : 1;
-}
-
-function parseStatusFilter(value: string | null): DisputeStatusFilter {
-  switch (value) {
-    case 'all':
-    case 'needs_action':
-    case 'processing':
-    case 'accepted':
-    case 'acceptance_failed':
-    case 'enforcement_failed':
-    case 'review_required':
-    case 'closed':
-      return value;
-    default:
-      return 'needs_action';
-  }
-}
-
-function parseOwnerFilter(value: string | null): OwnerFilter {
-  switch (value) {
-    case 'all':
-    case 'personal':
-    case 'organization':
-    case 'ambiguous':
-    case 'unmatched':
-      return value;
-    default:
-      return 'all';
-  }
 }
 
 function setDisputesParam(params: URLSearchParams, key: string, value: string | null) {
@@ -125,8 +119,8 @@ export function DisputesContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const page = parsePage(searchParams.get('page'));
-  const status = parseStatusFilter(searchParams.get('status'));
-  const ownerClassification = parseOwnerFilter(searchParams.get('owner'));
+  const status = parseDisputeStatusFilter(searchParams.get('status'));
+  const ownerClassification = parseDisputeOwnerFilter(searchParams.get('owner'));
   const [selectedCase, setSelectedCase] = useState<DisputeRow | null>(null);
   const [confirmationText, setConfirmationText] = useState('');
   const casesQuery = useQuery(
@@ -168,7 +162,7 @@ export function DisputesContent() {
     (nextState: {
       page?: number;
       status?: DisputeStatusFilter;
-      ownerClassification?: OwnerFilter;
+      ownerClassification?: DisputeOwnerFilter;
     }) => {
       const nextPage = nextState.page ?? page;
       const nextStatus = nextState.status ?? status;
@@ -195,7 +189,7 @@ export function DisputesContent() {
   );
 
   const updateOwnerClassification = useCallback(
-    (nextOwnerClassification: OwnerFilter) =>
+    (nextOwnerClassification: DisputeOwnerFilter) =>
       updateFilters({ page: 1, ownerClassification: nextOwnerClassification }),
     [updateFilters]
   );
@@ -229,7 +223,7 @@ export function DisputesContent() {
               <span className="text-muted-foreground text-xs font-medium">Status</span>
               <Select
                 value={status}
-                onValueChange={value => updateStatus(parseStatusFilter(value))}
+                onValueChange={value => updateStatus(parseDisputeStatusFilter(value))}
               >
                 <SelectTrigger className="w-full md:w-52">
                   <SelectValue />
@@ -247,7 +241,7 @@ export function DisputesContent() {
               <span className="text-muted-foreground text-xs font-medium">Owner</span>
               <Select
                 value={ownerClassification}
-                onValueChange={value => updateOwnerClassification(parseOwnerFilter(value))}
+                onValueChange={value => updateOwnerClassification(parseDisputeOwnerFilter(value))}
               >
                 <SelectTrigger className="w-full md:w-52">
                   <SelectValue />
@@ -427,7 +421,7 @@ function DisputesTable({
                       variant="secondary"
                       size="sm"
                       onClick={() => onAccept(row)}
-                      disabled={!canAccept(row) || isAccepting}
+                      disabled={!canAcceptDisputeCase(row) || isAccepting}
                     >
                       {row.status === 'processing' ? 'Retry' : 'Accept'}
                     </Button>
@@ -595,40 +589,6 @@ function renderLinkedAccount(row: DisputeRow) {
   }
 
   return <span className="text-muted-foreground">No owner linked</span>;
-}
-
-function canAccept(row: DisputeRow): boolean {
-  const ownerCanBeAccepted =
-    (row.ownerClassification === 'personal' && row.user !== null) ||
-    (row.ownerClassification === 'organization' && row.organization !== null);
-  if (!ownerCanBeAccepted) {
-    return false;
-  }
-
-  if (row.status === 'processing') {
-    return isProcessingRetryable(row);
-  }
-
-  return ['needs_action', 'acceptance_failed', 'enforcement_failed'].includes(row.status);
-}
-
-function isProcessingRetryable(row: DisputeRow): boolean {
-  const retryAt = timestampMillis(row.nextRetryAt);
-  if (retryAt !== null) {
-    return retryAt <= Date.now();
-  }
-
-  const acceptanceStartedAt = timestampMillis(row.acceptanceStartedAt);
-  return (
-    acceptanceStartedAt !== null && acceptanceStartedAt <= Date.now() - PROCESSING_RETRY_DELAY_MS
-  );
-}
-
-function timestampMillis(value: string | null): number | null {
-  if (!value) return null;
-  const date = new Date(value);
-  const time = date.getTime();
-  return Number.isNaN(time) ? null : time;
 }
 
 function acceptanceImpactCopy(row: DisputeRow): string {

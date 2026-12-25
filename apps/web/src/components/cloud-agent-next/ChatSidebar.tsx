@@ -1611,7 +1611,7 @@ export function ChatSidebar({
         key={group.worktreeId}
         worktreeId={group.worktreeId}
         title={getSidebarWorktreeLabel(group)}
-        urgency={getMostUrgentStackStatus(
+        status={getMostUrgentStackStatus(
           members.map(
             member =>
               getSidebarWorktreeActivity(member, activeSessionStatuses, foregroundSession).status

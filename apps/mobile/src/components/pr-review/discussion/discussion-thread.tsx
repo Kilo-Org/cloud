@@ -57,7 +57,11 @@ import {
   useAddReactionMutation,
   useRemoveReactionMutation,
 } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
-import { providerPrCapabilities, useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
+import {
+  githubPrRef,
+  providerPrCapabilities,
+  useProviderPrScope,
+} from '@/lib/pr-review/provider-pr-ref';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
@@ -280,8 +284,9 @@ function ReactionThreadComments({
   threadId,
   ...commentProps
 }: Readonly<ReactionThreadCommentsProps>) {
-  const addReaction = useAddReactionMutation(threadId);
-  const removeReaction = useRemoveReactionMutation(threadId);
+  const ref = githubPrRef(commentProps.owner, commentProps.repo, commentProps.number);
+  const addReaction = useAddReactionMutation(threadId, ref);
+  const removeReaction = useRemoveReactionMutation(threadId, ref);
   const addMutate = addReaction.mutate;
   const removeMutate = removeReaction.mutate;
   let pendingReactionCommentNodeId: string | null = null;

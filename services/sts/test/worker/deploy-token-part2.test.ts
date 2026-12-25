@@ -2939,13 +2939,13 @@ dynamic:${value.grant}
       'does not match the policy schema',
     ],
     [
-      'maxActive times maxPerRun above the environment share of 100 tokens',
+      'maxActive times maxPerRun above the environment share of 110 tokens',
       {
         grant: base.grant
           .replace('maxActive: 1', 'maxActive: 2')
-          .replace('maxPerHour: 2', 'maxPerHour: 2\n    maxPerRun: 51'),
+          .replace('maxPerHour: 2', 'maxPerHour: 2\n    maxPerRun: 56'),
       },
-      'maxActive times maxPerRun is above 100',
+      'maxActive times maxPerRun is above 110',
     ],
     [
       'more than 64 intended scripts',

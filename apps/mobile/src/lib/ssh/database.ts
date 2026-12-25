@@ -25,7 +25,8 @@ const SSH_TABLES_CHILD_FIRST: readonly SshTable[] = [
   'ssh_keys',
 ];
 
-const SSH_TABLES_PARENT_FIRST: readonly SshTable[] = [...SSH_TABLES_CHILD_FIRST].toReversed();
+// eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+const SSH_TABLES_PARENT_FIRST: readonly SshTable[] = [...SSH_TABLES_CHILD_FIRST].reverse();
 
 /** Returns the canonical account id, or null when none was given. */
 export function normalizeAccountId(accountId: string | null | undefined): string | null {

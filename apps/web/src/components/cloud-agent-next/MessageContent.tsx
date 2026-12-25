@@ -4,6 +4,7 @@ import { Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { cn } from '@/lib/utils';
 import { ToolExecutionCard } from './ToolExecutionCard';
+import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 import type { ToolExecution } from './types';
 import remarkGfm from 'remark-gfm';
 import type { ReactNode } from 'react';
@@ -39,7 +40,7 @@ export function MessageContent({
   partial,
   isStreaming,
 }: MessageContentProps) {
-  if (ask === 'tool' || ask === 'use_mcp_tool' || ask === 'command') {
+  if (isToolAskSubtype(ask)) {
     return <ToolMessage metadata={metadata} partial={partial} ask={ask} content={content} />;
   }
 

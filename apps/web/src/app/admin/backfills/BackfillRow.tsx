@@ -7,18 +7,17 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
-import type { MissingBackfillCounts, MissingBackfillJob } from '@/lib/backfills/counts';
+import {
+  BACKFILL_MANIFEST,
+  type BackfillJobId,
+  type MissingBackfillCounts,
+  type MissingBackfillJob,
+} from '@/lib/backfills/manifest';
 
 type BackfillRowProps = {
-  job:
-    | 'normalized-email'
-    | 'email-domain'
-    | 'block-blacklisted-domains'
-    | 'blocked-at'
-    | 'blocked-user-pepper'
-    | 'safety-identifiers';
-  title: string;
-  children: React.ReactNode;
+  job: BackfillJobId;
+  title?: string;
+  children?: React.ReactNode;
 };
 
 type Counts = { missing: number } | { unblocked: number };
@@ -31,10 +30,12 @@ const MISSING_COUNTS_QUERY_KEY = ['backfill-counts'] as const;
 export function BackfillRow({ job, title, children }: BackfillRowProps) {
   const [logs, setLogs] = useState<BatchLog[]>([]);
   const queryClient = useQueryClient();
-  const blocksUsers = job === 'block-blacklisted-domains';
-  const endpoint =
-    job === 'safety-identifiers' ? '/admin/api/safety-identifiers' : `/admin/api/backfills/${job}`;
+  const meta = BACKFILL_MANIFEST[job];
+  const blocksUsers = meta.countField === 'unblocked';
+  const endpoint = meta.endpoint;
   const queryKey = blocksUsers ? [`${job}-counts`] : MISSING_COUNTS_QUERY_KEY;
+  const heading = title ?? meta.title;
+  const description = children ?? meta.description;
   const {
     data: counts,
     isLoading,
@@ -71,21 +72,17 @@ export function BackfillRow({ job, title, children }: BackfillRowProps) {
   });
 
   const remaining = counts && ('unblocked' in counts ? counts.unblocked : counts.missing);
-  const doneLabel = blocksUsers
-    ? 'All blocked'
-    : job === 'blocked-user-pepper'
-      ? 'All rotated'
-      : 'All filled';
-  const action = blocksUsers ? 'Block users' : 'Run batch';
+  const doneLabel = meta.doneLabel;
+  const action = meta.actionLabel;
 
   return (
     <section aria-labelledby={job} className="space-y-2 px-4 py-3">
       <div className="flex flex-col gap-2 @2xl:flex-row @2xl:items-center @2xl:gap-6">
         <div className="min-w-0 flex-1">
           <h2 id={job} className="text-sm font-semibold">
-            {title}
+            {heading}
           </h2>
-          <p className="text-muted-foreground text-sm">{children}</p>
+          <p className="text-muted-foreground text-sm">{description}</p>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 @2xl:gap-4">
           <div role="status" className="tabular-nums">
@@ -102,7 +99,7 @@ export function BackfillRow({ job, title, children }: BackfillRowProps) {
               </Badge>
             ) : (
               <Badge variant="warning">
-                {remaining.toLocaleString()} {blocksUsers ? 'unblocked' : 'missing'}
+                {remaining.toLocaleString()} {meta.remainingLabel}
               </Badge>
             )}
           </div>
@@ -114,7 +111,7 @@ export function BackfillRow({ job, title, children }: BackfillRowProps) {
             disabled={!remaining || mutation.isPending}
           >
             {mutation.isPending ? 'Running…' : action}
-            <span className="sr-only">: {title}</span>
+            <span className="sr-only">: {heading}</span>
           </Button>
         </div>
       </div>
@@ -137,7 +134,7 @@ export function BackfillRow({ job, title, children }: BackfillRowProps) {
             <li key={log.timestamp.getTime()} className="flex gap-2">
               <span className="shrink-0">{log.timestamp.toLocaleTimeString()}</span>
               <span>
-                {blocksUsers ? 'blocked' : 'processed'} {log.processed.toLocaleString()} users
+                {meta.processedLabel} {log.processed.toLocaleString()} users
               </span>
             </li>
           ))}

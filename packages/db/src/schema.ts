@@ -209,7 +209,9 @@ import type {
   MaintenanceWindowStatus,
   DirectByokModel,
   ByokApiKeySettings,
+  ContainerUsageCloseReason,
 } from './schema-types';
+export type { ContainerUsageCloseReason } from './schema-types';
 import { KILOCLAW_PRICE_VERSIONS, type KiloClawPriceVersion } from './kiloclaw-pricing-catalog';
 import type {
   OrganizationModeConfig,
@@ -5536,6 +5538,14 @@ export const organization_seats_purchases = pgTable(
     index('IDX_organization_seats_org_created_status')
       .on(table.organization_id, table.created_at.desc().nullsFirst(), table.subscription_status)
       .concurrently(),
+    index('IDX_organization_seats_org_ended_expires_at')
+      .on(table.organization_id, table.expires_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.subscription_status} = 'ended'`),
+    index('IDX_organization_seats_org_sub_active_created_at')
+      .on(table.organization_id, table.subscription_stripe_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.subscription_status} <> 'ended'`),
   ]
 );
 
@@ -14008,13 +14018,6 @@ export type ContainerUsageSubjectType = 'user' | 'org';
 export type ContainerUsageActorType = 'user' | 'bot';
 export type ContainerUsageIntervalStatus = 'open' | 'closed';
 export type ContainerUsageBillingMode = 'shadow' | 'paid';
-export type ContainerUsageCloseReason =
-  | 'exit'
-  | 'runtime_signal'
-  | 'activity_expired'
-  | 'reconciled'
-  | 'unconfirmed'
-  | 'superseded';
 
 // One authoritative row per continuous awake period. All boundary timestamps
 // are stamped by the meter; observed client clocks never drive billing.

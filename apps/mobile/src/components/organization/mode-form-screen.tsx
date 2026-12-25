@@ -10,6 +10,7 @@ import { ScreenHeader } from '@/components/screen-header';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useOrgModes } from '@/lib/hooks/use-org-modes-queries';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { parseParam } from '@/lib/route-params';
 
 const MODES_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/modes';
 
@@ -20,16 +21,17 @@ const MODES_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/modes';
  * mounts the form empty.
  */
 export function OrganizationModeFormScreen() {
-  const { modeId } = useLocalSearchParams<{ modeId?: string }>();
+  const { modeId: rawModeId } = useLocalSearchParams<{ modeId?: string }>();
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
+  const modeId = parseParam(rawModeId);
   const modesQuery = useOrgModes(organizationId);
 
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t('agentChat.modePicker.customModes')} />;
   }
 
-  if (modeId !== undefined && modesQuery.isPending) {
+  if (modeId !== null && modesQuery.isPending) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t('agentChat.modePicker.customModes')} />
@@ -57,8 +59,8 @@ export function OrganizationModeFormScreen() {
     );
   }
 
-  const mode = modeId === undefined ? undefined : modesQuery.data?.modes.find(m => m.id === modeId);
-  if (modeId !== undefined && mode === undefined) {
+  const mode = modeId === null ? undefined : modesQuery.data?.modes.find(m => m.id === modeId);
+  if (modeId !== null && mode === undefined) {
     return <ModeNotFound />;
   }
 

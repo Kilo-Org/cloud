@@ -28,29 +28,35 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useTRPC } from '@/lib/trpc/utils';
-import { formatMicrodollars } from '@/lib/cloud-billing-sku';
+import { formatMicrodollars, STALE_OPEN_INTERVAL_MINUTES } from '@/lib/cloud-billing-sku';
+import {
+  CONTAINER_USAGE_CLOSE_REASONS,
+  type ContainerUsageCloseReason,
+} from '@kilocode/db/schema-types';
 import type { ReconciliationStatus } from '@/routers/admin/cloud-billing-skus-router';
 
+const CLOSE_REASON_LABELS: Record<ContainerUsageCloseReason, string> = {
+  exit: 'Exit',
+  runtime_signal: 'Runtime signal',
+  activity_expired: 'Activity expired',
+  reconciled: 'Reconciled',
+  unconfirmed: `Unconfirmed (${STALE_OPEN_INTERVAL_MINUTES}m timeout)`,
+  superseded: 'Superseded',
+};
+
 type SearchKind = 'interval' | 'session' | 'user' | 'org';
-type CloseReason =
-  | 'exit'
-  | 'runtime_signal'
-  | 'activity_expired'
-  | 'reconciled'
-  | 'unconfirmed'
-  | 'superseded';
 type SearchRequest =
   | {
       kind: 'recent';
       status?: 'open' | 'closed';
-      closeReason?: CloseReason;
+      closeReason?: ContainerUsageCloseReason;
       skuId?: string;
     }
   | {
       kind: 'interval';
       value: string;
       status?: 'open' | 'closed';
-      closeReason?: CloseReason;
+      closeReason?: ContainerUsageCloseReason;
       skuId?: string;
     }
   | {
@@ -59,14 +65,14 @@ type SearchRequest =
       summaryStart: string;
       summaryEnd: string;
       status?: 'open' | 'closed';
-      closeReason?: CloseReason;
+      closeReason?: ContainerUsageCloseReason;
       skuId?: string;
     }
   | {
       kind: 'user' | 'org';
       value: string;
       status?: 'open' | 'closed';
-      closeReason?: CloseReason;
+      closeReason?: ContainerUsageCloseReason;
       skuId?: string;
       summaryStart?: string;
       summaryEnd?: string;
@@ -169,14 +175,9 @@ function adminSubjectHref(type: 'user' | 'org', id: string): string {
     : `/admin/organizations/${encodeURIComponent(id)}`;
 }
 
-function parseCloseReason(value: string | null): CloseReason | undefined {
-  return value === 'exit' ||
-    value === 'runtime_signal' ||
-    value === 'activity_expired' ||
-    value === 'reconciled' ||
-    value === 'unconfirmed' ||
-    value === 'superseded'
-    ? value
+function parseCloseReason(value: string | null): ContainerUsageCloseReason | undefined {
+  return value !== null && (CONTAINER_USAGE_CLOSE_REASONS as readonly string[]).includes(value)
+    ? (value as ContainerUsageCloseReason)
     : undefined;
 }
 
@@ -306,7 +307,9 @@ export default function UsageRecordsContent() {
   const [value, setValue] = useState(sessionIdParam ?? intervalIdParam ?? '');
   const [status, setStatus] = useState<'all' | 'open' | 'closed'>('all');
   const urlCloseReason = parseCloseReason(searchParams.get('closeReason'));
-  const [closeReason, setCloseReason] = useState<'all' | CloseReason>(urlCloseReason ?? 'all');
+  const [closeReason, setCloseReason] = useState<'all' | ContainerUsageCloseReason>(
+    urlCloseReason ?? 'all'
+  );
   const [skuId, setSkuId] = useState('all');
   const [submitted, setSubmitted] = useState<SearchRequest>(() => {
     const closeReasonValue = closeReason === 'all' ? undefined : closeReason;
@@ -643,12 +646,11 @@ export default function UsageRecordsContent() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">Any reason</SelectItem>
-                    <SelectItem value="exit">Exit</SelectItem>
-                    <SelectItem value="runtime_signal">Runtime signal</SelectItem>
-                    <SelectItem value="activity_expired">Activity expired</SelectItem>
-                    <SelectItem value="unconfirmed">Unconfirmed (15m timeout)</SelectItem>
-                    <SelectItem value="superseded">Superseded</SelectItem>
-                    <SelectItem value="reconciled">Reconciled</SelectItem>
+                    {CONTAINER_USAGE_CLOSE_REASONS.map(reason => (
+                      <SelectItem key={reason} value={reason}>
+                        {CLOSE_REASON_LABELS[reason]}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

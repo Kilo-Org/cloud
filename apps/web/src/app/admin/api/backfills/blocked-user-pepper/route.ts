@@ -9,6 +9,7 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
+import { BACKFILL_MANIFEST } from '@/lib/backfills/manifest';
 import {
   backfillBlockedUserPepperBatch,
   countMissingBlockedUserPeppers,
@@ -31,7 +32,7 @@ export async function GET(): Promise<
 
 // One summary row for the run, plus one row per user whose tokens it revoked.
 export const POST = auditedAdminRoute(
-  { kind: 'declarative', action: 'backfill.blocked_user_pepper.run' },
+  { kind: 'declarative', action: BACKFILL_MANIFEST['blocked-user-pepper'].auditAction },
   async (
     request: Request
   ): Promise<NextResponse<BlockedUserPepperBackfillResponse | { error: string }>> => {

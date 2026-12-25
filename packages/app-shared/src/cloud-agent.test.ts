@@ -13,6 +13,8 @@ import {
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
   CLOUD_AGENT_MIN_BALANCE_DOLLARS,
   CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  COMPUTE_CHARGES_MAX_RANGE_DAYS,
+  COMPUTE_CHARGES_MAX_RANGE_MS,
   cloudAgentAttachmentKey,
   cloudAgentFileLabel,
   meetsCloudAgentMinimumBalance,
@@ -160,6 +162,13 @@ describe('cloudAgentFileLabel', () => {
     expect(
       cloudAgentFileLabel(`/workspace/user-1/worktrees/${WORKTREE_ID_PREFIX}${uuid}/src/a.ts`)
     ).toBe('src/a.ts');
+  });
+});
+
+describe('Compute charges maximum range contract', () => {
+  it('derives the millisecond limit from the canonical day count', () => {
+    expect(COMPUTE_CHARGES_MAX_RANGE_DAYS).toBe(366);
+    expect(COMPUTE_CHARGES_MAX_RANGE_MS).toBe(31_622_400_000);
   });
 });
 

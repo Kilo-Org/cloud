@@ -224,6 +224,8 @@ function resultFor(query: QueryRecord) {
       bindingRow.ssoConnectionId,
       bindingRow.primaryEmail,
       bindingRow.serviceAccountId ?? null,
+      null,
+      null,
     ]);
   }
   if (normalized.includes('"third_party_refresh_tokens"')) {
@@ -235,6 +237,8 @@ function resultFor(query: QueryRecord) {
       bindingRow.ssoConnectionId,
       bindingRow.primaryEmail,
       bindingRow.serviceAccountId ?? null,
+      null,
+      null,
     ]);
   }
   if (normalized.includes('"third_party_grant_families"') && normalized.includes('"accounts"')) {
@@ -245,6 +249,8 @@ function resultFor(query: QueryRecord) {
       bindingRow.scopes,
       bindingRow.ssoConnectionId,
       bindingRow.primaryEmail,
+      null,
+      null,
     ]);
   }
   if (normalized.includes('"refresh_grants"') && normalized.includes('"accounts"')) {
@@ -255,6 +261,8 @@ function resultFor(query: QueryRecord) {
       bindingRow.scopes,
       bindingRow.ssoConnectionId,
       bindingRow.primaryEmail,
+      null,
+      null,
     ]);
   }
   if (normalized.includes('"browser_sessions"')) {
@@ -886,7 +894,7 @@ describe('grant store connection lifecycle', () => {
         expect(sso).toHaveBeenCalled();
         expect(samples.length).toBeGreaterThan(0);
         expect(Math.max(...samples)).toBe(0);
-        expect(connectedIds).toEqual([1, 2]);
+        expect(connectedIds).toEqual(source === 'connection' ? [1, 2] : [1]);
         expect(activeClients.size).toBe(0);
       }
     );

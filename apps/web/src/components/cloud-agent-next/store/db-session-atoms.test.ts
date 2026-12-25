@@ -228,6 +228,24 @@ describe('convertToCloudMessages', () => {
     });
   });
 
+  test.each([
+    ['use_mcp_tool', '{"server_name":"github","tool_name":"search"}'],
+    ['command', '{"command":"ls -la"}'],
+  ])('should parse %s metadata from text when missing', (ask, text) => {
+    const dbMessages = [
+      {
+        ts: 123456789,
+        type: 'ask',
+        ask,
+        text,
+      },
+    ];
+
+    const result = convertToCloudMessages(dbMessages);
+
+    expect(result[0].metadata).toEqual(JSON.parse(text));
+  });
+
   test('should return empty array for non-array input', () => {
     const result = convertToCloudMessages(
       'not an array' as unknown as Array<Record<string, unknown>>

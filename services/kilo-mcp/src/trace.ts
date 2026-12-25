@@ -20,6 +20,7 @@ export type TraceContext = {
   traceparent: string;
   traceId: string;
   spanId: string;
+  traceFlags?: string;
   tracestate?: string;
   baggage?: string;
 };
@@ -71,6 +72,8 @@ export function extractTraceContext(params: unknown, request?: Request): TraceCo
     // parseTraceparent validated `version-traceId-parentId-flags`; parent-id is
     // the caller's span id at fixed offsets 36..52.
     spanId: parsed.traceparent.slice(36, 52),
+    // W3C trace-flags field at fixed offsets 53..55 (exact two hex chars, preserving bits).
+    traceFlags: parsed.traceparent.slice(53, 55),
     ...(tracestate !== undefined ? { tracestate } : {}),
     ...(baggage !== undefined ? { baggage } : {}),
   };
@@ -125,6 +128,7 @@ export function logTracedMcpOperation(input: {
       event: 'mcp.server.operation',
       traceId: input.trace.traceId,
       spanId: input.trace.spanId,
+      traceFlags: input.trace.traceFlags ?? input.trace.traceparent.slice(53, 55),
       'mcp.method.name': input.method,
       'mcp.protocol.version': input.protocolVersion,
       ...(input.toolName !== undefined ? { 'gen_ai.tool.name': input.toolName } : {}),

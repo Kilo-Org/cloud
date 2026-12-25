@@ -14,6 +14,7 @@ import {
   type SessionManagerConfig,
   type SessionSnapshotPageOutcome,
 } from '@kilocode/cloud-agent-sdk';
+import { type InitialCatalogSession } from '@/components/agents/mobile-session-manager';
 
 // Keep this suite on the pure vitest project: mock every RN / Expo / SDK
 // side-effect import that `mobile-session-manager.ts` pulls transitively
@@ -159,6 +160,17 @@ function notFoundError(): Error {
 
 function withCode(code: string, message: string): Error {
   return Object.assign(new Error(message), { data: { code } });
+}
+
+function routeSeed(row: ReturnType<typeof catalogRow>): InitialCatalogSession {
+  // The fixture carries the fields the manager reads; the full router row has
+  // columns the cold open never touches.
+  const seed = {
+    sessionId: SESSION_ID,
+    row,
+    updatedAt: Date.now(),
+  };
+  return seed as unknown as InitialCatalogSession;
 }
 
 function catalogRow(overrides: Record<string, unknown> = {}) {
@@ -1239,6 +1251,135 @@ describe('createMobileAgentSessionManager cold open', () => {
 
       await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
         cloudAgentSessionId: 'agent_1',
+      });
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('seeds route metadata into a mounted manager before consumption', async () => {
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+    const { config, manager } = setup();
+
+    manager.seedCatalogSession(routeSeed(catalogRow()));
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: 'agent_1',
+    });
+    await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late route seed once the manager has started its own read', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    const { config, manager } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    manager.seedCatalogSession(routeSeed(catalogRow({ title: 'Late route title' })));
+    const fetched = await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(fetched).toMatchObject({ title: 'Catalog title' });
+  });
+
+  it('expires an aged route seed at its original deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const updatedAt = Date.now() - 20_000;
+      const row = catalogRow({ cloud_agent_session_id: null });
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup({
+        initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt },
+      });
+
+      vi.advanceTimersByTime(5_000);
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'read-only',
+      });
+      await config.fetchSession(SESSION_ID);
+      expect(getSessionQuery).not.toHaveBeenCalled();
+
+      // The seed's deadline was 10s after creation; 11s has now elapsed.
+      vi.advanceTimersByTime(6_000);
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        cloudAgentSessionId: 'agent_2',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a future-dated route seed at the current TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const updatedAt = Date.now() + 60_000;
+      const row = catalogRow({ cloud_agent_session_id: null });
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup({
+        initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt },
+      });
+
+      vi.advanceTimersByTime(29_000);
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'read-only',
+      });
+      await config.fetchSession(SESSION_ID);
+      expect(getSessionQuery).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(2_000);
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        cloudAgentSessionId: 'agent_2',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('honors an expired supplied deadline instead of starting a fresh TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-01-01T00:00:00.000Z').getTime();
+      vi.setSystemTime(start);
+      const row = catalogRow({ cloud_agent_session_id: null });
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup({
+        initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt: start - 29_999 },
+      });
+
+      // The entry is valid when peeked, then its deadline passes before the
+      // read-only transfer records it.
+      let peeked = false;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+        if (!peeked) {
+          peeked = true;
+          return start;
+        }
+        return start + 1;
+      });
+      try {
+        await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+          type: 'read-only',
+        });
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      vi.setSystemTime(start + 2);
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        cloudAgentSessionId: 'agent_2',
       });
       expect(getSessionQuery).toHaveBeenCalledTimes(1);
     } finally {

@@ -276,6 +276,14 @@ export type InitialCatalogSession = {
   updatedAt: number;
 };
 
+export type MobileAgentSessionManager = SessionManager & {
+  /**
+   * Seed route metadata that arrived after the manager mounted. Ignored once
+   * the manager has already consumed metadata for its own open.
+   */
+  seedCatalogSession: (seed: InitialCatalogSession) => void;
+};
+
 type CreateMobileAgentSessionManagerOptions = {
   store: JotaiStore;
   userWebConnection: UserWebConnection;
@@ -307,7 +315,7 @@ export function createMobileAgentSessionManager({
   userId,
   clonedSessionId,
   initialCatalogSession,
-}: Readonly<CreateMobileAgentSessionManagerOptions>): SessionManager {
+}: Readonly<CreateMobileAgentSessionManagerOptions>): MobileAgentSessionManager {
   // Cleared by the first successful read, so reconnect replays never wait.
   let awaitingClonedHistory = clonedSessionId ?? null;
   // The route resolves the session's organization from its metadata read, but
@@ -345,23 +353,26 @@ export function createMobileAgentSessionManager({
     row: CatalogSession;
     expiresAt: number;
   } | null = null;
-  if (initialCatalogSession) {
+  // Set once the manager has consumed metadata for this open (via a seed,
+  // its own catalog read, or a fetch), so a late route seed cannot replace it.
+  let catalogSeedConsumed = false;
+  const applyCatalogSeed = (seed: InitialCatalogSession): void => {
     const now = Date.now();
-    const { sessionId, row, updatedAt } = initialCatalogSession;
+    const { sessionId, row, updatedAt } = seed;
     // The route may hand back a cached row from a previous mount or another
     // session; only a fresh, matching row seeds the cache, and its deadline is
     // capped at the original observation time so it can never slide forward.
-    if (
-      row.session_id === sessionId &&
-      updatedAt > 0 &&
-      Math.min(updatedAt, now) + SESSION_METADATA_TTL_MS > now
-    ) {
-      catalogCache = {
-        sessionId,
-        row,
-        expiresAt: Math.min(updatedAt, now) + SESSION_METADATA_TTL_MS,
-      };
+    if (row.session_id !== sessionId || updatedAt <= 0) {
+      return;
     }
+    const expiresAt = Math.min(updatedAt, now) + SESSION_METADATA_TTL_MS;
+    if (expiresAt <= now) {
+      return;
+    }
+    catalogCache = { sessionId, row, expiresAt };
+  };
+  if (initialCatalogSession) {
+    applyCatalogSeed(initialCatalogSession);
   }
   // Catalog evidence that a session has no cloud-agent id, retained so the
   // read-only upgrade watcher's repeated `resolveSession` calls do not
@@ -378,6 +389,7 @@ export function createMobileAgentSessionManager({
   // resolution/loading share one request. Rejected queries are never cached.
   const inFlightCatalog = new Map<KiloSessionId, Promise<CatalogSession>>();
   const readCatalogSession = (sessionId: KiloSessionId): Promise<CatalogSession> => {
+    catalogSeedConsumed = true;
     const pending = inFlightCatalog.get(sessionId);
     if (pending) {
       return pending;
@@ -415,6 +427,7 @@ export function createMobileAgentSessionManager({
     }
     const entry = catalogCache;
     catalogCache = null;
+    catalogSeedConsumed = true;
     return entry.expiresAt > Date.now() ? entry : null;
   };
   const peekCatalogEntry = (
@@ -444,7 +457,7 @@ export function createMobileAgentSessionManager({
     const existingDeadline =
       existing?.sessionId === sessionId && existing.expiresAt > now ? existing.expiresAt : null;
     let expiresAt = now + SESSION_METADATA_TTL_MS;
-    if (deadline !== undefined && deadline > now) {
+    if (deadline !== undefined) {
       expiresAt = existingDeadline === null ? deadline : Math.min(deadline, existingDeadline);
     } else if (existingDeadline !== null) {
       expiresAt = existingDeadline;
@@ -558,6 +571,7 @@ export function createMobileAgentSessionManager({
       cacheFilePart(partId, file);
     },
     resolveSession: async (kiloSessionId: KiloSessionId): Promise<ResolvedSession> => {
+      catalogSeedConsumed = true;
       // `fetchSession` already read this row through `getWithRuntimeState`, so
       // reuse its cloud-agent id instead of a duplicate serial
       // `cliSessionsV2.get`. Any other resolve (no matching memo) keeps the
@@ -849,6 +863,7 @@ export function createMobileAgentSessionManager({
     // oxlint-disable-next-line no-empty-function -- the SDK's status indicator owns the failed-send surface
     onSendFailed: () => {},
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
+      catalogSeedConsumed = true;
       const catalogEntry = takeCatalogEntry(kiloSessionId);
       let catalogRow = catalogEntry?.row ?? null;
       let catalogDeadline = catalogEntry?.expiresAt;
@@ -936,6 +951,12 @@ export function createMobileAgentSessionManager({
   // afterwards, so the scope ends with the manager.
   return {
     ...manager,
+    seedCatalogSession: (seed: InitialCatalogSession): void => {
+      if (readScope.signal.aborted || catalogSeedConsumed) {
+        return;
+      }
+      applyCatalogSeed(seed);
+    },
     destroy: () => {
       readScope.abort();
       catalogCache = null;

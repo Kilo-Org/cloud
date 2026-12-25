@@ -112,19 +112,37 @@ export default function SessionDetailScreen() {
   useSessionRouteBack();
   // The header's Back answers the same way: history first, then the list.
   const sessionHeaderBack = useSessionHeaderBack();
+  // The account that owns this device's persisted transcript. The live
+  // confirmation wins; the id restored from the encrypted read cache keeps the
+  // cached transcript readable only when the account cannot be confirmed at all
+  // — the API unreachable on a cold start. That id is written only after an
+  // authoritative `user.getMe` for the current credentials, and the cold-start
+  // restore is fenced on the auth epoch, so it can never scope another
+  // account's rows. Sign-in clears the prior hint before storing new credentials;
+  // a fresh sign-in is not a restore, so the route must stay pending
+  // (`identityPending`) until `user.getMe` answers.
+  const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored);
+  // The open identity captures everything that makes this route render a
+  // different session scope: the owner generation and resolved account, the
+  // session id, and the route organization. A retained route instance swaps
+  // identity when any of these change.
+  const sessionScopeUserId = owner.userId ?? restoredUserId;
+  const identityPending = sessionScopeUserId === null;
+  const identityFailed = identityPending && confirmation.isError;
+  const providerKey = `${owner.generation}:${sessionScopeUserId}:${sessionId}:${routeOrganizationId ?? 'personal'}`;
   // The open's clock starts at route mount — before the metadata query and
   // the transcript screen — so the slow-load threshold measures from when
   // the user tapped, not from when SessionDetailContent happens to mount.
-  // Keyed on the session id: a reused route instance opening a different
-  // session restarts the clock.
-  const openStart = useRef({ sessionId, startedAt: Date.now() });
-  if (openStart.current.sessionId !== sessionId) {
-    openStart.current = { sessionId, startedAt: Date.now() };
+  // Keyed on the open identity: a reused route instance opening a different
+  // session or account scope restarts the clock.
+  const openStart = useRef({ identity: providerKey, startedAt: Date.now() });
+  if (openStart.current.identity !== providerKey) {
+    openStart.current = { identity: providerKey, startedAt: Date.now() };
   }
   const sessionRendered = useRef<string | null>(null);
-  if (sessionRendered.current !== null && sessionRendered.current !== sessionId) {
-    // A reused route instance opening a different session restarts the
-    // rendered guard with the clock.
+  if (sessionRendered.current !== null && sessionRendered.current !== providerKey) {
+    // A reused route instance opening a different session or account scope
+    // restarts the rendered guard with the clock.
     sessionRendered.current = null;
   }
   // Narrow the metadata invalidation to this session's own query key. The whole
@@ -139,22 +157,12 @@ export default function SessionDetailScreen() {
   useRouteForegroundRefresh([metadataQueryKey, [['modelPreferences']]], {
     onRefresh: () => {
       void queryClient.invalidateQueries({ queryKey: [['modelPreferences']] });
-      if (sessionRendered.current !== sessionId) {
+      if (sessionRendered.current !== providerKey) {
         void queryClient.invalidateQueries({ queryKey: metadataQueryKey });
       }
     },
   });
 
-  // The account that owns this device's persisted transcript. The live
-  // confirmation wins; the id restored from the encrypted read cache keeps the
-  // cached transcript readable only when the account cannot be confirmed at all
-  // — the API unreachable on a cold start. That id is written only after an
-  // authoritative `user.getMe` for the current credentials, and the cold-start
-  // restore is fenced on the auth epoch, so it can never scope another
-  // account's rows. Sign-in clears the prior hint before storing new credentials;
-  // a fresh sign-in is not a restore, so the route must stay pending
-  // (`identityPending`) until `user.getMe` answers.
-  const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored);
   const sessionQuery = useQuery(
     {
       ...trpc.cliSessionsV2.get.queryOptions(
@@ -209,11 +217,6 @@ export default function SessionDetailScreen() {
     // The route renders the session's own subtree; no suspense boundary.
   );
 
-  // Sign-in clears the prior hint before storing new credentials.
-  const sessionScopeUserId = owner.userId ?? restoredUserId;
-  const identityPending = sessionScopeUserId === null;
-  const identityFailed = identityPending && confirmation.isError;
-  const providerKey = `${owner.generation}:${sessionScopeUserId}:${sessionId}:${routeOrganizationId ?? 'personal'}`;
   const displayedProviderKey = useRef<string | null>(null);
 
   const displayScope = {
@@ -313,7 +316,7 @@ export default function SessionDetailScreen() {
   // beside), and the guard must be armed from that data. A previous mount's
   // cached row carries an earlier `dataUpdatedAt`, so it never arms.
   if (sessionQuery.data != null && sessionQuery.dataUpdatedAt >= openStart.current.startedAt) {
-    sessionRendered.current = sessionId;
+    sessionRendered.current = providerKey;
   }
   // A failed background refresh does not invalidate owner-scoped cached
   // metadata. Keep its provider mounted; only an authoritative denial retires it.
@@ -329,7 +332,7 @@ export default function SessionDetailScreen() {
     (routeOrganizationId === undefined &&
       sessionQuery.isError &&
       metadataAccessDenied &&
-      sessionRendered.current !== sessionId)
+      sessionRendered.current !== providerKey)
   ) {
     // An identity failure stays retriable. An authoritative metadata denial
     // (NOT_FOUND / UNAUTHORIZED / FORBIDDEN) and an id the store cannot address

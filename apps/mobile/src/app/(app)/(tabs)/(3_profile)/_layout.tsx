@@ -46,8 +46,50 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
   [['webhookTriggers']],
 ];
 
+/**
+ * Foreground freshness for the reads under this stack. The authenticated root
+ * layout already refreshes `user.getMe` and `organizations.list`, and the
+ * security lifecycle invalidation reconciles the security-agent families, so
+ * this list names the remaining `user.*` and `organizations.*` procedures the
+ * Profile screens mount plus the Profile-specific roots. Keeping procedure
+ * prefixes instead of the full `[['user']]` and `[['organizations']]` prefixes
+ * refreshes every scope variant without duplicating the root layout's
+ * app-wide work on each foreground regain.
+ */
+const PROFILE_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
+  [['user', 'getAuthProviders']],
+  [['user', 'getContextBalance']],
+  [['user', 'getCreditBlocks']],
+  [['user', 'getCreditGrantHistory']],
+  [['user', 'getCreditPurchaseHistory']],
+  [['user', 'getMyPushTokens']],
+  [['user', 'getNotificationHistory']],
+  [['user', 'getNotificationPreferences']],
+  [['user', 'getPasskeys']],
+  [['user', 'getProfileLinks']],
+  [['organizations', 'withMembers']],
+  [['organizations', 'kiloPass', 'summary']],
+  [['organizations', 'usageStats']],
+  [['organizations', 'subscription', 'get']],
+  [['organizations', 'seats']],
+  [['organizations', 'autoTopUp', 'getConfig']],
+  [['organizations', 'requestLogs', 'list']],
+  [['organizations', 'getCreditBlocks']],
+  [['organizations', 'groups', 'get']],
+  [['organizations', 'groups', 'list']],
+  [['organizations', 'modes', 'list']],
+  [['organizations', 'guardrails', 'get']],
+  [['organizations', 'settings', 'listAvailableModels']],
+  [['organizations', 'settings', 'getGatewaySettings']],
+  [['organizations', 'cloudAgentNext', 'listGitHubRepositories']],
+  [['organizations', 'cloudAgentNext', 'listGitLabRepositories']],
+  [['personalReviewAgent']],
+  [['kiloPass']],
+  [['agentProfiles']],
+];
+
 export default function ProfileLayout() {
-  useRouteForegroundRefresh([[['personalReviewAgent']], [['kiloPass']], [['agentProfiles']]]);
+  useRouteForegroundRefresh(PROFILE_FOREGROUND_REFRESH_KEYS);
   // A render throw anywhere in the stack degrades to the tab's own retryable
   // error state: the tabs layout above owns the bar, so it and every other tab
   // survive instead of the root error screen replacing the app and resetting

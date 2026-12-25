@@ -7,7 +7,10 @@ import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/li
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { buildEnterpriseSsoHref } from '@/lib/auth/sign-in-navigation';
 import {
+  buildPasskeyApprovalPath,
   evaluatePasskeyManagementApproval,
+  PASSKEY_APPROVAL_ACTION_PATH,
+  PASSKEY_APPROVAL_REQUEST_PARAM,
   type PasskeyManagementApprovalState,
 } from '@/lib/auth/passkey-management-approval';
 import type { PasskeyManagementOperation } from '@/lib/auth/passkey-management';
@@ -33,14 +36,6 @@ function firstValue(value: string | string[] | undefined): string | undefined {
   const raw = Array.isArray(value) ? value[0] : value;
   const trimmed = raw?.trim();
   return trimmed ? trimmed : undefined;
-}
-
-/**
- * One path segment by design: `isValidCallbackPath` accepts only that shape, so
- * the sign-in round trip can return here.
- */
-function approvalPagePath(requestId: string): string {
-  return `/passkey-approval?request=${encodeURIComponent(requestId)}`;
 }
 
 function Frame({ children }: { children: React.ReactNode }) {
@@ -176,13 +171,13 @@ function nonReadyState(
 }
 
 function signInHref(requestId: string): string {
-  return buildEnterpriseSsoHref({ callbackPath: approvalPagePath(requestId) });
+  return buildEnterpriseSsoHref({ callbackPath: buildPasskeyApprovalPath(requestId) });
 }
 
 function reauthHref(requestId: string, reauthRef: string | null): string {
   if (reauthRef === null) return signInHref(requestId);
   const params = new URLSearchParams({
-    callbackPath: approvalPagePath(requestId),
+    callbackPath: buildPasskeyApprovalPath(requestId),
     reauth: reauthRef,
     sso: 'true',
   });
@@ -196,7 +191,7 @@ function reauthHref(requestId: string, reauthRef: string | null): string {
 function switchAccountHref(requestId: string): string {
   const params = new URLSearchParams({
     sso: 'true',
-    callbackPath: approvalPagePath(requestId),
+    callbackPath: buildPasskeyApprovalPath(requestId),
   });
   return `/users/sign_in?${params.toString()}`;
 }
@@ -210,7 +205,7 @@ const REQUEST_ID = z.uuid();
 
 export default async function PasskeyManagementApprovePage({ searchParams }: PageProps) {
   const params = await searchParams;
-  const parsedRequestId = REQUEST_ID.safeParse(firstValue(params['request']));
+  const parsedRequestId = REQUEST_ID.safeParse(firstValue(params[PASSKEY_APPROVAL_REQUEST_PARAM]));
   if (!parsedRequestId.success) {
     // The approval POST bounces a request it could not read with `error=invalid_request` and no id.
     return firstValue(params['error']) === 'invalid_request' ? (
@@ -237,7 +232,7 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
             ? 'Try again in a moment.'
             : `Try again in ${retryAfterSeconds} seconds.`}
         </Body>
-        <ActionLink href={approvalPagePath(requestId)}>Try again</ActionLink>
+        <ActionLink href={buildPasskeyApprovalPath(requestId)}>Try again</ActionLink>
       </Frame>
     );
   }
@@ -282,8 +277,8 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
         The Kilo app on a signed-in device asked to {OPERATION_COPY[state.operation]} for{' '}
         {state.accountEmail}. Approving confirms it was you; the app then completes the change.
       </Body>
-      <form method="post" action="/api/auth/passkey/management/approve" className="mt-5">
-        <input type="hidden" name="request" value={state.requestId} />
+      <form method="post" action={PASSKEY_APPROVAL_ACTION_PATH} className="mt-5">
+        <input type="hidden" name={PASSKEY_APPROVAL_REQUEST_PARAM} value={state.requestId} />
         <Button type="submit">Approve</Button>
       </form>
       <p className="mt-3 text-xs text-muted-foreground">

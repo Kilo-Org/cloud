@@ -1,8 +1,12 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { onlineManager, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
 
 import { type KiloPassBillingEntry, type KiloPassCreditEntry } from '@/lib/kilo-pass/management';
-import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import {
+  hasRetentionBudget,
+  reconcileFirstPage,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
@@ -54,6 +58,11 @@ function buildKiloPassBillingHistoryQueryOptions(trpc: ReturnType<typeof useTRPC
             ? (lastPage.cursor ?? undefined)
             : undefined,
         ...SETTLE_WHILE_OFFLINE,
+        // A stale reopen or reconnect reconciles page one below: React Query's
+        // own mount/reconnect refetch walks every retained page one after
+        // another.
+        refetchOnMount: false,
+        refetchOnReconnect: false,
       }
     )
   );
@@ -69,17 +78,112 @@ function buildKiloPassCreditHistoryQueryOptions(trpc: ReturnType<typeof useTRPC>
             ? (lastPage.cursor ?? undefined)
             : undefined,
         ...SETTLE_WHILE_OFFLINE,
+        // A stale reopen or reconnect reconciles page one below: React Query's
+        // own mount/reconnect refetch walks every retained page one after
+        // another.
+        refetchOnMount: false,
+        refetchOnReconnect: false,
       }
     )
   );
 }
 
+/** A page-one refresh reads one page from the start. */
+const FIRST_PAGE_ONLY = { pages: 1 };
+
+/**
+ * Whether this render enables a ledger that was disabled on the previous
+ * render. React Query's observer refetches a stale query when `enabled` flips
+ * from false to true, and that refetch walks every retained page unless the
+ * fetch is limited to page one for this one render. Latching the flag keeps
+ * StrictMode's double render from clearing it before the observer sees it.
+ */
+function useEnabledTransitionFirstPage(enabled: boolean): boolean {
+  const wasEnabledRef = useRef(enabled);
+  const firstEnabledRef = useRef(false);
+  if (enabled && !wasEnabledRef.current) {
+    firstEnabledRef.current = true;
+  }
+  wasEnabledRef.current = enabled;
+  useEffect(() => {
+    firstEnabledRef.current = false;
+  }, [enabled]);
+  return firstEnabledRef.current;
+}
+
+/**
+ * Reconcile page one of a ledger when a reopen or reconnect finds stale
+ * retained pages. Fresh cached pages stay untouched, and a failed cold load
+ * retries its first page on reconnect.
+ */
+function useKiloPassLedgerReconcile(
+  enabled: boolean,
+  pathKey: readonly unknown[],
+  queryKey: readonly unknown[]
+) {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (!enabled) {
+      return undefined;
+    }
+
+    const findQuery = () => queryClient.getQueryCache().find({ queryKey, exact: true });
+    const reconcileStalePages = (query: NonNullable<ReturnType<typeof findQuery>>) => {
+      if (query.state.data === undefined || !query.isStale()) {
+        return;
+      }
+      // Re-anchors page one and replaces the retained pages only when the page
+      // arrives, so rows stay on screen through a slow or failed refresh.
+      void reconcileFirstPage(queryClient, pathKey);
+    };
+
+    const cached = findQuery();
+    if (cached !== undefined) {
+      reconcileStalePages(cached);
+    }
+    return onlineManager.subscribe(online => {
+      if (!online) {
+        return;
+      }
+      const query = findQuery();
+      if (query === undefined) {
+        return;
+      }
+      if (query.state.data !== undefined) {
+        reconcileStalePages(query);
+        return;
+      }
+      if (query.state.status !== 'error') {
+        return;
+      }
+      const retryFirstPage = async () => {
+        try {
+          await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
+        } catch {
+          // Keep the failure surface as it was; the next reconnect or Retry
+          // asks again.
+        }
+      };
+      void retryFirstPage();
+    });
+  }, [enabled, pathKey, queryKey, queryClient]);
+}
+
 export function useKiloPassBillingHistory(enabled: boolean): KiloPassBillingHistory {
   const trpc = useTRPC();
+  const pathKey = useMemo(() => trpc.kiloPass.getBillingHistory.pathFilter().queryKey, [trpc]);
+  const queryKey = useMemo(
+    () => trpc.kiloPass.getBillingHistory.infiniteQueryKey({ limit: 10 }),
+    [trpc]
+  );
+  const firstPageOnEnable = useEnabledTransitionFirstPage(enabled);
   const query = useInfiniteQuery({
     ...buildKiloPassBillingHistoryQueryOptions(trpc),
     enabled,
+    ...(firstPageOnEnable ? FIRST_PAGE_ONLY : {}),
   });
+  useKiloPassLedgerReconcile(enabled, pathKey, queryKey);
 
   const pages = query.data?.pages;
   const entries = useMemo<KiloPassBillingEntry[]>(
@@ -92,10 +196,15 @@ export function useKiloPassBillingHistory(enabled: boolean): KiloPassBillingHist
 
 export function useKiloPassCreditHistory(enabled: boolean): KiloPassCreditHistory {
   const trpc = useTRPC();
+  const pathKey = useMemo(() => trpc.kiloPass.getCreditHistory.pathFilter().queryKey, [trpc]);
+  const queryKey = useMemo(() => trpc.kiloPass.getCreditHistory.infiniteQueryKey({}), [trpc]);
+  const firstPageOnEnable = useEnabledTransitionFirstPage(enabled);
   const query = useInfiniteQuery({
     ...buildKiloPassCreditHistoryQueryOptions(trpc),
     enabled,
+    ...(firstPageOnEnable ? FIRST_PAGE_ONLY : {}),
   });
+  useKiloPassLedgerReconcile(enabled, pathKey, queryKey);
 
   const pages = query.data?.pages;
   const entries = useMemo<KiloPassCreditEntry[]>(

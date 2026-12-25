@@ -3028,6 +3028,11 @@ export function SessionDetailContent({
   // The sheet can render `content` before hydration reports ready (live child
   // rows already exist), so default every non-ready state.
   const openChildSessionId = childSessionSheet.sheet?.sessionId ?? null;
+  const openChildSessionStreaming = useMemo(
+    () =>
+      openChildSessionId === null ? false : getChildSessionStreaming(messages, openChildSessionId),
+    [messages, openChildSessionId]
+  );
   const openChildHydrationState =
     openChildSessionId === null ? null : getChildSessionHydrationState(openChildSessionId);
   const childHasOlderMessages =
@@ -3206,7 +3211,7 @@ export function SessionDetailContent({
               getIndicatorMessages={getChildMessages}
               hydrationState={getChildSessionHydrationState(childSessionSheet.sheet.sessionId)}
               sessionError={getChildSessionError(childSessionSheet.sheet.sessionId)}
-              isStreaming={getChildSessionStreaming(messages, childSessionSheet.sheet.sessionId)}
+              isStreaming={openChildSessionStreaming}
               hasOlderMessages={childHasOlderMessages}
               isLoadingOlderMessages={childIsLoadingOlderMessages}
               olderMessagesError={childOlderMessagesError}

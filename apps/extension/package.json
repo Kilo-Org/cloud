@@ -62,6 +62,7 @@
     "@types/react-dom": "19.2.3",
     "@types/selenium-webdriver": "^4.35.6",
     "@types/ws": "^8.18.1",
+    "@typescript/native-preview": "catalog:",
     "@useblacksmith/vitest": "catalog:",
     "@vitest/coverage-v8": "catalog:vitest5",
     "@wxt-dev/module-react": "1.2.2",

@@ -387,25 +387,6 @@ const appendToolResultMessages = ({
   }
 };
 
-const getConsecutiveToolCalls = (
-  events: AgentConversationEvent[],
-  startIndex: number
-): ToolCallEvent[] => {
-  const toolCalls: ToolCallEvent[] = [];
-
-  for (let index = startIndex; index < events.length; index += 1) {
-    const toolCall = events[index];
-
-    if (toolCall === undefined || toolCall.type !== 'tool-call') {
-      break;
-    }
-
-    toolCalls.push(toolCall);
-  }
-
-  return toolCalls;
-};
-
 const getGatewayMessageText = (event: MessageEvent): string =>
   event.role === 'user' && event.systemEnvironment !== undefined
     ? `${event.text}\n\n${event.systemEnvironment}`
@@ -430,78 +411,167 @@ const getToolCallArguments = (toolCall: ToolCallEvent): string => {
   });
 };
 
-export const buildGatewayMessagesFromEvents = (
-  events: AgentConversationEvent[],
-  { supportsImages = false }: { readonly supportsImages?: boolean } = {}
-): KiloGatewayChatMessage[] => {
-  const toolCallsById = new Map<string, ToolCallEvent>();
-  const messages: KiloGatewayChatMessage[] = [
-    { content: EXTENSION_AGENT_SYSTEM_PROMPT, role: 'system' },
-  ];
+type SerializedToolCall = NonNullable<KiloGatewayChatMessage['tool_calls']>[number];
 
-  for (let index = 0; index < events.length; index += 1) {
-    const event = events[index];
+interface OpenToolCallGroup {
+  readonly gatewayToolCalls: SerializedToolCall[];
+  messageIndex: number | undefined;
+  reasoningDetails: readonly unknown[] | undefined;
+}
 
-    if (event !== undefined) {
+export interface GatewayMessageBuilder {
+  readonly append: (deltaEvents: readonly AgentConversationEvent[]) => void;
+  readonly getMessages: () => KiloGatewayChatMessage[];
+  readonly reset: () => void;
+  readonly sync: (
+    events: readonly AgentConversationEvent[],
+    options?: { readonly supportsImages?: boolean }
+  ) => void;
+}
+
+export const createGatewayMessageBuilder = ({
+  supportsImages = false,
+}: { readonly supportsImages?: boolean } = {}): GatewayMessageBuilder => {
+  let currentSupportsImages = supportsImages;
+  let syncedEvents: AgentConversationEvent[] = [];
+  let messages: KiloGatewayChatMessage[] = [];
+  let toolCallsById = new Map<string, ToolCallEvent>();
+  let openToolCallGroup: OpenToolCallGroup | undefined = undefined;
+
+  const resetState = (): void => {
+    syncedEvents = [];
+    messages = [{ content: EXTENSION_AGENT_SYSTEM_PROMPT, role: 'system' }];
+    toolCallsById = new Map<string, ToolCallEvent>();
+    openToolCallGroup = undefined;
+  };
+
+  const appendToolCall = (toolCall: ExtensionToolCall): void => {
+    openToolCallGroup ??= {
+      gatewayToolCalls: [],
+      messageIndex: undefined,
+      reasoningDetails: undefined,
+    };
+
+    toolCallsById.set(toolCall.id, toolCall);
+    openToolCallGroup.gatewayToolCalls.push({
+      function: {
+        arguments: getToolCallArguments(toolCall),
+        // WebMCP names are stored as plain strings but are valid gateway tool names.
+        // eslint-disable-next-line no-unsafe-type-assertion
+        name: toolCall.name as KiloGatewayToolName,
+      },
+      id: getProviderToolCallId(toolCall),
+      type: 'function',
+    });
+
+    if (
+      openToolCallGroup.reasoningDetails === undefined &&
+      toolCall.reasoningDetails !== undefined
+    ) {
+      openToolCallGroup.reasoningDetails = toolCall.reasoningDetails;
+    }
+
+    const assistantMessage: KiloGatewayChatMessage = {
+      content: null,
+      ...(openToolCallGroup.reasoningDetails === undefined
+        ? {}
+        : { reasoning_details: openToolCallGroup.reasoningDetails }),
+      role: 'assistant',
+      // Copy so previously returned snapshots keep their own tool_calls array.
+      tool_calls: [...openToolCallGroup.gatewayToolCalls],
+    };
+
+    if (openToolCallGroup.messageIndex === undefined) {
+      messages.push(assistantMessage);
+      openToolCallGroup.messageIndex = messages.length - 1;
+      return;
+    }
+
+    // Replace rather than mutate: a previous getMessages() snapshot may still reference the old message.
+    messages[openToolCallGroup.messageIndex] = assistantMessage;
+  };
+
+  const append = (deltaEvents: readonly AgentConversationEvent[]): void => {
+    for (const event of deltaEvents) {
+      syncedEvents.push(event);
+
       switch (event.type) {
         case 'message': {
+          openToolCallGroup = undefined;
           messages.push({ content: getGatewayMessageText(event), role: event.role });
           break;
         }
         case 'compaction-summary': {
+          openToolCallGroup = undefined;
           messages.push(getCompactionSummaryGatewayMessage(event));
           break;
         }
         // Error events are UI-only retryables: they never belong in the gateway replay.
         case 'error':
         case 'thinking': {
+          openToolCallGroup = undefined;
           break;
         }
         case 'tool-call': {
-          const consecutiveToolCalls = getConsecutiveToolCalls(events, index);
           // Agent-source tool calls carry arbitrary agent names, not gateway tool names.
           // Keep them out of the gateway replay without changing extension tool behaviour.
-          const toolCalls = consecutiveToolCalls.filter(
-            (toolCall): toolCall is ExtensionToolCall => !('source' in toolCall)
-          );
-          for (const toolCall of toolCalls) {
-            toolCallsById.set(toolCall.id, toolCall);
-          }
-
-          index += consecutiveToolCalls.length - 1;
-          const reasoningDetails = toolCalls.find(
-            toolCall => toolCall.reasoningDetails !== undefined
-          )?.reasoningDetails;
-          if (toolCalls.length > 0) {
-            messages.push({
-              content: null,
-              ...(reasoningDetails === undefined ? {} : { reasoning_details: reasoningDetails }),
-              role: 'assistant',
-              tool_calls: toolCalls.map(toolCall => ({
-                function: {
-                  arguments: getToolCallArguments(toolCall),
-                  // WebMCP names are stored as plain strings but are valid gateway tool names.
-                  // eslint-disable-next-line no-unsafe-type-assertion
-                  name: toolCall.name as KiloGatewayToolName,
-                },
-                id: getProviderToolCallId(toolCall),
-                type: 'function',
-              })),
-            });
+          if (!('source' in event)) {
+            appendToolCall(event);
           }
           break;
         }
         case 'tool-result': {
+          openToolCallGroup = undefined;
           const toolCall = toolCallsById.get(event.toolCallId);
 
           if (toolCall !== undefined) {
-            appendToolResultMessages({ event, messages, supportsImages, toolCall });
+            appendToolResultMessages({
+              event,
+              messages,
+              supportsImages: currentSupportsImages,
+              toolCall,
+            });
           }
           break;
         }
       }
     }
-  }
+  };
 
-  return messages;
+  resetState();
+
+  return {
+    append,
+    getMessages: () => [...messages],
+    reset: resetState,
+    sync: (events, options = {}) => {
+      const nextSupportsImages = options.supportsImages ?? currentSupportsImages;
+      const capabilitiesChanged = nextSupportsImages !== currentSupportsImages;
+      const prefixChanged =
+        events.length < syncedEvents.length ||
+        syncedEvents.some((event, index) => events[index] !== event);
+
+      if (capabilitiesChanged || prefixChanged) {
+        currentSupportsImages = nextSupportsImages;
+        resetState();
+        append(events);
+        return;
+      }
+
+      if (events.length > syncedEvents.length) {
+        append(events.slice(syncedEvents.length));
+      }
+    },
+  };
+};
+
+export const buildGatewayMessagesFromEvents = (
+  events: readonly AgentConversationEvent[],
+  { supportsImages = false }: { readonly supportsImages?: boolean } = {}
+): KiloGatewayChatMessage[] => {
+  const builder = createGatewayMessageBuilder({ supportsImages });
+
+  builder.append(events);
+
+  return builder.getMessages();
 };

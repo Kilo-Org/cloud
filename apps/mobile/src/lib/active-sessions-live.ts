@@ -463,7 +463,11 @@ export function mergeHeartbeatForActiveSessions(
     const enriched = withEnrichmentAndConnectionId(row, currentRow, payload.connectionId);
     if (result) {
       result.push(enriched);
-    } else if (enriched === currentRow && currentRow.connectionId === payload.connectionId) {
+    } else if (
+      currentRow !== undefined &&
+      enriched === currentRow &&
+      currentRow.connectionId === payload.connectionId
+    ) {
       // Unchanged same-connection row.
     } else {
       result = [];

@@ -46,6 +46,22 @@ describe('mergeHeartbeatForActiveSessions fast path guards', () => {
     expect(result[0]?.connectionId).toBe('c1');
   });
 
+  it('retains foreign connection rows when a payload id has conflicting cached rows', () => {
+    const foreign = makeCached({ id: 'x', connectionId: 'c2', title: 'X' });
+    const current = [
+      makeCached({ id: 'a', connectionId: 'c2' }),
+      foreign,
+      makeCached({ id: 'a', connectionId: 'c1' }),
+    ];
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [{ id: 'a', status: 'running', title: 'session' }],
+    });
+    expect(result).toHaveLength(2);
+    expect(result[0]?.connectionId).toBe('c1');
+    expect(result[1]).toBe(foreign);
+  });
+
   it('reuses leading unchanged rows when a later payload row changes', () => {
     const a = makeCached({ id: 'a', connectionId: 'c1', title: 'A' });
     const b = makeCached({ id: 'b', connectionId: 'c1', title: 'B' });

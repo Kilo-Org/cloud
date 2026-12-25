@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CheckCircle2, XCircle, Clock, ArrowRight, GitBranch } from 'lucide-react';
 import type { Platform } from '@/lib/integrations/platform-definitions';
+import { cn } from '@/lib/utils';
 
 export type GitHubIdentityStatus = 'connected' | 'revoked';
 
@@ -16,29 +17,29 @@ type PlatformCardProps = {
 
 const PlatformIcon = () => {
   // Using GitBranch as placeholder for all, we can add specific icons later
-  return <GitBranch className="h-6 w-6" />;
+  return <GitBranch className="size-5" aria-hidden="true" />;
 };
 
 const StatusBadge = ({ status }: { status: Platform['status'] }) => {
   switch (status) {
     case 'installed':
       return (
-        <Badge variant="default" className="flex items-center gap-1">
-          <CheckCircle2 className="h-3 w-3" />
+        <Badge variant="new" className="flex items-center gap-1">
+          <CheckCircle2 className="size-3" aria-hidden="true" />
           Installed
         </Badge>
       );
     case 'not_installed':
       return (
         <Badge variant="secondary" className="flex items-center gap-1">
-          <XCircle className="h-3 w-3" />
+          <XCircle className="size-3" aria-hidden="true" />
           Not Installed
         </Badge>
       );
     case 'coming_soon':
       return (
         <Badge variant="outline" className="flex items-center gap-1">
-          <Clock className="h-3 w-3" />
+          <Clock className="size-3" aria-hidden="true" />
           Coming Soon
         </Badge>
       );
@@ -48,16 +49,16 @@ const StatusBadge = ({ status }: { status: Platform['status'] }) => {
 const GitHubIdentityBadge = ({ status }: { status: GitHubIdentityStatus }) => {
   if (status === 'connected') {
     return (
-      <Badge variant="default" className="flex items-center gap-1">
-        <CheckCircle2 className="h-3 w-3" />
+      <Badge variant="new" className="flex items-center gap-1">
+        <CheckCircle2 className="size-3" aria-hidden="true" />
         Identity connected
       </Badge>
     );
   }
 
   return (
-    <Badge variant="secondary" className="flex items-center gap-1">
-      <XCircle className="h-3 w-3" />
+    <Badge variant="warning" className="flex items-center gap-1">
+      <XCircle className="size-3" aria-hidden="true" />
       Reconnect identity
     </Badge>
   );
@@ -81,14 +82,15 @@ export function PlatformCard({ platform, githubIdentityStatus, onNavigate }: Pla
 
   return (
     <Card
-      className={`flex flex-col justify-between transition-all ${
-        platform.enabled ? 'cursor-pointer hover:shadow-md' : 'cursor-not-allowed opacity-60'
-      }`}
+      className={cn(
+        'flex flex-col justify-between transition-colors focus-within:border-border-strong',
+        platform.enabled ? 'cursor-pointer hover:border-border-strong' : 'cursor-not-allowed'
+      )}
       onClick={platform.enabled ? handleClick : undefined}
     >
       <CardHeader>
         <div className="flex items-start gap-3">
-          <div className="shrink-0 rounded-lg border p-2">
+          <div className="bg-surface-inset text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border border-border">
             <PlatformIcon />
           </div>
           <div className="min-w-0 flex-1">
@@ -106,11 +108,22 @@ export function PlatformCard({ platform, githubIdentityStatus, onNavigate }: Pla
       </CardHeader>
       <CardContent>
         {platform.enabled ? (
-          <Button variant="outline" className="group w-full" onClick={handleClick}>
+          <Button
+            type="button"
+            variant="outline"
+            className="group min-h-control-touch w-full sm:min-h-control-default"
+            onClick={event => {
+              event.stopPropagation();
+              handleClick();
+            }}
+          >
             {platform.status === 'installed' || githubIdentityStatus
               ? 'Manage Integration'
               : 'Configure'}
-            <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
+            <ArrowRight
+              className="ml-2 size-4 motion-safe:transition-transform motion-safe:group-hover:translate-x-1"
+              aria-hidden="true"
+            />
           </Button>
         ) : (
           <div className="text-muted-foreground py-2 text-center text-sm">

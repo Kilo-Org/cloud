@@ -748,6 +748,30 @@ describe('iosSink end', () => {
     expect(subscriptions.size).toBe(0);
   });
 
+  it('keeps a retained card registered when publish reuses it after a failed end', () => {
+    mockState.startedInfoFailures = 1;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(mockState.started).toHaveLength(1);
+    expect(subscriptions.has('activity')).toBe(true);
+
+    // Native discovery and the cached handle both fail during an end.
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+    mockState.startedInfoFailures = 1;
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    expect(mockState.started[0]?.ended).toBe(false);
+    // The retained card is still live, so a publish-only update must still
+    // reach the server through its registered activity token.
+    expect(subscriptions.has('activity')).toBe(true);
+
+    mockState.instancesError = null;
+    iosSink.publish(snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2));
+    expect(mockState.updated.at(-1)).toMatchObject({ running: 2 });
+    expect(subscriptions.has('activity')).toBe(true);
+  });
+
   it('keeps a card whose id read fails during an end and ends it once the handle recovers', async () => {
     mockState.startedInfoFailures = 1;
     iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);

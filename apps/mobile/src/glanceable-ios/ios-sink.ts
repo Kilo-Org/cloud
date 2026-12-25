@@ -531,10 +531,10 @@ function endNow(
       targets.set(liveId, liveCard.instance);
     } else if (!discoveredAll) {
       // Neither native discovery nor the cached handle resolved an id, so
-      // nothing above targets this card. Keep the handle so a later end can
-      // resolve the id and release the card instead of dropping it.
+      // nothing above targets this card. Keep the handle and its token so a
+      // later end can resolve the id and a publish can still update it; the
+      // token is cleaned once the end lands or a refresh retires the card.
       retainedLiveCard = liveCard;
-      getGlanceableDelivery().cleanupTokens('activity', readEndingToken(liveCard.instance));
     }
   }
   const currentId = liveCard?.id ?? undefined;
@@ -569,7 +569,7 @@ function endNow(
     }
     pending.push(scheduleEnd(ending));
   }
-  if (dismissMs === null && endingActivities.size === 0) {
+  if (dismissMs === null && endingActivities.size === 0 && liveCard === null) {
     getGlanceableDelivery().cleanupTokens('activity');
   }
   return pending.length === 0 ? null : settleEnds(pending);

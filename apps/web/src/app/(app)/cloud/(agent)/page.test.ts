@@ -56,3 +56,5 @@ describe('PersonalCloudPage sign-in callback', () => {
     );
   });
 });
+
+export {};

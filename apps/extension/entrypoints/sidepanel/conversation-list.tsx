@@ -246,10 +246,11 @@ export const ConversationList = ({
   /*
    * One write against the live DOM, which already accounts for the list padding
    * the virtualizer knows nothing about. Convergence is measurement-driven, not
-   * frame-budgeted: every row measurement changes `totalSize` and re-runs the
-   * effect below, and `anchorTo: 'end'` holds the end in between. Deliberately
-   * not `scrollToIndex`, whose reconcile loop keeps re-targeting the end for
-   * seconds and drags a reader who scrolls up back down.
+   * frame-budgeted: the virtualizer deliberately omits `anchorTo: 'end'`, and
+   * every row measurement changes `totalSize` and re-runs the effect below,
+   * which re-glues the end to the live DOM. Deliberately not `scrollToIndex`,
+   * whose reconcile loop keeps re-targeting the end for seconds and drags a
+   * reader who scrolls up back down.
    *
    * The same decision runs here, not only in the scroll handler: this pin fires
    * from a layout effect, before the browser can deliver the scroll event for a

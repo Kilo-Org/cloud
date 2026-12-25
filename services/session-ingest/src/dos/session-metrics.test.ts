@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import type * as ZodModule from 'zod';
 import {
   MAX_SESSION_MODEL_ID_LENGTH,
@@ -464,6 +465,55 @@ describe('computeSessionMetrics', () => {
     const result = computeSessionMetrics(items, 'completed');
     expect(result.platform).toBe('cli');
     expect('organizationId' in result).toBe(false);
+  });
+
+  it('bounds the platform label to known values or unknown', () => {
+    const emittedLabels: string[] = [];
+    const arbitraryPlatforms = [
+      'x'.repeat(256),
+      '__proto__',
+      'constructor',
+      'windows',
+      'not-a-platform',
+      'a\0b',
+      '  ',
+      'unknown',
+      ...Array.from({ length: 50 }, (_, i) => `custom-platform-${i}`),
+    ];
+
+    for (const platform of arbitraryPlatforms) {
+      const result = computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed');
+      emittedLabels.push(result.platform);
+    }
+
+    expect(new Set(emittedLabels)).toEqual(new Set(['unknown']));
+
+    for (const platform of KNOWN_PLATFORMS) {
+      const result = computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed');
+      expect(result.platform).toBe(platform);
+    }
+
+    expect(
+      computeSessionMetrics([makeItem('kilo_meta', { platform: '  VSCode  ' })], 'completed')
+        .platform
+    ).toBe('vscode');
+
+    expect(
+      computeSessionMetrics(
+        [
+          makeItem('kilo_meta', { platform: 'cli' }),
+          makeItem('kilo_meta', { platform: 'unrecognized' }),
+        ],
+        'completed'
+      ).platform
+    ).toBe('unknown');
+
+    expect(
+      computeSessionMetrics(
+        [makeItem('kilo_meta', { platform: 'cli' }), makeItem('kilo_meta', { platform: '' })],
+        'completed'
+      ).platform
+    ).toBe('cli');
   });
 
   it('uses last session item for duration timestamps', () => {

@@ -1,3 +1,4 @@
+import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import type { SessionDataItem } from '../types/session-sync';
 import type { SessionMetricsParams, TerminationReasons } from '@kilocode/worker-utils';
 import {
@@ -104,10 +105,17 @@ export function clampAssistantCostUsd(cost: number): number {
   return Math.min(cost, MAX_ASSISTANT_COST_USD);
 }
 
+const KNOWN_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
+
+function normalizeSessionMetricsPlatform(platform: string): string {
+  const normalized = platform.trim().toLowerCase();
+  return KNOWN_PLATFORM_SET.has(normalized) ? normalized : 'unknown';
+}
+
 function processKiloMeta(acc: Accumulator, raw: unknown) {
   const parsed = storedKiloMetaSchema.safeParse(raw);
   if (!parsed.success) return;
-  if (parsed.data.platform) acc.platform = parsed.data.platform;
+  if (parsed.data.platform) acc.platform = normalizeSessionMetricsPlatform(parsed.data.platform);
 }
 
 function processSession(acc: Accumulator, raw: unknown) {

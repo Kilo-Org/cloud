@@ -11,7 +11,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   claimDueWebhookTriggerErasures: jest.fn(),
   deleteWebhookTriggerErasure: jest.fn(),
+  deleteWebhookTriggerErasureById: jest.fn(),
   getWebhookTriggerErasure: jest.fn(),
+  getWebhookTriggerErasureById: jest.fn(),
   markInviteEmailFailed: jest.fn(),
   markInviteEmailRetry: jest.fn(),
   reclaimStaleWebhookTriggerErasures: jest.fn(),
@@ -26,7 +28,9 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
 const {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
+  deleteWebhookTriggerErasureById,
   getWebhookTriggerErasure,
+  getWebhookTriggerErasureById,
   markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleWebhookTriggerErasures,
@@ -36,12 +40,17 @@ const {
 const { deleteWorkerTrigger, updateWorkerTrigger } = jest.requireMock<
   typeof WebhookAgentClientModule
 >('@/lib/webhook-agent/webhook-agent-client');
-const { dispatchQueuedWebhookTriggerErasures, flushWebhookTriggerErasureForUser } =
-  jest.requireActual<typeof DispatcherModule>('./webhook-trigger-erasure');
+const {
+  dispatchQueuedWebhookTriggerErasures,
+  flushWebhookTriggerErasureById,
+  flushWebhookTriggerErasureForUser,
+} = jest.requireActual<typeof DispatcherModule>('./webhook-trigger-erasure');
 
 const claim = jest.mocked(claimDueWebhookTriggerErasures);
 const deleteMarker = jest.mocked(deleteWebhookTriggerErasure);
+const deleteMarkerById = jest.mocked(deleteWebhookTriggerErasureById);
 const getMarker = jest.mocked(getWebhookTriggerErasure);
+const getMarkerById = jest.mocked(getWebhookTriggerErasureById);
 const markFailed = jest.mocked(markInviteEmailFailed);
 const markRetry = jest.mocked(markInviteEmailRetry);
 const reclaim = jest.mocked(reclaimStaleWebhookTriggerErasures);
@@ -81,6 +90,8 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     rearm.mockResolvedValue([]);
     claim.mockResolvedValue([]);
     deleteMarker.mockResolvedValue(undefined);
+    deleteMarkerById.mockResolvedValue(undefined);
+    getMarkerById.mockResolvedValue(null);
     markFailed.mockResolvedValue(null);
     markRetry.mockResolvedValue({ outcome: 'retried', row: makeRow(1) });
     releaseClaim.mockResolvedValue(null);
@@ -89,7 +100,8 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
   });
 
   test('purges personal triggers and detaches organization triggers from the worker', async () => {
-    claim.mockResolvedValueOnce([makeRow(1)]);
+    const row = makeRow(1);
+    claim.mockResolvedValueOnce([row]);
 
     await expect(dispatchQueuedWebhookTriggerErasures({ limit: 10 })).resolves.toEqual({
       reclaimed: 0,
@@ -109,7 +121,8 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       { profileId: null },
       { budgetMs: expect.any(Number) }
     );
-    expect(deleteMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1');
+    expect(deleteMarkerById).toHaveBeenCalledWith(expect.anything(), row.id);
+    expect(deleteMarker).not.toHaveBeenCalled();
   });
 
   test('marks the claim for retry when worker cleanup fails before the deadline', async () => {
@@ -134,6 +147,7 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       claimedAt: row.claimed_at!,
       error: 'webhook_trigger_erasure_failed',
     });
+    expect(deleteMarkerById).not.toHaveBeenCalled();
     expect(deleteMarker).not.toHaveBeenCalled();
   });
 
@@ -200,6 +214,29 @@ describe('flushWebhookTriggerErasureForUser', () => {
       flushWebhookTriggerErasureForUser('synthetic-user-1', { deadlineMs: Date.now() + 5_000 })
     ).rejects.toThrow('Failed to purge webhook trigger personal-trigger-1');
 
+    expect(deleteMarker).not.toHaveBeenCalled();
+  });
+});
+
+describe('flushWebhookTriggerErasureById', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    deleteMarkerById.mockResolvedValue(undefined);
+    deleteWorker.mockResolvedValue({ success: true });
+    updateWorker.mockResolvedValue({ success: true });
+  });
+
+  test('purges the row by outbox id and deletes that exact marker', async () => {
+    const row = makeRow(7);
+    getMarkerById.mockResolvedValueOnce(row);
+
+    await flushWebhookTriggerErasureById(row.id, { deadlineMs: Date.now() + 5_000 });
+
+    expect(getMarkerById).toHaveBeenCalledWith(expect.anything(), row.id);
+    expect(deleteWorker).toHaveBeenCalledWith('synthetic-user-1', undefined, 'personal-trigger-1', {
+      budgetMs: expect.any(Number),
+    });
+    expect(deleteMarkerById).toHaveBeenCalledWith(expect.anything(), row.id);
     expect(deleteMarker).not.toHaveBeenCalled();
   });
 });

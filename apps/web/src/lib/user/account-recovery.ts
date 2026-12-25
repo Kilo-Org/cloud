@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
@@ -8,6 +9,7 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
+import { enqueueWebhookTriggerErasure } from '@kilocode/db/external-side-effect-outbox';
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -21,6 +23,10 @@ import {
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
+import {
+  flushWebhookTriggerErasureById,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
 import {
   credentialResetAuthorityEvent,
   enqueueUserAuthority,
@@ -250,6 +256,28 @@ export async function resetAccountToMagicLink(
       kind: 'covered',
       by: 'credential-reset',
     });
+    // Personal triggers outlive an API-token pepper rotation: the worker mints
+    // fresh tokens with the current pepper and delivers directly from the
+    // Trigger DO. Remove them and durably capture their worker cleanup in the
+    // same transaction, using a recovery-specific outbox id so repeated
+    // recoveries or a later account deletion never collide.
+    const removedWebhookTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(eq(cloud_agent_webhook_triggers.user_id, kiloUserId))
+      .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+    let webhookTriggerErasureOutboxId: string | null = null;
+    if (removedWebhookTriggers.length > 0) {
+      webhookTriggerErasureOutboxId = randomUUID();
+      await enqueueWebhookTriggerErasure(
+        tx,
+        {
+          userId: kiloUserId,
+          personalTriggerIds: removedWebhookTriggers.map(trigger => trigger.triggerId),
+          organizationTriggers: [],
+        },
+        { outboxId: webhookTriggerErasureOutboxId }
+      );
+    }
     if (!held && webAuthorityEnabled()) await enqueueUserAuthority(tx, kiloUserId, reset);
 
     return {
@@ -257,6 +285,7 @@ export async function resetAccountToMagicLink(
       removedPasskeyCount,
       revokedSessionIds,
       reset,
+      webhookTriggerErasureOutboxId,
     };
   };
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
@@ -318,6 +347,18 @@ export async function resetAccountToMagicLink(
     : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
+
+  if (outcome.webhookTriggerErasureOutboxId) {
+    try {
+      await flushWebhookTriggerErasureById(outcome.webhookTriggerErasureOutboxId, {
+        deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+      });
+    } catch (error) {
+      console.warn('Webhook trigger erasure deferred', {
+        errorName: error instanceof Error ? error.name : 'Unknown',
+      });
+    }
+  }
 
   evictBotInferenceTokens({ subject: kiloUserId });
 

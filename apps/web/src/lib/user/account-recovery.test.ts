@@ -1,22 +1,29 @@
 import '@/tests/setup/mock-device-session-realtime';
 import { randomUUID } from 'node:crypto';
 import {
+  cloud_agent_webhook_triggers,
   device_sessions,
+  external_side_effect_outbox,
   kilocode_users,
   magic_link_tokens,
   openai_chatgpt_connections,
+  organizations,
   passkey_credentials,
   passkey_management_authorizations,
   passkey_sign_in_tickets,
   pending_auth_links,
   platform_bot_grants,
+  user_activity_tokens,
   user_auth_provider,
+  user_push_tokens,
   uts_account_import_outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import type * as WebhookAgentClientModule from '@/lib/webhook-agent/webhook-agent-client';
+import { webhookTriggerErasureOutboxId } from '@kilocode/db/external-side-effect-outbox';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { utsRecoveryState } from './uts-recovery-state';
@@ -30,6 +37,17 @@ import { RecoveryMailboxOwnedElsewhereError, resetAccountToMagicLink } from './a
 
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
 // stand-in that prepares every request.
+jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
+  deleteWorkerTrigger: jest.fn(),
+  updateWorkerTrigger: jest.fn(),
+}));
+
+const { deleteWorkerTrigger, updateWorkerTrigger } = jest.requireMock<
+  typeof WebhookAgentClientModule
+>('@/lib/webhook-agent/webhook-agent-client');
+const mockDeleteWorkerTrigger = jest.mocked(deleteWorkerTrigger);
+const mockUpdateWorkerTrigger = jest.mocked(updateWorkerTrigger);
+
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
   const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
     '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
@@ -68,6 +86,13 @@ async function withAuthority<T>(work: () => Promise<T>) {
     process.env = previous;
   }
 }
+
+beforeEach(() => {
+  mockDeleteWorkerTrigger.mockReset();
+  mockDeleteWorkerTrigger.mockResolvedValue({ success: true });
+  mockUpdateWorkerTrigger.mockReset();
+  mockUpdateWorkerTrigger.mockResolvedValue({ success: true });
+});
 
 afterEach(async () => {
   mockOnPrepare = undefined;
@@ -477,6 +502,210 @@ it('deletes claimed pending links so a pre-reset claim cannot reattach a provide
     .from(pending_auth_links)
     .where(eq(pending_auth_links.kilo_user_id, user.id));
   expect(remaining).toEqual([]);
+});
+
+it('purges personal webhook triggers during recovery while preserving organization and bystander triggers', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const bystander = await insertTestUser();
+  const [organization] = await db
+    .insert(organizations)
+    .values({ name: `Recovery trigger org ${randomUUID()}` })
+    .returning({ id: organizations.id });
+  const personalTriggerId = `personal-${randomUUID()}`;
+  const bystanderTriggerId = `bystander-${randomUUID()}`;
+  const organizationTriggerId = `organization-${randomUUID()}`;
+  await db.insert(cloud_agent_webhook_triggers).values([
+    {
+      trigger_id: personalTriggerId,
+      user_id: user.id,
+      github_repo: 'owner/repo',
+    },
+    {
+      trigger_id: bystanderTriggerId,
+      user_id: bystander.id,
+      github_repo: 'owner/repo',
+    },
+    {
+      trigger_id: organizationTriggerId,
+      organization_id: organization!.id,
+      github_repo: 'owner/repo',
+    },
+  ]);
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+  const remaining = await db
+    .select({
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+      userId: cloud_agent_webhook_triggers.user_id,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      inArray(cloud_agent_webhook_triggers.trigger_id, [
+        personalTriggerId,
+        bystanderTriggerId,
+        organizationTriggerId,
+      ])
+    );
+  expect(remaining).toEqual(
+    expect.arrayContaining([
+      { triggerId: bystanderTriggerId, userId: bystander.id },
+      { triggerId: organizationTriggerId, userId: null },
+    ])
+  );
+  expect(remaining).toHaveLength(2);
+  expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+    user.id,
+    undefined,
+    personalTriggerId,
+    expect.objectContaining({ budgetMs: expect.any(Number) })
+  );
+});
+
+it('keeps distinct pending trigger erasure markers when recovery worker cleanup fails', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  mockDeleteWorkerTrigger.mockResolvedValue({ success: false, error: 'worker unavailable' });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const firstTriggerId = `first-${randomUUID()}`;
+  const secondTriggerId = `second-${randomUUID()}`;
+
+  try {
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: firstTriggerId,
+      user_id: user.id,
+      github_repo: 'owner/repo',
+    });
+    await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: secondTriggerId,
+      user_id: user.id,
+      github_repo: 'owner/repo',
+    });
+    await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+  } finally {
+    warn.mockRestore();
+  }
+
+  const markers = await db
+    .select()
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+        sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
+      )
+    );
+  expect(markers).toHaveLength(2);
+  expect(new Set(markers.map(marker => marker.invitation_id)).size).toBe(2);
+  expect(markers.map(marker => marker.invitation_id)).not.toContain(
+    webhookTriggerErasureOutboxId(user.id)
+  );
+  expect(markers.map(marker => marker.status)).toEqual(['pending', 'pending']);
+  expect(
+    markers.flatMap(
+      marker => (marker.payload as { personalTriggerIds: string[] }).personalTriggerIds
+    )
+  ).toEqual(expect.arrayContaining([firstTriggerId, secondTriggerId]));
+  await db
+    .delete(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+        sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
+      )
+    );
+});
+
+it('keeps personal triggers and skips worker cleanup when recovery is rejected', async () => {
+  const { user, mailbox } = await insertRecoverableAccount({ withEmailMethod: false });
+  const other = await insertTestUser();
+  await insertEmailMethod(other.id, mailbox);
+  const triggerId = `rejected-${randomUUID()}`;
+  await db.insert(cloud_agent_webhook_triggers).values({
+    trigger_id: triggerId,
+    user_id: user.id,
+    github_repo: 'owner/repo',
+  });
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).rejects.toBeInstanceOf(
+    RecoveryMailboxOwnedElsewhereError
+  );
+
+  const triggers = await db
+    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    .from(cloud_agent_webhook_triggers)
+    .where(eq(cloud_agent_webhook_triggers.user_id, user.id));
+  expect(triggers).toEqual([{ triggerId }]);
+  const markers = await db
+    .select()
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+        sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
+      )
+    );
+  expect(markers).toEqual([]);
+  expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+});
+
+it('removes legacy delivery tokens while preserving UTS-managed and retired rows', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const legacyPush = `legacy-push-${randomUUID()}`;
+  const utsPush = `uts-push-${randomUUID()}`;
+  const legacyActivity = `legacy-activity-${randomUUID()}`;
+  const utsActivity = `uts-activity-${randomUUID()}`;
+  const grantActivity = `grant-activity-${randomUUID()}`;
+  const retiredActivity = `retired-activity-${randomUUID()}`;
+  await db.insert(user_push_tokens).values([
+    { user_id: user.id, token: legacyPush, platform: 'ios' },
+    { user_id: user.id, token: utsPush, platform: 'ios', uts_sid: 'active-sid' },
+  ]);
+  await db.insert(user_activity_tokens).values([
+    {
+      user_id: user.id,
+      token: legacyActivity,
+      kind: 'ios_push_to_start',
+      platform: 'ios',
+    },
+    {
+      user_id: user.id,
+      token: utsActivity,
+      kind: 'ios_push_to_start',
+      platform: 'ios',
+      uts_sid: 'active-sid',
+    },
+    {
+      user_id: user.id,
+      token: grantActivity,
+      kind: 'ios_widget',
+      platform: 'ios',
+      grant_id: 'active-grant',
+    },
+    {
+      user_id: user.id,
+      token: retiredActivity,
+      kind: 'ios_widget',
+      platform: 'ios',
+      retired_at: new Date().toISOString(),
+    },
+  ]);
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+  const pushTokens = await db
+    .select({ token: user_push_tokens.token })
+    .from(user_push_tokens)
+    .where(eq(user_push_tokens.user_id, user.id));
+  expect(pushTokens).toEqual([{ token: utsPush }]);
+  const activityTokens = await db
+    .select({ token: user_activity_tokens.token })
+    .from(user_activity_tokens)
+    .where(eq(user_activity_tokens.user_id, user.id));
+  expect(activityTokens.map(row => row.token).sort()).toEqual(
+    [utsActivity, grantActivity, retiredActivity].sort()
+  );
 });
 
 it('revokes delegated grants and derived passkey proofs', async () => {

@@ -1,7 +1,9 @@
 import {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
+  deleteWebhookTriggerErasureById,
   getWebhookTriggerErasure,
+  getWebhookTriggerErasureById,
   markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleWebhookTriggerErasures,
@@ -133,6 +135,22 @@ export async function flushWebhookTriggerErasureForUser(
 }
 
 /**
+ * Attempts the queued cleanup immediately after a recovery transaction
+ * commits. Failures leave the durable marker in place for cron retry.
+ */
+export async function flushWebhookTriggerErasureById(
+  outboxId: string,
+  options: WebhookTriggerErasureOptions = {}
+): Promise<void> {
+  const marker = await getWebhookTriggerErasureById(db, outboxId);
+  if (!marker) return;
+  if (!isWebhookTriggerErasurePayload(marker.payload)) return;
+
+  await purgeWebhookTriggersForErasure(marker.payload, options);
+  await deleteWebhookTriggerErasureById(db, marker.id);
+}
+
+/**
  * Cron drainer for durable webhook trigger erasure cleanups written atomically
  * with account anonymization. Claims are fenced so concurrent drainers never
  * process the same row, and a deadline stop releases the claim without
@@ -183,7 +201,7 @@ export async function dispatchQueuedWebhookTriggerErasures(
 
       try {
         await purgeWebhookTriggersForErasure(row.payload, { deadlineMs: deadlineAt });
-        await deleteWebhookTriggerErasure(db, row.payload.userId);
+        await deleteWebhookTriggerErasureById(db, row.id);
         summary.delivered += 1;
       } catch (error) {
         if (Date.now() >= deadlineAt) {

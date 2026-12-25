@@ -27,7 +27,7 @@
  * delivery or revocation has finished with it.
  */
 import { createHash } from 'node:crypto';
-import { and, eq, exists, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
@@ -481,16 +481,21 @@ export function webhookTriggerErasureOutboxId(userId: string): string {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-/** Enqueues durable worker cleanup for triggers removed from the registry. */
+/**
+ * Enqueues durable worker cleanup for triggers removed from the registry.
+ * Callers that need more than one queued purge per user (for example account
+ * recovery followed by deletion) can pass a distinct `outboxId`.
+ */
 export async function enqueueWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
-  payload: WebhookTriggerErasureOutboxPayload
+  payload: WebhookTriggerErasureOutboxPayload,
+  options: { outboxId?: string } = {}
 ): Promise<void> {
   await database
     .insert(external_side_effect_outbox)
     .values({
       operation: WEBHOOK_TRIGGER_ERASURE_OPERATION,
-      invitation_id: webhookTriggerErasureOutboxId(payload.userId),
+      invitation_id: options.outboxId ?? webhookTriggerErasureOutboxId(payload.userId),
       payload,
     })
     .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
@@ -513,6 +518,30 @@ export async function getWebhookTriggerErasure(
   return row ?? null;
 }
 
+/**
+ * Reads one webhook trigger erasure row by its primary key or the unique
+ * outbox id stored in `invitation_id`.
+ */
+export async function getWebhookTriggerErasureById(
+  database: SideEffectOutboxDatabase,
+  outboxId: string
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [row] = await database
+    .select()
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+        or(
+          eq(external_side_effect_outbox.id, outboxId),
+          eq(external_side_effect_outbox.invitation_id, outboxId)
+        )
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 /** Removes a user's completed webhook trigger erasure marker, if one exists. */
 export async function deleteWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
@@ -524,6 +553,21 @@ export async function deleteWebhookTriggerErasure(
       and(
         eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
         eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+      )
+    );
+}
+
+/** Removes one completed webhook trigger erasure row by its outbox row id. */
+export async function deleteWebhookTriggerErasureById(
+  database: SideEffectOutboxDatabase,
+  outboxId: string
+): Promise<void> {
+  await database
+    .delete(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+        eq(external_side_effect_outbox.id, outboxId)
       )
     );
 }

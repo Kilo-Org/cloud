@@ -505,4 +505,37 @@ describe('OrgKiloPassSetup checkout selection persistence', () => {
     expect(removeItem).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
   });
+
+  test('keeps the saved selection while payment authentication is pending', async () => {
+    const removeItem = jest.fn();
+    mockHandleNextAction.mockResolvedValue({
+      paymentIntent: { status: 'requires_action' },
+    });
+    Object.assign(globalThis, {
+      sessionStorage: { getItem: () => null, setItem: jest.fn(), removeItem },
+    });
+    renderSetup();
+
+    mockSetupViewProps!.onContinueToStripe();
+
+    await mockMutationOptions!.onSuccess!({
+      kind: 'payment_action',
+      clientSecret: 'synthetic-client-secret',
+    });
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(mockReconcilePayment).not.toHaveBeenCalled();
+  });
+
+  test('keeps the saved selection when createCheckout is pending', async () => {
+    const removeItem = jest.fn();
+    Object.assign(globalThis, {
+      sessionStorage: { getItem: () => null, setItem: jest.fn(), removeItem },
+    });
+    renderSetup();
+
+    mockSetupViewProps!.onContinueToStripe();
+
+    await mockMutationOptions!.onSuccess!({ kind: 'pending' });
+    expect(removeItem).not.toHaveBeenCalled();
+  });
 });

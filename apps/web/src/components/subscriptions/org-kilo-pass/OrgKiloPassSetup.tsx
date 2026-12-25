@@ -58,6 +58,7 @@ export function OrgKiloPassSetup({
   const checkout = useMutation(
     trpc.organizations.kiloPass.createCheckout.mutationOptions({
       onSuccess: async result => {
+        let succeeded = result.kind === 'completed';
         if (result.kind === 'payment_action') {
           const stripe = await getStripe();
           if (!stripe) throw new Error('Payment system unavailable. Please try again later.');
@@ -71,6 +72,7 @@ export function OrgKiloPassSetup({
               'Payment authentication is still pending. Complete it in Stripe to continue.'
             );
           } else {
+            succeeded = true;
             try {
               await trpcClient.organizations.kiloPass.reconcilePayment.mutate({ organizationId });
             } catch {
@@ -78,7 +80,7 @@ export function OrgKiloPassSetup({
             }
           }
         }
-        clearOrgKiloPassSelection(organizationId);
+        if (succeeded) clearOrgKiloPassSelection(organizationId);
         router.replace(`/organizations/${organizationId}/subscriptions/kilo-pass`);
       },
       onError: error => toast.error(error.message || 'Could not start checkout.'),

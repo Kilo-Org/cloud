@@ -221,16 +221,20 @@ function serializeEntries(): string {
   return JSON.stringify(entries);
 }
 
-async function writeEntriesSafely(serialized: string): Promise<void> {
+type WriteOutcome = 'written' | 'skipped' | 'failed';
+
+async function writeEntriesSafely(serialized: string): Promise<WriteOutcome> {
   const kv = await loadKv();
   if (!kv) {
-    return;
+    return 'skipped';
   }
   try {
     await kv.setItem(SESSION_ATTENTION_KEY, SESSION_ATTENTION_ENTRY_KEY, serialized);
+    return 'written';
   } catch {
-    // Swallow: a failed write keeps the in-memory store authoritative and
-    // retries on the next bump.
+    // Swallow: a failed write keeps the in-memory store authoritative; the
+    // caller retries once immediately and the next bump retries again.
+    return 'failed';
   }
 }
 
@@ -244,8 +248,15 @@ let lastWrite: Promise<void> | null = null;
 // so a write queued before it cannot land after the clear.
 let pendingPersist: object | null = null;
 
+// Read through a function: the write task awaits between clearing the token
+// and checking for a follow-up, so the check must see mutations that queued
+// during that await rather than a narrowed value from before it.
+function hasPendingPersist(): boolean {
+  return pendingPersist !== null;
+}
+
 function persistEntries(): void {
-  if (pendingPersist !== null) {
+  if (hasPendingPersist()) {
     return;
   }
   const token = {};
@@ -262,7 +273,14 @@ function persistEntries(): void {
     // the async write is in flight schedule a follow-up write.
     pendingPersist = null;
     const serialized = serializeEntries();
-    await writeEntriesSafely(serialized);
+    const outcome = await writeEntriesSafely(serialized);
+    // A coalesced write covers every mutation committed before it took its
+    // snapshot, so losing it loses all of them. Retry the current state once
+    // when no newer mutation has already queued a follow-up write; a later
+    // commit retries on its own.
+    if (outcome === 'failed' && !hasPendingPersist()) {
+      await writeEntriesSafely(serializeEntries());
+    }
   });
 }
 
@@ -700,7 +718,10 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
     try {
       await kv.clearScope(SESSION_ATTENTION_KEY);
     } catch {
-      // Swallow: sign-out must not abort because a clear failed.
+      // A failed scope clear must not leave the signed-out account's blob
+      // readable. Overwrite it with the empty state; a failure here is still
+      // swallowed because sign-out must not abort.
+      await writeEntriesSafely('[]');
     }
   });
   await lastWrite;

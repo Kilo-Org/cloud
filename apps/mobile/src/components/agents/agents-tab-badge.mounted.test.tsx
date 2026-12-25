@@ -2,7 +2,7 @@
 import { createElement } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactTestInstance } from '@/test/renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   attentionKv,
@@ -20,8 +20,10 @@ import {
   __peekSessionAttentionForTests,
   __resetSessionAttentionForTests,
   ackSessionAttention,
+  getRevisionSnapshot,
   isAttentionAcked,
   SESSION_ATTENTION_EXPIRY_MS,
+  subscribe,
 } from '@/lib/session-attention';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
@@ -242,7 +244,7 @@ describe('Agents needs-input badge and live rows', () => {
     }
   );
 
-  it('writes once when one update reconciles attention for several sessions', async () => {
+  it('commits and writes once when one update reconciles attention for several sessions', async () => {
     const result = await mount();
     await updateSessions(result, sessions(['question', 'question']));
     act(() => {
@@ -252,7 +254,13 @@ describe('Agents needs-input badge and live rows', () => {
     await __flushSessionAttentionWritesForTests();
     attentionKv.setItem.mockClear();
 
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribe(listener);
+    const before = getRevisionSnapshot();
     await updateSessions(result, sessions(['busy', 'busy']));
+    expect(getRevisionSnapshot()).toBe(before + 1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
     await __flushSessionAttentionWritesForTests();
 
     expect(attentionKv.setItem).toHaveBeenCalledTimes(1);

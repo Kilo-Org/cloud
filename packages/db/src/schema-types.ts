@@ -24,6 +24,12 @@ import {
   MODE_SLUG_PATTERN,
   MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  isOrganizationLocalSessionSyncPolicy,
+  resolveOrganizationLocalSessionSyncPolicy,
+  type OrganizationLocalSessionSyncPolicy,
 } from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -1979,7 +1985,15 @@ export { ORGANIZATION_BROWSER_CONTROL_MODES };
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
 
-export const OrganizationLocalSessionSyncSchema = z.enum(['allow', 'deny']);
+export {
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  isOrganizationLocalSessionSyncPolicy,
+  resolveOrganizationLocalSessionSyncPolicy,
+  type OrganizationLocalSessionSyncPolicy,
+};
+export const OrganizationLocalSessionSyncSchema = z.enum(ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES);
 export type OrganizationLocalSessionSync = z.infer<typeof OrganizationLocalSessionSyncSchema>;
 
 export const MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS = 200;

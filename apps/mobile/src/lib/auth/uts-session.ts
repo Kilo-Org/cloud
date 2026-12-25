@@ -36,6 +36,27 @@ import {
   tokenSelection,
 } from './uts-protocol';
 
+const MOBILE_STARTUP_SCOPE_SET: ReadonlySet<string> = new Set(MOBILE_STARTUP_SCOPES);
+type MobileUtsEnvironment = ReturnType<typeof mobileUtsConfig>['environment'];
+const scopeOriginsByEnvironment = new Map<MobileUtsEnvironment, ReadonlyMap<string, string>>();
+
+/** Valid `(scope, origin)` pairs for one environment, derived from MOBILE_SCOPES once. */
+function mobileScopeOrigins(environment: MobileUtsEnvironment): ReadonlyMap<string, string> {
+  const cached = scopeOriginsByEnvironment.get(environment);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const origins = new Map<string, string>();
+  for (const scope of MOBILE_SCOPES) {
+    const origin = resourceOriginOf(environment, audienceOfScope(scope));
+    if (origin !== null) {
+      origins.set(scope, origin);
+    }
+  }
+  scopeOriginsByEnvironment.set(environment, origins);
+  return origins;
+}
+
 /** Resolved per call: a test mock of expo-secure-store need not export the constant to import this. */
 function storageOptions() {
   return { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
@@ -440,7 +461,7 @@ export async function restoreMobileGrant(
       requested: PROFILE_SCOPE,
     });
     assertRestoreUnblocked(generation);
-    await rememberGrantIdLocked(refreshToken, subject.grantId);
+    await rememberGrantIdLocked(refreshToken, subject.grantId, record);
     assertRestoreUnblocked(generation);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
@@ -609,11 +630,15 @@ export async function persistMobileGrant(
  * caller holds the auth-transition queue: the provider's restore and the headless restore both run
  * inside it, so a sign-out ordered behind that step cannot be overwritten by this write.
  */
-async function rememberGrantIdLocked(refreshToken: string, grantId: string): Promise<void> {
+async function rememberGrantIdLocked(
+  refreshToken: string,
+  grantId: string,
+  knownRecord?: Extract<z.infer<typeof recordSchema>, { kind: 'grant' }>
+): Promise<void> {
   if (grantId === '') {
     return;
   }
-  const record = await readRecord().catch(() => null);
+  const record = knownRecord ?? (await readRecord().catch(() => null));
   if (record?.kind !== 'grant') {
     return;
   }
@@ -872,7 +897,7 @@ function isTokenFresh(token: ScopedToken | undefined): token is ScopedToken {
  * would otherwise fire one `POST /token` and DPoP proof per scope.
  */
 function renewalScopes(owner: Active, scope: string): string[] {
-  if (owner.startupBatchRefused || !MOBILE_STARTUP_SCOPES.includes(scope)) {
+  if (owner.startupBatchRefused || !MOBILE_STARTUP_SCOPE_SET.has(scope)) {
     return [scope];
   }
   return MOBILE_STARTUP_SCOPES.filter(
@@ -1105,8 +1130,7 @@ export async function mobileAccessToken(
     owner.epoch !== epoch ||
     !isCurrentAuthEpoch(epoch) ||
     isSignOutActive() ||
-    !MOBILE_SCOPES.includes(scope) ||
-    resourceOriginOf(environment, audienceOfScope(scope)) !== origin
+    mobileScopeOrigins(environment).get(scope) !== origin
   ) {
     throw new MobileUtsError('resource_not_available');
   }

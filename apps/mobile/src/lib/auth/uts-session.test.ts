@@ -10,6 +10,7 @@ import {
   EXA_SCOPE,
   LATENCY_INGEST_SCOPE,
   MOBILE_STARTUP_SCOPES,
+  mobileUtsConfig,
   ORGANIZATIONS_SCOPE,
   PROFILE_SCOPE,
 } from './uts-config';
@@ -37,6 +38,7 @@ const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
   writeStoredValue: vi.fn<(key: string, value: string) => Promise<void>>(),
   deleteStoredValue: vi.fn<(key: string) => Promise<void>>(),
+  readStoredValueWithRetry: vi.fn<(key: string) => Promise<string | null>>(),
   requestUtsTokens: vi.fn(),
   requestUtsTicket: vi.fn(),
   revokeMobileGrant: vi.fn(),
@@ -53,13 +55,12 @@ vi.mock('./secure-store-value', () => ({
 }));
 vi.mock('./secure-store-read', async () => {
   const { assertProtectedDataAvailable } = await import('@/lib/protected-data');
-  return {
-    readStoredValueWithRetry: vi.fn(async (key: string) => {
-      assertProtectedDataAvailable();
-      await Promise.resolve();
-      return deps.store.get(key) ?? null;
-    }),
-  };
+  deps.readStoredValueWithRetry.mockImplementation(async (key: string) => {
+    assertProtectedDataAvailable();
+    await Promise.resolve();
+    return deps.store.get(key) ?? null;
+  });
+  return { readStoredValueWithRetry: deps.readStoredValueWithRetry };
 });
 vi.mock('./uts-protocol', async importOriginal => ({
   ...(await importOriginal<typeof protocol>()),
@@ -205,6 +206,7 @@ beforeEach(() => {
     await Promise.resolve();
     deps.store.delete(storageKey);
   });
+  deps.readStoredValueWithRetry.mockClear();
   deps.requestUtsTokens.mockReset();
   deps.requestUtsTicket.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
@@ -214,6 +216,23 @@ beforeEach(() => {
 describe('mobile UTS scope configuration', () => {
   it('requests the Event Service subscribe wire scope', () => {
     expect(EVENT_SCOPE).toBe('event-service:events.subscribe');
+  });
+
+  it('memoizes the resolved config and invalidates when the unattested flag changes', () => {
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
+    const first = mobileUtsConfig();
+    expect(first.environment).toBe('development');
+    expect(mobileUtsConfig()).toBe(first);
+
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'true');
+    const unattested = mobileUtsConfig();
+    expect(unattested).not.toBe(first);
+    expect(unattested.unattestedLoopback).toBe(true);
+    expect(mobileUtsConfig()).toBe(unattested);
+
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
+    expect(mobileUtsConfig()).not.toBe(unattested);
+    vi.unstubAllEnvs();
   });
 });
 
@@ -238,6 +257,20 @@ describe('mobile UTS grant ownership', () => {
     form.set('refresh_token', refreshToken);
     expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, form);
     expect([...(restored?.tokens.keys() ?? [])]).toEqual([...MOBILE_STARTUP_SCOPES]);
+  });
+
+  it('restores a stored grant with one grant-record read when its grant id is already current', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
+    deps.readStoredValueWithRetry.mockClear();
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+
+    expect(restored?.subject).toEqual(subject);
+    const grantReads = deps.readStoredValueWithRetry.mock.calls.filter(
+      ([storageKey]) => storageKey === grantKey
+    );
+    expect(grantReads).toHaveLength(1);
   });
 
   it('mints the startup batch in one call and serves it from the cache', async () => {
@@ -435,6 +468,27 @@ describe('mobile UTS grant ownership', () => {
         refresh_token: refreshToken,
       })
     );
+  });
+
+  it('restores a grant with a missing stored grant id using the record it already read', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const stored = JSON.parse(deps.store.get(grantKey) ?? '{}') as Record<string, unknown>;
+    delete stored.grantId;
+    deps.store.set(grantKey, JSON.stringify(stored));
+    deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
+    deps.readStoredValueWithRetry.mockClear();
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+
+    expect(restored?.subject).toEqual(subject);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toMatchObject({
+      kind: 'grant',
+      grantId: subject.grantId,
+    });
+    const grantReads = deps.readStoredValueWithRetry.mock.calls.filter(
+      ([storageKey]) => storageKey === grantKey
+    );
+    expect(grantReads).toHaveLength(1);
   });
 
   it('falls back to the profile token without retiring the grant', async () => {

@@ -92,13 +92,24 @@ type ValidationLogContext = {
 };
 
 type ModelValidationResult =
-  | { type: 'valid'; source: 'official' | 'override' }
-  | { type: 'skipped'; source: 'official'; failure: ValidationFailure }
-  | { type: 'unavailable-model'; source: 'official' | 'override' }
-  | { type: 'access-denied'; source: 'official' | 'override'; failure: ValidationFailure }
+  | { type: 'valid'; source: 'official' | 'override'; organizationPresent: boolean }
+  | {
+      type: 'skipped';
+      source: 'official';
+      organizationPresent: boolean;
+      failure: ValidationFailure;
+    }
+  | { type: 'unavailable-model'; source: 'official' | 'override'; organizationPresent: boolean }
+  | {
+      type: 'access-denied';
+      source: 'official' | 'override';
+      organizationPresent: boolean;
+      failure: ValidationFailure;
+    }
   | {
       type: 'validation-unavailable';
       source: 'official' | 'override';
+      organizationPresent: boolean;
       failure: ValidationFailure;
     };
 
@@ -484,8 +495,13 @@ async function validateEndpoint(
     let body: unknown;
     try {
       body = await response.json();
-    } catch {
-      const failure = recordFailure('invalid-json', attempt);
+    } catch (error) {
+      const kind: ValidationFailureKind = isFetchTimeoutError(error)
+        ? 'fetch-timeout'
+        : error instanceof SyntaxError
+          ? 'invalid-json'
+          : 'fetch-error';
+      const failure = recordFailure(kind, attempt);
       if (isLastAttempt(attempt)) return { type: 'unavailable', failure };
       await waitForRetry(boundedJitteredBackoffMs(attempt));
       continue;
@@ -539,6 +555,7 @@ async function validateFromSource(
   context: EffectiveCatalogContext,
   procedure: string
 ): Promise<ModelValidationResult> {
+  const organizationPresent = Boolean(context.organizationId);
   const result = await validateEndpoint(
     validationUrl,
     {
@@ -551,17 +568,17 @@ async function validateFromSource(
       procedure,
       model: modelId,
       source,
-      organizationPresent: Boolean(context.organizationId),
+      organizationPresent,
     }
   );
   if (result.type === 'unavailable') {
-    return { type: 'validation-unavailable', source, failure: result.failure };
+    return { type: 'validation-unavailable', source, organizationPresent, failure: result.failure };
   }
   if (result.type === 'http-error') {
     if (source === 'official' && result.status === 404 && !context.runtimeCredential)
-      return { type: 'skipped', source: 'official', failure: result.failure };
+      return { type: 'skipped', source: 'official', organizationPresent, failure: result.failure };
     if (result.status === 401 && context.runtimeCredential) {
-      return { type: 'access-denied', source, failure: result.failure };
+      return { type: 'access-denied', source, organizationPresent, failure: result.failure };
     }
     if (result.status === 401 && (context.token || context.organizationId)) {
       return validateFromSource(
@@ -574,11 +591,13 @@ async function validateFromSource(
       );
     }
     if (result.status === 403) {
-      return { type: 'access-denied', source, failure: result.failure };
+      return { type: 'access-denied', source, organizationPresent, failure: result.failure };
     }
-    return { type: 'validation-unavailable', source, failure: result.failure };
+    return { type: 'validation-unavailable', source, organizationPresent, failure: result.failure };
   }
-  return result.valid ? { type: 'valid', source } : { type: 'unavailable-model', source };
+  return result.valid
+    ? { type: 'valid', source, organizationPresent }
+    : { type: 'unavailable-model', source, organizationPresent };
 }
 
 export function buildKiloOverrideValidationUrl(
@@ -712,7 +731,7 @@ export async function assertKiloModelAvailable(
   const fields = {
     procedure: input.procedure,
     catalogSource: result.source,
-    organizationPresent: Boolean(context.organizationId),
+    organizationPresent: result.organizationPresent,
     model: modelId,
     responseClass: result.type,
     ...(failure ? validationFailureLogFields(failure) : {}),

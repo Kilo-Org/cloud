@@ -636,6 +636,54 @@ describe('review identity', () => {
     expect(matchingReview?.id).toBe(reviewId);
   });
 
+  it('returns the oldest review when several integrations share the same head SHA', async () => {
+    const repoFullName = `${REPO}-shared-head-order`;
+    const headSha = sha('shared-head-order-sha');
+    const owner = { type: 'user' as const, id: firstUser.id, userId: firstUser.id };
+    const createAtIntegration = async (platformIntegrationId: string) => {
+      const id = await createCodeReview({
+        owner,
+        platformIntegrationId,
+        repoFullName,
+        prNumber: 26,
+        prUrl: `https://github.com/${repoFullName}/pull/26`,
+        prTitle: 'ordered duplicate identity',
+        prAuthor: 'octocat',
+        baseRef: 'main',
+        headRef: 'feature/shared-head-order',
+        headSha,
+        platform: 'github',
+      });
+      createdReviewIds.push(id);
+      return id;
+    };
+
+    // Insert the review with the later timestamp first so an unordered lookup
+    // tends to return the wrong row, then set explicit timestamps.
+    const laterReviewId = await createAtIntegration(firstIntegrationId);
+    const earlierReviewId = await createAtIntegration(alternateFirstUserIntegrationId);
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ created_at: '2020-01-02T00:00:00.000Z' })
+      .where(eq(cloud_agent_code_reviews.id, laterReviewId));
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ created_at: '2020-01-01T00:00:00.000Z' })
+      .where(eq(cloud_agent_code_reviews.id, earlierReviewId));
+
+    const existingReview = await findExistingReview(
+      {
+        owner,
+        platform: 'github',
+        repoFullName,
+        prNumber: 26,
+      },
+      headSha
+    );
+
+    expect(existingReview?.id).toBe(earlierReviewId);
+  });
+
   it('covers heads only for reviews that finished or are in flight in the same scope', async () => {
     const params = {
       owner: { type: 'user' as const, id: firstUser.id, userId: firstUser.id },

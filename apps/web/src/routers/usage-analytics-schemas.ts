@@ -32,6 +32,14 @@ export const MAX_FILTER_VALUE_LENGTH = 256;
  */
 export const MAX_BENCHMARK_POOLS = 100;
 
+/**
+ * Upper bound on the user ids resolved in one label-lookup request. The inline
+ * dashboard lookup and the browser's `resolveOrgUsers` query both stay within
+ * this cap so a large result set cannot build an unbounded SQL `IN` list or
+ * legacy OAuth lookup.
+ */
+export const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
+
 /** Concrete models listed per pool before the rest are folded into one row. */
 export const MAX_BENCHMARK_MODELS_PER_POOL = 20;
 
@@ -416,40 +424,71 @@ const ResolvedUserSchema = z.object({
 });
 
 /**
- * One request for every widget in the detailed usage dashboard. The shared
- * filters authorize once and plan the read once; each widget's dimension and
- * limit stay explicit so the consolidated response matches the standalone
- * procedures it replaces.
+ * One request for the widgets in the detailed usage dashboard that share the
+ * same filters. The shared filters authorize once and plan the read once; each
+ * widget's dimension and limit stay explicit so the consolidated response
+ * matches the standalone procedures it replaces. Metric- and grouping-dependent
+ * selectors stay optional so the web dashboard can fetch those separately
+ * without invalidating the shared widgets.
  */
-export const DashboardInputSchema = refineTimeseriesSpan(
-  refineUsageWindow(
-    UsageAnalyticsFiltersObjectSchema.omit({ benchmarkProjects: true }).extend({
-      metric: MetricSchema,
-      splitBy: DimensionSchema.optional(),
-      tableGroupBy: z.array(DimensionSchema).max(3),
-      tableLimit: z.number().int().min(1).max(10_000).default(1000),
-      featureLimit: z.number().int().min(1).max(100).default(20),
-      modelLimit: z.number().int().min(1).max(100).default(10),
-      projectLimit: z.number().int().min(1).max(100).default(10),
-      userLimit: z.number().int().min(1).max(100).default(10),
-      includeUserBreakdown: z.boolean().default(false),
-      poolLimit: z.number().int().min(1).max(MAX_BENCHMARK_POOLS).default(MAX_BENCHMARK_POOLS),
-    })
-  )
+export const DashboardInputSchema = refineUsageWindow(
+  UsageAnalyticsFiltersObjectSchema.omit({ benchmarkProjects: true }).extend({
+    // Optional metric/grouping selectors let callers still request the full
+    // consolidated payload. The web dashboard omits them so changing the
+    // chart metric or grouping does not invalidate the other panels.
+    metric: MetricSchema.optional(),
+    splitBy: DimensionSchema.optional(),
+    tableGroupBy: z.array(DimensionSchema).max(3).optional(),
+    tableLimit: z.number().int().min(1).max(10_000).default(1000),
+    featureLimit: z.number().int().min(1).max(100).default(20),
+    modelLimit: z.number().int().min(1).max(100).default(10),
+    projectLimit: z.number().int().min(1).max(100).default(10),
+    userLimit: z.number().int().min(1).max(100).default(10),
+    includeUserBreakdown: z.boolean().default(false),
+    poolLimit: z.number().int().min(1).max(MAX_BENCHMARK_POOLS).default(MAX_BENCHMARK_POOLS),
+  })
 );
 export type DashboardInput = z.infer<typeof DashboardInputSchema>;
 
+/**
+ * A failed widget read inside an otherwise successful consolidated dashboard
+ * response. The failed widget carries empty data plus this error, so the other
+ * panels still render.
+ */
+export const DashboardWidgetErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+export type DashboardWidgetError = z.infer<typeof DashboardWidgetErrorSchema>;
+
+export const DashboardErrorsSchema = z.object({
+  summary: DashboardWidgetErrorSchema.optional(),
+  timeseries: DashboardWidgetErrorSchema.optional(),
+  featureBreakdown: DashboardWidgetErrorSchema.optional(),
+  modelBreakdown: DashboardWidgetErrorSchema.optional(),
+  projectBreakdown: DashboardWidgetErrorSchema.optional(),
+  userBreakdown: DashboardWidgetErrorSchema.optional(),
+  benchmarkCharges: DashboardWidgetErrorSchema.optional(),
+  table: DashboardWidgetErrorSchema.optional(),
+  users: DashboardWidgetErrorSchema.optional(),
+});
+export type DashboardErrors = z.infer<typeof DashboardErrorsSchema>;
+
 export const DashboardOutputSchema = z.object({
   summary: SummaryOutputSchema,
-  timeseries: TimeseriesOutputSchema,
+  /** Present when the caller supplied `metric`. */
+  timeseries: TimeseriesOutputSchema.optional(),
   featureBreakdown: BreakdownOutputSchema,
   modelBreakdown: BreakdownOutputSchema,
   projectBreakdown: BreakdownOutputSchema,
   /** Present only when the caller asked for the org-wide user breakdown. */
   userBreakdown: BreakdownOutputSchema.optional(),
   benchmarkCharges: BenchmarkChargesOutputSchema,
-  table: TableOutputSchema,
+  /** Present when the caller supplied `tableGroupBy`. */
+  table: TableOutputSchema.optional(),
   /** Labels resolved for the user breakdown and any user-grouped/split results. */
   users: z.array(ResolvedUserSchema),
+  /** Per-widget failures; omitted when every requested widget succeeded. */
+  errors: DashboardErrorsSchema.optional(),
 });
 export type DashboardOutput = z.infer<typeof DashboardOutputSchema>;

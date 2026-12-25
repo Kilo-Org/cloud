@@ -316,15 +316,11 @@ export function useLoadUsageExport(
 
 export function useUsageDashboard(
   args: CommonArgs & {
-    metric: MetricKey;
-    splitBy?: Dimension;
-    tableGroupBy: Dimension[];
     includeUserBreakdown: boolean;
     featureLimit?: number;
     modelLimit?: number;
     projectLimit?: number;
     userLimit?: number;
-    tableLimit?: number;
     enabled?: boolean;
   }
 ) {
@@ -333,15 +329,11 @@ export function useUsageDashboard(
     ...trpc.usageAnalytics.getDashboard.queryOptions(
       {
         ...commonFilters(args),
-        metric: args.metric,
-        splitBy: args.splitBy,
-        tableGroupBy: args.tableGroupBy,
         includeUserBreakdown: args.includeUserBreakdown,
         featureLimit: args.featureLimit ?? USAGE_BREAKDOWN_LIMITS.feature,
         modelLimit: args.modelLimit ?? USAGE_BREAKDOWN_LIMITS.model,
         projectLimit: args.projectLimit ?? USAGE_BREAKDOWN_LIMITS.project,
         userLimit: args.userLimit ?? USAGE_BREAKDOWN_LIMITS.user,
-        tableLimit: args.tableLimit ?? USAGE_BREAKDOWN_LIMITS.table,
       },
       USAGE_QUERY_TRPC_OPTIONS
     ),

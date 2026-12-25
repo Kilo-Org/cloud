@@ -25,8 +25,13 @@ const mockEmptyFilters = {
 type MockFilters = { [K in keyof typeof mockEmptyFilters]: string[] };
 
 const mockRefetchDashboard = jest.fn();
+const mockRefetchTimeseries = jest.fn();
+const mockRefetchTable = jest.fn();
 const mockUseUsageDashboard = jest.fn();
+const mockUseUsageTimeseries = jest.fn();
+const mockUseUsageTable = jest.fn();
 const mockDashboardUsers: { id: string; name: string | null; email: string | null }[] = [];
+let mockDashboardQueryFailed = false;
 const mockScopeQueryOptions = jest.fn();
 const mockResolveOrgUsers = jest.fn();
 const mockLoadUsageExport = jest.fn();
@@ -107,6 +112,11 @@ const mockQueryErrors: Record<keyof typeof mockErrors, unknown> = {
   table: undefined,
 };
 
+function mockErrorCode(error: unknown): string {
+  const data = (error as { data?: { code?: unknown } } | undefined)?.data;
+  return typeof data?.code === 'string' ? data.code : 'INTERNAL_SERVER_ERROR';
+}
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams('view=ai-usage'),
@@ -170,26 +180,61 @@ jest.mock('./hooks', () => {
         () => mockSummaryState,
         () => mockSummaryState
       );
-      const errorKeys = Object.keys(mockErrors) as (keyof typeof mockErrors)[];
-      const failedKey = errorKeys.find(key => mockErrors[key] || state.isError === true);
+      const widgetErrorKeys: [keyof typeof mockErrors, string][] = [
+        ['summary', 'summary'],
+        ['feature', 'featureBreakdown'],
+        ['model', 'modelBreakdown'],
+        ['project', 'projectBreakdown'],
+        ['user', 'userBreakdown'],
+        ['benchmark', 'benchmarkCharges'],
+      ];
+      const widgetErrors: Record<string, { code: string; message: string }> = {};
+      for (const [mockKey, widgetKey] of widgetErrorKeys) {
+        if (mockErrors[mockKey]) {
+          widgetErrors[widgetKey] = {
+            code: mockErrorCode(mockQueryErrors[mockKey]),
+            message: 'Usage data temporarily unavailable',
+          };
+        }
+      }
+      const dashboardFailed = mockDashboardQueryFailed || state.isError === true;
       return {
-        data: failedKey
+        data: dashboardFailed
           ? undefined
           : {
               summary: state.data,
-              timeseries: undefined,
               featureBreakdown: undefined,
               modelBreakdown: undefined,
               projectBreakdown: undefined,
               userBreakdown: mockUserBreakdown,
               benchmarkCharges: undefined,
-              table: mockTableData,
               users: mockDashboardUsers,
+              ...(Object.keys(widgetErrors).length > 0 ? { errors: widgetErrors } : {}),
             },
         isLoading: state.isLoading ?? false,
-        isError: failedKey !== undefined,
-        error: failedKey ? mockQueryErrors[failedKey] : undefined,
+        isError: dashboardFailed,
+        error: dashboardFailed ? mockQueryErrors.summary : undefined,
         refetch: mockRefetchDashboard,
+      };
+    },
+    useUsageTimeseries: (args: Parameters<typeof actual.useUsageTimeseries>[0]) => {
+      mockUseUsageTimeseries(args);
+      return {
+        data: undefined,
+        isLoading: false,
+        isError: mockErrors.timeseries,
+        error: mockQueryErrors.timeseries,
+        refetch: mockRefetchTimeseries,
+      };
+    },
+    useUsageTable: (args: Parameters<typeof actual.useUsageTable>[0]) => {
+      mockUseUsageTable(args);
+      return {
+        data: mockErrors.table ? undefined : mockTableData,
+        isLoading: false,
+        isError: mockErrors.table,
+        error: mockQueryErrors.table,
+        refetch: mockRefetchTable,
       };
     },
     useLoadUsageExport: () => mockLoadUsageExport,
@@ -370,9 +415,14 @@ beforeEach(() => {
   for (const key of Object.keys(mockQueryErrors) as (keyof typeof mockQueryErrors)[]) {
     mockQueryErrors[key] = undefined;
   }
+  mockDashboardQueryFailed = false;
   for (const fn of [
     mockRefetchDashboard,
+    mockRefetchTimeseries,
+    mockRefetchTable,
     mockUseUsageDashboard,
+    mockUseUsageTimeseries,
+    mockUseUsageTable,
     mockScopeQueryOptions,
     mockResolveOrgUsers,
   ]) {
@@ -472,28 +522,53 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).not.toContain('Try again');
   });
 
-  it('loads the detailed report through one consolidated dashboard query', () => {
+  it('loads shared widgets through one dashboard query and timeseries separately', () => {
     renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
     expect(mockUseUsageDashboard).toHaveBeenCalledTimes(1);
-    expect(mockUseUsageDashboard).toHaveBeenCalledWith(
+    const dashboardArgs = mockUseUsageDashboard.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(dashboardArgs).toEqual(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        viewAs: 'org-wide',
+        includeUserBreakdown: true,
+        enabled: true,
+      })
+    );
+    expect(dashboardArgs).not.toHaveProperty('metric');
+    expect(dashboardArgs).not.toHaveProperty('splitBy');
+    expect(dashboardArgs).not.toHaveProperty('tableGroupBy');
+    expect(mockUseUsageTimeseries).toHaveBeenCalledWith(
       expect.objectContaining({
         organizationId: 'org-1',
         viewAs: 'org-wide',
         metric: 'cost',
-        tableGroupBy: [],
-        includeUserBreakdown: true,
+        splitBy: undefined,
+        enabled: true,
+      })
+    );
+    expect(mockUseUsageTable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        viewAs: 'org-wide',
+        groupBy: [],
         enabled: true,
       })
     );
   });
 
-  it('shows the dashboard error state when the consolidated query fails', () => {
+  it('keeps the panels that loaded when one widget fails', () => {
     mockErrors.feature = true;
+    mockErrors.summary = true;
 
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    expect(html).toContain('Usage data is unavailable');
+    expect(html).not.toContain('Usage data is unavailable');
+    expect(html).toContain('data-summary-error="true"');
+    expect(mockPanelRenders.features).toBe(1);
+    expect(mockPanelRenders.models).toBe(1);
+    expect(mockPanelRenders.timeseries).toBe(1);
+    expect(mockPanelRenders.table).toBe(1);
   });
 
   it.each([
@@ -826,7 +901,7 @@ describe('UsageAnalyticsDashboard error state', () => {
         root.render(renderDashboard(ORG_PROPS));
       });
       const retryButton = Array.from(document.querySelectorAll('button')).find(
-        button => button.textContent === 'Try again'
+        button => button.getAttribute('data-summary-error') === 'true'
       );
       if (!retryButton) throw new Error('Retry button missing');
       act(() => {

@@ -63,7 +63,9 @@ import {
   UsageAnalyticsFiltersSchema,
   type BreakdownDimension,
   type CoverageOutput,
+  type DashboardErrors,
   type DashboardOutput,
+  type DashboardWidgetError,
   type Dimension,
   type SummaryOutput,
   type UsageAnalyticsFilters,
@@ -80,8 +82,10 @@ export {
   CostSourceSchema,
   CoverageInputSchema,
   CoverageOutputSchema,
+  DashboardErrorsSchema,
   DashboardInputSchema,
   DashboardOutputSchema,
+  DashboardWidgetErrorSchema,
   DimensionSchema,
   GranularitySchema,
   MAX_BENCHMARK_MODELS_PER_POOL,
@@ -103,8 +107,10 @@ export type {
   BreakdownDimension,
   CostSource,
   CoverageOutput,
+  DashboardErrors,
   DashboardInput,
   DashboardOutput,
+  DashboardWidgetError,
   Dimension,
   Granularity,
   Metric,
@@ -174,29 +180,52 @@ function summaryFromRow(
 type TimeseriesQueryInput = z.infer<typeof TimeseriesInputSchema>;
 type BreakdownQueryInput = z.infer<typeof BreakdownInputSchema>;
 type TableQueryInput = z.infer<typeof TableInputSchema>;
-type BreakdownOutput = DashboardOutput['featureBreakdown'];
-type TimeseriesOutput = DashboardOutput['timeseries'];
-type TableOutput = DashboardOutput['table'];
-type BenchmarkChargesOutput = DashboardOutput['benchmarkCharges'];
+type BreakdownOutput = z.infer<typeof BreakdownOutputSchema>;
+type TimeseriesOutput = z.infer<typeof TimeseriesOutputSchema>;
+type TableOutput = z.infer<typeof TableOutputSchema>;
+type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
 type BreakdownValues = { values: { key: string; value: number }[]; totalValue: number };
 
 /** How many widget reads one dashboard request runs at once against the read pool. */
 export const DASHBOARD_QUERY_CONCURRENCY = 4;
 
+/**
+ * Runs `tasks` with at most `limit` in flight. After the first rejection no
+ * queued task starts, and the caller waits for the already-running tasks to
+ * settle before propagating, so an abandoned fan-out does not outlive the
+ * request or its read scope.
+ */
 async function runWithConcurrency(
   tasks: readonly (() => Promise<void>)[],
   limit: number
 ): Promise<void> {
   let next = 0;
+  let failed = false;
   const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
-    for (;;) {
+    while (!failed) {
       const index = next++;
       const task = tasks[index];
       if (!task) return;
-      await task();
+      try {
+        await task();
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
   });
-  await Promise.all(workers);
+  const results = await Promise.allSettled(workers);
+  const rejection = results.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected'
+  );
+  if (rejection) throw rejection.reason;
+}
+
+function dashboardWidgetError(error: unknown): DashboardWidgetError {
+  if (error instanceof TRPCError) {
+    return { code: error.code, message: error.message };
+  }
+  return { code: 'INTERNAL_SERVER_ERROR', message: 'Usage data temporarily unavailable' };
 }
 
 async function computeSummary(
@@ -219,18 +248,18 @@ async function computeSummary(
       resolveBots: orgWide,
     },
     (source, bots) => sql`
-      SELECT
-        ${measureSumsSql(input.costSource)},
-        COALESCE(SUM(u.request_count) FILTER (WHERE u.is_free), 0) AS free_request_count,
-        COALESCE(SUM(u.request_count) FILTER (WHERE u.is_user_byok), 0) AS byok_request_count,
-        COUNT(DISTINCT u.user_numeric_id) AS distinct_users${
-          orgWide && bots.length > 0
-            ? sql`,
-        COUNT(DISTINCT u.user_numeric_id) FILTER (WHERE u.user_numeric_id = ANY(${sql.param([...bots])}::int[])) AS distinct_bots`
-            : sql``
-        }
-      FROM ${source.from}
-    `
+          SELECT
+            ${measureSumsSql(input.costSource)},
+            COALESCE(SUM(u.request_count) FILTER (WHERE u.is_free), 0) AS free_request_count,
+            COALESCE(SUM(u.request_count) FILTER (WHERE u.is_user_byok), 0) AS byok_request_count,
+            COUNT(DISTINCT u.user_numeric_id) AS distinct_users${
+              orgWide && bots.length > 0
+                ? sql`,
+            COUNT(DISTINCT u.user_numeric_id) FILTER (WHERE u.user_numeric_id = ANY(${sql.param([...bots])}::int[])) AS distinct_bots`
+                : sql``
+            }
+          FROM ${source.from}
+        `
   );
   return summaryFromRow(row, input);
 }
@@ -362,13 +391,13 @@ async function computeTable(
         granularity: input.granularity,
         dimensions: groupBy,
         select: sql`
-          COALESCE(SUM(agg.cost), 0)::float8 AS cost,
-          COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
-          COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
-          COALESCE(SUM(agg.output_tokens), 0)::float8 AS output_tokens,
-          COALESCE(SUM(agg.cache_write_tokens), 0)::float8 AS cache_write_tokens,
-          COALESCE(SUM(agg.cache_hit_tokens), 0)::float8 AS cache_hit_tokens,
-          COALESCE(SUM(agg.error_count), 0)::float8 AS error_count`,
+              COALESCE(SUM(agg.cost), 0)::float8 AS cost,
+              COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
+              COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
+              COALESCE(SUM(agg.output_tokens), 0)::float8 AS output_tokens,
+              COALESCE(SUM(agg.cache_write_tokens), 0)::float8 AS cache_write_tokens,
+              COALESCE(SUM(agg.cache_hit_tokens), 0)::float8 AS cache_hit_tokens,
+              COALESCE(SUM(agg.error_count), 0)::float8 AS error_count`,
         orderBy: sql`1 DESC, cost DESC`,
         limit: input.limit,
       })
@@ -423,40 +452,40 @@ async function computeBenchmarkCharges(
         granularity: null,
         dimensions: ['project', 'model'],
         select: sql`
-        COALESCE(SUM(agg.cost), 0)::float8 AS cost,
-        COALESCE(SUM(agg.request_count), 0)::float8 AS request_count`,
+            COALESCE(SUM(agg.cost), 0)::float8 AS cost,
+            COALESCE(SUM(agg.request_count), 0)::float8 AS request_count`,
         orderBy: sql`1, 2`,
       });
       return sql`
-      WITH per_model AS (${perModel}),
-      pooled AS (
-        SELECT
-          dim_project AS pool,
-          dim_model AS model,
-          cost,
-          request_count,
-          SUM(cost) OVER (PARTITION BY dim_project) AS pool_cost,
-          SUM(request_count) OVER (PARTITION BY dim_project) AS pool_request_count
-        FROM per_model
-      ),
-      ranked AS (
-        SELECT
-          pool,
-          model,
-          cost,
-          request_count,
-          pool_cost,
-          pool_request_count,
-          ROW_NUMBER() OVER (PARTITION BY pool ORDER BY cost DESC, model ASC) AS model_rank,
-          DENSE_RANK() OVER (ORDER BY pool_cost DESC, pool ASC) AS pool_rank
-        FROM pooled
-      )
-      SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
-      FROM ranked
-      WHERE pool_rank <= ${poolLimit + 1}
-        AND model_rank <= ${MAX_BENCHMARK_MODELS_PER_POOL}
-      ORDER BY pool_rank, model_rank
-    `;
+          WITH per_model AS (${perModel}),
+          pooled AS (
+            SELECT
+              dim_project AS pool,
+              dim_model AS model,
+              cost,
+              request_count,
+              SUM(cost) OVER (PARTITION BY dim_project) AS pool_cost,
+              SUM(request_count) OVER (PARTITION BY dim_project) AS pool_request_count
+            FROM per_model
+          ),
+          ranked AS (
+            SELECT
+              pool,
+              model,
+              cost,
+              request_count,
+              pool_cost,
+              pool_request_count,
+              ROW_NUMBER() OVER (PARTITION BY pool ORDER BY cost DESC, model ASC) AS model_rank,
+              DENSE_RANK() OVER (ORDER BY pool_cost DESC, pool ASC) AS pool_rank
+            FROM pooled
+          )
+          SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
+          FROM ranked
+          WHERE pool_rank <= ${poolLimit + 1}
+            AND model_rank <= ${MAX_BENCHMARK_MODELS_PER_POOL}
+          ORDER BY pool_rank, model_rank
+        `;
     }
   );
 
@@ -699,16 +728,21 @@ export const usageAnalyticsRouter = createTRPCRouter({
     }),
 
   /**
-   * One request for every widget in the detailed usage dashboard. Authorizes
-   * and plans the shared filters once, runs the widget reads with bounded
-   * concurrency, and resolves user labels inline for the user breakdown and
-   * any user-grouped or user-split results.
+   * One request for the dashboard widgets that share the same filters. It
+   * authorizes and plans once, runs the widget reads with bounded concurrency,
+   * and returns per-widget errors so one failed read does not blank the other
+   * panels. Metric- and grouping-dependent widgets stay on their own
+   * procedures, and are included here only when a caller supplies their
+   * selectors.
    */
   getDashboard: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(DashboardInputSchema)
     .output(DashboardOutputSchema)
     .query(async ({ input, ctx }): Promise<DashboardOutput> => {
       const route = 'usageAnalytics.getDashboard';
+      const includeTimeseries = input.metric !== undefined;
+      const includeTable = input.tableGroupBy !== undefined;
       return withUsageReadScope(async () => {
         const plan = await authorizeAndPlan(ctx, input, route);
         if (!plan) {
@@ -719,25 +753,45 @@ export const usageAnalyticsRouter = createTRPCRouter({
           };
           return {
             summary: summaryFromRow(undefined, input),
-            timeseries: { timeseries: [], effectiveGranularity: input.granularity },
+            ...(includeTimeseries
+              ? { timeseries: { timeseries: [], effectiveGranularity: input.granularity } }
+              : {}),
             featureBreakdown: emptyBreakdown,
             modelBreakdown: emptyBreakdown,
             projectBreakdown: emptyBreakdown,
             ...(input.includeUserBreakdown ? { userBreakdown: emptyBreakdown } : {}),
             benchmarkCharges: EMPTY_BENCHMARK_CHARGES,
-            table: { rows: [], effectiveGranularity: input.granularity },
+            ...(includeTable
+              ? { table: { rows: [], effectiveGranularity: input.granularity } }
+              : {}),
             users: [],
           };
         }
 
-        let summary!: SummaryOutput;
-        let timeseries!: TimeseriesOutput;
-        let feature!: BreakdownValues;
-        let model!: BreakdownValues;
-        let project!: BreakdownValues;
-        let user: BreakdownValues | undefined;
-        let benchmarkCharges!: BenchmarkChargesOutput;
-        let table!: TableOutput;
+        const emptyBreakdown: BreakdownValues = { values: [], totalValue: 0 };
+        let summary: SummaryOutput = summaryFromRow(undefined, input);
+        let timeseries: TimeseriesOutput = {
+          timeseries: [],
+          effectiveGranularity: input.granularity,
+        };
+        let feature: BreakdownValues = emptyBreakdown;
+        let model: BreakdownValues = emptyBreakdown;
+        let project: BreakdownValues = emptyBreakdown;
+        let user: BreakdownValues | undefined = input.includeUserBreakdown
+          ? emptyBreakdown
+          : undefined;
+        let benchmarkCharges: BenchmarkChargesOutput = EMPTY_BENCHMARK_CHARGES;
+        let table: TableOutput = { rows: [], effectiveGranularity: input.granularity };
+        const errors: DashboardErrors = {};
+
+        const recordError = (key: keyof DashboardErrors, error: unknown) => {
+          if (!(error instanceof TRPCError)) {
+            console.error(
+              JSON.stringify({ type: 'usage_dashboard_widget_error', route, widget: key })
+            );
+          }
+          errors[key] = dashboardWidgetError(error);
+        };
 
         const breakdownInput = (
           dimension: BreakdownDimension,
@@ -749,67 +803,146 @@ export const usageAnalyticsRouter = createTRPCRouter({
           limit,
         });
 
-        const tasks: (() => Promise<void>)[] = [
-          async () => {
-            summary = await computeSummary(ctx, input, plan, route);
+        const tasks: { task: () => Promise<void> }[] = [
+          {
+            task: async () => {
+              try {
+                summary = await computeSummary(ctx, input, plan, route);
+              } catch (error) {
+                recordError('summary', error);
+              }
+            },
           },
-          async () => {
-            timeseries = await computeTimeseries(ctx, input, plan, route);
+          {
+            task: async () => {
+              try {
+                feature = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('feature', input.featureLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('featureBreakdown', error);
+              }
+            },
           },
-          async () => {
-            feature = await computeBreakdownValues(
-              ctx,
-              breakdownInput('feature', input.featureLimit),
-              plan,
-              route
-            );
+          {
+            task: async () => {
+              try {
+                model = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('model', input.modelLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('modelBreakdown', error);
+              }
+            },
           },
-          async () => {
-            model = await computeBreakdownValues(
-              ctx,
-              breakdownInput('model', input.modelLimit),
-              plan,
-              route
-            );
+          {
+            task: async () => {
+              try {
+                project = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('project', input.projectLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('projectBreakdown', error);
+              }
+            },
           },
-          async () => {
-            project = await computeBreakdownValues(
-              ctx,
-              breakdownInput('project', input.projectLimit),
-              plan,
-              route
-            );
-          },
-          async () => {
-            benchmarkCharges = await computeBenchmarkCharges(
-              ctx,
-              input,
-              plan,
-              route,
-              input.poolLimit
-            );
-          },
-          async () => {
-            table = await computeTable(
-              ctx,
-              { ...input, groupBy: input.tableGroupBy, limit: input.tableLimit },
-              plan,
-              route
-            );
+          {
+            task: async () => {
+              try {
+                benchmarkCharges = await computeBenchmarkCharges(
+                  ctx,
+                  input,
+                  plan,
+                  route,
+                  input.poolLimit
+                );
+              } catch (error) {
+                recordError('benchmarkCharges', error);
+              }
+            },
           },
         ];
+        if (includeTimeseries) {
+          const metric = input.metric;
+          if (metric !== undefined) {
+            tasks.push({
+              task: async () => {
+                try {
+                  const parsed = TimeseriesInputSchema.safeParse({
+                    ...input,
+                    metric,
+                    splitBy: input.splitBy,
+                  });
+                  if (!parsed.success) {
+                    throw new TRPCError({
+                      code: 'BAD_REQUEST',
+                      message:
+                        parsed.error.issues[0]?.message ?? 'Invalid timeseries dashboard input',
+                    });
+                  }
+                  timeseries = await computeTimeseries(ctx, parsed.data, plan, route);
+                } catch (error) {
+                  recordError('timeseries', error);
+                }
+              },
+            });
+          }
+        }
+        if (includeTable) {
+          const tableGroupBy = input.tableGroupBy;
+          if (tableGroupBy !== undefined) {
+            tasks.push({
+              task: async () => {
+                try {
+                  const parsed = TableInputSchema.safeParse({
+                    ...input,
+                    groupBy: tableGroupBy,
+                    limit: input.tableLimit,
+                  });
+                  if (!parsed.success) {
+                    throw new TRPCError({
+                      code: 'BAD_REQUEST',
+                      message: parsed.error.issues[0]?.message ?? 'Invalid table dashboard input',
+                    });
+                  }
+                  table = await computeTable(ctx, parsed.data, plan, route);
+                } catch (error) {
+                  recordError('table', error);
+                }
+              },
+            });
+          }
+        }
         if (input.includeUserBreakdown) {
-          tasks.push(async () => {
-            user = await computeBreakdownValues(
-              ctx,
-              breakdownInput('user', input.userLimit),
-              plan,
-              route
-            );
+          tasks.push({
+            task: async () => {
+              try {
+                user = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('user', input.userLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('userBreakdown', error);
+              }
+            },
           });
         }
 
-        await runWithConcurrency(tasks, DASHBOARD_QUERY_CONCURRENCY);
+        await runWithConcurrency(
+          tasks.map(entry => entry.task),
+          DASHBOARD_QUERY_CONCURRENCY
+        );
 
         const userIds = new Set<string>();
         if (user) {
@@ -822,7 +955,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
             if (point.label) userIds.add(point.label);
           }
         }
-        if (input.tableGroupBy.includes('user')) {
+        if (input.tableGroupBy?.includes('user')) {
           for (const row of table.rows) {
             const userId = row.dimensions.user;
             if (userId) userIds.add(userId);
@@ -830,19 +963,24 @@ export const usageAnalyticsRouter = createTRPCRouter({
         }
 
         const organizationIds = scopeOrganizationIds(input);
-        const userLabelsById =
-          organizationIds && userIds.size > 0
-            ? await resolveBreakdownUserLabels({
-                organizationIds,
-                userIds: [...userIds],
-                canSeeAllMembers: plan.canSeeAllMembers,
-                callerUserId: ctx.user.id,
-              })
-            : undefined;
+        const lookupUserIds = [...userIds].slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+        let userLabelsById: Awaited<ReturnType<typeof resolveBreakdownUserLabels>> | undefined;
+        if (organizationIds && lookupUserIds.length > 0) {
+          try {
+            userLabelsById = await resolveBreakdownUserLabels({
+              organizationIds,
+              userIds: lookupUserIds,
+              canSeeAllMembers: plan.canSeeAllMembers,
+              callerUserId: ctx.user.id,
+            });
+          } catch (error) {
+            recordError('users', error);
+          }
+        }
 
         return {
           summary,
-          timeseries,
+          ...(includeTimeseries ? { timeseries } : {}),
           featureBreakdown: formatBreakdown(feature.values, feature.totalValue, input.granularity),
           modelBreakdown: formatBreakdown(model.values, model.totalValue, input.granularity),
           projectBreakdown: formatBreakdown(project.values, project.totalValue, input.granularity),
@@ -857,8 +995,9 @@ export const usageAnalyticsRouter = createTRPCRouter({
               }
             : {}),
           benchmarkCharges,
-          table,
+          ...(includeTable ? { table } : {}),
           users: userLabelsById ? [...userLabelsById.values()] : [],
+          ...(Object.keys(errors).length > 0 ? { errors } : {}),
         };
       });
     }),

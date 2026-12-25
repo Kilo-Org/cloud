@@ -140,15 +140,16 @@ export function useReviewMemoryProposalActions(scope: string) {
   const onError = (error: unknown) => {
     announceRefusal(error, canManageBilling, billingAction);
   };
-  const onSettled = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: trpc.reviewMemory.getDashboardSummary.queryKey(ownerInput),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: trpc.reviewMemory.listProposalsPage.pathKey(),
-      }),
-    ]);
+  // Cache refreshes run in the background: returning a promise here would keep
+  // `mutateAsync` and `isPending` open until both refetches finish, delaying the
+  // editor sheet's close and unlock path for work the caller does not need.
+  const onSettled = () => {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.reviewMemory.getDashboardSummary.queryKey(ownerInput),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.reviewMemory.listProposalsPage.pathKey(),
+    });
   };
   // Reachability is each proposal action's outcome, not a precondition: the
   // default `networkMode: 'online'` pauses a mutation while the device

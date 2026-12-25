@@ -674,6 +674,80 @@ describe('review memory proposal interaction', () => {
     ui.unmount();
   });
 
+  it('closes a dismissed sheet while cache refetches are still in flight', async () => {
+    const ui = await mountOpen();
+    const gate = Promise.withResolvers<undefined>();
+    h.summary.mockImplementation(async () => {
+      await gate.promise;
+      return {
+        enabled: true,
+        repositories: [],
+        openProposalCount: h.rows.filter(
+          row => row.status !== 'rejected' && row.status !== 'superseded'
+        ).length,
+      };
+    });
+    h.list.mockImplementation(
+      async ({ statuses }: { statuses: ReviewMemoryProposal['status'][] }) => {
+        await gate.promise;
+        return { proposals: h.rows.filter(row => statuses.includes(row.status)), nextCursor: null };
+      }
+    );
+    press(button(ui.renderer.root, 'securityAgent.analysis.action.dismiss'));
+    const confirmation = h.confirm.mock.lastCall?.[0] as { onConfirm: () => void };
+    act(() => {
+      confirmation.onConfirm();
+    });
+    await dismissSheet(ui.renderer.root);
+    expect(h.rows[0]?.status).toBe('rejected');
+    await waitFor(() => hosts(ui.renderer.root, 'SessionPageSheet').length === 0);
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(
+      () =>
+        hosts(ui.renderer.root, 'Pressable').filter(
+          node => node.props.accessibilityRole === 'button'
+        ).length === 0
+    );
+    ui.unmount();
+  });
+
+  it('unlocks save controls while cache refetches are still in flight', async () => {
+    const ui = await mountOpen();
+    const gate = Promise.withResolvers<undefined>();
+    h.summary.mockImplementation(async () => {
+      await gate.promise;
+      return {
+        enabled: true,
+        repositories: [],
+        openProposalCount: h.rows.filter(
+          row => row.status !== 'rejected' && row.status !== 'superseded'
+        ).length,
+      };
+    });
+    h.list.mockImplementation(
+      async ({ statuses }: { statuses: ReviewMemoryProposal['status'][] }) => {
+        await gate.promise;
+        return { proposals: h.rows.filter(row => statuses.includes(row.status)), nextCursor: null };
+      }
+    );
+    change(ui.renderer.root, 'codeReviewer.reviewMemory.proposalTitle', 'Updated title');
+    press(button(ui.renderer.root, 'common.save'));
+    await waitFor(
+      () =>
+        button(ui.renderer.root, 'securityAgent.analysis.action.dismiss').props.disabled === false
+    );
+    expect(h.rows[0]?.title).toBe('Updated title');
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => h.rows[0]?.title === 'Updated title');
+    ui.unmount();
+  });
+
   it('lets forward navigation through: the sheet closes and the action is replayed', async () => {
     const ui = await mountOpen();
     change(ui.renderer.root, 'codeReviewer.reviewMemory.proposalTitle', 'Unsent draft');

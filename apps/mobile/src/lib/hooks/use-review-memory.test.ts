@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
     mutationFn?: (enabled: boolean) => unknown;
     onSuccess?: (data: { enabled: boolean }) => void;
     onError?: (error: Error) => void;
+    onSettled?: () => unknown;
   } | null,
   role: 'member' as string | undefined,
   push: vi.fn(),
@@ -234,5 +235,19 @@ describe('useReviewMemoryProposalActions', () => {
 
     expect(state.toast.error).toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
     expect(state.toast.error.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('invalidates summary and proposals without returning a promise from onSettled', () => {
+    const options = mountProposalActions('org-1');
+
+    const result = options.onSettled?.();
+
+    expect(result).toBeUndefined();
+    expect(state.queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['reviewMemory.summary', { organizationId: 'org-1', platform: 'github' }],
+    });
+    expect(state.queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['reviewMemory.proposals'],
+    });
   });
 });

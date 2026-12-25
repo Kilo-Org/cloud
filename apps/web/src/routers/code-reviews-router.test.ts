@@ -9,6 +9,7 @@ const mockFetchSessionMessagesPage = jest.fn();
 const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
 const mockRepairGitLabForgeGrantEnrollment = jest.fn();
 const mockEnrollBitbucketCodeReviewGrant = jest.fn();
+const mockEnrollSelectedGitLabProjects = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
 const mockFetchBitbucketPullRequest = jest.fn();
@@ -102,7 +103,7 @@ jest.mock('@/lib/bot-users/bot-user-service', () => {
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
-  enrollSelectedGitLabProjects: jest.fn(),
+  enrollSelectedGitLabProjects: (...args: unknown[]) => mockEnrollSelectedGitLabProjects(...args),
   repairGitLabForgeGrantEnrollment: (...args: unknown[]) =>
     mockRepairGitLabForgeGrantEnrollment(...args),
 }));
@@ -128,9 +129,15 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   updateCheckRun: jest.fn(),
 }));
 
-jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
-  setCommitStatus: jest.fn(),
-}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  );
+  return {
+    ...actual,
+    setCommitStatus: jest.fn(),
+  };
+});
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import * as browserSessions from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -141,6 +148,10 @@ import type * as BotUserService from '@/lib/bot-users/bot-user-service';
 import { generateBotUserId } from '@/lib/bot-users/types';
 import { BitbucketCodeReviewWebhookConfigurationError } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
+import {
+  GitLabAuthenticationError,
+  GitLabProjectAccessTokenRequestError,
+} from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   createCallerForUser,
   createSessionCallerForUser,
@@ -6116,6 +6127,85 @@ describe('personalReviewAgent: GitLab cached repository scope validation', () =>
           ],
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
+  });
+
+  it('surfaces permanent GitLab enrollment refusals as actionable errors and rolls back the patch', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: userId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [
+          { id: 101, name: 'one', full_name: 'group/one', private: true },
+          { id: 202, name: 'two', full_name: 'group/two', private: true },
+        ],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+      const [configRow] = await db
+        .insert(agent_configs)
+        .values({
+          owned_by_user_id: userId,
+          agent_type: 'code_review',
+          platform: 'gitlab',
+          config: {
+            review_style: 'balanced',
+            focus_areas: [],
+            model_slug: 'test-model',
+            repository_selection_mode: 'selected',
+            selected_repository_ids: [101],
+          },
+          is_enabled: false,
+          created_by: userId,
+        })
+        .returning({
+          id: agent_configs.id,
+          config: agent_configs.config,
+          config_revision: agent_configs.config_revision,
+        });
+      const caller = await createCallerForUser(userId);
+
+      mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+        new GitLabAuthenticationError(202, 403, 'forbidden')
+      );
+      await expect(
+        caller.personalReviewAgent.patchReviewConfig({
+          platform: 'gitlab',
+          selectedRepositoryDelta: { add: [202], remove: [] },
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Missing Maintainer role or higher on this GitLab project.',
+      });
+
+      mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+        new GitLabProjectAccessTokenRequestError(202, 404, 'not found')
+      );
+      await expect(
+        caller.personalReviewAgent.patchReviewConfig({
+          platform: 'gitlab',
+          selectedRepositoryDelta: { add: [202], remove: [] },
+        })
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Project was not found or Project Access Tokens are disabled for this project.',
+      });
+
+      const [stored] = await db
+        .select({
+          id: agent_configs.id,
+          config: agent_configs.config,
+          config_revision: agent_configs.config_revision,
+        })
+        .from(agent_configs)
+        .where(eq(agent_configs.id, configRow.id));
+      expect(stored).toEqual(configRow);
     } finally {
       if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
     }

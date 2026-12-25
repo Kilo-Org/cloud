@@ -50,6 +50,9 @@ import {
   type StripeCustomerOwnerResolution as OwnerResolution,
 } from './customer-owner';
 import { ACCEPTABLE_DISPUTE_CASE_STATUSES, DISPUTE_ACTION_RETRY_DELAY_MS } from './dispute-policy';
+import { stripeDisputeDashboardUrl } from '@/lib/admin/stripe-dashboard-url';
+
+export { stripeDisputeDashboardUrl };
 
 type StripeReference = string | { id: string } | null | undefined;
 
@@ -1246,9 +1249,4 @@ export async function acceptStripeDisputeCase(params: {
     .where(eq(stripe_dispute_cases.id, caseRow.id));
 
   return { status: 'accepted', failures: [] };
-}
-
-export function stripeDisputeDashboardUrl(stripeDisputeId: string): string {
-  const envPrefix = process.env.NODE_ENV === 'development' ? 'test/' : '';
-  return `https://dashboard.stripe.com/${envPrefix}disputes/${encodeURIComponent(stripeDisputeId)}`;
 }

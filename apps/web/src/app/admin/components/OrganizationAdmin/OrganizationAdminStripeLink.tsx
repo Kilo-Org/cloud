@@ -3,11 +3,9 @@
 import { ExternalLink } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAdminOrganizationDetails } from '@/app/admin/api/organizations/hooks';
+import { stripeCustomerDashboardUrl } from '@/lib/admin/stripe-dashboard-url';
 
-export function stripeCustomerDashboardUrl(stripeCustomerId: string): string {
-  const mode = process.env.NODE_ENV === 'development' ? 'test/' : '';
-  return `https://dashboard.stripe.com/${mode}customers/${encodeURIComponent(stripeCustomerId)}`;
-}
+export { stripeCustomerDashboardUrl };
 
 export function OrganizationAdminStripeLink({ organizationId }: { organizationId: string }) {
   const { data } = useAdminOrganizationDetails(organizationId);

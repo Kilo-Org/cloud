@@ -9,6 +9,10 @@ import Link from 'next/link';
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatCents } from '@/lib/utils';
+import {
+  stripeCustomerDashboardUrl,
+  stripePaymentDashboardUrl,
+} from '@/lib/admin/stripe-dashboard-url';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -171,7 +175,7 @@ function StripeIdentifiers({ row }: { row: EarlyFraudWarningRow }) {
       <span>{row.stripeEarlyFraudWarningId}</span>
       {row.stripeChargeId ? (
         <a
-          href={stripePaymentUrl(row.stripeChargeId)}
+          href={stripePaymentDashboardUrl(row.stripeChargeId)}
           target="_blank"
           rel="noopener noreferrer"
           className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
@@ -183,7 +187,7 @@ function StripeIdentifiers({ row }: { row: EarlyFraudWarningRow }) {
       {row.stripePaymentIntentId ? <span>{row.stripePaymentIntentId}</span> : null}
       {row.stripeCustomerId ? (
         <a
-          href={stripeCustomerUrl(row.stripeCustomerId)}
+          href={stripeCustomerDashboardUrl(row.stripeCustomerId)}
           target="_blank"
           rel="noopener noreferrer"
           className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
@@ -241,16 +245,4 @@ function formatTimestamp(value: string | null): string {
 function formatAmount(amountMinorUnits: number | null, currency: string | null): string {
   if (amountMinorUnits === null || !currency) return 'Not available';
   return formatCents(amountMinorUnits, currency);
-}
-
-function stripeDashboardPrefix(): string {
-  return process.env.NODE_ENV === 'development' ? 'test/' : '';
-}
-
-function stripePaymentUrl(chargeId: string): string {
-  return `https://dashboard.stripe.com/${stripeDashboardPrefix()}payments/${chargeId}`;
-}
-
-function stripeCustomerUrl(customerId: string): string {
-  return `https://dashboard.stripe.com/${stripeDashboardPrefix()}customers/${customerId}`;
 }

@@ -9,14 +9,9 @@ import { ExternalLinkIcon, CreditCard } from 'lucide-react';
 import type { UserDetailProps } from '@/types/admin';
 import type { PaymentMethod } from '@kilocode/db/schema';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import { stripeFingerprintSearchDashboardUrl } from '@/lib/admin/stripe-dashboard-url';
 
 type AdminPaymentMethod = PaymentMethod;
-
-function getStripeFingerprintSearchUrl(fingerprint: string) {
-  const envPrefix = process.env.NODE_ENV === 'development' ? 'test/' : '';
-  const query = encodeURIComponent(`fingerprint:${fingerprint}`);
-  return `https://dashboard.stripe.com/${envPrefix}search?query=${query}`;
-}
 
 export function UserAdminPaymentMethods({ id }: UserDetailProps) {
   const { data, isLoading, error } = useQuery({
@@ -162,7 +157,9 @@ export function UserAdminPaymentMethods({ id }: UserDetailProps) {
                             )}
                             {method.stripe_fingerprint && (
                               <a
-                                href={getStripeFingerprintSearchUrl(method.stripe_fingerprint)}
+                                href={stripeFingerprintSearchDashboardUrl(
+                                  method.stripe_fingerprint
+                                )}
                                 target="_blank"
                                 className="flex items-center gap-1 text-blue-600 underline hover:text-blue-800"
                               >

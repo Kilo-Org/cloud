@@ -10,6 +10,7 @@ import type { z } from 'zod';
 import { ExternalLink } from 'lucide-react';
 import { AdminViewOrganizationButton } from '@/app/admin/support-access/AdminViewOrganizationButton';
 import type { TableVariant } from './OrganizationTableHeader';
+import { stripeCustomerDashboardUrl } from '@/lib/admin/stripe-dashboard-url';
 import {
   getStripeStatusLabel,
   getStripeStatusStyle,
@@ -57,7 +58,7 @@ function LinksCell({ organization }: { organization: AdminOrganization }) {
     <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
       {organization.stripe_customer_id && (
         <a
-          href={`https://dashboard.stripe.com/customers/${organization.stripe_customer_id}`}
+          href={stripeCustomerDashboardUrl(organization.stripe_customer_id)}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-200"

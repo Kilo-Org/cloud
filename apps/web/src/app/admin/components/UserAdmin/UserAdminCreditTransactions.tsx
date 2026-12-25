@@ -13,6 +13,7 @@ import type {
   UserDetailProps,
 } from '@/types/admin';
 import { ExternalLinkIcon } from 'lucide-react';
+import { stripePaymentDashboardUrl } from '@/lib/admin/stripe-dashboard-url';
 import { useEffect, useState } from 'react';
 
 type CursorState = { userId: string; stack: (string | null)[] };
@@ -77,10 +78,6 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
       hour: '2-digit',
       minute: '2-digit',
     });
-  };
-
-  const getStripePaymentUrl = (stripePaymentId: string) => {
-    return `https://dashboard.stripe.com/${process.env.NODE_ENV === 'development' ? 'test/' : ''}payments/${stripePaymentId}`;
   };
 
   return (
@@ -170,7 +167,7 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
                           )}
                           {transaction.stripe_payment_id && (
                             <a
-                              href={getStripePaymentUrl(transaction.stripe_payment_id)}
+                              href={stripePaymentDashboardUrl(transaction.stripe_payment_id)}
                               target="_blank"
                               className="flex items-center gap-1 text-blue-600 underline hover:text-blue-300"
                             >

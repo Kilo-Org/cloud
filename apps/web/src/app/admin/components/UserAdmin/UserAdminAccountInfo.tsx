@@ -22,6 +22,7 @@ import { AlertTriangle, Info, SquareArrowOutUpRight, Webhook } from 'lucide-reac
 import { getGravatarUrl } from '@/lib/gravatar';
 import { getProviderById } from '@/lib/auth/provider-metadata';
 import { Badge } from '@/components/ui/badge';
+import { stripeCustomerDashboardUrl } from '@/lib/admin/stripe-dashboard-url';
 
 type UserAdminAccountInfoProps = UserDetailProps;
 
@@ -36,7 +37,7 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
     )
   );
   const gravatarUrl = getGravatarUrl(user.google_user_email, 'mp');
-  const stripeUrl = `https://dashboard.stripe.com/${process.env.NODE_ENV === 'development' ? 'test/' : ''}customers/${user.stripe_customer_id}`;
+  const stripeUrl = stripeCustomerDashboardUrl(user.stripe_customer_id);
   const hibpUrl = `https://haveibeenpwned.com/account/${encodeURIComponent(user.google_user_email)}`;
 
   return (

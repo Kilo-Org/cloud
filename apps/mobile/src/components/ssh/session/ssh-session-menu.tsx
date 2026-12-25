@@ -32,11 +32,33 @@ export function SshSessionMenu({
   onNotifyChange,
   onClose,
 }: SshSessionMenuProps) {
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      <SshSessionMenuBody
+        sessionId={sessionId}
+        shellId={shellId}
+        onOpenFiles={onOpenFiles}
+        onOpenForwards={onOpenForwards}
+        onNotifyChange={onNotifyChange}
+        onClose={onClose}
+      />
+    </Sheet>
+  );
+}
+
+function SshSessionMenuBody({
+  sessionId,
+  shellId,
+  onOpenFiles,
+  onOpenForwards,
+  onNotifyChange,
+  onClose,
+}: Omit<SshSessionMenuProps, 'visible'>) {
   const { t } = useTranslation();
   const notify = useIdleNotify(sessionId);
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
+    <>
       <SheetHeader
         title={t('ssh.session.menuTitle')}
         variant="close"
@@ -72,7 +94,7 @@ export function SshSessionMenu({
           />
         </View>
       </View>
-    </Sheet>
+    </>
   );
 }
 

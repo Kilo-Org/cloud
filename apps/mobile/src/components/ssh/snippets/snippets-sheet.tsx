@@ -37,6 +37,24 @@ export function SnippetsSheet({
   onManage,
   onClose,
 }: SnippetsSheetProps) {
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      <SnippetsSheetBody
+        hostId={hostId}
+        onSelect={onSelect}
+        onManage={onManage}
+        onClose={onClose}
+      />
+    </Sheet>
+  );
+}
+
+function SnippetsSheetBody({
+  hostId,
+  onSelect,
+  onManage,
+  onClose,
+}: Omit<SnippetsSheetProps, 'visible'>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const snippets = useSshSnippets();
@@ -106,7 +124,7 @@ export function SnippetsSheet({
   }
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
+    <>
       <SheetHeader
         title={t('ssh.snippets.title')}
         variant="close"
@@ -127,6 +145,6 @@ export function SnippetsSheet({
           <Text className="text-sm text-foreground">{t('ssh.snippets.manage')}</Text>
         </Pressable>
       </View>
-    </Sheet>
+    </>
   );
 }

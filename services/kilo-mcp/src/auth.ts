@@ -272,7 +272,14 @@ function diagnosticErrorCode(error: unknown): string | undefined {
 }
 
 function diagnosticErrorName(error: unknown): string {
-  if (error instanceof Error && SAFE_ERROR_NAME.test(error.name)) return error.name;
+  // AbortSignal.timeout() and aborted fetches reject with a DOMException, which
+  // is not an Error subclass in every runtime (for example Workers).
+  if (
+    (error instanceof Error ||
+      (typeof DOMException !== 'undefined' && error instanceof DOMException)) &&
+    SAFE_ERROR_NAME.test(error.name)
+  )
+    return error.name;
   return 'NonError';
 }
 

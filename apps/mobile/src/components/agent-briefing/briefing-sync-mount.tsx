@@ -15,6 +15,12 @@ import {
   readableBriefingOrganizationIds,
 } from '@/lib/agent-briefing-state';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
+import {
+  briefingDismissalKey,
+  DISMISSAL_BATCH_CONCURRENCY,
+  rememberAnnouncedDismissal,
+  settleWithConcurrency,
+} from '@/lib/agent-briefing-drain';
 import { type BriefingDismissal } from '@/lib/agent-briefing-dismissals';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -31,68 +37,8 @@ import { parseTimestamp } from '@/lib/utils';
 /** The dismissal drain could not finish a step; the ladder owns the retry. */
 type DrainFailure = { readonly kind: 'sync-failed' };
 
-/**
- * One report id per already-announced hidden brief; a small window keeps the
- * mount's memory bounded for a session that dismisses many briefs.
- */
-const MAX_ANNOUNCED_DISMISSALS = 64;
-
 /** A bounded batch keeps a large offline backlog from holding one timer open. */
 const DISMISSAL_BATCH_SIZE = 8;
-/** Start enough dismissals together for the transport to batch them. */
-const DISMISSAL_BATCH_CONCURRENCY = 4;
-
-function briefingDismissalKey(entry: BriefingDismissal): string {
-  return `${entry.reportId}\0${entry.organizationId ?? ''}\0${entry.expiresAt}`;
-}
-
-type DismissalOutcome =
-  | { readonly kind: 'settled'; readonly entry: BriefingDismissal }
-  | { readonly kind: 'failed'; readonly entry: BriefingDismissal }
-  | { readonly kind: 'stale' };
-
-type DismissalDrainOptions = {
-  readonly concurrency: number;
-  readonly canStart: () => boolean;
-  readonly dismissEntry: (entry: BriefingDismissal) => Promise<'settled' | 'failed'>;
-};
-
-async function settleWithConcurrency(
-  entries: readonly BriefingDismissal[],
-  options: DismissalDrainOptions
-): Promise<DismissalOutcome[]> {
-  const outcomes: DismissalOutcome[] = [];
-  let nextIndex = 0;
-  async function run(): Promise<void> {
-    if (nextIndex >= entries.length) {
-      return;
-    }
-    const index = nextIndex;
-    nextIndex += 1;
-    const entry = entries[index] as BriefingDismissal;
-    if (!options.canStart()) {
-      outcomes[index] = { kind: 'stale' };
-    } else {
-      const kind = await options.dismissEntry(entry);
-      outcomes[index] = kind === 'settled' ? { kind: 'settled', entry } : { kind: 'failed', entry };
-    }
-    await run();
-  }
-  const workerCount = Math.min(options.concurrency, entries.length);
-  await Promise.all(Array.from({ length: workerCount }, () => run()));
-  return outcomes;
-}
-
-function rememberAnnouncedDismissal(announced: Set<string>, reportId: string): void {
-  announced.add(reportId);
-  if (announced.size <= MAX_ANNOUNCED_DISMISSALS) {
-    return;
-  }
-  const oldest = announced.values().next().value;
-  if (oldest !== undefined) {
-    announced.delete(oldest);
-  }
-}
 
 export function BriefingSyncMount() {
   const trpc = useTRPC();
@@ -108,6 +54,8 @@ export function BriefingSyncMount() {
   const memberships = useOrganizationsList();
   const { feedback: drainPhase, begin: beginDrain } = useSurfaceFeedback<DrainFailure>();
   const [failures, setFailures] = useState(0);
+  const lifecycleRef = useRef({ isActive, offline });
+  lifecycleRef.current = { isActive, offline };
   // Hidden briefs whose failed dismissal the user already heard about. The
   // background retry ladder owns the recovery, so each report gets one
   // announcement, not one per attempt. The window is bounded and cleared per
@@ -166,6 +114,7 @@ export function BriefingSyncMount() {
       | {
           readonly kind: 'retry';
           readonly failureReportIds: readonly string[];
+          readonly journalFailureReportIds: readonly string[];
         }
       | {
           readonly kind: 'done';
@@ -174,7 +123,13 @@ export function BriefingSyncMount() {
         };
 
     function isCurrentAttempt(attempt: SurfaceAttempt<DrainFailure>): boolean {
-      return attempt.owns() && isCurrentAuthEpoch(authEpoch) && !isSignOutActive();
+      return (
+        attempt.owns() &&
+        isCurrentAuthEpoch(authEpoch) &&
+        !isSignOutActive() &&
+        lifecycleRef.current.isActive &&
+        !lifecycleRef.current.offline
+      );
     }
 
     /**
@@ -251,10 +206,8 @@ export function BriefingSyncMount() {
             }
             return {
               kind: 'retry',
-              failureReportIds: [
-                ...settledEntries.map(entry => entry.reportId),
-                ...failureReportIds,
-              ],
+              failureReportIds,
+              journalFailureReportIds: settledEntries.map(entry => entry.reportId),
             };
           }
         }
@@ -280,6 +233,8 @@ export function BriefingSyncMount() {
           return;
         }
         const failureReportIds = outcome.failureReportIds;
+        const journalFailureReportIds =
+          outcome.kind === 'retry' ? outcome.journalFailureReportIds : [];
         if (outcome.kind === 'retry' || failureReportIds.length > 0) {
           setFailures(count => count + 1);
           attempt.fail({ kind: 'sync-failed' });
@@ -288,6 +243,18 @@ export function BriefingSyncMount() {
               rememberAnnouncedDismissal(announcedDismissFailures.current, reportId);
               toast.error(i18n.t('agentBriefing.dismissFailed'));
             }
+          }
+          // One journal write covers the whole batch, so its failure is one
+          // batch-level announcement rather than one toast per settled report.
+          let unannouncedJournalFailure = false;
+          for (const reportId of journalFailureReportIds) {
+            if (!announcedDismissFailures.current.has(reportId)) {
+              unannouncedJournalFailure = true;
+            }
+            rememberAnnouncedDismissal(announcedDismissFailures.current, reportId);
+          }
+          if (unannouncedJournalFailure) {
+            toast.error(i18n.t('agentBriefing.dismissFailed'));
           }
         } else {
           setFailures(0);

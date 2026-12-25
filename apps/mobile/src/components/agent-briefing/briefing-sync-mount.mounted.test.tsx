@@ -42,6 +42,8 @@ const state = vi.hoisted(() => ({
   journalFails: 0,
   authEpoch: 1,
   signOut: false,
+  offline: false,
+  isActive: true,
   toastError: vi.fn(),
 }));
 
@@ -67,9 +69,11 @@ vi.mock('@/lib/auth/sign-out-state', () => ({
   isSignOutActive: () => state.signOut,
 }));
 vi.mock('@/lib/hooks/use-app-lifecycle', () => ({
-  useAppLifecycle: () => ({ isActive: true }),
+  useAppLifecycle: () => ({ isActive: state.isActive }),
 }));
-vi.mock('@/lib/hooks/use-offline-banner-state', () => ({ useOfflineBannerState: () => false }));
+vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
+  useOfflineBannerState: () => state.offline,
+}));
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => ({
     isSuccess: true,
@@ -137,6 +141,8 @@ describe('BriefingSyncMount dismissal drain', () => {
     state.journalFails = 0;
     state.authEpoch = 1;
     state.signOut = false;
+    state.offline = false;
+    state.isActive = true;
     state.dismiss.mockReset();
     state.saveJournal.mockReset();
     const entry = journalEntry('report-1');
@@ -396,14 +402,16 @@ describe('BriefingSyncMount dismissal drain', () => {
     expect(state.dismiss).toHaveBeenCalledTimes(2);
     expect(state.saveJournal).toHaveBeenCalledTimes(1);
     expect(invalidate).not.toHaveBeenCalled();
-    expect(state.toastError).toHaveBeenCalledTimes(2);
+    // One journal write failure is one batch-level dismissal failure, not one
+    // toast per report that had already settled on the server.
+    expect(state.toastError).toHaveBeenCalledTimes(1);
     expect(state.dismissals.every(entry => !entry.synced)).toBe(true);
 
     await advance(2000);
     expect(state.dismiss).toHaveBeenCalledTimes(4);
     expect(state.saveJournal).toHaveBeenCalledTimes(2);
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(state.toastError).toHaveBeenCalledTimes(2);
+    expect(state.toastError).toHaveBeenCalledTimes(1);
     expect(state.dismissals.every(entry => entry.synced)).toBe(true);
   });
 
@@ -507,18 +515,85 @@ describe('BriefingSyncMount dismissal drain', () => {
     await advance(0);
     expect(state.dismiss).toHaveBeenCalledTimes(4);
     state.authEpoch = 2;
-    // Unmount so the new epoch does not schedule a fresh drain while this
-    // stale batch is still unwinding.
-    act(() => {
-      unmount();
+    // The component stays mounted, so the pending attempt still owns the drain
+    // and only the epoch fence can stop its second wave from starting. Flush
+    // microtasks without firing the new epoch's timer so the assertion sees the
+    // old batch unwinding on its own.
+    await act(async () => {
+      for (const release of releases) {
+        release();
+      }
+      for (let tick = 0; tick < 64; tick += 1) {
+        // eslint-disable-next-line no-await-in-loop -- drain the settle chain tick by tick
+        await Promise.resolve();
+      }
     });
-    unmount = () => undefined;
+
+    // The second wave must not start against the previous account's batch.
+    expect(state.dismiss).toHaveBeenCalledTimes(4);
+    expect(state.saveJournal).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(state.dismissals.every(entry => !entry.synced)).toBe(true);
+  });
+
+  it('stops starting queued batch items when connectivity drops mid-batch', async () => {
+    const entries = Array.from({ length: 8 }, (_, index) =>
+      journalEntry(`report-offline-${index}`)
+    );
+    state.dismissals = entries;
+    state.client?.setQueryData(DISMISSALS_KEY, entries);
+    const releases: (() => void)[] = [];
+    state.dismiss.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          releases.push(() => {
+            resolve({ kind: 'accepted' });
+          });
+        })
+    );
+    const invalidate = vi.spyOn(mountedClient(), 'invalidateQueries');
+
+    await advance(0);
+    expect(state.dismiss).toHaveBeenCalledTimes(4);
+    state.offline = true;
+    await rerender();
     for (const release of releases) {
       release();
     }
     await advance(0);
 
-    // The second wave must not start against the previous account's batch.
+    expect(state.dismiss).toHaveBeenCalledTimes(4);
+    expect(state.saveJournal).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(state.dismissals.every(entry => !entry.synced)).toBe(true);
+  });
+
+  it('stops starting queued batch items when the app backgrounds mid-batch', async () => {
+    const entries = Array.from({ length: 8 }, (_, index) =>
+      journalEntry(`report-background-${index}`)
+    );
+    state.dismissals = entries;
+    state.client?.setQueryData(DISMISSALS_KEY, entries);
+    const releases: (() => void)[] = [];
+    state.dismiss.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          releases.push(() => {
+            resolve({ kind: 'accepted' });
+          });
+        })
+    );
+    const invalidate = vi.spyOn(mountedClient(), 'invalidateQueries');
+
+    await advance(0);
+    expect(state.dismiss).toHaveBeenCalledTimes(4);
+    state.isActive = false;
+    await rerender();
+    for (const release of releases) {
+      release();
+    }
+    await advance(0);
+
     expect(state.dismiss).toHaveBeenCalledTimes(4);
     expect(state.saveJournal).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();

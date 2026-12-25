@@ -113,7 +113,12 @@ export function useBriefingDismissals() {
         return;
       }
       const scope = readCacheScope(userId);
-      const items = client.getQueryData<BriefingDismissal[]>(queryKey) ?? [];
+      const items = client.getQueryData<BriefingDismissal[]>(queryKey);
+      // An unhydrated journal cannot be merged safely: persisting a partial
+      // cache would replace queued dismissals already stored on disk.
+      if (items === undefined) {
+        return;
+      }
       await encryptedKv.setItem(scope, BRIEFING_DISMISSALS_KEY, JSON.stringify(items));
       if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
         await encryptedKv.removeItem(scope, BRIEFING_DISMISSALS_KEY);
@@ -129,13 +134,19 @@ export function useBriefingDismissals() {
           release();
           return { skipped: true };
         }
+        const previous = client.getQueryData<BriefingDismissal[]>(queryKey);
+        if (previous === undefined) {
+          // Cancelling the in-flight read or writing an optimistic entry here
+          // would drop the unread persisted journal.
+          release();
+          return { skipped: true };
+        }
         await client.cancelQueries({ queryKey });
         if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
           release();
           return { skipped: true };
         }
-        const previous = client.getQueryData<BriefingDismissal[]>(queryKey);
-        const base = previous ?? [];
+        const base = client.getQueryData<BriefingDismissal[]>(queryKey) ?? previous;
         const optimistic = applyBriefingDismissalUpdate(update, base);
         client.setQueryData(queryKey, optimistic);
         return { skipped: false, reverts: briefingDismissalReverts(base, optimistic), release };
@@ -170,6 +181,9 @@ export function useBriefingDismissals() {
     ...query,
     save,
     dismiss: (report: BriefingReport) => {
+      if (client.getQueryData<BriefingDismissal[]>(queryKey) === undefined) {
+        return;
+      }
       save.mutate((current: BriefingDismissal[]) => [
         ...current.filter(item => item.reportId !== report.id),
         {

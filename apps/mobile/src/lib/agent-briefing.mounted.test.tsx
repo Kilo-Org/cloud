@@ -415,6 +415,54 @@ describe('useBriefingDismissals write serialization', () => {
     dismissalsHandles.length = 0;
   });
 
+  it('does not overwrite the persisted journal before it has loaded', async () => {
+    const client = dismissalsClient();
+    const existing = {
+      reportId: 'report-existing',
+      organizationId: null,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      synced: false,
+    };
+    const releaseRead: { current: (() => void) | undefined } = { current: undefined };
+    storage.getItem.mockImplementationOnce(
+      () =>
+        new Promise<string | null>(resolve => {
+          releaseRead.current = () => {
+            resolve(JSON.stringify([existing]));
+          };
+        })
+    );
+    const mounted = await mountDismissals(client);
+    const first = dismissalsHandles[0];
+    if (!first) {
+      throw new Error('The dismissals hook did not mount');
+    }
+    await vi.waitFor(() => {
+      expect(releaseRead.current).toBeDefined();
+    });
+
+    first.dismiss(dismissibleReport('report-new'));
+    await act(async () => {
+      for (let tick = 0; tick < 32; tick += 1) {
+        // eslint-disable-next-line no-await-in-loop -- let a skipped write settle
+        await Promise.resolve();
+      }
+    });
+    // The journal read is still in flight; a dismissal must not replace the
+    // stored journal with a lone optimistic entry.
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(client.getQueryData(['agent-briefing-dismissals', USER_ID])).toBeUndefined();
+
+    releaseRead.current?.();
+    await vi.waitFor(() => {
+      expect(
+        client.getQueryData<{ reportId: string }[]>(['agent-briefing-dismissals', USER_ID])
+      ).toEqual([existing]);
+    });
+    expect(storage.setItem).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
   it('serializes writes across hook instances and applies each to the latest journal', async () => {
     const client = dismissalsClient();
     client.setQueryData(['agent-briefing-dismissals', USER_ID], []);

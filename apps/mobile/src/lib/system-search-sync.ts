@@ -303,9 +303,14 @@ export class SystemSearchIndexSync {
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
-      const documents = await this.deps.collect();
+      // Document collection and the native ledger read are independent, so
+      // start both before awaiting either to avoid stacking their latencies.
+      const [documents, fingerprints] = await Promise.all([
+        this.deps.collect(),
+        this.deps.fingerprints(),
+      ]);
       const plan = planSystemSearchUpdate({
-        indexed: indexedDocuments(await this.deps.fingerprints()),
+        indexed: indexedDocuments(fingerprints),
         documents: documents.documents,
         observedSources: documents.observedSources,
         accessibleOrganizations: documents.accessibleOrganizations,

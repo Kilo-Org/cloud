@@ -222,7 +222,7 @@ export function InviteMemberSheet() {
   };
   let seatWarning: string | null = null;
   if (seatBlocked) {
-    seatWarning = roles.includes('billing_manager')
+    seatWarning = roles.some(roleOption => !inviteConsumesSeat(roleOption))
       ? t('organization.inviteMember.seatsFullCanInviteBilling', seatNumbers)
       : t('organization.inviteMember.seatsFull', seatNumbers);
   }

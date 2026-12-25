@@ -55,6 +55,8 @@ export type SeatCountReadout = {
   total: number;
   /** Formats one number for the reader's language. */
   formatNumber: (value: number) => string;
+  /** Optional wrapper applied only to the rendered used / total fraction. */
+  formatFraction?: (fraction: string) => string;
 };
 
 /**
@@ -67,8 +69,16 @@ export type SeatCountReadout = {
  * Overview table renders its own `Not required` label for unenforced children.
  * Keep these call sites on one function.
  */
-export function seatCountReadout({ seatsEnforced, used, total, formatNumber }: SeatCountReadout) {
-  return seatsEnforced && total > 0
-    ? `${formatNumber(used)} / ${formatNumber(total)}`
-    : formatNumber(used);
+export function seatCountReadout({
+  seatsEnforced,
+  used,
+  total,
+  formatNumber,
+  formatFraction,
+}: SeatCountReadout) {
+  if (seatsEnforced && total > 0) {
+    const fraction = `${formatNumber(used)} / ${formatNumber(total)}`;
+    return formatFraction ? formatFraction(fraction) : fraction;
+  }
+  return formatNumber(used);
 }

@@ -81,4 +81,17 @@ describe('seatCountReadout', () => {
   it('holds an unenforced organization at the used count with a positive total', () => {
     expect(seatCountReadout({ seatsEnforced: false, used: 2, total: 5, formatNumber })).toBe('2');
   });
+
+  it('applies formatFraction only to the rendered fraction', () => {
+    const formatFraction = (fraction: string) => `[${fraction}]`;
+    expect(
+      seatCountReadout({ seatsEnforced: true, used: 4, total: 10, formatNumber, formatFraction })
+    ).toBe('[4 / 10]');
+    expect(
+      seatCountReadout({ seatsEnforced: true, used: 1, total: 0, formatNumber, formatFraction })
+    ).toBe('1');
+    expect(
+      seatCountReadout({ seatsEnforced: false, used: 2, total: 5, formatNumber, formatFraction })
+    ).toBe('2');
+  });
 });

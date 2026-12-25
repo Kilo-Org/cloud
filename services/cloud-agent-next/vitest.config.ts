@@ -143,16 +143,11 @@ export default defineConfig({
                 'wrapper/**',
                 'wrangler.jsonc',
               ],
+              // The suite readdir-scans every apps/web/src source file for
+              // @cloud-agent-shared imports, so any web source change can
+              // change its result.
               'src/shared/environment-build-status.test.ts': [
-                '../../apps/web/src/components/cloud-agent-next/**',
-                '../../apps/web/src/hooks/**',
-                '../../apps/web/src/lib/cloud-agent/**',
-                '../../apps/web/src/lib/cloud-agent-next/**',
-                '../../apps/web/src/lib/code-reviews/**',
-                '../../apps/web/src/routers/cli-sessions-v2-router.ts',
-                '../../apps/web/src/routers/cloud-agent-next-schemas.ts',
-                '../../apps/web/src/routers/cloud-agent-next-schemas.test.ts',
-                '../../apps/web/src/routers/cloud-environments-router.ts',
+                '../../apps/web/src/**',
                 'src/shared/**',
               ],
               'src/uts-local-credentials.test.ts': ['src/**'],

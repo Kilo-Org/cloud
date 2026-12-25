@@ -64,7 +64,7 @@ jobs:
       lint_groups: ${{ steps.affected.outputs.lint_groups }}
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
       cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
-      cloud_agent_next_targeted_files: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
+      cloud_agent_next_targeted_files: ${{ steps.affected.outputs.cloud_agent_next_targeted_files != '' && steps.affected.outputs.cloud_agent_next_targeted_files || steps.filters.outputs.cloud_agent_next_targeted_files }}
     steps:
       # Shallow checkout (fetch-depth: 2) already carries HEAD, HEAD^1, and
       # HEAD^2 for pull_request merge commits without paying a 24s+10s promisor
@@ -294,6 +294,7 @@ jobs:
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
           CLOUD_AGENT_NEXT_TARGETED_PARTS: ${{ steps.filters.outputs.cloud_agent_next_targeted_parts }}
+          CLOUD_AGENT_NEXT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
           TEST_SCRIPTS_DB: ${{ steps.filters.outputs.test_scripts_db }}
           KWF_VERIFIED_SCOPES: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
         run: |
@@ -307,6 +308,7 @@ jobs:
               echo "lint_groups=[]"
               echo "lint_groups_non_trpc=[]"
               echo "cloud_agent_next_parts=[]"
+              echo "cloud_agent_next_targeted_files=[]"
               echo "test_scripts_db_suites=[]"
               echo "web_test_from_test_only=false"
             } >> "$GITHUB_OUTPUT"
@@ -341,10 +343,16 @@ jobs:
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" --argjson targeted "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" '
             ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"] as $all |
             if ($targeted | length) > 0 then $targeted
-            elif $changed == "true" or (.packages | index("cloud-agent-next")) then $all
-            else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
-              | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8" else $all[] end
-            ] | unique end' <<< "$affected")
+            elif $changed == "true" or (.deploy_dirs | index("services/cloud-agent-next")) then $all
+            elif ([.test_only_files[] | select(startswith("services/cloud-agent-next/"))] | length) > 0 then
+              if [.test_only_files[] | select(startswith("services/cloud-agent-next/") and (test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") | not))] | length > 0 then $all
+              else ["unit-targeted"] end
+            elif (.packages | index("cloud-agent-next")) then ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8"]
+            else [] end' <<< "$affected")
+          cloud_agent_next_targeted_files="$CLOUD_AGENT_NEXT_TARGETED_FILES"
+          if [ "$cloud_agent_next_parts" = '["unit-targeted"]' ] && [ "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" = '[]' ]; then
+            cloud_agent_next_targeted_files=$(jq -c '[.test_only_files[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$"))]' <<< "$affected")
+          fi
           if [ "$TEST_SCRIPTS_DB" = "true" ]; then
             test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'
           else
@@ -367,6 +375,7 @@ jobs:
             echo "lint_groups=$(jq -c .lint_groups <<< "$groups")"
             echo "lint_groups_non_trpc=$lint_groups_non_trpc"
             echo "cloud_agent_next_parts=$cloud_agent_next_parts"
+            echo "cloud_agent_next_targeted_files=$cloud_agent_next_targeted_files"
             echo "test_scripts_db_suites=$test_scripts_db_suites"
             echo "web_test_from_test_only=$web_test_from_test_only"
           } >> "$GITHUB_OUTPUT"

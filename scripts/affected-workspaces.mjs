@@ -161,6 +161,20 @@ const EXTRA_TEST_INPUTS = [
     'services/uts',
     ['services/uts/test/repo/worker-configs.test.ts'],
   ],
+  // services/cloud-agent-next/src/shared/environment-build-status.test.ts
+  // readdir-scans every apps/web/src source file for @cloud-agent-shared
+  // imports and reads apps/web/tsconfig.json path mappings, so any web
+  // source change runs that one suite alone.
+  [
+    /^apps\/web\/src\/.*\.(?:[cm]?[tj]sx?)$/,
+    'services/cloud-agent-next',
+    ['services/cloud-agent-next/src/shared/environment-build-status.test.ts'],
+  ],
+  [
+    /^apps\/web\/tsconfig\.json$/,
+    'services/cloud-agent-next',
+    ['services/cloud-agent-next/src/shared/environment-build-status.test.ts'],
+  ],
 ];
 
 // Root paths that no typecheck or lint reads. OWNED is consulted first, so a
@@ -519,6 +533,62 @@ function ignoredTestConfigRanges(text) {
   return ranges;
 }
 
+// Map from a value string's opening quote to its key for a test config's
+// `blacksmith({ dependencies: { '<test file>': [...], '**': [...] } })` call.
+// The keyed values are data dependencies of that one test file, so the
+// detector attributes them to it instead of to the whole config; '**' values
+// keep the config as their reader. Test configs without that call shape
+// map nothing.
+function blacksmithDependencyKeys(text) {
+  const keys = new Map();
+  const call = /\bblacksmith\s*\(/.exec(text);
+  if (!call) return keys;
+  let i = text.indexOf('dependencies', call.index);
+  if (i < 0) return keys;
+  i = skipWsAndCommentsAt(text, i + 'dependencies'.length);
+  if (text[i] !== ':') return keys;
+  i = skipWsAndCommentsAt(text, i + 1);
+  if (text[i] !== '{') return keys;
+  i++;
+  while (i < text.length) {
+    i = skipWsAndCommentsAt(text, i);
+    if (text[i] === ',') {
+      i++;
+      continue;
+    }
+    if (text[i] === '}') break;
+    const quote = text[i];
+    if (quote !== "'" && quote !== '"') break;
+    const end = text.indexOf(quote, i + 1);
+    if (end < 0) break;
+    const key = text.slice(i + 1, end);
+    i = skipWsAndCommentsAt(text, end + 1);
+    if (text[i] !== ':') break;
+    i = skipWsAndCommentsAt(text, i + 1);
+    if (text[i] !== '[') break;
+    i++;
+    while (i < text.length) {
+      i = skipWsAndCommentsAt(text, i);
+      if (text[i] === ']') {
+        i++;
+        break;
+      }
+      if (text[i] === "'" || text[i] === '"') {
+        const start = i;
+        const valueQuote = text[i];
+        keys.set(start, key);
+        i++;
+        while (i < text.length && text[i] !== valueQuote) {
+          if (text[i] === '\\') i++;
+          i++;
+        }
+        i++;
+      } else i++;
+    }
+  }
+  return keys;
+}
+
 export function relativeReferences(dirs) {
   const ownerOf = ownerLookup(dirs);
   let out = '';
@@ -532,6 +602,7 @@ export function relativeReferences(dirs) {
     if (!ownerOf(file)) continue;
     const text = readFileSync(file, 'utf8');
     const ignored = TEST_CONFIG.test(file) ? ignoredTestConfigRanges(text) : [];
+    const blacksmithKeys = TEST_CONFIG.test(file) ? blacksmithDependencyKeys(text) : null;
     for (const match of text.matchAll(/['"]((?:\.\.\/)+[^'"`$ \n]*)['"]/g)) {
       const isPath = !isModuleSpecifier(text, match.index);
       // Skip only direct static string elements inside testPathIgnorePatterns /
@@ -550,7 +621,12 @@ export function relativeReferences(dirs) {
       // Installed dependencies under node_modules are not tracked repository
       // sources, so a mock path there is not a reference to a workspace input.
       if (target.startsWith('..') || target.split('/').includes('node_modules')) continue;
-      references.push([file, target, isPath]);
+      const blacksmithKey = blacksmithKeys?.get(match.index);
+      const reader =
+        blacksmithKey && blacksmithKey !== '**'
+          ? posix.normalize(posix.join(posix.dirname(file), blacksmithKey))
+          : file;
+      references.push([reader, target, isPath]);
     }
   }
   return references;
@@ -1015,6 +1091,11 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
     if (starts.length === 0) return null;
     const files = new Set();
     const workspaces = new Set();
+    // Resolved files in other workspaces and bare package dependencies whose
+    // files the closure could not resolve. Test-only readers scope by these
+    // exact files instead of the whole dependency workspace where known.
+    const depFiles = new Set();
+    const depWorkspaces = new Set();
     const pending = [];
     const addFile = file => {
       if (files.has(file)) return;
@@ -1036,17 +1117,26 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
       for (const specifier of specifiers) {
         const resolution = resolveSpecifier(specifier, file, to);
         if (!resolution) return null;
-        if (resolution.kind === 'dep') workspaces.add(resolution.dir);
-        else if (resolution.kind === 'resolved') {
+        if (resolution.kind === 'dep') {
+          workspaces.add(resolution.dir);
+          depWorkspaces.add(resolution.dir);
+        } else if (resolution.kind === 'resolved') {
           for (const candidate of resolution.files) {
             const resolvedOwner = ownerOf(candidate);
-            if (resolvedOwner && resolvedOwner !== to) workspaces.add(resolvedOwner);
-            else if (addFile(candidate) === false) return null;
+            if (resolvedOwner && resolvedOwner !== to) {
+              workspaces.add(resolvedOwner);
+              depFiles.add(candidate);
+            } else if (addFile(candidate) === false) return null;
           }
         }
       }
     }
-    return { files: [...files].sort(), workspaces: [...workspaces].sort() };
+    return {
+      files: [...files].sort(),
+      workspaces: [...workspaces].sort(),
+      depFiles: [...depFiles].sort(),
+      depWorkspaces: [...depWorkspaces].sort(),
+    };
   };
   const closures = {};
   const seen = new Set();
@@ -1155,6 +1245,8 @@ export function selectAffected({
           conditionalRefs.push({
             from,
             testOnly: true,
+            testFile: isTest ? file : null,
+            depDirect: false,
             checkDeps: new Set([to]),
             deployDeps: new Set(),
             checkDirect: false,
@@ -1185,6 +1277,14 @@ export function selectAffected({
       }
       const files = new Set(closure.files ?? []);
       const deps = new Set(closure.workspaces ?? []);
+      // Test-only readers trigger on the exact dependency files their closure
+      // resolved; workspaces whose files stay unresolved (bare package
+      // specifiers, or a closure that recorded none) keep the workspace-wide
+      // trigger. Runtime readers keep the workspace-wide trigger either way.
+      const depFiles = new Set(testOnlyRef ? (closure.depFiles ?? []) : []);
+      const unknownDeps = new Set(
+        testOnlyRef ? (closure.depWorkspaces ?? closure.workspaces ?? []) : deps
+      );
       const resolutionChanged =
         deletedFiles.some(file => ownerOf(file) === to) ||
         changedFiles.some(
@@ -1199,7 +1299,9 @@ export function selectAffected({
       conditionalRefs.push({
         from,
         testOnly: testOnlyRef,
-        checkDeps: deps,
+        testFile: isTest ? file : null,
+        depDirect: testOnlyRef && changedFiles.some(changed => depFiles.has(changed)),
+        checkDeps: testOnlyRef ? unknownDeps : deps,
         deployDeps: testOnlyRef ? new Set() : deps,
         checkDirect: direct,
         deployDirect: !testOnlyRef && direct,
@@ -1347,9 +1449,18 @@ export function selectAffected({
   const queue = full ? [] : [...changed];
   const deployQueue = full ? [] : [...runtimeChanged];
   const narrowedRefSelected = new Set();
+  // Test files whose test-only reference reached a changed file: they run
+  // through `test_only_*` even when the reader also joins `dirs` for its
+  // typecheck and lint rows.
+  const conditionalTestFiles = new Map();
   const triggerCheck = ref => {
     if (full || ref.checkTriggered) return;
     ref.checkTriggered = true;
+    if (ref.testFile) {
+      const files = conditionalTestFiles.get(ref.from) ?? new Set();
+      files.add(ref.testFile);
+      conditionalTestFiles.set(ref.from, files);
+    }
     if (ref.testOnly && testScripted.has(ref.from)) narrowedRefSelected.add(ref.from);
     else queue.push(ref.from);
   };
@@ -1360,7 +1471,7 @@ export function selectAffected({
     queue.push(ref.from);
   };
   for (const ref of conditionalRefs) {
-    if (ref.checkDirect) triggerCheck(ref);
+    if (ref.checkDirect || ref.depDirect) triggerCheck(ref);
     if (ref.deployDirect) triggerDeploy(ref);
   }
   while (queue.length || deployQueue.length) {
@@ -1391,8 +1502,14 @@ export function selectAffected({
   // changed data.
   const testOnly = new Map();
   for (const [reader, files] of extraTestReaders) {
-    if (!readers.has(reader) || affected.has(reader)) continue;
+    if (!readers.has(reader)) continue;
     testOnly.set(reader, new Set(files));
+  }
+  for (const [reader, files] of conditionalTestFiles) {
+    if (!readers.has(reader)) continue;
+    const existing = testOnly.get(reader) ?? new Set();
+    for (const file of files) existing.add(file);
+    testOnly.set(reader, existing);
   }
   // Whether a changed file in the target workspace can change what a test
   // data read observes. A data-extension target covers only files the target
@@ -1447,7 +1564,10 @@ export function selectAffected({
     // workspace changes.
     deploy_dirs: [...deployAffected].sort(),
     packages: [...affected].map(dir => nameOf.get(dir)).sort(),
-    test_only_dirs: [...testOnly.keys()].sort(),
+    // A reader already in `dirs` runs its full matrix row; `test_only_dirs`
+    // names only the workspaces that need their tests alone, while
+    // `test_only_files` still attributes the exact files they must run.
+    test_only_dirs: [...testOnly.keys()].filter(dir => !affected.has(dir)).sort(),
     test_only_packages: [...testOnly.keys()].map(dir => nameOf.get(dir)).sort(),
     test_only_files: [...testOnly.values()].flatMap(files => [...files]).sort(),
     // Workspaces whose own change is test files alone and that no reader

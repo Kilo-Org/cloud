@@ -1328,7 +1328,11 @@ test('an unrelated web edit does not reach cloud-agent-next while its active-ses
   assert.deepEqual(page.dirs, ['apps/web']);
   assert.deepEqual(page.deploy_dirs, ['apps/web']);
   assert.ok(!page.dirs.includes('services/cloud-agent-next'));
-  assert.ok(!page.test_only_dirs.includes('services/cloud-agent-next'));
+  // The environment-build-status suite readdir-scans every apps/web/src
+  // source file, so it alone runs for an unrelated web edit.
+  assert.deepEqual(page.test_only_files, [
+    'services/cloud-agent-next/src/shared/environment-build-status.test.ts',
+  ]);
 
   for (const file of [
     'apps/web/src/lib/active-sessions-list.ts',
@@ -1338,7 +1342,52 @@ test('an unrelated web edit does not reach cloud-agent-next while its active-ses
     const result = graphSelect([file]);
     assert.ok(result.dirs.includes('services/cloud-agent-next'), file);
     assert.ok(!result.deploy_dirs.includes('services/cloud-agent-next'), file);
+    assert.ok(
+      result.test_only_files.includes(
+        'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+      ),
+      file
+    );
   }
+});
+
+test('a test closure dep file scopes web-shared changes to the reading test', () => {
+  const depClosures = {
+    ...graphClosures,
+    'apps/web/src/lib/bounded-service-fetch': {
+      files: ['apps/web/src/lib/bounded-service-fetch.ts'],
+      workspaces: ['packages/web-shared'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+    'apps/web/src/lib/active-sessions-list': {
+      ...graphClosures['apps/web/src/lib/active-sessions-list'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: [...graphItems, workspace('@kilocode/web-shared', 'packages/web-shared')],
+      changedFiles,
+      dependencyDirs: [],
+      references: graphReferences,
+      targetClosures: depClosures,
+    });
+
+  const unrelated = run(['packages/web-shared/src/lib/organizations/organization-models.ts']);
+  assert.ok(!unrelated.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!unrelated.packages.includes('cloud-agent-next'));
+  assert.ok(!unrelated.test_only_dirs.includes('services/cloud-agent-next'));
+
+  const dep = run(['packages/web-shared/src/lib/service-fetch-timeout.ts']);
+  assert.ok(dep.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!dep.deploy_dirs.includes('services/cloud-agent-next'));
+  assert.ok(
+    dep.test_only_files.includes(
+      'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+    )
+  );
 });
 
 test('a vitest alias closure resolves tsconfig path aliases across web files', t => {
@@ -1396,6 +1445,58 @@ test('a vitest alias closure resolves tsconfig path aliases across web files', t
   const helper = select(pageBase);
   assert.deepEqual(helper.dirs, ['apps/web', 'services/svc']);
   assert.deepEqual(helper.deploy_dirs, ['apps/web']);
+});
+
+test('a blacksmith dependency keyed to a test file runs only that test', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-blacksmith-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "services/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n');
+  write('apps/web/tsconfig.json', '{}\n');
+  write('apps/web/src/app/page.ts', 'export const page = 1;\n');
+  write('apps/web/src/components/panel.ts', 'export const panel = 1;\n');
+  write(
+    'services/svc/package.json',
+    '{"name":"svc","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'services/svc/vitest.config.ts',
+    "import blacksmith from '@useblacksmith/vitest';\n" +
+      'export default { plugins: [blacksmith({ dependencies: { ' +
+      "'src/env.test.ts': ['../../apps/web/src/components/**'] } })] };\n"
+  );
+  write('services/svc/src/env.test.ts', 'export const env = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = from =>
+    JSON.parse(execFileSync(process.execPath, [detector, from], { cwd: dir, encoding: 'utf8' }));
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/components/panel.ts', 'export const panel = 2;\n');
+  commit('panel edit');
+  const panel = select(base);
+  assert.deepEqual(panel.dirs, ['apps/web']);
+  assert.deepEqual(panel.test_only_dirs, ['services/svc']);
+  assert.deepEqual(panel.test_only_files, ['services/svc/src/env.test.ts']);
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/app/page.ts', 'export const page = 2;\n');
+  commit('page edit');
+  const page = select(base);
+  assert.deepEqual(page.dirs, ['apps/web']);
+  assert.deepEqual(page.test_only_dirs, []);
+  assert.deepEqual(page.test_only_files, []);
 });
 
 test('expo/tsconfig.base.json stays alias-free for the no-node_modules skip', t => {

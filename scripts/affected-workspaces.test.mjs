@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  EXTRA_TEST_INPUTS,
   LINT_GROUPS,
   expandWorkspacePattern,
   isModuleSpecifier,
@@ -64,6 +65,13 @@ test('a leaf change selects only the leaf', () => {
     packages: ['leaf'],
     ...noTests,
   });
+});
+
+test('every EXTRA_TEST_INPUTS test file exists in the repository', () => {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  for (const [, , files] of EXTRA_TEST_INPUTS) {
+    for (const file of files) assert.ok(existsSync(join(root, file)), file);
+  }
 });
 
 test('a web .env change selects ai-gateway, which builds with those files', () => {
@@ -1388,6 +1396,108 @@ test('a test closure dep file scopes web-shared changes to the reading test', ()
       'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
     )
   );
+});
+
+test('a mixed web and web-shared diff attributes the transitive dep test', () => {
+  // session-ingest-web-request -> service-sender-auth -> sts-deployment: the
+  // sts file is a transitive depFile of the active-sessions closure, beside
+  // the direct service-fetch-timeout depFile.
+  const stsDepFiles = [
+    'packages/web-shared/src/lib/service-fetch-timeout.ts',
+    'packages/web-shared/src/lib/sts-deployment.ts',
+  ];
+  const closures = {
+    ...graphClosures,
+    'apps/web/src/lib/bounded-service-fetch': {
+      files: ['apps/web/src/lib/bounded-service-fetch.ts'],
+      workspaces: ['packages/web-shared'],
+      depFiles: stsDepFiles,
+      depWorkspaces: [],
+    },
+    'apps/web/src/lib/active-sessions-list': {
+      ...graphClosures['apps/web/src/lib/active-sessions-list'],
+      depFiles: stsDepFiles,
+      depWorkspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: [...graphItems, workspace('@kilocode/web-shared', 'packages/web-shared')],
+      changedFiles,
+      dependencyDirs: [],
+      references: graphReferences,
+      targetClosures: closures,
+    });
+
+  const mixed = run(['apps/web/src/app/page.tsx', 'packages/web-shared/src/lib/sts-deployment.ts']);
+  assert.ok(mixed.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!mixed.deploy_dirs.includes('services/cloud-agent-next'));
+  assert.ok(
+    mixed.test_only_files.includes(
+      'services/cloud-agent-next/src/shared/environment-build-status.test.ts'
+    )
+  );
+  assert.ok(
+    mixed.test_only_files.includes(
+      'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+    )
+  );
+});
+
+test('a dependency workspace manifest or tsconfig change reaches reading tests', () => {
+  const closures = {
+    ...graphClosures,
+    'apps/web/src/lib/bounded-service-fetch': {
+      files: ['apps/web/src/lib/bounded-service-fetch.ts'],
+      workspaces: ['packages/web-shared'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+    'apps/web/src/lib/active-sessions-list': {
+      ...graphClosures['apps/web/src/lib/active-sessions-list'],
+      depFiles: ['packages/web-shared/src/lib/service-fetch-timeout.ts'],
+      depWorkspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: [...graphItems, workspace('@kilocode/web-shared', 'packages/web-shared')],
+      changedFiles,
+      dependencyDirs: [],
+      references: graphReferences,
+      targetClosures: closures,
+    });
+
+  for (const file of ['packages/web-shared/package.json', 'packages/web-shared/tsconfig.json']) {
+    const result = run([file]);
+    assert.ok(result.dirs.includes('services/cloud-agent-next'), file);
+    assert.ok(!result.deploy_dirs.includes('services/cloud-agent-next'), file);
+    assert.ok(
+      result.test_only_files.includes(
+        'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
+      ),
+      file
+    );
+  }
+});
+
+test('a same-workspace test import attributes no test-only files', () => {
+  // The changed file is itself a test file, so the provider is check-affected
+  // through the narrowed path but not deploy-affected: only the
+  // cross-workspace guard keeps its own test files out of test_only_files.
+  const result = selectAffected({
+    items: [workspace('provider', 'services/provider')],
+    changedFiles: ['services/provider/src/entry.test.ts'],
+    dependencyDirs: [],
+    references: [['services/provider/src/a.test.ts', 'services/provider/src/entry', false]],
+    targetClosures: {
+      'services/provider/src/entry': closure(['services/provider/src/entry.test.ts']),
+    },
+  });
+  assert.deepEqual(result.dirs, ['services/provider']);
+  assert.deepEqual(result.deploy_dirs, []);
+  assert.deepEqual(result.test_only_files, []);
+  assert.deepEqual(result.test_only_dirs, []);
 });
 
 test('a vitest alias closure resolves tsconfig path aliases across web files', t => {

@@ -138,7 +138,7 @@ const EXTRA_CHECK_INPUTS = [
 
 // [pattern, workspace, test files]: files whose change affects only tests in a
 // workspace, beyond the workspace that owns the file.
-const EXTRA_TEST_INPUTS = [
+export const EXTRA_TEST_INPUTS = [
   // The STS and UTS repository suites (services/sts/test/repo,
   // services/uts/test/repo) read every Worker config to check how each one
   // reaches STS, the audit relay and UTS, so a config change in any workspace
@@ -151,7 +151,6 @@ const EXTRA_TEST_INPUTS = [
       'services/sts/test/repo/policy-reader-names.test.ts',
       'services/sts/test/repo/secrets-copier-batch-d.test.ts',
       'services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts',
-      'services/sts/test/repo/secrets-copier-kilo-ops.test.ts',
       'services/sts/test/repo/secrets-copier.test.ts',
       'services/sts/test/repo/worker-configs.test.ts',
     ],
@@ -1091,16 +1090,20 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
     if (starts.length === 0) return null;
     const files = new Set();
     const workspaces = new Set();
-    // Resolved files in other workspaces and bare package dependencies whose
-    // files the closure could not resolve. Test-only readers scope by these
-    // exact files instead of the whole dependency workspace where known.
+    // Resolved files in other workspaces, traversed transitively (a
+    // dependency file's own intra-workspace imports are part of the closure),
+    // and bare package dependencies whose files the closure could not
+    // resolve. Test-only readers scope by these exact files instead of the
+    // whole dependency workspace where known.
     const depFiles = new Set();
     const depWorkspaces = new Set();
     const pending = [];
     const addFile = file => {
-      if (files.has(file)) return;
-      if (files.size >= MAX_CLOSURE_FILES) return false;
-      files.add(file);
+      if (files.has(file) || depFiles.has(file)) return;
+      if (files.size + depFiles.size >= MAX_CLOSURE_FILES) return false;
+      const owner = ownerOf(file);
+      if (owner && owner !== to) depFiles.add(file);
+      else files.add(file);
       pending.push(file);
     };
     for (const file of starts) if (addFile(file) === false) return null;
@@ -1123,10 +1126,8 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
         } else if (resolution.kind === 'resolved') {
           for (const candidate of resolution.files) {
             const resolvedOwner = ownerOf(candidate);
-            if (resolvedOwner && resolvedOwner !== to) {
-              workspaces.add(resolvedOwner);
-              depFiles.add(candidate);
-            } else if (addFile(candidate) === false) return null;
+            if (resolvedOwner && resolvedOwner !== to) workspaces.add(resolvedOwner);
+            if (addFile(candidate) === false) return null;
           }
         }
       }
@@ -1244,6 +1245,7 @@ export function selectAffected({
         if (testOnlyRef) {
           conditionalRefs.push({
             from,
+            to,
             testOnly: true,
             testFile: isTest ? file : null,
             depDirect: false,
@@ -1281,16 +1283,26 @@ export function selectAffected({
       // resolved; workspaces whose files stay unresolved (bare package
       // specifiers, or a closure that recorded none) keep the workspace-wide
       // trigger. Runtime readers keep the workspace-wide trigger either way.
-      const depFiles = new Set(testOnlyRef ? (closure.depFiles ?? []) : []);
+      const depFiles = new Set(closure.depFiles ?? []);
       const unknownDeps = new Set(
         testOnlyRef ? (closure.depWorkspaces ?? closure.workspaces ?? []) : deps
       );
+      // A manifest or tsconfig change in a resolved dependency workspace can
+      // re-resolve exports and path aliases for files the closure imports, so
+      // it counts with the target workspace's own resolution change.
+      const depDirs = new Set([...depFiles].map(file => ownerOf(file)).filter(Boolean));
       const resolutionChanged =
         deletedFiles.some(file => ownerOf(file) === to) ||
+        [...depDirs].some(depDir => deletedFiles.some(file => ownerOf(file) === depDir)) ||
         changedFiles.some(
           file =>
             file === `${to}/package.json` ||
-            (file.startsWith(`${to}/tsconfig`) && file.endsWith('.json'))
+            (file.startsWith(`${to}/tsconfig`) && file.endsWith('.json')) ||
+            [...depDirs].some(
+              depDir =>
+                file === `${depDir}/package.json` ||
+                (file.startsWith(`${depDir}/tsconfig`) && file.endsWith('.json'))
+            )
         );
       const direct =
         dependencyDirs.includes(to) ||
@@ -1298,6 +1310,7 @@ export function selectAffected({
         changedFiles.some(changed => reaches(target, changed) || files.has(changed));
       conditionalRefs.push({
         from,
+        to,
         testOnly: testOnlyRef,
         testFile: isTest ? file : null,
         depDirect: testOnlyRef && changedFiles.some(changed => depFiles.has(changed)),
@@ -1456,7 +1469,10 @@ export function selectAffected({
   const triggerCheck = ref => {
     if (full || ref.checkTriggered) return;
     ref.checkTriggered = true;
-    if (ref.testFile) {
+    // Same-workspace test imports attribute nothing: the reader's own change
+    // already selects it, and naming every own test file would inflate the
+    // selection document with files it runs anyway.
+    if (ref.testFile && ref.from !== ref.to) {
       const files = conditionalTestFiles.get(ref.from) ?? new Set();
       files.add(ref.testFile);
       conditionalTestFiles.set(ref.from, files);
@@ -1506,7 +1522,9 @@ export function selectAffected({
     testOnly.set(reader, new Set(files));
   }
   for (const [reader, files] of conditionalTestFiles) {
-    if (!readers.has(reader)) continue;
+    // A deploy-affected reader runs its full matrix anyway; naming its test
+    // files would only inflate the selection document.
+    if (!readers.has(reader) || deployAffected.has(reader)) continue;
     const existing = testOnly.get(reader) ?? new Set();
     for (const file of files) existing.add(file);
     testOnly.set(reader, existing);

@@ -1,4 +1,8 @@
 import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
+import type * as StsContractsModule from '@kilocode/sts-contracts';
+import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
+import type * as VerifyModule from '@kilocode/verify';
 import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchWebEligibility } from '../../src/auth';
@@ -18,6 +22,29 @@ import {
   redactSensitiveDeep,
   utf8ByteLength,
 } from '../../src/upstream';
+
+const contractPrefixes = vi.hoisted(() => ({
+  irp: 'zz_irp_',
+  pat: 'zz_pat_',
+  bot: 'zz_bot_',
+}));
+
+vi.mock('@kilocode/sts-contracts', async () => {
+  const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
+  return {
+    ...actual,
+    INTERNAL_READ_PROXY_TOKEN_PREFIX: contractPrefixes.irp,
+  };
+});
+
+vi.mock('@kilocode/verify', async () => {
+  const actual = await vi.importActual<typeof VerifyModule>('@kilocode/verify');
+  return {
+    ...actual,
+    PAT_PREFIX: contractPrefixes.pat,
+    BOT_KEY_PREFIX: contractPrefixes.bot,
+  };
+});
 
 function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   return new ReadableStream({
@@ -155,7 +182,11 @@ describe('isSensitiveFieldKey', () => {
 
 describe('redactSensitive', () => {
   it.each([
-    [`kilo_irp_axiom_${'A'.repeat(43)}`, '[secret]'],
+    [`${INTERNAL_READ_PROXY_TOKEN_PREFIX}axiom_${'A'.repeat(43)}`, '[secret]'],
+    [`${PAT_PREFIX}${'a'.repeat(43)}abcdef`, '[secret]'],
+    [`${BOT_KEY_PREFIX}${'a'.repeat(43)}abcdef`, '[secret]'],
+    [`prefix ${INTERNAL_READ_PROXY_TOKEN_PREFIX}axiom_partial`, 'prefix [secret]'],
+    [`prefix ${BOT_KEY_PREFIX}partial`, 'prefix [secret]'],
     ['xaat-0123abcd-4567-89ef', '[secret]'],
     ['xapt-0123abcd-4567-89ef', '[secret]'],
     ['sntrys_eyJpYXQiOjE3MDB9_abc=', '[secret]'],
@@ -247,10 +278,22 @@ describe('redactSensitive', () => {
   });
 
   it('redacts UTS PAT and bot-key prefixes', () => {
-    const pat = ['kilo', '_pat_', 'A'.repeat(43), 'Bcdefg'].join('');
-    const bot = ['kilo', '_bot_', 'A'.repeat(43), 'Bcdefg'].join('');
+    const pat = `${PAT_PREFIX}${'A'.repeat(43)}Bcdefg`;
+    const bot = `${BOT_KEY_PREFIX}${'A'.repeat(43)}Bcdefg`;
     expect(redactSensitive(`leaked ${pat} and ${bot}`)).toBe('leaked [secret] and [secret]');
     expect(redactSensitiveDeep({ note: pat })).toEqual({ note: '[secret]' });
+  });
+
+  it('derives credential prefixes from the shared contract packages', () => {
+    expect(INTERNAL_READ_PROXY_TOKEN_PREFIX).toBe(contractPrefixes.irp);
+    expect(PAT_PREFIX).toBe(contractPrefixes.pat);
+    expect(BOT_KEY_PREFIX).toBe(contractPrefixes.bot);
+    expect(redactSensitive(`${INTERNAL_READ_PROXY_TOKEN_PREFIX}axiom_partial`)).toBe('[secret]');
+    expect(redactSensitive(`${PAT_PREFIX}partial`)).toBe('[secret]');
+    expect(redactSensitive(`${BOT_KEY_PREFIX}partial`)).toBe('[secret]');
+    expect(redactSensitive('kilo_irp_axiom_partial')).toBe('kilo_irp_axiom_partial');
+    expect(redactSensitive('kilo_pat_partial')).toBe('kilo_pat_partial');
+    expect(redactSensitive('kilo_bot_partial')).toBe('kilo_bot_partial');
   });
 
   it('scrubs quoted, escaped, and bare JSON credential fields inside serialized strings', () => {

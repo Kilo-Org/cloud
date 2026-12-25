@@ -48,9 +48,7 @@ export function listTypeScriptFiles(directory) {
 }
 
 export function detectIncrementWriters(repositoryRoot) {
-  return SOURCE_ROOTS.flatMap(sourceRoot =>
-    listTypeScriptFiles(join(repositoryRoot, sourceRoot))
-  )
+  return SOURCE_ROOTS.flatMap(sourceRoot => listTypeScriptFiles(join(repositoryRoot, sourceRoot)))
     .filter(path => {
       const source = readFileSync(path, 'utf8');
       return RAW_SQL_INCREMENT.test(source) || DRIZZLE_INCREMENT.test(source);

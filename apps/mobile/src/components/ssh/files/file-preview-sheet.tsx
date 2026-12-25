@@ -18,12 +18,13 @@ const listStyle = { flex: 1 } satisfies ViewStyle;
 const listContentStyle = { paddingBottom: 16 } satisfies ViewStyle;
 
 /**
- * Chunks keep their trailing newline so they concatenate back to the file text,
- * but each chunk is its own text block: the boundary newline would lay out an
- * extra blank line before the next cell, so drop it at render time.
+ * Chunks keep their trailing line ending so they concatenate back to the file
+ * text, but each chunk is its own text block: the boundary line ending would
+ * lay out an extra blank line before the next cell, so drop it at render time.
+ * Strip the whole CRLF pair; leaving the `\r` still renders a line break.
  */
 function renderChunkText(chunk: string): string {
-  return chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk;
+  return chunk.replace(/\r?\n$/, '');
 }
 
 export type FilePreview = Readonly<{

@@ -112,6 +112,24 @@ describe('FilePreviewSheet', () => {
     });
   });
 
+  it('drops CRLF boundary line endings between rendered chunks so no blank line is added', () => {
+    const lineCount = 205;
+    const text = Array.from({ length: lineCount }, (_, i) => `line ${i}\r\n`).join('');
+    const mounted = renderSheet(textPreview({ text }));
+
+    const texts = mounted.root.findAllByType('Text').filter(node => node.props.selectable === true);
+    const renderedChunks = texts.map(node =>
+      node.children.filter((child): child is string => typeof child === 'string').join('')
+    );
+    expect(renderedChunks.length).toBeGreaterThan(1);
+    expect(renderedChunks.every(chunk => !/[\r\n]$/.test(chunk))).toBe(true);
+    expect(renderedChunks.join('\r\n')).toBe(text.replace(/\r\n$/, ''));
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
   it('renders a lone boundary newline chunk as empty text', () => {
     const text = `${'z'.repeat(PREVIEW_CHUNK_MAX_CHARS)}\n`;
     const mounted = renderSheet(textPreview({ text }));

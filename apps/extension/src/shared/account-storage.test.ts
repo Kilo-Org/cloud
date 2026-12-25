@@ -1,4 +1,4 @@
-/* eslint-disable vitest/max-expects -- One quarantine sweep asserts every moved and kept key together. */
+/* eslint-disable max-lines, vitest/max-expects -- One quarantine sweep asserts every moved and kept key together. */
 import { describe, expect, it } from 'vitest';
 import {
   ACCOUNT_SCOPED_STORE_KEYS,
@@ -302,9 +302,9 @@ describe('legacy store quarantine', () => {
     const { local, storage } = createLocalStorage({
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       'kiloAgentConversationItem::conv-1': { events: ['old'] },
-      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
+      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloLocalAgentSettings: { enabled: true },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
     });

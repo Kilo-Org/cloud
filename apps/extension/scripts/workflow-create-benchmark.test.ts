@@ -15,6 +15,7 @@ import {
   cleanupAttempt,
   CleanupBlockerError,
   createConversationStoreReader,
+  hydratePartitionedWorkflowStore,
   launchContext,
   scenarioMode,
   snapshotTurn,
@@ -215,6 +216,47 @@ describe('benchmark conversation storage', () => {
       'kiloAgentConversations:user-1',
       'kiloAgentConversationItem:user-1::conv-1',
     ]);
+  });
+
+  it('hydrates partitioned workflows from their per-workflow item records', async () => {
+    const workflow = {
+      id: 'wf-1',
+      name: 'Stored workflow',
+      script: 'return 1;',
+    };
+    const manifest = {
+      metadata: [{ id: workflow.id, name: workflow.name }],
+      revision: 'revision-1',
+      version: 1,
+    };
+    const storage = {
+      'kiloAgentWorkflowItem:user-1::wf-1': workflow,
+      'kiloAgentWorkflows:user-1': manifest,
+    };
+    const calls: string[] = [];
+
+    const hydrated = await hydratePartitionedWorkflowStore(
+      storagePage(storage, calls),
+      'user-1',
+      manifest
+    );
+
+    expect(hydrated).toStrictEqual([workflow]);
+    expect(calls).toStrictEqual(['kiloAgentWorkflowItem:user-1::wf-1']);
+  });
+
+  it('leaves legacy monolithic workflow arrays untouched', async () => {
+    const workflows = [{ id: 'wf-legacy', name: 'Legacy', script: 'return 1;' }];
+    const calls: string[] = [];
+
+    const hydrated = await hydratePartitionedWorkflowStore(
+      storagePage({}, calls),
+      'user-1',
+      workflows
+    );
+
+    expect(hydrated).toBe(workflows);
+    expect(calls).toStrictEqual([]);
   });
 
   it('does not share a cached storage key between attempts', async () => {

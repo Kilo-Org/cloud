@@ -1,4 +1,4 @@
-/* eslint-disable id-length, import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
+/* eslint-disable id-length, import/max-dependencies, import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
@@ -171,18 +171,21 @@ const readStoredWorkflows = async (sidePanel: Page) => {
     sidePanel,
     await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
   );
+  if (stored === undefined || stored === null) {
+    return [];
+  }
   if (Array.isArray(stored)) {
     return normalizeAgentWorkflows(stored);
   }
   const manifest = storedWorkflowManifestSchema.safeParse(stored);
   if (!manifest.success) {
-    return [];
+    throw new Error('Stored workflow manifest failed validation.');
   }
   const itemGroups = await Promise.all(
     manifest.data.metadata.map(async entry => {
       const identity = manifestWorkflowIdSchema.safeParse(entry);
       if (!identity.success) {
-        return [];
+        throw new Error('Stored workflow manifest contains a malformed metadata entry.');
       }
       // Raw chrome.storage.local keys omit the WXT "local:" prefix.
       const item = await readExtensionLocalStorage(

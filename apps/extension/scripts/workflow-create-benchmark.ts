@@ -40,7 +40,7 @@ import {
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
-import { conversationItemStoreKey } from '../src/shared/account-scope';
+import { conversationItemStoreKey, workflowItemStoreKey } from '../src/shared/account-scope';
 import {
   correlateToolExchanges,
   computeBatchSummary,
@@ -56,7 +56,11 @@ import {
   scoreTaskCorrectness,
 } from '../src/shared/agent-task-bench-scoring';
 import type { BenchTaskCorrectnessResult } from '../src/shared/agent-task-bench-scoring';
-import { agentWorkflowSchema } from '../src/shared/agent-workflows';
+import {
+  agentWorkflowSchema,
+  storedWorkflowIdentitySchema,
+  storedWorkflowManifestSchema,
+} from '../src/shared/agent-workflows';
 import type {
   BenchAttemptStats,
   BenchCorrectnessResult,
@@ -605,7 +609,7 @@ const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> 
   return isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
 };
 
-const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<string> => {
+const requireAccountSubject = async (sidePanel: Page): Promise<string> => {
   const subject = await readAccountSubject(sidePanel);
   if (subject === undefined) {
     throw new BatchBlockerError(
@@ -613,8 +617,11 @@ const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<str
       'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
     );
   }
-  return `${baseKey}:${subject}`;
+  return subject;
 };
+
+const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<string> =>
+  `${baseKey}:${await requireAccountSubject(sidePanel)}`;
 
 const resolveConversationStorage = async (
   sidePanel: Page
@@ -637,6 +644,35 @@ const resolveConversationStorage = async (
 
 const conversationItemStorageKey = (subject: string | undefined, conversationId: string): string =>
   conversationItemStoreKey(subject ?? null, conversationId).slice('local:'.length);
+
+const workflowItemStorageKey = (subject: string | undefined, workflowId: string): string =>
+  workflowItemStoreKey(subject ?? null, workflowId).slice('local:'.length);
+
+export const hydratePartitionedWorkflowStore = async (
+  sidePanel: Page,
+  subject: string | undefined,
+  value: unknown
+): Promise<unknown> => {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  const manifest = storedWorkflowManifestSchema.safeParse(value);
+  if (!manifest.success) {
+    return value;
+  }
+  const items: unknown[] = [];
+  for (const entry of manifest.data.metadata) {
+    const identity = storedWorkflowIdentitySchema.safeParse(entry);
+    if (!identity.success) {
+      throw new StorageParseError('workflow manifest contains a malformed metadata entry');
+    }
+    // eslint-disable-next-line no-await-in-loop -- Preserve manifest order when hydrating stored workflows.
+    items.push(
+      await readExtensionLocalStorage(sidePanel, workflowItemStorageKey(subject, identity.data.id))
+    );
+  }
+  return items;
+};
 
 const hydratePartitionedConversationStore = async (
   sidePanel: Page,
@@ -1068,6 +1104,7 @@ const resetBenchStores = async (sidePanel: Page): Promise<void> => {
     prefixes: [
       'kiloAgentConversationItem',
       'kiloAgentConversations',
+      'kiloAgentWorkflowItem',
       'kiloAgentWorkflows',
       'kiloPendingWorkflowSave',
       'kiloWorkflowSettings',
@@ -2433,14 +2470,17 @@ const runAttempt = async (input: {
     }
 
     const finalBenchEvents = finalSnapshot.events;
-    const workflows = isTaskScenario(scenario)
-      ? []
-      : validateWorkflows(
-          await readExtensionLocalStorage(
-            sidePanel,
-            await accountWorkflowKey(sidePanel, 'kiloAgentWorkflows')
-          )
-        );
+    const subject = isTaskScenario(scenario) ? undefined : await requireAccountSubject(sidePanel);
+    const workflows =
+      subject === undefined
+        ? []
+        : validateWorkflows(
+            await hydratePartitionedWorkflowStore(
+              sidePanel,
+              subject,
+              await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`)
+            )
+          );
 
     checkGatewayBlocker();
 

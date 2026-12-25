@@ -54,6 +54,14 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     await Promise.resolve();
     stored.delete(`${scope}:${key}`);
   },
+  listEntries: (scope: string) => {
+    const prefix = `${scope}:`;
+    return Promise.resolve(
+      [...stored.keys()]
+        .filter(full => full.startsWith(prefix))
+        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }))
+    );
+  },
   // Only the record this reader saw: a newer question in the gap survives.
   removeItemIfValue: (scope: string, key: string, value: string) =>
     Promise.resolve(stored.get(`${scope}:${key}`) === value && stored.delete(`${scope}:${key}`)),
@@ -531,6 +539,22 @@ describe('kept question images', () => {
     await replaceKept('forgotten-images', [entry('a')]);
     await forgetQuestions('forgotten-images');
     expect(imageRowKeys()).toEqual([]);
+  });
+
+  it('removes orphaned image rows the metadata no longer names when the chat is forgotten', async () => {
+    stored.set(
+      'chat-kept-question-images:forgotten-orphans:orphan-ref',
+      JSON.stringify({ media: image.media, data: image.data })
+    );
+    await replaceKept('forgotten-orphans', [entry('a')]);
+    await replaceKept('other-chat', [entry('b')]);
+    expect(imageRowKeys()).toHaveLength(3);
+
+    await forgetQuestions('forgotten-orphans');
+
+    expect(imageRowKeys()).toEqual([
+      expect.stringContaining('chat-kept-question-images:other-chat:'),
+    ]);
   });
 
   it('removes image rows when the last kept entry is cleared', async () => {

@@ -5,6 +5,7 @@ import { type LocalImage } from '@/lib/agent-attachments/local-image';
 import {
   getItem,
   getItems,
+  listEntries,
   removeItem,
   removeItemIfValue,
   setItem,
@@ -402,11 +403,22 @@ export function firstQuestionIn(sessionId: string): Promise<string | null> {
  * of it.
  */
 export async function forgetQuestions(sessionId: string): Promise<void> {
-  const kept = await getItem(KEPT_SCOPE, sessionId);
+  const [kept, rows] = await Promise.all([
+    getItem(KEPT_SCOPE, sessionId),
+    listEntries(IMAGE_SCOPE),
+  ]);
   const refs = kept === null ? new Set<string>() : referencedRefs(parseKeptStored(kept));
+  /* Rows left behind by a crash between writing them and the metadata, or by a
+     metadata list that no longer names them, are found by their session prefix
+     instead of only through the list. */
+  const prefix = `${encodeURIComponent(sessionId)}:`;
+  const keys = new Set<string>([
+    ...[...refs].map(ref => imageKey(sessionId, ref)),
+    ...rows.map(row => row.k).filter(key => key.startsWith(prefix)),
+  ]);
   await Promise.all([
     forgetAsked(sessionId),
-    ...[...refs].map(ref => removeItem(IMAGE_SCOPE, imageKey(sessionId, ref))),
+    ...[...keys].map(key => removeItem(IMAGE_SCOPE, key)),
     removeItem(KEPT_SCOPE, sessionId),
     removeItem(NAME_SCOPE, sessionId),
   ]);

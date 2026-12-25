@@ -1172,6 +1172,13 @@ export async function listActiveSessions({
     }
   }
 
+  // Apply the single-session filter before the outage guard: an unrelated
+  // cloud or hosted row must not turn a failed worker read into an empty,
+  // authoritative-looking roster for the requested session.
+  if (sessionId !== undefined) {
+    sessions = sessions.filter(session => session.id === sessionId);
+  }
+
   // The merged list is built now, so an empty answer is only authoritative
   // when the worker read succeeded. Snapshot callers already threw on the
   // failed read above, so this decides the remaining best-effort callers: an
@@ -1181,10 +1188,6 @@ export async function listActiveSessions({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Session ingest is unavailable',
     });
-  }
-
-  if (sessionId !== undefined) {
-    sessions = sessions.filter(session => session.id === sessionId);
   }
 
   return { sessions };

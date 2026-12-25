@@ -170,11 +170,12 @@ const listInputSchema = z
      */
     includeCloudAgentSessions: z.boolean().optional(),
     /**
-     * Restrict the roster to one session id. Optional and ignored by older
-     * deployments, which keep returning the full roster for the caller to
-     * filter.
+     * Restrict the roster to one session id. Trimmed and bounded so an
+     * oversized value cannot reach the upstream query. Optional and ignored by
+     * older deployments, which keep returning the full roster for the caller
+     * to filter.
      */
-    sessionId: z.string().min(1).optional(),
+    sessionId: z.string().trim().min(1).max(200).optional(),
   })
   .optional();
 

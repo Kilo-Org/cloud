@@ -256,6 +256,13 @@ async function lookupPatAtUts(
           brokerProof: stsBrokerProof(gateEnv.workerEnv),
           signal: combined,
         });
+        if (combined.aborted) {
+          logPatLookupFailure(abortReason(combined), {
+            errorName: diagnosticErrorName(combined.reason),
+            aborted: true,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
         if (caller.kind !== 'token') {
           logPatLookupFailure('sts_token_unavailable', {
             stsReason: caller.reason,
@@ -264,7 +271,7 @@ async function lookupPatAtUts(
             errorName:
               caller.errorName === undefined ? undefined : diagnosticCause(caller.errorName),
             retryAfterSeconds: caller.retryAfterSeconds,
-            aborted: combined.aborted,
+            aborted: false,
           });
           return { status: 'unavailable', retryAfterSeconds: 2 };
         }
@@ -300,10 +307,17 @@ async function lookupPatAtUts(
             lookupState.abortReason = combined.reason;
             throw error;
           }
-          logPatLookupFailure('invalid_json', {
-            httpStatus: response.status,
-            errorName: diagnosticErrorName(error),
-          });
+          if (errorNamed(error, 'AbortError') || errorNamed(error, 'TimeoutError')) {
+            throw error;
+          }
+          logPatLookupFailure(
+            errorNamed(error, 'SyntaxError') ? 'invalid_json' : 'transport_error',
+            {
+              httpStatus: response.status,
+              errorName: diagnosticErrorName(error),
+              aborted: false,
+            }
+          );
           return { status: 'unavailable', retryAfterSeconds: 2 };
         }
         const parsed = UtsPatLookupResultSchema.safeParse(body);

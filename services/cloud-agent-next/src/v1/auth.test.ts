@@ -323,6 +323,7 @@ describe('the /v1 PAT lookup deadline', () => {
       const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
       const fetchSpy = vi.fn(async () => new Response(null, { status: 503 }));
       vi.stubGlobal('fetch', fetchSpy);
+      const logs = capturePatLookupDiagnostics();
       const broker = stalledStsEnv();
       const observed = observe(authenticateV1(broker.env, patRequest('203.0.113.8'), 'GET /v1/me'));
       await waitForTimeout(STS_MINT_BATCH_WINDOW_MS, setTimeoutSpy);
@@ -343,6 +344,15 @@ describe('the /v1 PAT lookup deadline', () => {
       expect(vi.getTimerCount()).toBe(0);
 
       expectAuthenticationUnavailable(await observed.result);
+      const events = logs.events();
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          reason: 'timeout',
+          errorName: 'TimeoutError',
+          aborted: true,
+        })
+      );
+      expect(events.some(event => event.reason === 'sts_token_unavailable')).toBe(false);
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();
@@ -359,6 +369,7 @@ describe('the /v1 PAT lookup deadline', () => {
       const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
       const fetchSpy = vi.fn(async () => new Response(null, { status: 503 }));
       vi.stubGlobal('fetch', fetchSpy);
+      const logs = capturePatLookupDiagnostics();
       const broker = stalledStsEnv();
       const observed = observe(authenticateV1(broker.env, patRequest('203.0.113.9'), 'GET /v1/me'));
       await waitForTimeout(STS_MINT_BATCH_WINDOW_MS, setTimeoutSpy);
@@ -377,6 +388,15 @@ describe('the /v1 PAT lookup deadline', () => {
       expect(vi.getTimerCount()).toBe(0);
 
       expectAuthenticationUnavailable(await observed.result);
+      const events = logs.events();
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          reason: 'timeout',
+          errorName: 'TimeoutError',
+          aborted: true,
+        })
+      );
+      expect(events.some(event => event.reason === 'sts_token_unavailable')).toBe(false);
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();
@@ -392,7 +412,7 @@ describe('the /v1 PAT lookup diagnostics', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
-        throw new TypeError('private transport detail');
+        throw new TypeError('private_transport_detail');
       })
     );
     const logs = capturePatLookupDiagnostics();
@@ -411,7 +431,7 @@ describe('the /v1 PAT lookup diagnostics', () => {
       })
     );
     const serialized = JSON.stringify(logs.withFields.mock.calls);
-    expect(serialized).not.toContain('private transport detail');
+    expect(serialized).not.toContain('private_transport_detail');
     expect(serialized).not.toContain(token);
     expect(serialized).not.toContain('minted-uts-pat-lookup-token');
     expect(logs.warn).toHaveBeenCalledWith('Sandbox control diagnostic');
@@ -442,7 +462,7 @@ describe('the /v1 PAT lookup diagnostics', () => {
     const { env: targetEnv } = lookupEnv();
     const body = new ReadableStream({
       cancel() {
-        throw new Error('private cancel detail');
+        throw new Error('private_cancel_detail');
       },
     });
     vi.stubGlobal(
@@ -466,7 +486,7 @@ describe('the /v1 PAT lookup diagnostics', () => {
         errorName: 'Error',
       })
     );
-    expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('private cancel detail');
+    expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('private_cancel_detail');
   });
 
   it('attributes malformed JSON responses as invalid_json', async () => {
@@ -489,6 +509,99 @@ describe('the /v1 PAT lookup diagnostics', () => {
       })
     );
     expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('not-json-private-body');
+  });
+
+  it('attributes mid-body transport failures as transport_error', async () => {
+    const { env: targetEnv } = lookupEnv();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const response = new Response('{}', { status: 200 });
+        response.json = async () => {
+          throw new TypeError('private_body_transport_detail');
+        };
+        return response;
+      })
+    );
+    const logs = capturePatLookupDiagnostics();
+
+    await expect(
+      authenticateV1(targetEnv, patRequest('203.0.113.49'), 'GET /v1/me')
+    ).rejects.toMatchObject({ status: 503 });
+
+    const events = logs.events();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        reason: 'transport_error',
+        httpStatus: 200,
+        errorName: 'TypeError',
+        aborted: false,
+      })
+    );
+    expect(events.some(event => event.reason === 'invalid_json')).toBe(false);
+    expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain(
+      'private_body_transport_detail'
+    );
+  });
+
+  it('routes a mid-body AbortError to abort classification', async () => {
+    const { env: targetEnv } = lookupEnv();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const response = new Response('{}', { status: 200 });
+        response.json = async () => {
+          throw new DOMException('private_body_abort_detail', 'AbortError');
+        };
+        return response;
+      })
+    );
+    const logs = capturePatLookupDiagnostics();
+
+    await expect(
+      authenticateV1(targetEnv, patRequest('203.0.113.50'), 'GET /v1/me')
+    ).rejects.toMatchObject({ status: 503 });
+
+    const events = logs.events();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        reason: 'aborted',
+        errorName: 'AbortError',
+        aborted: true,
+      })
+    );
+    expect(events.some(event => event.reason === 'transport_error')).toBe(false);
+    expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('private_body_abort_detail');
+  });
+
+  it('routes a mid-body TimeoutError to timeout classification', async () => {
+    const { env: targetEnv } = lookupEnv();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const response = new Response('{}', { status: 200 });
+        response.json = async () => {
+          throw new DOMException('private_body_timeout_detail', 'TimeoutError');
+        };
+        return response;
+      })
+    );
+    const logs = capturePatLookupDiagnostics();
+
+    await expect(
+      authenticateV1(targetEnv, patRequest('203.0.113.51'), 'GET /v1/me')
+    ).rejects.toMatchObject({ status: 503 });
+
+    const events = logs.events();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        reason: 'timeout',
+        errorName: 'TimeoutError',
+        aborted: true,
+      })
+    );
+    expect(events.some(event => event.reason === 'transport_error')).toBe(false);
+    expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('private_body_timeout_detail');
   });
 
   it('attributes schema mismatches with bounded issue counts', async () => {
@@ -533,7 +646,7 @@ describe('the /v1 PAT lookup diagnostics', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
-        throw new DOMException('private abort detail', 'AbortError');
+        throw new DOMException('private_abort_detail', 'AbortError');
       })
     );
     const logs = capturePatLookupDiagnostics();
@@ -549,7 +662,7 @@ describe('the /v1 PAT lookup diagnostics', () => {
         aborted: true,
       })
     );
-    expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('private abort detail');
+    expect(JSON.stringify(logs.withFields.mock.calls)).not.toContain('private_abort_detail');
   });
 
   it('classifies a stalled lookup timeout as timeout', async () => {

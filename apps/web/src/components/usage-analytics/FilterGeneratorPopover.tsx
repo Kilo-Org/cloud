@@ -29,7 +29,14 @@ import {
   type Dimension,
   type FilterDirection,
 } from './types';
-import { useResolveOrgUsers, type DateRange, type PersonalScope, type UsageFilters } from './hooks';
+import {
+  shouldRetryUsageQuery,
+  USAGE_STALE_TIME_MS,
+  useResolveOrgUsers,
+  type DateRange,
+  type PersonalScope,
+  type UsageFilters,
+} from './hooks';
 import type { Granularity } from './types';
 
 type FilterGeneratorPopoverProps = {
@@ -107,42 +114,66 @@ export function FilterGeneratorPopover({
 
   const trpc = useTRPC();
   const { data: breakdown, isLoading } = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      startDate: dateRange.startDate,
-      endDate: dateRange.endDate,
-      granularity,
-      costSource,
-      // In multi-org aggregate mode the server keys off `organizationIds`.
-      organizationId: scopeOrganizationIds ? undefined : (organizationId ?? undefined),
-      organizationIds: scopeOrganizationIds,
-      personalScope,
-      viewAs,
-      accountType: accountTypeOf(accountFilter),
-      // The dashboard flags missing history itself (UsageHistoryNotice).
-      allowPartialHistory: true,
-      dimension,
-      metric,
-      limit: 100,
-    }),
+    ...trpc.usageAnalytics.getBreakdown.queryOptions(
+      {
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate,
+        granularity,
+        costSource,
+        // In multi-org aggregate mode the server keys off `organizationIds`.
+        organizationId: scopeOrganizationIds ? undefined : (organizationId ?? undefined),
+        organizationIds: scopeOrganizationIds,
+        personalScope,
+        viewAs,
+        accountType: accountTypeOf(accountFilter),
+        // The dashboard flags missing history itself (UsageHistoryNotice).
+        allowPartialHistory: true,
+        dimension,
+        metric,
+        limit: 100,
+      },
+      { trpc: { context: { skipBatch: true } } }
+    ),
     enabled: open,
+    retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
   });
 
+  const breakdownItems = useMemo(() => breakdown?.breakdown ?? [], [breakdown]);
   const suggestionKeys = useMemo(
-    () => (breakdown?.breakdown ?? []).filter(i => i.key).map(i => i.key),
-    [breakdown]
+    () => breakdownItems.filter(i => i.key).map(i => i.key),
+    [breakdownItems]
   );
-  const userSuggestionIds = useMemo(
-    () => (dimension === 'user' ? suggestionKeys : []),
-    [dimension, suggestionKeys]
+  const serverLabelsByKey = useMemo(
+    () => new Map(breakdownItems.map(item => [item.key, item.label])),
+    [breakdownItems]
+  );
+  // The server resolves user labels for breakdown rows when the caller has org
+  // scope. Only ask the user resolver for user rows that still carry their raw
+  // id, and never while the popover is closed.
+  const unresolvedUserSuggestionIds = useMemo(
+    () =>
+      dimension === 'user'
+        ? suggestionKeys.filter(key => {
+            const serverLabel = serverLabelsByKey.get(key);
+            return !serverLabel || serverLabel === key;
+          })
+        : [],
+    [dimension, suggestionKeys, serverLabelsByKey]
   );
   const resolutionOrgIds = useMemo(
     () => scopeOrganizationIds ?? (organizationId ? [organizationId] : []),
     [scopeOrganizationIds, organizationId]
   );
   const { data: userSuggestionResolution, isLoading: userSuggestionResolutionLoading } =
-    useResolveOrgUsers(resolutionOrgIds, userSuggestionIds);
+    useResolveOrgUsers(resolutionOrgIds, unresolvedUserSuggestionIds, {
+      enabled: open && unresolvedUserSuggestionIds.length > 0,
+    });
   const isResolvingUserSuggestions =
-    dimension === 'user' && userSuggestionIds.length > 0 && userSuggestionResolutionLoading;
+    open &&
+    dimension === 'user' &&
+    unresolvedUserSuggestionIds.length > 0 &&
+    userSuggestionResolutionLoading;
   const resolvedUsersById = useMemo(
     () => new Map(userSuggestionResolution?.users.map(user => [user.id, user]) ?? []),
     [userSuggestionResolution]
@@ -152,15 +183,18 @@ export function FilterGeneratorPopover({
     () =>
       suggestionKeys.map(key => {
         const resolvedUser = resolvedUsersById.get(key);
+        const serverLabel = serverLabelsByKey.get(key);
+        const serverResolvedLabel = serverLabel && serverLabel !== key ? serverLabel : undefined;
+        const fallbackLabel = labelForDimensionValue ? labelForDimensionValue(dimension, key) : key;
         return {
           key,
           label:
-            resolvedUser?.email ||
-            resolvedUser?.name ||
-            (labelForDimensionValue ? labelForDimensionValue(dimension, key) : key),
+            dimension === 'user'
+              ? serverResolvedLabel || resolvedUser?.email || resolvedUser?.name || fallbackLabel
+              : serverResolvedLabel || fallbackLabel,
         };
       }),
-    [dimension, labelForDimensionValue, resolvedUsersById, suggestionKeys]
+    [dimension, labelForDimensionValue, resolvedUsersById, serverLabelsByKey, suggestionKeys]
   );
 
   const activeSet = useMemo(() => {

@@ -6,6 +6,7 @@ import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
 import {
   commonFilters,
+  dashboardQueryInput,
   USAGE_TABLE_EXPORT_ROWS,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
@@ -15,7 +16,7 @@ export { defaultGranularityForPeriod } from './dashboard-state';
 export { EMPTY_FILTERS } from './usage-query-inputs';
 export type { PersonalScope, UsageFilters, ViewAs } from './usage-query-inputs';
 
-const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
+export const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
 
 /**
  * The usage dashboard fires many independent usageAnalytics queries at once.
@@ -170,6 +171,26 @@ export function granularityOptionsForPeriod(period: PeriodOption): Granularity[]
 }
 
 type CommonArgs = UsageQueryCommonArgs;
+
+export function useUsageDashboard(
+  args: CommonArgs & {
+    chartMetric: MetricKey;
+    groupBy: Dimension | 'none';
+    includeUserBreakdown?: boolean;
+    enabled?: boolean;
+  }
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.usageAnalytics.getDashboard.queryOptions(
+      dashboardQueryInput(args),
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
+    enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
+  });
+}
 
 export function useUsageSummary(args: CommonArgs & { enabled?: boolean }) {
   const trpc = useTRPC();

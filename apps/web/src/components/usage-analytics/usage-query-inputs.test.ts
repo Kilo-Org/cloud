@@ -2,6 +2,7 @@ import {
   EMPTY_FILTERS,
   accountTypeOf,
   commonFilters,
+  dashboardQueryInput,
   personalUsageQueryInputs,
   type UsageFilters,
   type UsageQueryCommonArgs,
@@ -130,9 +131,55 @@ describe('commonFilters', () => {
   });
 });
 
+describe('dashboardQueryInput', () => {
+  it('maps the chart metric, split dimension, and table grouping onto one dashboard input', () => {
+    const input = dashboardQueryInput({
+      organizationId: null,
+      organizationIds: null,
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      personalScope: 'include-orgs',
+      viewAs: 'self',
+      allowPartialHistory: true,
+      chartMetric: 'requests',
+      groupBy: 'model',
+      includeUserBreakdown: true,
+    });
+
+    expect(input).toMatchObject({
+      metric: 'requests',
+      splitBy: 'model',
+      groupBy: ['model'],
+      includeUserBreakdown: true,
+      personalScope: 'include-orgs',
+      allowPartialHistory: true,
+    });
+    expect(input.accountType).toBeUndefined();
+  });
+
+  it('omits the split and grouping when the dashboard groups by nothing', () => {
+    const input = dashboardQueryInput({
+      organizationId: null,
+      organizationIds: null,
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'cost',
+      groupBy: 'none',
+    });
+
+    expect(input.splitBy).toBeUndefined();
+    expect(input.groupBy).toEqual([]);
+    expect(input.includeUserBreakdown).toBe(false);
+  });
+});
+
 describe('personalUsageQueryInputs', () => {
-  it('omits accountType across every personal dashboard query input', () => {
-    const inputs = personalUsageQueryInputs({
+  it('builds one consolidated dashboard input without an account filter', () => {
+    const { dashboard } = personalUsageQueryInputs({
       dateRange,
       granularity: 'day',
       costSource: 'cost',
@@ -142,11 +189,13 @@ describe('personalUsageQueryInputs', () => {
       personalScope: 'personal-only',
     });
 
-    for (const [name, input] of Object.entries(inputs)) {
-      expect({ name, accountType: input.accountType }).toEqual({
-        name,
-        accountType: undefined,
-      });
-    }
+    expect(dashboard).toMatchObject({
+      accountType: undefined,
+      metric: 'cost',
+      splitBy: 'model',
+      groupBy: ['model'],
+      includeUserBreakdown: false,
+      personalScope: 'personal-only',
+    });
   });
 });

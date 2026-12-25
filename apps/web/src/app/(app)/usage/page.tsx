@@ -104,12 +104,7 @@ export default async function UsagePage({
         if (Date.now() >= deadlineAt) return;
         const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
         const results = await Promise.allSettled([
-          queryClient.query(trpc.usageAnalytics.getSummary.queryOptions(inputs.summary)),
-          queryClient.query(trpc.usageAnalytics.getTimeseries.queryOptions(inputs.timeseries)),
-          queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.featureBreakdown)),
-          queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.modelBreakdown)),
-          queryClient.query(trpc.usageAnalytics.getBreakdown.queryOptions(inputs.projectBreakdown)),
-          queryClient.query(trpc.usageAnalytics.getTable.queryOptions(inputs.table)),
+          queryClient.query(trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard)),
         ]);
         for (const result of results) {
           if (result.status === 'rejected') reportPrefetchError(result.reason);

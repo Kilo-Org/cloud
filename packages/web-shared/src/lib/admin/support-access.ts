@@ -215,6 +215,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.trialStatus'],
   ['organizations.usageStats'],
   ['usageAnalytics.getCoverage'],
+  ['usageAnalytics.getDashboard', 'billing'],
   ['usageAnalytics.getSummary', 'billing'],
   ['usageAnalytics.getTimeseries', 'billing'],
   ['usageAnalytics.getBreakdown', 'billing'],

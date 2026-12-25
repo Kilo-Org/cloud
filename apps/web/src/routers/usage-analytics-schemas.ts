@@ -238,6 +238,7 @@ export const TimeseriesOutputSchema = z.object({
   timeseries: z.array(TimeseriesPointSchema),
   effectiveGranularity: GranularitySchema,
 });
+export type TimeseriesOutput = z.infer<typeof TimeseriesOutputSchema>;
 
 export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
   dimension: BreakdownDimensionSchema,
@@ -260,6 +261,7 @@ export const BreakdownOutputSchema = z.object({
   totalValue: z.number(),
   effectiveGranularity: GranularitySchema,
 });
+export type BreakdownOutput = z.infer<typeof BreakdownOutputSchema>;
 
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
   groupBy: z.array(DimensionSchema).max(3),
@@ -282,6 +284,7 @@ export const TableOutputSchema = z.object({
   rows: z.array(TableRowSchema),
   effectiveGranularity: GranularitySchema,
 });
+export type TableOutput = z.infer<typeof TableOutputSchema>;
 
 /**
  * The auto-routing benchmark charges view: the reserved benchmark project
@@ -368,3 +371,65 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
+
+/** Row limits the consolidated dashboard requests from each breakdown and the table. */
+export const DASHBOARD_BREAKDOWN_LIMITS = {
+  feature: 20,
+  model: 10,
+  project: 10,
+  user: 10,
+  // One more than shown, to tell whether there are more rows.
+  table: 501,
+} as const;
+
+/**
+ * Input for the consolidated dashboard: every widget shares one authorization
+ * and plan, while the metric, split, grouping and user-breakdown choice shape
+ * the individual widgets.
+ */
+export const DashboardInputSchema = refineTimeseriesSpan(
+  UsageAnalyticsFiltersSchema.extend({
+    metric: MetricSchema,
+    splitBy: DimensionSchema.optional(),
+    groupBy: z.array(DimensionSchema).max(3).default([]),
+    includeUserBreakdown: z.boolean().default(false),
+  })
+);
+export type DashboardInput = z.infer<typeof DashboardInputSchema>;
+
+export const DashboardQueryErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  retryable: z.boolean(),
+});
+export type DashboardQueryError = z.infer<typeof DashboardQueryErrorSchema>;
+
+function dashboardWidgetSchema<T extends z.ZodTypeAny>(dataSchema: T) {
+  return z.object({
+    data: dataSchema.nullable(),
+    error: DashboardQueryErrorSchema.nullable(),
+  });
+}
+
+export const DashboardOutputSchema = z.object({
+  summary: dashboardWidgetSchema(SummaryOutputSchema),
+  timeseries: dashboardWidgetSchema(TimeseriesOutputSchema),
+  featureBreakdown: dashboardWidgetSchema(BreakdownOutputSchema),
+  modelBreakdown: dashboardWidgetSchema(BreakdownOutputSchema),
+  projectBreakdown: dashboardWidgetSchema(BreakdownOutputSchema),
+  userBreakdown: dashboardWidgetSchema(BreakdownOutputSchema),
+  benchmarkCharges: dashboardWidgetSchema(BenchmarkChargesOutputSchema),
+  table: dashboardWidgetSchema(TableOutputSchema),
+  users: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string().nullable(),
+      email: z.string().nullable(),
+    })
+  ),
+});
+export type DashboardOutput = z.infer<typeof DashboardOutputSchema>;
+export type DashboardWidget<T> = {
+  data: T | null;
+  error: DashboardQueryError | null;
+};

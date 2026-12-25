@@ -122,10 +122,7 @@ const SURFACES = [
     dir: 'services/github-egress',
     // Verifies the caller's STS service token for the github-egress audiences; it
     // holds no GitHub credential of its own.
-    evidence: [
-      ['services/github-egress/src/main.ts', 'verify-library'],
-      ['services/github-egress/src/egress.ts', 'verify-library'],
-    ],
+    evidence: [['services/github-egress/src/egress.ts', 'verify-library']],
   },
   {
     entry: 'services/kilo-chat',

@@ -57,9 +57,10 @@ type NewSessionRepositorySectionProps = {
    */
   isCloneEntry: boolean;
   /**
-   * Whether the repository region's final height is known. The branch row and
-   * the provider cards wait for it; the picker above them is a fixed-height
-   * control and always paints. The form gates the rows below this section on
+   * Whether the repository region's final height is known. The provider cards
+   * wait for it; the picker above them is a fixed-height control and always
+   * paints, and the branch selector mounts in its hidden state so its branch
+   * query starts in parallel. The form gates the rows below this section on
    * the same signal, so the cards and those rows enter in one commit: a card's
    * height depends on the persisted collapse list and on whether a repository
    * is selected, and painting it first would push every row under it down after
@@ -67,6 +68,39 @@ type NewSessionRepositorySectionProps = {
    */
   settled: boolean;
 };
+
+function resolveSelectedRepository({
+  value,
+  repositories,
+  groups,
+  settled,
+}: {
+  value: string;
+  repositories: readonly NewSessionRepository[];
+  groups: readonly RepositoryGroup[];
+  settled: boolean;
+}): NewSessionRepository | null {
+  const selected =
+    repositories.find(repository => `${repository.platform}:${repository.fullName}` === value) ??
+    null;
+  if (selected !== null || settled) {
+    return selected;
+  }
+  const separator = value.indexOf(':');
+  if (separator <= 0) {
+    return null;
+  }
+  const platform = value.slice(0, separator);
+  const fullName = value.slice(separator + 1);
+  if ((platform !== 'github' && platform !== 'gitlab') || fullName === '') {
+    return null;
+  }
+  const providerGroup = groups.find(group => group.key === platform);
+  if (providerGroup?.status !== 'loading') {
+    return null;
+  }
+  return { platform, fullName, isPrivate: false };
+}
 
 /**
  * Provider-aware repository section. One group per provider renders its own
@@ -105,9 +139,12 @@ export function NewSessionRepositorySection({
   // selector queries (and keys) the full repository identity. The prefill seeds
   // the same platform-qualified key, so no bare-fullName fallback is needed —
   // one would bind a same-named row on another provider.
-  const selectedRepository =
-    repositories.find(repository => `${repository.platform}:${repository.fullName}` === value) ??
-    null;
+  const selectedRepository = resolveSelectedRepository({
+    value,
+    repositories,
+    groups,
+    settled,
+  });
 
   return (
     <View className="gap-2">
@@ -133,11 +170,12 @@ export function NewSessionRepositorySection({
         disabled={disabled}
       />
 
-      {settled && !isCloneEntry ? (
+      {!isCloneEntry ? (
         <RepositoryBranchSelector
           repository={selectedRepository}
           organizationId={organizationId}
           disabled={disabled}
+          visible={settled}
         />
       ) : null}
 

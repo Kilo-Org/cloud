@@ -1,5 +1,5 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { cookies } from 'next/headers';
 import * as z from 'zod';
 import { and, eq, getTableColumns, isNull, sql } from 'drizzle-orm';
@@ -27,6 +27,8 @@ import {
   settleExpiredUtsAuthHandoffs,
 } from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
+import { createSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { PENDING_LINK_FAILURES, type PendingLinkFailureReason } from '@kilocode/app-shared/auth';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
@@ -300,34 +302,52 @@ export async function summarizePendingLink(
   };
 }
 
-export async function setPendingLinkEmailChallenge(
-  secret: string,
-  challengeId: string
-): Promise<void> {
-  await db
-    .update(pending_auth_links)
-    .set({ email_code_challenge_id: challengeId })
-    .where(eq(pending_auth_links.secret_hash, hashPendingLinkSecret(secret)));
-}
+export type IssuePendingLinkEmailCodeResult =
+  | { status: 'issued'; code: string; challengeId: string }
+  | { status: 'expired' }
+  | { status: 'too_many_codes' };
 
 /**
- * Atomically spends one of this row's email-code sends. Returns false when
- * the row is gone, no longer live, or already at the send cap.
+ * Atomically claims one email-code send, records its challenge, and issues the
+ * account_link code in one transaction. Locking the pending row before touching
+ * magic_link_tokens matches account recovery's lock order, so concurrent
+ * issuance serializes and a failed code creation rolls the send count back.
  */
-export async function claimEmailCodeSend(secret: string): Promise<boolean> {
-  const [claimed] = await db
-    .update(pending_auth_links)
-    .set({ email_code_send_count: sql`${pending_auth_links.email_code_send_count} + 1` })
-    .where(
-      and(
-        eq(pending_auth_links.secret_hash, hashPendingLinkSecret(secret)),
-        isNull(pending_auth_links.consumed_at),
-        sql`${pending_auth_links.expires_at} > NOW()`,
-        sql`${pending_auth_links.email_code_send_count} < ${MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK}`
+export async function issuePendingLinkEmailCode(
+  secret: string,
+  email: string
+): Promise<IssuePendingLinkEmailCodeResult> {
+  const secretHash = hashPendingLinkSecret(secret);
+  const challengeId = randomUUID();
+  return db.transaction(async tx => {
+    const [claimed] = await tx
+      .update(pending_auth_links)
+      .set({
+        email_code_send_count: sql`${pending_auth_links.email_code_send_count} + 1`,
+        email_code_challenge_id: challengeId,
+      })
+      .where(
+        and(
+          eq(pending_auth_links.secret_hash, secretHash),
+          isNull(pending_auth_links.consumed_at),
+          sql`${pending_auth_links.expires_at} > NOW()`,
+          sql`${pending_auth_links.email_code_send_count} < ${MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK}`
+        )
       )
-    )
-    .returning({ id: pending_auth_links.id });
-  return Boolean(claimed);
+      .returning({ id: pending_auth_links.id });
+
+    if (!claimed) {
+      const live = await getLivePendingLinkByHash(secretHash, tx);
+      return live ? { status: 'too_many_codes' } : { status: 'expired' };
+    }
+
+    const { code } = await createSignInCode(email, {
+      purpose: MAGIC_LINK_TOKEN_PURPOSE.accountLink,
+      tx,
+      challengeId,
+    });
+    return { status: 'issued', code, challengeId };
+  });
 }
 
 /** Returns a claimed send whose email never went out. */

@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- DOM-free React Native hook integration; the mount gate matrix exceeds the default line limit */
 import { createElement } from 'react';
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, QueryObserver } from '@tanstack/react-query';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +21,11 @@ import {
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import type * as NeedsInputNotificationModule from '@/lib/needs-input-notification';
+import {
+  applyNeedsInputNotifications,
+  planNeedsInputNotifications,
+} from '@/lib/needs-input-notification';
 
 const state = vi.hoisted(() => ({
   auth: {
@@ -102,6 +107,17 @@ vi.mock('expo-notifications', () => ({
   scheduleNotificationAsync: state.scheduleNotificationAsync,
   dismissNotificationAsync: state.dismissNotificationAsync,
 }));
+// Wrap the notification planner/applier with spies so the test can count how
+// often a cache event causes a replan or a native reconciliation pass without
+// changing their behavior.
+vi.mock('@/lib/needs-input-notification', async importOriginal => {
+  const actual = await importOriginal<typeof NeedsInputNotificationModule>();
+  return {
+    ...actual,
+    applyNeedsInputNotifications: vi.fn(actual.applyNeedsInputNotifications),
+    planNeedsInputNotifications: vi.fn(actual.planNeedsInputNotifications),
+  };
+});
 
 let client = makeTestQueryClient();
 let connection = makeConnection();
@@ -158,6 +174,8 @@ beforeEach(() => {
   state.preferencesRequest.mockReset().mockResolvedValue({ agentAttention: true });
   state.scheduleNotificationAsync.mockClear();
   state.dismissNotificationAsync.mockClear();
+  vi.mocked(planNeedsInputNotifications).mockClear();
+  vi.mocked(applyNeedsInputNotifications).mockClear();
   state.mountSync = false;
   leases = 0;
   connection = makeConnection({
@@ -382,6 +400,69 @@ describe('live query presentation and refresh contracts', () => {
       });
       await flush();
     });
+    expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+  });
+
+  it('replans needs-input notifications only for data-changing cache events', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    const plan = vi.mocked(planNeedsInputNotifications);
+    const apply = vi.mocked(applyNeedsInputNotifications);
+    expect(plan).toHaveBeenCalled();
+    plan.mockClear();
+    apply.mockClear();
+
+    const activeQuery = client.getQueryCache().find({ queryKey: QUERY_KEY, exact: true });
+    const preferencesQuery = client.getQueryCache().find({
+      queryKey: preferencesKey(),
+      exact: true,
+    });
+    if (!activeQuery || !preferencesQuery) {
+      throw new Error('Missing subscribed queries');
+    }
+    const observer = new QueryObserver(client, {
+      queryKey: QUERY_KEY,
+      staleTime: Infinity,
+    });
+    await act(async () => {
+      // Observer bookkeeping and invalidation are not data changes.
+      const unsubscribe = observer.subscribe(() => undefined);
+      unsubscribe();
+      activeQuery.invalidate();
+      preferencesQuery.invalidate();
+      await flush();
+    });
+    expect(plan).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    expect(state.dismissNotificationAsync).not.toHaveBeenCalled();
+
+    // A data update that leaves the raise unchanged plans but applies nothing.
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
+          makeCached({ id: 'ses_2', status: 'running' }),
+        ],
+      });
+      await flush();
+    });
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(apply).not.toHaveBeenCalled();
+
+    // An answered raise still dismisses its standing notification.
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'running' })],
+      });
+      await flush();
+    });
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledTimes(1);
     expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
   });
 

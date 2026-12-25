@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AppState } from 'react-native';
-import { hashKey, type QueryFunction, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  type QueryCacheNotifyEvent,
+  type QueryFunction,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { usePathname, useSegments } from 'expo-router';
 
 import { useUserWebConnection } from '@/components/agents/user-web-connection-provider';
@@ -88,6 +94,26 @@ function useActiveSessionsLiveSync(): void {
       detach();
     };
   }, [connection, enabled, authEpoch, queryClient, queryFn, queryKey]);
+}
+
+/**
+ * Whether a cache event can change the data the needs-input plan reads. Only
+ * state-changing events on the rows or the preferences row are relevant:
+ * observer bookkeeping and fetch lifecycle actions never change the data on
+ * their own.
+ */
+function isRelevantNeedsInputCacheEvent(event: QueryCacheNotifyEvent): boolean {
+  if (event.type === 'added') {
+    return event.query.state.data !== undefined;
+  }
+  if (event.type === 'removed') {
+    return true;
+  }
+  if (event.type === 'updated') {
+    const { action } = event;
+    return action.type === 'success' || action.type === 'setState';
+  }
+  return false;
 }
 
 /**
@@ -179,6 +205,10 @@ function useNeedsInputLocalNotifications(): void {
       ),
       previews: readNotificationPreviewsIfLoaded(queryClient, preferencesQueryKey),
     });
+    if (plan.dismiss.length === 0 && plan.publish.length === 0) {
+      return;
+    }
+
     const dismissed = new Set(plan.dismiss);
     // A re-published row REPLACES its previous entry instead of joining it. An
     // append would leave the stale row first in the set, so the next plan's
@@ -224,7 +254,10 @@ function useNeedsInputLocalNotifications(): void {
     return queryClient.getQueryCache().subscribe(event => {
       // A rows change re-plans from scratch; a preference change re-plans so
       // turning `agentAttention` off dismisses a raise already on screen.
-      if (event.query.queryHash === queryHash || event.query.queryHash === preferencesQueryHash) {
+      if (
+        (event.query.queryHash === queryHash || event.query.queryHash === preferencesQueryHash) &&
+        isRelevantNeedsInputCacheEvent(event)
+      ) {
         recompute();
       }
     });

@@ -6,6 +6,7 @@ import {
   bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   encodeBundleDeliveredSecretAttributes,
+  type BundleDeliveredSecretAttributes,
 } from '../../src/audit/events';
 import {
   AuditLog,
@@ -4327,6 +4328,95 @@ describe('bundle delivered key index (B2-M01)', () => {
       )
     ).rejects.toBeInstanceOf(AuditEventInvalidError);
     expect(await deliveryAuditCounts(stub)).toEqual(before);
+  });
+
+  it('rejects malformed pre-encoded delivery attributes without writing rows or caching failures', async () => {
+    const cases: Array<{ label: string; encodedSecrets: BundleDeliveredSecretAttributes }> = [
+      {
+        label: 'missing-version-separator',
+        encodedSecrets: {
+          secretCount: 1,
+          secrets: ['NO_VERSION_SEPARATOR'],
+          sources: ['own'],
+        },
+      },
+      {
+        label: 'empty-secret-name',
+        encodedSecrets: { secretCount: 1, secrets: [':1'], sources: ['own'] },
+      },
+      {
+        label: 'secret-count-mismatch',
+        encodedSecrets: { secretCount: 2, secrets: ['MISMATCH_KEY:1'], sources: ['own'] },
+      },
+      {
+        label: 'empty-ref-target',
+        encodedSecrets: { secretCount: 0, secrets: [], sources: ['ref:/shared/'] },
+      },
+    ];
+    const stub = getBundleStub(env, config, 'o11y');
+    const stream = 'sts:staging:bundle:o11y';
+    await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const onCommit = vi.fn();
+      const validEvent = (etag: string, name: string) =>
+        bundleDeliveredEvent({
+          environment: config.environment,
+          workload: 'o11y',
+          etag,
+          stale: false,
+          secrets: [{ name, version: 1, source: 'own' }],
+          missing: [],
+          run: null,
+        });
+
+      expect(
+        await log.appendBundleDelivery(stream, validEvent('before', 'BEFORE_KEY'), { onCommit })
+      ).toBe(1);
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      onCommit.mockClear();
+
+      for (const testCase of cases) {
+        const malformedEvent = bundleDeliveredEvent({
+          environment: config.environment,
+          workload: 'o11y',
+          etag: testCase.label,
+          stale: false,
+          encodedSecrets: testCase.encodedSecrets,
+          missing: [],
+          run: null,
+        });
+        // Repeat with the same encodedSecrets object: a failed projection must not be cached.
+        await expect(
+          log.appendBundleDelivery(stream, malformedEvent, { onCommit })
+        ).rejects.toThrow('malformed bundle.delivered audit attributes');
+        await expect(
+          log.appendBundleDelivery(stream, malformedEvent, { onCommit })
+        ).rejects.toThrow('malformed bundle.delivered audit attributes');
+      }
+      expect(onCommit).not.toHaveBeenCalled();
+
+      const countRows = (table: string) =>
+        state.storage.sql.exec<{ count: number }>(`SELECT count(*) AS count FROM ${table}`).one()
+          .count;
+      expect(countRows('audit_event')).toBe(1);
+      expect(countRows('bundle_delivered_key')).toBe(1);
+      expect(state.storage.kv.get<number>(CHECKPOINT_KEY)).toBe(1);
+
+      expect(
+        await log.appendBundleDelivery(stream, validEvent('after', 'AFTER_KEY'), { onCommit })
+      ).toBe(2);
+      expect(onCommit).toHaveBeenCalledWith(2, expect.any(Number));
+      expect(state.storage.kv.get<number>(CHECKPOINT_KEY)).toBe(2);
+    });
+    expect(await deliveryAuditCounts(stub)).toEqual({
+      auditEvents: 2,
+      indexRows: 2,
+      checkpoint: 2,
+    });
+    expect(await indexRows(stub)).toEqual([
+      { seq: 1, key: 'BEFORE_KEY', own_folder: 1 },
+      { seq: 2, key: 'AFTER_KEY', own_folder: 1 },
+    ]);
   });
 
   it('commits reconstructed zero-key and non-delivery events without writing index rows', async () => {

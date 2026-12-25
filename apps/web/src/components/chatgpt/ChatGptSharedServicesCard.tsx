@@ -22,6 +22,8 @@ import { toast } from 'sonner';
 import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   SignInMethodCodeDialog,
   type SignInMethodChallenge,
@@ -67,7 +69,7 @@ const CARD_ACTION_CLASS = 'pointer-coarse:min-h-11';
  * enough, and the server enforces the same rule.
  */
 export function canManageSharedServices(role: string | undefined): boolean {
-  return role === 'owner' || role === 'admin';
+  return canManageOrganization(role as OrganizationRole | undefined);
 }
 
 export type ChatGptSharedServicesCardViewProps = {

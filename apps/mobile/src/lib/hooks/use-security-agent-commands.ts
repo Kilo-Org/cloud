@@ -17,6 +17,7 @@ import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance
 import {
   chunkCommandIds,
   isMissingBatchProcedureError,
+  type OrganizationSecurityCommandStatusesInput,
   reconcileCommandStatuses,
   type SecurityCommand,
   type SecurityCommandBatch,
@@ -67,8 +68,20 @@ export function invalidateSecurityAgentCommandObserver(
     return;
   }
   const agent = trpc.organizations.securityAgent;
-  void queryClient.invalidateQueries({ queryKey: agent.getCommandStatuses.queryKey() });
-  void queryClient.invalidateQueries({ queryKey: agent.listActiveCommands.queryKey() });
+  // React Query matches the query key's input object partially, so an
+  // organization-only filter invalidates every cached command-status batch in
+  // that scope. The procedure input also requires `commandIds`, which an
+  // all-batches invalidation does not know.
+  const scopeInput = { organizationId: scope };
+  // SAFETY: the assertion only widens the filter object consumed by `queryKey`;
+  // `commandIds` is never sent because no request uses this key.
+  const commandStatusFilter = scopeInput as OrganizationSecurityCommandStatusesInput;
+  void queryClient.invalidateQueries({
+    queryKey: agent.getCommandStatuses.queryKey(commandStatusFilter),
+  });
+  void queryClient.invalidateQueries({
+    queryKey: agent.listActiveCommands.queryKey({ organizationId: scope }),
+  });
 }
 
 // Invalidates only the query families mapped to `scopes`, branching on personal vs. organization

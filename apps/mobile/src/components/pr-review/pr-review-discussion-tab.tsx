@@ -631,7 +631,15 @@ export function PrReviewDiscussionTab({
           void query.fetchNextPage();
         }}
         onRetryLoadMore={() => {
-          void query.refetch();
+          // A failed later page retries only that page; refetch() would
+          // re-fetch every retained page from the first. Retained-content
+          // first-page failures have no loaded page to advance from, so
+          // they still refetch from the start.
+          if (retainedContentError) {
+            void query.refetch();
+            return;
+          }
+          void query.fetchNextPage();
         }}
         onReplyInputFocus={handleReplyInputFocus}
         onViewportLayout={handleViewportLayout}

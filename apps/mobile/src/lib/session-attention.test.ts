@@ -1558,6 +1558,42 @@ describe('sign-out cleanup', () => {
     ).toBeUndefined();
   });
 
+  it('ignores a hydration read that resolves after sign-out', async () => {
+    const now = Date.now();
+    const staleRow = {
+      k: attentionEntryKey('previous-account'),
+      v: JSON.stringify({
+        raiseId: 'R1',
+        status: 'question',
+        ackedAt: now,
+        expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+      }),
+      updatedAt: 0,
+    };
+    const readGate = Promise.withResolvers<(typeof staleRow)[]>();
+    kvMock.listEntryValues.mockReturnValueOnce(readGate.promise);
+
+    __resetSessionAttentionForTests();
+    const hydration = __hydrateSessionAttentionForTests();
+    await vi.waitFor(() => {
+      expect(kvMock.listEntryValues).toHaveBeenCalledTimes(1);
+    });
+
+    // Sign-out clears the scope while the hydration read is still in flight.
+    await clearSessionAttentionForSignOut();
+
+    // The stale read resolves after the clear. It must neither re-apply the
+    // previous account's row nor queue a write that puts it back.
+    readGate.resolve([staleRow]);
+    await hydration;
+    await __flushSessionAttentionWritesForTests();
+
+    expect(__peekSessionAttentionForTests('previous-account')).toBeUndefined();
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, staleRow.k))).toBeUndefined();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    expect(getHydrationSnapshot()).toBe('ready');
+  });
+
   it('never throws when the encrypted KV delete fails', async () => {
     ackSessionAttention('session-a', 'question');
     await __flushSessionAttentionWritesForTests();

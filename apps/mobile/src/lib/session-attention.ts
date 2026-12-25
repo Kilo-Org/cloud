@@ -530,19 +530,32 @@ async function hydrate(): Promise<void> {
   if (hydrationPromise) {
     return hydrationPromise;
   }
+  // Sign-out (and test reset) bump the generation. A hydration that started
+  // before the bump must not apply its stale snapshot or queue a cleanup flush
+  // behind the clear, or it would re-persist the signed-out account's rows.
+  const generation = writeGeneration;
   hydrationPromise = (async () => {
     if (devHydrationDelayMs > 0) {
       const { promise, resolve } = Promise.withResolvers<undefined>();
       setTimeout(resolve, devHydrationDelayMs);
       await promise;
+      if (writeGeneration !== generation) {
+        return;
+      }
     }
     const kv = await loadKv();
+    if (writeGeneration !== generation) {
+      return;
+    }
     if (!kv) {
       // No encrypted KV on this build: settled and empty, and it never retries.
       settleHydration('failed');
       return;
     }
     const read = await readPersistedEntries(kv);
+    if (writeGeneration !== generation) {
+      return;
+    }
     if (read.kind === 'error') {
       // Unreadable KV: settled, so consumers fail open on the server status.
       settleHydration('failed');

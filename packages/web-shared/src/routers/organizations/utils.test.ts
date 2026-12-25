@@ -11,6 +11,7 @@ jest.mock('@kilocode/app-shared/organizations/sso-policy', () => {
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
+  assertOrganizationsSso,
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
@@ -2514,6 +2515,44 @@ describe('organization credential binding', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('refuses a legacy Kilo API bearer on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess({ ...utsCtx(user), userBearerFamily: undefined }, [organization.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('refuses an unwrapped personal non-interactive UTS bearer in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(ensureOrganizationsAccess(utsCtx(user), [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      ensureOrganizationsAccess(
+        utsCtx(user, { browserSso: { ssoOrganizationId: organization.id } }),
+        [organization.id]
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('keeps grant-based admission for an organization-bound non-interactive UTS bearer in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: organization.id }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
   test('the support-aware resolver binds the signed organization before the staff branch', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const signed = await ownedOrganization(admin.id);
@@ -2863,6 +2902,25 @@ describe('organizationRestAccessContext browser SSO provenance', () => {
     const organization = await ownedOrganization(user.id);
 
     const ctx = organizationRestAccessContext(restAuth(user, { credential: 'session' }), request);
+    await expect(ensureOrganizationAccess(ctx, organization.id)).resolves.toBe('owner');
+  });
+
+  test('forwards a verified botId credential for SSO admission when user.is_bot is false', async () => {
+    const user = await insertTestUser({ is_admin: false, is_bot: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    const ctx = organizationRestAccessContext(
+      restAuth(user, { credential: 'human_bearer', botId: 'bot-regression' }),
+      request
+    );
+    expect(ctx.botId).toBe('bot-regression');
+    await expect(assertOrganizationsSso(ctx, [organization.id])).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationsSso({ user, credential: 'human_bearer', botId: 'bot-direct' }, [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
     await expect(ensureOrganizationAccess(ctx, organization.id)).resolves.toBe('owner');
   });
 

@@ -952,7 +952,11 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', internalApiUse: true }),
         bearerAuth(user, { credential: 'human_bearer', botId: 'bot-123' }),
         bearerAuth({ ...user, is_bot: true }, { credential: 'human_bearer' }),
-        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
+        bearerAuth(user, {
+          credential: 'human_bearer',
+          userBearerFamily: 'uts',
+          signedOrganizationId: testOrganizationId,
+        }),
         bearerAuth(user, {
           credential: 'service_assertion',
           userBearerFamily: 'uts',
@@ -984,6 +988,7 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', signedOrganizationId: testOrganizationId }),
         bearerAuth(user, { credential: 'delegated_workload' }),
         bearerAuth(user, { credential: 'delegated_workload', tokenSource: 'kilo-chat' }),
+        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
       ];
 
       for (const getUserFromAuthOverride of refusedAuths) {
@@ -998,6 +1003,21 @@ describe('getAuthorizedOrgContext', () => {
           expect(result.browserSessionSsoRequired).toBeUndefined();
           await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
         }
+      }
+
+      const mismatchedSignedResult = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: bearerAuth(user, {
+          credential: 'human_bearer',
+          userBearerFamily: 'uts',
+          signedOrganizationId: crypto.randomUUID(),
+        }),
+      });
+      expect(mismatchedSignedResult.success).toBe(false);
+      if (!mismatchedSignedResult.success) {
+        expect(mismatchedSignedResult.nextResponse.status).toBe(403);
+        await expect(mismatchedSignedResult.nextResponse.json()).resolves.toEqual({
+          error: 'org_mismatch',
+        });
       }
     });
 

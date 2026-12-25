@@ -69,6 +69,7 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   assertOrganizationSso,
+  nonInteractiveOrganizationSsoProof,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -76,6 +77,7 @@ import {
   admitsSsoPolicy,
   browserSsoProof,
   interactiveSsoProof,
+  NO_SSO_PROOF,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 
@@ -167,11 +169,14 @@ export type OrganizationAccessContext = Pick<
   | 'utsPersonalScopeOnly'
   | 'utsInteractiveSso'
   | 'browserSso'
+  | 'cloudAgentAuthority'
   | 'fromDb'
 > & {
   auditSurface?: AdminAccessSurface;
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  /** Identifier of a verified bot identity resolved by the auth layer. */
+  botId?: string;
   /**
    * Set by a REST or server-component caller. Its staff branch then admits
    * through `requireStaffAuthorityForRequest` with `headersList` and
@@ -210,6 +215,8 @@ export function organizationRestAccessContext(
     tokenSource: auth.tokenSource,
     internalApiUse: auth.internalApiUse,
     credential: auth.credential,
+    botId: auth.botId,
+    cloudAgentAuthority: auth.cloudAgentAuthority,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
     ...(auth.signedOrganizationId !== undefined && {
@@ -1026,29 +1033,53 @@ export { assertOrganizationSso };
 export async function assertOrganizationsSso(
   ctx: Pick<
     OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
+    | 'user'
+    | 'userBearerFamily'
+    | 'utsInteractiveSso'
+    | 'signedOrganizationId'
+    | 'browserSso'
+    | 'credential'
+    | 'internalApiUse'
+    | 'botId'
+    | 'cloudAgentAuthority'
+    | 'delegatedWorkload'
+    | 'restAuth'
   >,
   organizationIds: readonly string[]
 ): Promise<void> {
   if (organizationIds.length === 0) return;
+  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   const sso = ctx.utsInteractiveSso;
   let proof: SsoProof;
+  let exemptOrganizationIds: ReadonlySet<string> | undefined;
   if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
     proof = interactiveSsoProof({
       amr: sso.amr,
       tokenOrganizationId: ctx.signedOrganizationId,
       workosOrganizationId: sso.ssoOrganizationId,
     });
-  } else {
+  } else if (ctx.userBearerFamily !== 'uts' && ctx.browserSso !== undefined) {
     // Browser credentials: one live policy read for the batch, enforced
     // against the session's verified SSO provenance per organization.
-    if (ctx.browserSso === undefined) return;
     proof = browserSsoProof({
       kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
       workosOrganizationId: ctx.browserSso.workosOrganizationId,
     });
+  } else {
+    const proofs = new Map(
+      canonicalIds.map(organizationId => [
+        organizationId,
+        nonInteractiveOrganizationSsoProof(ctx, organizationId),
+      ])
+    );
+    const exempt = new Set<string>();
+    for (const [organizationId, organizationProof] of proofs) {
+      if (organizationProof === null) exempt.add(organizationId);
+    }
+    if (exempt.size === proofs.size) return;
+    exemptOrganizationIds = exempt;
+    proof = NO_SSO_PROOF;
   }
-  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {
     policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
@@ -1059,6 +1090,7 @@ export async function assertOrganizationsSso(
     });
   }
   for (const organizationId of canonicalIds) {
+    if (exemptOrganizationIds?.has(organizationId)) continue;
     const policy = policies.get(organizationId);
     if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
       throw new TRPCError({

@@ -1039,6 +1039,10 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       authFailedResponse: null,
       credential: 'delegated_workload',
       tokenSource: 'cloud-agent',
+      cloudAgentAuthority: { ownerId: workloadUser.id } as unknown as Extract<
+        AuthModule.GetAuthResponse,
+        { authFailedResponse: null }
+      >['cloudAgentAuthority'],
     });
     mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
       signedUrl: 'https://r2.example.com/signed-upload-url',
@@ -1054,6 +1058,39 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     );
 
     expect(workloadResponse.status).toBe(200);
+  });
+
+  test('returns 403 for a bare delegated workload credential without Cloud Agent authority on an SSO-required organization', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization('Bare workload SSO org', owner.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+    const workloadUser = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: workloadUser.id,
+      role: 'member',
+    });
+    const workloadSession = await insertSession(workloadUser.id, organization.id);
+    mockedGetUserFromAuth.mockResolvedValueOnce({
+      user: workloadUser,
+      authFailedResponse: null,
+      credential: 'delegated_workload',
+      tokenSource: 'cloud-agent',
+    });
+
+    const response = await POST(
+      makeRequest({
+        session_id: workloadSession.session_id,
+        blob_type: 'task_metadata',
+        content_length: 1024,
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
   });
 
   test('rejects an organization-bound credential targeting a personal session with 403', async () => {

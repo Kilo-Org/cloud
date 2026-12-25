@@ -508,8 +508,9 @@ async function settledCode(
           : 'the account cannot authorize this sign-in'
       );
     }
-  } catch {
+  } catch (error) {
     // The proof is already spent by the settlement above; a retried request cannot issue a code.
+    classifyFailure(error, 'native_sign_in');
     return refusal(
       'invalid_grant',
       'the sign-in was completed but its authorization code could not be issued; sign in again'

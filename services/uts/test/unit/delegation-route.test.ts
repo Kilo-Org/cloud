@@ -6,7 +6,7 @@ import {
   UTS_RUNTIME_DELEGATION_PATHS,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import type { IdentityStore } from '../../src/db/client';
+import { IdentityStoreError, type IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import type { BotRuntime, BotRuntimeStore } from '../../src/exchange/bot-runtime';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
@@ -111,6 +111,19 @@ const revocationEntry = (id: string): FeedEntry => ({
   revokedAt: NOW_MS,
   expiresAt: NOW_MS + 60_000,
 });
+
+async function withCapturedErrors<Result>(run: () => Promise<Result>) {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const result = await run();
+    return {
+      result,
+      logs: errorSpy.mock.calls.map(call => JSON.parse(String(call[0])) as Record<string, unknown>),
+    };
+  } finally {
+    errorSpy.mockRestore();
+  }
+}
 
 describe('handleRuntimeDelegation shared connection and revoke ownership', () => {
   it('refuses a caller verified for another workload with a 401 challenge', async () => {
@@ -347,10 +360,12 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     const runtime = runtimeStore({ withStore: h.withStore, revoke: runtimeRevoke });
     const bot = botRuntimeStore({ withStore: h.withStore, revoke: botRevoke }, botPublish);
 
-    const response = await handleRuntimeDelegation(
-      h.request('revoke', id),
-      'revoke',
-      h.deps(runtime, runtimePublish, bot)
+    const { result: response, logs } = await withCapturedErrors(() =>
+      handleRuntimeDelegation(
+        h.request('revoke', id),
+        'revoke',
+        h.deps(runtime, runtimePublish, bot)
+      )
     );
 
     expect(response.status).toBe(503);
@@ -358,6 +373,15 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     expect(botRevoke).toHaveBeenCalledWith(expect.objectContaining({ id }), sharedStore);
     expect(runtimePublish).not.toHaveBeenCalled();
     expect(botPublish).toHaveBeenCalledWith([revocationEntry(id)]);
+    expect(logs).toEqual([
+      {
+        event: 'uts.oauth.failed',
+        endpoint: 'runtime_delegation_revoke_personal',
+        error: 'Error',
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(id);
+    expect(JSON.stringify(logs)).not.toContain('personal store refused');
   });
 
   it('returns 503 when the bot revoke rejects after an empty personal revoke', async () => {
@@ -376,10 +400,12 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     const runtime = runtimeStore({ withStore: h.withStore, revoke: runtimeRevoke });
     const bot = botRuntimeStore({ withStore: h.withStore, revoke: botRevoke }, botPublish);
 
-    const response = await handleRuntimeDelegation(
-      h.request('revoke', id),
-      'revoke',
-      h.deps(runtime, runtimePublish, bot)
+    const { result: response, logs } = await withCapturedErrors(() =>
+      handleRuntimeDelegation(
+        h.request('revoke', id),
+        'revoke',
+        h.deps(runtime, runtimePublish, bot)
+      )
     );
 
     expect(response.status).toBe(503);
@@ -387,6 +413,15 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     expect(botRevoke).toHaveBeenCalledOnce();
     expect(runtimePublish).not.toHaveBeenCalled();
     expect(botPublish).not.toHaveBeenCalled();
+    expect(logs).toEqual([
+      {
+        event: 'uts.oauth.failed',
+        endpoint: 'runtime_delegation_revoke_bot',
+        error: 'Error',
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(id);
+    expect(JSON.stringify(logs)).not.toContain('bot store refused');
   });
 
   it('returns 503 when the shared store cannot be opened for revocation', async () => {
@@ -401,15 +436,62 @@ describe('handleRuntimeDelegation shared connection and revoke ownership', () =>
     const runtime = runtimeStore({ withStore, revoke: runtimeRevoke });
     const bot = botRuntimeStore({ withStore, revoke: botRevoke }, publish);
 
-    const response = await handleRuntimeDelegation(
-      h.request('revoke', id),
-      'revoke',
-      h.deps(runtime, publish, bot)
+    const { result: response, logs } = await withCapturedErrors(() =>
+      handleRuntimeDelegation(h.request('revoke', id), 'revoke', h.deps(runtime, publish, bot))
     );
 
     expect(response.status).toBe(503);
     expect(runtimeRevoke).not.toHaveBeenCalled();
     expect(botRevoke).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
+    expect(logs).toEqual([
+      {
+        event: 'uts.oauth.failed',
+        endpoint: 'runtime_delegation_revoke_store',
+        error: 'Error',
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(id);
+    expect(JSON.stringify(logs)).not.toContain('connection refused');
+  });
+
+  it('attributes an IdentityStoreError during revoke without leaking sensitive data', async () => {
+    const h = harness();
+    const id = randomUUID();
+    const runtimeRevoke = vi.fn<RuntimeDelegations['revoke']>(async (_input, store) => {
+      expect(store).toBe(sharedStore);
+      throw new IdentityStoreError('retryable', {
+        sqlState: '40001',
+        constraint: 'runtime_leases_pkey',
+        table: 'runtime_leases',
+        systemCode: undefined,
+      });
+    });
+    const botRevoke = vi.fn<BotRuntimeStore['revoke']>(async () => ({ entries: [] }));
+    const runtimePublish = vi.fn<BotRuntime['publish']>(async () => 'published');
+    const botPublish = vi.fn<BotRuntime['publish']>(async () => 'published');
+    const runtime = runtimeStore({ withStore: h.withStore, revoke: runtimeRevoke });
+    const bot = botRuntimeStore({ withStore: h.withStore, revoke: botRevoke }, botPublish);
+
+    const { result: response, logs } = await withCapturedErrors(() =>
+      handleRuntimeDelegation(
+        h.request('revoke', id),
+        'revoke',
+        h.deps(runtime, runtimePublish, bot)
+      )
+    );
+
+    expect(response.status).toBe(503);
+    expect(logs).toEqual([
+      {
+        event: 'uts.oauth.store_failed',
+        endpoint: 'runtime_delegation_revoke_personal',
+        failure: 'retryable',
+        sqlState: '40001',
+        constraint: 'runtime_leases_pkey',
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(id);
+    expect(JSON.stringify(logs)).not.toContain('identity store retryable failure');
   });
 });

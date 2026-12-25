@@ -368,6 +368,38 @@ describe('providers and models tabs', () => {
     expect(rows[1].textContent).toContain('no enabled provider offers this model');
   });
 
+  it.each([
+    {
+      showAdvancedPoliciesTab: true,
+      expected: 'New models are disabled by default, as set on the Advanced policies tab.',
+    },
+    {
+      showAdvancedPoliciesTab: false,
+      expected: 'New models are disabled by default.',
+    },
+  ])(
+    'describes the disabled new-model default with advanced policies tab=$showAdvancedPoliciesTab',
+    ({ showAdvancedPoliciesTab, expected }) => {
+      const container = mount(
+        createElement(
+          ModelsTab,
+          modelProps({
+            newModelsDisabledByDefault: true,
+            showAdvancedPoliciesTab,
+            routePolicyByModelId: new Map(),
+          })
+        )
+      );
+
+      expect(container.textContent).toContain(expected);
+      if (showAdvancedPoliciesTab) {
+        expect(container.textContent).toContain('Advanced policies tab');
+      } else {
+        expect(container.textContent).not.toContain('Advanced policies tab');
+      }
+    }
+  );
+
   it('clears every provider filter, and offers it only while one is active', () => {
     const props = providerProps({ providerHeadquartersFilter: ['CN'] });
     const container = mount(createElement(ProvidersTab, props));

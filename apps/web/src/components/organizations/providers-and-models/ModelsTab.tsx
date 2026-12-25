@@ -397,6 +397,7 @@ export function ModelsTab({
   onOpenModelDetails,
   scope = 'organization',
   showDetails = true,
+  showAdvancedPoliciesTab = true,
   newModelsDisabledByDefault,
 }: {
   isLoading: boolean;
@@ -425,6 +426,8 @@ export function ModelsTab({
   onOpenModelDetails: (modelId: string) => void;
   scope?: 'organization' | 'group';
   showDetails?: boolean;
+  /** Whether the default new-model policy can be edited on the Advanced policies tab. */
+  showAdvancedPoliciesTab?: boolean;
   newModelsDisabledByDefault: boolean;
 }) {
   const id = useId();
@@ -566,7 +569,9 @@ export function ModelsTab({
             {scope === 'organization' && (
               <p>
                 {newModelsDisabledByDefault
-                  ? 'New models are disabled by default, as set on the Advanced policies tab.'
+                  ? showAdvancedPoliciesTab
+                    ? 'New models are disabled by default, as set on the Advanced policies tab.'
+                    : 'New models are disabled by default.'
                   : 'New models from enabled providers are enabled by default.'}{' '}
                 A group policy in &quot;Specific models and providers&quot; mode gives its own
                 members the models and providers it selects.

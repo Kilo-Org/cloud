@@ -625,6 +625,7 @@ function EnterpriseModelAccess({
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
               onOpenModelDetails={actions.setInfoModelId}
+              showAdvancedPoliciesTab={showGatewayAvailability}
               newModelsDisabledByDefault={disableNewModels}
             />
           )}

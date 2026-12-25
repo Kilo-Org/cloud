@@ -200,14 +200,17 @@ jest.mock('../OrganizationPageHeader', () => ({ OrganizationPageHeader: () => nu
 jest.mock('./ModelsTab', () => ({
   ModelsTab: ({
     canEdit,
+    showAdvancedPoliciesTab,
     newModelsDisabledByDefault,
   }: {
     canEdit: boolean;
+    showAdvancedPoliciesTab?: boolean;
     newModelsDisabledByDefault: boolean;
   }) =>
     createElement('output', {
       'data-tab': 'models',
       'data-canedit': String(canEdit),
+      'data-advancedpoliciestab': String(showAdvancedPoliciesTab),
       'data-newmodelsdisabled': String(newModelsDisabledByDefault),
     }),
 }));
@@ -690,6 +693,7 @@ describe('OrganizationProvidersAndModelsPage new-model policy', () => {
 
     const html = renderPage('owner');
     expect(html).toContain('data-newmodelsdisabled="true"');
+    expect(html).toContain('data-advancedpoliciestab="false"');
 
     await renderInDom();
     const refresh = mockDispatch.mock.calls.find(
@@ -709,6 +713,7 @@ describe('OrganizationProvidersAndModelsPage new-model policy', () => {
 
     const html = renderPage('owner');
     expect(html).toContain('data-newmodelsdisabled="false"');
+    expect(html).toContain('data-advancedpoliciestab="true"');
 
     await renderInDom();
     const refresh = mockDispatch.mock.calls.find(

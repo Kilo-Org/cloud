@@ -604,11 +604,12 @@
       }
     },
     {
-      // Passkey management owns admission, token, and proof handling for every
-      // management action in one module so the two independent requests cannot drift.
+      // Passkey management owns admission, token, epoch fencing, and proof
+      // handling for every management action in one module so the concurrent
+      // requests cannot drift.
       "files": ["src/lib/auth/passkey-management.ts"],
       "rules": {
-        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

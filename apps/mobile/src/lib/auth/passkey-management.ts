@@ -1,5 +1,6 @@
 import * as z from 'zod';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
@@ -149,10 +150,10 @@ function proofFailure(
  * unhandled rejection, while awaiting the original promise still propagates a
  * token failure once admission succeeds.
  */
-function startManagementToken(): Promise<string> {
+function startManagementToken(epoch: number): Promise<string> {
   const pending = (() => {
     try {
-      return Promise.resolve(kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+      return Promise.resolve(kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE, epoch));
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
@@ -164,6 +165,24 @@ function startManagementToken(): Promise<string> {
 }
 
 /**
+ * Build the management request headers for an epoch, or null when a sign-out
+ * or account switch superseded it. The credential was started before
+ * admission; a cached credential can resolve immediately and still belong to
+ * the previous account once the epoch has moved, so the epoch is checked both
+ * before the credential is awaited and before the request posts.
+ */
+async function managementHeaders(
+  epoch: number,
+  token: Promise<string>
+): Promise<Record<string, string> | null> {
+  if (!isCurrentAuthEpoch(epoch)) {
+    return null;
+  }
+  const headers = buildAuthHeaders(await token);
+  return isCurrentAuthEpoch(epoch) ? headers : null;
+}
+
+/**
  * Mint the authorization the management routes require, from one proof body.
  * The bearer identifies the device session the authorization is bound to; the
  * proof identifies the person. Both must resolve to the same account.
@@ -171,7 +190,8 @@ function startManagementToken(): Promise<string> {
 async function mintAuthorization(
   body: Record<string, unknown>
 ): Promise<ManagementAuthorizationResult> {
-  const token = startManagementToken();
+  const epoch = currentAuthEpoch();
+  const token = startManagementToken(epoch);
   let admissionBody: Record<string, unknown> = {};
   try {
     admissionBody = await resolveAdmission();
@@ -180,7 +200,10 @@ async function mintAuthorization(
     return { status: 'error', failure: 'retryable', reported: true };
   }
 
-  const headers = buildAuthHeaders(await token);
+  const headers = await managementHeaders(epoch, token);
+  if (headers === null) {
+    return { status: 'error', failure: 'session-ended' };
+  }
   const result = await postAuth(AUTHORIZE_ROUTE, { ...body, ...admissionBody }, headers);
   if (!result.ok) {
     return {
@@ -206,7 +229,8 @@ async function mintAuthorization(
  * OTP to `passkey_management` so it cannot be redeemed for sign-in or other flows.
  */
 export async function requestManagementCode(_email: string): Promise<ManagementCodeRequestResult> {
-  const token = startManagementToken();
+  const epoch = currentAuthEpoch();
+  const token = startManagementToken(epoch);
   const admissionBody = await resolveAdmission().catch(() => null);
   if (!admissionBody) {
     // resolveAdmission has already shown the retryable admission message.
@@ -215,7 +239,10 @@ export async function requestManagementCode(_email: string): Promise<ManagementC
   if (!admissionBody.admission) {
     return { status: 'error', failure: 'admission-required' };
   }
-  const headers = buildAuthHeaders(await token);
+  const headers = await managementHeaders(epoch, token);
+  if (headers === null) {
+    return { status: 'error', failure: 'session-ended' };
+  }
   const result = await postAuth(
     EMAIL_CODE_ROUTE,
     {
@@ -369,7 +396,8 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
 export async function startPasskeyManagementSso(params: {
   operation: PasskeyManagementOperation;
 }): Promise<SsoApprovalStart> {
-  const token = startManagementToken();
+  const epoch = currentAuthEpoch();
+  const token = startManagementToken(epoch);
   let admissionBody: Record<string, unknown> = {};
   try {
     admissionBody = await resolveAdmission();
@@ -377,7 +405,10 @@ export async function startPasskeyManagementSso(params: {
     // resolveAdmission has already shown the retryable admission message.
     return { status: 'error', failure: 'reported' };
   }
-  const headers = buildAuthHeaders(await token);
+  const headers = await managementHeaders(epoch, token);
+  if (headers === null) {
+    return { status: 'error', failure: 'session-ended' };
+  }
   const result = await postAuth(
     SSO_START_ROUTE,
     { operation: params.operation, ...admissionBody },

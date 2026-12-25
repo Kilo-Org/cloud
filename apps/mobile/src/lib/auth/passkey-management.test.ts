@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { postAuth, type PostAuthFailure } from '@/lib/auth/auth-fetch';
 import {
@@ -357,7 +358,10 @@ describe('concurrent admission and management token acquisition', () => {
     const pending = requestManagementCode('user@example.test');
     await settleTurn();
 
-    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(ACCOUNT_SECURITY_WRITE_SCOPE);
+    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(
+      ACCOUNT_SECURITY_WRITE_SCOPE,
+      expect.any(Number)
+    );
     expect(postAuthMock).not.toHaveBeenCalled();
 
     token.resolve('fresh-token');
@@ -389,7 +393,10 @@ describe('concurrent admission and management token acquisition', () => {
     });
     await settleTurn();
 
-    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(ACCOUNT_SECURITY_WRITE_SCOPE);
+    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(
+      ACCOUNT_SECURITY_WRITE_SCOPE,
+      expect.any(Number)
+    );
     expect(postAuthMock).not.toHaveBeenCalled();
 
     token.resolve('fresh-token');
@@ -430,7 +437,10 @@ describe('concurrent admission and management token acquisition', () => {
     const pending = startPasskeyManagementSso({ operation: 'enroll' });
     await settleTurn();
 
-    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(ACCOUNT_SECURITY_WRITE_SCOPE);
+    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(
+      ACCOUNT_SECURITY_WRITE_SCOPE,
+      expect.any(Number)
+    );
     expect(postAuthMock).not.toHaveBeenCalled();
 
     token.resolve('fresh-token');
@@ -529,6 +539,50 @@ describe('concurrent admission and management token acquisition', () => {
         challengeId: 'challenge-1',
       })
     ).rejects.toThrow('token failed');
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send the code request when the auth epoch changes during admission', async () => {
+    const admission = deferred<{ admission: typeof ADMISSION }>();
+    resolveAdmissionMock.mockReturnValue(admission.promise);
+    kiloApiAccessTokenMock.mockResolvedValue('stale-token');
+    const pending = requestManagementCode('user@example.test');
+    await settleTurn();
+    bumpAuthEpoch();
+    admission.resolve({ admission: ADMISSION });
+
+    await expect(pending).resolves.toEqual({ status: 'error', failure: 'session-ended' });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send the authorization when the auth epoch changes during admission', async () => {
+    const admission = deferred<{ admission: typeof ADMISSION }>();
+    resolveAdmissionMock.mockReturnValue(admission.promise);
+    kiloApiAccessTokenMock.mockResolvedValue('stale-token');
+    const pending = authorizePasskeyManagementWithCode({
+      operation: 'rename',
+      email: 'user@example.test',
+      code: '123456',
+      challengeId: 'challenge-1',
+    });
+    await settleTurn();
+    bumpAuthEpoch();
+    admission.resolve({ admission: ADMISSION });
+
+    await expect(pending).resolves.toEqual({ status: 'error', failure: 'session-ended' });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('does not start SSO approval when the auth epoch changes during admission', async () => {
+    const admission = deferred<{ admission: typeof ADMISSION }>();
+    resolveAdmissionMock.mockReturnValue(admission.promise);
+    kiloApiAccessTokenMock.mockResolvedValue('stale-token');
+    const pending = startPasskeyManagementSso({ operation: 'enroll' });
+    await settleTurn();
+    bumpAuthEpoch();
+    admission.resolve({ admission: ADMISSION });
+
+    await expect(pending).resolves.toEqual({ status: 'error', failure: 'session-ended' });
     expect(postAuthMock).not.toHaveBeenCalled();
   });
 });

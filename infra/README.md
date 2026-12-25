@@ -26,7 +26,7 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 
 ## Vercel root (`infra/vercel`)
 
-The root declares five projects with their crons, deployment retention, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
+The root declares five projects with their crons, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
 
 These settings stay outside this public repository, whatever their live value:
 
@@ -38,6 +38,7 @@ These settings stay outside this public repository, whatever their live value:
 |Team default for deployment protection|Access rules are not public; the root ignores the field, so a plan neither changes nor reports it|
 |Protection bypasses|Secrets|
 |Log drains|Endpoints and headers are not public|
+|Deployment retention|Reading this setting fails with the token of the sign-in policy; the cause is not known yet|
 |Blob stores|Vercel offers no read-only Blob permission for the token, and the sign-in used here gets a 403 for store settings|
 |Static IPs|Egress addresses are not public|
 

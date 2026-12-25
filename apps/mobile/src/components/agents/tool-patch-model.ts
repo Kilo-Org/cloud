@@ -77,6 +77,74 @@ export type ToolPatchFile = {
 export type ToolPatchModel = { files: ToolPatchFile[]; truncated: boolean };
 
 /**
+ * Rows (file headers plus diff lines) `ToolPatchPreview` mounts in its first
+ * commit. A patch can retain up to `PATCH_TOTAL_LINE_CAP` rows across 50 files,
+ * and every `DiffLine` mounts native views and highlights its line on mount, so
+ * opening a large preview mounts only a screen-sized front first and appends
+ * the rest in bounded batches (see `ToolPatchPreview`).
+ */
+export const PATCH_FIRST_PAINT_ROWS = 60;
+
+/** Rows appended per bounded batch after the first paint. */
+export const PATCH_MOUNT_BATCH_ROWS = 60;
+
+/** One file section visible at the current mounted-row budget. */
+export type ToolPatchVisibleFile = {
+  file: ToolPatchFile;
+  fileIndex: number;
+  lines: readonly ParsedDiffLine[];
+};
+
+/** Total mount rows: one header per file plus every retained diff line. */
+export function countPatchRows(files: readonly ToolPatchFile[]): number {
+  let total = 0;
+  for (const file of files) {
+    total += 1 + file.lines.length;
+  }
+  return total;
+}
+
+/** The mount count after one more bounded batch, never past `totalRows`. */
+export function nextPatchRowMountCount(mountedRows: number, totalRows: number): number {
+  return Math.min(mountedRows + PATCH_MOUNT_BATCH_ROWS, totalRows);
+}
+
+/**
+ * Slice the model's files to the rows visible at `rowLimit`, preserving file
+ * and line order. A file's header takes one row and up to the remaining rows of
+ * its lines follow; later files are omitted until the budget grows. A file that
+ * fits wholly keeps its original `lines` array so its memoized section (and the
+ * memoized `DiffLine`s below it) keep their identities across batches.
+ */
+export function slicePatchFiles(
+  files: readonly ToolPatchFile[],
+  rowLimit: number
+): ToolPatchVisibleFile[] {
+  let remaining = Math.max(rowLimit, 0);
+  const visible: ToolPatchVisibleFile[] = [];
+  for (let fileIndex = 0; fileIndex < files.length && remaining > 0; fileIndex += 1) {
+    const file = files[fileIndex];
+    if (!file) {
+      break;
+    }
+    remaining -= 1;
+    const lines = file.lines;
+    if (lines.length <= remaining) {
+      visible.push({ file, fileIndex, lines });
+      remaining -= lines.length;
+    } else {
+      visible.push({
+        file,
+        fileIndex,
+        lines: remaining > 0 ? lines.slice(0, remaining) : [],
+      });
+      remaining = 0;
+    }
+  }
+  return visible;
+}
+
+/**
  * Header scan for the transcript row label. Requires the Begin/End envelope
  * (else `[]`), then lists every `*** <Op> File:` path inside the envelope in
  * order; headers outside the envelope are ignored. This is a label authority

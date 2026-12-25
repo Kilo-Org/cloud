@@ -2,8 +2,12 @@ import {
   AUTO_TOP_UP_URL,
   bannerAction,
   boundary,
+  handlerOf,
+  hookCalls,
   manageOnWebLink,
   mount,
+  onlyButton,
+  parentLinkQuery,
   platform,
   queries,
   reads,
@@ -16,7 +20,9 @@ import {
 } from './billing-screen.test-helpers';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { Section } from '@/components/ui/section';
 import { i18n } from '@/i18n';
+import { act } from '@/test/renderer';
 
 beforeEach(() => {
   resetBillingQueries();
@@ -162,6 +168,98 @@ describe('OrganizationBillingScreen organization override', () => {
 
     const placeholder = renderer.root.findByType('OrganizationBoundary' as never);
     expect(placeholder.props.organizationIdOverride).toBe('org-2');
+    unmount();
+  });
+});
+
+describe('OrganizationBillingScreen parent link lookups', () => {
+  function kiloPassSection(renderer: Awaited<ReturnType<typeof mount>>['renderer']) {
+    return renderer.root
+      .findAllByType(Section)
+      .find(node => node.props.label === i18n.t('kiloPass.title'));
+  }
+
+  it('skips the member roster and starts the Kilo Pass summary immediately for a top-level billing organization', async () => {
+    boundary.parentOrganizationId = null;
+
+    const { renderer, unmount } = await mount();
+
+    expect(hookCalls.parentLink).toEqual([
+      { organizationId: 'org-1', listParentLink: null, enabled: false },
+    ]);
+    expect(hookCalls.kiloPass).toContainEqual({ organizationId: 'org-1', enabled: true });
+    expect(kiloPassSection(renderer)).toBeDefined();
+    unmount();
+  });
+
+  it('skips both the member roster and Kilo Pass summary for a child organization', async () => {
+    boundary.parentOrganizationId = 'parent-1';
+
+    const { renderer, unmount } = await mount();
+
+    expect(hookCalls.parentLink[0]?.enabled).toBe(false);
+    expect(hookCalls.kiloPass.every(call => !call.enabled)).toBe(true);
+    expect(kiloPassSection(renderer)).toBeUndefined();
+    unmount();
+  });
+
+  it('skips both reads for a role that cannot manage billing', async () => {
+    boundary.role = 'member';
+    boundary.parentOrganizationId = null;
+
+    const { renderer, unmount } = await mount();
+
+    expect(hookCalls.parentLink[0]?.enabled).toBe(false);
+    expect(hookCalls.kiloPass.every(call => !call.enabled)).toBe(true);
+    expect(renderer.root.findAllByType('PermissionDenied' as never)).toHaveLength(1);
+    unmount();
+  });
+
+  it('uses a cached membership parent link to hide the Kilo Pass section', async () => {
+    boundary.parentOrganizationId = null;
+    parentLinkQuery.hasData = true;
+    parentLinkQuery.dataParentLink = 'parent-1';
+
+    const { renderer, unmount } = await mount();
+
+    expect(hookCalls.parentLink[0]?.enabled).toBe(false);
+    expect(hookCalls.kiloPass.every(call => !call.enabled)).toBe(true);
+    expect(kiloPassSection(renderer)).toBeUndefined();
+    unmount();
+  });
+
+  it('resolves a legacy list entry through the membership fallback', async () => {
+    boundary.parentOrganizationId = undefined;
+    parentLinkQuery.hasData = true;
+    parentLinkQuery.dataParentLink = null;
+
+    const { unmount } = await mount();
+
+    expect(hookCalls.parentLink).toEqual([
+      { organizationId: 'org-1', listParentLink: undefined, enabled: true },
+    ]);
+    expect(hookCalls.kiloPass).toContainEqual({ organizationId: 'org-1', enabled: true });
+    unmount();
+  });
+
+  it('retries the membership fallback when it fails to settle a legacy parent link', async () => {
+    boundary.parentOrganizationId = undefined;
+    parentLinkQuery.isError = true;
+    parentLinkQuery.isFetching = true;
+
+    const { renderer, unmount } = await mount();
+
+    expect(hookCalls.parentLink[0]?.enabled).toBe(true);
+    expect(hookCalls.kiloPass.every(call => !call.enabled)).toBe(true);
+    const retry = onlyButton(renderer);
+    expect(retry.props.loading).toBe(true);
+
+    await act(() => {
+      handlerOf(retry, 'onPress')?.();
+    });
+
+    expect(parentLinkQuery.refetch).toHaveBeenCalledTimes(1);
+    expect(queries.kiloPass.refetch).not.toHaveBeenCalled();
     unmount();
   });
 });

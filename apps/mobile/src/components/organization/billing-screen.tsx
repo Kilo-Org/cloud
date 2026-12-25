@@ -88,7 +88,16 @@ export function OrganizationBillingScreen({
   const subscription = useOrgSeatSubscription(organizationId, hasBillingRole);
   const seats = useOrgSeats(organizationId);
   const autoTopUp = useOrgAutoTopUpConfig(organizationId, hasBillingRole);
-  const { parentLink } = useOrgParentLink(organizationId, org?.parentOrganizationId);
+  const listParentLink = org?.parentOrganizationId;
+  // The list entry already carries the parent link, so only a legacy entry
+  // hydrated before that field existed needs the membership fallback.
+  const needsParentLinkFallback = hasBillingRole && org != null && listParentLink === undefined;
+  const {
+    parentLink: resolvedParentLink,
+    membership,
+    membershipUnavailable,
+  } = useOrgParentLink(organizationId, listParentLink, needsParentLinkFallback);
+  const parentLink = resolvedParentLink !== undefined ? resolvedParentLink : listParentLink;
   const kiloPassSummary = useOrgKiloPassSummary(
     organizationId,
     hasBillingRole && parentLink === null
@@ -156,13 +165,15 @@ export function OrganizationBillingScreen({
   const autoTopUpReadout = autoTopUp.data ? getAutoTopUpReadout(autoTopUp.data) : null;
 
   // A child organization has no Kilo Pass of its own; an unknown parent link
-  // keeps the row, which renders its loading state.
+  // keeps the row, which renders its loading state. A failed legacy fallback
+  // has no membership payload to settle the link, so the row offers its retry.
+  const kiloPassLinkUnavailable = parentLink === undefined && membershipUnavailable;
   const kiloPassRowState =
     parentLink != null
       ? null
       : getOrgKiloPassRowState({
           data: kiloPassSummary.data,
-          isError: kiloPassSummary.isError,
+          isError: kiloPassSummary.isError || kiloPassLinkUnavailable,
         });
 
   const renderSubscriptionState = (): ReactNode => {
@@ -258,9 +269,16 @@ export function OrganizationBillingScreen({
                     variant="outline"
                     size="sm"
                     onPress={() => {
+                      if (kiloPassLinkUnavailable) {
+                        void membership.refetch();
+                        return;
+                      }
                       void kiloPassSummary.refetch();
                     }}
-                    loading={kiloPassSummary.isFetching}
+                    loading={
+                      kiloPassSummary.isFetching ||
+                      (kiloPassLinkUnavailable && membership.isFetching)
+                    }
                   >
                     <Text>{t('common.retry')}</Text>
                   </Button>

@@ -1,0 +1,221 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_OIDC_DEFAULT_TTL_SECONDS,
+  UTS_OIDC_MAX_TTL_SECONDS,
+  UTS_OIDC_MIN_TTL_SECONDS,
+} from '@kilocode/uts-contracts';
+import { ServiceAccountCredentialsPanel } from './ServiceAccountCredentialsPanel';
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+};
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const requireFromHere = createRequire(__filename);
+  let linkedom: LinkedomModule;
+  try {
+    linkedom = requireFromHere('linkedom') as LinkedomModule;
+  } catch {
+    linkedom = requireFromHere(
+      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
+    ) as LinkedomModule;
+  }
+  const { window, document } = linkedom.parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  for (const name of [
+    'window',
+    'document',
+    'navigator',
+    'HTMLElement',
+    'HTMLInputElement',
+    'Node',
+    'Element',
+    'Text',
+    'Event',
+  ]) {
+    previous.set(name, globals[name]);
+    globals[name] = name === 'window' ? window : name === 'document' ? document : window[name];
+  }
+  const container = (document as any).getElementById('root') as HTMLElement;
+  return {
+    container,
+    cleanup: () => {
+      for (const [name, value] of previous) globals[name] = value;
+    },
+  };
+}
+
+let mounted: { container: HTMLElement; root: Root; cleanup: () => void } | undefined;
+const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+
+function reactProps(element: Element): Record<string, any> {
+  const key = Object.keys(element).find(name => name.startsWith('__reactProps$'));
+  if (!key) throw new Error('not a React element');
+  return (element as any)[key];
+}
+
+async function flush() {
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+}
+
+function mount() {
+  const dom = installDom();
+  let root!: Root;
+  act(() => {
+    root = createRoot(dom.container);
+    root.render(
+      createElement(ServiceAccountCredentialsPanel, {
+        organizationId: 'org_123',
+        botUserId: 'bot_123',
+        sessionRef: 'session_123',
+      })
+    );
+  });
+  mounted = { ...dom, root };
+}
+
+function button(text: string): HTMLButtonElement | undefined {
+  return Array.from(mounted!.container.querySelectorAll('button')).find(
+    candidate => candidate.textContent?.trim() === text
+  );
+}
+
+function input(idPrefix: string): HTMLInputElement {
+  const element = mounted!.container.querySelector(`input[id^="${idPrefix}"]`);
+  if (!element) throw new Error(`missing input ${idPrefix}`);
+  return element as HTMLInputElement;
+}
+
+function setInputValue(element: HTMLInputElement, value: string) {
+  act(() => {
+    reactProps(element).onChange({ target: { value } });
+  });
+}
+
+function submitForm() {
+  const form = mounted!.container.querySelector('form')!;
+  act(() => {
+    reactProps(form).onSubmit({ preventDefault: () => {} });
+  });
+}
+
+function requests(method: string): { url: string; body?: Record<string, unknown> }[] {
+  return mockFetch.mock.calls
+    .filter(([, init]) => ((init as { method?: string } | undefined)?.method ?? 'GET') === method)
+    .map(([url, init]) => ({
+      url: String(url),
+      body: (init as { body?: string } | undefined)?.body
+        ? JSON.parse((init as { body: string }).body)
+        : undefined,
+    }));
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockFetch.mockImplementation(async (_url, init) => {
+    const method = (init as { method?: string } | undefined)?.method ?? 'GET';
+    if (method === 'GET') {
+      const url = String(_url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => (url.includes('/oidc-policies') ? { policies: [] } : { keys: [] }),
+      };
+    }
+    if (String(_url).includes('/oidc-policies')) {
+      return { ok: true, status: 201, json: async () => ({ policy: { id: 'policy_1' } }) };
+    }
+    return { ok: true, status: 201, json: async () => ({ token: 'kilo_bot_secret' }) };
+  });
+  (globalThis as { fetch: unknown }).fetch = mockFetch;
+});
+
+afterEach(async () => {
+  if (mounted) {
+    await act(async () => {
+      mounted!.root.unmount();
+    });
+    mounted.cleanup();
+    mounted = undefined;
+  }
+});
+
+describe('ServiceAccountCredentialsPanel', () => {
+  it('uses canonical credential lifetime defaults and scope when minting a key', async () => {
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+
+    const daysInput = input('sa-key-days-');
+    expect(daysInput.value).toBe(String(UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS));
+    expect(daysInput.getAttribute('min')).toBe('1');
+    expect(daysInput.getAttribute('max')).toBe(String(UTS_CREDENTIAL_MAX_LIFETIME_DAYS));
+
+    setInputValue(input('sa-key-name-'), 'prod-worker');
+    submitForm();
+    await flush();
+
+    const posted = requests('POST').filter(request => request.url.includes('/bot-keys'));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toMatchObject({
+      name: 'prod-worker',
+      expires_in_days: UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    });
+  });
+
+  it('uses canonical OIDC TTL bounds and accepts policies up to the shared maximum', async () => {
+    mount();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    const ttlInput = input('sa-oidc-ttl-');
+    expect(ttlInput.value).toBe(String(UTS_OIDC_DEFAULT_TTL_SECONDS));
+    expect(ttlInput.getAttribute('min')).toBe(String(UTS_OIDC_MIN_TTL_SECONDS));
+    expect(ttlInput.getAttribute('max')).toBe(String(UTS_OIDC_MAX_TTL_SECONDS));
+    expect(mounted!.container.textContent).toContain(
+      `Max Token TTL (${UTS_OIDC_MIN_TTL_SECONDS}–${UTS_OIDC_MAX_TTL_SECONDS}s)`
+    );
+
+    setInputValue(input('sa-oidc-name-'), 'prod-deploy-ci');
+    setInputValue(input('sa-oidc-sub-'), 'repo:acme/app:ref:refs/heads/main');
+    setInputValue(ttlInput, String(UTS_OIDC_MAX_TTL_SECONDS));
+    submitForm();
+    await flush();
+
+    const posted = requests('POST').filter(request => request.url.includes('/oidc-policies'));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toMatchObject({ max_ttl_seconds: UTS_OIDC_MAX_TTL_SECONDS });
+    expect(mounted!.container.textContent).not.toContain('Max TTL must be between');
+  });
+
+  it('rejects OIDC TTL values above the shared maximum with shared bounds text', async () => {
+    mount();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    setInputValue(input('sa-oidc-name-'), 'prod-deploy-ci');
+    setInputValue(input('sa-oidc-sub-'), 'repo:acme/app:ref:refs/heads/main');
+    setInputValue(input('sa-oidc-ttl-'), String(UTS_OIDC_MAX_TTL_SECONDS + 1));
+    submitForm();
+    await flush();
+
+    expect(requests('POST').filter(request => request.url.includes('/oidc-policies'))).toHaveLength(
+      0
+    );
+    expect(mounted!.container.textContent).toContain(
+      `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_MAX_TTL_SECONDS} seconds.`
+    );
+  });
+});

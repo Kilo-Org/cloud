@@ -1659,6 +1659,30 @@ describe('condenseTranscriptToolRuns caching', () => {
     expect(observed.values).toEqual(observed.entries.map(([, key]) => key));
     expect(observed.forEachEntries).toEqual(observed.entries);
     expect(observed.keys).toContain('pt1');
+
+    const topEntriesSpy = vi.spyOn(topOverlay, 'entries');
+    const topIteratorSpy = vi.spyOn(topOverlay, Symbol.iterator);
+    const topForEachEntries: [string, string][] = [];
+    let topEntriesCalls = 0;
+    let topIteratorCalls = 0;
+    try {
+      // oxlint-disable-next-line unicorn/no-array-for-each -- exercising ReadonlyMap.forEach, not an array
+      topOverlay.forEach((value, key) => {
+        topForEachEntries.push([key, value]);
+      });
+      topEntriesCalls = topEntriesSpy.mock.calls.length;
+      topIteratorCalls = topIteratorSpy.mock.calls.length;
+    } finally {
+      topIteratorSpy.mockRestore();
+      topEntriesSpy.mockRestore();
+    }
+    expect(topEntriesCalls).toBe(0);
+    expect(topIteratorCalls).toBe(0);
+    expect(topForEachEntries).toEqual(observed.entries);
+
+    const partiallyConsumed = topOverlay.entries();
+    partiallyConsumed.next();
+    expect([...topOverlay.entries()]).toEqual(observed.entries);
   });
 
   it('flattens a deep overlay from its internal entries without public iteration', () => {
@@ -1705,16 +1729,19 @@ describe('condenseTranscriptToolRuns caching', () => {
       const entriesSpy = vi.spyOn(deepOverlay, 'entries');
       const keysSpy = vi.spyOn(deepOverlay, 'keys');
       const valuesSpy = vi.spyOn(deepOverlay, 'values');
+      const deleteSpy = vi.spyOn(Map.prototype, 'delete');
       try {
         const flatKeys = collectTranscriptItemKeysByPart(flattenedSource);
         return {
           flatKeys,
+          deletedKeys: deleteSpy.mock.calls.map(([key]) => key),
           publicIteratorCalls: publicIteratorSpy.mock.calls.length,
           entriesCalls: entriesSpy.mock.calls.length,
           keysCalls: keysSpy.mock.calls.length,
           valuesCalls: valuesSpy.mock.calls.length,
         };
       } finally {
+        deleteSpy.mockRestore();
         valuesSpy.mockRestore();
         keysSpy.mockRestore();
         entriesSpy.mockRestore();
@@ -1726,6 +1753,7 @@ describe('condenseTranscriptToolRuns caching', () => {
     expect(observed.entriesCalls).toBe(0);
     expect(observed.keysCalls).toBe(0);
     expect(observed.valuesCalls).toBe(0);
+    expect(observed.deletedKeys).toEqual(['msg_tail:text']);
     expect(observed.flatKeys).toBeInstanceOf(Map);
     expect(observed.flatKeys.size).toBe(8);
     expect(observed.flatKeys.get('msg_tail_flat:text')).toBe('msg_tail_flat');

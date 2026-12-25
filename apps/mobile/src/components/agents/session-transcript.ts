@@ -340,7 +340,7 @@ class PartKeysOverlayMap implements ReadonlyMap<string, string> {
     callbackfn: (value: string, key: string, map: ReadonlyMap<string, string>) => void,
     thisArg?: unknown
   ): void {
-    for (const [key, value] of this) {
+    for (const [key, value] of this.iterEntries()) {
       callbackfn.call(thisArg, value, key, this);
     }
   }
@@ -355,52 +355,58 @@ class PartKeysOverlayMap implements ReadonlyMap<string, string> {
       }
     }
     for (const [key, value] of this.overrides) {
-      target.delete(key);
-      if (value !== undefined) {
+      if (value === undefined) {
+        target.delete(key);
+      } else {
         target.set(key, value);
       }
     }
   }
 
-  private *iterBaseEntries(): Generator<[string, string], void, unknown> {
+  private *iterBaseEntries(): Generator<[string, string]> {
     yield* this.base instanceof PartKeysOverlayMap ? this.base.iterEntries() : this.base;
   }
 
-  private *iterEntries(): Generator<[string, string], void, unknown> {
+  private *iterEntries(): Generator<[string, string]> {
     for (const [key, value] of this.iterBaseEntries()) {
       if (!this.overrides.has(key)) {
         yield [key, value];
+      } else {
+        const overridden = this.overrides.get(key);
+        if (overridden !== undefined) {
+          yield [key, overridden];
+        }
       }
     }
     for (const [key, value] of this.overrides) {
-      if (value !== undefined) {
+      if (value !== undefined && !this.base.has(key)) {
         yield [key, value];
       }
     }
   }
 
-  private *iterKeys(): Generator<string, void, unknown> {
+  private *iterKeys(): Generator<string> {
     for (const [key] of this.iterEntries()) {
       yield key;
     }
   }
 
-  private *iterValues(): Generator<string, void, unknown> {
+  private *iterValues(): Generator<string> {
     for (const [, value] of this.iterEntries()) {
       yield value;
     }
   }
 
   entries(): MapIterator<[string, string]> {
-    return this.iterEntries() as MapIterator<[string, string]>;
+    return this.iterEntries();
   }
 
   keys(): MapIterator<string> {
-    return this.iterKeys() as MapIterator<string>;
+    return this.iterKeys();
   }
 
   values(): MapIterator<string> {
-    return this.iterValues() as MapIterator<string>;
+    return this.iterValues();
   }
 
   [Symbol.iterator](): MapIterator<[string, string]> {

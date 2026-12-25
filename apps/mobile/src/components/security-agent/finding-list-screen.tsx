@@ -119,17 +119,17 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
     () => items.some(item => isSecurityFindingAnalyzable(item)),
     [items]
   );
-  const { state: capacityState, retry: retryCapacity } = useFindingListCapacity({
-    scope,
-    hasAnalyzableRow,
-    findings,
-    filters: query,
-  });
+  const {
+    state: capacityState,
+    retry: retryCapacity,
+    refetchFirstPage: refetchFindingsFirstPage,
+  } = useFindingListCapacity({ scope, findings, filters: query });
   // An org scope stores its findings under the `organizations.securityAgent`
   // tRPC prefix, so the personal prefix alone matches nothing and the screen
-  // never refreshes on focus.
+  // never refreshes on focus. Reconcile only page one of this active filter key.
   useRouteForegroundRefresh(
-    isPersonalSecurityScope(scope) ? [[['securityAgent']]] : [[['organizations', 'securityAgent']]]
+    isPersonalSecurityScope(scope) ? [[['securityAgent']]] : [[['organizations', 'securityAgent']]],
+    { onRefresh: refetchFindingsFirstPage }
   );
 
   // Only a delivered page may claim there are no open findings: a read that is

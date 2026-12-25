@@ -58,25 +58,15 @@ const repositories = vi.hoisted(() => ({
   error: null as unknown,
   refetch: vi.fn(),
 }));
-const capacity = vi.hoisted(() => ({
-  state: 'available' as 'loading' | 'error' | 'available' | 'full',
-  runningCount: undefined as number | undefined,
-  concurrencyLimit: undefined as number | undefined,
-  isError: false,
-  dataUpdatedAt: 0,
-  errorUpdatedAt: 0,
-  refetch: vi.fn(),
-}));
 const analysisStart = vi.hoisted(() => ({
   mutateAsync: vi.fn(),
   isPending: false,
 }));
 const useStartSecurityAnalysis = vi.hoisted(() => vi.fn((_scope: string) => analysisStart));
 
-/** Records the `(scope, enabled, referenceUpdatedAt)` each mount hands the capacity read. */
-const useSecurityAnalysisCapacity = vi.hoisted(() =>
-  vi.fn((_scope: string, _enabled?: boolean, _referenceUpdatedAt?: number) => capacity)
-);
+/** Records whether the list ever mounts the separate capacity probe. */
+const useSecurityAnalysisCapacity = vi.hoisted(() => vi.fn());
+const useRouteForegroundRefresh = vi.hoisted(() => vi.fn());
 
 /** A tRPC client rejection, as `readTrpcErrorField` reads it. */
 function trpcError(code: string): Error {
@@ -156,8 +146,7 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-security-agent', () => ({
   useSecurityAgentConfig: () => ({ data: { repositorySelectionMode: 'all' } }),
   useSecurityAgentRepositories: () => repositories,
-  useSecurityAnalysisCapacity: (scope: string, enabled?: boolean, referenceUpdatedAt?: number) =>
-    useSecurityAnalysisCapacity(scope, enabled, referenceUpdatedAt),
+  useSecurityAnalysisCapacity,
 }));
 vi.mock('@/lib/hooks/use-security-findings', () => ({
   useSecurityFindings: (...args: unknown[]) => {
@@ -170,7 +159,7 @@ vi.mock('@/lib/hooks/use-security-findings', () => ({
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => (connectivity.known ? 'online' : 'unknown'),
 }));
-vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh: vi.fn() }));
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({}) }));
 vi.mock('@/lib/utils', () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(' ') }));
 
@@ -178,9 +167,12 @@ type Mounted = Awaited<ReturnType<typeof renderWithProviders>>;
 type Root = Mounted['renderer']['root'];
 
 let mounted: Mounted | undefined = undefined;
-async function mount(routeParams: ComponentProps<typeof FindingListScreen>['routeParams'] = {}) {
+async function mount(
+  routeParams: ComponentProps<typeof FindingListScreen>['routeParams'] = {},
+  scope = 'personal'
+) {
   mounted = await renderWithProviders(
-    <FindingListScreen scope="personal" routeParams={routeParams} />
+    <FindingListScreen scope={scope} routeParams={routeParams} />
   );
   return mounted.renderer.root;
 }
@@ -227,13 +219,6 @@ beforeEach(() => {
   repositories.error = null;
   repositories.refetch.mockResolvedValue({});
   connectivity.known = true;
-  capacity.state = 'available';
-  capacity.runningCount = undefined;
-  capacity.concurrencyLimit = undefined;
-  capacity.isError = false;
-  capacity.dataUpdatedAt = 0;
-  capacity.errorUpdatedAt = 0;
-  capacity.refetch.mockReset();
   analysisStart.mutateAsync.mockReset();
   analysisStart.mutateAsync.mockResolvedValue(undefined);
 });
@@ -377,8 +362,30 @@ describe('Security Agent list surfaces', () => {
     expect(findings.refetch).toHaveBeenCalledTimes(1);
     expect(repositories.refetch).toHaveBeenCalledTimes(1);
     expect(findings.refetchFirstPage).not.toHaveBeenCalled();
-    expect(capacity.refetch).not.toHaveBeenCalled();
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 100);
+    expect(useSecurityAnalysisCapacity).not.toHaveBeenCalled();
+  });
+
+  it('reconciles only page one of the active filter key on personal foreground refresh', async () => {
+    await mount({ severity: 'high' });
+    const options = useRouteForegroundRefresh.mock.lastCall?.[1] as { onRefresh: () => void };
+    expect(useRouteForegroundRefresh).toHaveBeenLastCalledWith([[['securityAgent']]], {
+      onRefresh: findings.refetchFirstPage,
+    });
+    options.onRefresh();
+    expect(findings.refetchFirstPage).toHaveBeenCalledOnce();
+    expect(findings.refetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the organization render-recovery scope with targeted foreground refresh', async () => {
+    await mount({}, 'org-1');
+    const options = useRouteForegroundRefresh.mock.lastCall?.[1] as { onRefresh: () => void };
+    expect(useRouteForegroundRefresh).toHaveBeenLastCalledWith(
+      [[['organizations', 'securityAgent']]],
+      { onRefresh: findings.refetchFirstPage }
+    );
+    options.onRefresh();
+    expect(findings.refetchFirstPage).toHaveBeenCalledOnce();
+    expect(findings.refetch).not.toHaveBeenCalled();
   });
 
   it('shows the skeleton for a first read in flight', async () => {
@@ -483,7 +490,7 @@ describe('Security Agent list surfaces', () => {
     return mounted.renderer.root;
   }
 
-  it('derives analysis capacity from findings pages and enables the probe only while full', async () => {
+  it('derives analysis capacity from findings pages without mounting a probe', async () => {
     findings.data = {
       pages: [
         {
@@ -495,42 +502,11 @@ describe('Security Agent list surfaces', () => {
     };
     const root = await mount();
 
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 100);
+    expect(useSecurityAnalysisCapacity).not.toHaveBeenCalled();
     expect(rowElement(root, 0).props.capacityState).toBe('full');
     expect(rowElement(root, 1).props.capacityState).toBe('full');
     const header = await mountHeaderFrom(root);
     expect(capacityCopy(header, 'capacityFull')).toHaveLength(1);
-  });
-
-  it('adopts a freed capacity slot from the probe polled while the page was full', async () => {
-    findings.data = {
-      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
-    };
-    capacity.state = 'available';
-    capacity.runningCount = 1;
-    capacity.concurrencyLimit = 3;
-    capacity.dataUpdatedAt = 200;
-    const root = await mount();
-
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 100);
-    expect(rowElement(root, 0).props.capacityState).toBe('available');
-    const header = await mountHeaderFrom(root);
-    expect(capacityCopy(header, 'capacityFull')).toHaveLength(0);
-  });
-
-  it('does not let a stale probe answer override a newer delivered page', async () => {
-    findings.data = {
-      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
-    };
-    findings.dataUpdatedAt = 300;
-    capacity.state = 'available';
-    capacity.runningCount = 1;
-    capacity.concurrencyLimit = 3;
-    capacity.dataUpdatedAt = 200;
-    const root = await mount();
-
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 300);
-    expect(rowElement(root, 0).props.capacityState).toBe('full');
   });
 
   it('renders a capacity error from a failed findings read and retries page one only', async () => {
@@ -542,28 +518,11 @@ describe('Security Agent list surfaces', () => {
     const root = await mount();
 
     expect(rowElement(root, 0).props.capacityState).toBe('error');
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', false, 100);
+    expect(useSecurityAnalysisCapacity).not.toHaveBeenCalled();
     const header = await mountHeaderFrom(root);
     expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(1);
     act(header.findByType(AnalysisCapacityNotice).props.onRetry as () => void);
     expect(findings.refetchFirstPage).toHaveBeenCalledOnce();
-    expect(findings.refetch).not.toHaveBeenCalled();
-  });
-
-  it('retries only the capacity probe when the probe failed', async () => {
-    findings.data = {
-      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
-    };
-    capacity.state = 'error';
-    capacity.isError = true;
-    capacity.errorUpdatedAt = 200;
-    const root = await mount();
-
-    expect(rowElement(root, 0).props.capacityState).toBe('error');
-    const header = await mountHeaderFrom(root);
-    act(header.findByType(AnalysisCapacityNotice).props.onRetry as () => void);
-    expect(capacity.refetch).toHaveBeenCalledOnce();
-    expect(findings.refetchFirstPage).not.toHaveBeenCalled();
     expect(findings.refetch).not.toHaveBeenCalled();
   });
 
@@ -605,7 +564,7 @@ describe('Security Agent list surfaces', () => {
     };
     const root = await mount();
 
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', false, 100);
+    expect(useSecurityAnalysisCapacity).not.toHaveBeenCalled();
     expect(rowElement(root, 0).props.capacityState).toBe('available');
     expect(rowElement(root, 1).props.capacityState).toBe('available');
     const header = await mountHeaderFrom(root);
@@ -619,7 +578,7 @@ describe('Security Agent list surfaces', () => {
     const root = await mount();
 
     expect(root.findByType(FlashList).props.data).toHaveLength(1);
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', false, 100);
+    expect(useSecurityAnalysisCapacity).not.toHaveBeenCalled();
     const header = await mountHeaderFrom(root);
     expect(capacityCopy(header, 'capacityFull')).toHaveLength(0);
     expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(0);

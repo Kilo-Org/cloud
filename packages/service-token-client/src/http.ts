@@ -21,6 +21,7 @@ import {
   type MintHooks,
 } from './client';
 import type { HeldServiceTokens } from './types';
+import { DEFAULT_SETTINGS as SHARED_TOKEN_DEFAULT_SETTINGS } from './vercel/shared-token';
 
 /** One mint request: STS's signer deadline plus transit. */
 const REQUEST_TIMEOUT_MS = TOKEN_SIGNER_DEADLINE_MS + 5_000;
@@ -30,7 +31,8 @@ const REQUEST_TIMEOUT_MS = TOKEN_SIGNER_DEADLINE_MS + 5_000;
  * with a fresh identity token after a refusal included, end within it: a caller that waits this
  * long always gets the attempt's own answer.
  */
-export const HTTP_ATTEMPT_TIMEOUT_MS = 20_000 + REQUEST_TIMEOUT_MS;
+export const HTTP_ATTEMPT_TIMEOUT_MS =
+  SHARED_TOKEN_DEFAULT_SETTINGS.deadlineMs + REQUEST_TIMEOUT_MS;
 /** The tries end this long before the client's timeout, which starts at the read, not the call. */
 const ATTEMPT_DEADLINE_MARGIN_MS = 500;
 /**

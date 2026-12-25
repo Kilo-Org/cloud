@@ -562,6 +562,21 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
     }
   });
 
+  it('derives refusedTtlSeconds from DENIED_RECHECK_MS', async () => {
+    vi.resetModules();
+    vi.doMock('../src/client', async importOriginal => {
+      const actual = await importOriginal<Record<string, unknown>>();
+      return { ...actual, DENIED_RECHECK_MS: 7_500 };
+    });
+    try {
+      const sharedToken = await import('../src/vercel/shared-token');
+      expect(sharedToken.DEFAULT_SETTINGS.refusedTtlSeconds).toBe(8);
+    } finally {
+      vi.doUnmock('../src/client');
+      vi.resetModules();
+    }
+  });
+
   it('a deployment STS refuses outright exchanges at most once per DENIED_RECHECK_MS across its instances', async () => {
     expect(DEFAULT_SETTINGS.refusedTtlSeconds * 1000).toBe(DENIED_RECHECK_MS);
     const realSetImmediate = globalThis.setImmediate;

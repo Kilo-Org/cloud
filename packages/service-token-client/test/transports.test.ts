@@ -818,6 +818,24 @@ describe('failure codes', () => {
 });
 
 describe('token-signer deadline contract', () => {
+  it('derives HTTP_ATTEMPT_TIMEOUT_MS from the shared Vercel deadline', async () => {
+    vi.resetModules();
+    vi.doMock('../src/vercel/shared-token', async importOriginal => {
+      const actual = await importOriginal<{ DEFAULT_SETTINGS: Record<string, unknown> }>();
+      return { ...actual, DEFAULT_SETTINGS: { ...actual.DEFAULT_SETTINGS, deadlineMs: 13_000 } };
+    });
+    try {
+      const contracts = await vi.importActual<typeof StsContracts>('@kilocode/sts-contracts');
+      const http = await import('../src/http');
+      expect(http.HTTP_ATTEMPT_TIMEOUT_MS).toBe(
+        13_000 + contracts.TOKEN_SIGNER_DEADLINE_MS + 5_000
+      );
+    } finally {
+      vi.doUnmock('../src/vercel/shared-token');
+      vi.resetModules();
+    }
+  });
+
   it('derives HTTP and Worker timeouts and the mint reserve from TOKEN_SIGNER_DEADLINE_MS', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/sts-contracts', async importOriginal => {

@@ -126,7 +126,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // The picker no longer lives here: only a settled read can name an account
   // and carry a role, so this local feeds the balance lookup alone.
   const orgs = orgList.status === 'ready' ? orgList.orgs : undefined;
-  const { organizationId, error, isSaving, retry } = useOrganization();
+  const { organizationId, error, isLoaded, isSaving, retry } = useOrganization();
   const selectedOrgId = organizationId ?? undefined;
 
   const { hideBalance, hasLoaded: hideBalanceLoaded, setHideBalance } = useHideBalancePreference();
@@ -164,7 +164,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
     refetch: refetchBalance,
   } = useQuery({
     ...balanceOptions,
-    enabled: enabled && hasUserId,
+    enabled: enabled && hasUserId && isLoaded,
     placeholderData: keepPreviousData,
     // A paused read left the balance skeleton with no exit.
     ...SETTLE_WHILE_OFFLINE,
@@ -172,7 +172,7 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
 
   const { data: personalCreditData, isError: personalCreditsError } = useQuery({
     ...personalCreditOptions,
-    enabled: enabled && hasUserId && !selectedOrgId,
+    enabled: enabled && hasUserId && isLoaded && !selectedOrgId,
     ...SETTLE_WHILE_OFFLINE,
   });
 
@@ -182,14 +182,16 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
     isPlaceholderData: orgCreditsPlaceholder,
   } = useQuery({
     ...orgCreditOptions,
-    enabled: enabled && hasUserId && Boolean(selectedOrgId),
+    enabled: enabled && hasUserId && isLoaded && Boolean(selectedOrgId),
     placeholderData: keepPreviousData,
     ...SETTLE_WHILE_OFFLINE,
   });
 
   // A failed getMe (no userId) can never render a trusted balance, so it shares
   // the balance error surface. Retry re-resolves the owner and re-fetches.
-  const balanceReadFailed = balanceQueryError || userIdError;
+  // A balance failure belongs to the resolved selection; until the organization
+  // selection settles, only an identity failure can end the loading state.
+  const balanceReadFailed = (isLoaded && balanceQueryError) || userIdError;
 
   // The credit reads are gated on `hasUserId`, so with a failed identity read
   // they can never answer. A money role's amount still paints — it comes from
@@ -224,14 +226,14 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // owns the failure surface, because without it the card cannot know which
   // balance the context is entitled to.
   const orgListLoading = selectedOrgId != null && orgList.status === 'loading';
-  const orgListError = selectedOrgId != null && orgList.status === 'error';
+  const orgListError = selectedOrgId != null && isLoaded && orgList.status === 'error';
   // The list's own error, so the failure kind below names the list's cause too:
   // a refused or terminal list read is not a transient failure, and offering
   // Retry for one could never succeed. Only an organization context reads its
   // balance from the list, so a Personal context never lets the membership
   // read's error rewrite the personal balance failure's kind.
   const orgListFailure =
-    selectedOrgId != null && orgList.status === 'error' ? orgList.error : undefined;
+    selectedOrgId != null && isLoaded && orgList.status === 'error' ? orgList.error : undefined;
 
   const balanceFailed =
     orgListError || (!orgListLoading && !paintsOrgListBalance && balanceReadFailed);
@@ -255,9 +257,9 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   const balanceRetryable = readFailureKindIsRetryable(balanceFailureKind);
 
   const creditData = selectedOrgId ? orgCreditData : personalCreditData;
-  const creditsFailed = selectedOrgId ? orgCreditsError : personalCreditsError;
+  const creditsFailed = isLoaded && (selectedOrgId ? orgCreditsError : personalCreditsError);
   const creditsPending =
-    creditData === undefined || (Boolean(selectedOrgId) && orgCreditsPlaceholder);
+    !isLoaded || creditData === undefined || (Boolean(selectedOrgId) && orgCreditsPlaceholder);
 
   // Microdollars for a money role's organization, dollars from the member read
   // everywhere else.
@@ -295,7 +297,8 @@ export function CreditsCard({ enabled, orgList }: Readonly<CreditsCardProps>) {
   // preference to load.
   const showBalanceSkeleton =
     !balanceFailed &&
-    (orgListLoading ||
+    (!isLoaded ||
+      orgListLoading ||
       (!paintsOrgListBalance && (balanceLoading || balancePending || balancePlaceholder)) ||
       !hideBalanceLoaded);
 

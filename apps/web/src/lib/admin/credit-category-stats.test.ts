@@ -1,4 +1,5 @@
 import {
+  CREDIT_CATEGORY_STATS_CACHE_TTL_MS,
   getCachedCreditCategoryStats,
   invalidateCreditCategoryStatsCache,
   type CreditCategoryAggregateStats,
@@ -102,6 +103,40 @@ describe('credit category stats cache', () => {
     ]);
     expect(allLoader).toHaveBeenCalledTimes(2);
     expect(literalAllLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves cached stats before TTL expiry and reloads at the exact boundary', async () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    try {
+      const loader = jest
+        .fn()
+        .mockResolvedValueOnce([PAID_CATEGORY])
+        .mockResolvedValueOnce([OTHER_CATEGORY])
+        .mockResolvedValueOnce([PAID_CATEGORY]);
+
+      await expect(getCachedCreditCategoryStats('paid', loader)).resolves.toEqual([PAID_CATEGORY]);
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      now += CREDIT_CATEGORY_STATS_CACHE_TTL_MS - 1;
+      await expect(getCachedCreditCategoryStats('paid', loader)).resolves.toEqual([PAID_CATEGORY]);
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      now += 1;
+      await expect(getCachedCreditCategoryStats('paid', loader)).resolves.toEqual([OTHER_CATEGORY]);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      now += CREDIT_CATEGORY_STATS_CACHE_TTL_MS - 1;
+      await expect(getCachedCreditCategoryStats('paid', loader)).resolves.toEqual([OTHER_CATEGORY]);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      now += 1;
+      await expect(getCachedCreditCategoryStats('paid', loader)).resolves.toEqual([PAID_CATEGORY]);
+      expect(loader).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('does not cache in-flight loads started before keyed invalidation', async () => {

@@ -51,8 +51,6 @@ export {
   favoriteKeysForOption,
   favoriteToggleAction,
   isFavoriteOption,
-  type FavoriteModelOption,
-  type FavoriteToggleAction,
 } from '@kilocode/app-shared/model-variants';
 
 // Precomputes everything that depends only on the catalog and active locale:

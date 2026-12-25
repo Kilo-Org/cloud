@@ -595,7 +595,7 @@ export const INFRA_PLAN_POLICIES = [
     repositoryId: '1145038391',
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
-    events: ['workflow_dispatch'],
+    events: ['schedule', 'workflow_dispatch'],
     secrets: [],
     ttlSeconds: 900,
     maxActive: 1,

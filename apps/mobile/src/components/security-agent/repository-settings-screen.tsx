@@ -5,7 +5,15 @@ import {
 } from '@kilocode/app-shared/security-agent';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { ExternalLink, FolderGit2 } from '@/components/ui/icons';
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 import { useStyleSideInsets } from '@/lib/screen-insets';
@@ -60,6 +68,146 @@ type RepositoryRow = NonNullable<ReturnType<typeof useSecurityAgentRepositories>
 // the rows and the header, whose row primitives draw their own `px-4`.
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
+type RepositorySelectionListener = () => void;
+
+type RepositorySelectionStore = {
+  getSnapshot: () => number[];
+  subscribe: (listener: RepositorySelectionListener) => () => void;
+  subscribeToId: (id: number, listener: RepositorySelectionListener) => () => void;
+  isSelected: (id: number) => boolean;
+  toggle: (id: number) => void;
+  replace: (ids: readonly number[]) => void;
+};
+
+// Selection lives in one screen-scoped store so each row can subscribe to its
+// own id and bail out of re-renders for every other toggle. The screen itself
+// subscribes for the save values, validation footer, and dirty state.
+function createRepositorySelectionStore(): RepositorySelectionStore {
+  let selectedIds: number[] = [];
+  let selectedSet = new Set<number>();
+  const listeners = new Set<RepositorySelectionListener>();
+  const idListeners = new Map<number, Set<RepositorySelectionListener>>();
+
+  const commit = (next: number[]) => {
+    if (
+      next.length === selectedIds.length &&
+      next.every((id, index) => id === selectedIds[index])
+    ) {
+      return;
+    }
+    const nextSet = new Set(next);
+    const changedIds: number[] = [];
+    for (const id of selectedSet) {
+      if (!nextSet.has(id)) {
+        changedIds.push(id);
+      }
+    }
+    for (const id of nextSet) {
+      if (!selectedSet.has(id)) {
+        changedIds.push(id);
+      }
+    }
+    selectedIds = next;
+    selectedSet = nextSet;
+    for (const id of changedIds) {
+      const listenersForId = idListeners.get(id);
+      if (listenersForId) {
+        for (const listener of listenersForId) {
+          listener();
+        }
+      }
+    }
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  return {
+    getSnapshot: () => selectedIds,
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    subscribeToId: (id, listener) => {
+      let listenersForId = idListeners.get(id);
+      if (!listenersForId) {
+        listenersForId = new Set();
+        idListeners.set(id, listenersForId);
+      }
+      listenersForId.add(listener);
+      return () => {
+        const current = idListeners.get(id);
+        if (!current) {
+          return;
+        }
+        current.delete(listener);
+        if (current.size === 0) {
+          idListeners.delete(id);
+        }
+      };
+    },
+    isSelected: id => selectedSet.has(id),
+    toggle: id => {
+      commit(
+        selectedSet.has(id) ? selectedIds.filter(existing => existing !== id) : [...selectedIds, id]
+      );
+    },
+    replace: ids => {
+      commit([...ids]);
+    },
+  };
+}
+
+type RepositoryPickerCellProps = Readonly<{
+  repo: RepositoryRow;
+  index: number;
+  repositoryCount: number;
+  selectionStore: RepositorySelectionStore;
+  disabled: boolean;
+}>;
+
+const RepositoryPickerCell = memo(function RepositoryPickerCell({
+  repo,
+  index,
+  repositoryCount,
+  selectionStore,
+  disabled,
+}: RepositoryPickerCellProps) {
+  const subscribe = useCallback(
+    (listener: RepositorySelectionListener) => selectionStore.subscribeToId(repo.id, listener),
+    [selectionStore, repo.id]
+  );
+  const getSelected = useCallback(
+    () => selectionStore.isSelected(repo.id),
+    [selectionStore, repo.id]
+  );
+  const selected = useSyncExternalStore(subscribe, getSelected, getSelected);
+  const toggle = useCallback(() => {
+    selectionStore.toggle(repo.id);
+  }, [selectionStore, repo.id]);
+
+  return (
+    // The picker is one grouped card inside the full-bleed list, so each
+    // virtualized cell draws its own rounded end, surface and separator and
+    // the page gutter lives here rather than on the list.
+    <RowGroupItem
+      position={rowGroupPosition({
+        first: index === 0,
+        last: index === repositoryCount - 1,
+      })}
+      className="mx-4"
+    >
+      <RepoToggleRow repo={repo} selected={selected} disabled={disabled} onPress={toggle} />
+    </RowGroupItem>
+  );
+});
+
+const EMPTY_REPOSITORIES: readonly RepositoryRow[] = [];
+const keyExtractor = (repo: RepositoryRow) => String(repo.id);
+const getItemType = () => 'repo';
+
 function RepositorySettingsSkeleton() {
   const { t } = useTranslation();
   return (
@@ -107,7 +255,12 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   const capabilityPaused = isReadPausedBeforeData({ ...capability, connectivity });
 
   const [mode, setMode] = useState<RepositorySelectionMode>('all');
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [selectionStore] = useState(createRepositorySelectionStore);
+  const selectedIds = useSyncExternalStore(
+    selectionStore.subscribe,
+    selectionStore.getSnapshot,
+    selectionStore.getSnapshot
+  );
   // The saved baseline the draft is compared against. State rather than a ref:
   // a successful save must re-render, so `dirty` (and the back guard that
   // reads it) reflects the saved values by the time the header action leaves.
@@ -122,8 +275,8 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
     }
     setBaseline(config.data);
     setMode(config.data.repositorySelectionMode);
-    setSelectedIds(config.data.selectedRepositoryIds);
-  }, [baseline, config.data]);
+    selectionStore.replace(config.data.selectedRepositoryIds);
+  }, [baseline, config.data, selectionStore]);
 
   // The repositories screen stays reachable while the agent is disabled so a
   // user with integration repos but no effective selection can pick repos and
@@ -152,16 +305,6 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
     },
   });
 
-  // Selection is a Set for O(1) row lookups: the row renderer would otherwise
-  // scan `selectedIds` once per repository per render (O(repos × selected)).
-  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-
-  const toggleRepo = useCallback((id: number) => {
-    setSelectedIds(current =>
-      current.includes(id) ? current.filter(existing => existing !== id) : [...current, id]
-    );
-  }, []);
-
   const paddingBottom = useTabBarBottomPadding();
   const insets = useStyleSideInsets();
   // One content-container style for the whole list, so every row — recycled or
@@ -184,27 +327,15 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   // re-renders only the rows whose `selected` actually changed.
   const renderItem = useCallback(
     ({ item, index }: ListRenderItemInfo<RepositoryRow>) => (
-      // The picker is one grouped card inside the full-bleed list, so each
-      // virtualized cell draws its own rounded end, surface and separator and
-      // the page gutter lives here rather than on the list.
-      <RowGroupItem
-        position={rowGroupPosition({
-          first: index === 0,
-          last: index === repositoryCount - 1,
-        })}
-        className="mx-4"
-      >
-        <RepoToggleRow
-          repo={item}
-          selected={selectedIdSet.has(item.id)}
-          disabled={readOnly}
-          onPress={() => {
-            toggleRepo(item.id);
-          }}
-        />
-      </RowGroupItem>
+      <RepositoryPickerCell
+        repo={item}
+        index={index}
+        repositoryCount={repositoryCount}
+        selectionStore={selectionStore}
+        disabled={readOnly}
+      />
     ),
-    [selectedIdSet, readOnly, repositoryCount, toggleRepo]
+    [readOnly, repositoryCount, selectionStore]
   );
 
   if (config.isError && !config.data) {
@@ -408,8 +539,8 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   const listData =
     showRepositoryStates &&
     (repositoriesBody.status === 'rows' || repositoriesBody.status === 'empty')
-      ? (repositories.data ?? [])
-      : [];
+      ? (repositories.data ?? EMPTY_REPOSITORIES)
+      : EMPTY_REPOSITORIES;
 
   return (
     <View className="flex-1 bg-background">
@@ -433,8 +564,8 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
         style={listStyle}
         data={listData}
         renderItem={renderItem}
-        keyExtractor={repo => String(repo.id)}
-        getItemType={() => 'repo'}
+        keyExtractor={keyExtractor}
+        getItemType={getItemType}
         contentContainerStyle={listContentContainerStyle}
         ListHeaderComponent={listHeader}
         ListFooterComponent={listFooter}

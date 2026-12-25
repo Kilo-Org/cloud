@@ -48,7 +48,12 @@ const capability = vi.hoisted(() => ({
 }));
 const settingsRecovery = vi.hoisted(() => ({ retry: vi.fn(), isRetrying: false }));
 const save = vi.hoisted(() => ({ mutateAsync: vi.fn(), isPending: false }));
-const saveButton = vi.hoisted(() => ({ onSave: null as (() => Promise<void>) | null }));
+const saveButton = vi.hoisted(() => ({
+  onSave: null as (() => Promise<void>) | null,
+  dirty: false,
+  valid: false,
+}));
+const repoRowRenders = vi.hoisted(() => new Map<number, number>());
 const sideInsets = vi.hoisted(() => ({ left: 0, right: 0 }));
 const manageAccess = vi.hoisted(() => ({
   openAppShellHandoff: vi.fn<(target: unknown, options?: unknown) => Promise<void>>(),
@@ -140,12 +145,24 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/components/tab-screen', () => ({ useTabBarBottomPadding: () => 12 }));
 vi.mock('@/components/security-agent/settings-save-button', () => ({
-  SettingsSaveButton: (props: { onSave: () => Promise<void> }) => {
+  SettingsSaveButton: (props: { onSave: () => Promise<void>; dirty: boolean; valid: boolean }) => {
     saveButton.onSave = props.onSave;
+    saveButton.dirty = props.dirty;
+    saveButton.valid = props.valid;
     return null;
   },
 }));
-vi.mock('@/components/repo-toggle-row', () => ({ RepoToggleRow: 'RepoToggleRow' }));
+vi.mock('@/components/repo-toggle-row', () => ({
+  RepoToggleRow: (props: {
+    repo: { id: number; fullName: string; private?: boolean };
+    selected: boolean;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => {
+    repoRowRenders.set(props.repo.id, (repoRowRenders.get(props.repo.id) ?? 0) + 1);
+    return createElement('RepoToggleRow', { ...props });
+  },
+}));
 vi.mock('@/components/security-agent/orphaned-findings-card', () => ({
   OrphanedFindingsCard: 'OrphanedFindingsCard',
 }));
@@ -212,6 +229,22 @@ function repoRow(renderer: TestRenderer.ReactTestRenderer, index: number) {
   const row = repoRows(renderer)[index];
   if (!row) {
     throw new Error(`repository row ${index} not found`);
+  }
+  return row;
+}
+
+function repoRowRenderCount(id: number) {
+  return repoRowRenders.get(id) ?? 0;
+}
+
+function modeRow(renderer: TestRenderer.ReactTestRenderer, option: 'all' | 'selected') {
+  const label =
+    option === 'all' ? i18n.t('common.allRepositories') : i18n.t('common.selectedRepositories');
+  const row = renderer.root
+    .findAll(node => String(node.type) === 'ChoiceRow')
+    .find(node => (node.props as { label?: unknown }).label === label);
+  if (!row) {
+    throw new Error(`mode row ${option} not found`);
   }
   return row;
 }
@@ -345,6 +378,9 @@ beforeEach(() => {
   save.mutateAsync.mockReset();
   save.mutateAsync.mockResolvedValue({});
   saveButton.onSave = null;
+  saveButton.dirty = false;
+  saveButton.valid = false;
+  repoRowRenders.clear();
   repositories.refetch.mockReset();
   repositories.refetch.mockResolvedValue(undefined);
   manageAccess.openAppShellHandoff.mockReset();
@@ -440,6 +476,153 @@ describe('RepositorySettingsScreen repository picker', () => {
       repositorySelectionMode: 'selected',
       selectedRepositoryIds: [2],
     });
+  });
+
+  it('keeps FlashList callbacks stable and re-renders only the toggled row', async () => {
+    config.data = configData('selected', [1]);
+    const { renderer } = await mount();
+    const listProps = listOf(renderer).props as {
+      renderItem: unknown;
+      keyExtractor: unknown;
+      getItemType: unknown;
+    };
+    const renderItem = listProps.renderItem;
+    const keyExtractor = listProps.keyExtractor;
+    const getItemType = listProps.getItemType;
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    repoRowRenders.clear();
+
+    act(() => {
+      (repoRow(renderer, 1).props as { onPress: () => void }).onPress();
+    });
+
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(repoRowRenderCount(1)).toBe(0);
+    expect(repoRowRenderCount(2)).toBe(1);
+    expect(repoRowRenderCount(3)).toBe(0);
+
+    const updatedProps = listOf(renderer).props as {
+      renderItem: unknown;
+      keyExtractor: unknown;
+      getItemType: unknown;
+    };
+    expect(updatedProps.renderItem).toBe(renderItem);
+    expect(updatedProps.keyExtractor).toBe(keyExtractor);
+    expect(updatedProps.getItemType).toBe(getItemType);
+  });
+
+  it('hydrates selection and toggles off and on while gating save validity', async () => {
+    config.data = configData('selected', [2]);
+    const { renderer } = await mount();
+    const validation = i18n.t('securityAgent.repositories.selectAtLeastOne');
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(saveButton.dirty).toBe(false);
+    expect(saveButton.valid).toBe(true);
+    expect(textContents(renderer)).not.toContain(validation);
+
+    act(() => {
+      (repoRow(renderer, 1).props as { onPress: () => void }).onPress();
+    });
+
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(textContents(renderer)).toContain(validation);
+    expect(saveButton.dirty).toBe(true);
+    expect(saveButton.valid).toBe(false);
+
+    act(() => {
+      (repoRow(renderer, 1).props as { onPress: () => void }).onPress();
+    });
+
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(textContents(renderer)).not.toContain(validation);
+    expect(saveButton.dirty).toBe(false);
+    expect(saveButton.valid).toBe(true);
+  });
+
+  it('keeps selection across mode switches between selected and all', async () => {
+    config.data = configData('selected', [2]);
+    const { renderer } = await mount();
+
+    act(() => {
+      (modeRow(renderer, 'all').props as { onPress: () => void }).onPress();
+    });
+    expect(repoRows(renderer)).toHaveLength(0);
+    expect(saveButton.dirty).toBe(true);
+    expect(saveButton.valid).toBe(true);
+
+    act(() => {
+      (modeRow(renderer, 'selected').props as { onPress: () => void }).onPress();
+    });
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(saveButton.dirty).toBe(false);
+  });
+
+  it('recycles row subscriptions to the new repository and cleans up old ones', async () => {
+    config.data = configData('selected', [1]);
+    repositories.data = THREE_REPOS.slice(0, 2);
+    const { renderer } = await mount();
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      true,
+      false,
+    ]);
+    const stalePress = (repoRow(renderer, 0).props as { onPress: () => void }).onPress;
+
+    const replacement: RepoRow = { id: 4, fullName: 'acme/four', private: false };
+    repositories.data = [replacement, THREE_REPOS[1]];
+    // A selection toggle re-renders the screen and hands the list the new rows.
+    act(() => {
+      (repoRow(renderer, 1).props as { onPress: () => void }).onPress();
+    });
+    expect(repoRows(renderer).map(row => (row.props as { repo: RepoRow }).repo.id)).toEqual([4, 2]);
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      true,
+    ]);
+
+    // The old row's handler toggles a repository that is no longer mounted:
+    // its recycled cell must not still be subscribed to the old id.
+    repoRowRenders.clear();
+    act(stalePress);
+    expect(repoRowRenderCount(4)).toBe(0);
+    expect(repoRowRenderCount(2)).toBe(0);
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      true,
+    ]);
+
+    repositories.data = [THREE_REPOS[0], THREE_REPOS[1]];
+    act(() => {
+      (repoRow(renderer, 1).props as { onPress: () => void }).onPress();
+    });
+    expect(repoRows(renderer).map(row => (row.props as { repo: RepoRow }).repo.id)).toEqual([1, 2]);
+    expect(repoRows(renderer).map(row => (row.props as { selected: boolean }).selected)).toEqual([
+      false,
+      false,
+    ]);
   });
 
   it('reserves the loading rows in the header without mounting rows', async () => {

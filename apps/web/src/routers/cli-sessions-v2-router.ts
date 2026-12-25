@@ -1623,6 +1623,15 @@ function batchRefreshError(error: unknown): { code: string; message: string } {
   return { code: 'INTERNAL_SERVER_ERROR', message: 'Failed to refresh associated pull request' };
 }
 
+async function revokeSessionPrLinkVerification(sessionId: string, userId: string) {
+  await db
+    .update(cli_sessions_v2)
+    .set({ pr_link_verified_at: null })
+    .where(
+      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId))
+    );
+}
+
 async function refreshAssociatedPullRequestForSession(
   ctx: TRPCContext,
   row: AssociatedPrRefreshRow,
@@ -1685,26 +1694,23 @@ async function refreshAssociatedPullRequestForSession(
   // verification is revoked.
   if (!fromWorkspace && !pullRequestUrlMatchesRepo(sessionPrUrl, gitUrl)) {
     if (session.pr_link_verified_at !== null) {
-      await db
-        .update(cli_sessions_v2)
-        .set({ pr_link_verified_at: null })
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, sessionId),
-            eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
-          )
-        );
+      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
     }
     return { associatedPr: null };
   }
 
   // A number outside PostgreSQL `integer` or disagreeing with the stored
-  // session link cannot be queried against `pr_number`.
+  // session link cannot be queried against `pr_number`. A non-workspace
+  // session link that cannot be trusted is revoked and hidden.
   if (
     !isValidPostgresPrNumber(parsed.number) ||
     (!fromWorkspace && !sessionPrNumberMatchesParsed(session, parsed.number))
   ) {
-    return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
+    if (fromWorkspace) return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
+    if (session.pr_link_verified_at !== null) {
+      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+    }
+    return { associatedPr: null };
   }
 
   const cacheIdentity = associatedPrCacheIdentity(session, ctx.user.id, gitUrl, parsed.number);
@@ -1869,15 +1875,7 @@ async function refreshAssociatedPullRequestForSession(
   if (!verification.verified || !fetched) {
     // Revoke any stale verification; show nothing rather than a guess.
     if (!fromWorkspace && session.pr_link_verified_at !== null) {
-      await db
-        .update(cli_sessions_v2)
-        .set({ pr_link_verified_at: null })
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, sessionId),
-            eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
-          )
-        );
+      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
     }
     return { associatedPr: null };
   }

@@ -1323,6 +1323,7 @@ describe('cliSessionsV2.refreshAssociatedPullRequests', () => {
         session_id: 'ses_mismatch',
         pr_url: `${GIT_URL}/pull/8`,
         pr_number: 7,
+        pr_link_verified_at: VERIFIED_AT,
       },
     });
     mockLimit.mockResolvedValueOnce([mismatch]);
@@ -1332,8 +1333,32 @@ describe('cliSessionsV2.refreshAssociatedPullRequests', () => {
     expect(mockSelect).toHaveBeenCalledTimes(1);
     expect(mockGetIntegrationForOwner).not.toHaveBeenCalled();
     expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSet).toHaveBeenCalledWith({ pr_link_verified_at: null });
     expect(result.results).toEqual([
       { sessionId: 'ses_mismatch', associatedPr: null, error: null },
+    ]);
+  });
+
+  it('revokes a stale verification when the PR URL number exceeds the PostgreSQL integer range', async () => {
+    const huge = makeRow({
+      session: {
+        session_id: 'ses_huge_verified',
+        pr_url: `${GIT_URL}/pull/2147483648`,
+        pr_number: null,
+        pr_link_verified_at: VERIFIED_AT,
+      },
+    });
+    mockLimit.mockResolvedValueOnce([huge]);
+
+    const result = await refreshMany(['ses_huge_verified']);
+
+    expect(mockGetIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSet).toHaveBeenCalledWith({ pr_link_verified_at: null });
+    expect(result.results).toEqual([
+      { sessionId: 'ses_huge_verified', associatedPr: null, error: null },
     ]);
   });
 });

@@ -5,16 +5,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { sidebarListInput, sidebarUserQueryKey } from './sidebar-queries';
 import {
+  deferPrLinkVerificationForCooldown,
   getSessionActivityRefetchInterval,
   getStandaloneSessionRefetchInterval,
   isRetryablePrLinkError,
+  isThrottledPrLinkError,
   nextPrLinkVerification,
   nextPrLinkVerificationBatch,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
+  PR_LINK_RETRY_COOLDOWN_MS,
   PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
   releasePrLinkVerificationForRetry,
   resumeDeferredPrLinkVerifications,
+  resumeExpiredPrLinkVerifications,
   shouldRetryPrLinkVerification,
   useStandaloneSessions,
 } from './useStandaloneSessions';
@@ -192,6 +196,8 @@ describe('PR verification', () => {
     expect(shouldRetryPrLinkVerification(0, { code: 'BAD_REQUEST', message: 'Rejected' })).toBe(
       false
     );
+    expect(isThrottledPrLinkError({ code: 'TOO_MANY_REQUESTS', message: 'Throttled' })).toBe(true);
+    expect(isThrottledPrLinkError(new Error('Throttled'))).toBe(false);
   });
   it('retries a retryable batch failure once, then defers it until rows change', () => {
     const attempted = new Map([['ses_1', 'key_1']]);
@@ -213,6 +219,51 @@ describe('PR verification', () => {
     resumeDeferredPrLinkVerifications(attempted, retried, deferred);
     expect(attempted.has('ses_1')).toBe(false);
     expect(retried.has('ses_1')).toBe(false);
+    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([
+      { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
+    ]);
+  });
+  it('defers a throttled verification until its cooldown elapses', () => {
+    const attempted = new Map([['ses_1', 'key_1']]);
+    const retried = new Map([['ses_1', 'key_1']]);
+    const deferred = new Map<string, string>();
+    const cooldowns = new Map<string, number>();
+    const sessions = [{ session_id: 'ses_1', prLinkVerificationKey: 'key_1' }];
+    const now = 1_000;
+
+    expect(deferPrLinkVerificationForCooldown(attempted, deferred, cooldowns, 'ses_1', now)).toBe(
+      true
+    );
+    expect(deferred.get('ses_1')).toBe('key_1');
+    expect(cooldowns.get('ses_1')).toBe(now + PR_LINK_RETRY_COOLDOWN_MS);
+    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([]);
+
+    resumeDeferredPrLinkVerifications(
+      attempted,
+      retried,
+      deferred,
+      cooldowns,
+      now + PR_LINK_RETRY_COOLDOWN_MS - 1
+    );
+    resumeExpiredPrLinkVerifications(
+      attempted,
+      retried,
+      deferred,
+      cooldowns,
+      now + PR_LINK_RETRY_COOLDOWN_MS - 1
+    );
+    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([]);
+
+    resumeExpiredPrLinkVerifications(
+      attempted,
+      retried,
+      deferred,
+      cooldowns,
+      now + PR_LINK_RETRY_COOLDOWN_MS
+    );
+    expect(deferred.size).toBe(0);
+    expect(cooldowns.size).toBe(0);
+    expect(retried.size).toBe(0);
     expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([
       { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
     ]);
@@ -372,5 +423,109 @@ describe('useStandaloneSessions PR verification', () => {
 
     const after = queryClient.getQueryData(listKey) as { cliSessions: unknown[] };
     expect(after.cliSessions).toBe(before.cliSessions);
+  });
+
+  it('defers a throttled immediate retry until the cooldown elapses', async () => {
+    const rows = [
+      {
+        session_id: 'ses_a',
+        prLinkVerificationKey: 'key_1',
+        status: 'idle',
+        updated_at: '2026-11-10T12:00:00Z',
+      },
+    ];
+    const retryableResult = {
+      results: [
+        {
+          sessionId: 'ses_a',
+          associatedPr: null,
+          error: { code: 'SERVICE_UNAVAILABLE', message: 'Temporarily unavailable' },
+        },
+      ],
+    };
+    const throttledResult = {
+      results: [
+        {
+          sessionId: 'ses_a',
+          associatedPr: null,
+          error: { code: 'TOO_MANY_REQUESTS', message: 'PR refresh was already attempted' },
+        },
+      ],
+    };
+    const first = Promise.withResolvers<typeof retryableResult>();
+    const second = Promise.withResolvers<typeof throttledResult>();
+    const third = Promise.withResolvers<{ results: unknown[] }>();
+    mockListSessions.mockImplementation(async () => ({
+      cliSessions: rows.map(row => ({ ...row })),
+    }));
+    mockRefreshAssociatedPullRequests
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+      .mockImplementationOnce(() => third.promise);
+    const listInput = sidebarListInput({
+      updatedSince: '2026-11-05T00:00:00.000Z',
+      organizationId: null,
+      createdOnPlatform: ['cloud-agent-web'],
+      gitUrl: ['https://github.com/acme/widgets'],
+    });
+    const searchInput = { search_string: '', organizationId: null };
+    function Probe() {
+      useStandaloneSessions({
+        listInput,
+        searchInput,
+        isSearchActive: false,
+        onPrChanged: () => {},
+        userId: 'user-1',
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+      );
+    });
+    await waitFor(() => mockRefreshAssociatedPullRequests.mock.calls.length === 1);
+    await flush(2);
+
+    await act(async () => {
+      first.resolve(retryableResult);
+    });
+    await waitFor(() => mockRefreshAssociatedPullRequests.mock.calls.length === 2);
+    await flush(2);
+
+    await act(async () => {
+      second.resolve(throttledResult);
+    });
+    await flush(3);
+    expect(mockRefreshAssociatedPullRequests).toHaveBeenCalledTimes(2);
+
+    const listKey = sidebarUserQueryKey(
+      mockTrpc.cliSessionsV2.list.queryOptions(listInput).queryKey,
+      'user-1'
+    );
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await queryClient.refetchQueries({ queryKey: listKey, stale: false });
+    });
+    await flush(2);
+    expect(mockRefreshAssociatedPullRequests).toHaveBeenCalledTimes(2);
+
+    const nowSpy = jest
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.now() + PR_LINK_RETRY_COOLDOWN_MS + 1);
+    try {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        await queryClient.refetchQueries({ queryKey: listKey, stale: false });
+      });
+      await waitFor(() => mockRefreshAssociatedPullRequests.mock.calls.length === 3);
+      await act(async () => {
+        third.resolve({ results: [{ sessionId: 'ses_a', associatedPr: null, error: null }] });
+      });
+      await flush(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

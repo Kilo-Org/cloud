@@ -49,7 +49,6 @@ src/lib/security-agent/
 ├── core/
 │   ├── constants.ts          # Shared constants
 │   ├── enums.ts              # Shared enums
-│   ├── error-classification.ts
 │   ├── error-display.ts
 │   ├── schemas.ts            # Validation schemas
 │   └── types.ts              # TypeScript types, SLA helpers
@@ -64,23 +63,26 @@ src/lib/security-agent/
 ├── github/
 │   ├── dependabot-api.ts     # Fetch Dependabot alerts from GitHub API
 │   └── permissions.ts        # Check GitHub App permissions
-├── parsers/
-│   └── dependabot-parser.ts  # Parse Dependabot API response
 ├── router/
 │   └── shared-handlers.ts    # Shared tRPC procedure handlers
 └── services/
-    ├── analysis-service.ts
     ├── audit-log-service.ts
     ├── auto-dismiss-service.ts
     ├── extraction-service.ts
-    ├── manual-*.ts           # Worker request clients
+    ├── manual-analysis-client.ts
+    ├── manual-dismiss-client.ts
+    ├── manual-remediation-client.ts
+    ├── manual-sync-client.ts
     ├── security-sync-worker-client.ts
     ├── security-worker-request.ts
     ├── structured-output.ts
     └── triage-service.ts
 ```
 
-The scheduled sync worker lives in `services/security-sync/`.
+The scheduled sync worker lives in `services/security-sync/`. Dependabot alert
+parsing (`parseDependabotAlert()`) lives in
+`services/security-sync/src/sync.ts`. Automated LLM analysis is processed by the
+`services/security-auto-analysis/` worker.
 
 ---
 
@@ -123,15 +125,21 @@ The scheduled sync worker lives in `services/security-sync/`.
 - `hasSecurityReviewPermissions()` - Check if integration has `vulnerability_alerts` permission
 - `getReauthorizeUrl()` - Generate URL to re-authorize GitHub App
 
-### 4. Parsers
+### 4. Dependabot Parsing (`services/security-sync/src/sync.ts`)
 
-#### `parsers/dependabot-parser.ts`
-
-- `parseDependabotAlert()` - Convert single Dependabot alert to `ParsedSecurityFinding`
-- `parseDependabotAlerts()` - Convert array of alerts
+- `parseDependabotAlert()` - Convert a single Dependabot alert to `ParsedSecurityFinding`
 - Maps Dependabot states to our status: `open` → `open`, `fixed` → `fixed`, `dismissed`/`auto_dismissed` → `ignored`
 
-### 5. Sync Worker (`services/security-sync`)
+### 5. LLM Analysis
+
+- `services/triage-service.ts` - Tier 1 triage that assesses finding relevance and filters noise before sandbox analysis
+- `services/extraction-service.ts` - Tier 3 extraction that converts sandbox markdown output into structured analysis
+- `services/structured-output.ts` - Shared structured-output, metrics, and fallback plumbing
+- `services/manual-analysis-client.ts` - Requests manual analysis through the security worker route
+- `db/security-analysis.ts` - Analysis reservations, queue state, and persistence
+- `services/security-auto-analysis/` - Worker that runs automated triage, sandbox analysis, extraction, and remediation callbacks
+
+### 6. Sync Worker (`services/security-sync`)
 
 - `syncOwner()` - Sync the configured repositories for an owner into findings
 - Queue consumers handle manual sync and dismissal messages
@@ -339,10 +347,3 @@ For real-time updates, subscribe to `dependabot_alert` webhooks:
 - Add webhook handler
 - Process events: `created`, `dismissed`, `fixed`, `reintroduced`, `reopened`
 
-### LLM Analysis (Phase 2)
-
-Add AI-powered analysis:
-
-- Relevance assessment
-- Exploitability analysis
-- Suggested fixes

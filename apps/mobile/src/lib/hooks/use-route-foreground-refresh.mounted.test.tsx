@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- cohesive mounted suite for foreground refresh, key matching, and page-one reconciliation */
 import { createElement } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type * as TanStackReactQuery from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,9 +78,17 @@ const KEYS: readonly (readonly unknown[])[] = [['securityAgent'], ['organization
 
 const renderCount = { value: 0 };
 
-function Probe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[] }) {
+type ForegroundRefreshOptions = { recoveryScope?: boolean; reconcileFirstPage?: boolean };
+
+function Probe({
+  queryKeys,
+  options,
+}: {
+  queryKeys: readonly (readonly unknown[])[];
+  options?: ForegroundRefreshOptions;
+}) {
   renderCount.value += 1;
-  useRouteForegroundRefresh(queryKeys);
+  useRouteForegroundRefresh(queryKeys, options);
   return createElement('ProbeText', null, 'probe');
 }
 
@@ -111,7 +120,8 @@ async function renderProbe(
 
 async function renderProbeWithProvider(
   queryClient: QueryClient,
-  queryKeys: readonly (readonly unknown[])[]
+  queryKeys: readonly (readonly unknown[])[],
+  options?: ForegroundRefreshOptions
 ): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
@@ -122,7 +132,7 @@ async function renderProbeWithProvider(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(Probe, { queryKeys })
+        createElement(Probe, { queryKeys, options })
       )
     );
   });
@@ -303,5 +313,95 @@ describe('useRouteForegroundRefresh key matching with a real QueryClient', () =>
     backgroundThenActive();
 
     expect(queryClient.getQueryState([['user', 'getMe']])?.isInvalidated).toBe(false);
+  });
+
+  it('reconciles only page one for the targeted infinite query on foreground refresh', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const calls: number[] = [];
+    const queryFn = ({ pageParam }: { pageParam: number }) => {
+      calls.push(pageParam);
+      return { items: [{ id: String(pageParam) }] };
+    };
+    const fullKey = [
+      ['organizations', 'creditTransactionsPage'],
+      { input: { organizationId: 'org-1' } },
+    ];
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(calls).toEqual([0, 1, 2]);
+    calls.length = 0;
+
+    const siblingKey = [['organizations', 'list'], { input: {} }];
+    const siblingFn = vi.fn().mockResolvedValue('sentinel');
+    await queryClient.query({ queryKey: siblingKey, queryFn: siblingFn });
+
+    await renderProbeWithProvider(queryClient, [[['organizations', 'creditTransactionsPage']]], {
+      reconcileFirstPage: true,
+    });
+
+    backgroundThenActive();
+
+    await vi.waitFor(() => {
+      expect(calls).toEqual([0]);
+      expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    });
+    expect(queryClient.getQueryState(siblingKey)?.isInvalidated).toBe(false);
+    expect(siblingFn).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+  });
+
+  it('reconciles only page one on focus regain with reconcileFirstPage enabled', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const calls: number[] = [];
+    const queryFn = ({ pageParam }: { pageParam: number }) => {
+      calls.push(pageParam);
+      return { items: [{ id: String(pageParam) }] };
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: [['organizations', 'creditTransactionsPage'], { input: {} }],
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: unknown, _pages: unknown[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    await observer.refetch();
+    await observer.fetchNextPage();
+    expect(calls).toEqual([0, 1]);
+    calls.length = 0;
+
+    await renderProbeWithProvider(queryClient, [[['organizations', 'creditTransactionsPage']]], {
+      reconcileFirstPage: true,
+    });
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(calls).toEqual([]);
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+
+    await vi.waitFor(() => {
+      expect(calls).toEqual([0]);
+      expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    });
+
+    unsubscribe();
   });
 });

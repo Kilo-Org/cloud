@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { OrganizationCreditActivityScreen } from './credit-activity-screen';
 import CreditActivityRoute from '@/app/(app)/(tabs)/(3_profile)/organization/credit-activity';
 
@@ -286,6 +287,19 @@ beforeEach(() => {
   route.dismissTo.mockClear();
   route.back.mockClear();
   route.push.mockClear();
+  vi.mocked(useRouteForegroundRefresh).mockClear();
+});
+
+describe('OrganizationCreditActivityScreen foreground refresh', () => {
+  it('registers a page-one reconcile for the credit transactions list only', async () => {
+    await renderScreen();
+
+    expect(useRouteForegroundRefresh).toHaveBeenCalledTimes(1);
+    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(
+      [[['organizations', 'creditTransactionsPage']]],
+      { reconcileFirstPage: true }
+    );
+  });
 });
 
 describe('OrganizationCreditActivityScreen loading', () => {

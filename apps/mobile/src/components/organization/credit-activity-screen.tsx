@@ -161,7 +161,9 @@ export function OrganizationCreditActivityScreen() {
     isRetentionLimited,
   } = useOrgCreditTransactionsPage(reconcile.queryOrganizationId, hasBillingRole);
   const paddingBottom = useTabBarBottomPadding();
-  useRouteForegroundRefresh([[['organizations']]]);
+  useRouteForegroundRefresh([[['organizations', 'creditTransactionsPage']]], {
+    reconcileFirstPage: true,
+  });
 
   // `CreditRow` is memoized at module scope, so the renderer keeps one identity
   // across data updates and only the changed rows re-render.

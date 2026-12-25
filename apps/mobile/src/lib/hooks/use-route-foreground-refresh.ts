@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 
 import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
 /**
  * Invalidates the given tRPC path-prefix query keys when the route regains
@@ -18,6 +19,10 @@ import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
  * every procedure and scope variant under the prefix; only mounted observers
  * refetch.
  *
+ * With `reconcileFirstPage`, matching infinite queries refresh page one from
+ * the start instead of replaying every retained page: the cached rows stay on
+ * screen until the fresh first page resolves.
+ *
  * The keys double as the route's render-recovery scope unless the caller is a
  * mount whose keys are app-wide rather than the render payloads of one route
  * (`recoveryScope: false`): the recovery fallback must not refetch the whole
@@ -25,7 +30,7 @@ import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
  */
 export function useRouteForegroundRefresh(
   queryKeys: readonly (readonly unknown[])[],
-  options: { recoveryScope?: boolean } = {}
+  options: { recoveryScope?: boolean; reconcileFirstPage?: boolean } = {}
 ): void {
   const queryClient = useQueryClient();
   const navigation = useNavigation();
@@ -36,6 +41,8 @@ export function useRouteForegroundRefresh(
   // render, and a changing useFocusEffect callback would re-run on every render.
   const queryKeysRef = useRef(queryKeys);
   queryKeysRef.current = queryKeys;
+  const reconcileFirstPageRef = useRef(options.reconcileFirstPage ?? false);
+  reconcileFirstPageRef.current = options.reconcileFirstPage ?? false;
 
   // The same keys are this route's render-recovery scope: when a screen of the
   // route throws while rendering one of these payloads, the recovery fallback
@@ -51,6 +58,17 @@ export function useRouteForegroundRefresh(
 
   const firstFocusRef = useRef(true);
 
+  const refresh = useCallback(
+    (queryKey: readonly unknown[]) => {
+      if (reconcileFirstPageRef.current) {
+        void reconcileFirstPage(queryClient, queryKey);
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey });
+    },
+    [queryClient]
+  );
+
   // Subscribe to AppState directly and read focus live via
   // `navigation.isFocused()`. A focus value carried through React state or a
   // ref updated in an effect lags the navigation state, so it can still read
@@ -62,13 +80,13 @@ export function useRouteForegroundRefresh(
         return;
       }
       for (const queryKey of queryKeysRef.current) {
-        void queryClient.invalidateQueries({ queryKey });
+        refresh(queryKey);
       }
     });
     return () => {
       subscription.remove();
     };
-  }, [navigation, queryClient]);
+  }, [navigation, refresh]);
 
   useFocusEffect(
     useCallback(() => {
@@ -77,9 +95,9 @@ export function useRouteForegroundRefresh(
         return;
       }
       for (const queryKey of queryKeysRef.current) {
-        void queryClient.invalidateQueries({ queryKey });
+        refresh(queryKey);
       }
-    }, [queryClient])
+    }, [refresh])
   );
 }
 

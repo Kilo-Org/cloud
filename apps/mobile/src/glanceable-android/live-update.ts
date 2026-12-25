@@ -3,6 +3,7 @@ import {
   glanceableAgentsSnapshotSchema,
   isEligibleGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type AndroidNotificationChannelId } from '@kilocode/notifications/schemas';
 import { requireOptionalNativeModule } from 'expo';
 
@@ -164,7 +165,7 @@ export function end(): void {
 
 /** Persist before rendering; the native receiver owns the single future expiry. */
 export function setWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
-  const expiresAt = Date.parse(snapshot.expiresAt);
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
   const needsExpiry =
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
     isEligibleGlanceableWork(snapshot) &&

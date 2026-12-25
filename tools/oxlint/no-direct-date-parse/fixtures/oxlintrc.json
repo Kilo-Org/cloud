@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-direct-date-parse", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-direct-date-parse/no-direct-date-parse": "error"
+  }
+}

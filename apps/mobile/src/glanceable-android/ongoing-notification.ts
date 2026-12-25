@@ -1,4 +1,5 @@
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 import {
   type GlanceableCountFormat,
@@ -46,7 +47,7 @@ function checkedLine(
   snapshot: GlanceableAgentsSnapshot,
   format: NotificationFormat
 ): string | null {
-  if (!Number.isFinite(Date.parse(snapshot.updatedAt))) {
+  if (!Number.isFinite(parseTimestamp(snapshot.updatedAt).getTime())) {
     return null;
   }
   const time = format.formatClock(snapshot.updatedAt);

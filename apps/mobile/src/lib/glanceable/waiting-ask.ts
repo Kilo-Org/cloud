@@ -2,6 +2,7 @@ import {
   buildOpaqueScopeKey,
   type GlanceableSessionRow,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
@@ -102,7 +103,7 @@ function readStatusTime(statusUpdatedAt: string | null | undefined): number {
   if (statusUpdatedAt == null) {
     return Number.POSITIVE_INFINITY;
   }
-  const at = Date.parse(statusUpdatedAt);
+  const at = parseTimestamp(statusUpdatedAt).getTime();
   return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
 }
 

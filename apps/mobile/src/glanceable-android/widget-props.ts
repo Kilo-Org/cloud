@@ -8,6 +8,7 @@ import {
   type HomeWidgetData,
   type HomeWidgetPresentation,
 } from '@kilocode/app-shared/home-widget';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type TOptions } from 'i18next';
 
 import {
@@ -126,7 +127,7 @@ export function buildCurrentWidgetProps(
   formatClock: GlanceableClockFormat,
   homeData?: HomeWidgetData
 ): AndroidWidgetProps {
-  const expiresAt = Date.parse(snapshot.expiresAt);
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
   let activitySnapshot = snapshot;
   if (snapshot.status === 'happy' || snapshot.status === 'stale') {
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
@@ -142,7 +143,7 @@ export function buildCurrentWidgetProps(
       };
     } else if (
       snapshot.status === 'happy' &&
-      Date.parse(snapshot.updatedAt) + GLANCEABLE_STALE_MS <= Date.now()
+      parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS <= Date.now()
     ) {
       activitySnapshot = { ...snapshot, status: 'stale' };
     }

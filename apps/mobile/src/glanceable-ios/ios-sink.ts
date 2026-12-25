@@ -11,6 +11,7 @@ import {
   oldestNeedsInputSince,
   soonestScheduledAt,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { aggregateLiveActivityRelevance } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
@@ -554,7 +555,7 @@ function snapshotOwnsSurface(snapshot: GlanceableAgentsSnapshot | null, now: num
     snapshot.status !== 'signed_out' &&
     snapshot.status !== 'privacy' &&
     snapshot.status !== 'expired' &&
-    now < Date.parse(snapshot.expiresAt)
+    now < parseTimestamp(snapshot.expiresAt).getTime()
   );
 }
 

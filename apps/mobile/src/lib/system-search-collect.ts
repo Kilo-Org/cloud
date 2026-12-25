@@ -11,6 +11,7 @@
  */
 
 import { PERSONAL_SECURITY_SCOPE } from '@kilocode/app-shared/security-agent';
+import { timestampMs } from '@kilocode/app-shared/utils';
 import { type Query, type QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
@@ -71,19 +72,13 @@ function readSessionTimestamp(value: z.infer<typeof sessionTimestampInputSchema>
   if (!text.success) {
     return null;
   }
-  const iso = Date.parse(text.data);
-  if (!Number.isNaN(iso)) {
-    return iso;
+  const parsed = timestampMs(text.data);
+  if (parsed !== null) {
+    return parsed;
   }
-  // Postgres renders `YYYY-MM-DD HH:MM:SS[.fff][+TZ]`, which is not the ISO form
-  // every engine parses. Normalise the separator, the offset's hours-only form
-  // and the UTC suffix once, and give up if it still does not read.
-  const normalised = text.data
-    .replace(' ', 'T')
-    .replace(/\s+UTC$/, 'Z')
-    .replace(/([+-]\d{2})$/, '$1:00');
-  const parsed = Date.parse(normalised);
-  return Number.isNaN(parsed) ? null : parsed;
+  // Postgres can render a trailing `UTC` suffix instead of a numeric offset;
+  // parseTimestamp handles the space separator and hours-only offset already.
+  return timestampMs(text.data.replace(/\s+UTC$/, 'Z'));
 }
 
 const storedSessionRowSchema = z.object({

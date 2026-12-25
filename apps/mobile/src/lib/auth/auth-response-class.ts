@@ -107,6 +107,9 @@ export function parseRetryAfterMs(
   if (/^\d+$/u.test(trimmed)) {
     return Number(trimmed) * 1000;
   }
+  // HTTP-date headers (RFC 9110 IMF-fixdate) contain spaces that parseTimestamp's
+  // PostgreSQL space-to-T normalization would break, so parse the header directly.
+  // eslint-disable-next-line no-direct-date-parse/no-direct-date-parse -- HTTP-date headers are not backend timestamps
   const parsed = Date.parse(trimmed);
   if (Number.isNaN(parsed)) {
     return undefined;

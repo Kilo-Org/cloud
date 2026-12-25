@@ -26,6 +26,10 @@
     {
       "name": "no-destructive-alert",
       "specifier": "../../tools/oxlint/no-destructive-alert.mjs"
+    },
+    {
+      "name": "no-direct-date-parse",
+      "specifier": "../../tools/oxlint/no-direct-date-parse/index.ts"
     }
   ],
   "options": {
@@ -362,6 +366,7 @@
     "zod-utils/no-inline-zod-schema": "error",
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",
+    "no-direct-date-parse/no-direct-date-parse": "error",
     "no-literal-copy/no-literal-copy": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
@@ -521,6 +526,7 @@
         "anti-slop/no-reflect-get": "off",
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
+        "no-direct-date-parse/no-direct-date-parse": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",

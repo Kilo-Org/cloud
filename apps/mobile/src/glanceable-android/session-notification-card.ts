@@ -1,3 +1,4 @@
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
   SESSION_CARD_QUIET_AFTER_MS,
   type SessionLiveActivityContentState,
@@ -129,7 +130,7 @@ function quietFields(content: SessionLiveActivityContentState, now: number): Qui
   const text = statusText(content);
   const plain = {
     text,
-    whenMs: Date.parse(content.statusSince),
+    whenMs: parseTimestamp(content.statusSince).getTime(),
     quietAtMs: 0,
     quietWhenMs: 0,
     quietText: null,
@@ -137,7 +138,7 @@ function quietFields(content: SessionLiveActivityContentState, now: number): Qui
   const lastActivity =
     content.lastActivityAt === null || content.lastActivityAt === undefined
       ? Number.NaN
-      : Date.parse(content.lastActivityAt);
+      : parseTimestamp(content.lastActivityAt).getTime();
   if (content.statusKind !== 'running' || !Number.isFinite(lastActivity)) {
     return plain;
   }
@@ -156,10 +157,10 @@ export function buildSessionNotificationCard(
   now: number = Date.now()
 ): SessionNotificationCard {
   const title = (content.title ?? '').trim();
-  const statusSince = Date.parse(content.statusSince);
+  const statusSince = parseTimestamp(content.statusSince).getTime();
   const stateAt =
     content.statusKind === 'scheduled' && content.scheduledAt !== null
-      ? Date.parse(content.scheduledAt)
+      ? parseTimestamp(content.scheduledAt).getTime()
       : statusSince;
   const waiting = content.statusKind === 'needsInput';
   const canApprove = waiting && content.awaitingPermission && content.approvalKey !== null;

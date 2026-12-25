@@ -3,6 +3,7 @@ import {
   type GlanceableAgentsSnapshot,
   isStartableGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
   type AgentNotificationKind,
   agentNotificationKindForAndroidChannelId,
@@ -116,7 +117,7 @@ function hasCurrentWork(snapshot: GlanceableAgentsSnapshot): boolean {
   return (
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
     isStartableGlanceableWork(snapshot) &&
-    Date.parse(snapshot.expiresAt) > Date.now()
+    parseTimestamp(snapshot.expiresAt).getTime() > Date.now()
   );
 }
 

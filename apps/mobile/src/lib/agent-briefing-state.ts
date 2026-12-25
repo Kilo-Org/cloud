@@ -1,4 +1,5 @@
 import { type BriefingReport, isBriefingVisible } from '@kilocode/app-shared/agent-briefing';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseLocalizedNumber } from '@/lib/format';
@@ -33,7 +34,7 @@ export function visibleHomeBriefing(
     report =>
       report.context.organizationId === organizationId &&
       isBriefingVisible(report, now) &&
-      Date.parse(report.morningEndAt) > now &&
+      parseTimestamp(report.morningEndAt).getTime() > now &&
       !dismissedReportIds.includes(report.id)
   );
 }

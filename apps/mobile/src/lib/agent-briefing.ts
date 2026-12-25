@@ -1,3 +1,4 @@
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
@@ -122,7 +123,7 @@ export function useBriefingDismissals() {
           reportId: report.id,
           organizationId: report.context.organizationId,
           expiresAt: new Date(
-            Date.parse(report.morningEndAt) + 30 * 24 * 60 * 60 * 1000
+            parseTimestamp(report.morningEndAt).getTime() + 30 * 24 * 60 * 60 * 1000
           ).toISOString(),
           synced: false,
         },

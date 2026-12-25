@@ -53,6 +53,10 @@ const sideInsets = vi.hoisted(() => ({ left: 0, right: 0 }));
 const manageAccess = vi.hoisted(() => ({
   openAppShellHandoff: vi.fn<(target: unknown, options?: unknown) => Promise<void>>(),
 }));
+const orphaned = vi.hoisted(() => ({
+  data: undefined as readonly { repoFullName: string; findingCount: number }[] | undefined,
+  calls: [] as string[],
+}));
 
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false, doLeftAndRightSwapInRTL: true },
@@ -102,6 +106,12 @@ vi.mock('@shopify/flash-list', () => ({
       ),
       props.ListFooterComponent
     );
+  },
+}));
+vi.mock('@/lib/hooks/use-security-orphaned-findings', () => ({
+  useOrphanedRepositories: (scope: string) => {
+    orphaned.calls.push(scope);
+    return { data: orphaned.data };
   },
 }));
 vi.mock('@/lib/hooks/use-security-agent', () => ({
@@ -339,6 +349,8 @@ beforeEach(() => {
   repositories.refetch.mockResolvedValue(undefined);
   manageAccess.openAppShellHandoff.mockReset();
   manageAccess.openAppShellHandoff.mockResolvedValue(undefined);
+  orphaned.data = undefined;
+  orphaned.calls.length = 0;
 });
 
 afterEach(() => {
@@ -349,6 +361,27 @@ afterEach(() => {
 });
 
 describe('RepositorySettingsScreen repository picker', () => {
+  it('starts the orphaned-repositories read while config is still loading', async () => {
+    config.data = null;
+    config.isLoading = true;
+    const { renderer } = await mount();
+
+    expect(orphaned.calls).toEqual(['personal']);
+    expect(
+      renderer.root.findAll(node => String(node.type) === 'OrphanedFindingsCard')
+    ).toHaveLength(0);
+  });
+
+  it('passes the loaded orphaned repositories to the card', async () => {
+    const data = [{ repoFullName: 'acme/orphan', findingCount: 4 }];
+    orphaned.data = data;
+    const { renderer } = await mount();
+
+    const card = renderer.root.find(node => String(node.type) === 'OrphanedFindingsCard');
+    expect(card.props.orphanedRepositories).toEqual(data);
+    expect(new Set(orphaned.calls)).toEqual(new Set(['personal']));
+  });
+
   it('mounts the repositories through one FlashList instead of a ScrollView', async () => {
     const { renderer } = await mount();
     const list = listOf(renderer);

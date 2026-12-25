@@ -8,8 +8,8 @@ import { Text } from '@/components/ui/text';
 import { formatNumber } from '@/lib/format';
 import { useKeyedSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import {
+  type OrphanedRepository,
   useDeleteFindingsByRepository,
-  useOrphanedRepositories,
 } from '@/lib/hooks/use-security-orphaned-findings';
 import { i18n } from '@/i18n';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -35,17 +35,21 @@ type DeleteRepositoryFailure = { readonly kind: 'delete-failed' };
 export function OrphanedFindingsCard({
   scope,
   canManage,
-}: Readonly<{ scope: string; canManage: boolean }>) {
+  orphanedRepositories,
+}: Readonly<{
+  scope: string;
+  canManage: boolean;
+  orphanedRepositories: readonly OrphanedRepository[] | undefined;
+}>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const orphans = useOrphanedRepositories(scope);
   const removeFindings = useDeleteFindingsByRepository(scope);
   const { confirm, dialog } = useConfirmDialog();
   // One admission per repository: two repositories can delete at once, and a
   // row is busy while its own delete is in flight.
   const removals = useKeyedSurfaceFeedback<string, DeleteRepositoryFailure>();
 
-  if (!orphans.data || orphans.data.length === 0) {
+  if (!orphanedRepositories || orphanedRepositories.length === 0) {
     return null;
   }
 
@@ -88,7 +92,7 @@ export function OrphanedFindingsCard({
         <Text variant="muted" className="text-xs">
           {t('securityAgent.orphanedFindings.description')}
         </Text>
-        {orphans.data.map((repository, index) => {
+        {orphanedRepositories.map((repository, index) => {
           const busy = removals.snapshot.states.get(repository.repoFullName)?.status === 'pending';
           return (
             <View

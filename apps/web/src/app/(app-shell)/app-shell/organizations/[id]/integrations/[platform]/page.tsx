@@ -1,9 +1,5 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import {
-  canManageOrganization,
-  canManageOrganizationBilling,
-} from '@kilocode/app-shared/organizations';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import { loadAppShellOrganization } from '@/lib/app-shell/guards';
 import { resolveAppShellIntegrationOutcome } from '@/lib/app-shell/integration-outcome';
@@ -74,8 +70,7 @@ export default async function AppShellOrganizationIntegrationPage({
       <AppShellIntegrationDetails
         platform={platform}
         organizationId={access.organization.id}
-        canManage={canManageOrganization(access.role)}
-        canManageBilling={canManageOrganizationBilling(access.role)}
+        role={access.role}
         success={false}
         selfPath={`${APP_SHELL_PREFIX}/organizations/${access.organization.id}/integrations/${platform}`}
       />

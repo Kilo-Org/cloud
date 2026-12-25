@@ -199,10 +199,19 @@ describe('app shell reused components', () => {
 
   test('the shell passes the scoping props every audited component needs', () => {
     const detail = readFileSync(join(SHELL_COMPONENTS_ROOT, 'integration-detail.tsx'), 'utf8');
-    expect(detail).toContain('connectPath=');
-    expect(detail).toContain('appReturnPath=');
-    expect(detail).toContain('installStartPath=');
-    expect(detail).toContain('shell');
+    expect(detail).toContain("surface: 'app-shell'");
+    expect(detail).toContain('selfPath');
+
+    // Both surfaces render through the shared registry, which owns the shell
+    // scoping props for the reused provider detail components.
+    const registry = readFileSync(
+      join(WEB_SRC, 'components/integrations/integration-detail-registry.tsx'),
+      'utf8'
+    );
+    expect(registry).toContain('connectPath=');
+    expect(registry).toContain('appReturnPath=');
+    expect(registry).toContain('installStartPath=');
+    expect(registry).toContain('shell');
 
     const cards = readFileSync(join(SHELL_COMPONENTS_ROOT, 'organization-cards.tsx'), 'utf8');
     expect(cards).toContain('<SSOSignupCard');

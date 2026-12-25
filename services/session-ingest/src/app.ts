@@ -52,6 +52,7 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
 import { clearLiveRosterOrganizationClaims } from './services/live-roster';
+import { invalidateKiloUserPepperCache } from './services/kilo-user-pepper';
 import { getSessionExport } from './services/session-export';
 import {
   INTERNAL_CALLER_HEADER,
@@ -553,6 +554,7 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
+    invalidateKiloUserPepperCache(parsed.data.kiloUserId);
     const cache = getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId });
     if (parsed.data.allSessions) {
       await cache.invalidateAll();

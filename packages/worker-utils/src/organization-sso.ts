@@ -331,6 +331,15 @@ export async function readOrganizationCredentialAccess(
       parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,
       directMember: sql<boolean>`${organization_memberships.id} IS NOT NULL`,
       inheritedMember: sql<boolean>`${parentOrganizationMembershipsTable.id} IS NOT NULL`,
+      domainAuthorities: sql<SsoAuthorityRow[]>`CASE
+        WHEN ${organizations.deleted_at} IS NULL
+          AND (
+            ${organization_memberships.id} IS NOT NULL
+            OR ${parentOrganizationMembershipsTable.id} IS NOT NULL
+          )
+        THEN ${organizationSsoAuthorityRowsSql(organizations.id)}
+        ELSE '[]'::jsonb
+      END`,
     })
     .from(organizations)
     .leftJoin(

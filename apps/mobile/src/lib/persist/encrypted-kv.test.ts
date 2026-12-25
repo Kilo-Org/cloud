@@ -1862,11 +1862,11 @@ describe('kv behavior', () => {
   it('listEntryValues returns keys, values, and timestamps for one scope oldest-first', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {
-      clock.mockReturnValue(2000);
-      await setItem('s', 'newer', 'new');
       clock.mockReturnValue(1000);
       await setItem('s', 'older', 'old');
-      await setItem('other', 'older', 'private');
+      clock.mockReturnValue(2000);
+      await setItem('s', 'newer', 'new');
+      await setItem('other', 'elsewhere', 'private');
       sqlLog.length = 0;
 
       await expect(listEntryValues('s')).resolves.toEqual([
@@ -1875,6 +1875,16 @@ describe('kv behavior', () => {
       ]);
       expect(sqlLog).toHaveLength(1);
       await expect(listEntryValues('missing')).resolves.toEqual([]);
+
+      clock.mockReturnValue(3000);
+      await setItem('s', 'older', 'updated');
+      sqlLog.length = 0;
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'newer', v: 'new', updatedAt: 2000 },
+        { k: 'older', v: 'updated', updatedAt: 3000 },
+      ]);
+      expect(sqlLog).toHaveLength(1);
     } finally {
       clock.mockRestore();
     }

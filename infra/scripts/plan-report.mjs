@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /** Runs OpenTofu with private temporary output and prints a sanitized plan/apply report. */
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,33 +27,17 @@ const PERMISSION_PATTERNS = [
   new RegExp(`does not have ${PERMISSION} access\\b`),
 ];
 const USAGE =
-  'Usage: plan-report.mjs plan --root <dir> [--plan-dir <dir>] [--hash-attributes] | apply --root <dir> --plan-dir <dir>\n';
-const BOOLEAN_FLAGS = new Set(['hash-attributes']);
-const ATTRIBUTE_HASH_LENGTH = 16;
-
+  'Usage: plan-report.mjs plan --root <dir> [--plan-dir <dir>] | apply --root <dir> --plan-dir <dir>\n';
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const options = {};
   for (let i = 0; i < rest.length; i += 1) {
-    if (!rest[i].startsWith('--')) throw new Error(`Invalid argument: ${rest[i]}`);
-    const key = rest[i].slice(2);
-    if (BOOLEAN_FLAGS.has(key)) {
-      options[key] = true;
-      continue;
-    }
-    if (rest[i + 1] === undefined || rest[i + 1].startsWith('--')) {
+    if (!rest[i].startsWith('--') || rest[i + 1] === undefined || rest[i + 1].startsWith('--')) {
       throw new Error(`Invalid argument: ${rest[i]}`);
     }
-    options[key] = rest[++i];
+    options[rest[i].slice(2)] = rest[++i];
   }
   return { command, options };
-}
-
-function attributeNamesHash(names) {
-  return createHash('sha256')
-    .update([...names].sort().join('\n'))
-    .digest('hex')
-    .slice(0, ATTRIBUTE_HASH_LENGTH);
 }
 
 function privateDir(prefix, base = process.env.RUNNER_TEMP || tmpdir()) {
@@ -182,15 +165,11 @@ function failureFrom(root, stage, result) {
   printFailure({ root, stage, failures });
 }
 
-function printReport({ root, state, counts, lines, hashAttributes = false }) {
+function printReport({ root, state, counts, lines }) {
   const countLine = CATEGORIES.map(category => `${category}=${counts[category] ?? 0}`).join(' ');
   process.stdout.write(`root: ${root}\nstate: ${state}\ncounts: ${countLine}\n`);
   for (const line of lines) {
-    const attrs = !line.attributes.length
-      ? ''
-      : hashAttributes
-        ? ` [attributes=${attributeNamesHash(line.attributes)}]`
-        : ` [${line.attributes.join(', ')}]`;
+    const attrs = line.attributes.length ? ` [${line.attributes.join(', ')}]` : '';
     process.stdout.write(`${line.address}: ${line.actions.join(',')}${attrs}\n`);
   }
 }
@@ -289,7 +268,7 @@ function parsePlan(path) {
   return JSON.parse(fs.readFileSync(path, 'utf8'));
 }
 
-function planCommand({ root, 'plan-dir': planDirArg, 'hash-attributes': hashAttributes = false }) {
+function planCommand({ root, 'plan-dir': planDirArg }) {
   if (!root) throw new Error('plan requires --root');
   requireRoot(root);
   if (rejectTfLog(root)) return 1;
@@ -325,11 +304,11 @@ function planCommand({ root, 'plan-dir': planDirArg, 'hash-attributes': hashAttr
     }
     const changed = summary.lines.length > 0 || Object.values(summary.counts).some(Boolean);
     if (plan.code === 0 && !changed) {
-      printReport({ root, state: 'clean', ...summary, hashAttributes });
+      printReport({ root, state: 'clean', ...summary });
       return 0;
     }
     if (plan.code === 2 && changed) {
-      printReport({ root, state: 'drift', ...summary, hashAttributes });
+      printReport({ root, state: 'drift', ...summary });
       return 2;
     }
     printFailure({ root, stage: 'plan', failures: [{ error: 'plan_exit_mismatch' }] });

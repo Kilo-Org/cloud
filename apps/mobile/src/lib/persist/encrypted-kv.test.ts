@@ -1620,6 +1620,282 @@ describe('kv behavior', () => {
     expect(sqlLog).toHaveLength(2);
   });
 
+  describe('state-store batch and indexed queries', () => {
+    function explainParams(statement: string, params: SQLInputValue[]): string[] {
+      return currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${statement}`)
+        .all(...params)
+        .map(row => String((row as { detail: unknown }).detail));
+    }
+
+    it('setItems deduplicates last-write-wins, upserts, and chunks below the bind limit', async () => {
+      const { setItems } = await import('./encrypted-kv');
+      await setItem('s', 'existing', 'old');
+      sqlLog.length = 0;
+
+      await setItems('s', [
+        { k: 'a', value: 'x' },
+        { k: 'b', value: 'y' },
+        { k: 'a', value: 'z' },
+        { k: 'existing', value: 'new' },
+      ]);
+
+      expect(sqlLog).toHaveLength(1);
+      expect(sqlLog[0]).toMatch(/^insert into "kv"/i);
+      expect(sqlLog[0]).toMatch(/on conflict/i);
+      await expect(getItem('s', 'a')).resolves.toBe('z');
+      await expect(getItem('s', 'b')).resolves.toBe('y');
+      await expect(getItem('s', 'existing')).resolves.toBe('new');
+
+      const batch = Array.from({ length: 401 }, (_, index) => ({
+        k: `k-${index}`,
+        value: `v-${index}`,
+      }));
+      sqlLog.length = 0;
+      await setItems('s', batch);
+      expect(sqlLog).toHaveLength(3);
+      await expect(getItem('s', 'k-0')).resolves.toBe('v-0');
+      await expect(getItem('s', 'k-400')).resolves.toBe('v-400');
+    });
+
+    it('setItems and removeItems validate and skip empty input', async () => {
+      const { removeItems, setItems } = await import('./encrypted-kv');
+      await setItem('s', 'a', 'x');
+      sqlLog.length = 0;
+
+      await setItems('s', []);
+      await removeItems('s', []);
+
+      expect(sqlLog).toHaveLength(0);
+      await expect(getItem('s', 'a')).resolves.toBe('x');
+      await expect(setItems('', [{ k: 'k', value: 'v' }])).rejects.toThrow(TypeError);
+      await expect(setItems('s', [{ k: '', value: 'v' }])).rejects.toThrow(TypeError);
+      await expect(setItems('s', [{ k: 'k', value: 123 as unknown as string }])).rejects.toThrow(
+        TypeError
+      );
+      await expect(removeItems('', ['k'])).rejects.toThrow(TypeError);
+      await expect(removeItems('s', [''])).rejects.toThrow(TypeError);
+    });
+
+    it('removeItems removes a deduplicated chunked batch without touching other scopes', async () => {
+      const { removeItems } = await import('./encrypted-kv');
+      await setItem('s', 'a', 'x');
+      await setItem('s', 'b', 'y');
+      await setItem('s', 'c', 'z');
+      await setItem('other', 'a', 'keep');
+      sqlLog.length = 0;
+
+      await removeItems('s', ['a', 'b', 'a']);
+
+      expect(sqlLog).toHaveLength(1);
+      expect(sqlLog[0]).toMatch(/^delete from "kv"/i);
+      await expect(getItem('s', 'a')).resolves.toBeNull();
+      await expect(getItem('s', 'b')).resolves.toBeNull();
+      await expect(getItem('s', 'c')).resolves.toBe('z');
+      await expect(getItem('other', 'a')).resolves.toBe('keep');
+
+      const keys = Array.from({ length: 501 }, (_, index) => `k-${index}`);
+      await setItem('s', 'k-0', 'first');
+      await setItem('s', 'k-500', 'last');
+      sqlLog.length = 0;
+      await removeItems('s', keys);
+      expect(sqlLog).toHaveLength(2);
+      await expect(getItem('s', 'k-0')).resolves.toBeNull();
+      await expect(getItem('s', 'k-500')).resolves.toBeNull();
+    });
+
+    it('countEntries counts one scope from the covering index without sorting', async () => {
+      const { countEntries } = await import('./encrypted-kv');
+      await setItem('s', 'a', 'x');
+      await setItem('s', 'b', 'y');
+      await setItem('other', 'a', 'z');
+      sqlLog.length = 0;
+
+      await expect(countEntries('s')).resolves.toBe(2);
+      await expect(countEntries('missing')).resolves.toBe(0);
+
+      expect(sqlLog).toHaveLength(2);
+      for (const [index, statement] of sqlLog.entries()) {
+        expect(statement).toMatch(/^select count\(\*\) from "kv"/i);
+        const plan = explainParams(statement, [index === 0 ? 's' : 'missing']);
+        expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+        expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+      }
+      await expect(countEntries('')).rejects.toThrow(TypeError);
+    });
+
+    it('listOldestKeys bounds and orders entries from the covering index', async () => {
+      const { listOldestKeys } = await import('./encrypted-kv');
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1000);
+        await setItem('s', 'oldest', 'a');
+        vi.setSystemTime(2000);
+        await setItem('s', 'middle', 'b');
+        vi.setSystemTime(3000);
+        await setItem('s', 'newest', 'c');
+        await setItem('other', 'elsewhere', 'd');
+        sqlLog.length = 0;
+
+        await expect(listOldestKeys('s', 2)).resolves.toEqual([
+          { k: 'oldest', updatedAt: 1000 },
+          { k: 'middle', updatedAt: 2000 },
+        ]);
+
+        expect(sqlLog).toHaveLength(1);
+        const plan = explainParams(sqlLog[0] ?? '', ['s', 2]);
+        expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+        expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+      await expect(listOldestKeys('s', 0)).resolves.toEqual([]);
+      await expect(listOldestKeys('', 1)).rejects.toThrow(TypeError);
+      await expect(listOldestKeys('s', -1)).rejects.toThrow(RangeError);
+      await expect(listOldestKeys('s', 1.5)).rejects.toThrow(RangeError);
+    });
+
+    it('evictOldestEntries stays index-only at cap and removes the oldest overflow rows', async () => {
+      const { evictOldestEntries } = await import('./encrypted-kv');
+      await expect(evictOldestEntries('', 1)).rejects.toThrow(TypeError);
+      await expect(evictOldestEntries('s', -1)).rejects.toThrow(RangeError);
+      await expect(evictOldestEntries('s', 1.5)).rejects.toThrow(RangeError);
+      await setItem('s', 'only', 'x');
+      sqlLog.length = 0;
+
+      await expect(evictOldestEntries('s', 1)).resolves.toBe(0);
+      expect(sqlLog).toHaveLength(1);
+      expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+      expect(sqlLog[0]).not.toMatch(/^delete/i);
+      await expect(getItem('s', 'only')).resolves.toBe('x');
+
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        clock.mockReturnValue(500);
+        await setItem('other', 'oldest', 'keep');
+        clock.mockReturnValue(1000);
+        await setItem('s', 'old', 'one');
+        clock.mockReturnValue(2000);
+        await setItem('s', 'middle', 'two');
+        clock.mockReturnValue(3000);
+        await setItem('s', 'new', 'three');
+        sqlLog.length = 0;
+
+        await expect(evictOldestEntries('s', 2)).resolves.toBe(2);
+
+        expect(sqlLog).toHaveLength(2);
+        expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+        expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+        expect(sqlLog[1]).toMatch(/order by updated_at asc limit/i);
+        for (const [index, statement] of sqlLog.entries()) {
+          const plan = explainParams(statement, index === 0 ? ['s'] : ['s', 's', 2]);
+          expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+          expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+        }
+        await expect(getItem('s', 'old')).resolves.toBeNull();
+        await expect(getItem('s', 'middle')).resolves.toBeNull();
+        await expect(getItem('s', 'new')).resolves.toBe('three');
+        await expect(getItem('other', 'oldest')).resolves.toBe('keep');
+      } finally {
+        clock.mockRestore();
+      }
+
+      await setItem('zero', 'a', 'x');
+      await setItem('zero', 'b', 'y');
+      await setItem('other', 'a', 'keep');
+      sqlLog.length = 0;
+      await expect(evictOldestEntries('zero', 0)).resolves.toBe(2);
+      expect(sqlLog).toHaveLength(2);
+      expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+      expect(sqlLog[1]).not.toMatch(/order by/i);
+      await expect(getItem('zero', 'a')).resolves.toBeNull();
+      await expect(getItem('zero', 'b')).resolves.toBeNull();
+      await expect(getItem('other', 'a')).resolves.toBe('keep');
+    });
+
+    it('listBlankStringCandidates uses the partial index and row-value cursor', async () => {
+      const { listBlankStringCandidates } = await import('./encrypted-kv');
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1000);
+        await setItem('s', 'empty', '""');
+        vi.setSystemTime(1100);
+        await setItem('s', 'spaces', JSON.stringify('  \t\n '));
+        vi.setSystemTime(1200);
+        await setItem('s', 'escaped', String.raw`"\n\t"`);
+        vi.setSystemTime(1300);
+        await setItem('s', 'invisible', JSON.stringify('\u200B\u0301'));
+        vi.setSystemTime(1400);
+        await setItem('s', 'visible', '"hello"');
+        vi.setSystemTime(1500);
+        await setItem('s', 'structured', '{"title":""}');
+        vi.setSystemTime(1600);
+        await setItem('s', 'corrupt', 'not-json{{{');
+        vi.setSystemTime(1700);
+        await setItem('s', 'visible-non-ascii', '"é"');
+
+        await expect(listBlankStringCandidates('s', null, 2)).resolves.toEqual([
+          { k: 'empty', v: '""', updatedAt: 1000 },
+          { k: 'spaces', v: JSON.stringify('  \t\n '), updatedAt: 1100 },
+        ]);
+        await expect(
+          listBlankStringCandidates('s', { k: 'spaces', updatedAt: 1100 }, 2)
+        ).resolves.toEqual([
+          { k: 'escaped', v: String.raw`"\n\t"`, updatedAt: 1200 },
+          { k: 'invisible', v: JSON.stringify('\u200B\u0301'), updatedAt: 1300 },
+        ]);
+        await expect(
+          listBlankStringCandidates('s', { k: 'invisible', updatedAt: 1300 }, 2)
+        ).resolves.toEqual([{ k: 'visible-non-ascii', v: '"é"', updatedAt: 1700 }]);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      sqlLog.length = 0;
+      await listBlankStringCandidates('s', { k: 'spaces', updatedAt: 1100 }, 2);
+      expect(sqlLog).toHaveLength(1);
+      const plan = explainParams(sqlLog[0] ?? '', ['s', 1100, 'spaces', 2]);
+      expect(plan.some(line => line.includes('kv_scope_blank_candidate_updated_at'))).toBe(true);
+      expect(plan.some(line => line.includes('(updated_at,k)>(?,?)'))).toBe(true);
+      expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+
+      await expect(listBlankStringCandidates('s', null, 0)).resolves.toEqual([]);
+      await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
+      await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
+    });
+
+    it('listEntryValues pairs each key with its value oldest-first from the covering index', async () => {
+      const kvModule = await import('./encrypted-kv');
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1000);
+        await setItem('s', 'older', 'a');
+        vi.setSystemTime(2000);
+        await setItem('s', 'newer', 'b');
+        await setItem('s', 'same-time', 'c');
+        await setItem('other', 'elsewhere', 'd');
+        sqlLog.length = 0;
+
+        await expect(kvModule.listEntryValues('s')).resolves.toEqual([
+          { k: 'older', v: 'a', updatedAt: 1000 },
+          { k: 'newer', v: 'b', updatedAt: 2000 },
+          { k: 'same-time', v: 'c', updatedAt: 2000 },
+        ]);
+
+        expect(sqlLog).toHaveLength(1);
+        expect(sqlLog[0]).toMatch(/order by .*updated_at.* asc.*k.* asc/i);
+        const plan = explainParams(sqlLog[0] ?? '', ['s']);
+        expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+        expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      await expect(kvModule.listEntryValues('missing')).resolves.toEqual([]);
+      await expect(kvModule.listEntryValues('')).rejects.toThrow(TypeError);
+    });
+  });
+
   it('upserts in place: value and updated_at update, row count stays one', async () => {
     await setItem('s', 'k', 'one');
     const before = await listEntries('s');

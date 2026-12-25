@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TourAutoOpen } from './tour-auto-open';
 
@@ -19,8 +19,13 @@ const state = vi.hoisted(() => ({
 const boot = vi.hoisted(() => ({ spent: false, attemptUserId: null as string | null }));
 
 // The account's gateway-usage read. `isLoaded` true means the server answered;
-// `hasUsage` is the account's answer once it did.
-const usage = vi.hoisted(() => ({ isLoaded: true, hasUsage: false }));
+// `hasUsage` is the account's answer once it did. `calls` records each render's
+// arguments so a case can assert the query stayed disabled.
+const usage = vi.hoisted(() => ({
+  isLoaded: true,
+  hasUsage: false,
+  calls: [] as { userId: string | undefined; enabled: boolean }[],
+}));
 
 // The account's consent-gate state, standing in for the SecureStore record the
 // bootstrap gate reads. `accepted` by default: the pre-existing cases assume
@@ -93,7 +98,10 @@ vi.mock('@/lib/tour/tour-auto-open-boot', () => ({
 }));
 
 vi.mock('@/lib/tour/use-tour-gate-usage', () => ({
-  useTourGatewayUsage: () => ({ isLoaded: usage.isLoaded, hasUsage: usage.hasUsage }),
+  useTourGatewayUsage: (userId: string | undefined, enabled: boolean) => {
+    usage.calls.push({ userId, enabled });
+    return { isLoaded: usage.isLoaded, hasUsage: usage.hasUsage };
+  },
 }));
 
 vi.mock('@/lib/consent-gate', () => ({
@@ -105,6 +113,8 @@ vi.mock('@/lib/consent', () => ({
     consentGate.subscribe(listener),
 }));
 
+const mounted: TestRenderer.ReactTestRenderer[] = [];
+
 function mountAutoOpen(): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
@@ -114,7 +124,16 @@ function mountAutoOpen(): TestRenderer.ReactTestRenderer {
   if (!renderer) {
     throw new Error('renderer was not created');
   }
+  mounted.push(renderer);
   return renderer;
+}
+
+function unmount(renderer: TestRenderer.ReactTestRenderer) {
+  const index = mounted.indexOf(renderer);
+  if (index !== -1) {
+    mounted.splice(index, 1);
+  }
+  renderer.unmount();
 }
 
 // Re-render the same root: the component instance (and its once-only ref) is
@@ -133,23 +152,30 @@ async function flushConsentRead() {
   });
 }
 
+async function mountAndFlush() {
+  const renderer = mountAutoOpen();
+  await flushConsentRead();
+  return renderer;
+}
+
 describe('TourAutoOpen', () => {
   beforeEach(() => {
     routerPush.mockReset();
     consentGate.reset();
-    boot.spent = false;
-    boot.attemptUserId = null;
-    usage.isLoaded = true;
-    usage.hasUsage = false;
-    state.userId = 'user-1';
-    state.isLoaded = true;
-    state.isCompleted = false;
+    Object.assign(boot, { spent: false, attemptUserId: null });
+    Object.assign(usage, { isLoaded: true, hasUsage: false, calls: [] });
+    Object.assign(state, { userId: 'user-1', isLoaded: true, isCompleted: false });
     state.pathname = '/(app)/(tabs)/(0_home)';
   });
 
+  afterEach(() => {
+    for (const renderer of mounted.splice(0)) {
+      renderer.unmount();
+    }
+  });
+
   it('pushes the tour exactly once on a cold boot with zero gateway usage', async () => {
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     expect(routerPush).toHaveBeenCalledTimes(1);
     expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
@@ -158,14 +184,11 @@ describe('TourAutoOpen', () => {
     // A later render for the same account must not re-open the tour.
     rerender(renderer);
     expect(routerPush).toHaveBeenCalledTimes(1);
-
-    renderer.unmount();
   });
 
   it('never pushes for an account with gateway usage, and spends the attempt', async () => {
     usage.hasUsage = true;
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     expect(routerPush).not.toHaveBeenCalled();
     // The launch attempt is consumed, so an account switch later in this
@@ -174,27 +197,21 @@ describe('TourAutoOpen', () => {
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
-
-    renderer.unmount();
   });
 
   it('never pushes on a warm entry after the attempt is spent', async () => {
     boot.spent = true;
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     expect(routerPush).not.toHaveBeenCalled();
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
-
-    renderer.unmount();
   });
 
   it('holds on an unanswered usage read, then opens when the read succeeds in the same launch', async () => {
     usage.isLoaded = false;
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     // The read has not answered: hold, and do not spend the launch attempt.
     expect(routerPush).not.toHaveBeenCalled();
@@ -206,8 +223,6 @@ describe('TourAutoOpen', () => {
     expect(routerPush).toHaveBeenCalledTimes(1);
     expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
     expect(boot.spent).toBe(true);
-
-    renderer.unmount();
   });
 
   // A warm account switch must not inherit the launch's unspent attempt: if the
@@ -218,8 +233,7 @@ describe('TourAutoOpen', () => {
     async hold => {
       state.isLoaded = hold !== 'completion';
       usage.isLoaded = hold !== 'usage';
-      const renderer = mountAutoOpen();
-      await flushConsentRead();
+      const renderer = await mountAndFlush();
 
       // The launch account holds on the unanswered read: no push, unspent.
       expect(routerPush).not.toHaveBeenCalled();
@@ -239,8 +253,6 @@ describe('TourAutoOpen', () => {
 
       rerender(renderer);
       expect(routerPush).not.toHaveBeenCalled();
-
-      renderer.unmount();
     }
   );
 
@@ -249,8 +261,7 @@ describe('TourAutoOpen', () => {
   // later in the same process must not inherit the attempt either.
   it('does not auto-open for a warm account switch after a consent hold', async () => {
     consentGate.status = 'needs-consent';
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     // The launch account holds on the unanswered gate: no push, unspent.
     expect(routerPush).not.toHaveBeenCalled();
@@ -270,8 +281,6 @@ describe('TourAutoOpen', () => {
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
-
-    renderer.unmount();
   });
 
   // Sign-out unmounts the `(app)` tree, including this gate, while the
@@ -283,22 +292,20 @@ describe('TourAutoOpen', () => {
     async hold => {
       state.isLoaded = hold !== 'completion';
       usage.isLoaded = hold !== 'usage';
-      const first = mountAutoOpen();
-      await flushConsentRead();
+      const first = await mountAndFlush();
 
       // The launch account held its unspent attempt; the (app) tree then unmounts
       // on the sign-out redirect.
       expect(routerPush).not.toHaveBeenCalled();
       expect(boot.spent).toBe(false);
-      first.unmount();
+      unmount(first);
 
       // A different account signs in and remounts the gate, with consent on file
       // and zero usage.
       state.userId = 'user-2';
       state.isLoaded = true;
       usage.isLoaded = true;
-      const second = mountAutoOpen();
-      await flushConsentRead();
+      const second = await mountAndFlush();
 
       // The launch attempt belongs to the first account, so the remount spends it
       // instead of opening the tour.
@@ -307,40 +314,67 @@ describe('TourAutoOpen', () => {
 
       rerender(second);
       expect(routerPush).not.toHaveBeenCalled();
-
-      second.unmount();
     }
   );
 
+  it.each([
+    ['completion still loading', () => (state.isLoaded = false)],
+    ['already completed', () => (state.isCompleted = true)],
+    ['consent gate pending', () => (consentGate.status = 'needs-consent')],
+    ['consent route', () => (state.pathname = '/consent')],
+    ['tour route already active', () => (state.pathname = '/(app)/tour')],
+    ['spent launch attempt', () => (boot.spent = true)],
+    ['signed out', () => (state.userId = undefined)],
+  ])('keeps the gateway-usage query disabled for %s', async (_label, setup) => {
+    setup();
+    await mountAndFlush();
+    expect(usage.calls.length).toBeGreaterThan(0);
+    expect(usage.calls.every(call => !call.enabled)).toBe(true);
+  });
+
+  it('enables the gateway-usage query once local eligibility resolves', async () => {
+    state.isLoaded = false;
+    const renderer = await mountAndFlush();
+    expect(usage.calls.some(call => call.enabled)).toBe(false);
+    state.isLoaded = true;
+    rerender(renderer);
+    expect(usage.calls.at(-1)?.enabled).toBe(true);
+    expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
+  });
+
+  it('enables the gateway-usage query and opens once the consent gate is answered', async () => {
+    consentGate.status = 'needs-consent';
+    await mountAndFlush();
+    expect(usage.calls.some(call => call.enabled)).toBe(false);
+    consentGate.status = 'accepted';
+    consentGate.notify({ userId: 'user-1', hasAccepted: true, optional: false });
+    await flushConsentRead();
+    expect(usage.calls.at(-1)?.enabled).toBe(true);
+    expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
+  });
+
   it('never pushes once the account has finished or skipped the tour', async () => {
     state.isCompleted = true;
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
-
-    renderer.unmount();
   });
 
   it('never pushes while signed out', async () => {
     state.userId = undefined;
     state.isLoaded = false;
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
     expect(boot.attemptUserId).toBeNull();
     expect(boot.spent).toBe(false);
-
-    renderer.unmount();
   });
 
   it('holds the launch account attempt until its stored decision has loaded', async () => {
     state.isLoaded = false;
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
@@ -354,15 +388,12 @@ describe('TourAutoOpen', () => {
 
     rerender(renderer);
     expect(routerPush).toHaveBeenCalledTimes(1);
-
-    renderer.unmount();
   });
 
   it('does not push when the tour route is already active and never re-arms the automatic open', async () => {
     // A manual replay (the Profile Tutorial row) put the tour on screen.
     state.pathname = '/(app)/tour';
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     expect(routerPush).not.toHaveBeenCalled();
     // The explicit open consumed the launch attempt.
@@ -372,8 +403,6 @@ describe('TourAutoOpen', () => {
     state.pathname = '/(app)/(tabs)/(3_profile)';
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
-
-    renderer.unmount();
   });
 
   // A brand-new account signs in behind the consent gate; its bootstrap guard
@@ -382,8 +411,7 @@ describe('TourAutoOpen', () => {
   // the tour must open as soon as the gate is answered.
   it('holds the once-only marker through the consent gate and opens after it', async () => {
     state.pathname = '/consent';
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     expect(routerPush).not.toHaveBeenCalled();
 
@@ -395,8 +423,6 @@ describe('TourAutoOpen', () => {
 
     rerender(renderer);
     expect(routerPush).toHaveBeenCalledTimes(1);
-
-    renderer.unmount();
   });
 
   // A cold start with a stored token and unanswered consent mounts the (app)
@@ -406,8 +432,7 @@ describe('TourAutoOpen', () => {
   it('holds the marker through the consent wait on a non-consent route and opens once consent is answered', async () => {
     consentGate.status = 'needs-consent';
     state.pathname = '/(app)/(tabs)/(0_home)';
-    const renderer = mountAutoOpen();
-    await flushConsentRead();
+    const renderer = await mountAndFlush();
 
     // Still unanswered: no push, and the marker is not consumed.
     expect(routerPush).not.toHaveBeenCalled();
@@ -425,7 +450,5 @@ describe('TourAutoOpen', () => {
 
     rerender(renderer);
     expect(routerPush).toHaveBeenCalledTimes(1);
-
-    renderer.unmount();
   });
 });

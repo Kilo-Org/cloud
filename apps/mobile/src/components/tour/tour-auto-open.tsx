@@ -111,10 +111,18 @@ export function TourAutoOpen() {
   const { userId } = useCurrentUserId();
   const { isLoaded, isCompleted } = useTourCompletion(userId);
   const consentGate = useConsentGateState(userId);
-  const { isLoaded: usageLoaded, hasUsage } = useTourGatewayUsage(
-    userId,
-    !isTourAutoOpenAttemptSpent()
-  );
+  // Only ask the server about gateway usage once every local eligibility check
+  // has passed: a returning account, a held consent gate, or a launch already
+  // on the tour route must not trigger the backend query on cold start.
+  const gatewayUsageEnabled =
+    Boolean(userId) &&
+    !isTourAutoOpenAttemptSpent() &&
+    isLoaded &&
+    !isCompleted &&
+    consentGate === 'accepted' &&
+    !CONSENT_PATHNAMES.has(pathname) &&
+    !TOUR_PATHNAMES.has(pathname);
+  const { isLoaded: usageLoaded, hasUsage } = useTourGatewayUsage(userId, gatewayUsageEnabled);
   const openedForRef = useRef<string | null>(null);
 
   useEffect(() => {

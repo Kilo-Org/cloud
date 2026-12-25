@@ -613,6 +613,14 @@
       "rules": {
         "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
       }
+    },
+    {
+      // The mounted tour auto-open cases share one router/consent/usage harness
+      // and must stay together to exercise the once-per-process launch marker.
+      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

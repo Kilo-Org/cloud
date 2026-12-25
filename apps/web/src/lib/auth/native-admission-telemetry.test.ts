@@ -67,9 +67,18 @@ describe('startNativeTokenTelemetry', () => {
         headerVersion: '1.0.16',
         admission: 'passed',
         proofPlatform: 'android',
+        status: 200,
         outcome: 'token_issued',
       },
     ]);
+  });
+
+  test('preserves distinct numeric HTTP status codes across 4xx and 5xx outcomes', () => {
+    const telemetry = startNativeTokenTelemetry(mobileRequest());
+    telemetry.admissionPassed('android');
+    telemetry.emit(429);
+
+    expect(lines()[0]).toMatchObject({ outcome: 'refused_after_admission', status: 429 });
   });
 
   test('keeps the header platform separate from the verified proof platform', () => {
@@ -147,6 +156,7 @@ describe('startNativeTokenTelemetry', () => {
         certificatePresent: false,
         deviceIntegrity: 'meets_device_integrity',
       },
+      status: 403,
       outcome: 'admission_refused',
     });
   });
@@ -332,6 +342,7 @@ describe('startNativeTokenTelemetry', () => {
       'proofPlatform',
       'reason',
       'route',
+      'status',
       'type',
     ]);
     const serialized = JSON.stringify(line);

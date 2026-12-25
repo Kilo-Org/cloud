@@ -105,6 +105,8 @@ export type NativeAdmissionRecord = {
   admissionSource?: AdmissionRefusalDetail['source'];
   /** Proof shape named by the admission payload, for a verified refusal. */
   proofKind?: AdmissionKind;
+  /** Numeric HTTP response status the route emitted for this request. */
+  status: number;
   outcome: NativeTokenOutcome;
   /** Play Integrity classification; only on an Android refusal. */
   android?: PlayIntegrityDiagnostics;
@@ -219,6 +221,7 @@ function buildRecord(
     headerPlatform: dimensions.platform,
     headerVersion: dimensions.version,
     admission: admissionBranch(state),
+    status,
     outcome: classifyOutcome(state, status),
   };
 

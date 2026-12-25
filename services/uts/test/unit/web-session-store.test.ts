@@ -11,7 +11,7 @@ import {
   webSessionAccess,
 } from '../../src/bff/store';
 import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
-import { personalGrantRefOf } from '../../src/grants/personal-sso';
+import { observePersonalDomainSso, personalGrantRefOf } from '../../src/grants/personal-sso';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import type * as BrowserStoreModule from '../../src/token/browser-store';
 
@@ -651,5 +651,37 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     expect(order.indexOf('release')).toBeLessThan(order.indexOf('sso-domain'));
     expect(order.indexOf('sso-domain')).toBeLessThan(order.indexOf('transaction'));
     expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a stalled observe-mode domain SSO probe to its short deadline', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn(() => stalled.promise);
+    const sessionId = '55555555-5555-4555-8555-555555555555';
+
+    try {
+      await observePersonalDomainSso(
+        { sso },
+        {
+          primaryEmail: 'alice@target.example',
+          sessionSso: null,
+          proof: { connection: null, organization: null },
+          meta: { flow: 'browser_token', clientKind: 'first_party', grantId: sessionId },
+          timeoutMs: 10,
+        }
+      );
+
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_unavailable',
+        flow: 'browser_token',
+        mode: 'observe',
+      });
+    } finally {
+      stalled.reject(new Error('late failure after timeout'));
+      await Promise.resolve();
+      warn.mockRestore();
+    }
   });
 });

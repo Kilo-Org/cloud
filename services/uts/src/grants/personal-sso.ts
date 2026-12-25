@@ -104,10 +104,13 @@ export async function resolvePersonalGrantSso(
   return { mode, sessionSso, domainSso };
 }
 
+/** Bounds background `observe`-mode domain-SSO telemetry probes so degraded Web lookups do not hold `waitUntil` or fallback callers for 18 s. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
+
 /**
  * Observe-mode domain-SSO telemetry for a personal grant already issued: resolves the
- * primary-email domain's live authority and runs the mismatch check, swallowing every error so
- * a background probe can never reject.
+ * primary-email domain's live authority under a short deadline and runs the mismatch check,
+ * swallowing every error so a background probe can never reject.
  */
 export async function observePersonalDomainSso(
   ports: Pick<AuthorityPorts, 'sso'>,
@@ -116,13 +119,22 @@ export async function observePersonalDomainSso(
     sessionSso: OrgAuthority | null | undefined;
     proof: PersonalProof;
     meta: PersonalGrantSsoMeta;
+    timeoutMs?: number;
   }
 ): Promise<void> {
+  const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
   let domainSso: OrgAuthority;
+  const timedOut = Promise.withResolvers<OrgAuthority>();
+  const timer = setTimeout(() => timedOut.resolve({ kind: 'unavailable' }), timeoutMs);
   try {
-    domainSso = await ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail));
+    const lookup = Promise.resolve()
+      .then(() => ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail)))
+      .catch((): OrgAuthority => ({ kind: 'unavailable' }));
+    domainSso = await Promise.race([lookup, timedOut.promise]);
   } catch {
     domainSso = { kind: 'unavailable' };
+  } finally {
+    clearTimeout(timer);
   }
   try {
     personalGrantSsoAllows(

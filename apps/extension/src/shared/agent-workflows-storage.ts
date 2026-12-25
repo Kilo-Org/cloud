@@ -30,6 +30,7 @@ export const WORKFLOW_SETTINGS_STORAGE_KEY = ACCOUNT_STORE_KEYS.workflowSettings
 
 export const AGENT_WORKFLOWS_CACHE_TTL_MS = 30_000;
 export const AGENT_WORKFLOWS_CACHE_MAX_SIZE = 16;
+export const AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE = MAX_WORKFLOW_COUNT;
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -163,6 +164,12 @@ interface WorkflowCacheEntry {
   watchable: boolean;
   unwatch: (() => void) | undefined;
   workflows: { raw: unknown; value: AgentWorkflow[] } | undefined;
+  workflowsById:
+    | {
+        raw: unknown;
+        values: Map<string, AgentWorkflow | undefined>;
+      }
+    | undefined;
   metadata:
     | {
         raw: unknown;
@@ -179,6 +186,7 @@ const clearEntryData = (entry: WorkflowCacheEntry): void => {
   entry.generation = ++generationCounter;
   entry.expiresAt = 0;
   entry.workflows = undefined;
+  entry.workflowsById = undefined;
   entry.metadata = undefined;
 };
 
@@ -260,6 +268,7 @@ const getCacheEntry = (storageArea: AgentWorkflowsStorageArea): WorkflowCacheEnt
       unwatch: undefined,
       watchable: false,
       workflows: undefined,
+      workflowsById: undefined,
     };
     cacheEntries.set(storageArea, entry);
     if (cacheEntries.size > AGENT_WORKFLOWS_CACHE_MAX_SIZE) {
@@ -276,6 +285,7 @@ const getCacheEntry = (storageArea: AgentWorkflowsStorageArea): WorkflowCacheEnt
   if (entry.expiresAt <= Date.now()) {
     entry.expiresAt = 0;
     entry.workflows = undefined;
+    entry.workflowsById = undefined;
     entry.metadata = undefined;
   }
 
@@ -328,6 +338,7 @@ const loadWorkflowsWithEntry = async (
 
   if (isEntryCurrent(storageArea, entry, generation)) {
     entry.workflows = { raw, value };
+    entry.workflowsById = undefined;
     entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
   }
 
@@ -401,6 +412,7 @@ export const loadAgentWorkflowMetadata = async (
 
   if (isEntryCurrent(storageArea, entry, generation)) {
     entry.workflows = { raw: canonicalRaw, value: workflows };
+    entry.workflowsById = undefined;
     entry.metadata = { raw: canonicalRaw, source: 'canonical', value: metadata };
     entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
   }
@@ -408,26 +420,7 @@ export const loadAgentWorkflowMetadata = async (
   return metadata;
 };
 
-export const loadAgentWorkflowById = async (
-  storageArea: AgentWorkflowsStorageArea,
-  id: string
-): Promise<AgentWorkflow | undefined> => {
-  const entry = getCacheEntry(storageArea);
-  const fresh = entry.expiresAt > Date.now();
-  if (entry.watchable && fresh && entry.workflows !== undefined) {
-    return entry.workflows.value.find(workflow => workflow.id === id);
-  }
-
-  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
-  const accountGeneration = accountScopeGeneration();
-  const raw = await storageArea.getItem(workflowsKey);
-  if (accountScopeGeneration() !== accountGeneration) {
-    return undefined;
-  }
-  if (fresh && entry.workflows !== undefined && entry.workflows.raw === raw) {
-    return entry.workflows.value.find(workflow => workflow.id === id);
-  }
-
+const parseWorkflowById = (raw: unknown, id: string): AgentWorkflow | undefined => {
   const parsed = storedAgentWorkflowsSchema.safeParse(raw);
   if (!parsed.success) {
     return undefined;
@@ -445,6 +438,102 @@ export const loadAgentWorkflowById = async (
   }
 
   return undefined;
+};
+
+interface WorkflowByIdLookup {
+  hit: boolean;
+  value: AgentWorkflow | undefined;
+}
+
+const lookupCachedWorkflowById = (
+  values: Map<string, AgentWorkflow | undefined>,
+  id: string
+): WorkflowByIdLookup => {
+  if (!values.has(id)) {
+    return { hit: false, value: undefined };
+  }
+  const value = values.get(id);
+  // Refresh LRU position on every hit.
+  values.delete(id);
+  values.set(id, value);
+  return { hit: true, value };
+};
+
+// eslint-disable-next-line max-params -- The cache entry, raw collection, requested id, and resolved value are separate inputs.
+const cacheWorkflowById = (
+  entry: WorkflowCacheEntry,
+  raw: unknown,
+  id: string,
+  value: AgentWorkflow | undefined
+): void => {
+  const values =
+    entry.workflowsById !== undefined && entry.workflowsById.raw === raw
+      ? entry.workflowsById.values
+      : new Map<string, AgentWorkflow | undefined>();
+  values.delete(id);
+  values.set(id, value);
+  while (values.size > AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE) {
+    const oldest = values.keys().next();
+    if (oldest.done === true) {
+      break;
+    }
+    values.delete(oldest.value);
+  }
+  entry.workflowsById = { raw, values };
+};
+
+export const loadAgentWorkflowById = async (
+  storageArea: AgentWorkflowsStorageArea,
+  id: string
+): Promise<AgentWorkflow | undefined> => {
+  const entry = getCacheEntry(storageArea);
+  const fresh = entry.expiresAt > Date.now();
+  if (entry.watchable && fresh) {
+    if (entry.workflowsById !== undefined) {
+      const cached = lookupCachedWorkflowById(entry.workflowsById.values, id);
+      if (cached.hit) {
+        return cached.value;
+      }
+    }
+    if (entry.workflows !== undefined) {
+      const workflow = entry.workflows.value.find(item => item.id === id);
+      cacheWorkflowById(entry, entry.workflows.raw, id, workflow);
+      return workflow;
+    }
+    if (entry.workflowsById !== undefined) {
+      const workflow = parseWorkflowById(entry.workflowsById.raw, id);
+      cacheWorkflowById(entry, entry.workflowsById.raw, id, workflow);
+      return workflow;
+    }
+  }
+
+  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const accountGeneration = accountScopeGeneration();
+  const { generation } = entry;
+  const raw = await storageArea.getItem(workflowsKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return undefined;
+  }
+  if (fresh && entry.workflows !== undefined && entry.workflows.raw === raw) {
+    const workflow = entry.workflows.value.find(item => item.id === id);
+    if (isEntryCurrent(storageArea, entry, generation)) {
+      cacheWorkflowById(entry, raw, id, workflow);
+    }
+    return workflow;
+  }
+  if (fresh && entry.workflowsById !== undefined && entry.workflowsById.raw === raw) {
+    const cached = lookupCachedWorkflowById(entry.workflowsById.values, id);
+    if (cached.hit) {
+      return cached.value;
+    }
+  }
+
+  const workflow = parseWorkflowById(raw, id);
+  if (isEntryCurrent(storageArea, entry, generation)) {
+    cacheWorkflowById(entry, raw, id, workflow);
+    entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
+  }
+  return workflow;
 };
 
 const writeQueues = new WeakMap<AgentWorkflowsStorageArea, Promise<void>>();
@@ -654,7 +743,11 @@ const cacheWrittenWorkflows = (
   if (!isEntryCurrent(storageArea, entry, generation)) {
     return;
   }
+  // Supersede in-flight reads that started during this write so they cannot
+  // Later commit a pre-write snapshot over the just-written cache state.
+  entry.generation = ++generationCounter;
   entry.workflows = { raw: workflows, value: workflows };
+  entry.workflowsById = undefined;
   entry.metadata =
     indexValue === undefined
       ? { raw: workflows, source: 'canonical', value: metadata }

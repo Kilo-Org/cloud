@@ -1043,23 +1043,6 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
     .all();
 }
 
-/**
- * Lists one scope's entries with their values, oldest-first (by `updated_at`) —
- * the draft eviction read path, which has to know which entries hold text
- * before it chooses what to drop. `listEntries` stays the keys-only read for
- * the cases that never look at a value.
- */
-export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
-  validateScope(scope);
-  const db = await openDatabase();
-  return db
-    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
-    .from(kv)
-    .where(eq(kv.scope, scope))
-    .orderBy(asc(kv.updatedAt))
-    .all();
-}
-
 /** Reads one scope's values oldest-first in one statement, for cache hydration. */
 export async function listValues(scope: string): Promise<string[]> {
   validateScope(scope);

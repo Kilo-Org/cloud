@@ -331,6 +331,7 @@ export function ReplyInput({
       const classified = await classifyPrInlineFailure(error, {
         surface: 'reply',
         ...(provider ? { platform: provider.ref.platform } : {}),
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {

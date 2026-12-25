@@ -314,6 +314,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
       const classified = await classifyPrInlineFailure(error, {
         surface: 'composer',
         platform,
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {

@@ -178,6 +178,7 @@ export function PrCommentEditSheet({
     } catch (error) {
       const classified = await classifyPrInlineFailure(error, {
         surface: 'edit-comment',
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {

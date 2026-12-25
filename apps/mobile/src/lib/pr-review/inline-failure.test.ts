@@ -178,10 +178,30 @@ describe('classifyPrInlineFailure', () => {
     gate.ensureTermsAcceptedOutcome.mockResolvedValue({ kind: 'accepted' });
     const outcome = await classifyPrInlineFailure(
       makeError('PRECONDITION_FAILED', 'terms_required'),
-      { surface: 'composer', announce: 'toast' }
+      { surface: 'composer', userId: 'u1', announce: 'toast' }
     );
     expect(outcome).toEqual({ kind: 'abandoned' });
-    expect(gate.ensureTermsAcceptedOutcome).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(gate.ensureTermsAcceptedOutcome).toHaveBeenCalledWith({
+      userId: 'u1',
+      forceRefresh: true,
+    });
+  });
+
+  it('threads the account id into terms recovery on every surface', async () => {
+    gate.ensureTermsAcceptedOutcome.mockResolvedValue({ kind: 'dismissed' });
+    const surfaces = ['composer', 'conversation', 'edit-comment', 'reply'] as const;
+    await Promise.all(
+      surfaces.map(surface =>
+        classifyPrInlineFailure(makeError('PRECONDITION_FAILED', 'terms_required'), {
+          surface,
+          userId: `user-${surface}`,
+          announce: 'toast',
+        })
+      )
+    );
+    expect(gate.ensureTermsAcceptedOutcome.mock.calls).toEqual(
+      surfaces.map(surface => [{ userId: `user-${surface}`, forceRefresh: true }])
+    );
   });
 
   it('reports a stale terms version as a terminal bad-request', async () => {

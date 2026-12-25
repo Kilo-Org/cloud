@@ -220,6 +220,7 @@ export function PrConversationCommentComposer({
       const classified = await classifyPrInlineFailure(error, {
         surface: 'conversation',
         ...(prRef ? { platform: prRef.platform } : {}),
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {

@@ -106,15 +106,28 @@ export function buildSideBySideRows(hunk: ParsedHunk): SideBySideRow[] {
 export const SIDE_BY_SIDE_ROWS_CACHE_TTL_MS = 5 * 60 * 1000;
 export const SIDE_BY_SIDE_ROWS_CACHE_MAX_ENTRIES = 512;
 export const SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS = 10_000;
+// Cached entries retain their hunk (and every line's text) as the map key, so
+// the cache also bounds retained characters, like the diff slice cache.
+export const SIDE_BY_SIDE_ROWS_CACHE_MAX_CHARACTERS = 2_000_000;
 
 type SideBySideRowsCacheEntry = {
   rows: SideBySideRow[];
   rowCount: number;
+  characterCount: number;
   expiresAt: number;
 };
 
 const rowsCache = new Map<ParsedHunk, SideBySideRowsCacheEntry>();
 let retainedRowCount = 0;
+let retainedCharacterCount = 0;
+
+function hunkCharacters(hunk: ParsedHunk): number {
+  let total = hunk.header.length;
+  for (const line of hunk.lines) {
+    total += line.text.length;
+  }
+  return total;
+}
 // Lower bound on the earliest expiration in the cache. It may be stale after an
 // explicit eviction, which only causes one extra prune scan.
 let nextExpiryAt = Number.POSITIVE_INFINITY;
@@ -126,6 +139,7 @@ function deleteEntry(hunk: ParsedHunk): void {
   }
   rowsCache.delete(hunk);
   retainedRowCount -= entry.rowCount;
+  retainedCharacterCount -= entry.characterCount;
 }
 
 function pruneExpiredEntries(now: number): void {
@@ -146,6 +160,7 @@ function pruneExpiredEntries(now: number): void {
 export function clearSideBySideRowsCache(): void {
   rowsCache.clear();
   retainedRowCount = 0;
+  retainedCharacterCount = 0;
   nextExpiryAt = Number.POSITIVE_INFINITY;
 }
 
@@ -163,15 +178,20 @@ export function sideBySideRowsFor(hunk: ParsedHunk, now: number): SideBySideRow[
   }
 
   const rows = buildSideBySideRows(hunk);
-  // A single hunk over the whole row budget is returned uncached so it cannot
-  // evict every other hunk's rows.
-  if (rows.length > SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS) {
+  const characterCount = hunkCharacters(hunk);
+  // A single hunk over the whole row or character budget is returned uncached
+  // so it cannot evict every other hunk's rows.
+  if (
+    rows.length > SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS ||
+    characterCount > SIDE_BY_SIDE_ROWS_CACHE_MAX_CHARACTERS
+  ) {
     return rows;
   }
 
   while (
     rowsCache.size >= SIDE_BY_SIDE_ROWS_CACHE_MAX_ENTRIES ||
-    retainedRowCount + rows.length > SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS
+    retainedRowCount + rows.length > SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS ||
+    retainedCharacterCount + characterCount > SIDE_BY_SIDE_ROWS_CACHE_MAX_CHARACTERS
   ) {
     const oldestHunk = rowsCache.keys().next().value;
     if (oldestHunk === undefined) {
@@ -181,8 +201,9 @@ export function sideBySideRowsFor(hunk: ParsedHunk, now: number): SideBySideRow[
   }
 
   const expiresAt = now + SIDE_BY_SIDE_ROWS_CACHE_TTL_MS;
-  rowsCache.set(hunk, { rows, rowCount: rows.length, expiresAt });
+  rowsCache.set(hunk, { rows, rowCount: rows.length, characterCount, expiresAt });
   retainedRowCount += rows.length;
+  retainedCharacterCount += characterCount;
   nextExpiryAt = Math.min(nextExpiryAt, expiresAt);
   return rows;
 }

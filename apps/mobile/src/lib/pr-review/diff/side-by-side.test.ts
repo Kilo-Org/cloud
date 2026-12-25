@@ -5,6 +5,7 @@ import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice
 import {
   buildSideBySideRows,
   clearSideBySideRowsCache,
+  SIDE_BY_SIDE_ROWS_CACHE_MAX_CHARACTERS,
   SIDE_BY_SIDE_ROWS_CACHE_MAX_ENTRIES,
   SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS,
   SIDE_BY_SIDE_ROWS_CACHE_TTL_MS,
@@ -21,14 +22,17 @@ function firstHunk(patch: string): ParsedHunk {
   return hunk;
 }
 
-function syntheticHunk(rowCount: number, tag: string): ParsedHunk {
-  const lines: ParsedDiffLine[] = Array.from({ length: rowCount }, (_, index) => ({
-    type: 'context',
-    oldLine: index + 1,
-    newLine: index + 1,
-    text: `${tag}-${index}`,
-    noNewlineAtEndOfFile: false,
-  }));
+function syntheticHunk(rowCount: number, tag: string, textLength?: number): ParsedHunk {
+  const lines: ParsedDiffLine[] = Array.from({ length: rowCount }, (_, index) => {
+    const text = `${tag}-${index}`;
+    return {
+      type: 'context',
+      oldLine: index + 1,
+      newLine: index + 1,
+      text: textLength === undefined ? text : text.padEnd(textLength, 'x'),
+      noNewlineAtEndOfFile: false,
+    };
+  });
   return {
     header: `@@ -1,${rowCount} +1,${rowCount} @@`,
     oldStart: 1,
@@ -237,6 +241,26 @@ describe('sideBySideRowsFor', () => {
     const oversizedRows = sideBySideRowsFor(oversized, now);
     expect(sideBySideRowsFor(oversized, now)).not.toBe(oversizedRows);
     expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRecomputed);
+  });
+
+  it('bounds retained hunk text characters and keeps oversized hunks out of the cache', () => {
+    const now = 1_000_000;
+    const textLength = Math.floor(SIDE_BY_SIDE_ROWS_CACHE_MAX_CHARACTERS * 0.4);
+    const firstHunkEntry = syntheticHunk(1, 'first', textLength);
+    const secondHunkEntry = syntheticHunk(1, 'second', textLength);
+    const thirdHunkEntry = syntheticHunk(1, 'third', textLength);
+    const firstRows = sideBySideRowsFor(firstHunkEntry, now);
+    const secondRows = sideBySideRowsFor(secondHunkEntry, now);
+    expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRows);
+    const thirdRows = sideBySideRowsFor(thirdHunkEntry, now);
+    expect(sideBySideRowsFor(thirdHunkEntry, now)).toBe(thirdRows);
+    expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRows);
+    expect(sideBySideRowsFor(secondHunkEntry, now)).not.toBe(secondRows);
+
+    const oversized = syntheticHunk(1, 'oversized', SIDE_BY_SIDE_ROWS_CACHE_MAX_CHARACTERS + 1);
+    const oversizedRows = sideBySideRowsFor(oversized, now);
+    expect(sideBySideRowsFor(oversized, now)).not.toBe(oversizedRows);
+    expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRows);
   });
 
   it('clears all entries on explicit invalidation or diff slice cache clear', () => {

@@ -60,7 +60,6 @@ import { hasPaymentMethod } from '@kilocode/web-shared/lib/admin-utils-serversid
 import type { SQL } from 'drizzle-orm';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
-  mergeOrganizationUsage,
   mutateOrganizationUsage,
   scheduleOrganizationLowBalanceAlert,
   scheduleOrganizationUsageAutoTopUp,
@@ -1795,9 +1794,6 @@ async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Prom
       }
     }
 
-    // Apply each organization's charge with its own attribution timestamp. Locking the contended
-    // organization and member rows in a deterministic (organization, user, time, id) order keeps
-    // positive and negative charges deadlock-free across concurrent batches.
     const organizationItems = items
       .filter(
         item =>
@@ -1817,9 +1813,15 @@ async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Prom
         }
         return left.core.id < right.core.id ? -1 : left.core.id > right.core.id ? 1 : 0;
       });
-    const organizationUsages = new Map<string, OrganizationUsageMutationResult>();
+    const seenOrganizationIds = new Set<string>();
     for (const item of organizationItems) {
       const organizationId = item.core.organization_id as string;
+      if (seenOrganizationIds.has(organizationId)) {
+        throw new Error(
+          'insertUsageBatchTransaction requires at most one org-charged item per organization'
+        );
+      }
+      seenOrganizationIds.add(organizationId);
       const organizationUsage =
         item.core.cost > 0
           ? (
@@ -1833,24 +1835,8 @@ async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Prom
               })
             ).organizationUsage
           : await mutateOrganizationUsage(tx, item.core);
-      const previous = organizationUsages.get(organizationId);
-      organizationUsages.set(
-        organizationId,
-        previous ? mergeOrganizationUsage(previous, organizationUsage) : organizationUsage
-      );
-    }
-    for (const [organizationId, merged] of organizationUsages) {
-      const orgItems = organizationItems.filter(
-        item => item.core.organization_id === organizationId
-      );
-      // Attach the merged result to one item that can schedule an auto top-up (a benchmark charge
-      // must not suppress the payer's later eligible charge); keep the alert on that same carrier.
-      const carrier =
-        orgItems.find(item => item.core.cost > 0 && usageMayAutoTopUp(item.core)) ?? orgItems[0];
-      for (const item of orgItems) {
-        const result = inserted.get(batchItemId(item));
-        if (result) result.organizationUsage = item === carrier ? merged : undefined;
-      }
+      const result = inserted.get(batchItemId(item));
+      if (result) result.organizationUsage = organizationUsage;
     }
     return { inserted, conflictingIds };
   });
@@ -1885,21 +1871,56 @@ export async function insertUsageRecordBatch(
     unique.push(item);
   }
   for (const index of ownerConflicts) reportBatchIdConflict(items[index].core.id);
+  const organizationChargedSorted = unique
+    .filter(item => item.core.organization_id != null && item.core.cost !== 0)
+    .sort((left, right) => {
+      const leftOrg = left.core.organization_id ?? '';
+      const rightOrg = right.core.organization_id ?? '';
+      if (leftOrg !== rightOrg) return leftOrg < rightOrg ? -1 : 1;
+      if (left.core.kilo_user_id !== right.core.kilo_user_id) {
+        return left.core.kilo_user_id < right.core.kilo_user_id ? -1 : 1;
+      }
+      if (left.core.created_at !== right.core.created_at) {
+        return left.core.created_at < right.core.created_at ? -1 : 1;
+      }
+      return left.core.id < right.core.id ? -1 : left.core.id > right.core.id ? 1 : 0;
+    });
+  const batchedOrganizationIds = new Set<string>();
+  const batchedOrganizationItemIds = new Set<string>();
+  for (const item of organizationChargedSorted) {
+    const organizationId = item.core.organization_id as string;
+    if (batchedOrganizationIds.has(organizationId)) continue;
+    batchedOrganizationIds.add(organizationId);
+    batchedOrganizationItemIds.add(batchItemId(item));
+  }
+  const batched = unique.filter(
+    item =>
+      item.core.organization_id == null ||
+      item.core.cost === 0 ||
+      batchedOrganizationItemIds.has(batchItemId(item))
+  );
+  const deferred = organizationChargedSorted.filter(
+    item => !batchedOrganizationItemIds.has(batchItemId(item))
+  );
+  let result: {
+    inserted: Map<string, UsageStatementResult>;
+    conflictingIds: Set<string>;
+  };
   try {
-    const result = await startSpan(
+    result = await startSpan(
       { name: 'db.insert_microdollar_usage_batch_and_update_balance', op: 'db.query' },
       async () => {
         let attempt = 0;
         while (true) {
           try {
-            return await insertUsageBatchTransaction(unique);
+            return await insertUsageBatchTransaction(batched);
           } catch (error) {
             if (attempt >= 2 || isDependencyUnavailableError(error) || isUsageRowConflict(error)) {
               throw error;
             }
             warnExceptInTest('insertUsageRecordBatch concurrency failure', {
               source: 'insertUsageRecordBatch',
-              usageIds: unique.map(item => item.core.id),
+              usageIds: batched.map(item => item.core.id),
               attempt,
               error: describeDatabaseError(error),
             });
@@ -1909,108 +1930,6 @@ export async function insertUsageRecordBatch(
         }
       }
     );
-    try {
-      options.onCommit?.();
-    } catch (error) {
-      reportPostCommitFailure(
-        'post-commit onCommit callback failed',
-        error,
-        { source: 'postCommitOnCommitBatch' },
-        items[0].core.id
-      );
-    }
-    for (const item of unique) {
-      if (!result.conflictingIds.has(batchItemId(item))) continue;
-      reportBatchIdConflict(item.core.id);
-    }
-    const autoTopUpScheduled = new Set<string>();
-    const kiloPassScheduled = new Set<string>();
-    for (const item of unique) {
-      const inserted = result.inserted.get(batchItemId(item));
-      if (!inserted) continue;
-      const core = item.core;
-      const autoTopUpKey = core.organization_id
-        ? `organization:${core.organization_id}`
-        : `user:${core.kilo_user_id}`;
-      const hasAutoTopUpSnapshot = core.organization_id
-        ? inserted.organizationUsage?.autoTopUpOrganization != null
-        : inserted.autoTopUpUser != null;
-      const mayScheduleAutoTopUp =
-        core.cost > 0 &&
-        usageMayAutoTopUp(core) &&
-        hasAutoTopUpSnapshot &&
-        !autoTopUpScheduled.has(autoTopUpKey);
-      if (mayScheduleAutoTopUp) autoTopUpScheduled.add(autoTopUpKey);
-      let postCommitResult: UsageStatementResult = inserted;
-      if (!mayScheduleAutoTopUp) {
-        const organizationUsage = inserted.organizationUsage
-          ? { ...inserted.organizationUsage, autoTopUpOrganization: undefined }
-          : undefined;
-        postCommitResult = { ...inserted, autoTopUpUser: null, organizationUsage };
-      }
-      try {
-        await runPostCommitUsageWork(core, postCommitResult, item.bouncer_usage_event ?? null);
-        if (
-          !kiloPassScheduled.has(core.kilo_user_id) &&
-          scheduleKiloPassBonusIfNeeded(core, postCommitResult)
-        ) {
-          kiloPassScheduled.add(core.kilo_user_id);
-        }
-      } catch (error) {
-        reportPostCommitFailure(
-          'post-commit batch usage work failed',
-          error,
-          { source: 'postCommitUsageBatch' },
-          core.id
-        );
-      }
-      if (
-        item.posthog_distinct_id &&
-        (inserted.isFirstUsage ||
-          (inserted.newMicrodollarsUsed !== null &&
-            Math.abs(inserted.newMicrodollarsUsed - core.cost) < 1))
-      ) {
-        try {
-          await runOrDeferFirstUsageAnalytics(
-            core,
-            item.posthog_distinct_id,
-            inserted.isFirstUsage,
-            inserted.newMicrodollarsUsed
-          );
-        } catch (error) {
-          reportPostCommitFailure(
-            'post-commit batch usage analytics failed',
-            error,
-            { source: 'postCommitUsageBatchAnalytics' },
-            core.id
-          );
-        }
-      }
-    }
-    const reportedInserted = new Set<string>();
-    return items.map((item, index) => {
-      if (ownerConflicts.has(index)) return null;
-      const id = batchItemId(item);
-      if (result.conflictingIds.has(id)) return null;
-      const inserted = result.inserted.get(id);
-      if (inserted && !reportedInserted.has(id)) {
-        reportedInserted.add(id);
-        return {
-          usageId: item.core.id,
-          createdAt: item.core.created_at,
-          newMicrodollarsUsed: inserted.newMicrodollarsUsed,
-          wasRedelivery: false,
-          isFirstUsage: inserted.isFirstUsage,
-        };
-      }
-      return {
-        usageId: item.core.id,
-        createdAt: item.core.created_at,
-        newMicrodollarsUsed: null,
-        wasRedelivery: true,
-        isFirstUsage: false,
-      };
-    });
   } catch (error) {
     const dependencyUnavailable = isDependencyUnavailableError(error);
     const described = describeDatabaseError(error);
@@ -2034,10 +1953,191 @@ export async function insertUsageRecordBatch(
       if (options.throwOnDependencyUnavailable) throw error;
       return items.map(() => null);
     }
-    // One failing record must not poison its siblings: retry each record through the single
-    // record write, which isolates constraint and post-commit failures per row.
     return fallbackBatchToSingleWrites(items, unique, ownerConflicts, options);
   }
+  if (deferred.length === 0) {
+    try {
+      options.onCommit?.();
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit onCommit callback failed',
+        error,
+        { source: 'postCommitOnCommitBatch' },
+        items[0].core.id
+      );
+    }
+  }
+  for (const item of batched) {
+    if (!result.conflictingIds.has(batchItemId(item))) continue;
+    reportBatchIdConflict(item.core.id);
+  }
+  const autoTopUpScheduled = new Set<string>();
+  const kiloPassScheduled = new Set<string>();
+  for (const item of batched) {
+    const inserted = result.inserted.get(batchItemId(item));
+    if (!inserted) continue;
+    const core = item.core;
+    const autoTopUpKey = core.organization_id
+      ? `organization:${core.organization_id}`
+      : `user:${core.kilo_user_id}`;
+    const hasAutoTopUpSnapshot = core.organization_id
+      ? inserted.organizationUsage?.autoTopUpOrganization != null
+      : inserted.autoTopUpUser != null;
+    const mayScheduleAutoTopUp =
+      core.cost > 0 &&
+      usageMayAutoTopUp(core) &&
+      hasAutoTopUpSnapshot &&
+      !autoTopUpScheduled.has(autoTopUpKey);
+    if (mayScheduleAutoTopUp) autoTopUpScheduled.add(autoTopUpKey);
+    let postCommitResult: UsageStatementResult = inserted;
+    if (!mayScheduleAutoTopUp) {
+      const organizationUsage = inserted.organizationUsage
+        ? { ...inserted.organizationUsage, autoTopUpOrganization: undefined }
+        : undefined;
+      postCommitResult = { ...inserted, autoTopUpUser: null, organizationUsage };
+    }
+    try {
+      await runPostCommitUsageWork(core, postCommitResult, item.bouncer_usage_event ?? null);
+      if (
+        !kiloPassScheduled.has(core.kilo_user_id) &&
+        scheduleKiloPassBonusIfNeeded(core, postCommitResult)
+      ) {
+        kiloPassScheduled.add(core.kilo_user_id);
+      }
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit batch usage work failed',
+        error,
+        { source: 'postCommitUsageBatch' },
+        core.id
+      );
+    }
+    if (
+      item.posthog_distinct_id &&
+      (inserted.isFirstUsage ||
+        (inserted.newMicrodollarsUsed !== null &&
+          Math.abs(inserted.newMicrodollarsUsed - core.cost) < 1))
+    ) {
+      try {
+        await runOrDeferFirstUsageAnalytics(
+          core,
+          item.posthog_distinct_id,
+          inserted.isFirstUsage,
+          inserted.newMicrodollarsUsed
+        );
+      } catch (error) {
+        reportPostCommitFailure(
+          'post-commit batch usage analytics failed',
+          error,
+          { source: 'postCommitUsageBatchAnalytics' },
+          core.id
+        );
+      }
+    }
+  }
+  const deferredOutcomes = new Map<string, UsageRecordWriteOutcome | null>();
+  let deferredOnCommitFired = false;
+  const fireDeferredOnCommit = () => {
+    if (deferredOnCommitFired) return;
+    deferredOnCommitFired = true;
+    options.onCommit?.();
+  };
+  for (let index = 0; index < deferred.length; index++) {
+    const item = deferred[index];
+    const outcome = await writeSingleBatchUsageRecord(item, {
+      throwOnDependencyUnavailable: options.throwOnDependencyUnavailable,
+      onCommit: index === deferred.length - 1 ? fireDeferredOnCommit : undefined,
+    });
+    deferredOutcomes.set(batchItemId(item), outcome);
+  }
+  if (deferred.length > 0 && !deferredOnCommitFired) {
+    try {
+      fireDeferredOnCommit();
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit onCommit callback failed',
+        error,
+        { source: 'postCommitOnCommitBatch' },
+        items[0].core.id
+      );
+    }
+  }
+  const reportedInserted = new Set<string>();
+  return items.map((item, index) => {
+    if (ownerConflicts.has(index)) return null;
+    const id = batchItemId(item);
+    if (result.conflictingIds.has(id)) return null;
+    if (deferredOutcomes.has(id)) {
+      const outcome = deferredOutcomes.get(id) ?? null;
+      if (!outcome) return null;
+      if (!reportedInserted.has(id)) {
+        reportedInserted.add(id);
+        return outcome;
+      }
+      return {
+        usageId: outcome.usageId,
+        createdAt: outcome.createdAt,
+        newMicrodollarsUsed: null,
+        wasRedelivery: true,
+        isFirstUsage: false,
+      };
+    }
+    const inserted = result.inserted.get(id);
+    if (inserted && !reportedInserted.has(id)) {
+      reportedInserted.add(id);
+      return {
+        usageId: item.core.id,
+        createdAt: item.core.created_at,
+        newMicrodollarsUsed: inserted.newMicrodollarsUsed,
+        wasRedelivery: false,
+        isFirstUsage: inserted.isFirstUsage,
+      };
+    }
+    return {
+      usageId: item.core.id,
+      createdAt: item.core.created_at,
+      newMicrodollarsUsed: null,
+      wasRedelivery: true,
+      isFirstUsage: false,
+    };
+  });
+}
+
+async function writeSingleBatchUsageRecord(
+  item: UsageRecordBatchInput,
+  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void }
+): Promise<UsageRecordWriteOutcome | null> {
+  const outcome = await insertUsageRecord(
+    item.core,
+    item.metadata,
+    item.bouncer_usage_event ?? null,
+    item.prior_microdollar_usage,
+    options
+  );
+  if (
+    outcome &&
+    item.posthog_distinct_id &&
+    (outcome.isFirstUsage ||
+      (outcome.newMicrodollarsUsed !== null &&
+        Math.abs(outcome.newMicrodollarsUsed - item.core.cost) < 1))
+  ) {
+    try {
+      await runOrDeferFirstUsageAnalytics(
+        item.core,
+        item.posthog_distinct_id,
+        outcome.isFirstUsage,
+        outcome.newMicrodollarsUsed
+      );
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit batch usage analytics failed',
+        error,
+        { source: 'postCommitUsageBatchAnalytics' },
+        item.core.id
+      );
+    }
+  }
+  return outcome;
 }
 
 async function fallbackBatchToSingleWrites(
@@ -2056,44 +2156,17 @@ async function fallbackBatchToSingleWrites(
     : undefined;
   const outcomes = new Map<string, UsageRecordWriteOutcome | null>();
   for (const item of unique) {
-    const core = item.core;
     let outcome: UsageRecordWriteOutcome | null;
     try {
-      outcome = await insertUsageRecord(
-        core,
-        item.metadata,
-        item.bouncer_usage_event ?? null,
-        item.prior_microdollar_usage,
-        { throwOnDependencyUnavailable: options.throwOnDependencyUnavailable, onCommit }
-      );
+      outcome = await writeSingleBatchUsageRecord(item, {
+        throwOnDependencyUnavailable: options.throwOnDependencyUnavailable,
+        onCommit,
+      });
     } catch (error) {
       if (isDependencyUnavailableError(error) && options.throwOnDependencyUnavailable) throw error;
       outcome = null;
     }
     outcomes.set(batchItemId(item), outcome);
-    if (
-      outcome &&
-      item.posthog_distinct_id &&
-      (outcome.isFirstUsage ||
-        (outcome.newMicrodollarsUsed !== null &&
-          Math.abs(outcome.newMicrodollarsUsed - core.cost) < 1))
-    ) {
-      try {
-        await runOrDeferFirstUsageAnalytics(
-          core,
-          item.posthog_distinct_id,
-          outcome.isFirstUsage,
-          outcome.newMicrodollarsUsed
-        );
-      } catch (error) {
-        reportPostCommitFailure(
-          'post-commit batch usage analytics failed',
-          error,
-          { source: 'postCommitUsageBatchAnalytics' },
-          core.id
-        );
-      }
-    }
   }
   const reported = new Set<string>();
   return items.map((item, index) => {

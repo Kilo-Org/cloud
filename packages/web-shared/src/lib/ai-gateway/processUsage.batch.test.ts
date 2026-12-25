@@ -1,7 +1,13 @@
 import { describe, expect, test } from '@jest/globals';
 import { BENCHMARK_PLATFORM_PROJECT_ID } from '@kilocode/auto-routing-contracts';
-import { and, eq, inArray } from 'drizzle-orm';
-import { kilocode_users, organization_user_usage } from '@kilocode/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  microdollar_usage,
+  organization_memberships,
+  organization_user_usage,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -10,7 +16,11 @@ import { captureException } from '@sentry/nextjs';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import * as organizationUsageScheduling from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { insertUsageRecordBatch, saveUsageRelatedDataBatchLocally } from './processUsage';
+import {
+  insertUsageRecord,
+  insertUsageRecordBatch,
+  saveUsageRelatedDataBatchLocally,
+} from './processUsage';
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
@@ -409,7 +419,10 @@ describe('insertUsageRecordBatch', () => {
       { date: '2025-08-15', microdollars: 4_000 },
       { date: '2025-08-16', microdollars: 1_000 },
     ]);
-    expect(scheduleAlert).toHaveBeenCalledTimes(1);
+    expect(scheduleAlert).toHaveBeenCalledTimes(2);
+    expect(
+      scheduleAlert.mock.calls.filter(([, result]) => result.crossedMinimumBalance)
+    ).toHaveLength(1);
     expect(scheduleAlert).toHaveBeenCalledWith(
       organization.id,
       expect.objectContaining({
@@ -417,6 +430,10 @@ describe('insertUsageRecordBatch', () => {
         recipients: ['billing@example.com'],
         minimumBalanceMicrodollars: 8_000,
       })
+    );
+    expect(scheduleAlert).toHaveBeenCalledWith(
+      organization.id,
+      expect.objectContaining({ crossedMinimumBalance: false })
     );
   });
 
@@ -502,5 +519,235 @@ describe('insertUsageRecordBatch', () => {
       kiloUserId: user.id,
       nowIso: fixture.core.created_at,
     });
+  });
+
+  test('does not deadlock when a concurrent transaction locks the second member row and updates the organization', async () => {
+    const suffix = crypto.randomUUID();
+    const userA = await insertTestUser({
+      id: `test-user-${suffix}-a`,
+      microdollars_used: 0,
+      has_usage: false,
+    });
+    const userB = await insertTestUser({
+      id: `test-user-${suffix}-b`,
+      microdollars_used: 0,
+      has_usage: false,
+    });
+    const organization = await createTestOrganization(
+      `usage-batch-deadlock-${suffix}`,
+      userA.id,
+      10_000
+    );
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: userB.id,
+      role: 'member',
+    });
+    const fixture = await defineMicrodollarUsage();
+    const makeItem = (id: string, userId: string, cost: number) => ({
+      core: {
+        ...fixture.core,
+        id,
+        kilo_user_id: userId,
+        organization_id: organization.id,
+        cost,
+      },
+      metadata: { ...fixture.metadata, id },
+      prior_microdollar_usage: 0,
+      posthog_distinct_id: null,
+    });
+
+    const seedItem = makeItem('00000000-0000-4000-8000-000000000121', userB.id, 10);
+    const seeded = await insertUsageRecord(
+      seedItem.core,
+      seedItem.metadata,
+      null,
+      seedItem.prior_microdollar_usage
+    );
+    expect(seeded).toMatchObject({ usageId: seedItem.core.id, wasRedelivery: false });
+
+    const { promise: memberLockHeld, resolve: signalMemberLockHeld } =
+      Promise.withResolvers<number>();
+    const { promise: holderMayProceed, resolve: allowHolder } = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`
+        SELECT 1 FROM organization_user_usage
+        WHERE organization_id = ${organization.id} AND kilo_user_id = ${userB.id}
+        FOR UPDATE
+      `);
+      const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      const pid = backend.rows[0]?.pid;
+      if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+      signalMemberLockHeld(pid);
+      await holderMayProceed;
+      await tx.execute(sql`
+        SELECT 1 FROM organizations WHERE id = ${organization.id} FOR UPDATE NOWAIT
+      `);
+      await tx.execute(sql`
+        UPDATE organizations SET updated_at = now() WHERE id = ${organization.id}
+      `);
+    });
+    const holderOutcome = holder.then(
+      value => ({ status: 'fulfilled' as const, value }),
+      error => ({ status: 'rejected' as const, error })
+    );
+
+    const holderPid = await memberLockHeld;
+    const batchItemA = makeItem('00000000-0000-4000-8000-000000000122', userA.id, 200);
+    const batchItemB = makeItem('00000000-0000-4000-8000-000000000123', userB.id, 300);
+    const batchOutcome = insertUsageRecordBatch([batchItemA, batchItemB]).then(
+      value => ({ status: 'fulfilled' as const, value }),
+      error => ({ status: 'rejected' as const, error })
+    );
+
+    let waitingPid: number | null = null;
+    try {
+      for (let attempt = 0; attempt < 2000 && waitingPid === null; attempt += 1) {
+        const waiting = await db.execute<{ pid: number }>(sql`
+          SELECT pid::int AS pid FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND wait_event_type = 'Lock'
+            AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `);
+        waitingPid = waiting.rows[0]?.pid ?? null;
+      }
+    } finally {
+      allowHolder();
+    }
+
+    const [holderResult, batchResult] = await Promise.all([holderOutcome, batchOutcome]);
+    expect(waitingPid).not.toBeNull();
+    expect(holderResult.status).toBe('fulfilled');
+    expect(batchResult.status).toBe('fulfilled');
+    if (batchResult.status === 'fulfilled') {
+      expect(batchResult.value.every(result => result && !result.wasRedelivery)).toBe(true);
+    }
+
+    const usageRows = await db
+      .select({ id: microdollar_usage.id })
+      .from(microdollar_usage)
+      .where(
+        inArray(microdollar_usage.id, [seedItem.core.id, batchItemA.core.id, batchItemB.core.id])
+      );
+    expect(usageRows).toHaveLength(3);
+
+    const [chargedOrganization] = await db
+      .select({ microdollars_used: organizations.microdollars_used })
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(Number(chargedOrganization?.microdollars_used)).toBe(510);
+
+    const dailyRows = await db
+      .select({
+        kilo_user_id: organization_user_usage.kilo_user_id,
+        microdollar_usage: organization_user_usage.microdollar_usage,
+      })
+      .from(organization_user_usage)
+      .where(
+        and(
+          eq(organization_user_usage.organization_id, organization.id),
+          eq(organization_user_usage.limit_type, 'daily')
+        )
+      );
+    expect(
+      Object.fromEntries(dailyRows.map(row => [row.kilo_user_id, Number(row.microdollar_usage)]))
+    ).toEqual({ [userA.id]: 200, [userB.id]: 310 });
+  }, 30000);
+
+  test('records deferred organization charges once across a redelivered batch', async () => {
+    const userA = await insertTestUser({ microdollars_used: 0, has_usage: false });
+    const userB = await insertTestUser({ microdollars_used: 0, has_usage: false });
+    const organization = await createTestOrganization(
+      `usage-batch-redelivery-${userA.id}`,
+      userA.id,
+      10_000
+    );
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: userB.id,
+      role: 'member',
+    });
+    const fixture = await defineMicrodollarUsage();
+    const makeItem = (id: string, userId: string, organizationId: string | null, cost: number) => ({
+      core: {
+        ...fixture.core,
+        id,
+        kilo_user_id: userId,
+        organization_id: organizationId,
+        cost,
+      },
+      metadata: { ...fixture.metadata, id },
+      prior_microdollar_usage: 0,
+      posthog_distinct_id: null,
+    });
+
+    const items = [
+      makeItem('00000000-0000-4000-8000-000000000131', userA.id, organization.id, 200),
+      makeItem('00000000-0000-4000-8000-000000000132', userB.id, organization.id, 300),
+      makeItem('00000000-0000-4000-8000-000000000133', userA.id, organization.id, 400),
+      makeItem('00000000-0000-4000-8000-000000000134', userA.id, null, 100),
+    ];
+
+    const results = await insertUsageRecordBatch(items);
+    expect(results.every(result => result && !result.wasRedelivery)).toBe(true);
+
+    const orgAfterFirst = await db
+      .select({ microdollars_used: organizations.microdollars_used })
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(Number(orgAfterFirst[0]?.microdollars_used)).toBe(900);
+    const dailyAfterFirst = await db
+      .select({
+        kilo_user_id: organization_user_usage.kilo_user_id,
+        microdollar_usage: organization_user_usage.microdollar_usage,
+      })
+      .from(organization_user_usage)
+      .where(
+        and(
+          eq(organization_user_usage.organization_id, organization.id),
+          eq(organization_user_usage.limit_type, 'daily')
+        )
+      );
+    expect(
+      Object.fromEntries(
+        dailyAfterFirst.map(row => [row.kilo_user_id, Number(row.microdollar_usage)])
+      )
+    ).toEqual({ [userA.id]: 600, [userB.id]: 300 });
+    const [userAfterFirst] = await db
+      .select({ microdollars_used: kilocode_users.microdollars_used })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userA.id));
+    expect(userAfterFirst?.microdollars_used).toBe(100);
+
+    const redelivery = await insertUsageRecordBatch(items);
+    expect(redelivery.every(result => result && result.wasRedelivery)).toBe(true);
+
+    const orgAfterRedelivery = await db
+      .select({ microdollars_used: organizations.microdollars_used })
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(Number(orgAfterRedelivery[0]?.microdollars_used)).toBe(900);
+    const dailyAfterRedelivery = await db
+      .select({
+        kilo_user_id: organization_user_usage.kilo_user_id,
+        microdollar_usage: organization_user_usage.microdollar_usage,
+      })
+      .from(organization_user_usage)
+      .where(
+        and(
+          eq(organization_user_usage.organization_id, organization.id),
+          eq(organization_user_usage.limit_type, 'daily')
+        )
+      );
+    expect(
+      Object.fromEntries(
+        dailyAfterRedelivery.map(row => [row.kilo_user_id, Number(row.microdollar_usage)])
+      )
+    ).toEqual({ [userA.id]: 600, [userB.id]: 300 });
+    const [userAfterRedelivery] = await db
+      .select({ microdollars_used: kilocode_users.microdollars_used })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userA.id));
+    expect(userAfterRedelivery?.microdollars_used).toBe(100);
   });
 });

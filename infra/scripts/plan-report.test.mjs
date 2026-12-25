@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -401,6 +402,8 @@ test('403 failure prints strict HTTP status, permission, and masked address only
   }
 });
 
+const titleHash = title => createHash('sha256').update(title).digest('hex').slice(0, 12);
+
 test('sign-in failure prints plan_failed, keeps the real exit code, and hides provider text', () => {
   const fixture = setup({
     planObject: plan(),
@@ -414,7 +417,7 @@ test('sign-in failure prints plan_failed, keeps the real exit code, and hides pr
     assert.equal(result.status, 7);
     assert.match(result.stdout, /^state: unchecked$/m);
     assert.match(result.stdout, /^stage: plan$/m);
-    assert.match(result.stdout, /^error: plan_failed$/m);
+    assert.match(result.stdout, /^error: plan_failed title=[0-9a-f]{12}$/m);
     assert.equal(result.stdout.includes('invalid credentials'), false);
     assert.equal(result.stdout.includes('failed to sign in'), false);
   } finally {
@@ -486,7 +489,7 @@ test('provider permission errors name the status and permission only', () => {
   }
 });
 
-test('a denied Vercel request names the status and the declared resource only', () => {
+test('a failed Vercel request names the cause and the declared resource only', () => {
   const hcl = `provider "vercel" {}
 resource "vercel_project" "app" {}
 resource "vercel_project_domain" "all" {}
@@ -561,7 +564,22 @@ locals {
       `Error: Error reading ${CANARY.replace(/[^A-Z]/g, ' ')}\n\nunexpected error: forbidden - ${CANARY}`,
       'stage: plan\nerror: http_403\n',
     ],
-    [`Error: Error reading project\n\nforbidden - ${CANARY}`, 'stage: plan\nerror: plan_failed\n'],
+    [
+      `Error: Cannot import disabled Web Analytics \n\nWeb Analytics is not enabled for project prj_${CANARY}.`,
+      'stage: plan\nresource: vercel_project_web_analytics\nerror: not_enabled\n',
+    ],
+    [
+      `Error: Cannot import disabled Project Speed Insights\n\nSpeed Insights is not enabled for project prj_${CANARY}`,
+      'stage: plan\nresource: vercel_project_speed_insights\nerror: not_enabled\n',
+    ],
+    [
+      `Error: Error reading project\n\nforbidden - ${CANARY}`,
+      `stage: plan\nerror: plan_failed title=${titleHash('Error reading project')}\n`,
+    ],
+    [
+      `Error: Unknown ${CANARY}\n\n${CANARY}`,
+      `stage: plan\nerror: plan_failed title=${titleHash(`Unknown ${CANARY}`)}\n`,
+    ],
   ];
   for (const [stderr, expected] of cases) {
     const fixture = setup({ hcl });
@@ -687,7 +705,7 @@ test('each error is reported with its own resource', () => {
     assert.equal(result.status, 1);
     assert.ok(
       result.stdout.endsWith(
-        'stage: plan\nresource: cloudflare_d1_database.first\nerror: plan_failed\nresource: cloudflare_queue.second\nerror: http_403\n'
+        `stage: plan\nresource: cloudflare_d1_database.first\nerror: plan_failed title=${titleHash(`timeout ${CANARY}`)}\nresource: cloudflare_queue.second\nerror: http_403\n`
       ),
       result.stdout
     );

@@ -79,6 +79,16 @@ describe('startSshReconnectTriggers', () => {
     stop();
   });
 
+  it('does not resume when an unknown state precedes the first connected update', () => {
+    const stop = startSshReconnectTriggers();
+
+    emitNetwork(null);
+    emitNetwork(true);
+
+    expect(state.resumeSshSessions).not.toHaveBeenCalled();
+    stop();
+  });
+
   it('does not resume when a transient unknown state sits between connected updates', () => {
     const stop = startSshReconnectTriggers();
     emitNetwork(true);

@@ -171,6 +171,29 @@ export const UPSTREAM_UNAVAILABLE: InternalReadProxyServiceError = {
   retryAfterSeconds: 10,
 };
 
+const SECRET_UNAVAILABLE_REASONS = new Set(['missing', 'not_granted', 'denied', 'unavailable']);
+
+/** Structured, bounded attribution for a failed STS secret-bundle read (no secret values). */
+function logSecretBundleReadFailed(
+  names: readonly InternalReadProxySecretName[],
+  error: unknown
+): void {
+  const record: Record<string, unknown> = {
+    event: 'irp.secret_bundle.read_failed',
+    secrets: [...names],
+    error: error instanceof Error ? error.name : 'Error',
+  };
+  if (error instanceof SecretUnavailableError) {
+    record.reason = SECRET_UNAVAILABLE_REASONS.has(error.reason) ? error.reason : 'unknown';
+    record.code = typeof error.code === 'string' ? error.code : 'unknown';
+    record.retryable = error.retryable === true;
+    if (typeof error.retryAfterSeconds === 'number' && Number.isFinite(error.retryAfterSeconds)) {
+      record.retryAfterSeconds = error.retryAfterSeconds;
+    }
+  }
+  console.error(JSON.stringify(record));
+}
+
 /**
  * Resolves one required upstream credential: the value when present, `not_configured` when the
  * Worker holds no usable value, and `UPSTREAM_UNAVAILABLE` when the bundle read fails.
@@ -183,7 +206,8 @@ export async function readRequiredProxySecret(
   let value: string | null;
   try {
     value = await readProxySecret(env, name, ctx);
-  } catch {
+  } catch (error) {
+    logSecretBundleReadFailed([name], error);
     return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
   }
   return value === null
@@ -216,7 +240,8 @@ export async function readRequiredProxySecrets(
   try {
     const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
     values = (await secrets.getMany(names, ctx)).values;
-  } catch {
+  } catch (error) {
+    logSecretBundleReadFailed(names, error);
     return names.map((): RequiredProxySecretResult => ({
       ok: false,
       refusal: UPSTREAM_UNAVAILABLE,

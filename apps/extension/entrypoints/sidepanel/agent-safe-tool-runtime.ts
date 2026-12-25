@@ -5,7 +5,10 @@ import {
   searchAgentMemories,
   toAgentMemorySnippet,
 } from '@/src/shared/agent-memories';
-import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
+import {
+  loadAgentMemoryById,
+  loadAgentMemoriesSnapshot,
+} from '@/src/shared/agent-memories-storage';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 type SafeToolCall = Extract<AgentConversationEvent, { readonly name: SafeToolName }>;
@@ -23,7 +26,7 @@ export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalT
       return { error: 'Search query is required.', ok: false };
     }
 
-    const memories = await loadAgentMemories(storage);
+    const { memories } = await loadAgentMemoriesSnapshot(storage);
     const matches = searchAgentMemories(memories, query);
     const results = matches.map(memory => ({
       createdAt: memory.createdAt,
@@ -47,8 +50,7 @@ export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalT
       return { error: 'Memory id is required.', ok: false };
     }
 
-    const memories = await loadAgentMemories(storage);
-    const memory = memories.find(entry => entry.id === memoryId);
+    const memory = await loadAgentMemoryById(storage, memoryId);
 
     return memory === undefined
       ? { error: 'Memory not found.', ok: false }

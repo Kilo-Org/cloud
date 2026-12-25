@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- Scoped isolation, migration, and generation fencing share the storage fixtures. */
+/* eslint-disable max-lines, promise/prefer-await-to-callbacks -- Scoped isolation, migration, cache fixtures, and watch callbacks share the storage contract. */
 import { describe, expect, it, vi } from 'vitest';
 import { setAccountScope } from './account-scope';
 import {
@@ -11,13 +11,18 @@ import {
 } from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
+  AGENT_MEMORIES_CACHE_MAX_SIZE,
+  AGENT_MEMORIES_CACHE_TTL_MS,
   AGENT_MEMORIES_STORAGE_KEY,
   AgentMemoryStoreFullError,
   PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY,
   addAgentMemory,
   clearPendingAgentMemoryDraft,
   deleteAgentMemory,
+  invalidateAgentMemoriesCache,
+  loadAgentMemoryById,
   loadAgentMemories,
+  loadAgentMemoriesSnapshot,
   loadPendingAgentMemoryDraft,
   saveAgentMemories,
   savePendingAgentMemoryDraft,
@@ -39,6 +44,33 @@ const createStorage = (): AgentMemoriesStorageArea & {
     },
     values,
   };
+};
+
+const createWatchableStorage = () => {
+  const base = createStorage();
+  const watchers = new Map<string, Set<() => void>>();
+  const unwatch = vi.fn();
+  return {
+    ...base,
+    getItem: vi.fn((key: `local:${string}`) => base.getItem(key)),
+    unwatch,
+    watch: (key: `local:${string}`, callback: () => void) => {
+      const callbacks = watchers.get(key) ?? new Set<() => void>();
+      callbacks.add(callback);
+      watchers.set(key, callbacks);
+      return () => {
+        unwatch();
+        callbacks.delete(callback);
+      };
+    },
+    watchers,
+  };
+};
+
+const notifyWatchers = (storage: ReturnType<typeof createWatchableStorage>, key: string): void => {
+  for (const callback of storage.watchers.get(key) ?? []) {
+    callback();
+  }
 };
 
 const baseInput = {
@@ -337,6 +369,153 @@ describe('agent memories storage', () => {
       expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
     } finally {
       setAccountScope(null);
+    }
+  });
+
+  it('reuses the validated snapshot while the raw reference is unchanged on non-watchable storage', async () => {
+    const storage = createStorage();
+    const stored: AgentMemory = { ...baseInput, id: 'cached' };
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [stored]);
+    const safeParse = vi.spyOn(storedAgentMemoriesSchema, 'safeParse');
+    try {
+      const first = await loadAgentMemoriesSnapshot(storage);
+      const second = await loadAgentMemoriesSnapshot(storage);
+
+      expect(second).toBe(first);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call count is the assertion
+      expect(safeParse).toHaveBeenCalledTimes(1);
+      expect(first.byId.get('cached')).toBe(first.memories[0]);
+    } finally {
+      safeParse.mockRestore();
+      invalidateAgentMemoriesCache();
+    }
+  });
+
+  it('keeps first-match byId semantics for duplicate ids', async () => {
+    const storage = createStorage();
+    const first: AgentMemory = { ...baseInput, id: 'duplicate', text: 'first' };
+    const second: AgentMemory = { ...baseInput, id: 'duplicate', text: 'second' };
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [first, second]);
+    try {
+      const snapshot = await loadAgentMemoriesSnapshot(storage);
+
+      expect(snapshot.memories).toStrictEqual([first, second]);
+      expect(snapshot.byId.get('duplicate')).toStrictEqual(first);
+      await expect(loadAgentMemoryById(storage, 'duplicate')).resolves.toStrictEqual(first);
+      await expect(loadAgentMemoryById(storage, 'missing')).resolves.toBeUndefined();
+    } finally {
+      invalidateAgentMemoriesCache();
+    }
+  });
+
+  it('skips storage reads for fresh watchable snapshots and reloads after watch events', async () => {
+    const storage = createWatchableStorage();
+    const initial: AgentMemory = { ...baseInput, id: 'watched', text: 'before' };
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [initial]);
+    try {
+      const first = await loadAgentMemoriesSnapshot(storage);
+      const second = await loadAgentMemoriesSnapshot(storage);
+
+      expect(second).toBe(first);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call count is the assertion
+      expect(storage.getItem).toHaveBeenCalledTimes(1);
+
+      storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [{ ...initial, text: 'after' }]);
+      notifyWatchers(storage, AGENT_MEMORIES_STORAGE_KEY);
+
+      const third = await loadAgentMemoriesSnapshot(storage);
+      expect(third.byId.get('watched')?.text).toBe('after');
+      expect(storage.getItem).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidateAgentMemoriesCache();
+    }
+  });
+
+  it('invalidates watchable cached snapshots after local mutations', async () => {
+    const storage = createWatchableStorage();
+    try {
+      const added = await addAgentMemory(storage, baseInput);
+      const cached = await loadAgentMemoriesSnapshot(storage);
+      expect(cached.byId.has(added.id)).toBe(true);
+
+      await deleteAgentMemory(storage, added.id);
+      const afterDelete = await loadAgentMemoriesSnapshot(storage);
+      expect(afterDelete.memories).toStrictEqual([]);
+
+      const addedAgain = await addAgentMemory(storage, { ...baseInput, text: 'second' });
+      const afterAdd = await loadAgentMemoriesSnapshot(storage);
+      expect(afterAdd.byId.get(addedAgain.id)?.text).toBe('second');
+
+      const replacement: AgentMemory = { ...baseInput, id: 'replacement', text: 'third' };
+      await saveAgentMemories(storage, [replacement]);
+      const afterSave = await loadAgentMemoriesSnapshot(storage);
+      expect(afterSave.memories).toStrictEqual([replacement]);
+    } finally {
+      invalidateAgentMemoriesCache();
+    }
+  });
+
+  it('refreshes watchable snapshots after the cache ttl expires', async () => {
+    vi.useFakeTimers();
+    const storage = createWatchableStorage();
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [{ ...baseInput, id: 'ttl', text: 'old' }]);
+    try {
+      const first = await loadAgentMemoriesSnapshot(storage);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call count is the assertion
+      expect(storage.getItem).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + AGENT_MEMORIES_CACHE_TTL_MS + 1);
+      storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [{ ...baseInput, id: 'ttl', text: 'new' }]);
+      const second = await loadAgentMemoriesSnapshot(storage);
+
+      expect(second).not.toBe(first);
+      expect(second.byId.get('ttl')?.text).toBe('new');
+      expect(storage.getItem).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      invalidateAgentMemoriesCache();
+    }
+  });
+
+  it('invalidates cached snapshots when the account scope changes', async () => {
+    const storage = createWatchableStorage();
+    try {
+      setAccountScope('account-a');
+      const memoryA = await addAgentMemory(storage, baseInput);
+      await expect(loadAgentMemoriesSnapshot(storage)).resolves.toMatchObject({
+        memories: [memoryA],
+      });
+
+      setAccountScope('account-b');
+      await expect(loadAgentMemoriesSnapshot(storage)).resolves.toMatchObject({ memories: [] });
+
+      setAccountScope('account-a');
+      await expect(loadAgentMemoriesSnapshot(storage)).resolves.toMatchObject({
+        memories: [memoryA],
+      });
+    } finally {
+      setAccountScope(null);
+      invalidateAgentMemoriesCache();
+    }
+  });
+
+  it('bounds cached snapshot entries with LRU eviction and unwatches evicted storage', async () => {
+    const storages = Array.from({ length: AGENT_MEMORIES_CACHE_MAX_SIZE + 1 }, () => {
+      const storage = createWatchableStorage();
+      storage.values.set(AGENT_MEMORIES_STORAGE_KEY, []);
+      return storage;
+    });
+    try {
+      for (const storage of storages) {
+        // eslint-disable-next-line no-await-in-loop -- Cache eviction order depends on sequential access.
+        await loadAgentMemoriesSnapshot(storage);
+      }
+
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call count is the assertion
+      expect(storages[0]?.unwatch).toHaveBeenCalledTimes(1);
+      expect(storages[1]?.unwatch).not.toHaveBeenCalled();
+    } finally {
+      invalidateAgentMemoriesCache();
     }
   });
 });

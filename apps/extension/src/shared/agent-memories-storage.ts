@@ -1,8 +1,10 @@
+/* eslint-disable max-lines -- Snapshot cache, storage mutations, and pending drafts share the memory storage contract. */
 import type { z } from 'zod';
 import {
   MAX_MEMORY_COUNT,
   agentMemoryInputSchema,
   agentMemorySchema,
+  invalidateMemorySearchTokenCache,
   pendingAgentMemoryDraftSchema,
   storedAgentMemoriesSchema,
 } from './agent-memories';
@@ -16,6 +18,8 @@ import {
 
 export const AGENT_MEMORIES_STORAGE_KEY = ACCOUNT_STORE_KEYS.agentMemories;
 export const PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY = ACCOUNT_STORE_KEYS.pendingAgentMemoryDraft;
+export const AGENT_MEMORIES_CACHE_TTL_MS = 30_000;
+export const AGENT_MEMORIES_CACHE_MAX_SIZE = 16;
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -25,6 +29,12 @@ export interface AgentMemoriesStorageArea {
   getItem(key: AgentMemoriesStorageKey): MaybePromise<unknown>;
   setItem(key: AgentMemoriesStorageKey, value: unknown): MaybePromise<void>;
   removeItem(key: AgentMemoriesStorageKey): MaybePromise<void>;
+  watch?(key: AgentMemoriesStorageKey, callback: () => void): () => void;
+}
+
+export interface AgentMemoriesSnapshot {
+  readonly byId: ReadonlyMap<string, AgentMemory>;
+  readonly memories: AgentMemory[];
 }
 
 export interface MemoryWriteScope {
@@ -89,16 +99,205 @@ export const normalizeAgentMemories = (value: unknown): AgentMemory[] => {
   });
 };
 
+const createSnapshot = (memories: AgentMemory[]): AgentMemoriesSnapshot => {
+  const byId = new Map<string, AgentMemory>();
+  for (const memory of memories) {
+    if (!byId.has(memory.id)) {
+      byId.set(memory.id, memory);
+    }
+  }
+  return { byId, memories };
+};
+
+interface MemoriesCacheEntry {
+  accountGeneration: number;
+  expiresAt: number;
+  generation: number;
+  source: { raw: unknown; snapshot: AgentMemoriesSnapshot } | undefined;
+  unwatch: (() => void) | undefined;
+  watchable: boolean;
+}
+
+const cacheEntries = new Map<AgentMemoriesStorageArea, MemoriesCacheEntry>();
+let generationCounter = 0;
+
+const clearEntryData = (entry: MemoriesCacheEntry): void => {
+  entry.generation = ++generationCounter;
+  entry.expiresAt = 0;
+  entry.source = undefined;
+};
+
+const invalidateEntry = (entry: MemoriesCacheEntry): void => {
+  clearEntryData(entry);
+};
+
+const evictOldestEntry = (): void => {
+  const oldest = cacheEntries.keys().next();
+  if (oldest.done === true) {
+    return;
+  }
+  const entry = cacheEntries.get(oldest.value);
+  cacheEntries.delete(oldest.value);
+  entry?.unwatch?.();
+};
+
+const subscribeToChanges = (
+  storageArea: AgentMemoriesStorageArea,
+  entry: MemoriesCacheEntry
+): void => {
+  if (storageArea.watch === undefined) {
+    return;
+  }
+
+  const watchedGeneration = accountScopeGeneration();
+  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const onExternalChange = (): void => {
+    if (accountScopeGeneration() !== watchedGeneration) {
+      return;
+    }
+    invalidateEntry(entry);
+    invalidateMemorySearchTokenCache();
+  };
+
+  try {
+    entry.unwatch = storageArea.watch(key, onExternalChange);
+    entry.watchable = true;
+  } catch {
+    entry.unwatch = undefined;
+    entry.watchable = false;
+  }
+};
+
+const syncEntryAccountScope = (
+  storageArea: AgentMemoriesStorageArea,
+  entry: MemoriesCacheEntry
+): void => {
+  const currentGeneration = accountScopeGeneration();
+  if (entry.accountGeneration === currentGeneration) {
+    return;
+  }
+  entry.unwatch?.();
+  entry.unwatch = undefined;
+  entry.watchable = false;
+  entry.accountGeneration = currentGeneration;
+  invalidateEntry(entry);
+  invalidateMemorySearchTokenCache();
+  subscribeToChanges(storageArea, entry);
+};
+
+const getCacheEntry = (storageArea: AgentMemoriesStorageArea): MemoriesCacheEntry => {
+  let entry = cacheEntries.get(storageArea);
+  if (entry === undefined) {
+    entry = {
+      accountGeneration: accountScopeGeneration(),
+      expiresAt: 0,
+      generation: ++generationCounter,
+      source: undefined,
+      unwatch: undefined,
+      watchable: false,
+    };
+    cacheEntries.set(storageArea, entry);
+    if (cacheEntries.size > AGENT_MEMORIES_CACHE_MAX_SIZE) {
+      evictOldestEntry();
+    }
+    subscribeToChanges(storageArea, entry);
+  } else {
+    syncEntryAccountScope(storageArea, entry);
+    // Refresh LRU position.
+    cacheEntries.delete(storageArea);
+    cacheEntries.set(storageArea, entry);
+  }
+
+  if (entry.expiresAt <= Date.now()) {
+    entry.expiresAt = 0;
+    entry.source = undefined;
+  }
+
+  return entry;
+};
+
+const isEntryCurrent = (
+  storageArea: AgentMemoriesStorageArea,
+  entry: MemoriesCacheEntry,
+  generation: number
+): boolean =>
+  cacheEntries.get(storageArea) === entry &&
+  entry.generation === generation &&
+  entry.accountGeneration === accountScopeGeneration();
+
+export const invalidateAgentMemoriesCache = (storageArea?: AgentMemoriesStorageArea): void => {
+  if (storageArea !== undefined) {
+    const entry = cacheEntries.get(storageArea);
+    if (entry !== undefined) {
+      invalidateEntry(entry);
+    }
+    invalidateMemorySearchTokenCache();
+    return;
+  }
+
+  for (const entry of cacheEntries.values()) {
+    invalidateEntry(entry);
+  }
+  invalidateMemorySearchTokenCache();
+};
+
+const loadSnapshotWithEntry = async (
+  storageArea: AgentMemoriesStorageArea,
+  entry: MemoriesCacheEntry
+): Promise<AgentMemoriesSnapshot> => {
+  const fresh = entry.expiresAt > Date.now();
+  if (entry.watchable && fresh && entry.source !== undefined) {
+    return entry.source.snapshot;
+  }
+
+  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const accountGeneration = accountScopeGeneration();
+  const { generation } = entry;
+  const raw = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return createSnapshot([]);
+  }
+  const snapshot =
+    fresh && entry.source !== undefined && entry.source.raw === raw
+      ? entry.source.snapshot
+      : createSnapshot(normalizeAgentMemories(raw));
+
+  if (isEntryCurrent(storageArea, entry, generation)) {
+    entry.source = { raw, snapshot };
+    entry.expiresAt = Date.now() + AGENT_MEMORIES_CACHE_TTL_MS;
+  }
+
+  return snapshot;
+};
+
+export const loadAgentMemoriesSnapshot = (
+  storageArea: AgentMemoriesStorageArea
+): Promise<AgentMemoriesSnapshot> => {
+  const entry = getCacheEntry(storageArea);
+  return loadSnapshotWithEntry(storageArea, entry);
+};
+
 export const loadAgentMemories = async (
   storageArea: AgentMemoriesStorageArea
 ): Promise<AgentMemory[]> => {
-  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
-  const generation = accountScopeGeneration();
-  const raw = await storageArea.getItem(key);
-  if (accountScopeGeneration() !== generation) {
-    return [];
+  const snapshot = await loadAgentMemoriesSnapshot(storageArea);
+  return snapshot.memories;
+};
+
+export const loadAgentMemoryById = async (
+  storageArea: AgentMemoriesStorageArea,
+  id: string
+): Promise<AgentMemory | undefined> => {
+  const snapshot = await loadAgentMemoriesSnapshot(storageArea);
+  return snapshot.byId.get(id);
+};
+
+const invalidateCachedSnapshot = (storageArea: AgentMemoriesStorageArea): void => {
+  const entry = cacheEntries.get(storageArea);
+  if (entry !== undefined) {
+    invalidateEntry(entry);
   }
-  return normalizeAgentMemories(raw);
+  invalidateMemorySearchTokenCache();
 };
 
 export const saveAgentMemories = async (
@@ -110,7 +309,9 @@ export const saveAgentMemories = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
+  invalidateCachedSnapshot(storageArea);
   await storageArea.setItem(scope.memoriesKey, normalized);
+  invalidateCachedSnapshot(storageArea);
 };
 
 const loadMemoriesForScope = async (
@@ -152,7 +353,9 @@ export const addAgentMemory = async (
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
   if (isScopeCurrent(scope)) {
+    invalidateCachedSnapshot(storageArea);
     await storageArea.setItem(scope.memoriesKey, [...memories, memory]);
+    invalidateCachedSnapshot(storageArea);
   }
   return memory;
 };
@@ -166,10 +369,12 @@ export const deleteAgentMemory = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
+  invalidateCachedSnapshot(storageArea);
   await storageArea.setItem(
     scope.memoriesKey,
     memories.filter(memory => memory.id !== id)
   );
+  invalidateCachedSnapshot(storageArea);
 };
 
 export const savePendingAgentMemoryDraft = async (

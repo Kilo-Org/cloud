@@ -1,12 +1,17 @@
 /* eslint-disable max-lines -- page title and search contract coverage share the memory fixtures. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MEMORY_INDEX_ENTRY_COUNT,
   MEMORY_SEARCH_RESULT_COUNT,
+  MEMORY_TOKEN_CACHE_TTL_MS,
+  MAX_MEMORY_COUNT,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   MAX_MEMORY_TEXT_LENGTH,
   buildPendingMemoryDraft,
+  extractMemorySearchTokens,
   formatAgentMemoryIndex,
+  invalidateMemorySearchTokenCache,
+  memoryMatchesSearchTokens,
   sanitizeMemoryPageTitle,
   searchAgentMemories,
   toAgentMemorySnippet,
@@ -247,6 +252,78 @@ describe('agent memory search', () => {
     expect(searchAgentMemories([reply, unrelated], 'deploy').map(item => item.id)).toStrictEqual([
       'unrelated',
     ]);
+  });
+});
+
+describe('agent memory search token cache', () => {
+  it('reuses cached tokens for unchanged memories and recomputes when fields change', () => {
+    invalidateMemorySearchTokenCache();
+    const base = memory({
+      id: 'cached',
+      note: 'first note',
+      pageUrl: 'https://example.com/first',
+      text: 'Alpha text',
+    });
+    const first = extractMemorySearchTokens(base);
+
+    expect(extractMemorySearchTokens({ ...base })).toBe(first);
+    expect(memoryMatchesSearchTokens(['alpha'], { ...base })).toBe(true);
+    expect(extractMemorySearchTokens({ ...base, text: 'Beta text' })).not.toBe(first);
+    expect(extractMemorySearchTokens({ ...base, note: 'second note' })).not.toBe(first);
+    expect(extractMemorySearchTokens({ ...base, pageUrl: 'https://example.com/second' })).not.toBe(
+      first
+    );
+  });
+
+  it('refreshes cached tokens after explicit invalidation', () => {
+    invalidateMemorySearchTokenCache();
+    const base = memory({ id: 'invalidated', text: 'token before' });
+    const first = extractMemorySearchTokens(base);
+    expect(extractMemorySearchTokens(base)).toBe(first);
+
+    invalidateMemorySearchTokenCache();
+    const second = extractMemorySearchTokens(base);
+    expect(second).not.toBe(first);
+    expect(second).toStrictEqual(first);
+  });
+
+  it('expires cached tokens after the ttl', () => {
+    vi.useFakeTimers();
+    try {
+      invalidateMemorySearchTokenCache();
+      const base = memory({ id: 'ttl', text: 'ttl token' });
+      const first = extractMemorySearchTokens(base);
+      expect(extractMemorySearchTokens(base)).toBe(first);
+
+      vi.setSystemTime(Date.now() + MEMORY_TOKEN_CACHE_TTL_MS + 1);
+      const second = extractMemorySearchTokens(base);
+      expect(second).not.toBe(first);
+      expect(second).toStrictEqual(first);
+    } finally {
+      vi.useRealTimers();
+      invalidateMemorySearchTokenCache();
+    }
+  });
+
+  it('bounds cached token entries with lru eviction at the memory cap', () => {
+    invalidateMemorySearchTokenCache();
+    const firstMemory = memory({ id: 'cap-0', text: 'token 0' });
+    const secondMemory = memory({ id: 'cap-1', text: 'token 1' });
+    const remaining = Array.from({ length: MAX_MEMORY_COUNT - 1 }, (_unused, index) =>
+      memory({ id: `cap-${index + 2}`, text: `token ${index + 2}` })
+    );
+    const originalFirst = extractMemorySearchTokens(firstMemory);
+    const originalSecond = extractMemorySearchTokens(secondMemory);
+    for (const entry of remaining) {
+      extractMemorySearchTokens(entry);
+    }
+
+    const refreshedFirst = extractMemorySearchTokens(firstMemory);
+    expect(refreshedFirst).not.toBe(originalFirst);
+    expect(extractMemorySearchTokens(firstMemory)).toBe(refreshedFirst);
+
+    const evictedSecond = extractMemorySearchTokens(secondMemory);
+    expect(evictedSecond).not.toBe(originalSecond);
   });
 });
 

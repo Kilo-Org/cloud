@@ -17,6 +17,7 @@ import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirma
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useTRPC } from '@/lib/trpc/utils';
 import { showErrorToast } from '@/lib/observability/error-toast';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
@@ -41,6 +42,7 @@ type Props = {
 type EditorState = { router: CustomRouterSummary | undefined } | null;
 
 export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const queryKey = customRoutersQueryKey(organizationId);
   const scope: OwnerType = organizationId ? 'org' : 'user';
@@ -63,6 +65,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
         current ? { routers: current.routers.filter(item => item.id !== router.id) } : current
       );
       toast.success(`Deleted ${router.name}`);
+      void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
     },
     onError: error =>
       showErrorToast('delete_failed', error.message, { flow: 'custom_routers', step: 'delete' }),
@@ -170,6 +173,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
             setEditor(null);
             toast.success(editor.router ? `Saved ${saved.name}` : `Created ${saved.name}`);
             void queryClient.invalidateQueries({ queryKey });
+            void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
           }}
         />
       ) : null}

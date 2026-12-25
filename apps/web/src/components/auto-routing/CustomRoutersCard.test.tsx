@@ -10,6 +10,15 @@ globalThis.React = React;
 
 const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
 const mockQueries: Array<{ queryKey?: unknown }> = [];
+const mockInvalidatedQueryKeys: unknown[] = [];
+const mockMutationState: {
+  onSuccess?: (result: unknown, router: CustomRouterSummary) => void;
+} = {};
+const mockDialogState: { onSaved?: (router: CustomRouterSummary) => void } = {};
+
+jest.mock('sonner', () => ({
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey?: unknown }) => {
@@ -23,14 +32,22 @@ jest.mock('@tanstack/react-query', () => ({
       refetch: async () => undefined,
     };
   },
-  useMutation: () => ({
-    mutateAsync: async () => undefined,
-    isPending: false,
-    variables: undefined,
-  }),
+  useMutation: (options: {
+    onSuccess?: (result: unknown, router: CustomRouterSummary) => void;
+  }) => {
+    mockMutationState.onSuccess = options.onSuccess;
+    return {
+      mutateAsync: async () => undefined,
+      isPending: false,
+      variables: undefined,
+    };
+  },
   useQueryClient: () => ({
     setQueryData: jest.fn(),
-    invalidateQueries: jest.fn(),
+    invalidateQueries: jest.fn((filters: { queryKey?: unknown }) => {
+      mockInvalidatedQueryKeys.push(filters.queryKey);
+      return Promise.resolve();
+    }),
   }),
 }));
 
@@ -40,6 +57,11 @@ jest.mock('@/lib/trpc/utils', () => ({
       progress: {
         queryOptions: (input: unknown) => ({ queryKey: ['progress', input] }),
         queryKey: (input: unknown) => ['progress', input],
+      },
+    },
+    models: {
+      selectorList: {
+        pathKey: () => ['models', 'selector-list'],
       },
     },
   }),
@@ -58,7 +80,10 @@ jest.mock('./PoolBenchmarkWarnings', () => ({
 }));
 
 jest.mock('./CustomRouterDialog', () => ({
-  CustomRouterDialog: () => null,
+  CustomRouterDialog: (props: { onSaved?: (router: CustomRouterSummary) => void }) => {
+    mockDialogState.onSaved = props.onSaved;
+    return null;
+  },
 }));
 
 type LinkedomModule = {
@@ -105,6 +130,7 @@ function installDom() {
   const container = document.getElementById('root');
   if (!container) throw new Error('Missing test root');
   return {
+    window,
     container,
     cleanup: () => {
       for (const [name, value] of previous) {
@@ -163,6 +189,53 @@ describe('CustomRoutersCard paused benchmark status', () => {
       // Only the list query, never a per-router progress query with its own poll timer.
       expect(mockQueries).toHaveLength(1);
       expect(mockQueries[0]?.queryKey).toEqual(['auto-routing-custom-routers', 'personal']);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('invalidates the model selector after saving or deleting a custom router', async () => {
+    const router = routerWith();
+    mockListState.routers = [router];
+    mockInvalidatedQueryKeys.length = 0;
+    mockDialogState.onSaved = undefined;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        mockMutationState.onSuccess?.(undefined, router);
+        await Promise.resolve();
+      });
+      expect(mockInvalidatedQueryKeys).toContainEqual(['models', 'selector-list']);
+
+      const createButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Create router')
+      );
+      expect(createButton).toBeDefined();
+      await act(async () => {
+        createButton?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(mockDialogState.onSaved).toBeDefined();
+      mockInvalidatedQueryKeys.length = 0;
+      await act(async () => {
+        mockDialogState.onSaved?.(router);
+        await Promise.resolve();
+      });
+      expect(mockInvalidatedQueryKeys).toContainEqual(['auto-routing-custom-routers', 'personal']);
+      expect(mockInvalidatedQueryKeys).toContainEqual(['models', 'selector-list']);
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();

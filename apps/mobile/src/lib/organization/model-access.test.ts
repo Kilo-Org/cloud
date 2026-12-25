@@ -8,6 +8,7 @@ import {
   type CatalogModel,
   catalogProviderSlugs,
   draftsEqual,
+  hasCatalogProviders,
   hasUsableModel,
   initialDraft,
   matchesPreparedSearch,
@@ -17,6 +18,7 @@ import {
   modelRows,
   prepareSearchFields,
   prepareSearchQuery,
+  prepareUsableModels,
   providerRows,
   setModelsAllowed,
   setProvidersAllowed,
@@ -46,6 +48,56 @@ describe('catalog derivation', () => {
       'azure',
       'openai',
     ]);
+  });
+});
+
+describe('hasCatalogProviders', () => {
+  it('matches whether catalogProviderSlugs finds any provider', () => {
+    const cases: CatalogModel[][] = [
+      [],
+      [{ id: 'no-providers', name: 'No providers' }],
+      [model('blank', ['  ', ''])],
+      [model('mixed-case', ['OpenAI'])],
+      [model('model-shaped', ['openai/gpt-4o'])],
+    ];
+    for (const catalog of cases) {
+      expect(hasCatalogProviders(catalog)).toBe(catalogProviderSlugs(catalog).length > 0);
+    }
+  });
+
+  it('exits on the first valid normalized provider without reading later models or sorting', () => {
+    let reads = 0;
+    const catalog: CatalogModel[] = [
+      { id: 'blank', name: 'Blank', inference_provider_ids: ['  ', ''] },
+      {
+        name: 'first',
+        get id() {
+          return 'first';
+        },
+        get inference_provider_ids() {
+          reads += 1;
+          return ['OpenAI'];
+        },
+      },
+      {
+        name: 'later',
+        get id() {
+          return 'later';
+        },
+        get inference_provider_ids() {
+          reads += 1;
+          return ['anthropic'];
+        },
+      },
+    ];
+    const localeCompare = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      expect(hasCatalogProviders(catalog)).toBe(true);
+      expect(reads).toBe(1);
+      expect(localeCompare).not.toHaveBeenCalled();
+    } finally {
+      localeCompare.mockRestore();
+    }
   });
 });
 
@@ -294,7 +346,7 @@ describe('usableModelIds', () => {
 
 describe('hasUsableModel', () => {
   it('agrees with usableModelIds on virtual routers, exemptions and provider rules', () => {
-    const cases: Parameters<typeof hasUsableModel>[0][] = [
+    const cases: Parameters<typeof usableModelIds>[0][] = [
       {
         models: MODELS,
         draft: {
@@ -336,7 +388,27 @@ describe('hasUsableModel', () => {
     ];
     for (const params of cases) {
       expect(hasUsableModel(params)).toBe(usableModelIds(params).length > 0);
+      expect(
+        hasUsableModel({
+          draft: params.draft,
+          preparedModels: prepareUsableModels(params.models, params.exemptModelIds),
+        })
+      ).toBe(hasUsableModel(params));
     }
+  });
+});
+
+describe('prepareUsableModels', () => {
+  it('drops virtual routers, canonicalizes provider slugs and captures exemptions', () => {
+    expect(
+      prepareUsableModels(
+        [
+          model('Kilo-Auto/free', ['OpenAI']),
+          model('openai/gpt:free', ['OpenAI', 'openai/gpt-4o', ' ']),
+        ],
+        new Set(['openai/gpt'])
+      )
+    ).toEqual([{ id: 'openai/gpt', exempt: true, providerSlugs: ['openai'] }]);
   });
 });
 
@@ -437,6 +509,60 @@ describe('modelAccessSave', () => {
       expect(localeCompare).not.toHaveBeenCalled();
     } finally {
       localeCompare.mockRestore();
+    }
+  });
+
+  it('produces the same decision from prepared models across policy edge cases', () => {
+    const catalog = [
+      model('kilo-auto/free', ['openai']),
+      model('OpenAI/GPT:free', ['OpenAI', 'openai/gpt-4o']),
+      model('novendor/model', []),
+      model('private/model', ['openai']),
+    ];
+    const cases = [
+      {
+        exempt: new Set<string>(),
+        baseline: { providerAllowList: [], modelAllowList: ['kilo-auto/free'] },
+        draft: { providerAllowList: [], modelAllowList: [] },
+      },
+      {
+        exempt: new Set<string>(),
+        baseline: { providerAllowList: ['openai'], modelAllowList: ['openai/gpt'] },
+        draft: { providerAllowList: ['openai'], modelAllowList: ['openai/gpt'] },
+      },
+      {
+        exempt: new Set<string>(),
+        baseline: { providerAllowList: ['openai'], modelAllowList: ['novendor/model'] },
+        draft: { providerAllowList: ['openai'], modelAllowList: [] },
+      },
+      {
+        exempt: new Set<string>(['private/model']),
+        baseline: { providerAllowList: [], modelAllowList: [] },
+        draft: { providerAllowList: [], modelAllowList: [] },
+      },
+      {
+        exempt: new Set<string>(['private/model']),
+        baseline: { providerAllowList: [], modelAllowList: ['private/model'] },
+        draft: { providerAllowList: [], modelAllowList: [] },
+      },
+    ];
+    for (const edge of cases) {
+      const raw = modelAccessSave({
+        savedAllowList: [],
+        providerCatalogLoaded: true,
+        models: catalog,
+        exemptModelIds: edge.exempt,
+        baseline: edge.baseline,
+        draft: edge.draft,
+      });
+      const prepared = modelAccessSave({
+        savedAllowList: [],
+        providerCatalogLoaded: true,
+        preparedModels: prepareUsableModels(catalog, edge.exempt),
+        baseline: edge.baseline,
+        draft: edge.draft,
+      });
+      expect(prepared).toEqual(raw);
     }
   });
 

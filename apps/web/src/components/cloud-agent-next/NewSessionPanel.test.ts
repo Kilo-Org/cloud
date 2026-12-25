@@ -56,6 +56,9 @@ let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; bal
   balance: 0,
 };
 let mockProfile: unknown;
+let mockCombinedProfiles: unknown;
+const mockProfileDetailsById = new Map<string, unknown>();
+let mockRepoBindings: unknown[] = [];
 let mockEnvironmentListFailed = true;
 let mockGetStackedWorkspaceSource: (() => Promise<StackedWorkspaceSource>) | undefined;
 let mockUploadUrlRequest:
@@ -240,10 +243,22 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   useProfileMetadata: () => ({ data: [] }),
   useCombinedProfileMetadata: () => ({ data: undefined }),
-  useProfiles: () => ({ data: [] }),
-  useCombinedProfiles: () => ({ data: undefined }),
-  useProfile: () => ({ data: mockProfile }),
-  useRepoBindings: () => ({ data: [] }),
+  useProfiles: () => ({
+    data: [],
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  }),
+  useCombinedProfiles: () => ({
+    data: mockCombinedProfiles,
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  }),
+  useProfile: (profileId: string) => ({
+    data: mockProfileDetailsById.get(profileId) ?? mockProfile,
+  }),
+  useRepoBindings: () => ({ data: mockRepoBindings }),
 }));
 
 jest.mock('@/hooks/useRefreshRepositories', () => ({
@@ -1089,6 +1104,74 @@ describe.each([
       expect(mockRouterPush).toHaveBeenCalledTimes(1);
     });
   }
+});
+
+describe('NewSessionPanel layered profile preview', () => {
+  it('merges the repo-bound base profile with the effective default top layer', async () => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockCombinedProfiles = {
+      effectiveDefaultId: 'default-profile',
+      allProfiles: [
+        { id: 'base-profile', name: 'Base Profile', ownerType: 'organization' },
+        { id: 'default-profile', name: 'Default Profile', ownerType: 'organization' },
+      ],
+    };
+    mockRepoBindings = [
+      { platform: 'github', repoFullName: mockRepository.fullName, profileId: 'base-profile' },
+    ];
+    mockProfileDetailsById.set('base-profile', {
+      agents: [
+        {
+          slug: 'base-only',
+          name: 'Base Only Agent',
+          config: { description: 'base', mode: 'primary' },
+        },
+        {
+          slug: 'shared',
+          name: 'Base Shared Agent',
+          config: { description: 'base', mode: 'primary' },
+        },
+      ],
+      kiloCommands: [{ name: 'base-command', description: 'base', enabled: true }],
+    });
+    mockProfileDetailsById.set('default-profile', {
+      agents: [
+        {
+          slug: 'shared',
+          name: 'Top Shared Agent',
+          config: { description: 'top', mode: 'primary' },
+        },
+      ],
+      kiloCommands: [{ name: 'base-command', description: 'top', enabled: true }],
+    });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-123' }));
+      });
+      await waitForStartButton(dom.container);
+
+      const labels = Array.from(dom.container.querySelectorAll('button'), button =>
+        button.textContent?.trim()
+      );
+      expect(labels).toContain('Base Only Agent');
+      expect(labels).toContain('Top Shared Agent');
+      expect(labels).not.toContain('Base Shared Agent');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockCombinedProfiles = undefined;
+      mockRepoBindings = [];
+      mockProfileDetailsById.clear();
+    }
+  });
 });
 
 describe('NewSessionPanel submitted model gating', () => {

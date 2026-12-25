@@ -1,3 +1,4 @@
+import { decodeCodeReviewStreamEvent } from '@kilocode/app-shared/code-review';
 import { type CloudAgentEvent } from '@kilocode/cloud-agent-sdk';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
@@ -11,9 +12,8 @@ export type GetSessionMessagesResult =
 type SessionMessageEntry = Extract<GetSessionMessagesResult, { success: true }>['entries'][number];
 
 /**
- * A flat transcript row for the spectator view. Mirrors `CodeReviewDisplayEvent`
- * from apps/web's code-review-stream-events; mobile owns its own copy because
- * it cannot import apps/web.
+ * A flat transcript row for the spectator view. Shares wire decoding with web
+ * through `@kilocode/app-shared/code-review` and owns only its localization.
  */
 export type SpectatorRow = {
   key?: string;
@@ -22,83 +22,6 @@ export type SpectatorRow = {
   content?: string;
   eventType: string;
 };
-
-/** Decode an untrusted wire value into a record, or undefined. */
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the WebSocket payload is untrusted; typeof is the entry-boundary decode
-  return typeof value === 'object' && value !== null
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-/** Decode an untrusted wire value into a string, or undefined. */
-function asString(value: unknown): string | undefined {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the WebSocket payload is untrusted; typeof is the entry-boundary decode
-  return typeof value === 'string' ? value : undefined;
-}
-
-function partStateStatus(state: unknown): string | undefined {
-  const asStatus = asString(state);
-  if (asStatus !== undefined) {
-    return asStatus;
-  }
-  const record = asRecord(state);
-  if (record !== undefined) {
-    return asString(record.status);
-  }
-  return undefined;
-}
-
-function partStateInput(state: unknown): Record<string, unknown> | undefined {
-  const record = asRecord(state);
-  if (record === undefined) {
-    return undefined;
-  }
-  return asRecord(record.input);
-}
-
-function toolDetail(input: Record<string, unknown> | undefined): string | undefined {
-  if (input === undefined) {
-    return undefined;
-  }
-  const filePath = input.filePath ?? input.file_path ?? input.path;
-  const command = input.command;
-  const query = input.query ?? input.pattern;
-  const pathString = asString(filePath);
-  if (pathString !== undefined) {
-    return pathString;
-  }
-  const commandString = asString(command);
-  if (commandString !== undefined) {
-    return commandString;
-  }
-  const queryString = asString(query);
-  if (queryString !== undefined) {
-    return queryString;
-  }
-  return undefined;
-}
-
-function sessionStatusLabel(status: unknown): string | undefined {
-  const asStatus = asString(status);
-  if (asStatus !== undefined) {
-    return asStatus;
-  }
-  const record = asRecord(status);
-  if (record !== undefined) {
-    return asString(record.type);
-  }
-  return undefined;
-}
-
-function partKey(part: Record<string, unknown>): string | undefined {
-  const id = asString(part.id);
-  return id === undefined || id === '' ? undefined : id;
-}
-
-function isCompletedStatus(status: string | undefined): boolean {
-  return status === 'complete' || status === 'completed';
-}
 
 /**
  * Accumulate rows across batches, keeping the key-to-index map in sync so each
@@ -150,153 +73,118 @@ export function appendSpectatorRows(
   return createSpectatorRowAccumulator(rows).append(batch);
 }
 
-function toRowFromKilocode(
-  timestamp: string,
-  payload: Record<string, unknown>,
-  t: TFunction
-): SpectatorRow | null {
-  const type = asString(payload.type);
-  const properties = asRecord(payload.properties);
-  if (type === undefined || properties === undefined) {
-    return null;
-  }
-
-  if (type === 'message.part.updated') {
-    const part = asRecord(properties.part);
-    if (part === undefined) {
-      return null;
-    }
-    const partType = asString(part.type);
-
-    if (partType === 'tool') {
-      const toolName = asString(part.tool) ?? asString(part.name);
-      const status = partStateStatus(part.state);
-      const key = partKey(part);
-      if (toolName === undefined || status === undefined || status === 'pending') {
-        return null;
-      }
-      const isRunning = status === 'running';
-      const isTerminal = isCompletedStatus(status) || status === 'error';
-      if (!isRunning && !isTerminal) {
-        return null;
-      }
-      if (isRunning && key === undefined) {
-        return null;
-      }
-      const detail = toolDetail(partStateInput(part.state) ?? asRecord(part.input));
-      if (status === 'error') {
-        return {
-          timestamp,
-          message: t('codeReviewer.reviewDetail.toolNameError', { name: toolName }),
-          content: detail,
-          eventType: 'error',
-          key,
-        };
-      }
-      return {
-        timestamp,
-        message: t('codeReviewer.reviewDetail.toolName', { name: toolName }),
-        content: detail,
-        eventType: 'tool',
-        key,
-      };
-    }
-
-    if (partType === 'text') {
-      // Canonical stream text parts carry no `state` field while the review
-      // runs (only `time`), so gating on a completed status dropped every
-      // assistant-text row from the live transcript. Render the text and let
-      // the part id replace it in place as it grows (mirrors web #5781).
-      const text = asString(part.text);
-      const trimmed = text?.trim();
-      if (trimmed) {
-        return { timestamp, message: trimmed, eventType: 'text', key: partKey(part) };
-      }
-      return null;
-    }
-    return null;
-  }
-
-  if (type === 'session.status') {
-    const status = sessionStatusLabel(properties.status);
-    if (status === 'idle') {
-      return { timestamp, message: t('codeReviewer.reviewDetail.agentIdle'), eventType: 'status' };
-    }
-    if (status === 'busy') {
-      return {
-        timestamp,
-        message: t('codeReviewer.reviewDetail.agentWorking'),
-        eventType: 'status',
-      };
-    }
-    return null;
-  }
-
-  if (type === 'session.error') {
-    const error = asString(properties.error) ?? t('codeReviewer.unknownError');
-    return {
-      timestamp,
-      message: t('codeReviewer.reviewDetail.sessionError', { error }),
-      eventType: 'error',
-    };
-  }
-
-  return null;
-}
-
 const streamEventMessageKeys = new Map<string, string>([
   ['started', 'codeReviewer.reviewDetail.executionStarted'],
   ['complete', 'codeReviewer.reviewDetail.reviewCompleted'],
   ['interrupted', 'codeReviewer.reviewDetail.reviewInterrupted'],
 ]);
 
-/** Map a live cloud-agent stream event to a transcript row (field rules copied from apps/web's `toCodeReviewDisplayEvent`). */
+/** Map a live cloud-agent stream event to a localized transcript row. */
 export function toSpectatorRow(event: CloudAgentEvent, t: TFunction): SpectatorRow | null {
-  const { streamEventType, timestamp, data } = event;
-  const payload = asRecord(data);
-  const fixedMessage = streamEventMessageKeys.get(streamEventType);
-  if (fixedMessage !== undefined) {
-    return { timestamp, message: t(fixedMessage), eventType: streamEventType };
+  const decoded = decodeCodeReviewStreamEvent(event);
+  if (!decoded) {
+    return null;
   }
-  if (streamEventType === 'error') {
-    const errorMsg = asString(payload?.message) ?? t('codeReviewer.reviewDetail.anErrorOccurred');
-    return {
-      timestamp,
-      message: t('codeReviewer.reviewDetail.errorWithMessage', { message: errorMsg }),
-      eventType: streamEventType,
-    };
-  }
-  if (streamEventType === 'kilocode' && payload !== undefined) {
-    return toRowFromKilocode(timestamp, payload, t);
-  }
-  if (streamEventType === 'status') {
-    const status = sessionStatusLabel(payload?.status);
-    if (status === 'idle') {
+  const { timestamp } = decoded;
+
+  switch (decoded.kind) {
+    case 'lifecycle': {
+      const messageKey = streamEventMessageKeys.get(decoded.eventType);
+      if (messageKey === undefined) {
+        return null;
+      }
+      return { timestamp, message: t(messageKey), eventType: decoded.eventType };
+    }
+    case 'error': {
+      const errorMsg = decoded.message ?? t('codeReviewer.reviewDetail.anErrorOccurred');
       return {
         timestamp,
-        message: t('codeReviewer.reviewDetail.agentIdle'),
-        eventType: streamEventType,
+        message: t('codeReviewer.reviewDetail.errorWithMessage', { message: errorMsg }),
+        eventType: 'error',
       };
     }
-    if (status === 'busy') {
-      return {
-        timestamp,
-        message: t('codeReviewer.reviewDetail.agentWorking'),
-        eventType: streamEventType,
-      };
-    }
-    if (status) {
+    case 'status': {
+      if (decoded.status === 'idle') {
+        return {
+          timestamp,
+          message: t('codeReviewer.reviewDetail.agentIdle'),
+          eventType: 'status',
+        };
+      }
+      if (decoded.status === 'busy') {
+        return {
+          timestamp,
+          message: t('codeReviewer.reviewDetail.agentWorking'),
+          eventType: 'status',
+        };
+      }
       // The frame's status token has no declared vocabulary, so the row
       // announces a localized state rather than a wire word inside translated
       // copy; `session.status` maps its own two states the same way.
       return {
         timestamp,
         message: t('codeReviewer.reviewDetail.statusWithValue', { status: t('common.unknown') }),
-        eventType: streamEventType,
+        eventType: 'status',
       };
     }
+    case 'tool': {
+      if (decoded.failed) {
+        return {
+          timestamp,
+          message: t('codeReviewer.reviewDetail.toolNameError', { name: decoded.toolName }),
+          content: decoded.detail,
+          eventType: 'error',
+          key: decoded.key,
+        };
+      }
+      return {
+        timestamp,
+        message: t('codeReviewer.reviewDetail.toolName', { name: decoded.toolName }),
+        content: decoded.detail,
+        eventType: 'tool',
+        key: decoded.key,
+      };
+    }
+    case 'text': {
+      // Canonical stream text parts carry no `state` field while the review
+      // runs (only `time`), so gating on a completed status dropped every
+      // assistant-text row from the live transcript. Render the text and let
+      // the part id replace it in place as it grows (mirrors web #5781).
+      const trimmed = decoded.text.trim();
+      if (!trimmed) {
+        return null;
+      }
+      return { timestamp, message: trimmed, eventType: 'text', key: decoded.key };
+    }
+    case 'session-status': {
+      if (decoded.status === 'idle') {
+        return {
+          timestamp,
+          message: t('codeReviewer.reviewDetail.agentIdle'),
+          eventType: 'status',
+        };
+      }
+      if (decoded.status === 'busy') {
+        return {
+          timestamp,
+          message: t('codeReviewer.reviewDetail.agentWorking'),
+          eventType: 'status',
+        };
+      }
+      return null;
+    }
+    case 'session-error': {
+      const error = decoded.error ?? t('codeReviewer.unknownError');
+      return {
+        timestamp,
+        message: t('codeReviewer.reviewDetail.sessionError', { error }),
+        eventType: 'error',
+      };
+    }
+    default: {
+      return null;
+    }
   }
-  return null;
 }
 
 /**

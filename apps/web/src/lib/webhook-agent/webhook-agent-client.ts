@@ -445,6 +445,7 @@ const EXECUTION_IDENTITY_CHUNK_CONCURRENCY = 4;
 
 const executionIdentitiesResponseSchema = z.object({
   executionUserIds: z.record(z.string(), z.string().nullable()),
+  failedTriggerIds: z.array(z.string()).optional(),
 });
 
 export type OrgWorkerTriggerExecutionUserIdsResult =
@@ -460,7 +461,9 @@ type ExecutionIdentityChunkOutcome =
 /**
  * Read execution identities for many organization triggers in batched worker
  * requests. Returns `{ supported: false }` when the worker predates the batch
- * endpoint (404) so the caller can fall back to per-trigger reads.
+ * endpoint (404) or does not report failed reads, so the caller can fall back
+ * to per-trigger reads. Throws when any requested trigger identity could not
+ * be read or was omitted from a supported response.
  */
 export async function getOrgWorkerTriggerExecutionUserIds(
   organizationId: string,
@@ -533,6 +536,20 @@ export async function getOrgWorkerTriggerExecutionUserIds(
             if (!parsed.success) {
               console.error('Webhook agent worker returned invalid trigger execution identities');
               const error = new Error('Invalid trigger execution identity response');
+              stopRemainingChunks('failed', error);
+              return { kind: 'failed', error };
+            }
+            if (parsed.data.failedTriggerIds === undefined) {
+              stopRemainingChunks('unsupported');
+              return { kind: 'unsupported' };
+            }
+            const omittedTriggerId = chunk.find(
+              triggerId =>
+                !Object.prototype.hasOwnProperty.call(parsed.data.executionUserIds, triggerId)
+            );
+            if (parsed.data.failedTriggerIds.length > 0 || omittedTriggerId !== undefined) {
+              console.error('Webhook agent worker could not read every trigger execution identity');
+              const error = new Error('Failed to read trigger execution identities');
               stopRemainingChunks('failed', error);
               return { kind: 'failed', error };
             }

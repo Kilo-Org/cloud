@@ -925,7 +925,7 @@ describe('organization trigger execution identity batch route', () => {
     expect(getExecutionUserId).toHaveBeenCalledOnce();
     expect(await response.json()).toMatchObject({
       success: true,
-      data: { executionUserIds: { 'trigger-a': 'user-1' } },
+      data: { executionUserIds: { 'trigger-a': 'user-1' }, failedTriggerIds: [] },
     });
   });
 
@@ -945,9 +945,9 @@ describe('organization trigger execution identity batch route', () => {
       data: {
         executionUserIds: {
           'trigger-a': 'user-1',
-          'trigger-b': null,
           'trigger-c': null,
         },
+        failedTriggerIds: ['trigger-b'],
       },
     });
     logSpy.mockRestore();

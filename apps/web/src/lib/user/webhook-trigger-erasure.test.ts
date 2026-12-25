@@ -311,6 +311,76 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     expect(updateWorker).not.toHaveBeenCalled();
     expect(deactivateTriggers).not.toHaveBeenCalled();
   });
+
+  test('defers cleanup when the batch identity read fails', async () => {
+    const row = makeRow(1, identityCleanup);
+    claim.mockResolvedValueOnce([row]);
+    listRegisteredOrgTriggers.mockResolvedValueOnce(
+      new Map([
+        [
+          JSON.stringify(['synthetic-organization-1', 'organization-trigger-1']),
+          '00000000-0000-4000-8000-000000000001',
+        ],
+      ])
+    );
+    getExecutionUserIds.mockRejectedValueOnce(
+      new Error('Failed to read trigger execution identities')
+    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toEqual({
+        reclaimed: 0,
+        claimed: 1,
+        delivered: 0,
+        retried: 1,
+        failed: 0,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deactivateTriggers).not.toHaveBeenCalled();
+    expect(markRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: row.id,
+      claimedAt: row.claimed_at!,
+      error: 'webhook_trigger_erasure_failed',
+    });
+    expect(deleteMarkerById).not.toHaveBeenCalled();
+  });
+
+  test('defers cleanup when a supported batch response omits a requested trigger', async () => {
+    const row = makeRow(1, identityCleanup);
+    claim.mockResolvedValueOnce([row]);
+    listRegisteredOrgTriggers.mockResolvedValueOnce(
+      new Map([
+        [
+          JSON.stringify(['synthetic-organization-1', 'organization-trigger-1']),
+          '00000000-0000-4000-8000-000000000001',
+        ],
+      ])
+    );
+    getExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map(),
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toEqual({
+        reclaimed: 0,
+        claimed: 1,
+        delivered: 0,
+        retried: 1,
+        failed: 0,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deactivateTriggers).not.toHaveBeenCalled();
+    expect(deleteMarkerById).not.toHaveBeenCalled();
+  });
 });
 
 describe('flushWebhookTriggerErasureForUser', () => {
@@ -346,6 +416,29 @@ describe('flushWebhookTriggerErasureForUser', () => {
       flushWebhookTriggerErasureForUser('synthetic-user-1', { deadlineMs: Date.now() + 5_000 })
     ).rejects.toThrow('Failed to purge webhook trigger personal-trigger-1');
 
+    expect(deleteMarker).not.toHaveBeenCalled();
+  });
+
+  test('leaves the marker pending when the batch identity read fails', async () => {
+    getMarker.mockResolvedValueOnce(makeRow(1, identityCleanup));
+    listRegisteredOrgTriggers.mockResolvedValueOnce(
+      new Map([
+        [
+          JSON.stringify(['synthetic-organization-1', 'organization-trigger-1']),
+          '00000000-0000-4000-8000-000000000001',
+        ],
+      ])
+    );
+    getExecutionUserIds.mockRejectedValueOnce(
+      new Error('Failed to read trigger execution identities')
+    );
+
+    await expect(
+      flushWebhookTriggerErasureForUser('synthetic-user-1', { deadlineMs: Date.now() + 5_000 })
+    ).rejects.toThrow('Failed to read trigger execution identities');
+
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deactivateTriggers).not.toHaveBeenCalled();
     expect(deleteMarker).not.toHaveBeenCalled();
   });
 });

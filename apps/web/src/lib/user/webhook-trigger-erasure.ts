@@ -189,6 +189,13 @@ export async function purgeWebhookTriggersForErasure(
     );
     let matching: typeof triggers;
     if (batch.supported) {
+      for (const trigger of triggers) {
+        if (!batch.executionUserIds.has(trigger.triggerId)) {
+          throw new Error(
+            `Failed to read webhook trigger ${trigger.triggerId} before account deletion: execution identity unavailable`
+          );
+        }
+      }
       matching = triggers.filter(
         trigger => batch.executionUserIds.get(trigger.triggerId) === payload.userId
       );

@@ -172,6 +172,7 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
 
   const triggerIds = [...new Set(parsed.data.triggerIds)];
   const entries: Array<readonly [string, string | null]> = [];
+  const failedTriggerIds: string[] = [];
   for (let i = 0; i < triggerIds.length; i += EXECUTION_IDENTITY_CONCURRENCY) {
     const chunk = triggerIds.slice(i, i + EXECUTION_IDENTITY_CONCURRENCY);
     const results = await Promise.all(
@@ -179,21 +180,27 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
         const doKey = buildDOKey(namespace, triggerId);
         try {
           const executionUserId = await triggerStub(c, doKey).getExecutionUserId();
-          return [triggerId, executionUserId ?? null] as const;
+          return { triggerId, executionUserId: executionUserId ?? null } as const;
         } catch (error) {
           logger.error('Failed to read trigger execution identity', {
             namespace,
             triggerId,
             error: error instanceof Error ? error.message : String(error),
           });
-          return [triggerId, null] as const;
+          return { triggerId, failed: true } as const;
         }
       })
     );
-    entries.push(...results);
+    for (const result of results) {
+      if ('failed' in result) {
+        failedTriggerIds.push(result.triggerId);
+      } else {
+        entries.push([result.triggerId, result.executionUserId]);
+      }
+    }
   }
 
-  return c.json(resSuccess({ executionUserIds: Object.fromEntries(entries) }));
+  return c.json(resSuccess({ executionUserIds: Object.fromEntries(entries), failedTriggerIds }));
 });
 
 type RouteContext = Context<HonoContext>;

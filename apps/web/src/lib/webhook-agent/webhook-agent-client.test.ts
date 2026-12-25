@@ -774,7 +774,10 @@ describe('webhook agent client execution identity batches', () => {
       new Response(
         JSON.stringify({
           success: true,
-          data: { executionUserIds: { 'trigger-a': 'user-1', 'trigger-b': null } },
+          data: {
+            executionUserIds: { 'trigger-a': 'user-1', 'trigger-b': null },
+            failedTriggerIds: [],
+          },
         }),
         { status: 200 }
       )
@@ -808,7 +811,10 @@ describe('webhook agent client execution identity batches', () => {
       return new Response(
         JSON.stringify({
           success: true,
-          data: { executionUserIds: Object.fromEntries(triggerIds.map(id => [id, null])) },
+          data: {
+            executionUserIds: Object.fromEntries(triggerIds.map(id => [id, null])),
+            failedTriggerIds: [],
+          },
         }),
         { status: 200 }
       );
@@ -837,6 +843,59 @@ describe('webhook agent client execution identity batches', () => {
     await expect(getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a'])).resolves.toEqual({
       supported: false,
     });
+  });
+
+  it('reports the batch lookup as unsupported without read failure details', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { executionUserIds: { 'trigger-a': null } },
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a'])).resolves.toEqual({
+      supported: false,
+    });
+  });
+
+  it('throws when the worker reports a trigger identity read failure', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            executionUserIds: { 'trigger-a': 'user-1' },
+            failedTriggerIds: ['trigger-b'],
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(
+      getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a', 'trigger-b'])
+    ).rejects.toThrow('Failed to read trigger execution identities');
+  });
+
+  it('throws when the worker omits a requested trigger from a supported response', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { executionUserIds: { 'trigger-a': null }, failedTriggerIds: [] },
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(
+      getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a', 'trigger-b'])
+    ).rejects.toThrow('Failed to read trigger execution identities');
   });
 
   it('throws when the worker rejects the batch request for another reason', async () => {

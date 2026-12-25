@@ -277,7 +277,8 @@ function storedGrantError(
 /**
  * The outcomes whose statement already wrote the denial: a refresh grant's `dpop_mismatch` writes
  * `ai.kilo.uts.token.denied` (migration 0004), and a third-party `reuse_detected` writes
- * `ai.kilo.uts.refresh_token.reuse_detected`. Every other refusal is audited here, once.
+ * `ai.kilo.uts.refresh_token.reuse_detected`. Every other stored-grant refusal is audited here
+ * once, except the expected client errors in `WARN_WITHOUT_AUDIT`.
  */
 const AUDITED_BY_STATEMENT: Readonly<Partial<Record<GrantErrorOutcome, true>>> = {
   dpop_mismatch: true,
@@ -325,7 +326,8 @@ export function refuseGrant(
 
 /**
  * A refusal of a stored grant: logged, and audited in the background unless its statement already
- * wrote the denial. The 400 answer never waits on the audit store.
+ * wrote the denial or the outcome is an expected client error (`WARN_WITHOUT_AUDIT`), which is
+ * logged at warn without a denied row. The 400 answer never waits on the audit store.
  */
 export function refuseStoredGrant(
   deps: Pick<TokenDeps, 'config' | 'refusals'>,

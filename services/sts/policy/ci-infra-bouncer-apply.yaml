@@ -1,4 +1,4 @@
-# Kilo-Org/bouncer OpenTofu plan & state-import token (infra-apply.yml on main, roots infra and infra/cloudflare-private).
+# Kilo-Org/bouncer OpenTofu read-only plan & state-import token (infra-apply.yml on main).
 workload: ci-infra-bouncer-apply
 environments: [production]
 identity:
@@ -17,22 +17,30 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-infra-read
     permissionGroups:
-      - {
-          id: 7ea222f6d5064cfa89ea366d7c1fee89,
-          name: 'Access: Apps and Policies Read',
-          scope: account,
-        }
-      - {
-          id: 9c35051ed89842839a637f81448d8c7c,
-          name: 'Access: Identity Providers Read',
-          scope: account,
-        }
-      - { id: 5d78fd7895974fd0bdbbbb079482721b, name: 'Turnstile Sites Read', scope: account }
-      - { id: c8fed203ed3043cba015a93ad1616f1f, name: 'Zone Read', scope: zone }
-      - { id: 82e64a83756745bbbb1c9c2701bf816b, name: 'DNS Read', scope: zone }
-      - { id: 517b21aee92c4d89936c976ba6e4be55, name: 'Zone Settings Read', scope: zone }
-      - { id: dbc512b354774852af2b5a5f4ba3d470, name: 'Zone WAF Read', scope: zone }
-      - { id: d8e12db741544d1586ec1d6f5d3c7786, name: 'Dynamic URL Redirects Read', scope: zone }
+      - id: 7ea222f6d5064cfa89ea366d7c1fee89
+        name: 'Access: Apps and Policies Read'
+        scope: account
+      - id: 9c35051ed89842839a637f81448d8c7c
+        name: 'Access: Identity Providers Read'
+        scope: account
+      - id: 5d78fd7895974fd0bdbbbb079482721b
+        name: 'Turnstile Sites Read'
+        scope: account
+      - id: c8fed203ed3043cba015a93ad1616f1f
+        name: 'Zone Read'
+        scope: zone
+      - id: 82e64a83756745bbbb1c9c2701bf816b
+        name: 'DNS Read'
+        scope: zone
+      - id: 517b21aee92c4d89936c976ba6e4be55
+        name: 'Zone Settings Read'
+        scope: zone
+      - id: dbc512b354774852af2b5a5f4ba3d470
+        name: 'Zone WAF Read'
+        scope: zone
+      - id: d8e12db741544d1586ec1d6f5d3c7786
+        name: 'Dynamic URL Redirects Read'
+        scope: zone
     zones:
       - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
       - '1417bcc629d528e478b1da6615ea3799' # kiloapps.ai

@@ -522,8 +522,7 @@ export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
     scope: 'account',
   },
   // Cloudflare account/zone reads for the bouncer cloudflare-private OpenTofu plan
-  // (ci-infra-bouncer-apply). The two Logpush jobs stay out of the root because Logpush reads
-  // require Logs Write, so no Write/Edit group is granted.
+  // (ci-infra-bouncer-apply). No Write or Edit group is granted.
   accessIdentityProvidersRead: {
     id: '9c35051ed89842839a637f81448d8c7c',
     name: 'Access: Identity Providers Read',

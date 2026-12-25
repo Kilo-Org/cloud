@@ -539,9 +539,9 @@ export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
 /**
  * The two pinned OpenTofu infra plan policies. Their OIDC identity is the same
- * `infra-apply.yml` workflow in the protected `production` environment on main, dispatched
- * manually with `workflow_dispatch` and running directly; a branch, pull request, another
- * workflow file, another environment, or extra secrets/scopes/grant entries is refused.
+ * `infra-apply.yml` workflow in the protected `production` environment on main, accepting only
+ * each policy's pinned events and running directly; a branch, pull request, another workflow
+ * file, another environment, an unlisted event, or extra secrets/scopes/grant entries is refused.
  */
 export const INFRA_PLAN_POLICIES = [
   {
@@ -550,6 +550,7 @@ export const INFRA_PLAN_POLICIES = [
     repositoryId: '1145038391',
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
+    events: ['workflow_dispatch'],
   },
   {
     workload: 'ci-infra-bouncer-apply',
@@ -557,6 +558,7 @@ export const INFRA_PLAN_POLICIES = [
     repositoryId: '1395255492',
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
+    events: ['workflow_dispatch'],
   },
 ] as const;
 
@@ -571,7 +573,7 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     identity.environment === 'production' &&
     sameList(identity.refs, [GITHUB_PRODUCTION_REF]) &&
     sameList(identity.jobWorkflowRefs, [pin.workflowRef]) &&
-    sameList(identity.events, ['workflow_dispatch']) &&
+    sameList(identity.events, pin.events) &&
     identity.directWorkflow === true &&
     identity.requireRefProtected === true &&
     identity.callerWorkflowRefs === undefined &&
@@ -1765,11 +1767,6 @@ function cloudflareDeployProblems(
     }
   }
   const infraPlan = identity.kind === 'github-oidc' && isPinnedInfraPlanPolicy(policy, identity);
-  if (policy.workload.startsWith('ci-infra-') && !infraPlan) {
-    problems.push(
-      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, workflow_dispatch event, and no extra grants`
-    );
-  }
   if (entry.maxActive > CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING) {
     problems.push(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: maxActive is above ${CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING}`
@@ -2390,6 +2387,15 @@ function appliedPolicyProblems(
         `secret ${name} is a minting credential (${MINTING_FOLDER}); no policy may be granted it`
       );
     }
+  }
+  if (
+    policy.workload.startsWith('ci-infra-') &&
+    cloudflareDeployGrant(policy) !== undefined &&
+    !(policy.identity.kind === 'github-oidc' && isPinnedInfraPlanPolicy(policy, policy.identity))
+  ) {
+    problems.push(
+      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, pinned events, and no extra grants`
+    );
   }
   if (policy.identity.kind === 'github-oidc') {
     problems.push(...githubProblems(policy, policy.identity));

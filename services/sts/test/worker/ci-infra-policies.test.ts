@@ -50,7 +50,7 @@ function claims(
     ...(environment === '' ? {} : { environment }),
     ref,
     ref_protected: overrides.refProtected ?? 'true',
-    event_name: overrides.event ?? 'workflow_dispatch',
+    event_name: overrides.event ?? workload.events[0],
     job_workflow_ref: jobWorkflowRef,
     workflow_ref: workflowRef,
     run_id: '4242',
@@ -87,7 +87,7 @@ describe('shipped infra plan policies', () => {
         environment: PRODUCTION,
         refs: [MAIN],
         jobWorkflowRefs: [workload.workflowRef],
-        events: ['workflow_dispatch'],
+        events: workload.events,
         directWorkflow: true,
         requireRefProtected: true,
       });
@@ -122,8 +122,7 @@ describe('shipped infra plan policies', () => {
   });
 
   it('grants no infra plan policy a Write or Edit permission group', () => {
-    // No exception exists today: Logs Write was removed with the two Logpush jobs from the
-    // cloudflare-private root. The root is read/import-only; a drifted ruleset fails the plan.
+    // No Write or Edit group is granted.
     for (const { workload } of INFRA_PLAN_POLICIES) {
       const policy = policyIndex.get(PRODUCTION, workload);
       const grant = policy?.dynamic[0];
@@ -136,14 +135,16 @@ describe('shipped infra plan policies', () => {
     }
   });
 
-  it.each(INFRA_PLAN_POLICIES)('$workload accepts a manual dispatch on main', async workload => {
+  it.each(INFRA_PLAN_POLICIES)('$workload accepts its pinned events on main', async workload => {
     const { verify } = await fixture();
-    expect(await verify(claims(workload))).toMatchObject({
-      status: 'verified',
-      workload: workload.workload,
-      provider: 'github',
-      run: { jobWorkflowRef: workload.workflowRef, runId: '4242' },
-    });
+    for (const event of workload.events) {
+      expect(await verify(claims(workload, { event })), event).toMatchObject({
+        status: 'verified',
+        workload: workload.workload,
+        provider: 'github',
+        run: { jobWorkflowRef: workload.workflowRef, runId: '4242' },
+      });
+    }
   });
 
   it.each(INFRA_PLAN_POLICIES)('$workload refuses branch, tag and pull refs', async workload => {
@@ -166,29 +167,28 @@ describe('shipped infra plan policies', () => {
     }
   });
 
-  it.each(INFRA_PLAN_POLICIES)(
-    '$workload refuses non-dispatch and pull request events',
-    async workload => {
-      const { verify } = await fixture();
-      for (const event of [
-        'push',
-        'schedule',
-        'workflow_run',
-        'pull_request',
-        'pull_request_target',
-        'issues',
-        'issue_comment',
-        'merge_group',
-        'workflow_call',
-      ]) {
-        expect(await verify(claims(workload, { event })), event).toMatchObject({
-          status: 'denied',
-          reason: 'identity_rejected',
-          subject: { actor: workload.workload, claims: { event_name: event } },
-        });
-      }
+  it.each(INFRA_PLAN_POLICIES)('$workload refuses events outside its pin', async workload => {
+    const { verify } = await fixture();
+    const disallowed = [
+      'push',
+      'schedule',
+      'workflow_dispatch',
+      'workflow_run',
+      'pull_request',
+      'pull_request_target',
+      'issues',
+      'issue_comment',
+      'merge_group',
+      'workflow_call',
+    ].filter(event => !(workload.events as readonly string[]).includes(event));
+    for (const event of disallowed) {
+      expect(await verify(claims(workload, { event })), event).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload.workload, claims: { event_name: event } },
+      });
     }
-  );
+  });
 
   it.each(INFRA_PLAN_POLICIES)('$workload refuses another workflow file', async workload => {
     const { verify } = await fixture();
@@ -243,18 +243,22 @@ describe('shipped infra plan policies', () => {
       expect(() => loadPolicies({ [`${workload.workload}.yaml`]: branch })).toThrow(
         /accepts only refs\/heads\/main/
       );
-      const push = source.replace('  events: [workflow_dispatch]', '  events: [push]');
-      expect(push).not.toBe(source);
+      const replaceEvents = (events: readonly string[]) => {
+        const next = source.replace(/ {2}events: \[[^\]]*\]/, `  events: [${events.join(', ')}]`);
+        expect(next).not.toBe(source);
+        return next;
+      };
+      const push = replaceEvents(['push']);
       expect(() => loadPolicies({ [`${workload.workload}.yaml`]: push })).toThrow(
         /infra plan policy must match/
       );
-      const pullRequest = source.replace(
-        '  events: [workflow_dispatch]',
-        '  events: [workflow_dispatch, pull_request]'
+      const extra = (['schedule', 'workflow_dispatch', 'push'] as const).find(
+        event => !(workload.events as readonly string[]).includes(event)
       );
-      expect(pullRequest).not.toBe(source);
-      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: pullRequest })).toThrow(
-        /Invalid option|events/
+      if (extra === undefined) throw new Error('no unpinned event for test');
+      const extraEvent = replaceEvents([...workload.events, extra]);
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: extraEvent })).toThrow(
+        /infra plan policy must match/
       );
     }
   );

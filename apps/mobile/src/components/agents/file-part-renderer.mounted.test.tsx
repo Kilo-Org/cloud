@@ -17,6 +17,7 @@ import {
   cacheFilePart,
   overwriteFilePartCacheEntry,
 } from './file-part-cache';
+import { __resetPreviewCopyCacheForTests } from './file-part-preview-cache';
 import { __resetFilePartUrlResolverForTests } from './file-part-url-resolver';
 import { UntrustedTranscriptContext } from './untrusted-transcript-context';
 
@@ -224,6 +225,7 @@ beforeEach(() => {
   setSignOutActive(false);
   __resetFilePartCacheForTests();
   __resetFilePartUrlResolverForTests();
+  __resetPreviewCopyCacheForTests();
   reactNativeMock.Platform.OS = 'ios';
   reactNativeMock.useWindowDimensions.mockReturnValue({ width: 390, height: 844 });
   safeAreaMock.useSafeAreaInsets.mockReturnValue({ top: 0, bottom: 0 });

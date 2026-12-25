@@ -1,6 +1,18 @@
+/* eslint-disable max-lines -- preview lease, materialization, cache scoping, and viewer handoff share one document-preview lifecycle */
 import { Directory, File, Paths } from 'expo-file-system';
 
-import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
+import {
+  base64DecodedByteLength,
+  stripDataUrlBase64Prefix,
+} from '@/components/agents/tool-card-image-cache';
+import {
+  canonicalPreviewUrl,
+  evictPreviewCopy,
+  findPreviewCopy,
+  previewCopyFilenameId,
+  type PreviewCopyFilenameScope,
+  storePreviewCopy,
+} from '@/components/agents/file-part-preview-cache';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -86,6 +98,7 @@ export function previewRemoteDocument(input: {
   url: string;
   mimeType: string;
   filename?: string;
+  untrusted?: boolean;
 }): Promise<DocumentPreviewOutcome> {
   return withPreviewLease(input.key, () => openRemoteDocument(input));
 }
@@ -125,11 +138,13 @@ async function openRemoteDocument({
   url,
   mimeType,
   filename,
+  untrusted = false,
 }: {
   key: string;
   url: string;
   mimeType: string;
   filename?: string;
+  untrusted?: boolean;
 }): Promise<DocumentPreviewOutcome> {
   const target = getDocumentPreviewTarget(mimeType);
   if (target === null) {
@@ -139,7 +154,14 @@ async function openRemoteDocument({
   if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
     return 'account-changed';
   }
-  const materialized = await materializePreviewCopy({ url, key, filename, target });
+  const materialized = await materializePreviewCopy({
+    url,
+    key,
+    filename,
+    target,
+    epoch,
+    untrusted,
+  });
   if (materialized === 'file-unavailable') {
     return 'file-unavailable';
   }
@@ -156,9 +178,38 @@ async function openRemoteDocument({
     uri: materialized.uri,
     target,
     title: filename,
-    cacheName: previewCacheFilename({ key, filename, target }),
+    cacheName: remotePreviewCacheFilename({ url, key, filename, target, epoch, untrusted }),
     owned: materialized.owned,
     epoch,
+  });
+}
+
+function remotePreviewCacheFilename({
+  url,
+  key,
+  filename,
+  target,
+  epoch,
+  untrusted,
+}: {
+  url: string;
+  key: string;
+  filename: string | undefined;
+  target: DocumentPreviewTarget;
+  epoch: number;
+  untrusted: boolean;
+}): string {
+  if (url.startsWith('file://')) {
+    return previewCacheFilename({ key, filename, target });
+  }
+  return scopedPreviewCacheFilename({
+    key,
+    filename,
+    target,
+    epoch,
+    scope: url.startsWith('data:')
+      ? untrusted
+      : { untrusted, canonicalUrl: canonicalPreviewUrl(url) },
   });
 }
 
@@ -184,11 +235,15 @@ async function materializePreviewCopy({
   key,
   filename,
   target,
+  epoch,
+  untrusted,
 }: {
   url: string;
   key: string;
   filename: string | undefined;
   target: DocumentPreviewTarget;
+  epoch: number;
+  untrusted: boolean;
 }): Promise<
   { uri: string; owned: MaterializedRemoteFile | undefined } | 'failed' | 'file-unavailable'
 > {
@@ -196,14 +251,49 @@ async function materializePreviewCopy({
     return { uri: url, owned: undefined };
   }
   try {
-    const owned = url.startsWith('data:')
-      ? await writeDataUrlToCache(url, { key, filename, target })
-      : await downloadRemoteFile({
-          url,
-          cacheDirectoryName: CACHE_DIR_NAME,
-          cacheFilename: previewCacheFilename({ key, filename, target }),
-          isAllowedUrl: isAllowedArtifactUrl,
-        });
+    if (url.startsWith('data:')) {
+      const owned = await writeDataUrlToCache(url, {
+        key,
+        filename,
+        target,
+        epoch,
+        untrusted,
+      });
+      return { uri: owned.uri, owned };
+    }
+    const cacheable = isAllowedArtifactUrl(url);
+    const cacheInput = { partId: key, url, epoch, untrusted };
+    if (cacheable) {
+      const cached = findPreviewCopy(cacheInput);
+      if (cached !== undefined) {
+        return {
+          uri: cached.file.uri,
+          owned: {
+            uri: cached.file.uri,
+            delete: () => {
+              evictPreviewCopy(cached.key);
+            },
+          },
+        };
+      }
+    }
+    const owned = await downloadRemoteFile({
+      url,
+      cacheDirectoryName: CACHE_DIR_NAME,
+      cacheFilename: scopedPreviewCacheFilename({
+        key,
+        filename,
+        target,
+        epoch,
+        scope: { untrusted, canonicalUrl: canonicalPreviewUrl(url) },
+      }),
+      isAllowedUrl: isAllowedArtifactUrl,
+    });
+    // A stale epoch must never reach the cache: it would clear the entries of
+    // the account that signed in after this download started.
+    if (cacheable && isCurrentAuthEpoch(epoch) && !isSignOutActive()) {
+      storePreviewCopy(cacheInput, owned.uri);
+    }
     return { uri: owned.uri, owned };
   } catch (error) {
     return getShareFailureKind(error) === 'file-unavailable' ? 'file-unavailable' : 'failed';
@@ -245,6 +335,9 @@ async function presentDocumentPreview({
   try {
     previewable = await file.canPreview({ mimeType: target.mimeType });
   } catch {
+    if (ownedCopy !== owned) {
+      owned?.delete();
+    }
     ownedCopy?.delete();
     return 'failed';
   }
@@ -256,6 +349,9 @@ async function presentDocumentPreview({
     return 'account-changed';
   }
   if (!previewable) {
+    if (ownedCopy !== owned) {
+      owned?.delete();
+    }
     ownedCopy?.delete();
     return 'unavailable';
   }
@@ -265,6 +361,9 @@ async function presentDocumentPreview({
     // iOS rejects a second presentation, and Android can lose the viewer
     // between the check and the handoff: both leave the user with the retry
     // path instead of an unhandled rejection.
+    if (ownedCopy !== owned) {
+      owned?.delete();
+    }
     ownedCopy?.delete();
     return 'failed';
   }
@@ -276,6 +375,9 @@ async function presentDocumentPreview({
   }
   if (ownedCopy !== undefined) {
     registerTempFile(ownedCopy.uri);
+    if (owned !== undefined && ownedCopy !== owned) {
+      registerTempFile(owned.uri);
+    }
   }
   return 'opened';
 }
@@ -334,17 +436,47 @@ function previewCacheFilename({
   filename: string | undefined;
   target: DocumentPreviewTarget;
 }): string {
+  return cacheFilenameForTarget(key, filename, target);
+}
+
+function scopedPreviewCacheFilename({
+  key,
+  filename,
+  target,
+  epoch,
+  scope,
+}: {
+  key: string;
+  filename: string | undefined;
+  target: DocumentPreviewTarget;
+  epoch: number;
+  scope: boolean | PreviewCopyFilenameScope;
+}): string {
+  return cacheFilenameForTarget(previewCopyFilenameId(key, epoch, scope), filename, target);
+}
+
+function cacheFilenameForTarget(
+  id: string,
+  filename: string | undefined,
+  target: DocumentPreviewTarget
+): string {
   const base = filename?.trim() ?? '';
   const stem = base.replace(/\.[^./\\]{1,16}$/, '').trim();
   return getSafeCacheFilename({
-    id: key,
+    id,
     filename: `${stem === '' ? 'attachment' : stem}.${target.extension}`,
   });
 }
 
 async function writeDataUrlToCache(
   url: string,
-  input: { key: string; filename: string | undefined; target: DocumentPreviewTarget }
+  input: {
+    key: string;
+    filename: string | undefined;
+    target: DocumentPreviewTarget;
+    epoch: number;
+    untrusted: boolean;
+  }
 ): Promise<MaterializedRemoteFile> {
   const payload = stripDataUrlBase64Prefix(url, input.target.mimeType);
   if (payload === undefined) {
@@ -352,8 +484,19 @@ async function writeDataUrlToCache(
   }
   const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
   directory.create({ idempotent: true, intermediates: true });
-  const file = new File(directory, previewCacheFilename(input));
-  await file.write(payload, { encoding: 'base64' });
+  const file = new File(
+    directory,
+    scopedPreviewCacheFilename({
+      key: input.key,
+      filename: input.filename,
+      target: input.target,
+      epoch: input.epoch,
+      scope: input.untrusted,
+    })
+  );
+  if (!file.exists || file.size !== base64DecodedByteLength(payload)) {
+    await file.write(payload, { encoding: 'base64' });
+  }
   return {
     uri: file.uri,
     delete: () => {

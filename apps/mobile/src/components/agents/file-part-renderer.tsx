@@ -412,6 +412,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
         url,
         mimeType: part.mime,
         filename: part.filename,
+        untrusted,
       });
       if (!isCurrentAuthFence(epoch)) {
         return;

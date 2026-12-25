@@ -1,0 +1,114 @@
+name: Typecheck memory probe (do not merge)
+
+# Throwaway measurement: runs the apps/web typecheck on a warm PR slot with
+# several checker counts and prints the job cgroup's memory figures. This
+# branch never merges.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')
+    runs-on: ${{ vars.KWF_PR_WARM_RUNNER_LABEL }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        i: [1, 2]
+    steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+          else
+            MIRROR=""
+            rm -f "$CACHE/objects/info/alternates"
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
+              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
+              rm -f "$CACHE/shallow"
+              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
+            else
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            fi
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Restore compiler plugins
+        uses: ./.github/actions/ttsc-plugin-cache
+
+      - name: Probe
+        run: |
+          set -uo pipefail
+          cg=/sys/fs/cgroup
+          gib() { awk '{printf "%.2f", $1/1073741824}' "$1" 2>/dev/null || echo n/a; }
+          stat() { awk '$1=="anon"||$1=="shmem"||$1=="file" {printf "%s=%.2fGiB ", $1, $2/1073741824}' "$cg/memory.stat"; }
+          events() { tr '\n' ' ' < "$cg/memory.events"; }
+          echo "PROBE runner=$RUNNER_NAME cpus=$(nproc) max=$(gib $cg/memory.max)GiB"
+          echo "PROBE before current=$(gib $cg/memory.current)GiB peak=$(gib $cg/memory.peak)GiB $(stat)events: $(events)"
+          echo "PROBE workspace=$(du -sh --exclude=node_modules "$GITHUB_WORKSPACE" | cut -f1) work_tmpfs_used=$(df -h /home/runner/actions-runner/_work | awk 'NR==2 {print $3"/"$2}')"
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          for ck in 4 5 6 8; do
+            t0=$(date +%s.%N)
+            GOMEMLIMIT=19GiB GOMAXPROCS=12 tsgo --noEmit --checkers "$ck" -p apps/web/tsconfig.json --incremental false > "/tmp/tsgo-$ck.out" 2>&1
+            rc=$?
+            t1=$(date +%s.%N)
+            echo "PROBE checkers=$ck rc=$rc elapsed=$(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.1f", b-a}')s peak=$(gib $cg/memory.peak)GiB errors=$(grep -c 'error TS' "/tmp/tsgo-$ck.out") $(stat)events: $(events)"
+          done

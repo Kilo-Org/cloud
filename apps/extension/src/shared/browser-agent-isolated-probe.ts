@@ -215,7 +215,11 @@ export const readIsolatedTargetProbe = async (
 
 /**
  * What has focus: the classification of a focused element, or the id of a
- * frame the probe cannot look into (a cross-origin document).
+ * frame the probe cannot look into (a cross-origin document). Returns an empty
+ * object when the payload has a null frame id or has neither a frame id nor a
+ * probe classification, and returns `undefined` when the probe answer is
+ * missing or fails parsing. Those fail-closed outcomes mean the focus state is
+ * unknown or sensitive, not that the focused element is safe.
  */
 export const readIsolatedFocusProbe = async (
   probe: IsolatedAgentProbe

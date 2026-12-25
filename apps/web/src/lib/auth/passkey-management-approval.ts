@@ -10,6 +10,38 @@ import {
   type PasskeyManagementOperation,
 } from './passkey-management';
 
+/** Browser route that renders the approval UI and receives sign-in round trips. */
+export const PASSKEY_APPROVAL_PATH = '/passkey-approval';
+/** Endpoint that accepts the approval form POST. */
+export const PASSKEY_APPROVAL_ACTION_PATH = '/api/auth/passkey/management/approve';
+/** Query/form parameter carrying the pending request id. */
+export const PASSKEY_APPROVAL_REQUEST_PARAM = 'request';
+
+/**
+ * One path segment by design: `isValidCallbackPath` accepts only that shape, so
+ * the sign-in round trip can return here.
+ */
+export function buildPasskeyApprovalPath(requestId: string): string {
+  return `${PASSKEY_APPROVAL_PATH}?${PASSKEY_APPROVAL_REQUEST_PARAM}=${encodeURIComponent(
+    requestId
+  )}`;
+}
+
+export function buildPasskeyApprovalUrl(
+  origin: string,
+  requestId: string,
+  params: Record<string, string> = {}
+): string {
+  const url = new URL(PASSKEY_APPROVAL_PATH, origin);
+  if (requestId) {
+    url.searchParams.set(PASSKEY_APPROVAL_REQUEST_PARAM, requestId);
+  }
+  for (const [key, value] of Object.entries(params)) {
+    url.searchParams.set(key, value);
+  }
+  return url.toString();
+}
+
 /**
  * What the browser half of an SSO management proof may show, decided from the
  * pending request and the reader's own session. Every `ok: false` state names

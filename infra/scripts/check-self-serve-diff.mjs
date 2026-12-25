@@ -73,7 +73,7 @@ export function checkSelfServeDiff({ base, head, declaredNames = new Set(), fiel
     const baseMap = entryMap(base, collection, errors, null);
     const headMap = entryMap(head, collection, errors, fields?.[collection]);
     for (const name of new Set([...baseMap.keys(), ...headMap.keys()])) {
-      if (headMap.has(name) && declaredNames.has(name))
+      if (!baseMap.has(name) && declaredNames.has(name))
         errors.push(
           `Name ${JSON.stringify(name)} is already declared in infra/*.tf: choose a name no existing resource uses (unique across all types).`
         );
@@ -102,6 +102,10 @@ function main() {
   try {
     head = JSON.parse(readFileSync(headPath, 'utf8'));
     base = JSON.parse(readFileSync(basePath, 'utf8'));
+  } catch (error) {
+    fail(`::error::${String(error.message).replace(/[\r\n]+/g, ' ')}: fix the file path or JSON syntax and push again.`);
+  }
+  try {
     const text = readFileSync(join(dirname(resolve(headPath)), 'variables.tf'), 'utf8');
     fields = {};
     for (const name of ['d1_databases', 'r2_buckets', 'queues']) {
@@ -111,9 +115,7 @@ function main() {
       ].map(m => m[1]);
     }
   } catch {
-    fail(
-      '::error::Failed to read or parse a self-serve tfvars file or variables.tf: check the file paths and JSON syntax.'
-    );
+    fail('::error::Failed to read variables.tf beside the head file: run this check from a complete checkout.');
   }
   const declaredNames = collectDeclaredNames('infra');
   const result = checkSelfServeDiff({ base, head, declaredNames, fields });

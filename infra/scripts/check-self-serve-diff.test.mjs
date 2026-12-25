@@ -170,6 +170,10 @@ test('rejects names already declared in infra/*.tf', () => {
       assert.match(result.error, /is already declared in infra\/\*\.tf/);
     }
     assert.equal(check({}, ONE_OF_EACH, declared).ok, true);
+    const unchanged = {
+      d1_databases: { 'pages-auth': { jurisdiction: null, primary_location_hint: null } },
+    };
+    assert.equal(check(unchanged, unchanged, declared).ok, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -196,7 +200,7 @@ test('CLI lists additions and rejects removals', () => {
       }
     );
     assert.equal(missingBase.status, 1);
-    assert.match(missingBase.stderr, /Failed to read or parse/);
+    assert.match(missingBase.stderr, /ENOENT.*fix the file path or JSON syntax/);
     assert.match(added.stdout, /Self-serve resource additions \(4\):/);
     assert.match(added.stdout, /\+ cloudflare_queue\.self_serve\["my-jobs"\] \(create\)/);
 
@@ -206,12 +210,18 @@ test('CLI lists additions and rejects removals', () => {
     assert.equal(removed.status, 1);
     assert.match(removed.stderr, /^::error::Removed /);
 
-    writeFileSync(headPath, '{');
-    const malformed = spawnSync(process.execPath, [script, basePath, headPath], {
-      encoding: 'utf8',
-    });
-    assert.equal(malformed.status, 1);
-    assert.match(malformed.stderr, /Failed to read or parse/);
+    for (const bad of [
+      '{"queues":{"my-jobs":{"jurisdiction":null,"message_retention_seconds":345600},}}',
+      '{"queues":{',
+    ]) {
+      writeFileSync(headPath, bad);
+      const malformed = spawnSync(process.execPath, [script, basePath, headPath], {
+        encoding: 'utf8',
+      });
+      assert.equal(malformed.status, 1);
+      assert.match(malformed.stderr, /Unexpected token|Unexpected end of JSON input/);
+      assert.equal(malformed.stderr.trim().split('\n').length, 1);
+    }
 
     assert.equal(spawnSync(process.execPath, [script, basePath]).status, 2);
   } finally {
@@ -238,7 +248,7 @@ test('tofu test reads resources.auto.tfvars.json via -var-file', t => {
     });
     writeFileSync(
       join(dest, 'resources.auto.tfvars.json'),
-      '{"queues":{"my_jobs":{"jurisdiction":null,"message_retention_seconds":345600}}}'
+      '{"queues":{"good-queue":{"jurisdiction":null,"message_retention_seconds":345600},"my_jobs":{"jurisdiction":null,"message_retention_seconds":345600}}}'
     );
     const init = spawnSync(
       'tofu',
@@ -254,7 +264,9 @@ test('tofu test reads resources.auto.tfvars.json via -var-file', t => {
       encoding: 'utf8',
     });
     assert.notEqual(run.status, 0);
-    assert.match(`${run.stdout}${run.stderr}`, /Offending queues keys: my_jobs/);
+    const output = `${run.stdout}${run.stderr}`;
+    assert.match(output, /Offending queues keys: \["my_jobs"\]/);
+    assert.equal(output.includes('good-queue'), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

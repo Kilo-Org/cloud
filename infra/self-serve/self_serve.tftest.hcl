@@ -173,6 +173,16 @@ run "rejects_kv_invalid_name" {
   expect_failures = [var.kv_namespaces]
 }
 
+run "rejects_kv_null_entry" {
+  command = plan
+
+  variables {
+    kv_namespaces = [null]
+  }
+
+  expect_failures = [var.kv_namespaces]
+}
+
 run "rejects_kv_duplicate_name" {
   command = plan
 

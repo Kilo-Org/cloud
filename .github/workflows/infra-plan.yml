@@ -35,6 +35,32 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      - name: Check self-serve resource diff
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The second parent proves that this is the merge commit of the pull request, so HEAD^1 is
+          # the main commit it was merged into. The recorded base SHA can be older than that commit.
+          if [ "$(git rev-parse --verify "HEAD^2^{commit}")" != "$HEAD_SHA" ]; then
+            echo "::error::The checkout is not the merge commit of this pull request. Push a new commit, or close and reopen the pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          base_file="$RUNNER_TEMP/self-serve-base.tfvars.json"
+          if git cat-file -e "HEAD^1:infra/self-serve/resources.auto.tfvars.json" 2>/dev/null; then
+            git show "HEAD^1:infra/self-serve/resources.auto.tfvars.json" > "$base_file"
+          else
+            printf '{}\n' > "$base_file"
+          fi
+          echo '### Self-serve resources diff' >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          node infra/scripts/check-self-serve-diff.mjs "$base_file" infra/self-serve/resources.auto.tfvars.json 2>&1 | tee "$RUNNER_TEMP/self-serve-diff.txt"
+          status=${PIPESTATUS[0]}
+          set -e
+          sed 's/^/    /' "$RUNNER_TEMP/self-serve-diff.txt" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
       - name: Install OpenTofu 1.9.1 (SHA256 verified)
         run: |
           set -euo pipefail
@@ -64,35 +90,15 @@ jobs:
       - name: Run plan-guard and plan-report unit tests
         run: node --test infra/scripts/*.test.mjs
 
-      - name: Check self-serve resource diff
-        if: github.event_name == 'pull_request'
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          # The second parent proves that this is the merge commit of the pull request, so HEAD^1 is
-          # the main commit it was merged into. The recorded base SHA can be older than that commit.
-          if [ "$(git rev-parse --verify "HEAD^2^{commit}")" != "$HEAD_SHA" ]; then
-            echo "::error::The checkout is not the merge commit of this pull request. Rerun the job."
-            exit 1
-          fi
-          base_file="$RUNNER_TEMP/self-serve-base.tfvars.json"
-          if git cat-file -e "HEAD^1:infra/self-serve/resources.auto.tfvars.json" 2>/dev/null; then
-            git show "HEAD^1:infra/self-serve/resources.auto.tfvars.json" > "$base_file"
-          else
-            printf '{}\n' > "$base_file"
-          fi
-          {
-            echo '### Self-serve resources diff'
-            node infra/scripts/check-self-serve-diff.mjs "$base_file" infra/self-serve/resources.auto.tfvars.json
-          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-
       - name: Run credential-free self-serve plan test (mocked Cloudflare provider)
         if: github.event_name == 'pull_request'
         working-directory: infra/self-serve
         run: |
           set -euo pipefail
-          {
-            echo '### Self-serve mocked plan (tofu test)'
-            tofu test -verbose -no-color -var-file=resources.auto.tfvars.json
-          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '### Self-serve mocked plan (tofu test)' >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          tofu test -verbose -no-color -var-file=resources.auto.tfvars.json 2>&1 | tee "$RUNNER_TEMP/self-serve-test.txt"
+          status=${PIPESTATUS[0]}
+          set -e
+          sed 's/^/    /' "$RUNNER_TEMP/self-serve-test.txt" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

@@ -9,7 +9,6 @@ export type {
   AgentProfileDetail,
   AgentProfileInstructionRow,
   AgentProfileListItem,
-  AgentProfileMetadataItem,
 } from '@/lib/hooks/agent-profile-types';
 export { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
 export { useAgentProfileSectionMutations } from '@/lib/hooks/use-agent-profile-section-mutations';

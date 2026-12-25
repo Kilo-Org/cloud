@@ -323,6 +323,7 @@ import {
   clearScope,
   clearScopePrefix,
   getItem,
+  getItems,
   isValidDbKey,
   listEntries,
   listEntryValues,
@@ -376,6 +377,7 @@ afterAll(() => {
 describe('scope and key validation', () => {
   it('rejects an empty scope on every API', async () => {
     await expect(getItem('', 'k')).rejects.toThrow(TypeError);
+    await expect(getItems('', ['k'])).rejects.toThrow(TypeError);
     await expect(setItem('', 'k', 'v')).rejects.toThrow(TypeError);
     await expect(removeItem('', 'k')).rejects.toThrow(TypeError);
     await expect(removeItemIfValue('', 'k', 'v')).rejects.toThrow(TypeError);
@@ -387,6 +389,7 @@ describe('scope and key validation', () => {
 
   it('rejects an empty key', async () => {
     await expect(getItem('s', '')).rejects.toThrow(TypeError);
+    await expect(getItems('s', ['k', ''])).rejects.toThrow(TypeError);
     await expect(setItem('s', '', 'v')).rejects.toThrow(TypeError);
     await expect(removeItem('s', '')).rejects.toThrow(TypeError);
     await expect(removeItemIfValue('s', '', 'v')).rejects.toThrow(TypeError);
@@ -400,6 +403,18 @@ describe('scope and key validation', () => {
   it('validates before opening the database', async () => {
     await expect(getItem('', 'k')).rejects.toThrow(TypeError);
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('validates every key before opening the database', async () => {
+    await expect(getItems('', ['k'])).rejects.toThrow(TypeError);
+    await expect(getItems('s', ['k', ''])).rejects.toThrow(TypeError);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty map without opening the database for no keys', async () => {
+    await expect(getItems('s', [])).resolves.toEqual(new Map());
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+    expect(sqlLog).toHaveLength(0);
   });
 
   it('validateScope and validateItemKey reject empty input directly', () => {
@@ -1577,6 +1592,32 @@ describe('kv behavior', () => {
 
   it('returns null for a missing key', async () => {
     await expect(getItem('draft:u1', 'missing')).resolves.toBeNull();
+  });
+
+  it('getItems reads present keys in one deduplicated statement and isolates scopes', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    await setItem('other', 'a', 'z');
+    sqlLog.length = 0;
+
+    const found = await getItems('s', ['a', 'b', 'a', 'missing']);
+
+    expect(Object.fromEntries(found)).toEqual({ a: 'x', b: 'y' });
+    expect(found.has('missing')).toBe(false);
+    expect(sqlLog).toHaveLength(1);
+  });
+
+  it('getItems chunks keys to stay within SQLite bind-parameter limits', async () => {
+    const keys = Array.from({ length: 501 }, (_, index) => `key-${index}`);
+    await Promise.all(keys.map(key => setItem('s', key, `value-${key}`)));
+    sqlLog.length = 0;
+
+    const found = await getItems('s', keys);
+
+    expect(found.size).toBe(501);
+    expect(found.get('key-0')).toBe('value-key-0');
+    expect(found.get('key-500')).toBe('value-key-500');
+    expect(sqlLog).toHaveLength(2);
   });
 
   it('upserts in place: value and updated_at update, row count stays one', async () => {

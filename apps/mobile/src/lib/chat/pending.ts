@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-import { getItem, removeItem, removeItemIfValue, setItem } from '@/lib/persist/encrypted-kv';
+import {
+  getItem,
+  getItems,
+  removeItem,
+  removeItemIfValue,
+  setItem,
+} from '@/lib/persist/encrypted-kv';
 
 import { EFFORTS } from './effort';
 import { type ChatTarget, type Displaced, type Question } from './state';
@@ -168,11 +174,7 @@ export async function forgetAsked(sessionId: string): Promise<void> {
  * this, and one value nothing can read would otherwise leave the chat
  * unopenable for good.
  */
-export async function askedIn(sessionId: string): Promise<Asked | null> {
-  const stored = await getItem(SCOPE, sessionId);
-  if (stored === null) {
-    return null;
-  }
+async function readAskedRecord(sessionId: string, stored: string): Promise<Asked | null> {
   let reason = 'it is not json';
   try {
     const read = askedSchema.safeParse(JSON.parse(stored));
@@ -199,16 +201,17 @@ export async function askedIn(sessionId: string): Promise<Asked | null> {
   return null;
 }
 
+export async function askedIn(sessionId: string): Promise<Asked | null> {
+  const stored = await getItem(SCOPE, sessionId);
+  return stored === null ? null : readAskedRecord(sessionId, stored);
+}
+
 /** Writes the questions a later send took the slot from, in the order they were asked. */
 async function writeKept(sessionId: string, kept: readonly Displaced[]): Promise<void> {
   await setItem(KEPT_SCOPE, sessionId, JSON.stringify(kept));
 }
 
-export async function keptIn(sessionId: string): Promise<readonly Displaced[]> {
-  const kept = await getItem(KEPT_SCOPE, sessionId);
-  if (kept === null) {
-    return [];
-  }
+function parseKeptRecord(kept: string): readonly Displaced[] {
   /* One entry this version cannot read must not take the others: the readable
      ones are answered, and the next write replaces the list with what it drew.
      A record nothing can read is the same answer, because a chat that opens
@@ -222,6 +225,11 @@ export async function keptIn(sessionId: string): Promise<readonly Displaced[]> {
   } catch {
     return [];
   }
+}
+
+export async function keptIn(sessionId: string): Promise<readonly Displaced[]> {
+  const kept = await getItem(KEPT_SCOPE, sessionId);
+  return kept === null ? [] : parseKeptRecord(kept);
 }
 
 /**
@@ -305,18 +313,51 @@ export async function moveQuestions(from: string, to: string): Promise<void> {
  * a long question is not a name.
  */
 export async function titledByAsked(chats: readonly ChatSummary[]): Promise<ChatSummary[]> {
-  const titled = await Promise.all(
-    chats.map(async chat => {
-      if (chat.title !== '') {
-        return chat;
+  const untitledIds = [
+    ...new Set(chats.filter(chat => chat.title === '').map(chat => chat.sessionId)),
+  ];
+  if (untitledIds.length === 0) {
+    return [...chats];
+  }
+  const names = await getItems(NAME_SCOPE, untitledIds);
+  const keptTexts = new Map<string, string>();
+  let pending = untitledIds.filter(sessionId => names.get(sessionId) === undefined);
+  if (pending.length > 0) {
+    const kept = await getItems(KEPT_SCOPE, pending);
+    for (const [sessionId, stored] of kept) {
+      const text = parseKeptRecord(stored)[0]?.text;
+      if (text !== undefined) {
+        keptTexts.set(sessionId, text);
       }
-      const [name, kept, asked] = await Promise.all([
-        firstQuestionIn(chat.sessionId),
-        keptIn(chat.sessionId),
-        askedIn(chat.sessionId),
-      ]);
-      return { ...chat, title: derivedChatText(name ?? kept[0]?.text ?? asked?.text ?? '') };
-    })
-  );
-  return titled;
+    }
+    pending = pending.filter(sessionId => !keptTexts.has(sessionId));
+  }
+  const askedTexts = new Map<string, string>();
+  if (pending.length > 0) {
+    const asked = await getItems(SCOPE, pending);
+    const storedAsked = pending.flatMap(sessionId => {
+      const stored = asked.get(sessionId);
+      return stored === undefined ? [] : [{ sessionId, stored }];
+    });
+    const parsedAsked = await Promise.all(
+      storedAsked.map(async ({ sessionId, stored }) => ({
+        sessionId,
+        parsed: await readAskedRecord(sessionId, stored),
+      }))
+    );
+    for (const { sessionId, parsed } of parsedAsked) {
+      if (parsed !== null) {
+        askedTexts.set(sessionId, parsed.text);
+      }
+    }
+  }
+  return chats.map(chat => {
+    if (chat.title !== '') {
+      return chat;
+    }
+    const name = names.get(chat.sessionId);
+    const kept = keptTexts.get(chat.sessionId);
+    const asked = askedTexts.get(chat.sessionId);
+    return { ...chat, title: derivedChatText(name ?? kept ?? asked ?? '') };
+  });
 }

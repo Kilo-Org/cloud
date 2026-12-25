@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the title-resolution suite keeps every fallback stage beside the pending-question lifecycle it reads */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -15,8 +16,28 @@ import {
 import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
 
 const stored = vi.hoisted(() => new Map<string, string>());
+const kvReads = vi.hoisted(() => ({
+  getItem: 0,
+  getItems: 0,
+  chunkSizes: [] as number[],
+}));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
-  getItem: (scope: string, key: string) => Promise.resolve(stored.get(`${scope}:${key}`) ?? null),
+  getItem: (scope: string, key: string) => {
+    kvReads.getItem += 1;
+    return Promise.resolve(stored.get(`${scope}:${key}`) ?? null);
+  },
+  getItems: (scope: string, keys: readonly string[]) => {
+    kvReads.getItems += 1;
+    kvReads.chunkSizes.push(keys.length);
+    const found = new Map<string, string>();
+    for (const key of new Set(keys)) {
+      const value = stored.get(`${scope}:${key}`);
+      if (value !== undefined) {
+        found.set(key, value);
+      }
+    }
+    return Promise.resolve(found);
+  },
   setItem: async (scope: string, key: string, value: string) => {
     await Promise.resolve();
     stored.set(`${scope}:${key}`, value);
@@ -40,6 +61,9 @@ const row = (sessionId: string, title: string) => ({
 
 beforeEach(() => {
   stored.clear();
+  kvReads.getItem = 0;
+  kvReads.getItems = 0;
+  kvReads.chunkSizes.length = 0;
 });
 
 describe('the reason a question failed', () => {
@@ -133,6 +157,17 @@ describe('a stored question nothing can read', () => {
     expect(await titledByAsked([row('unnamed', '')])).toEqual([row('unnamed', '')]);
   });
 
+  it('drops a corrupt batched fallback once without logging its words', async () => {
+    const words = 'the words nobody may log';
+    stored.set('chat-asked-target:batched-corrupt', JSON.stringify({ text: words, model: 5 }));
+
+    expect(await titledByAsked([row('batched-corrupt', '')])).toEqual([row('batched-corrupt', '')]);
+    expect(stored.has('chat-asked-target:batched-corrupt')).toBe(false);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toContain('could not be read');
+    expect(reported[0]).not.toContain(words);
+  });
+
   it('is dropped without the legacy text that still upgrades the chat', async () => {
     stored.set('chat-asked:legacy', 'a question from before targets');
     stored.set('chat-asked-target:legacy', 'not json');
@@ -161,6 +196,78 @@ describe('a stored question nothing can read', () => {
 });
 
 describe('titledByAsked', () => {
+  it('reads no keys when every chat is already titled', async () => {
+    const chats = [row('first', 'One'), row('second', 'Two')];
+
+    expect(await titledByAsked(chats)).toEqual(chats);
+    expect(kvReads.getItem).toBe(0);
+    expect(kvReads.getItems).toBe(0);
+  });
+
+  it('batches title lookups in stages while preserving fallback precedence', async () => {
+    await rememberFirstQuestion('named', 'the name');
+    await rememberAsked('named', {
+      text: 'asked later',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    await replaceKept('kept', [
+      {
+        id: 'k1',
+        text: 'kept words',
+        images: [],
+        model: 'kilo/one',
+        effort: null,
+        afterTurns: 0,
+        outcome: 'failed',
+      },
+    ]);
+    await rememberAsked('kept', {
+      text: 'asked later',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    await rememberAsked('asked', {
+      text: 'asked words',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    await rememberFirstQuestion('empty-name', '');
+    await rememberAsked('empty-name', {
+      text: 'asked but named empty',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+    kvReads.getItem = 0;
+    kvReads.getItems = 0;
+    kvReads.chunkSizes.length = 0;
+
+    const chats = [
+      row('fresh', ''),
+      row('kept', ''),
+      row('named', ''),
+      row('asked', ''),
+      row('empty-name', ''),
+      row('already', 'Existing'),
+    ];
+
+    expect(await titledByAsked(chats)).toEqual([
+      row('fresh', ''),
+      row('kept', 'kept words'),
+      row('named', 'the name'),
+      row('asked', 'asked words'),
+      row('empty-name', ''),
+      row('already', 'Existing'),
+    ]);
+    expect(kvReads.getItem).toBe(0);
+    expect(kvReads.getItems).toBe(3);
+    expect(kvReads.chunkSizes).toEqual([5, 3, 2]);
+  });
+
   it('names a chat whose only question failed with that question', async () => {
     await rememberAsked('failed', {
       text: 'what is a monad',

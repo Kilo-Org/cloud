@@ -15,6 +15,7 @@ import {
   NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
   StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   SESSION_SYNC_PRODUCTION_ORIGIN,
   StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
@@ -635,6 +636,21 @@ describe('the session-sync resource origin', () => {
     expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
     expect(UTS_RESOURCE_ORIGINS.production[SESSION_SYNC_PRODUCTION_ORIGIN]).toBe('session-sync');
     expect(resourceOriginOf('production', 'session-sync')).toBe('https://session-sync.kiloapps.io');
+  });
+});
+
+describe('the git-token-service resource origin', () => {
+  it('keys the git-token-service audience by the canonical production origin', () => {
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+    expect(UTS_RESOURCE_ORIGINS.production[GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]).toBe(
+      'git-token-service'
+    );
+    const developmentIssuer = new URL(UTS_ENDPOINTS.development.issuer);
+    const developmentOrigin = `${developmentIssuer.protocol}//${developmentIssuer.hostname}:8802`;
+    expect(UTS_RESOURCE_ORIGINS.development[developmentOrigin]).toBe('git-token-service');
+    expect(resourceOriginOf('production', 'git-token-service')).toBe(
+      'https://git-token-service.kilosessions.ai'
+    );
   });
 });
 

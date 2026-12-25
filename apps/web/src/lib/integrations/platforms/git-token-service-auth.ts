@@ -6,7 +6,10 @@ import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
-import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
+import {
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
+} from '@kilocode/sts-contracts';
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   readGitAssertionSigningKey,
@@ -24,7 +27,6 @@ import {
 } from '@/lib/auth/kilo-token-signing';
 
 const SIGNING_KEY_NAME = 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY';
-const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 

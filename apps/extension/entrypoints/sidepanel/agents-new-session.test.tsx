@@ -19,7 +19,8 @@ interface Repository {
   readonly private: boolean;
 }
 
-const { useVirtualizerMock } = vi.hoisted(() => ({
+const { scrollToIndexMock, useVirtualizerMock } = vi.hoisted(() => ({
+  scrollToIndexMock: vi.fn(),
   useVirtualizerMock: vi.fn(),
 }));
 
@@ -131,39 +132,55 @@ const makeQueryClient = (): QueryClient =>
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },
   });
 
-const renderNewSession = (queryClient: QueryClient, onCreated = vi.fn()) =>
-  render(
-    h(
-      QueryClientProvider,
-      { client: queryClient },
-      h(AgentsNewSession, { onCancel: noop, onCreated })
-    )
+const newSessionElement = (queryClient: QueryClient, onCreated = vi.fn()) =>
+  h(
+    QueryClientProvider,
+    { client: queryClient },
+    h(AgentsNewSession, { onCancel: noop, onCreated })
   );
+
+const renderNewSession = (queryClient: QueryClient, onCreated = vi.fn()) =>
+  render(newSessionElement(queryClient, onCreated));
 
 const repoOptionButtons = (): HTMLElement[] =>
   screen.getAllByRole('button').filter(button => /^org\/repo-\d+$/.test(button.textContent ?? ''));
 
+let virtualWindowStart = 0;
+
 const setupVirtualizerMock = (): void => {
+  virtualWindowStart = 0;
   useVirtualizerMock.mockReset();
+  scrollToIndexMock.mockReset();
   useVirtualizerMock.mockImplementation((options: { readonly count: number }) => ({
     getTotalSize: () => options.count * 32,
-    getVirtualItems: () =>
-      Array.from({ length: Math.min(options.count, 8) }, (_unused, index) => ({
-        index,
-        key: index,
-        size: 32,
-        start: index * 32,
-      })),
+    getVirtualItems: () => {
+      const start = Math.min(virtualWindowStart, Math.max(0, options.count - 1));
+      const length = Math.min(8, Math.max(0, options.count - start));
+      return Array.from({ length }, (_unused, offset) => {
+        const index = start + offset;
+        return { index, key: index, size: 32, start: index * 32 };
+      });
+    },
+    scrollToIndex: scrollToIndexMock,
   }));
 };
 
+const setVirtualWindowStart = (windowStart: number): void => {
+  virtualWindowStart = windowStart;
+};
+
 describe('new session form', () => {
-  it('invalidates active sessions without invalidating cached history after cloud creation', async () => {
+  it('invalidates active sessions and marks cached history stale without refetching after cloud creation', async () => {
     setupVirtualizerMock();
     prepareSessionMutate.mockReset();
     prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
     repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
     const queryClient = makeQueryClient();
+    const historyKey = sessionHistoryQueryKey({ organizationId: null, token: 'token-a' });
+    queryClient.setQueryData(historyKey, {
+      pageParams: [undefined],
+      pages: [{ cliSessions: [], nextCursor: null }],
+    });
     const onCreated = vi.fn();
     const { container } = renderNewSession(queryClient, onCreated);
 
@@ -188,10 +205,13 @@ describe('new session form', () => {
     const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
     expect(invalidatedKeys).toStrictEqual([
       activeSessionsQueryKey({ organizationId: null, token: 'token-a' }),
+      historyKey,
     ]);
-    expect(invalidatedKeys).not.toContainEqual(
-      sessionHistoryQueryKey({ organizationId: null, token: 'token-a' })
-    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: historyKey,
+      refetchType: 'none',
+    });
+    expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(true);
   });
 
   it('renders a bounded window of repository options and keeps filtering and selection working', async () => {
@@ -217,6 +237,7 @@ describe('new session form', () => {
     await waitFor(() => {
       expect(useVirtualizerMock).toHaveBeenCalledWith(expect.objectContaining({ count: 200 }));
     });
+    expect(screen.getByRole('group', { name: 'Repositories' })).toBeTruthy();
     expect(repoOptionButtons()).toHaveLength(8);
     expect(repoOptionButtons().length).toBeLessThan(repositories.length);
 
@@ -242,5 +263,76 @@ describe('new session form', () => {
       );
     });
     expect(screen.queryByLabelText('Search repositories')).toBeNull();
+  });
+
+  it('moves keyboard focus across virtual repository rows and scrolls offscreen targets into view', async () => {
+    setupVirtualizerMock();
+    repositories = Array.from({ length: 200 }, (_unused, index) => ({
+      fullName: `org/repo-${index}`,
+      id: index + 1,
+      name: `repo-${index}`,
+      private: false,
+    }));
+    const queryClient = makeQueryClient();
+    const view = renderNewSession(queryClient);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Select repository' }).getAttribute('disabled')
+      ).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Select repository' }));
+    await waitFor(() => {
+      expect(useVirtualizerMock).toHaveBeenCalledWith(expect.objectContaining({ count: 200 }));
+    });
+
+    const buttons = repoOptionButtons();
+    buttons[0]!.focus();
+    fireEvent.keyDown(buttons[0]!, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(repoOptionButtons()[1]);
+    fireEvent.keyDown(repoOptionButtons()[1]!, { key: 'Tab' });
+    expect(document.activeElement).toBe(repoOptionButtons()[2]);
+    fireEvent.keyDown(repoOptionButtons()[2]!, { key: 'Home' });
+    expect(document.activeElement).toBe(repoOptionButtons()[0]);
+
+    fireEvent.keyDown(repoOptionButtons()[0]!, { key: 'End' });
+    expect(scrollToIndexMock).toHaveBeenCalledWith(199, { align: 'auto' });
+
+    setVirtualWindowStart(192);
+    view.rerender(newSessionElement(queryClient));
+    await waitFor(() => {
+      expect(document.activeElement?.textContent).toBe('org/repo-199');
+    });
+  });
+
+  it('restores repository focus to a mounted row when scrolling unmounts the focused row', async () => {
+    setupVirtualizerMock();
+    repositories = Array.from({ length: 200 }, (_unused, index) => ({
+      fullName: `org/repo-${index}`,
+      id: index + 1,
+      name: `repo-${index}`,
+      private: false,
+    }));
+    const queryClient = makeQueryClient();
+    const view = renderNewSession(queryClient);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Select repository' }).getAttribute('disabled')
+      ).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Select repository' }));
+    await waitFor(() => {
+      expect(useVirtualizerMock).toHaveBeenCalledWith(expect.objectContaining({ count: 200 }));
+    });
+
+    const lastMountedButton = repoOptionButtons().at(-1);
+    expect(lastMountedButton?.textContent).toBe('org/repo-7');
+    lastMountedButton!.focus();
+
+    setVirtualWindowStart(8);
+    view.rerender(newSessionElement(queryClient));
+
+    await waitFor(() => {
+      expect(document.activeElement?.textContent).toBe('org/repo-8');
+    });
   });
 });

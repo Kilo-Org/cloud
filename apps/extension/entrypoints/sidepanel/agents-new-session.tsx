@@ -3,7 +3,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, JSX } from 'react';
+import type {
+  CSSProperties,
+  FocusEvent as ReactFocusEvent,
+  JSX,
+  KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -34,6 +39,7 @@ import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
   MODEL_PREFERENCES_QUERY_ROOT,
+  sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
@@ -80,11 +86,31 @@ export interface IndexedRepository extends RepoOption {
 const REPO_ROW_HEIGHT = 32;
 const REPO_ROW_OVERSCAN = 5;
 
+interface RepoFocusTarget {
+  readonly index: number;
+  readonly rowKey: number;
+}
+
 const getRepoListStyle = (height: number): CSSProperties => ({ height: `${height}px` });
 const getRepoRowStyle = (start: number, height: number): CSSProperties => ({
   height: `${height}px`,
   transform: `translateY(${start}px)`,
 });
+
+const findMountedRepoButton = (
+  container: HTMLElement | null,
+  rowIndex: number
+): HTMLButtonElement | null => {
+  if (container === null) {
+    return null;
+  }
+  for (const button of container.querySelectorAll<HTMLButtonElement>('button[data-index]')) {
+    if (Number(button.dataset['index']) === rowIndex) {
+      return button;
+    }
+  }
+  return null;
+};
 
 export const indexRepositories = (repos: readonly RepoOption[]): readonly IndexedRepository[] =>
   repos.map(repo => ({
@@ -113,6 +139,9 @@ const VirtualizedRepoList = ({
   readonly selectedRepo: string;
 }): JSX.Element => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusRef = useRef<number | null>(null);
+  const lastFocusedRowRef = useRef<RepoFocusTarget | null>(null);
   const getItemKey = useCallback(
     (index: number) => filteredRepos[index]?.id ?? index,
     [filteredRepos]
@@ -124,35 +153,257 @@ const VirtualizedRepoList = ({
     getScrollElement: () => scrollRef.current,
     overscan: REPO_ROW_OVERSCAN,
   });
+  const virtualItems = virtualizer.getVirtualItems();
+  const firstMountedIndex = virtualItems[0]?.index ?? -1;
+  const lastMountedIndex = virtualItems.at(-1)?.index ?? -1;
+
+  const focusRowTarget = useCallback(
+    (rowIndex: number): void => {
+      const repo = filteredRepos[rowIndex];
+      if (repo === undefined) {
+        return;
+      }
+      const mountedButton = findMountedRepoButton(listContainerRef.current, rowIndex);
+      if (mountedButton !== null) {
+        pendingFocusRef.current = null;
+        mountedButton.focus();
+        virtualizer.scrollToIndex(rowIndex, { align: 'auto' });
+        return;
+      }
+      pendingFocusRef.current = repo.id;
+      virtualizer.scrollToIndex(rowIndex, { align: 'auto' });
+    },
+    [filteredRepos, virtualizer]
+  );
+
+  useEffect(() => {
+    const pendingRowKey = pendingFocusRef.current;
+    if (pendingRowKey === null) {
+      return;
+    }
+    const active = document.activeElement;
+    const scrollElement = scrollRef.current;
+    const container = listContainerRef.current;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      (container === null || !container.contains(active)) &&
+      (scrollElement === null || !scrollElement.contains(active))
+    ) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const pendingIndex = filteredRepos.findIndex(repo => repo.id === pendingRowKey);
+    if (pendingIndex === -1) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const mountedButton = findMountedRepoButton(container, pendingIndex);
+    if (mountedButton === null) {
+      if (pendingIndex < firstMountedIndex || pendingIndex > lastMountedIndex) {
+        virtualizer.scrollToIndex(pendingIndex, { align: 'auto' });
+      }
+      return;
+    }
+    pendingFocusRef.current = null;
+    mountedButton.focus();
+  }, [filteredRepos, firstMountedIndex, lastMountedIndex, virtualizer]);
+
+  useEffect(() => {
+    if (pendingFocusRef.current !== null) {
+      return;
+    }
+    const lastFocused = lastFocusedRowRef.current;
+    if (lastFocused === null) {
+      return;
+    }
+    const scrollElement = scrollRef.current;
+    const container = listContainerRef.current;
+    if (scrollElement === null || container === null) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && container.contains(active)) {
+      return;
+    }
+    const mountedRows: { button: HTMLButtonElement; index: number }[] = [];
+    for (const button of container.querySelectorAll<HTMLButtonElement>('button[data-index]')) {
+      const index = Number(button.dataset['index']);
+      if (filteredRepos[index] !== undefined) {
+        mountedRows.push({ button, index });
+      }
+    }
+    if (mountedRows.length === 0) {
+      return;
+    }
+    const scrollRect = scrollElement.getBoundingClientRect();
+    const visibleRows: { button: HTMLButtonElement; index: number }[] = [];
+    let hasMeasuredRows = false;
+    for (const row of mountedRows) {
+      const rect = row.button.getBoundingClientRect();
+      if (rect.height > 0) {
+        hasMeasuredRows = true;
+        if (
+          scrollRect.height > 0 &&
+          rect.top >= scrollRect.top &&
+          rect.bottom <= scrollRect.bottom
+        ) {
+          visibleRows.push(row);
+        }
+      }
+    }
+    const usesMeasuredViewport = scrollRect.height > 0 && hasMeasuredRows;
+    const shouldRevealFocusedRow = usesMeasuredViewport && visibleRows.length === 0;
+    const candidateRows =
+      usesMeasuredViewport && visibleRows.length > 0 ? visibleRows : mountedRows;
+    const matchingRow = candidateRows.find(
+      row => filteredRepos[row.index]?.id === lastFocused.rowKey
+    );
+    const nearestRow =
+      matchingRow ??
+      candidateRows.reduce<{ button: HTMLButtonElement; index: number } | null>((nearest, row) => {
+        if (nearest === null) {
+          return row;
+        }
+        return Math.abs(row.index - lastFocused.index) < Math.abs(nearest.index - lastFocused.index)
+          ? row
+          : nearest;
+      }, null);
+    if (nearestRow === null) {
+      return;
+    }
+    const nearestRepo = filteredRepos[nearestRow.index];
+    if (nearestRepo === undefined) {
+      return;
+    }
+    lastFocusedRowRef.current = { index: nearestRow.index, rowKey: nearestRepo.id };
+    nearestRow.button.focus({ preventScroll: !shouldRevealFocusedRow });
+  }, [filteredRepos, firstMountedIndex, lastMountedIndex]);
+
+  const handleListFocus = (event: ReactFocusEvent<HTMLDivElement>): void => {
+    const { target } = event;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const rowElement = target.closest<HTMLElement>('button[data-index]');
+    if (rowElement === null || !event.currentTarget.contains(rowElement)) {
+      return;
+    }
+    const rowIndex = Number(rowElement.dataset['index']);
+    const repo = filteredRepos[rowIndex];
+    if (repo === undefined) {
+      return;
+    }
+    pendingFocusRef.current = null;
+    lastFocusedRowRef.current = { index: rowIndex, rowKey: repo.id };
+  };
+
+  const handleListBlur = (event: ReactFocusEvent<HTMLDivElement>): void => {
+    const { relatedTarget } = event;
+    if (relatedTarget instanceof Node) {
+      if (!event.currentTarget.contains(relatedTarget)) {
+        lastFocusedRowRef.current = null;
+        pendingFocusRef.current = null;
+      }
+      return;
+    }
+    if (pendingFocusRef.current === null) {
+      lastFocusedRowRef.current = null;
+    }
+  };
+
+  const handleListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.defaultPrevented) {
+      return;
+    }
+    const { target } = event;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const rowElement = target.closest<HTMLElement>('button[data-index]');
+    if (rowElement === null || !event.currentTarget.contains(rowElement)) {
+      return;
+    }
+    const rowIndex = Number(rowElement.dataset['index']);
+    if (filteredRepos[rowIndex] === undefined) {
+      return;
+    }
+    let nextIndex: number | null = null;
+    switch (event.key) {
+      case 'ArrowDown': {
+        nextIndex = Math.min(rowIndex + 1, filteredRepos.length - 1);
+        break;
+      }
+      case 'ArrowUp': {
+        nextIndex = Math.max(rowIndex - 1, 0);
+        break;
+      }
+      case 'Home': {
+        nextIndex = 0;
+        break;
+      }
+      case 'End': {
+        nextIndex = filteredRepos.length - 1;
+        break;
+      }
+      case 'Tab': {
+        const candidateIndex = rowIndex + (event.shiftKey ? -1 : 1);
+        nextIndex =
+          candidateIndex >= 0 && candidateIndex < filteredRepos.length ? candidateIndex : null;
+        break;
+      }
+      default: {
+        return;
+      }
+    }
+    if (nextIndex === null) {
+      return;
+    }
+    event.preventDefault();
+    if (nextIndex !== rowIndex) {
+      focusRowTarget(nextIndex);
+    }
+  };
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
-      <div className="relative w-full" style={getRepoListStyle(virtualizer.getTotalSize())}>
-        {virtualizer.getVirtualItems().map(virtualRow => {
-          const repo = filteredRepos[virtualRow.index];
-          if (repo === undefined) {
-            return null;
-          }
-          return (
-            <button
-              className="absolute left-0 top-0 flex w-full items-center gap-2 px-3 py-1.5 text-left type-body transition hover:bg-surface-hover outline-none focus-visible:bg-surface-hover"
-              data-index={virtualRow.index}
-              key={virtualRow.key}
-              onClick={() => {
-                onSelect(repo);
-              }}
-              style={getRepoRowStyle(virtualRow.start, virtualRow.size)}
-              type="button"
-            >
-              <FolderGit2 className="size-3.5 shrink-0 text-foreground-muted" />
-              <span className="truncate flex-1">{repo.fullName}</span>
-              {repo.private ? <Lock className="size-3 shrink-0 text-foreground-muted" /> : null}
-              {repo.fullName === selectedRepo ? (
-                <Check className="size-3.5 shrink-0 text-brand-primary" />
-              ) : null}
-            </button>
-          );
-        })}
+      <div
+        className="relative w-full"
+        onBlur={handleListBlur}
+        onFocus={handleListFocus}
+        onKeyDown={handleListKeyDown}
+        ref={listContainerRef}
+        role="presentation"
+        style={getRepoListStyle(virtualizer.getTotalSize())}
+      >
+        <div aria-label="Repositories" role="group">
+          {virtualItems.map(virtualRow => {
+            const repo = filteredRepos[virtualRow.index];
+            if (repo === undefined) {
+              return null;
+            }
+            return (
+              <button
+                aria-current={repo.fullName === selectedRepo ? 'true' : undefined}
+                className="absolute left-0 top-0 flex w-full items-center gap-2 px-3 py-1.5 text-left type-body transition hover:bg-surface-hover outline-none focus-visible:bg-surface-hover"
+                data-index={virtualRow.index}
+                key={virtualRow.key}
+                onClick={() => {
+                  onSelect(repo);
+                }}
+                style={getRepoRowStyle(virtualRow.start, virtualRow.size)}
+                type="button"
+              >
+                <FolderGit2 className="size-3.5 shrink-0 text-foreground-muted" />
+                <span className="truncate flex-1">{repo.fullName}</span>
+                {repo.private ? <Lock className="size-3 shrink-0 text-foreground-muted" /> : null}
+                {repo.fullName === selectedRepo ? (
+                  <Check className="size-3.5 shrink-0 text-brand-primary" />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -612,10 +863,16 @@ export const AgentsNewSession = ({
         return;
       }
 
-      // Invalidate pinned session list keys. Active sessions are excluded from
-      // History, so history pages stay valid and do not refetch serially.
+      /* Active sessions are excluded from History, so invalidate the active list
+         immediately but only mark cached history stale. A later History mount
+         then picks up the new session without serially refetching loaded pages
+         while the session is still active. */
       void queryClient.invalidateQueries({
         queryKey: activeSessionsQueryKey({ organizationId, token }),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: sessionHistoryQueryKey({ organizationId, token }),
+        refetchType: 'none',
       });
 
       captureEvent(CONVERSATION_CREATED_EVENT, { mode: 'agents' });

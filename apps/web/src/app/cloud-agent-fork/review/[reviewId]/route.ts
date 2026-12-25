@@ -23,6 +23,11 @@ import { selectFixReviewCommentsForReview } from '@/lib/code-reviews/fix-review/
 import { resolveBotModelSlug } from '@/lib/bot/model';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { getCodeReviewForFixSession } from '@/lib/code-reviews/db/code-reviews';
+import {
+  ensureOrganizationAccess,
+  assertSignedOrganizationScope,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { createCallerFactory, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import { TRPCError } from '@trpc/server';
@@ -93,12 +98,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return redirectToError('fix_session_failed');
   }
 
-  const caller = createCaller(ctx);
-
-  let reviewResult: Awaited<ReturnType<typeof caller.codeReviews.get>>;
+  let review: Awaited<ReturnType<typeof getCodeReviewForFixSession>>;
 
   try {
-    reviewResult = await caller.codeReviews.get({ reviewId });
+    review = await getCodeReviewForFixSession(reviewId);
   } catch (error) {
     if (error instanceof TRPCError) {
       if (error.code === 'NOT_FOUND') {
@@ -111,11 +114,40 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return redirectToError('fix_session_failed');
   }
 
-  if (!reviewResult.success) {
+  if (!review) {
+    return redirectToError('review_not_found');
+  }
+
+  try {
+    if (review.owned_by_organization_id) {
+      await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
+    } else if (review.owned_by_user_id) {
+      assertSignedOrganizationScope(ctx, undefined);
+      if (review.owned_by_user_id !== ctx.user.id) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'You do not have access to this code review',
+        });
+      }
+    } else {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Invalid review ownership data',
+      });
+    }
+  } catch (error) {
+    if (error instanceof TRPCError) {
+      if (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN') {
+        return redirectToError('access_denied');
+      }
+      if (error.code === 'NOT_FOUND') {
+        return redirectToError('review_not_found');
+      }
+    }
     return redirectToError('fix_session_failed');
   }
 
-  const { review } = reviewResult;
+  const caller = createCaller(ctx);
 
   if (review.platform !== 'github') {
     return redirectToError('unsupported_platform');

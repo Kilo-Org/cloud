@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
+import { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE } from '@kilocode/web-shared/lib/service-fees/constants';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -33,7 +34,6 @@ import {
 } from '@/components/ui/table';
 
 const DEFAULT_BATCH_SIZE = 25;
-const MAX_BATCH_SIZE = 50;
 const PREVIEW_ROWS = 50;
 
 const badgeClass = {
@@ -116,7 +116,9 @@ export function ServiceFeeRefunds() {
     ? Number.parseInt(batchSizeInput.trim(), 10)
     : Number.NaN;
   const validBatchSize =
-    Number.isInteger(batchSize) && batchSize >= 1 && batchSize <= MAX_BATCH_SIZE;
+    Number.isInteger(batchSize) &&
+    batchSize >= 1 &&
+    batchSize <= SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE;
 
   const overview = useQuery(trpc.admin.serviceFeeRollback.overview.queryOptions());
   const invalidateOverview = () =>
@@ -228,12 +230,14 @@ export function ServiceFeeRefunds() {
 
           <div className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
-              <Label htmlFor="batch-size">Batch size (max {MAX_BATCH_SIZE})</Label>
+              <Label htmlFor="batch-size">
+                Batch size (max {SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE})
+              </Label>
               <Input
                 id="batch-size"
                 type="number"
                 min={1}
-                max={MAX_BATCH_SIZE}
+                max={SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE}
                 className="h-9 w-28"
                 step={1}
                 inputMode="numeric"
@@ -244,7 +248,7 @@ export function ServiceFeeRefunds() {
               />
               {!validBatchSize && (
                 <p className="text-destructive text-xs">
-                  Enter a whole number from 1 to {MAX_BATCH_SIZE}.
+                  Enter a whole number from 1 to {SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE}.
                 </p>
               )}
             </div>

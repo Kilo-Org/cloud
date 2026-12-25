@@ -519,39 +519,49 @@ function containsFrom(value: string, search: '<' | '\r', from: number): boolean 
   return value.includes(search, from);
 }
 
-type FrozenHeadMatch = {
-  kind: 'none' | 'full' | 'head';
-  hasCarriageReturn: boolean;
-  hasLessThan: boolean;
-};
+type FrozenHeadMatch = { kind: 'none' } | { kind: 'full' } | { kind: 'head'; previousHead: string };
 
 /**
  * Whether `value` keeps `previous`'s frozen head. `full` means the whole
  * previous value is a prefix; `head` means only the frozen head matches after
- * the tail was rewritten in place, compared by code point so no head substring
- * is allocated, with the flags recording what that compared head holds.
+ * the tail was rewritten in place. The rewritten-tail path compares the head
+ * with one bounded native `startsWith` instead of walking it code point by code
+ * point, so a publish stays linear in the head rather than quadratic.
  */
 function matchFrozenHead(value: string, previous: MarkdownHtmlSnapshot): FrozenHeadMatch {
   if (value.startsWith(previous.value)) {
-    return { kind: 'full', hasCarriageReturn: false, hasLessThan: false };
+    return { kind: 'full' };
   }
   if (value.length <= previous.tailStart || previous.tailStart === previous.value.length) {
-    return { kind: 'none', hasCarriageReturn: false, hasLessThan: false };
+    return { kind: 'none' };
   }
-  let hasCarriageReturn = false;
-  let hasLessThan = false;
-  for (let index = 0; index < previous.tailStart; index += 1) {
-    const code = value.codePointAt(index);
-    if (code !== previous.value.codePointAt(index)) {
-      return { kind: 'none', hasCarriageReturn: false, hasLessThan: false };
-    }
-    if (code === 13) {
-      hasCarriageReturn = true;
-    } else if (code === 60) {
-      hasLessThan = true;
-    }
+  const previousHead = previous.value.slice(0, previous.tailStart);
+  if (!value.startsWith(previousHead)) {
+    return { kind: 'none' };
   }
-  return { kind: 'head', hasCarriageReturn, hasLessThan };
+  return { kind: 'head', previousHead };
+}
+
+/**
+ * Whether the head matched by `previousHead` holds `search`. The previous
+ * whole-value flag is enough in both decisive cases: a previous value without
+ * `search` cannot hold one in its head, and one whose tail also lacks it must
+ * hold one in its head. Only a previous tail that holds `search` scans the
+ * head.
+ */
+function headHasSearch(
+  previous: MarkdownHtmlSnapshot,
+  previousHead: string,
+  search: '<' | '\r'
+): boolean {
+  const previousFlag = search === '<' ? previous.hasLessThan : previous.hasCarriageReturn;
+  if (previousFlag === false) {
+    return false;
+  }
+  if (previousFlag === true && !containsFrom(previous.value, search, previous.tailStart)) {
+    return true;
+  }
+  return previousHead.includes(search);
 }
 
 /**
@@ -587,19 +597,22 @@ function splitFromSnapshot(
     if (match.kind === 'none') {
       hasCarriageReturn = value.includes('\r');
       hasLessThan = value.includes('<');
-    } else {
-      const from = match.kind === 'full' ? previous.value.length : previous.tailStart;
-      const headHasCarriageReturn =
-        match.kind === 'full' ? previous.hasCarriageReturn : match.hasCarriageReturn;
-      const headHasLessThan = match.kind === 'full' ? previous.hasLessThan : match.hasLessThan;
+    } else if (match.kind === 'full') {
       hasCarriageReturn =
-        headHasCarriageReturn === undefined
+        previous.hasCarriageReturn === undefined
           ? value.includes('\r')
-          : headHasCarriageReturn || containsFrom(value, '\r', from);
+          : previous.hasCarriageReturn || containsFrom(value, '\r', previous.value.length);
       hasLessThan =
-        headHasLessThan === undefined
+        previous.hasLessThan === undefined
           ? value.includes('<')
-          : headHasLessThan || containsFrom(value, '<', from);
+          : previous.hasLessThan || containsFrom(value, '<', previous.value.length);
+      headMatches = true;
+    } else {
+      const from = previous.tailStart;
+      hasCarriageReturn =
+        containsFrom(value, '\r', from) || headHasSearch(previous, match.previousHead, '\r');
+      hasLessThan =
+        containsFrom(value, '<', from) || headHasSearch(previous, match.previousHead, '<');
       headMatches = true;
     }
   }

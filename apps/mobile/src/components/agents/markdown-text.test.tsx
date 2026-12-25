@@ -1358,8 +1358,33 @@ describe('splitMarkdownHtmlIncremental', () => {
     const result = splitMarkdownHtmlIncremental({ value: rewritten, snapshot: first.snapshot });
 
     expect(result.segments).toEqual(splitMarkdownHtml(rewritten));
+    expect(result.snapshot.headSegments).toBe(first.snapshot.headSegments);
     expect(result.snapshot.hasLessThan).toBe(true);
     expect(result.snapshot.hasCarriageReturn).toBe(false);
+  });
+
+  it('bounds verification work when only a long frozen head tail is rewritten in place', () => {
+    const head = '<b>head</b> paragraph text with words.\n\n'.repeat(800);
+    const first = splitMarkdownHtmlIncremental({
+      value: `${head}**wor**`,
+      snapshot: EMPTY_SNAPSHOT,
+    });
+    expect(first.snapshot.tailStart).toBe(head.length);
+    const rewritten = `${head}**word**`;
+    let result = first;
+    let copiedUnits = -1;
+    const scannedIncludes = countedIncludeScans(() => {
+      copiedUnits = countMarkdownWork(() => {
+        result = splitMarkdownHtmlIncremental({ value: rewritten, snapshot: first.snapshot });
+      }).copiedUnits;
+    });
+
+    expect(result.segments).toEqual(splitMarkdownHtml(rewritten));
+    expect(result.snapshot.headSegments).toBe(first.snapshot.headSegments);
+    expect(result.snapshot.hasLessThan).toBe(true);
+    expect(result.snapshot.hasCarriageReturn).toBe(false);
+    expect(copiedUnits).toBeLessThan(head.length * 2);
+    expect(scannedIncludes).toBeLessThan(head.length / 2);
   });
 
   it('falls back to whole-value scans for snapshots without optional metadata', () => {

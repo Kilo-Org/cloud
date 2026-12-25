@@ -53,6 +53,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/chat/hf-catalog.ts': 'SPDX id lookup key',
   'lib/chat/hf-quant-size.ts': 'quantization-family normalization for a size table',
   'lib/credits/store-products-loader.ts': 'store failure report token normalization',
+  'lib/auth/logout-reconciliation.ts': 'APNs hex token comparison key',
   'lib/auth/use-native-auth.ts': 'email normalization',
   'lib/telemetry/install-error-reporting.ts': 'hostname comparison',
   'lib/telemetry/mcp-sse-probe.ts': 'HTTP header-name and media-type comparison',

@@ -15,13 +15,22 @@ const userId = 'oauth/github-personal-role-backfill';
 const otherUserId = 'oauth/github-personal-role-backfill-other';
 
 const BACKFILL_MIGRATION = '0363_github_connection_role_personal_backfill.sql';
+const CLEANUP_MIGRATION = '0567_demote_invalid_personal_github_workflow_roles.sql';
 
-async function applyConnectionRoleBackfill() {
+async function applyMigration(fileName: string) {
   const migration = readFileSync(
-    resolve(process.cwd(), `../../packages/db/src/migrations/${BACKFILL_MIGRATION}`),
+    resolve(process.cwd(), `../../packages/db/src/migrations/${fileName}`),
     'utf8'
   );
   await db.execute(sql.raw(migration));
+}
+
+async function applyConnectionRoleBackfill() {
+  await applyMigration(BACKFILL_MIGRATION);
+}
+
+async function applyPersonalWorkflowCleanup() {
+  await applyMigration(CLEANUP_MIGRATION);
 }
 
 const installation = (installationId: string) => ({
@@ -200,10 +209,7 @@ describe('personal GitHub installation role backfill', () => {
     expect(await readRole(row.id)).toBeNull();
   });
 
-  test('classifies only one association per installation identity', async () => {
-    // Two users associated with one installation: the per-owner uniqueness rule
-    // cannot hold both rows for one user, and the workflow identity index cannot
-    // hold both as workflow, so the oldest association takes the role.
+  test('refuses to promote when multiple eligible users share an installation', async () => {
     const [first] = await db
       .insert(platform_integrations)
       .values(personalIntegration('890007', { created_at: '2026-01-01T00:00:00.000Z' }))
@@ -221,9 +227,287 @@ describe('personal GitHub installation role backfill', () => {
 
     await applyConnectionRoleBackfill();
 
-    expect(await readRole(first.id)).toBe('workflow');
-    // The second association would collide with the workflow identity index, so
-    // it stays out of the listing rather than breaking the migration.
+    // Neither row is an unambiguous owner, so neither takes the exclusive role.
+    expect(await readRole(first.id)).toBeNull();
     expect(await readRole(second.id)).toBeNull();
+  });
+
+  test('leaves a blocked owner on the connect-GitHub gate', async () => {
+    const blockedUserId = 'oauth/github-personal-role-backfill-blocked';
+    await insertTestUser({
+      id: blockedUserId,
+      google_user_email: 'personal-role-blocked@example.com',
+      blocked_at: new Date().toISOString(),
+      blocked_reason: 'blocked',
+    });
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890008', {
+          owned_by_user_id: blockedUserId,
+          created_by_user_id: blockedUserId,
+        })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a pending approval association on the connect-GitHub gate', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890009', { metadata: { pending_approval: true } }))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a completed installation with a competing association roleless', async () => {
+    const [completed] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890010', {
+          metadata: { completed_installation: true },
+          created_at: '2026-01-01T00:00:00.000Z',
+        })
+      )
+      .returning();
+    await db.insert(platform_integrations).values(
+      personalIntegration('890010', {
+        owned_by_user_id: otherUserId,
+        created_by_user_id: otherUserId,
+        suspended_at: new Date().toISOString(),
+        created_at: '2026-02-01T00:00:00.000Z',
+      })
+    );
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(completed.id)).toBeNull();
+  });
+
+  test.each(['workflow', 'agent_only'] as const)(
+    'leaves a personal installation already claimed as %s',
+    async role => {
+      const installationId = role === 'workflow' ? '890011' : '890012';
+      const canonical =
+        role === 'agent_only'
+          ? (
+              await db
+                .insert(github_app_installations)
+                .values(installation(installationId))
+                .returning()
+            )[0]
+          : undefined;
+      await db.insert(platform_integrations).values(
+        personalIntegration(installationId, {
+          owned_by_user_id: otherUserId,
+          created_by_user_id: otherUserId,
+          github_connection_role: role,
+          github_installation_id: canonical?.id,
+        })
+      );
+      const [row] = await db
+        .insert(platform_integrations)
+        .values(personalIntegration(installationId))
+        .returning();
+
+      await applyConnectionRoleBackfill();
+
+      expect(await readRole(row.id)).toBeNull();
+    }
+  );
+
+  test.each([
+    ['a shared canonical installation', { sharing_mode: 'web_cloud_agent' as const }],
+    ['an auth-invalid canonical installation', { auth_invalid_at: new Date().toISOString() }],
+  ])('leaves a personal installation with %s roleless', async (_label, overrides) => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({
+        ...installation('890013'),
+        ...overrides,
+      })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890013', { github_installation_id: canonical.id }))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a personal installation with a competing live organization association roleless', async () => {
+    const organization = await createTestOrganization(
+      'Role backfill competing org',
+      otherUserId,
+      0
+    );
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      created_by_user_id: otherUserId,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '890014',
+      platform_account_login: 'acme',
+      github_app_type: 'standard',
+      repositories: REPOSITORIES,
+      repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+    });
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890014'))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('demotes invalid personal workflow rows while preserving valid rows', async () => {
+    const blockedUserId = 'oauth/github-personal-role-cleanup-blocked';
+    await insertTestUser({
+      id: blockedUserId,
+      google_user_email: 'personal-role-cleanup-blocked@example.com',
+      blocked_at: new Date().toISOString(),
+      blocked_reason: 'blocked',
+    });
+    const organization = await createTestOrganization('Role cleanup org', otherUserId, 0);
+
+    const [validCompleted] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890020', {
+          github_connection_role: 'workflow',
+          metadata: { completed_installation: true },
+        })
+      )
+      .returning();
+    const [validAuthInvalid] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890021', {
+          github_connection_role: 'workflow',
+          auth_invalid_at: new Date().toISOString(),
+        })
+      )
+      .returning();
+    const [validWorkflow] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890022', { github_connection_role: 'workflow' }))
+      .returning();
+    const [workflowCanonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890022'))
+      .returning();
+    const [agentOnlySibling] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890022', {
+          owned_by_user_id: otherUserId,
+          created_by_user_id: otherUserId,
+          github_connection_role: 'agent_only',
+          github_installation_id: workflowCanonical.id,
+        })
+      )
+      .returning();
+
+    const [dedup] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890024', {
+          github_connection_role: 'workflow',
+          metadata: { github_dedup: true },
+        })
+      )
+      .returning();
+    const [pending] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890025', {
+          github_connection_role: 'workflow',
+          metadata: { pending_approval: true },
+        })
+      )
+      .returning();
+    const [blocked] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890026', {
+          github_connection_role: 'workflow',
+          owned_by_user_id: blockedUserId,
+          created_by_user_id: blockedUserId,
+        })
+      )
+      .returning();
+    const [deletedCanonical] = await db
+      .insert(github_app_installations)
+      .values({
+        ...installation('890027'),
+        lifecycle_state: 'deleted' as const,
+        deleted_at: new Date().toISOString(),
+      })
+      .returning();
+    const [withDeletedCanonical] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890027', {
+          github_connection_role: 'workflow',
+          github_installation_id: deletedCanonical.id,
+        })
+      )
+      .returning();
+
+    // The check constraint forbids inserting dual-owned rows, so drop it
+    // briefly to model legacy malformed data and restore it afterwards.
+    await db.execute(
+      sql.raw(
+        'ALTER TABLE "platform_integrations" DROP CONSTRAINT "platform_integrations_owner_check"'
+      )
+    );
+    let dualOwned: typeof platform_integrations.$inferSelect | undefined;
+    try {
+      [dualOwned] = await db
+        .insert(platform_integrations)
+        .values(
+          personalIntegration('890023', {
+            github_connection_role: 'workflow',
+            owned_by_organization_id: organization.id,
+          })
+        )
+        .returning();
+
+      await applyPersonalWorkflowCleanup();
+
+      expect(await readRole(validCompleted.id)).toBe('workflow');
+      expect(await readRole(validAuthInvalid.id)).toBe('workflow');
+      expect(await readRole(validWorkflow.id)).toBe('workflow');
+      expect(await readRole(agentOnlySibling.id)).toBe('agent_only');
+      expect(await readRole(dualOwned.id)).toBeNull();
+      expect(await readRole(dedup.id)).toBeNull();
+      expect(await readRole(pending.id)).toBeNull();
+      expect(await readRole(blocked.id)).toBeNull();
+      expect(await readRole(withDeletedCanonical.id)).toBeNull();
+    } finally {
+      if (dualOwned) {
+        await db.delete(platform_integrations).where(eq(platform_integrations.id, dualOwned.id));
+      }
+      await db.execute(
+        sql.raw(`
+          ALTER TABLE "platform_integrations"
+          ADD CONSTRAINT "platform_integrations_owner_check" CHECK (
+            ("platform_integrations"."owned_by_user_id" IS NOT NULL AND "platform_integrations"."owned_by_organization_id" IS NULL) OR
+            ("platform_integrations"."owned_by_user_id" IS NULL AND "platform_integrations"."owned_by_organization_id" IS NOT NULL)
+          )
+        `)
+      );
+    }
   });
 });

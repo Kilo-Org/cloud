@@ -302,4 +302,22 @@ describe('ReviewListScreen foreground refresh', () => {
     expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
     expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: 50, offset: 0 });
   });
+
+  it('keeps cached rows and surfaces the stale notice when the page-one refresh fails', async () => {
+    seedList(
+      [page([review('a', 'Old A'), review('b', 'Old B')], true), page([review('c', 'Old C')])],
+      [0, 2]
+    );
+    const renderer = await mount();
+    await waitFor(() => rows(renderer).length === 3);
+    listForUserQueryMock.mockRejectedValue(new Error('network down'));
+
+    await foreground();
+    await waitFor(() => renderer.root.findAllByType('QueryError' as never).length === 1);
+    await flush();
+
+    expect(rowIds(renderer)).toEqual(['a', 'b', 'c']);
+    expect(queryClient.getQueryState(LIST_KEY)?.status).toBe('error');
+    expect(queryClient.getQueryState(LIST_KEY)?.data).toBeDefined();
+  });
 });

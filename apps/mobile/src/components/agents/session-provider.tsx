@@ -2,6 +2,7 @@ import { type ReactNode, useContext, useEffect, useRef } from 'react';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { type KiloSessionId, type SessionManager } from '@kilocode/cloud-agent-sdk';
 import { useLocalSearchParams } from 'expo-router';
+import { parseParam } from '@/lib/route-params';
 import { createMobileAgentSessionManager } from '@/components/agents/mobile-session-manager';
 import {
   registerLiveSessionManager,
@@ -58,11 +59,7 @@ export function AgentSessionProvider({
   // orchestrator answer through this live connection instead of attaching a
   // second one to a relay that allows a single owner per session.
   const params = useLocalSearchParams<{ 'session-id'?: string | string[] }>();
-  const rawSessionId = params['session-id'];
-  const sessionId =
-    Array.isArray(rawSessionId) || rawSessionId === undefined || rawSessionId.length === 0
-      ? null
-      : rawSessionId;
+  const sessionId = parseParam(params['session-id']);
 
   useEffect(() => {
     if (sessionId === null) {

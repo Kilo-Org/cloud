@@ -16,6 +16,7 @@ import {
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
+import { containerBillingModeSchema } from '@kilocode/worker-utils/cloud-agent-compute';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
@@ -1242,7 +1243,7 @@ export const GetComputeBillingStatusOutput = z.object({
   phase: z.enum(['idle', 'active', 'stopping', 'settling', 'unavailable']),
   estimatedHourlyRateMicrodollars: z.number().int().nonnegative().nullable(),
   estimatedIntervalAmountMicrodollars: z.number().int().nonnegative().nullable(),
-  billingMode: z.enum(['shadow', 'paid']).nullable(),
+  billingMode: containerBillingModeSchema.nullable(),
   interval: z
     .object({
       id: z.string(),

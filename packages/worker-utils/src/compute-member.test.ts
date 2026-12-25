@@ -3,6 +3,8 @@ import { computeMemberId, computeMemberMetadata } from './compute-member';
 import {
   CLOUD_AGENT_CONTAINER_SKUS,
   billingCapacityForSandboxClass,
+  codeReviewBillingStatusSchema,
+  containersBillingStatusSchema,
   isCloudAgentContainersService,
   isCloudAgentService,
   sandboxCapacityForService,
@@ -75,5 +77,50 @@ describe('compute member attribution', () => {
     expect(isCloudAgentContainersService('cloud-agent-next-sandbox-containers-')).toBe(true);
     expect(isCloudAgentContainersService('cloud-agent-next-sandbox')).toBe(false);
     expect(isCloudAgentContainersService('gastown')).toBe(false);
+  });
+});
+
+describe('shared compute billing status contracts', () => {
+  it('parses every documented container billing status shape', () => {
+    for (const billingMode of ['shadow', 'paid'] as const) {
+      expect(containersBillingStatusSchema.parse({ billingMode })).toEqual({ billingMode });
+    }
+    for (const policy of ['charged', 'exempt', 'shadow'] as const) {
+      expect(
+        containersBillingStatusSchema.parse({
+          billingMode: 'paid',
+          policy,
+          admitted: true,
+        })
+      ).toEqual({ billingMode: 'paid', policy, admitted: true });
+    }
+    expect(() => containersBillingStatusSchema.parse({ billingMode: 'free' })).toThrow();
+    expect(() =>
+      containersBillingStatusSchema.parse({ billingMode: 'paid', policy: 'free' })
+    ).toThrow();
+  });
+
+  it('parses every documented code-review billing status shape', () => {
+    for (const placement of ['dedicated', 'byoc'] as const) {
+      for (const policy of ['charged', 'exempt', 'shadow'] as const) {
+        expect(
+          codeReviewBillingStatusSchema.parse({
+            enabled: policy === 'charged',
+            policy,
+            admitted: true,
+            placement,
+          })
+        ).toEqual({
+          enabled: policy === 'charged',
+          policy,
+          admitted: true,
+          placement,
+        });
+      }
+    }
+    expect(codeReviewBillingStatusSchema.parse({ enabled: true })).toEqual({ enabled: true });
+    expect(() =>
+      codeReviewBillingStatusSchema.parse({ enabled: true, placement: 'somewhere-else' })
+    ).toThrow();
   });
 });

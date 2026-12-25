@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the window, coverage and dimension-filter contracts share one mounted hook suite */
 import { createElement } from 'react';
-import { onlineManager, type QueryClient } from '@tanstack/react-query';
+import { onlineManager, type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -188,6 +188,17 @@ function Probe({ holder }: { holder: { current: ProbeState | undefined } }) {
   return null;
 }
 
+function EnabledProbe({ range, enabled }: { range: '7d' | '30d'; enabled?: boolean }) {
+  useUsageAnalytics(
+    probeScope.current,
+    range,
+    'cost',
+    undefined,
+    enabled === undefined ? undefined : { enabled }
+  );
+  return null;
+}
+
 type Mounted = {
   holder: { current: ProbeState | undefined };
   queryClient: QueryClient;
@@ -312,6 +323,73 @@ describe('useUsageAnalytics window across a foreground resume', () => {
 
     expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
     expect(String(state.inputs.summary[1]?.endDate)).toMatch(/^2026-11-13T00:00:/);
+  });
+});
+
+describe('useUsageAnalytics enabled option', () => {
+  it('suppresses every query while disabled and fetches the updated window on re-enable', async () => {
+    const ui = await renderWithProviders(
+      createElement(EnabledProbe, { range: '7d', enabled: false })
+    );
+    mountedRenderers.push({ unmount: ui.unmount });
+    await settle();
+
+    const expectNoRequests = () => {
+      expect(state.requests).toEqual({
+        summary: 0,
+        timeseries: 0,
+        models: 0,
+        features: 0,
+        table: 0,
+      });
+      expect(state.coverage.inputs).toEqual([]);
+    };
+
+    expectNoRequests();
+
+    // A range change while hidden must not start the analytics queries.
+    const update = (range: '7d' | '30d', enabled: boolean) => {
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(EnabledProbe, { range, enabled })
+          )
+        );
+      });
+    };
+    update('30d', false);
+    await settle();
+    expectNoRequests();
+
+    // A UTC midnight rollover rebuilds the window; hidden queries stay quiet.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8 * 60 * 60 * 1000 + 30 * 60 * 1000 + 1_000);
+    });
+    await settle();
+    expectNoRequests();
+
+    // Invalidating the analytics cache while hidden refetches nothing.
+    await act(async () => {
+      await ui.queryClient.invalidateQueries({ queryKey: ['usageAnalytics'] });
+    });
+    await settle();
+    expectNoRequests();
+
+    // Showing the tab again fetches all five queries for the updated range.
+    update('30d', true);
+    await settle();
+
+    expect(state.requests).toEqual({
+      summary: 1,
+      timeseries: 1,
+      models: 1,
+      features: 1,
+      table: 0,
+    });
+    expect(state.coverage.inputs).toHaveLength(1);
+    expect(state.inputs.summary[0]?.startDate).toBe('2026-10-15T00:00:00.000Z');
   });
 });
 

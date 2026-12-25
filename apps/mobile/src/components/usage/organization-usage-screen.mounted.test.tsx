@@ -11,8 +11,6 @@ import '@/i18n';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import OrganizationUsageRoute from '@/app/(app)/(tabs)/(3_profile)/organization/usage';
-import UsageRoute from '@/app/(app)/usage';
-import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 
 const route = vi.hoisted(() => ({
   org: undefined as string | string[] | undefined,
@@ -51,10 +49,6 @@ vi.mock('expo-router', () => ({
 
 vi.mock('@/lib/hooks/use-leave-stale-organization-scope', () => ({
   useLeaveStaleOrganizationScope: () => false,
-}));
-
-vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: vi.fn(),
 }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
@@ -101,7 +95,6 @@ async function renderRoute() {
 
 beforeEach(() => {
   account.reset();
-  vi.mocked(useRouteForegroundRefresh).mockClear();
   account.setOrganizationId.mockImplementation((next: string | null) => {
     account.written.push(next);
   });
@@ -156,27 +149,4 @@ describe('organization usage route deep-linked organization', () => {
       ui.unmount();
     }
   );
-});
-
-describe('usage routes foreground refresh', () => {
-  const KEYS = [
-    [['usageAnalytics', 'getSummary']],
-    [['usageAnalytics', 'getTimeseries']],
-    [['usageAnalytics', 'getBreakdown']],
-    [['computeBilling', 'charges']],
-  ];
-
-  it('refreshes compute charges in the personal usage route', async () => {
-    const ui = await renderWithProviders(createElement(UsageRoute));
-
-    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(KEYS);
-    ui.unmount();
-  });
-
-  it('refreshes compute charges in the organization usage route', async () => {
-    const ui = await renderRoute();
-
-    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(KEYS);
-    ui.unmount();
-  });
 });

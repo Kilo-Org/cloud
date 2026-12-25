@@ -3,7 +3,6 @@ import { type Href, useLocalSearchParams } from 'expo-router';
 import { OrganizationUsageScreen } from '@/components/usage/organization-usage-screen';
 import { useRepairOrganizationRouteStack } from '@/lib/hooks/use-repair-organization-route-stack';
 import { useLeaveStaleOrganizationScope } from '@/lib/hooks/use-leave-stale-organization-scope';
-import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 
 /** The path that re-opens this screen above the organization hub. */
@@ -33,13 +32,6 @@ export default function OrganizationUsageRoute() {
       ? `${USAGE_PATH}?org=${encodeURIComponent(orgIdOverride)}`
       : USAGE_PATH;
   useRepairOrganizationRouteStack({ self });
-  // Usage keeps accruing off-screen, so a returning screen asks again.
-  useRouteForegroundRefresh([
-    [['usageAnalytics', 'getSummary']],
-    [['usageAnalytics', 'getTimeseries']],
-    [['usageAnalytics', 'getBreakdown']],
-    [['computeBilling', 'charges']],
-  ]);
   if (stale) {
     return null;
   }

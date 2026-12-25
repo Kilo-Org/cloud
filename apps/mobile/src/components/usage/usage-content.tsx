@@ -21,6 +21,7 @@ import {
   useUsageAnalytics,
 } from '@/lib/hooks/use-usage-analytics';
 import { type UsageRange } from '@/lib/hooks/usage-window';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { isolateLtrBidiText } from '@/lib/bidi';
 
 import { ComputeChargesSection } from './compute-charges-section';
@@ -56,6 +57,14 @@ const VIEW_OPTIONS = [
 ] as const;
 
 type UsageView = (typeof VIEW_OPTIONS)[number]['value'];
+
+const USAGE_REFRESH_KEYS = [
+  [['usageAnalytics', 'getSummary']],
+  [['usageAnalytics', 'getTimeseries']],
+  [['usageAnalytics', 'getBreakdown']],
+] as const;
+
+const COMPUTE_REFRESH_KEYS = [[['computeBilling', 'charges']]] as const;
 
 /**
  * The metric options reuse the labels the rest of the app already gives these
@@ -159,7 +168,13 @@ export function UsageContent({
     scopeChanged || scope.kind !== 'organization' || !scope.orgWide
       ? clearUsageUserFilters(filters)
       : filters;
-  const usage = useUsageAnalytics(scope, range, metric, activeFilters);
+  const viewingUsage = view === 'usage';
+  // Usage accrues off-screen (the app is one client among the CLI and the web),
+  // so a returning screen asks for fresh numbers instead of showing the window
+  // it opened with. Only the visible view's keys are refreshed, and the same
+  // keys are the route's render-recovery scope.
+  useRouteForegroundRefresh(viewingUsage ? USAGE_REFRESH_KEYS : COMPUTE_REFRESH_KEYS);
+  const usage = useUsageAnalytics(scope, range, metric, activeFilters, { enabled: viewingUsage });
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());

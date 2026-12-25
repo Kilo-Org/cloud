@@ -14,6 +14,16 @@ import { i18n } from '@/i18n';
 
 import { UsageContent } from './usage-content';
 
+const foregroundRefresh = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+}));
+
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
+  useRouteForegroundRefresh: (...args: unknown[]) => {
+    foregroundRefresh.calls.push(args);
+  },
+}));
+
 const usage = vi.hoisted(() => ({
   summary: {
     costMicrodollars: 5_000_000,
@@ -84,6 +94,7 @@ const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
 afterEach(() => {
   usage.historyPartial = false;
   usage.coverageStart = null;
+  foregroundRefresh.calls = [];
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -355,6 +366,13 @@ describe('UsageContent detailed breakdown entry', () => {
 });
 
 describe('UsageContent view switcher', () => {
+  const USAGE_KEYS = [
+    [['usageAnalytics', 'getSummary']],
+    [['usageAnalytics', 'getTimeseries']],
+    [['usageAnalytics', 'getBreakdown']],
+  ];
+  const COMPUTE_KEYS = [[['computeBilling', 'charges']]];
+
   it('mounts compute charges only after its tab is chosen', async () => {
     const { renderer, unmount } = await renderWithProviders(
       createElement(UsageContent, { scope: { kind: 'personal' } })
@@ -378,6 +396,37 @@ describe('UsageContent view switcher', () => {
     expect(
       renderer.root.findAll(node => Object.is(node.type, 'ComputeChargesSection'))
     ).toHaveLength(1);
+    unmount();
+  });
+
+  it('disables hidden analytics queries and refreshes only compute charges on the compute tab', async () => {
+    usage.calls = [];
+    foregroundRefresh.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    expect(usage.calls.at(-1)?.[4]).toEqual({ enabled: true });
+    expect(foregroundRefresh.calls.at(-1)?.[0]).toEqual(USAGE_KEYS);
+
+    const tabs = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.viewPicker')
+    );
+    act(() => {
+      (tabs.props.onChange as (value: string) => void)('compute');
+    });
+
+    expect(usage.calls.at(-1)?.[4]).toEqual({ enabled: false });
+    expect(foregroundRefresh.calls.at(-1)?.[0]).toEqual(COMPUTE_KEYS);
+
+    act(() => {
+      (tabs.props.onChange as (value: string) => void)('usage');
+    });
+
+    expect(usage.calls.at(-1)?.[4]).toEqual({ enabled: true });
+    expect(foregroundRefresh.calls.at(-1)?.[0]).toEqual(USAGE_KEYS);
     unmount();
   });
 });

@@ -546,6 +546,73 @@ describe('tool summary translation hydration', () => {
     expect(mod.getTranslation('part-1', 'Hello', 'de', MODEL.id)).toBeUndefined();
   });
 
+  it('regression: does not hydrate the previous account disk summaries after an account reset', async () => {
+    readMock.mockResolvedValue([
+      storeEntry({ itemId: 'part-a', text: 'Account A summary', translation: 'Konto A' }),
+    ]);
+    const mod = await loadRuntime();
+    echoBatch();
+
+    // Account A never started hydration before the reset. Account B must not
+    // start a disk read that seeds A's cached summaries while the scope clear
+    // is still pending.
+    mod.clearToolSummaryTranslationMemory();
+    mod.ensureTranslation({
+      itemId: 'part-b',
+      text: 'Account B summary',
+      language: 'de',
+      model: MODEL,
+    });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'Account B summary' }]);
+
+    expect(readMock).not.toHaveBeenCalled();
+    expect(mod.getTranslation('part-a', 'Account A summary', 'de', MODEL.id)).toBeUndefined();
+  });
+
+  it('regression: holds disk hydration behind the cleanup barrier until ownership resolves', async () => {
+    readMock.mockResolvedValue([
+      storeEntry({ itemId: 'part-a', text: 'Account A summary', translation: 'Konto A' }),
+    ]);
+    const mod = await loadRuntime();
+    echoBatch();
+
+    // While ownership is unresolved (barrier armed without reset), hydration
+    // must wait before reading the shared translation cache.
+    const releaseMismatchBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    mod.setConfig({ enabled: true, model: MODEL });
+    await flushBatch();
+    expect(readMock).not.toHaveBeenCalled();
+    expect(mod.getTranslation('part-a', 'Account A summary', 'de', MODEL.id)).toBeUndefined();
+
+    // Ownership resolves as a mismatch: the reset settles before the barrier
+    // releases, so the held hydration never reads or seeds Account A's entries.
+    mod.clearToolSummaryTranslationMemory();
+    releaseMismatchBarrier();
+    await flushBatch();
+    expect(readMock).not.toHaveBeenCalled();
+    expect(mod.getTranslation('part-a', 'Account A summary', 'de', MODEL.id)).toBeUndefined();
+
+    // Happy path: when ownership matches (barrier releases without an account
+    // reset), the held hydration reads and seeds the account's own entries.
+    const freshMod = await loadRuntime();
+    readMock.mockClear();
+    readMock.mockResolvedValue([
+      storeEntry({ itemId: 'part-b', text: 'Account B summary', translation: 'Konto B' }),
+    ]);
+    const releaseMatchBarrier = freshMod.beginToolSummaryTranslationCleanupBarrier();
+    freshMod.setConfig({ enabled: true, model: MODEL });
+    await flushBatch();
+    expect(readMock).not.toHaveBeenCalled();
+
+    releaseMatchBarrier();
+    await vi.waitFor(() => {
+      expect(freshMod.getTranslation('part-b', 'Account B summary', 'de', MODEL.id)).toBe(
+        'Konto B'
+      );
+    });
+    expect(readMock).toHaveBeenCalledTimes(1);
+  });
+
   it('does not serve an entry older than the TTL and re-requests it', async () => {
     const staleStoredAt = Date.now() - (2 * 24 * 60 * 60 * 1000 + 1000);
     readMock.mockResolvedValue([
@@ -1086,6 +1153,67 @@ describe('retry of unresolved summaries after a connection recovery', () => {
     await flushBatch();
 
     expect(mod.getTranslation('part-1', 'summary-0', 'de', MODEL.id)).toBeUndefined();
+    expect(writeMock).not.toHaveBeenCalled();
+  });
+
+  it('regression: defers new-account writes during the account cleanup barrier', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-b', text: 'hello', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'hello' }]);
+
+    // In-memory cache serves the new account immediately, but the store write
+    // waits for the outgoing disk clear barrier to release.
+    expect(mod.getTranslation('part-b', 'hello', 'de', MODEL.id)).toBe('de:hello');
+    expect(writeMock).not.toHaveBeenCalled();
+
+    releaseBarrier();
+    await vi.waitFor(() => {
+      expect(writeMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('regression: overlapping cleanup barriers stay armed until every cleanup releases', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseFirst = mod.beginToolSummaryTranslationCleanupBarrier();
+    const releaseSecond = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-b', text: 'hello', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'hello' }]);
+
+    expect(writeMock).not.toHaveBeenCalled();
+    releaseFirst();
+    await flushBatch();
+    expect(writeMock).not.toHaveBeenCalled();
+
+    releaseSecond();
+    await vi.waitFor(() => {
+      expect(writeMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('regression: drops a deferred write when the auth epoch moved during cleanup', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-b', text: 'hello', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [{ itemId: 'part-b', text: 'hello' }]);
+    expect(writeMock).not.toHaveBeenCalled();
+
+    // `loadRuntime` resets the module registry, so bump the epoch on the
+    // runtime's fresh `auth-epoch` instance rather than the test's static one.
+    const { bumpAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    bumpAuthEpoch();
+    releaseBarrier();
+    await flushBatch();
+
     expect(writeMock).not.toHaveBeenCalled();
   });
 

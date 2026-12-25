@@ -104,6 +104,9 @@ function parseEntry(raw: string | null): CachedToolSummaryTranslation | null {
  * returns `[]`. Never throws.
  */
 export async function readToolSummaryTranslations(): Promise<CachedToolSummaryTranslation[]> {
+  if (activeClears.size > 0) {
+    await waitForActiveClear();
+  }
   try {
     const values = await encryptedKv.listValues(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE);
     const parsed = values.map(value => parseEntry(value));
@@ -145,14 +148,26 @@ export async function writeToolSummaryTranslation(
     parsed.data.text
   );
   const serialized = JSON.stringify(parsed.data);
+  // Capture the clear generation on entry, before awaiting any active clear:
+  // a write started during clear 1 must follow clear 1, so if a newer clear 2
+  // starts while this write is waiting (even without changing the auth epoch),
+  // the waiting write is discarded instead of adopting clear 2's generation.
+  // When no clear is active the write proceeds synchronously to its store call
+  // so a clear starting right after it still sees this write as pre-clear and
+  // the post-setItem check removes the value.
+  const clearGenerationAtStart = clearGeneration;
+  if (activeClears.size > 0) {
+    await waitForActiveClear();
+  }
   try {
-    // The transition already cleared the scope before this write could start:
-    // committing would recreate the entry the clear removed.
-    if (epoch !== currentAuthEpoch()) {
+    // A newer clear or auth transition already ran before this write could
+    // start: committing would recreate an entry that belongs to a previous
+    // account.
+    if (epoch !== currentAuthEpoch() || clearGenerationAtStart !== clearGeneration) {
       return;
     }
     await encryptedKv.setItem(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE, itemKey, serialized);
-    if (epoch !== currentAuthEpoch()) {
+    if (epoch !== currentAuthEpoch() || clearGenerationAtStart !== clearGeneration) {
       // The scope was cleared while this write was in flight. Remove the entry
       // the clear could not have seen, so the durable scope stays empty — but
       // only while it is still this write's value. The key names a
@@ -192,6 +207,41 @@ async function clearScopeBestEffort(): Promise<void> {
 const noopVoidResolution = (): void => undefined;
 
 /**
+ * Monotonic counter bumped by every sign-out/account-switch scope clear. A
+ * write captures it before touching disk and removes its own value if the
+ * generation moved while the write was in flight.
+ */
+let clearGeneration = 0;
+
+/** Every bounded scope clear currently in flight, including overlapping clears. */
+const activeClears = new Set<Promise<void>>();
+
+/**
+ * Waits for every in-flight scope clear to settle. Each clear's own timeout
+ * bounds this wait, so a hung native clear cannot block reads or writes
+ * forever. Reads and writes initiated during a clear call this before touching
+ * disk so the outgoing clear cannot erase their entries.
+ */
+async function waitForActiveClear(): Promise<void> {
+  if (activeClears.size === 0) {
+    return;
+  }
+  try {
+    await Promise.all(activeClears);
+  } catch {
+    // The clears are best effort and never reject; keep the check defensive.
+  }
+  if (activeClears.size > 0) {
+    await waitForActiveClear();
+  }
+}
+
+/** Exposes the bounded in-flight scope-clear barrier to sibling state owners. */
+export function waitForToolSummaryTranslationClearBarrier(): Promise<void> {
+  return waitForActiveClear();
+}
+
+/**
  * Sign-out cleanup: drop the whole translation scope.
  *
  * The stored entries carry the signed-out account's tool text (file paths,
@@ -215,17 +265,21 @@ const noopVoidResolution = (): void => undefined;
  * teardown.
  */
 export async function clearToolSummaryTranslationsForSignOut(): Promise<void> {
+  clearGeneration += 1;
   let resolveTimeout: () => void = noopVoidResolution;
-  const timeout = new Promise<'timeout'>(resolve => {
+  const timeout = new Promise<void>(resolve => {
     resolveTimeout = () => {
-      resolve('timeout');
+      resolve();
     };
   });
   const timeoutId = setTimeout(resolveTimeout, TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS);
+  const bounded = Promise.race([clearScopeBestEffort(), timeout]);
+  activeClears.add(bounded);
   try {
-    await Promise.race([clearScopeBestEffort(), timeout]);
+    await bounded;
   } finally {
     clearTimeout(timeoutId);
+    activeClears.delete(bounded);
   }
 }
 

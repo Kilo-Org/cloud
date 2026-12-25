@@ -364,6 +364,37 @@ STATE=""
 REASON_CODE=""
 CONSOLE_OK=0
 LAST_CONSOLE=""
+
+# Shared EC2 serial console poll for both the running wait loop and the post-stop check.
+# Nitro clears --latest output once an instance stops, so callers retain LAST_CONSOLE for diagnostics.
+# Returns 0 when the KILO-BAKE-OK marker is observed, 1 otherwise; dies on KILO-BAKE-FAILED.
+check_builder_console() {
+  local phase="$1"
+  local output
+  output="$(
+    aws ec2 get-console-output \
+      --region "$AWS_REGION" \
+      --instance-id "$BUILDER_INSTANCE_ID" \
+      --latest \
+      --query 'Output' \
+      --output text 2>/dev/null || true
+  )"
+  if [[ -n "$output" && "$output" != "None" ]]; then
+    LAST_CONSOLE="$output"
+  fi
+  if [[ "$output" == *"KILO-BAKE-FAILED:${BUILD_KEY}"* ]]; then
+    printf '%s\n' "$output" | tail -n 80 >&2
+    die "builder ${BUILDER_INSTANCE_ID} reported KILO-BAKE-FAILED"
+  fi
+  if [[ "$output" == *"KILO-BAKE-OK:${BUILD_KEY}"* ]]; then
+    if [[ "$phase" == "running" && "$CONSOLE_OK" -eq 0 ]]; then
+      log "observed KILO-BAKE-OK:${BUILD_KEY} on builder console; waiting for clean poweroff"
+    fi
+    CONSOLE_OK=1
+    return 0
+  fi
+  return 1
+}
 while true; do
   if ! INFO="$(
     aws ec2 describe-instances \
@@ -387,27 +418,7 @@ while true; do
     die "builder ${BUILDER_INSTANCE_ID} unexpectedly entered state ${STATE} (${REASON_CODE})"
   fi
   # Poll live serial console while running: Nitro clears --latest output once an instance stops.
-  RUNNING_CONSOLE="$(
-    aws ec2 get-console-output \
-      --region "$AWS_REGION" \
-      --instance-id "$BUILDER_INSTANCE_ID" \
-      --latest \
-      --query 'Output' \
-      --output text 2>/dev/null || true
-  )"
-  if [[ -n "$RUNNING_CONSOLE" && "$RUNNING_CONSOLE" != "None" ]]; then
-    LAST_CONSOLE="$RUNNING_CONSOLE"
-  fi
-  if [[ "$RUNNING_CONSOLE" == *"KILO-BAKE-FAILED:${BUILD_KEY}"* ]]; then
-    printf '%s\n' "$RUNNING_CONSOLE" | tail -n 80 >&2
-    die "builder ${BUILDER_INSTANCE_ID} reported KILO-BAKE-FAILED"
-  fi
-  if [[ "$RUNNING_CONSOLE" == *"KILO-BAKE-OK:${BUILD_KEY}"* ]]; then
-    if [[ "$CONSOLE_OK" -eq 0 ]]; then
-      log "observed KILO-BAKE-OK:${BUILD_KEY} on builder console; waiting for clean poweroff"
-    fi
-    CONSOLE_OK=1
-  fi
+  check_builder_console running || true
   if (( $(date +%s) >= DEADLINE )); then
     printf '%s\n' "$LAST_CONSOLE" | tail -n 80 >&2
     die "builder ${BUILDER_INSTANCE_ID} did not stop within ${BAKE_TIMEOUT_SECONDS}s (last state=${STATE})"
@@ -423,23 +434,7 @@ if [[ "$CONSOLE_OK" -ne 1 ]]; then
   log "builder stopped cleanly (${REASON_CODE}); checking post-stop console for KILO-BAKE-OK:${BUILD_KEY}"
   CONSOLE_DEADLINE=$(( $(date +%s) + CONSOLE_POLL_SECONDS ))
   while true; do
-    STOPPED_CONSOLE="$(
-      aws ec2 get-console-output \
-        --region "$AWS_REGION" \
-        --instance-id "$BUILDER_INSTANCE_ID" \
-        --latest \
-        --query 'Output' \
-        --output text 2>/dev/null || true
-    )"
-    if [[ -n "$STOPPED_CONSOLE" && "$STOPPED_CONSOLE" != "None" ]]; then
-      LAST_CONSOLE="$STOPPED_CONSOLE"
-    fi
-    if [[ "$STOPPED_CONSOLE" == *"KILO-BAKE-FAILED:${BUILD_KEY}"* ]]; then
-      printf '%s\n' "$STOPPED_CONSOLE" | tail -n 80 >&2
-      die "builder ${BUILDER_INSTANCE_ID} reported KILO-BAKE-FAILED"
-    fi
-    if [[ "$STOPPED_CONSOLE" == *"KILO-BAKE-OK:${BUILD_KEY}"* ]]; then
-      CONSOLE_OK=1
+    if check_builder_console stopped; then
       break
     fi
     if (( $(date +%s) >= CONSOLE_DEADLINE )); then

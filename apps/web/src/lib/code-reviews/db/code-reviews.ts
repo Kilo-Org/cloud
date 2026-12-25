@@ -713,6 +713,48 @@ export async function getCodeReviewById(reviewId: string): Promise<CloudAgentCod
   }
 }
 
+export type CodeReviewForFixSession = Pick<
+  CloudAgentCodeReview,
+  | 'owned_by_user_id'
+  | 'owned_by_organization_id'
+  | 'platform_integration_id'
+  | 'repo_full_name'
+  | 'pr_number'
+  | 'pr_url'
+  | 'pr_author'
+  | 'head_ref'
+  | 'head_sha'
+  | 'platform'
+>;
+
+/**
+ * Fetches only the columns needed to authorize and launch a fix-review session,
+ * avoiding attempts, billing usage, council results, container cost, and owner
+ * agent config lookups performed by the review-detail read.
+ */
+export async function getCodeReviewForFixSession(
+  reviewId: string
+): Promise<CodeReviewForFixSession | null> {
+  const [review] = await db
+    .select({
+      owned_by_user_id: cloud_agent_code_reviews.owned_by_user_id,
+      owned_by_organization_id: cloud_agent_code_reviews.owned_by_organization_id,
+      platform_integration_id: cloud_agent_code_reviews.platform_integration_id,
+      repo_full_name: cloud_agent_code_reviews.repo_full_name,
+      pr_number: cloud_agent_code_reviews.pr_number,
+      pr_url: cloud_agent_code_reviews.pr_url,
+      pr_author: cloud_agent_code_reviews.pr_author,
+      head_ref: cloud_agent_code_reviews.head_ref,
+      head_sha: cloud_agent_code_reviews.head_sha,
+      platform: cloud_agent_code_reviews.platform,
+    })
+    .from(cloud_agent_code_reviews)
+    .where(eq(cloud_agent_code_reviews.id, reviewId))
+    .limit(1);
+
+  return review ?? null;
+}
+
 /**
  * Fetches ONLY the persisted `council_result` for a review (council runs). Kept separate
  * from `getCodeReviewById` so the heavy JSONB is loaded solely by the review-detail path

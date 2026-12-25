@@ -29,6 +29,7 @@
 // and renders nothing when the comment has no addressable URL.
 
 import { useActionSheet } from '@expo/react-native-action-sheet';
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { MarkdownText } from '@/components/agents/markdown-text';
@@ -89,7 +90,7 @@ type CommentRowProps = {
   readonly onDeleteComment?: () => void;
 };
 
-export function CommentRow({
+export const CommentRow = memo(function CommentRow({
   comment,
   onToggleReaction,
   owner,
@@ -253,4 +254,4 @@ export function CommentRow({
       ) : null}
     </View>
   );
-}
+});

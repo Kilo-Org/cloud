@@ -525,12 +525,18 @@ describe('PrReviewDiscussionTab merged list memoization (Fix 11)', () => {
     renderer.unmount();
   });
 
-  it('mounts the happy list inside the shared comment-moderation provider', () => {
+  it('mounts the happy list inside the shared comment-moderation and discussion-mutations providers', () => {
     discussionState.conversation = [{ nodeId: 'c1', createdAt: null }];
     const renderer = mountTab();
 
     const provider = renderer.root.find(node => String(node.type) === 'CommentModerationProvider');
     expect(provider.find(node => String(node.type) === 'PrReviewDiscussionList')).toBeDefined();
+    const mutationsProvider = renderer.root.find(
+      node => String(node.type) === 'DiscussionMutationsProvider'
+    );
+    expect(
+      mutationsProvider.find(node => String(node.type) === 'PrReviewDiscussionList')
+    ).toBeDefined();
 
     renderer.unmount();
   });

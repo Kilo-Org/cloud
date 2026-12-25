@@ -136,6 +136,9 @@ vi.mock('@/components/pr-review/discussion/pr-review-discussion-list', () => ({
 vi.mock('@/components/pr-review/discussion/comment-moderation', () => ({
   CommentModerationProvider: 'CommentModerationProvider',
 }));
+vi.mock('@/components/pr-review/discussion/discussion-mutations', () => ({
+  DiscussionMutationsProvider: 'DiscussionMutationsProvider',
+}));
 vi.mock('@/components/pr-review/discussion/pr-comment-cta', () => ({
   PrCommentCta: 'PrCommentCta',
 }));

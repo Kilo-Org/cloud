@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the thread card owns its shared-mutation consumer, reaction-hook scoping and memoized comment-row list together so pending-state scoping and row callbacks stay in one place. */
 // Single review-thread card: anchor header + optional quoted diff +
 // comments list + reply input.
 //
@@ -30,11 +31,16 @@
 
 import { selectionHaptic } from '@/lib/haptics';
 import { CheckCheck, ChevronDown, ChevronUp } from '@/components/ui/icons';
-import { useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { CommentRow } from '@/components/pr-review/discussion/comment-row';
+import {
+  DiscussionMutationsProvider,
+  useDiscussionMutations,
+  useOptionalDiscussionMutations,
+} from '@/components/pr-review/discussion/discussion-mutations';
 import { Card } from '@/components/ui/card';
 import { ResolveToggle } from '@/components/pr-review/discussion/discussion-thread-resolve-toggle';
 import { ReplyInput } from '@/components/pr-review/discussion/reply-input';
@@ -54,9 +60,6 @@ import { selectThreadDiffSnippet } from '@/lib/pr-review/discussion/thread-diff-
 import {
   useAddReactionMutation,
   useRemoveReactionMutation,
-  useReplyToCommentMutation,
-  useResolveThreadMutation,
-  useUnresolveThreadMutation,
 } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { providerPrCapabilities, useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
@@ -87,7 +90,49 @@ type DiscussionThreadProps = {
   readonly onDeleteComment?: (comment: ReviewComment, kind: PrCommentKind) => void;
 };
 
-export function DiscussionThread({
+export function DiscussionThread(props: Readonly<DiscussionThreadProps>) {
+  // Standalone mounts keep their own mutation hooks via a local provider;
+  // list mounts share the tab-level provider instead of mounting 3N observers.
+  const sharedMutations = useOptionalDiscussionMutations();
+  if (sharedMutations === null) {
+    return (
+      <DiscussionMutationsProvider>
+        <DiscussionThreadContent {...props} />
+      </DiscussionMutationsProvider>
+    );
+  }
+  return <DiscussionThreadContent {...props} />;
+}
+
+type ThreadCommentListProps = {
+  readonly owner: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly thread: ReviewThread;
+  readonly reactionsSupported: boolean;
+  readonly readOnly: boolean;
+  readonly viewerLogin: string | null;
+  readonly onEditComment?: (comment: ReviewComment, kind: PrCommentKind) => void;
+  readonly onDeleteComment?: (comment: ReviewComment, kind: PrCommentKind) => void;
+  readonly onToggleReaction: (comment: ReviewComment, content: ReviewReactionContent) => void;
+  readonly pendingAddReactionCommentNodeId: string | null;
+  readonly pendingRemoveReactionCommentNodeId: string | null;
+  readonly reactionPendingWithoutVariables: boolean;
+};
+
+type ReactionThreadCommentsProps = Omit<
+  ThreadCommentListProps,
+  | 'pendingAddReactionCommentNodeId'
+  | 'pendingRemoveReactionCommentNodeId'
+  | 'reactionPendingWithoutVariables'
+  | 'onToggleReaction'
+>;
+
+const noopToggleReaction = (_comment: ReviewComment, _content: ReviewReactionContent) => {
+  // Non-GitHub scopes render reactions read-only and never call this.
+};
+
+function DiscussionThreadContent({
   owner,
   repo,
   number,
@@ -107,16 +152,13 @@ export function DiscussionThread({
   // read layer returns reaction data, so a provider comment row renders
   // read-only — the row shows nothing rather than a dead or failing
   // affordance.
+  const { resolve, unresolve, reply } = useDiscussionMutations();
   const scope = useProviderPrScope({ owner, repo, number });
   const capabilities = providerPrCapabilities(scope.ref.platform);
   const isGithub = scope.ref.platform === 'github';
   const canReply = capabilities.canComment.supported;
   const canResolve = capabilities.canResolveThreads.supported;
-  const resolve = useResolveThreadMutation();
-  const unresolve = useUnresolveThreadMutation();
-  const addReaction = useAddReactionMutation(thread.threadId);
-  const removeReaction = useRemoveReactionMutation(thread.threadId);
-  const reply = useReplyToCommentMutation();
+  const canReact = isGithub && capabilities.reactions.supported;
   const { t } = useTranslation();
 
   const anchorLabel = selectThreadAnchorLabel(thread);
@@ -128,27 +170,24 @@ export function DiscussionThread({
     [expanded, diffHunk, subjectType, path]
   );
   const firstComment = thread.comments[0];
-  const isResolving = resolve.isPending || unresolve.isPending;
-  const isReacting = addReaction.isPending || removeReaction.isPending;
+  const resolvePending =
+    resolve.isPending &&
+    (resolve.variables?.threadId == null || resolve.variables.threadId === thread.threadId);
+  const unresolvePending =
+    unresolve.isPending &&
+    (unresolve.variables?.threadId == null || unresolve.variables.threadId === thread.threadId);
+  const resolveDisabled = resolvePending || unresolvePending;
+  const resolveMutate = resolve.mutate;
+  const unresolveMutate = unresolve.mutate;
 
-  const onToggleResolve = () => {
+  const onToggleResolve = useCallback(() => {
     selectionHaptic();
     if (thread.isResolved) {
-      unresolve.mutate({ threadId: thread.threadId });
+      unresolveMutate({ threadId: thread.threadId });
     } else {
-      resolve.mutate({ threadId: thread.threadId });
+      resolveMutate({ threadId: thread.threadId });
     }
-  };
-
-  const onToggleReaction = (comment: ReviewComment, content: ReviewReactionContent) => {
-    // Haptic is emitted by ReactionsRow's press handler; don't double-fire here.
-    const existing = comment.reactions.find(r => r.content === content);
-    if (existing?.viewerHasReacted) {
-      removeReaction.mutate({ commentNodeId: comment.nodeId, content });
-    } else {
-      addReaction.mutate({ commentNodeId: comment.nodeId, content });
-    }
-  };
+  }, [thread.isResolved, thread.threadId, resolveMutate, unresolveMutate]);
 
   const cardClassName = 'gap-3';
   const headerCommonProps = {
@@ -159,7 +198,7 @@ export function DiscussionThread({
     expanded,
     onToggleResolve,
     canResolve,
-    resolveDisabled: isResolving,
+    resolveDisabled,
     onToggleExpand,
   } as const;
 
@@ -182,44 +221,35 @@ export function DiscussionThread({
       >
         <ThreadHeader {...headerCommonProps} />
         {diffSnippet ? <ThreadDiffSnippet snippet={diffSnippet} /> : null}
-        <View className="gap-4">
-          {thread.comments.map((comment, index) => (
-            <View
-              key={comment.nodeId}
-              style={index > 0 ? SEPARATED_COMMENT_PADDING : undefined}
-              className={cn(index > 0 && 'border-t-[0.5px] border-hair-soft')}
-            >
-              <CommentRow
-                comment={comment}
-                owner={owner}
-                repo={repo}
-                number={number}
-                commentKind="review"
-                reactionsDisabled={isReacting}
-                readOnly={!isGithub}
-                reactionsSupported={capabilities.reactions.supported}
-                viewerLogin={viewerLogin}
-                onEditComment={
-                  onEditComment
-                    ? () => {
-                        onEditComment(comment, 'review');
-                      }
-                    : undefined
-                }
-                onDeleteComment={
-                  onDeleteComment
-                    ? () => {
-                        onDeleteComment(comment, 'review');
-                      }
-                    : undefined
-                }
-                onToggleReaction={content => {
-                  onToggleReaction(comment, content);
-                }}
-              />
-            </View>
-          ))}
-        </View>
+        {canReact ? (
+          <ReactionThreadComments
+            owner={owner}
+            repo={repo}
+            number={number}
+            thread={thread}
+            reactionsSupported={capabilities.reactions.supported}
+            readOnly={false}
+            viewerLogin={viewerLogin}
+            onEditComment={onEditComment}
+            onDeleteComment={onDeleteComment}
+          />
+        ) : (
+          <ThreadCommentList
+            owner={owner}
+            repo={repo}
+            number={number}
+            thread={thread}
+            reactionsSupported={capabilities.reactions.supported}
+            readOnly={!isGithub}
+            viewerLogin={viewerLogin}
+            onEditComment={onEditComment}
+            onDeleteComment={onDeleteComment}
+            onToggleReaction={noopToggleReaction}
+            pendingAddReactionCommentNodeId={null}
+            pendingRemoveReactionCommentNodeId={null}
+            reactionPendingWithoutVariables={false}
+          />
+        )}
         {firstComment && canReply ? (
           <ReplyInput
             owner={owner}
@@ -249,6 +279,180 @@ export function DiscussionThread({
     </Pressable>
   );
 }
+
+function ReactionThreadComments({
+  owner,
+  repo,
+  number,
+  thread,
+  reactionsSupported,
+  readOnly,
+  viewerLogin,
+  onEditComment,
+  onDeleteComment,
+}: Readonly<ReactionThreadCommentsProps>) {
+  const addReaction = useAddReactionMutation(thread.threadId);
+  const removeReaction = useRemoveReactionMutation(thread.threadId);
+  const addReactionVariables = addReaction.isPending ? addReaction.variables : undefined;
+  const removeReactionVariables = removeReaction.isPending ? removeReaction.variables : undefined;
+  const pendingAddReactionCommentNodeId = addReactionVariables?.commentNodeId ?? null;
+  const pendingRemoveReactionCommentNodeId = removeReactionVariables?.commentNodeId ?? null;
+  const reactionPendingWithoutVariables =
+    (addReaction.isPending && addReactionVariables === undefined) ||
+    (removeReaction.isPending && removeReactionVariables === undefined);
+  const addReactionMutate = addReaction.mutate;
+  const removeReactionMutate = removeReaction.mutate;
+
+  const onToggleReaction = useCallback(
+    (comment: ReviewComment, content: ReviewReactionContent) => {
+      // Haptic is emitted by ReactionsRow's press handler; don't double-fire here.
+      const existing = comment.reactions.find(r => r.content === content);
+      if (existing?.viewerHasReacted) {
+        removeReactionMutate({ commentNodeId: comment.nodeId, content });
+      } else {
+        addReactionMutate({ commentNodeId: comment.nodeId, content });
+      }
+    },
+    [addReactionMutate, removeReactionMutate]
+  );
+
+  return (
+    <ThreadCommentList
+      owner={owner}
+      repo={repo}
+      number={number}
+      thread={thread}
+      reactionsSupported={reactionsSupported}
+      readOnly={readOnly}
+      viewerLogin={viewerLogin}
+      onEditComment={onEditComment}
+      onDeleteComment={onDeleteComment}
+      onToggleReaction={onToggleReaction}
+      pendingAddReactionCommentNodeId={pendingAddReactionCommentNodeId}
+      pendingRemoveReactionCommentNodeId={pendingRemoveReactionCommentNodeId}
+      reactionPendingWithoutVariables={reactionPendingWithoutVariables}
+    />
+  );
+}
+
+function ThreadCommentList({
+  owner,
+  repo,
+  number,
+  thread,
+  reactionsSupported,
+  readOnly,
+  viewerLogin,
+  onEditComment,
+  onDeleteComment,
+  onToggleReaction,
+  pendingAddReactionCommentNodeId,
+  pendingRemoveReactionCommentNodeId,
+  reactionPendingWithoutVariables,
+}: Readonly<ThreadCommentListProps>) {
+  return (
+    <View className="gap-4">
+      {thread.comments.map((comment, index) => (
+        <ThreadCommentItem
+          key={comment.nodeId}
+          comment={comment}
+          owner={owner}
+          repo={repo}
+          number={number}
+          separated={index > 0}
+          reactionsDisabled={
+            reactionPendingWithoutVariables ||
+            pendingAddReactionCommentNodeId === comment.nodeId ||
+            pendingRemoveReactionCommentNodeId === comment.nodeId
+          }
+          readOnly={readOnly}
+          reactionsSupported={reactionsSupported}
+          viewerLogin={viewerLogin}
+          onEditComment={onEditComment}
+          onDeleteComment={onDeleteComment}
+          onToggleReaction={onToggleReaction}
+        />
+      ))}
+    </View>
+  );
+}
+
+type ThreadCommentItemProps = {
+  readonly comment: ReviewComment;
+  readonly owner: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly separated: boolean;
+  readonly reactionsDisabled: boolean;
+  readonly readOnly: boolean;
+  readonly reactionsSupported: boolean;
+  readonly viewerLogin: string | null;
+  readonly onEditComment?: (comment: ReviewComment, kind: PrCommentKind) => void;
+  readonly onDeleteComment?: (comment: ReviewComment, kind: PrCommentKind) => void;
+  readonly onToggleReaction: (comment: ReviewComment, content: ReviewReactionContent) => void;
+};
+
+const ThreadCommentItem = memo(function ThreadCommentItem({
+  comment,
+  owner,
+  repo,
+  number,
+  separated,
+  reactionsDisabled,
+  readOnly,
+  reactionsSupported,
+  viewerLogin,
+  onEditComment,
+  onDeleteComment,
+  onToggleReaction,
+}: Readonly<ThreadCommentItemProps>) {
+  const handleToggleReaction = useCallback(
+    (content: ReviewReactionContent) => {
+      onToggleReaction(comment, content);
+    },
+    [onToggleReaction, comment]
+  );
+  const handleEditComment = useMemo(
+    () =>
+      onEditComment
+        ? () => {
+            onEditComment(comment, 'review');
+          }
+        : undefined,
+    [onEditComment, comment]
+  );
+  const handleDeleteComment = useMemo(
+    () =>
+      onDeleteComment
+        ? () => {
+            onDeleteComment(comment, 'review');
+          }
+        : undefined,
+    [onDeleteComment, comment]
+  );
+
+  return (
+    <View
+      style={separated ? SEPARATED_COMMENT_PADDING : undefined}
+      className={cn(separated && 'border-t-[0.5px] border-hair-soft')}
+    >
+      <CommentRow
+        comment={comment}
+        owner={owner}
+        repo={repo}
+        number={number}
+        commentKind="review"
+        reactionsDisabled={reactionsDisabled}
+        readOnly={readOnly}
+        reactionsSupported={reactionsSupported}
+        viewerLogin={viewerLogin}
+        onEditComment={handleEditComment}
+        onDeleteComment={handleDeleteComment}
+        onToggleReaction={handleToggleReaction}
+      />
+    </View>
+  );
+});
 
 // ── Header ────────────────────────────────────────────────────────────
 

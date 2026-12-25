@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one suite for the row's moderation overflow, its capability gates, its CTA wiring and the shared-mutation provider (Fix 19) */
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,12 +29,15 @@ type MutationOptions = {
   onError?: (error: unknown, variables?: unknown) => void;
 };
 
-const { alertCalls, showActionSheetMock, mutateFns, capturedOptions } = vi.hoisted(() => ({
-  alertCalls: [] as { title: string; message: string; buttons: AlertButton[] }[],
-  showActionSheetMock: vi.fn(),
-  mutateFns: [] as ReturnType<typeof vi.fn>[],
-  capturedOptions: [] as MutationOptions[],
-}));
+const { alertCalls, showActionSheetMock, mutateFns, capturedOptions, themeColorReads } = vi.hoisted(
+  () => ({
+    alertCalls: [] as { title: string; message: string; buttons: AlertButton[] }[],
+    showActionSheetMock: vi.fn(),
+    mutateFns: [] as ReturnType<typeof vi.fn>[],
+    capturedOptions: [] as MutationOptions[],
+    themeColorReads: { count: 0 },
+  })
+);
 
 vi.mock('react-native', () => ({
   Alert: {
@@ -89,7 +92,10 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#000000' }),
+  useThemeColors: () => {
+    themeColorReads.count += 1;
+    return { mutedForeground: '#000000' };
+  },
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -507,6 +513,56 @@ describe('CommentModerationProvider sharing (Fix 19)', () => {
     expect(capturedOptions).toHaveLength(4);
 
     renderer.unmount();
+  });
+});
+
+describe('CommentRow memoization', () => {
+  beforeEach(() => {
+    themeColorReads.count = 0;
+  });
+
+  it('skips re-rendering when its parent re-renders with identical props', async () => {
+    const comment = makeComment();
+    const rowProps = {
+      comment,
+      owner: 'octocat',
+      repo: 'hello',
+      number: 7,
+      commentKind: 'review' as const,
+      onToggleReaction: vi.fn<() => void>(),
+      viewerLogin: 'bob',
+    };
+    let rerenderParent: (() => void) | undefined = undefined;
+    function Parent() {
+      const [, setTick] = useState(0);
+      rerenderParent = () => {
+        setTick(tick => tick + 1);
+      };
+      return createElement(CommentRow, rowProps);
+    }
+    const tree = () => createElement(CommentModerationProvider, null, createElement(Parent));
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = {
+      current: undefined,
+    };
+    await act(async () => {
+      await Promise.resolve();
+      holder.current = TestRenderer.create(tree());
+    });
+    const mounted = holder.current;
+    if (!mounted) {
+      throw new Error('Failed to create test renderer');
+    }
+    const readsAfterMount = themeColorReads.count;
+    expect(readsAfterMount).toBeGreaterThan(0);
+
+    await act(async () => {
+      await Promise.resolve();
+      rerenderParent?.();
+    });
+    expect(themeColorReads.count).toBe(readsAfterMount);
+
+    mounted.unmount();
   });
 });
 

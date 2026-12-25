@@ -4,9 +4,26 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiscussionThread } from './discussion-thread';
-import { type ReviewThread } from '@/lib/pr-review/discussion/review-discussion-types';
+import { DiscussionMutationsProvider } from './discussion-mutations';
+import {
+  type ReviewComment,
+  type ReviewThread,
+} from '@/lib/pr-review/discussion/review-discussion-types';
+import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 
 // ── Fixture ──────────────────────────────────────────────────────────
+
+function makeComment(overrides: Partial<ReviewComment> = {}): ReviewComment {
+  return {
+    commentId: 1,
+    nodeId: 'C1',
+    author: { login: 'alice', avatarUrl: 'https://example.com/a.png' },
+    bodyMarkdown: 'hello',
+    createdAt: '2024-01-01T00:00:00Z',
+    reactions: [{ content: 'THUMBS_UP', count: 2, viewerHasReacted: false }],
+    ...overrides,
+  };
+}
 
 function makeThread(overrides: Partial<ReviewThread> = {}): ReviewThread {
   return {
@@ -21,16 +38,7 @@ function makeThread(overrides: Partial<ReviewThread> = {}): ReviewThread {
     originalStartLine: null,
     diffSide: 'RIGHT',
     diffHunk: null,
-    comments: [
-      {
-        commentId: 1,
-        nodeId: 'C1',
-        author: { login: 'alice', avatarUrl: 'https://example.com/a.png' },
-        bodyMarkdown: 'hello',
-        createdAt: '2024-01-01T00:00:00Z',
-        reactions: [{ content: 'THUMBS_UP', count: 2, viewerHasReacted: false }],
-      },
-    ],
+    comments: [makeComment()],
     ...overrides,
   };
 }
@@ -45,10 +53,31 @@ const baseProps = {
 
 // ── Mocks ────────────────────────────────────────────────────────────
 
-const { resolveMutate, unresolveMutate } = vi.hoisted(() => ({
+const mutationHarness = vi.hoisted(() => ({
   resolveMutate: vi.fn(),
   unresolveMutate: vi.fn(),
+  addReactionMutate: vi.fn(),
+  removeReactionMutate: vi.fn(),
+  calls: { resolve: 0, unresolve: 0, reply: 0, addReaction: 0, removeReaction: 0 },
+  resolveState: {
+    isPending: false,
+    variables: undefined as { threadId: string } | undefined,
+  },
+  unresolveState: {
+    isPending: false,
+    variables: undefined as { threadId: string } | undefined,
+  },
+  addReactionState: {
+    isPending: false,
+    variables: undefined as { commentNodeId: string; content: string } | undefined,
+  },
+  removeReactionState: {
+    isPending: false,
+    variables: undefined as { commentNodeId: string; content: string } | undefined,
+  },
 }));
+
+const { resolveMutate, unresolveMutate } = mutationHarness;
 
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
@@ -91,11 +120,42 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 
 vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
-  useAddReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useRemoveReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useReplyToCommentMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useResolveThreadMutation: () => ({ mutate: resolveMutate, isPending: false }),
-  useUnresolveThreadMutation: () => ({ mutate: unresolveMutate, isPending: false }),
+  useAddReactionMutation: () => {
+    mutationHarness.calls.addReaction += 1;
+    return {
+      mutate: mutationHarness.addReactionMutate,
+      isPending: mutationHarness.addReactionState.isPending,
+      variables: mutationHarness.addReactionState.variables,
+    };
+  },
+  useRemoveReactionMutation: () => {
+    mutationHarness.calls.removeReaction += 1;
+    return {
+      mutate: mutationHarness.removeReactionMutate,
+      isPending: mutationHarness.removeReactionState.isPending,
+      variables: mutationHarness.removeReactionState.variables,
+    };
+  },
+  useReplyToCommentMutation: () => {
+    mutationHarness.calls.reply += 1;
+    return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false };
+  },
+  useResolveThreadMutation: () => {
+    mutationHarness.calls.resolve += 1;
+    return {
+      mutate: mutationHarness.resolveMutate,
+      isPending: mutationHarness.resolveState.isPending,
+      variables: mutationHarness.resolveState.variables,
+    };
+  },
+  useUnresolveThreadMutation: () => {
+    mutationHarness.calls.unresolve += 1;
+    return {
+      mutate: mutationHarness.unresolveMutate,
+      isPending: mutationHarness.unresolveState.isPending,
+      variables: mutationHarness.unresolveState.variables,
+    };
+  },
 }));
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -148,7 +208,12 @@ describe('DiscussionThread collapsed card', () => {
     const renderer = await render(
       createElement(DiscussionThread, { ...baseProps, thread, expanded: false })
     );
-    const node = renderer.root.children[0] as TestRenderer.ReactTestInstance;
+    const node = renderer.root.find(
+      candidate =>
+        typeof candidate.type === 'string' &&
+        (candidate.type as string) === 'Pressable' &&
+        candidate.props.accessibilityLabel === 'Discussion thread src/index.ts L10 (Right side)'
+    );
 
     expect(typeof node.type).toBe('string');
     expect(node.type).toBe('Pressable');
@@ -171,7 +236,12 @@ describe('DiscussionThread collapsed card', () => {
         onToggleExpand,
       })
     );
-    const rootNode = renderer.root.children[0] as TestRenderer.ReactTestInstance;
+    const rootNode = renderer.root.find(
+      candidate =>
+        typeof candidate.type === 'string' &&
+        (candidate.type as string) === 'Pressable' &&
+        candidate.props.accessibilityLabel === 'Discussion thread src/index.ts L10 (Right side)'
+    );
 
     (rootNode.props.onPress as () => void)();
     expect(onToggleExpand).toHaveBeenCalledTimes(1);
@@ -218,7 +288,12 @@ describe('DiscussionThread expanded card', () => {
     const renderer = await render(
       createElement(DiscussionThread, { ...baseProps, thread, expanded: true })
     );
-    const card = renderer.root.children[0] as TestRenderer.ReactTestInstance;
+    const card = renderer.root.find(
+      candidate =>
+        typeof candidate.type === 'string' &&
+        (candidate.type as string) === 'View' &&
+        candidate.props.accessibilityLabel === 'Discussion thread src/index.ts L10 (Right side)'
+    );
 
     expect(card.props.accessibilityLabel).toBe('Discussion thread src/index.ts L10 (Right side)');
 
@@ -382,6 +457,349 @@ describe('DiscussionThread resolve action', () => {
     expect(resolveMutate).toHaveBeenCalledWith({ threadId: 'T1' });
     expect(unresolveMutate).not.toHaveBeenCalled();
     expect(onToggleExpand).not.toHaveBeenCalled();
+
+    renderer.unmount();
+  });
+});
+
+// Regression coverage for the shared discussion mutation provider, reaction
+// hook scoping, row-scoped pending state and memoized comment rows.
+describe('DiscussionThread shared mutations and row memoization', () => {
+  const GITLAB_REF: ProviderPrRef = {
+    platform: 'gitlab',
+    projectPath: 'group/sub/repo',
+    mrIid: 12,
+  };
+
+  function resetMutationHarness(): void {
+    mutationHarness.calls.resolve = 0;
+    mutationHarness.calls.unresolve = 0;
+    mutationHarness.calls.reply = 0;
+    mutationHarness.calls.addReaction = 0;
+    mutationHarness.calls.removeReaction = 0;
+    mutationHarness.resolveState.isPending = false;
+    mutationHarness.resolveState.variables = undefined;
+    mutationHarness.unresolveState.isPending = false;
+    mutationHarness.unresolveState.variables = undefined;
+    mutationHarness.addReactionState.isPending = false;
+    mutationHarness.addReactionState.variables = undefined;
+    mutationHarness.removeReactionState.isPending = false;
+    mutationHarness.removeReactionState.variables = undefined;
+  }
+
+  beforeEach(() => {
+    resetMutationHarness();
+  });
+
+  it('mounts resolve/unresolve/reply once for N threads inside DiscussionMutationsProvider and no reaction hooks while collapsed', async () => {
+    const threads = [
+      makeThread({ threadId: 'T1' }),
+      makeThread({ threadId: 'T2' }),
+      makeThread({ threadId: 'T3' }),
+    ];
+    const renderer = await render(
+      createElement(
+        DiscussionMutationsProvider,
+        null,
+        ...threads.map(thread =>
+          createElement(DiscussionThread, { ...baseProps, thread, expanded: false })
+        )
+      )
+    );
+
+    expect(mutationHarness.calls.resolve).toBe(1);
+    expect(mutationHarness.calls.unresolve).toBe(1);
+    expect(mutationHarness.calls.reply).toBe(1);
+    expect(mutationHarness.calls.addReaction).toBe(0);
+    expect(mutationHarness.calls.removeReaction).toBe(0);
+
+    renderer.unmount();
+  });
+
+  it('mounts reaction hooks only for an expanded GitHub thread', async () => {
+    const githubRenderer = await render(
+      createElement(DiscussionThread, {
+        ...baseProps,
+        thread: makeThread({ threadId: 'T1' }),
+        expanded: true,
+      })
+    );
+    expect(mutationHarness.calls.addReaction).toBe(1);
+    expect(mutationHarness.calls.removeReaction).toBe(1);
+    githubRenderer.unmount();
+
+    resetMutationHarness();
+    const collapsedRenderer = await render(
+      createElement(DiscussionThread, {
+        ...baseProps,
+        thread: makeThread({ threadId: 'T2' }),
+        expanded: false,
+      })
+    );
+    expect(mutationHarness.calls.addReaction).toBe(0);
+    expect(mutationHarness.calls.removeReaction).toBe(0);
+    collapsedRenderer.unmount();
+
+    resetMutationHarness();
+    const gitlabRenderer = await render(
+      <ProviderPrScopeProvider value={{ ref: GITLAB_REF, organizationId: null }}>
+        <DiscussionThread {...baseProps} thread={makeThread({ threadId: 'D-12' })} expanded />
+      </ProviderPrScopeProvider>
+    );
+    expect(mutationHarness.calls.addReaction).toBe(0);
+    expect(mutationHarness.calls.removeReaction).toBe(0);
+    gitlabRenderer.unmount();
+  });
+
+  it('scopes pending resolve state to the matching threadId', async () => {
+    mutationHarness.resolveState.isPending = true;
+    mutationHarness.resolveState.variables = { threadId: 'T1' };
+    const renderer = await render(
+      createElement(
+        DiscussionMutationsProvider,
+        null,
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T1' }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T2' }),
+          expanded: false,
+        })
+      )
+    );
+    const toggles = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'Pressable' &&
+        (node.props as Record<string, unknown>).accessibilityLabel === 'Resolve thread'
+    );
+    expect(toggles).toHaveLength(2);
+    const [firstToggle, secondToggle] = toggles;
+    if (!firstToggle || !secondToggle) {
+      throw new Error('Expected two resolve toggles');
+    }
+    expect((firstToggle.props as Record<string, unknown>).disabled).toBe(true);
+    expect((secondToggle.props as Record<string, unknown>).disabled).toBe(false);
+    renderer.unmount();
+
+    // Variables absent on a pending mutation falls back to disabling the
+    // thread(s) rather than silently leaving every toggle enabled.
+    resetMutationHarness();
+    mutationHarness.resolveState.isPending = true;
+    const fallbackRenderer = await render(
+      createElement(DiscussionThread, {
+        ...baseProps,
+        thread: makeThread({ threadId: 'T1' }),
+        expanded: false,
+      })
+    );
+    const fallbackToggle = findPressableByA11yLabel(fallbackRenderer.root, 'Resolve thread');
+    expect(fallbackToggle).toBeDefined();
+    if (!fallbackToggle) {
+      throw new Error('Expected a fallback resolve toggle');
+    }
+    expect((fallbackToggle.props as Record<string, unknown>).disabled).toBe(true);
+    fallbackRenderer.unmount();
+  });
+
+  it('disables both targets when resolve and unresolve are pending concurrently', async () => {
+    mutationHarness.resolveState.isPending = true;
+    mutationHarness.resolveState.variables = { threadId: 'T1' };
+    mutationHarness.unresolveState.isPending = true;
+    mutationHarness.unresolveState.variables = { threadId: 'T2' };
+    const renderer = await render(
+      createElement(
+        DiscussionMutationsProvider,
+        null,
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T1', isResolved: false }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T2', isResolved: true }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T3', isResolved: false }),
+          expanded: false,
+        })
+      )
+    );
+    const resolveToggles = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'Pressable' &&
+        (node.props as Record<string, unknown>).accessibilityLabel === 'Resolve thread'
+    );
+    expect(resolveToggles).toHaveLength(2);
+    const [firstResolveToggle, secondResolveToggle] = resolveToggles;
+    if (!firstResolveToggle || !secondResolveToggle) {
+      throw new Error('Expected two resolve toggles');
+    }
+    expect((firstResolveToggle.props as Record<string, unknown>).disabled).toBe(true);
+    expect((secondResolveToggle.props as Record<string, unknown>).disabled).toBe(false);
+    const unresolveToggle = findPressableByA11yLabel(renderer.root, 'Unresolve thread');
+    expect(unresolveToggle).toBeDefined();
+    if (!unresolveToggle) {
+      throw new Error('Expected an unresolve toggle');
+    }
+    expect((unresolveToggle.props as Record<string, unknown>).disabled).toBe(true);
+    renderer.unmount();
+
+    // A pending unresolve without variables must still fall back to disabling
+    // its target while a scoped resolve is pending.
+    resetMutationHarness();
+    mutationHarness.resolveState.isPending = true;
+    mutationHarness.resolveState.variables = { threadId: 'T1' };
+    mutationHarness.unresolveState.isPending = true;
+    const fallbackRenderer = await render(
+      createElement(
+        DiscussionMutationsProvider,
+        null,
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T1' }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T2' }),
+          expanded: false,
+        })
+      )
+    );
+    const fallbackToggles = fallbackRenderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'Pressable' &&
+        (node.props as Record<string, unknown>).accessibilityLabel === 'Resolve thread'
+    );
+    expect(fallbackToggles).toHaveLength(2);
+    const [firstFallbackToggle, secondFallbackToggle] = fallbackToggles;
+    if (!firstFallbackToggle || !secondFallbackToggle) {
+      throw new Error('Expected two fallback resolve toggles');
+    }
+    expect((firstFallbackToggle.props as Record<string, unknown>).disabled).toBe(true);
+    expect((secondFallbackToggle.props as Record<string, unknown>).disabled).toBe(true);
+    fallbackRenderer.unmount();
+  });
+
+  it('scopes reactionsDisabled to the comment rows with pending reactions', async () => {
+    const thread = makeThread({
+      comments: [
+        makeComment(),
+        makeComment({
+          commentId: 2,
+          nodeId: 'C2',
+          author: { login: 'bob', avatarUrl: null },
+          bodyMarkdown: 'second',
+          createdAt: '2024-01-02T00:00:00Z',
+          reactions: [],
+        }),
+        makeComment({
+          commentId: 3,
+          nodeId: 'C3',
+          author: { login: 'carol', avatarUrl: null },
+          bodyMarkdown: 'third',
+          createdAt: '2024-01-03T00:00:00Z',
+          reactions: [],
+        }),
+      ],
+    });
+    mutationHarness.addReactionState.isPending = true;
+    mutationHarness.addReactionState.variables = { commentNodeId: 'C1', content: 'THUMBS_UP' };
+    mutationHarness.removeReactionState.isPending = true;
+    mutationHarness.removeReactionState.variables = { commentNodeId: 'C2', content: 'THUMBS_UP' };
+    const renderer = await render(
+      createElement(DiscussionThread, { ...baseProps, thread, expanded: true })
+    );
+
+    const rows = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.props.reactionsDisabled).toBe(true);
+    expect(rows[1]?.props.reactionsDisabled).toBe(true);
+    expect(rows[2]?.props.reactionsDisabled).toBe(false);
+    renderer.unmount();
+
+    // A pending removeReaction without variables disables every row even while
+    // a scoped addReaction is also in flight.
+    resetMutationHarness();
+    mutationHarness.addReactionState.isPending = true;
+    mutationHarness.addReactionState.variables = { commentNodeId: 'C1', content: 'THUMBS_UP' };
+    mutationHarness.removeReactionState.isPending = true;
+    const fallbackRenderer = await render(
+      createElement(DiscussionThread, { ...baseProps, thread, expanded: true })
+    );
+    const fallbackRows = fallbackRenderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
+    );
+    expect(fallbackRows).toHaveLength(3);
+    expect(fallbackRows[0]?.props.reactionsDisabled).toBe(true);
+    expect(fallbackRows[1]?.props.reactionsDisabled).toBe(true);
+    expect(fallbackRows[2]?.props.reactionsDisabled).toBe(true);
+    fallbackRenderer.unmount();
+  });
+
+  it('keeps per-row callbacks stable across parent re-renders so untouched CommentRows skip re-render', async () => {
+    const onEditComment = vi.fn<(comment: unknown, kind: unknown) => void>();
+    const onDeleteComment = vi.fn<(comment: unknown, kind: unknown) => void>();
+    const thread = makeThread({
+      comments: [
+        makeComment(),
+        makeComment({
+          commentId: 2,
+          nodeId: 'C2',
+          author: { login: 'bob', avatarUrl: null },
+          bodyMarkdown: 'second',
+          createdAt: '2024-01-02T00:00:00Z',
+          reactions: [],
+        }),
+      ],
+    });
+    const element = (onToggleExpand: () => void) =>
+      createElement(DiscussionThread, {
+        ...baseProps,
+        thread,
+        expanded: true,
+        onToggleExpand,
+        onEditComment,
+        onDeleteComment,
+      });
+    const renderer = await render(element(vi.fn<() => void>()));
+    const rows = () =>
+      renderer.root.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
+      );
+    const before = rows();
+    const firstCallbacks = {
+      onEdit: before[0]?.props.onEditComment,
+      onDelete: before[0]?.props.onDeleteComment,
+      onToggle: before[0]?.props.onToggleReaction,
+    };
+    const secondCallbacks = {
+      onEdit: before[1]?.props.onEditComment,
+      onDelete: before[1]?.props.onDeleteComment,
+      onToggle: before[1]?.props.onToggleReaction,
+    };
+
+    await act(() => {
+      renderer.update(element(vi.fn<() => void>()));
+    });
+    const after = rows();
+    expect(after[0]?.props.onEditComment).toBe(firstCallbacks.onEdit);
+    expect(after[0]?.props.onDeleteComment).toBe(firstCallbacks.onDelete);
+    expect(after[0]?.props.onToggleReaction).toBe(firstCallbacks.onToggle);
+    expect(after[1]?.props.onEditComment).toBe(secondCallbacks.onEdit);
+    expect(after[1]?.props.onDeleteComment).toBe(secondCallbacks.onDelete);
+    expect(after[1]?.props.onToggleReaction).toBe(secondCallbacks.onToggle);
 
     renderer.unmount();
   });

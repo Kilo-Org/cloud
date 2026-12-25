@@ -26,8 +26,12 @@ const {
   subscribeAskBound,
   whenAskBindingSettled,
 } = await import('./ask-binding');
-const { _resetWaitingAskForTests, _setSecureStoreForTests, getWaitingAsk } =
-  await import('./waiting-ask');
+const {
+  _flushWaitingAskMirrorForTests,
+  _resetWaitingAskForTests,
+  _setSecureStoreForTests,
+  getWaitingAsk,
+} = await import('./waiting-ask');
 
 const NOW = 1_750_000_000_000;
 const STORED_AT = '2026-01-01T00:00:00.000Z';
@@ -86,6 +90,7 @@ beforeEach(() => {
   _resetAskBindingForTests();
   _setSecureStoreForTests(secureStoreMock);
   store.clear();
+  vi.clearAllMocks();
   clock = NOW;
   _setAskBindingForTests({ now: () => clock });
 });
@@ -116,6 +121,65 @@ describe('recordSelectedAsk', () => {
     });
     // The surfaces read the ask at draw time, so the bind asks for one redraw.
     expect(bound).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes once for a heartbeat that reselects the same bound ask', async () => {
+    const read = vi.fn(async () => binding('perm_1'));
+    _setAskBindingForTests({ read, now: () => clock });
+    recordSelectedAsk(askFor());
+    await whenAskBindingSettled();
+    await _flushWaitingAskMirrorForTests();
+    const writes = secureStoreMock.setItemAsync.mock.calls.length;
+
+    recordSelectedAsk(askFor({ recordedAt: NOW + 5000 }));
+    recordSelectedAsk(askFor({ recordedAt: NOW + 10_000 }));
+    await whenAskBindingSettled();
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(writes);
+    expect(getWaitingAsk()).toMatchObject({ boundPermissionId: 'perm_1' });
+  });
+
+  it('retries mirroring an unchanged ask after a failed SecureStore write', async () => {
+    const read = deferredRead();
+    _setAskBindingForTests({ read: read.read, now: () => clock });
+    recordSelectedAsk(askFor());
+    await _flushWaitingAskMirrorForTests();
+
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error('SecureStore unavailable'));
+    read.resolve('perm_1');
+    await whenAskBindingSettled();
+    await _flushWaitingAskMirrorForTests();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(getWaitingAsk()).toMatchObject({ boundPermissionId: 'perm_1' });
+
+    // A heartbeat re-selects the same bound ask with only `recordedAt` moved.
+    // The failed write left the mirror unknown, so this record must retry it.
+    clock += 1000;
+    recordSelectedAsk(askFor({ recordedAt: clock }));
+    await whenAskBindingSettled();
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(store.get('glanceable-waiting-ask') ?? 'null')).toMatchObject({
+      kiloSessionId: 'ses_1',
+      boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_1',
+    });
+  });
+
+  it('clears a stale mirror once when heartbeats keep selecting no ask', async () => {
+    store.set('glanceable-waiting-ask', 'stale');
+
+    recordSelectedAsk(null);
+    await _flushWaitingAskMirrorForTests();
+    expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.size).toBe(0);
+
+    recordSelectedAsk(null);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledTimes(1);
   });
 
   it('carries the binding across a select of the same ask, with no second read', async () => {

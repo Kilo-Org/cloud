@@ -198,6 +198,11 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
   const current = getWaitingAsk();
   const approvable = ask.status === 'permission' && ask.isCloudAgent;
   if (current !== null && askIdentity(current) === askIdentity(ask)) {
+    // A heartbeat re-selects the same ask with only `recordedAt` moved. The
+    // store keeps the in-memory record for an unchanged ask and, once the disk
+    // mirror is confirmed in sync, skips the SecureStore write; a failed mirror
+    // stays unknown and is retried here on the next heartbeat. Always calling
+    // it also marks the record as in-process and adopts its live scope context.
     recordWaitingAsk({
       ...ask,
       boundPermissionId: current.boundPermissionId,

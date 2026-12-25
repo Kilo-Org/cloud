@@ -1463,6 +1463,12 @@ describe('projectSentrySpans redaction memoization', () => {
           duration: PERF_PROFILE_MAX_DURATION_MS + 1,
           'code.filepath': 'apps/web/src/skipped.ts',
         }),
+        row({
+          trace: 'trace-1',
+          span_id: 'span-4',
+          duration: 0,
+          'code.filepath': 'apps/web/src/hash-only.ts#L42',
+        }),
       ],
     };
     const result = projectSentrySpans([payload], allowed, value => value);
@@ -1487,6 +1493,14 @@ describe('projectSentrySpans redaction memoization', () => {
               p95Ms: 1,
               service: 'kilo',
               spanId: 'span-2',
+            },
+            {
+              count: 1,
+              file: 'apps/web/src/hash-only.ts',
+              name: 'operation',
+              p95Ms: 0,
+              service: 'kilo',
+              spanId: 'span-4',
             },
           ],
         },

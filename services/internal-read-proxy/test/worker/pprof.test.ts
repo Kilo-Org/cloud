@@ -349,6 +349,28 @@ describe('pprof decoder frame caching', () => {
     ]);
   });
 
+  it('strips hash-only fragments from file paths', async () => {
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', 'symbol', 'apps/example/src/hash-only.ts#L42'],
+      functions: [fn(1n, 3, 4)],
+      locations: [location(1n, 1n, 42n)],
+      samples: [sample([1n], 1n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome.kind).toBe('ok');
+    if (outcome.kind !== 'ok') return;
+    expect(outcome.profile.frames).toEqual([
+      {
+        cumulativeValue: 1,
+        file: 'apps/example/src/hash-only.ts',
+        line: 42,
+        selfValue: 1,
+        symbol: 'symbol',
+      },
+    ]);
+  });
+
   it('fails closed with [truncated] on oversized raw strings instead of emitting unredacted prefixes', async () => {
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(5_000)}.sig`;
     const longUrl = `https://user:${'s'.repeat(5_000)}@internal.example/apps/web/src/index.ts`;

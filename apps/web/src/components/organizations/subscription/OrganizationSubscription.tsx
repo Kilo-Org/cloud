@@ -90,6 +90,7 @@ export function OrganizationSubscription({
                       userRole={currentRole}
                       seatsUsed={subscriptionData.seatsUsed}
                       totalSeats={subscriptionData.totalSeats}
+                      paidSeatItemId={subscriptionData.paidSeatItemId}
                     />
                   </LockableContainer>
                 )}
@@ -108,6 +109,7 @@ export function OrganizationSubscription({
                       subscription={subscriptionData.subscription}
                       organizationId={organizationId}
                       userRole={currentRole}
+                      paidSeatItemId={subscriptionData.paidSeatItemId}
                     />
                   </LockableContainer>
                 )}

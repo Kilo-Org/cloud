@@ -428,21 +428,31 @@ rollback_relay() {
     echo "::error::Failed to restore Caddy." >&2
   fi
   if sudo test -f "${OPT_DIR}/server.mjs.previous" && sudo test -f "${OPT_DIR}/github-app-relay.service.previous"; then
-    sudo install -m 0644 "${OPT_DIR}/server.mjs.previous" "${OPT_DIR}/server.mjs.rollback" || return 1
-    sudo mv -f "${OPT_DIR}/server.mjs.rollback" "${OPT_DIR}/server.mjs" || return 1
-    sudo install -m 0644 "${OPT_DIR}/github-app-relay.service.previous" "${SYSTEMD_DIR}/github-app-relay.service.rollback" || return 1
-    sudo mv -f "${SYSTEMD_DIR}/github-app-relay.service.rollback" "${SYSTEMD_DIR}/github-app-relay.service" || return 1
     ROLLBACK_TARGET="github-app-relay"
     ROLLBACK_KIND="github-app-relay"
+    if ! {
+      sudo install -m 0644 "${OPT_DIR}/server.mjs.previous" "${OPT_DIR}/server.mjs.rollback" &&
+      sudo mv -f "${OPT_DIR}/server.mjs.rollback" "${OPT_DIR}/server.mjs" &&
+      sudo install -m 0644 "${OPT_DIR}/github-app-relay.service.previous" "${SYSTEMD_DIR}/github-app-relay.service.rollback" &&
+      sudo mv -f "${SYSTEMD_DIR}/github-app-relay.service.rollback" "${SYSTEMD_DIR}/github-app-relay.service"
+    }; then
+      echo "::error::Failed to restore previous github-app-relay artifacts." >&2
+      return 1
+    fi
     sudo systemctl daemon-reload || true
     sudo systemctl restart github-app-relay || true
   elif sudo test -f "$LEGACY_BACKUP"; then
-    sudo systemctl disable --now github-app-relay || true
-    sudo rm -f "${SYSTEMD_DIR}/github-app-relay.service" "${OPT_DIR}/server.mjs" || true
-    sudo install -m 0644 "$LEGACY_BACKUP" "${LEGACY_UNIT}.rollback" || return 1
-    sudo mv -f "${LEGACY_UNIT}.rollback" "$LEGACY_UNIT" || return 1
     ROLLBACK_TARGET="github-relay"
     ROLLBACK_KIND="legacy"
+    sudo systemctl disable --now github-app-relay || true
+    sudo rm -f "${SYSTEMD_DIR}/github-app-relay.service" "${OPT_DIR}/server.mjs" || true
+    if ! {
+      sudo install -m 0644 "$LEGACY_BACKUP" "${LEGACY_UNIT}.rollback" &&
+      sudo mv -f "${LEGACY_UNIT}.rollback" "$LEGACY_UNIT"
+    }; then
+      echo "::error::Failed to restore legacy github-relay unit." >&2
+      return 1
+    fi
     sudo systemctl daemon-reload || true
     sudo systemctl enable --now github-relay || true
   else
@@ -527,9 +537,11 @@ rollback() {
       echo "Rollback succeeded: previous github-app-relay is healthy on \$(unit_loopback_health_url github-app-relay)." >&2
     fi
   elif [[ "\$ROLLBACK_KIND" == "legacy" ]]; then
-    echo "::error::Cutover rollback completed but legacy github-relay loopback /healthz is still unhealthy." >&2
+    echo "::error::Cutover rollback failed: legacy github-relay could not be restored or its loopback /healthz is unhealthy." >&2
   elif [[ "\$ROLLBACK_KIND" == "github-app-relay" ]]; then
-    echo "::error::Rollback completed but github-app-relay loopback /healthz is still unhealthy." >&2
+    echo "::error::Rollback failed: previous github-app-relay could not be restored or its loopback /healthz is unhealthy." >&2
+  else
+    echo "::error::No previous artifact or legacy unit found to roll back to." >&2
   fi
 }
 
@@ -673,7 +685,7 @@ fi
 if [[ -z "\$ROLLBACK_KIND" ]]; then
   echo "::error::No previous artifact or legacy unit found to roll back to." >&2
 else
-  echo "::error::External-check rollback did not restore loopback /healthz." >&2
+  echo "::error::External-check rollback failed to restore a healthy loopback /healthz." >&2
 fi
 cleanup_rollback
 exit 1

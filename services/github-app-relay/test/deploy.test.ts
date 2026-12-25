@@ -139,6 +139,8 @@ fi
 set -euo pipefail
 if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
+elif [[ -f "$VM_STATE_DIR/fail-rollback-restore" && "$1" == "install" && "$*" == *"server.mjs.rollback"* ]]; then
+  exit 1
 else
   exec "$@"
 fi
@@ -500,6 +502,15 @@ describe('github-app-relay deploy resilience', () => {
     assert.match(result.stderr, /External-check rollback restored healthy loopback/);
     const curlLog = readFileSync(join(fixture.stateDir, 'curl.log'), 'utf8');
     assert.match(curlLog, /http:\/\/127\.0\.0\.1:9123\/healthz/);
+  });
+
+  it('reports a failed rollback restore separately from a missing backup', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'fail-rollback-restore'), '1');
+    const result = runDeploy(fixture, { FAKE_EXTERNAL_HEALTH: 'down' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Failed to restore previous github-app-relay artifacts/);
+    assert.doesNotMatch(result.stderr, /No previous artifact or legacy unit found to roll back to/);
   });
 
   it('uses restored unit defaults instead of deploy overrides during rollback health checks', () => {

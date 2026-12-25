@@ -10,6 +10,7 @@ import {
   type Policy,
 } from '../../src/policy/schema';
 import ciInfraBouncerApply from '../../policy/ci-infra-bouncer-apply.yaml';
+import ciInfraBouncerDrift from '../../policy/ci-infra-bouncer-drift.yaml';
 import ciInfraCloudApply from '../../policy/ci-infra-cloud-apply.yaml';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 
@@ -21,6 +22,29 @@ const PRODUCTION = 'production';
 const SOURCES: Record<string, string> = {
   'ci-infra-cloud-apply': ciInfraCloudApply,
   'ci-infra-bouncer-apply': ciInfraBouncerApply,
+  'ci-infra-bouncer-drift': ciInfraBouncerDrift,
+};
+
+/** The manual and the daily bouncer plan read the same roots, so both grants are equal. */
+const BOUNCER_READ_GRANT = {
+  groups: [
+    'Access: Apps and Policies Read',
+    'Access: Identity Providers Read',
+    'Zone Read',
+    'DNS Read',
+    'Zone Settings Read',
+    'Zone WAF Read',
+    'Dynamic URL Redirects Read',
+  ],
+  zones: [
+    '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
+    '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai
+    '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
+    '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
+    'c37507f74abf24160449831e998a03cc', // kilousercontent.com
+    '9015982a6cbafaed20fc9ed84b5fdaca', // kilo-sts.dev
+    '8db00ed640f6e40ff82a16a44fe664e6', // pinchbench.com
+  ],
 };
 
 /** The exact Cloudflare read grant of each plan: an added group or zone must change this table. */
@@ -46,26 +70,8 @@ const READ_GRANTS: Record<
       'c37507f74abf24160449831e998a03cc', // kilousercontent.com
     ],
   },
-  'ci-infra-bouncer-apply': {
-    groups: [
-      'Access: Apps and Policies Read',
-      'Access: Identity Providers Read',
-      'Zone Read',
-      'DNS Read',
-      'Zone Settings Read',
-      'Zone WAF Read',
-      'Dynamic URL Redirects Read',
-    ],
-    zones: [
-      '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
-      '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai
-      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
-      '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
-      'c37507f74abf24160449831e998a03cc', // kilousercontent.com
-      '9015982a6cbafaed20fc9ed84b5fdaca', // kilo-sts.dev
-      '8db00ed640f6e40ff82a16a44fe664e6', // pinchbench.com
-    ],
-  },
+  'ci-infra-bouncer-apply': BOUNCER_READ_GRANT,
+  'ci-infra-bouncer-drift': BOUNCER_READ_GRANT,
 };
 
 function claims(
@@ -81,11 +87,13 @@ function claims(
   } = {}
 ): Record<string, string> {
   const ref = overrides.ref ?? MAIN;
-  const environment = overrides.environment ?? PRODUCTION;
+  const environment = overrides.environment ?? workload.environment;
   const repositoryName = workload.repository.slice(workload.repository.indexOf('/') + 1);
-  const workflow = overrides.workflow ?? 'infra-apply.yml';
   const jobWorkflowRef =
-    overrides.jobWorkflowRef ?? `${workload.repository}/.github/workflows/${workflow}@${ref}`;
+    overrides.jobWorkflowRef ??
+    (overrides.workflow === undefined
+      ? workload.workflowRef.replace(/@.*$/, `@${ref}`)
+      : `${workload.repository}/.github/workflows/${overrides.workflow}@${ref}`);
   const workflowRef = overrides.workflowRef ?? jobWorkflowRef;
   const subject = `repo:Kilo-Org@${workload.repositoryOwnerId}/${repositoryName}@${workload.repositoryId}`;
   return {
@@ -124,7 +132,7 @@ async function fixture(): Promise<{
 
 describe('shipped infra plan policies', () => {
   it.each(INFRA_PLAN_POLICIES)(
-    '$workload is pinned to its repository, workflow and protected main environment',
+    '$workload is pinned to its repository, workflow, GitHub environment and protected main',
     workload => {
       const policy = policyIndex.get(PRODUCTION, workload.workload);
       expect(policy).not.toBeNull();
@@ -136,7 +144,7 @@ describe('shipped infra plan policies', () => {
         repository: workload.repository,
         repositoryId: workload.repositoryId,
         repositoryOwnerId: workload.repositoryOwnerId,
-        environment: PRODUCTION,
+        environment: workload.environment,
         refs: [MAIN],
         jobWorkflowRefs: [workload.workflowRef],
         events: workload.events,
@@ -144,6 +152,7 @@ describe('shipped infra plan policies', () => {
         requireRefProtected: true,
       });
       expect(policy.secrets).toEqual(workload.secrets);
+      expect(policy.localOnlySecrets ?? []).toEqual(workload.localOnlySecrets);
       expect(policyIndex.get('development', workload.workload)).toBeNull();
     }
   );
@@ -151,9 +160,11 @@ describe('shipped infra plan policies', () => {
   it.each(INFRA_PLAN_POLICIES)('$workload loader refuses an unlisted secret', workload => {
     const source = SOURCES[workload.workload];
     if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
+    const localOnly: readonly string[] = workload.localOnlySecrets;
+    const shared = workload.secrets.filter(name => !localOnly.includes(name));
     for (const [field, names] of [
-      ['secrets', ['EXTRA_SECRET']],
-      ['localOnlySecrets', [...workload.secrets, 'EXTRA_SECRET']],
+      ['secrets', [...shared, 'EXTRA_SECRET']],
+      ['localOnlySecrets', [...workload.localOnlySecrets, 'EXTRA_SECRET']],
     ] as const) {
       const extra = `${withoutList(source, field)}${field}: [${names.join(', ')}]\n`;
       expect(() => loadPolicies({ [`${workload.workload}.yaml`]: extra }), field).toThrow(
@@ -162,15 +173,19 @@ describe('shipped infra plan policies', () => {
     }
   });
 
-  it('refuses a bouncer key that could fall back to /shared', () => {
-    const source = SOURCES['ci-infra-bouncer-apply'];
-    if (source === undefined) throw new Error('missing bouncer source');
-    const shared = source.replace(/^localOnlySecrets:$/m, 'secrets:');
-    expect(shared).not.toBe(source);
-    expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': shared })).toThrow(
-      /infra plan policy must match/
-    );
-  });
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+    '%s refuses a bouncer key that could fall back to /shared',
+    workload => {
+      const source = SOURCES[workload];
+      if (source === undefined) throw new Error('missing bouncer source');
+      const names = policyIndex.get(PRODUCTION, workload)?.secrets ?? [];
+      const shared = `${withoutList(withoutList(source, 'secrets'), 'localOnlySecrets')}secrets: [${names.join(', ')}]\n`;
+      expect(names).toContain('BOUNCER_INFRA_AXIOM_TOKEN');
+      expect(() => loadPolicies({ [`${workload}.yaml`]: shared })).toThrow(
+        /infra plan policy must match/
+      );
+    }
+  );
 
   it.each(INFRA_PLAN_POLICIES)('$workload grants exactly its read groups and zones', plan => {
     const policy = policyIndex.get(PRODUCTION, plan.workload);
@@ -296,7 +311,7 @@ describe('shipped infra plan policies', () => {
       'refs/pull/1/merge',
     ]) {
       for (const jobWorkflowRef of [
-        `${workload.repository}/.github/workflows/infra-apply.yml@${ref}`,
+        workload.workflowRef.replace(MAIN, ref),
         workload.workflowRef,
       ]) {
         expect(
@@ -351,9 +366,12 @@ describe('shipped infra plan policies', () => {
     '$workload refuses another environment or unprotected ref',
     async workload => {
       const { verify } = await fixture();
-      expect(await verify(claims(workload, { environment: 'staging' }))).toMatchObject({
-        status: 'denied',
-      });
+      const other = workload.environment === PRODUCTION ? 'infra-drift' : PRODUCTION;
+      for (const environment of ['staging', other]) {
+        expect(await verify(claims(workload, { environment })), environment).toMatchObject({
+          status: 'denied',
+        });
+      }
       expect(await verify(claims(workload, { environment: '' }))).toMatchObject({
         status: 'denied',
       });

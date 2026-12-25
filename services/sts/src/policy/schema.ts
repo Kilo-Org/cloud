@@ -582,11 +582,11 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
 /**
- * The two pinned OpenTofu infra plan policies. Their OIDC identity is the same
- * `infra-apply.yml` workflow in the protected `production` environment on main, accepting only
- * each policy's pinned events and running directly; a branch, pull request, another workflow
- * file, another environment, an unlisted event, an unlisted secret, or extra scopes/grant entries
- * is refused.
+ * The pinned OpenTofu infra plan policies. Each binds one workflow file in one GitHub environment
+ * on main, accepting only its pinned events and running directly; a branch, pull request, another
+ * workflow file, another environment, an unlisted event, an unlisted secret, or extra scopes/grant
+ * entries is refused. `localOnlySecrets` are the entries of `secrets` that never come from
+ * `/shared`.
  */
 export const INFRA_PLAN_POLICIES = [
   {
@@ -595,8 +595,10 @@ export const INFRA_PLAN_POLICIES = [
     repositoryId: '1145038391',
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
+    environment: 'production',
     events: ['schedule', 'workflow_dispatch'],
     secrets: [],
+    localOnlySecrets: [],
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
@@ -607,8 +609,37 @@ export const INFRA_PLAN_POLICIES = [
     repositoryId: '1395255492',
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
+    environment: 'production',
     events: ['workflow_dispatch'],
     secrets: [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ],
+    localOnlySecrets: [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ],
+    ttlSeconds: 900,
+    maxActive: 1,
+    maxPerHour: 6,
+  },
+  {
+    workload: 'ci-infra-bouncer-drift',
+    repository: 'Kilo-Org/bouncer',
+    repositoryId: '1395255492',
+    repositoryOwnerId: '201822503',
+    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
+    environment: 'infra-drift',
+    events: ['schedule'],
+    secrets: [
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ],
+    localOnlySecrets: [
       'BOUNCER_INFRA_AXIOM_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
@@ -640,7 +671,7 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     identity.repository === pin.repository &&
     identity.repositoryId === pin.repositoryId &&
     identity.repositoryOwnerId === pin.repositoryOwnerId &&
-    identity.environment === 'production' &&
+    identity.environment === pin.environment &&
     sameList(identity.refs, [GITHUB_PRODUCTION_REF]) &&
     sameList(identity.jobWorkflowRefs, [pin.workflowRef]) &&
     sameList(identity.events, pin.events) &&
@@ -663,7 +694,7 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     grant.maxActive === pin.maxActive &&
     grant.maxPerHour === pin.maxPerHour &&
     sameList(policy.secrets, pin.secrets) &&
-    sameList(policy.localOnlySecrets ?? [], pin.secrets) &&
+    sameList(policy.localOnlySecrets ?? [], pin.localOnlySecrets) &&
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
@@ -2594,7 +2625,7 @@ function appliedPolicyProblems(
     !(policy.identity.kind === 'github-oidc' && isPinnedInfraPlanPolicy(policy, policy.identity))
   ) {
     problems.push(
-      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, pinned events and secrets, read-only permission groups, and no extra grants`
+      `workload ${policy.workload}: an infra plan policy must match its pinned repository, GitHub environment, main-only refs, direct protected workflow, pinned events and secrets, read-only permission groups, and no extra grants`
     );
   }
   if (policy.identity.kind === 'github-oidc') {

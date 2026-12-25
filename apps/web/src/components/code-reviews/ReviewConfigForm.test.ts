@@ -32,6 +32,13 @@ const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve({ data: undefined }));
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
+const mockModelOptionsState: {
+  modelOptions: Array<{ id: string; name: string; variants: string[] }>;
+  isLoadingModels: boolean;
+} = {
+  modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
+  isLoadingModels: false,
+};
 
 const organizationConfig = {
   isEnabled: false,
@@ -184,8 +191,8 @@ jest.mock('@/hooks/useRefreshRepositories', () => ({
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
   useOrganizationModels: () => ({
-    modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
-    isLoadingModels: false,
+    modelOptions: mockModelOptionsState.modelOptions,
+    isLoadingModels: mockModelOptionsState.isLoadingModels,
   }),
 }));
 
@@ -370,6 +377,10 @@ describe('ReviewConfigForm', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockModelOptionsState.modelOptions = [
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] },
+    ];
+    mockModelOptionsState.isLoadingModels = false;
     queryStates.config = { data: organizationConfig, isLoading: false, error: null };
     queryStates.repos = { data: repositories, isLoading: false, error: null };
     queryStates.compute = { data: computeOptions, isLoading: false, error: null };
@@ -1492,6 +1503,130 @@ describe('ReviewConfigForm', () => {
     await flush();
 
     expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables a normalized GitLab config without patching a clean form', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        repositorySelectionMode: 'all',
+        selectedRepositoryIds: [1, 'legacy-2'],
+        repositoryModelOverrides: [
+          {
+            repositoryId: 'legacy-3',
+            repoFullName: 'acme/legacy',
+            modelSlug: 'x',
+            thinkingEffort: null,
+          },
+          {
+            repositoryId: 1,
+            repoFullName: 'acme/repo',
+            modelSlug: 'anthropic/claude-sonnet-4',
+            thinkingEffort: null,
+          },
+        ],
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 'legacy-4', repoFullName: 'acme/legacy', branches: ['main'] },
+          { repositoryId: 1, repoFullName: 'acme/repo', branches: ['develop'] },
+        ],
+        customInstructions: '  keep me  ',
+        disableReviewMd: true,
+        reviewGuidelineSourceRepositories: ['acme/repo'],
+        skipBotPullRequests: false,
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+    mockToggle.mockResolvedValueOnce({ isEnabled: true, skippedRepositories: [] });
+
+    await renderForm({ platform: 'gitlab', integrationConnected: true });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockToggle).toHaveBeenCalledTimes(1);
+    expect(mockToggle).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-1', isEnabled: true })
+    );
+  });
+
+  it('keeps a valid saved thinking effort when the saved model differs from the initial selection', async () => {
+    mockModelOptionsState.modelOptions = [
+      { id: '~deepseek/deepseek-flash-latest', name: 'DeepSeek', variants: ['high'] },
+      {
+        id: 'anthropic/claude-sonnet-4',
+        name: 'Claude Sonnet 4',
+        variants: ['low', 'medium', 'high'],
+      },
+    ];
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        modelSlug: 'anthropic/claude-sonnet-4',
+        thinkingEffort: 'medium',
+      },
+      isLoading: false,
+      error: null,
+    };
+    mockToggle.mockResolvedValueOnce({ isEnabled: true, skippedRepositories: [] });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears an unsupported saved thinking effort without marking the form dirty', async () => {
+    mockModelOptionsState.modelOptions = [
+      { id: '~deepseek/deepseek-flash-latest', name: 'DeepSeek', variants: ['low'] },
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: ['low', 'high'] },
+    ];
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        modelSlug: 'anthropic/claude-sonnet-4',
+        thinkingEffort: 'medium',
+      },
+      isLoading: false,
+      error: null,
+    };
+    mockToggle.mockResolvedValueOnce({ isEnabled: true, skippedRepositories: [] });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).not.toHaveBeenCalled();
     expect(mockToggle).toHaveBeenCalledTimes(1);
   });
 

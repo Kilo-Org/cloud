@@ -489,6 +489,13 @@ export function ReviewConfigForm({
     [modelOptions, selectedModel]
   );
 
+  // Variants for the saved config's model, independent of the draft selection so
+  // hydration normalizes thinking effort against the model it was saved for.
+  const savedModelVariants = useMemo(
+    () => modelOptions.find(model => model.id === configData?.modelSlug)?.variants ?? [],
+    [configData?.modelSlug, modelOptions]
+  );
+
   // Stored GitLab configs may carry legacy canonical decimal-string project IDs in
   // manually_added_repositories. Normalize them to numbers so the picker, coverage,
   // and saved payload agree with the server admission rule.
@@ -646,30 +653,32 @@ export function ReviewConfigForm({
     }
   };
 
+  type ReviewConfigFormState = {
+    reviewStyle: string;
+    focusAreas: readonly string[];
+    customInstructions: string;
+    showCustomInstructions: boolean;
+    selectedModel: string;
+    thinkingEffort: string | null;
+    gateThreshold: string;
+    repositorySelectionMode: 'all' | 'selected';
+    selectedRepositoryIds: readonly number[];
+    repositoryModelOverrides: ReadonlyMap<number, RepositoryModelOverrideValue>;
+    excludedBaseBranches: readonly string[];
+    repositoryExcludedBaseBranches: readonly NumericBranchExclusionEntry[];
+    councilAggregation: CouncilAggregationStrategy;
+    councilSelections: Record<string, CouncilSpecialistSelection>;
+    councilRequiredLabelsInput: string;
+    councilEnabledRepositoryIds: ReadonlySet<number>;
+    useReviewMd: boolean;
+    guidelineSourcesInput: string;
+    skipBotPullRequests: boolean;
+    autoResolveFixedThreads: boolean;
+    sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
+  };
+
   const serializeComparableConfig = useCallback(
-    (state: {
-      reviewStyle: string;
-      focusAreas: readonly string[];
-      customInstructions: string;
-      showCustomInstructions: boolean;
-      selectedModel: string;
-      thinkingEffort: string | null;
-      gateThreshold: string;
-      repositorySelectionMode: 'all' | 'selected';
-      selectedRepositoryIds: readonly number[];
-      repositoryModelOverrides: ReadonlyMap<number, RepositoryModelOverrideValue>;
-      excludedBaseBranches: readonly string[];
-      repositoryExcludedBaseBranches: readonly NumericBranchExclusionEntry[];
-      councilAggregation: CouncilAggregationStrategy;
-      councilSelections: Record<string, CouncilSpecialistSelection>;
-      councilRequiredLabelsInput: string;
-      councilEnabledRepositoryIds: ReadonlySet<number>;
-      useReviewMd: boolean;
-      guidelineSourcesInput: string;
-      skipBotPullRequests: boolean;
-      autoResolveFixedThreads: boolean;
-      sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
-    }) =>
+    (state: ReviewConfigFormState) =>
       JSON.stringify({
         reviewStyle: state.reviewStyle,
         focusAreas: [...state.focusAreas].sort(),
@@ -677,9 +686,7 @@ export function ReviewConfigForm({
         selectedModel: state.selectedModel,
         thinkingEffort: state.thinkingEffort,
         gateThreshold: state.gateThreshold,
-        repositorySelectionMode: capabilities.selectionModePicker
-          ? state.repositorySelectionMode
-          : 'selected',
+        repositorySelectionMode: state.repositorySelectionMode,
         selectedRepositoryIds: [...new Set(state.selectedRepositoryIds)].sort((a, b) => a - b),
         repositoryModelOverrides: Array.from(state.repositoryModelOverrides.entries())
           .sort(([a], [b]) => a - b)
@@ -709,11 +716,11 @@ export function ReviewConfigForm({
     [capabilities, isGitLab, organizationId, platform]
   );
 
-  const savedConfigSnapshot = useMemo(() => {
+  const normalizedConfig = useMemo<ReviewConfigFormState | null>(() => {
     if (!configData) return null;
     const savedThinkingEffort = configData.thinkingEffort ?? null;
     const normalizedThinkingEffort =
-      !isLoadingModels && savedThinkingEffort && !availableVariants.includes(savedThinkingEffort)
+      !isLoadingModels && savedThinkingEffort && !savedModelVariants.includes(savedThinkingEffort)
         ? null
         : savedThinkingEffort;
     const loadedCouncil = configData.council ?? null;
@@ -727,7 +734,7 @@ export function ReviewConfigForm({
         });
       }
     }
-    return serializeComparableConfig({
+    return {
       reviewStyle: configData.reviewStyle,
       focusAreas: configData.focusAreas,
       customInstructions: configData.customInstructions || '',
@@ -770,16 +777,23 @@ export function ReviewConfigForm({
       skipBotPullRequests: configData.skipBotPullRequests ?? true,
       autoResolveFixedThreads: configData.autoResolveFixedThreads ?? false,
       sandboxAllocation: configData.sandboxAllocation ?? null,
-    });
+    };
   }, [
-    availableVariants,
     capabilities,
     configData,
     isLoadingModels,
     savedCoverageSelectedRepositoryIds,
-    serializeComparableConfig,
+    savedModelVariants,
     showCustomInstructions,
   ]);
+
+  const normalizedConfigRef = useRef<ReviewConfigFormState | null>(null);
+  normalizedConfigRef.current = normalizedConfig;
+
+  const savedConfigSnapshot = useMemo(
+    () => (normalizedConfig ? serializeComparableConfig(normalizedConfig) : null),
+    [normalizedConfig, serializeComparableConfig]
+  );
 
   const currentConfigSnapshot = useMemo(
     () =>
@@ -872,65 +886,30 @@ export function ReviewConfigForm({
     }
     savedDraftSnapshotBeforeToggleRef.current = null;
     toggleFlowRefetchPendingRef.current = false;
-    setReviewStyle(configData.reviewStyle);
-    setFocusAreas(configData.focusAreas);
-    setCustomInstructions(configData.customInstructions || '');
-    if (configData.customInstructions?.trim()) {
-      setShowCustomInstructions(true);
-    }
-    setSelectedModel(configData.modelSlug);
-    setThinkingEffort(configData.thinkingEffort ?? null);
-    setGateThreshold(configData.gateThreshold ?? 'off');
-    // For GitLab, default to 'selected' mode since 'all' is not supported
-    const repoMode = configData.repositorySelectionMode || 'all';
-    setRepositorySelectionMode(capabilities.selectionModePicker ? repoMode : 'selected');
-    setSelectedRepositoryIds(savedCoverageSelectedRepositoryIds);
-    const overridesMap = new Map<number, RepositoryModelOverrideValue>();
-    for (const override of configData.repositoryModelOverrides ?? []) {
-      if (typeof override.repositoryId === 'number') {
-        overridesMap.set(override.repositoryId, {
-          repoFullName: override.repoFullName,
-          modelSlug: override.modelSlug,
-          thinkingEffort: override.thinkingEffort ?? null,
-        });
-      }
-    }
-    setRepositoryModelOverrides(overridesMap);
+    const normalized = normalizedConfigRef.current;
+    if (!normalized) return;
+    setReviewStyle(normalized.reviewStyle as ReviewStyle);
+    setFocusAreas([...normalized.focusAreas]);
+    setCustomInstructions(normalized.customInstructions);
+    setShowCustomInstructions(normalized.showCustomInstructions);
+    setSelectedModel(normalized.selectedModel);
+    setThinkingEffort(normalized.thinkingEffort);
+    setGateThreshold(normalized.gateThreshold as GateThreshold);
+    setRepositorySelectionMode(normalized.repositorySelectionMode);
+    setSelectedRepositoryIds([...normalized.selectedRepositoryIds]);
+    setRepositoryModelOverrides(new Map(normalized.repositoryModelOverrides));
     setDraftRepositories(new Map());
-    setExcludedBaseBranches(configData.excludedBaseBranches ?? []);
-    setRepositoryExcludedBaseBranches(
-      (configData.repositoryExcludedBaseBranches ?? []).flatMap(entry =>
-        typeof entry.repositoryId === 'number'
-          ? [
-              {
-                repositoryId: entry.repositoryId,
-                repoFullName: entry.repoFullName,
-                branches: entry.branches,
-              },
-            ]
-          : []
-      )
-    );
-    const loadedCouncil = configData.council ?? null;
-    setCouncilAggregation(
-      loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY
-    );
-    setCouncilSelections(
-      loadedCouncil ? councilSelectionsFromConfig(loadedCouncil) : defaultCouncilSelections()
-    );
-    setCouncilRequiredLabelsInput((loadedCouncil?.required_labels ?? []).join(', '));
-    setCouncilEnabledRepositoryIds(
-      new Set(
-        (configData.councilEnabledRepositoryIds ?? []).filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        )
-      )
-    );
-    setUseReviewMd(!(configData.disableReviewMd ?? false));
-    setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
-    setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
-    setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
-    setSandboxAllocation(configData.sandboxAllocation ?? null);
+    setExcludedBaseBranches([...normalized.excludedBaseBranches]);
+    setRepositoryExcludedBaseBranches([...normalized.repositoryExcludedBaseBranches]);
+    setCouncilAggregation(normalized.councilAggregation);
+    setCouncilSelections({ ...normalized.councilSelections });
+    setCouncilRequiredLabelsInput(normalized.councilRequiredLabelsInput);
+    setCouncilEnabledRepositoryIds(new Set(normalized.councilEnabledRepositoryIds));
+    setUseReviewMd(normalized.useReviewMd);
+    setGuidelineSourcesInput(normalized.guidelineSourcesInput);
+    setSkipBotPullRequests(normalized.skipBotPullRequests);
+    setAutoResolveFixedThreads(normalized.autoResolveFixedThreads);
+    setSandboxAllocation(normalized.sandboxAllocation);
   }, [capabilities, configData, hydrationContextKey, savedCoverageSelectedRepositoryIds]);
 
   useEffect(() => {

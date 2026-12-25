@@ -41,6 +41,8 @@ import {
 } from '@/lib/admin-secrets/request-actors';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
+  allSecretCreationAttestationsConfirmed,
+  emptySecretCreationAttestation,
   SecretCreationAdvisory,
   SecretCreationAttestations,
   SecretKeyHints,
@@ -847,11 +849,7 @@ function ProdTab({
   const [blindValue, setBlindValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
-  const [attestation, setAttestation] = useState<[boolean, boolean, boolean]>([
-    false,
-    false,
-    false,
-  ]);
+  const [attestation, setAttestation] = useState(emptySecretCreationAttestation);
 
   // The draft belongs to one request: selecting a different request starts empty.
   useEffect(() => {
@@ -912,7 +910,7 @@ function ProdTab({
           draftTargetRef.current.folder === variables.folder &&
           draftTargetRef.current.key === variables.key
         ) {
-          setAttestation([false, false, false]);
+          setAttestation(emptySecretCreationAttestation());
         }
       },
       onError: (error, variables) => {
@@ -925,7 +923,7 @@ function ProdTab({
   // typing a folder or key must not wipe them. Reset only on operation change
   // (and unconditionally on a successful submit, above).
   useEffect(() => {
-    if (operation !== 'create') setAttestation([false, false, false]);
+    if (operation !== 'create') setAttestation(emptySecretCreationAttestation());
   }, [operation]);
   const [debouncedTarget, setDebouncedTarget] = useState<{
     folder: string;
@@ -1033,7 +1031,7 @@ function ProdTab({
       setKeepExactWhitespace(false);
       setAckDuplicate(false);
       setSelectedRequestId(null);
-      setAttestation([false, false, false]);
+      setAttestation(emptySecretCreationAttestation());
       resetExecuteWrite();
       resetExecuteDelete();
     };
@@ -1143,7 +1141,8 @@ function ProdTab({
               key === '' ||
               ticketRef === '' ||
               (operation === 'create' &&
-                (isPublicBrowserKey(key) || (isNonSuperadmin && !attestation.every(Boolean))))
+                (isPublicBrowserKey(key) ||
+                  (isNonSuperadmin && !allSecretCreationAttestationsConfirmed(attestation))))
             }
           >
             Submit for super-admin approval
@@ -1154,13 +1153,11 @@ function ProdTab({
           <SecretCreationAttestations
             attestation={attestation}
             onAttestationChange={(index, checked) =>
-              setAttestation(previous => {
-                const next: [boolean, boolean, boolean] = [previous[0], previous[1], previous[2]];
-                if (index === 0) next[0] = checked;
-                else if (index === 1) next[1] = checked;
-                else if (index === 2) next[2] = checked;
-                return next;
-              })
+              setAttestation(previous =>
+                previous.map((confirmed, currentIndex) =>
+                  currentIndex === index ? checked : confirmed
+                )
+              )
             }
           />
         ) : null}

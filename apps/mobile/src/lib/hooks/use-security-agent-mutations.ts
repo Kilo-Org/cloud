@@ -151,21 +151,26 @@ export function useSaveSecurityAgentConfig(
       }
     },
     onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: configQueryKey });
       if (isPersonalSecurityScope(scope)) {
-        await queryClient.invalidateQueries({
-          queryKey: trpc.securityAgent.getDashboardStats.queryKey(),
-        });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: configQueryKey }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.securityAgent.getDashboardStats.queryKey(),
+          }),
+        ]);
         scheduleCacheMaintenance(() => {
           void reconcileFirstPage(queryClient, trpc.securityAgent.listFindings.queryKey());
         });
         return;
       }
-      await queryClient.invalidateQueries({
-        queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey({
-          organizationId: scope,
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: configQueryKey }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey({
+            organizationId: scope,
+          }),
         }),
-      });
+      ]);
       scheduleCacheMaintenance(() => {
         void reconcileFirstPage(
           queryClient,

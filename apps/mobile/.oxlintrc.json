@@ -30,6 +30,10 @@
     {
       "name": "validated-route-params",
       "specifier": "../../tools/oxlint/validated-route-params/index.ts"
+    },
+    {
+      "name": "no-date-parse",
+      "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     }
   ],
   "options": {
@@ -368,6 +372,7 @@
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
     "validated-route-params/require-parsed-param": "error",
+    "no-date-parse/no-date-parse": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -526,6 +531,7 @@
         "anti-slop/no-reflect-get": "off",
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
+        "no-date-parse/no-date-parse": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",

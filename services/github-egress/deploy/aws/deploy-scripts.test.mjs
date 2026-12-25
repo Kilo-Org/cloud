@@ -1116,6 +1116,7 @@ if (args[0] === 'cloudformation' && args[1] === 'describe-stack-events') {
   const now = new Date(Date.now() + 1000).toISOString().replace('Z', '000+00:00');
   console.log(JSON.stringify({ StackEvents: [
     { Timestamp: now, LogicalResourceId: 'github-egress', ResourceStatus: 'UPDATE_ROLLBACK_COMPLETE' },
+    { Timestamp: now, LogicalResourceId: 'github-egress', ResourceStatus: 'UPDATE_ROLLBACK_IN_PROGRESS', ResourceStatusReason: 'stack reason' },
     { Timestamp: now, LogicalResourceId: 'LaunchTemplate', ResourceStatus: 'UPDATE_FAILED', ResourceStatusReason: 'example reason' },
     { Timestamp: '2020-01-01T00:00:00.000000+00:00', LogicalResourceId: 'EgressGroupA', ResourceStatus: 'UPDATE_FAILED', ResourceStatusReason: 'old reason' },
   ] }));
@@ -1134,6 +1135,7 @@ if (args[0] === 'cloudformation' && args[1] === 'describe-stack-events') {
     });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /LaunchTemplate UPDATE_FAILED: example reason/);
+    assert.match(result.stderr, /github-egress UPDATE_ROLLBACK_IN_PROGRESS: stack reason/);
     assert.doesNotMatch(result.stderr, /old reason|UPDATE_ROLLBACK_COMPLETE/);
     assert.match(result.stderr, /stack update of github-egress failed/);
   } finally {

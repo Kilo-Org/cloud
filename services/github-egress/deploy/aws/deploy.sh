@@ -470,7 +470,7 @@ wait_for_stack_update() {
     return 0
   fi
   since="$(jq -nr --argjson ms "$DEPLOY_START_MS" '$ms / 1000 | floor | todate | rtrimstr("Z")')"
-  log "stack update failed; failed resources since ${since}Z:"
+  log "stack update failed; failure and rollback events since ${since}Z:"
   aws cloudformation describe-stack-events \
     --region "$AWS_REGION" \
     --stack-name "$STACK_NAME" \
@@ -478,7 +478,7 @@ wait_for_stack_update() {
     --output json \
     | jq -r --arg since "$since" '
         .StackEvents[]
-        | select(.Timestamp >= $since and (.ResourceStatus | endswith("_FAILED")))
+        | select(.Timestamp >= $since and (.ResourceStatus | test("_FAILED$|ROLLBACK_IN_PROGRESS$")))
         | "\(.LogicalResourceId) \(.ResourceStatus): \(.ResourceStatusReason // "no reason given")"
       ' >&2 \
     || log "could not read the stack events"

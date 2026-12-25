@@ -1,6 +1,6 @@
 import { MODERATION_APPEAL_STATUS } from '@kilocode/app-shared/moderation';
 import { FlashList } from '@shopify/flash-list';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { onlineManager, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -44,6 +44,13 @@ const PAGE_SIZE = 30;
 
 /** Retained pages; the bound refuses the next page rather than dropping the newest. */
 const MAX_PAGES = 10;
+
+/**
+ * A reconnect retry of a cold open asks for page one only. The option is only
+ * typed on `queryClient.infiniteQuery`, so it joins the fetch options by spread
+ * rather than as a written property.
+ */
+const FIRST_PAGE_ONLY = { pages: 1 };
 
 /**
  * The row's parts are described in one line, so a list of reports reads as a
@@ -103,6 +110,10 @@ export function ReportReceiptsScreen() {
               : undefined,
           // A paused first load leaves the skeleton on screen with no retry.
           ...SETTLE_WHILE_OFFLINE,
+          // Reconnect is owned by the online-manager subscription below, which
+          // reconciles page one instead of letting React Query re-request every
+          // retained page serially.
+          refetchOnReconnect: false,
         }
       ),
       MAX_PAGES
@@ -114,7 +125,38 @@ export function ReportReceiptsScreen() {
   // refresh never blanks the list into its empty or full-screen error state; a
   // cold open has nothing cached, so its own page-one fetch is left alone.
   useEffect(() => {
-    void reconcileFirstPage(queryClient, trpc.moderation.listReportReceipts.pathFilter().queryKey);
+    const path = trpc.moderation.listReportReceipts.pathFilter().queryKey;
+    const key = trpc.moderation.listReportReceipts.infiniteQueryKey({ limit: PAGE_SIZE });
+    void reconcileFirstPage(queryClient, path);
+    return onlineManager.subscribe(online => {
+      if (!online) {
+        return;
+      }
+      const entry = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+      if (entry === undefined) {
+        return;
+      }
+      if (entry.state.data !== undefined) {
+        // A reconnect over retained pages is the same refresh as a reopen: page
+        // one replaces the pages only when it arrives, so the rows stay put.
+        void reconcileFirstPage(queryClient, path);
+        return;
+      }
+      if (entry.state.status !== 'error') {
+        // A first load still in flight is left to finish; retrying here would
+        // cancel or duplicate the request the screen is already waiting on.
+        return;
+      }
+      const retryFirstPage = async () => {
+        try {
+          await entry.fetch({ ...entry.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
+        } catch {
+          // A failed reconnect keeps the failure surface as it was; the next
+          // reconnect or Retry asks again.
+        }
+      };
+      void retryFirstPage();
+    });
   }, [queryClient, trpc]);
 
   const items = useMemo(

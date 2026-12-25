@@ -107,6 +107,25 @@ type PromoCapCacheEntry = { cap: number; expiresAt: number };
  */
 const promoCapExhaustedCache = new Map<string, PromoCapCacheEntry>();
 
+export async function hasUserRedeemedPromoCategory(
+  userId: string,
+  promoCreditCategory: string,
+  dbOrTx: DbOrTx = db
+): Promise<boolean> {
+  const rows = await dbOrTx
+    .select({ id: credit_transactions.id })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.kilo_user_id, userId),
+        eq(credit_transactions.credit_category, promoCreditCategory)
+      )
+    )
+    .limit(1);
+
+  return rows.length > 0;
+}
+
 export function invalidatePromoCapCache(promoCreditCategory?: string): void {
   if (promoCreditCategory === undefined) {
     promoCapExhaustedCache.clear();

@@ -1,11 +1,7 @@
 import type { User } from '@kilocode/db/schema';
 import { isFeatureFlagEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
-import { has_used1usd_andHoldOrPayment } from '@kilocode/web-shared/lib/promoCustomerRequirement';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { credit_transactions } from '@kilocode/db/schema';
-import { eq, and } from 'drizzle-orm';
-
-const SURVEY_PROMOTIONAL_KEY = 'in-app-5usd';
+import { inAppSurveyCreditPromo } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { hasUserRedeemedPromoCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 
 type SurveyCreditsProps = {
   hasPaid: boolean;
@@ -18,25 +14,15 @@ type SurveyCreditsProps = {
 export const SurveyCredits = async (props: SurveyCreditsProps) => {
   const { user } = props;
 
-  if (!has_used1usd_andHoldOrPayment(props).success) return null;
+  if (!inAppSurveyCreditPromo.customer_requirement(props).success) return null;
 
-  const [isFlagEnabled, existingSurveyCredit] = await Promise.all([
+  const [isFlagEnabled, hasRedeemedSurveyCredit] = await Promise.all([
     isFeatureFlagEnabled('show-feedback-form', user.id),
-    // Check if user has already completed the survey by checking credit_transactions
-    db
-      .select({ id: credit_transactions.id })
-      .from(credit_transactions)
-      .where(
-        and(
-          eq(credit_transactions.kilo_user_id, user.id),
-          eq(credit_transactions.credit_category, SURVEY_PROMOTIONAL_KEY)
-        )
-      )
-      .limit(1),
+    hasUserRedeemedPromoCategory(user.id, inAppSurveyCreditPromo.credit_category),
   ]);
 
   if (!isFlagEnabled) return null;
-  if (existingSurveyCredit.length > 0) return null; //already completed the survey
+  if (hasRedeemedSurveyCredit) return null; //already completed the survey
 
   return (
     <div className="flex w-full flex-col items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50 p-6 shadow sm:flex-row">

@@ -20,6 +20,34 @@ type ClaimedExport = {
   email_lease_token: string;
 };
 
+function recordDeliveryStateError(error: unknown, exportId: string, email: string): void {
+  const safeError = sanitizeErrorForTelemetry(error, [email]);
+  console.error('[user-data-exports/ready] delivery state update failed', {
+    exportId,
+    errorName: safeError.name,
+    errorMessage: safeError.message,
+  });
+  captureException(safeError, {
+    tags: { operation: 'user_data_exports_ready_delivery_state' },
+    extra: { exportId },
+  });
+}
+
+async function releaseLeaseAndRespond(
+  exportId: string,
+  leaseToken: string,
+  email: string
+): Promise<NextResponse> {
+  try {
+    const retainedLease = await markRetryableDelivery(executeDeliveryState, exportId, leaseToken);
+    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+    return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
+  } catch (error) {
+    recordDeliveryStateError(error, exportId, email);
+    return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
+  }
+}
+
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const auth = await authorizeInternalStsOnlyRequest(
     request,
@@ -108,16 +136,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   } catch (error) {
-    const safeError = sanitizeErrorForTelemetry(error, [claimed.email]);
-    console.error('[user-data-exports/ready] delivery state update failed', {
-      exportId: claimed.id,
-      errorName: safeError.name,
-      errorMessage: safeError.message,
-    });
-    captureException(safeError, {
-      tags: { operation: 'user_data_exports_ready_delivery_state' },
-      extra: { exportId: claimed.id },
-    });
-    throw error;
+    recordDeliveryStateError(error, claimed.id, claimed.email);
+    return releaseLeaseAndRespond(claimed.id, claimed.email_lease_token, claimed.email);
   }
 }

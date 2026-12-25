@@ -114,13 +114,18 @@ describe('POST /api/internal/user-data-exports/ready', () => {
     expect(capturedError.message).not.toContain(EMAIL);
   });
 
-  it('attributes a post-send lease update failure without blaming the email send', async () => {
+  it('attributes a post-send lease update failure and releases the lease without blaming the email send', async () => {
     mockExecute
       .mockResolvedValueOnce({ rows: [claimedRow()] })
-      .mockRejectedValueOnce(new Error(`lease update failed for ${EMAIL}`));
+      .mockRejectedValueOnce(new Error(`lease update failed for ${EMAIL}`))
+      .mockResolvedValueOnce({ rows: [{ id: EXPORT_ID }] });
     mockSendEmail.mockResolvedValue({ sent: true });
 
-    await expect(POST(readyRequest())).rejects.toThrow('lease update failed');
+    const response = await POST(readyRequest());
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ outcome: 'retryable_failure' });
+    expect(mockExecute).toHaveBeenCalledTimes(3);
 
     expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
     const [message, context] = consoleErrorSpy.mock.calls[0];
@@ -140,13 +145,18 @@ describe('POST /api/internal/user-data-exports/ready', () => {
     });
   });
 
-  it('attributes a retryable lease update failure after an unsent email without blaming the send', async () => {
+  it('attributes a retryable lease update failure after an unsent email and returns cancelled when the lease is lost', async () => {
     mockExecute
       .mockResolvedValueOnce({ rows: [claimedRow()] })
-      .mockRejectedValueOnce(new Error('lease release failed'));
+      .mockRejectedValueOnce(new Error('lease release failed'))
+      .mockResolvedValueOnce({ rows: [] });
     mockSendEmail.mockResolvedValue({ sent: false });
 
-    await expect(POST(readyRequest())).rejects.toThrow('lease release failed');
+    const response = await POST(readyRequest());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ outcome: 'cancelled' });
+    expect(mockExecute).toHaveBeenCalledTimes(3);
 
     expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
     expect(consoleErrorSpy.mock.calls[0][0]).toBe(
@@ -157,6 +167,27 @@ describe('POST /api/internal/user-data-exports/ready', () => {
       tags: { operation: 'user_data_exports_ready_delivery_state' },
       extra: { exportId: EXPORT_ID },
     });
+  });
+
+  it('captures both failures when the lease update and lease release fail', async () => {
+    mockExecute
+      .mockResolvedValueOnce({ rows: [claimedRow()] })
+      .mockRejectedValueOnce(new Error('lease update failed'))
+      .mockRejectedValueOnce(new Error('lease release failed'));
+    mockSendEmail.mockResolvedValue({ sent: true });
+
+    const response = await POST(readyRequest());
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ outcome: 'retryable_failure' });
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(2);
+    expect(mockCaptureException).toHaveBeenCalledTimes(2);
+    for (const [, options] of mockCaptureException.mock.calls) {
+      expect(options).toEqual({
+        tags: { operation: 'user_data_exports_ready_delivery_state' },
+        extra: { exportId: EXPORT_ID },
+      });
+    }
   });
 
   it('does not emit error telemetry when the email is sent', async () => {

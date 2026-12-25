@@ -8,6 +8,7 @@ import * as z from 'zod';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import {
   useAgentProfileList,
+  useAgentProfileMetadataList,
   useAgentProfileMutations,
   useAgentProfileVars,
 } from '@/lib/hooks/use-agent-profiles';
@@ -18,6 +19,7 @@ import { useAgentProfileSectionMutations } from '@/lib/hooks/use-agent-profile-s
 const mocks = vi.hoisted(() => ({
   queries: {
     list: vi.fn(),
+    listMetadata: vi.fn(),
     listCombined: vi.fn(),
     get: vi.fn(),
     overview: vi.fn(),
@@ -30,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   },
   queryInputs: {
     list: undefined as unknown,
+    listMetadata: undefined as unknown,
     listCombined: undefined as unknown,
     get: undefined as unknown,
     overview: undefined as unknown,
@@ -98,6 +101,7 @@ vi.mock('@/lib/trpc', () => {
     agentProfiles: {
       pathFilter: () => ({ queryKey: ['agentProfiles'] }),
       list: queryProcedure('list', 'list'),
+      listMetadata: queryProcedure('listMetadata', 'listMetadata'),
       listCombined: queryProcedure('listCombined', 'listCombined'),
       get: queryProcedure('get', 'get'),
       overview: queryProcedure('overview', 'overview'),
@@ -161,6 +165,7 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
 }
 
 type ListResult = ReturnType<typeof useAgentProfileList>;
+type MetadataListResult = ReturnType<typeof useAgentProfileMetadataList>;
 type MutationsResult = ReturnType<typeof useAgentProfileMutations>;
 
 function ListProbe({
@@ -171,6 +176,19 @@ function ListProbe({
   organizationId?: string;
 }) {
   holder.current = useAgentProfileList(organizationId);
+  return null;
+}
+
+function MetadataListProbe({
+  holder,
+  organizationId,
+  enabled,
+}: {
+  holder: { current: MetadataListResult | null };
+  organizationId?: string;
+  enabled?: boolean;
+}) {
+  holder.current = useAgentProfileMetadataList(organizationId, enabled);
   return null;
 }
 
@@ -318,6 +336,108 @@ describe('useAgentProfileList', () => {
         current(holder)
           .orgProfiles.map((profile: { id: string }) => profile.id)
           .join(',') === 'org-2'
+    );
+    unmount();
+  });
+});
+
+describe('useAgentProfileMetadataList', () => {
+  beforeEach(() => {
+    mocks.queries.listMetadata.mockReset().mockResolvedValue([]);
+    mocks.queries.list.mockReset().mockResolvedValue([]);
+    mocks.queries.listCombined.mockReset().mockResolvedValue({
+      orgProfiles: [],
+      personalProfiles: [],
+      effectiveDefaultId: null,
+    });
+    mocks.queryInputs.listMetadata = undefined;
+    mocks.queryInputs.list = undefined;
+    mocks.queryInputs.listCombined = undefined;
+  });
+
+  it('stays idle while disabled and reports not loading', async () => {
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, enabled: false })
+    );
+
+    expect(current(holder).profiles).toEqual([]);
+    expect(current(holder).isLoading).toBe(false);
+    expect(mocks.queries.listMetadata).not.toHaveBeenCalled();
+    expect(mocks.queryInputs.listMetadata).toEqual({});
+    unmount();
+  });
+
+  it('personal context reads listMetadata with an empty input when enabled', async () => {
+    mocks.queries.listMetadata.mockResolvedValue([summary({ id: 'personal-1', isDefault: true })]);
+
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, enabled: true })
+    );
+
+    await waitFor(() => current(holder).profiles.length === 1);
+    expect(mocks.queryInputs.listMetadata).toEqual({});
+    expect(current(holder).profiles.map((profile: { id: string }) => profile.id)).toEqual([
+      'personal-1',
+    ]);
+    expect(mocks.queries.list).not.toHaveBeenCalled();
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('organization context reads listMetadata scoped to the organization', async () => {
+    mocks.queries.listMetadata.mockResolvedValue([
+      summary({ id: 'org-1-profile', isDefault: true }),
+    ]);
+
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, organizationId: 'org-1', enabled: true })
+    );
+
+    await waitFor(() => current(holder).profiles.length === 1);
+    expect(mocks.queryInputs.listMetadata).toEqual({ organizationId: 'org-1' });
+    expect(mocks.queries.list).not.toHaveBeenCalled();
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('drops the previous organization rows while the new scope is pending', async () => {
+    const first = Promise.withResolvers<Record<string, unknown>[]>();
+    const second = Promise.withResolvers<Record<string, unknown>[]>();
+    mocks.queries.listMetadata
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, organizationId: 'org-1', enabled: true })
+    );
+
+    first.resolve([summary({ id: 'org-1-profile' })]);
+    await waitFor(() => current(holder).profiles.length === 1);
+
+    await act(async () => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(MetadataListProbe, { holder, organizationId: 'org-2', enabled: true })
+        )
+      );
+      await Promise.resolve();
+    });
+
+    expect(current(holder).profiles).toEqual([]);
+    expect(mocks.queryInputs.listMetadata).toEqual({ organizationId: 'org-2' });
+
+    second.resolve([summary({ id: 'org-2-profile' })]);
+    await waitFor(
+      () =>
+        current(holder)
+          .profiles.map((profile: { id: string }) => profile.id)
+          .join(',') === 'org-2-profile'
     );
     unmount();
   });

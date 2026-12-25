@@ -58,6 +58,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.instructions': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.kiloCommands': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.list': KILO_API_UTS_SCOPES.agentProfilesRead,
+  'agentProfiles.listMetadata': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.listCombined': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.listRepoBindings': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.mcpServers': KILO_API_UTS_SCOPES.agentProfilesRead,

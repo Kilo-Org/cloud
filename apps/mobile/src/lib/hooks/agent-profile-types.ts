@@ -13,6 +13,8 @@ export type AgentProfileListItem = RouterOutputs['agentProfiles']['list'][number
 };
 
 export type AgentProfileListCombined = RouterOutputs['agentProfiles']['listCombined'];
+/** One profile's metadata without collection counts, as the pickers list it. */
+export type AgentProfileMetadataItem = RouterOutputs['agentProfiles']['listMetadata'][number];
 export type AgentProfileDetail = RouterOutputs['agentProfiles']['get'];
 /** One MCP server row, as the section read returns it. */
 export type AgentProfileMcpServerRow = RouterOutputs['agentProfiles']['mcpServers'][number];

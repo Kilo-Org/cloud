@@ -138,4 +138,17 @@ describe('RowGroupItem', () => {
     expect(tiledSeparator).toContain('ms-[54.5px]');
     expect(dottedSeparator).toContain('ms-4');
   });
+
+  it('forwards the caller layout callback to the cell view', () => {
+    const onLayout = vi.fn();
+    const root = renderGroup(
+      <RowGroupItem position="only" onLayout={onLayout}>
+        <Text>only-row</Text>
+      </RowGroupItem>
+    );
+
+    expect(first(root.findAll(node => Object.is(node.type, 'View'))[0]).props.onLayout).toBe(
+      onLayout
+    );
+  });
 });

@@ -2,6 +2,8 @@ import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-n
 
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
 
+import { foldForSearch } from '../../i18n/fold-for-search';
+
 /**
  * The dimensions the usage analytics dashboard can filter by. User filtering is
  * only meaningful for an organization-wide reader; `dimensionsForScope` keeps
@@ -286,4 +288,46 @@ export function buildUsageUserLabelMap(
     }
   }
   return labels;
+}
+
+/** One suggestion with its resolved label pre-folded for search. */
+export type UsageSuggestionIndexRow = {
+  key: string;
+  label: string;
+  foldedLabel: string;
+  foldedKey: string;
+};
+
+/**
+ * Resolves labels and folds each searchable field once per suggestion. A label
+ * that is the raw key reuses the key's folded form instead of folding twice.
+ */
+export function buildUsageSuggestionIndex(
+  keys: readonly string[],
+  dimension: UsageDimension,
+  userLabel: (userId: string) => string
+): UsageSuggestionIndexRow[] {
+  const rows: UsageSuggestionIndexRow[] = [];
+  for (const key of keys) {
+    if (key.length > 0) {
+      const label = usageFilterValueLabel(dimension, key, userLabel);
+      const foldedKey = foldForSearch(key);
+      const foldedLabel = label === key ? foldedKey : foldForSearch(label);
+      rows.push({ key, label, foldedLabel, foldedKey });
+    }
+  }
+  return rows;
+}
+
+/** Matches pre-folded suggestion rows against an already-folded search query. */
+export function filterUsageSuggestions(
+  rows: UsageSuggestionIndexRow[],
+  foldedSearch: string
+): UsageSuggestionIndexRow[] {
+  if (foldedSearch === '') {
+    return rows;
+  }
+  return rows.filter(
+    row => row.foldedLabel.includes(foldedSearch) || row.foldedKey.includes(foldedSearch)
+  );
 }

@@ -297,9 +297,10 @@ const SENSITIVE_FIELD_KEY_RE =
 const SESSION_FIELD_KEY_RE = /(?:^|[_.-])session(?:$|[_.-])/i;
 // Hard-secret segments that keep a count/total metric redacted. Mirrors the credential-bearing
 // alternatives of `SENSITIVE_FIELD_KEY_RE` (excluding generic `token`), including
-// separator-optional compounds (`apikey_total`, `authheader_count`) and bounded `key`/`auth`.
+// separator-optional compounds (`apikey_total`, `authheader_count`, `sessionid_count`) and
+// bounded `key`/`auth`/`bearer`/`pat`.
 const HARD_SECRET_METRIC_SEGMENT_RE =
-  /(?:secret|password|passwd|passphrase|credential|authorization|cookie|jwt|dsn|connection|database|(?:api|access|private|session|encryption|master|service|signing|hmac)[_.-]?key|auth[_.-]?header|(?:^|[_.-])(?:auth|key)(?:$|[_.-]))/;
+  /(?:secret|password|passwd|passphrase|credential|authorization|cookie|jwt|dsn|connection|database|session[_.-]?id|(?:api|access|private|session|encryption|master|service|signing|hmac)[_.-]?key|auth[_.-]?header|(?:^|[_.-])(?:auth|key|bearer|pat)(?:$|[_.-]))/;
 // Preserves camelCase/PascalCase session fields (`userSession`, `appSession`, `sessionValue`)
 // while leaving unrelated plain text like `xsession` untouched.
 const CAMEL_CASE_SESSION_FIELD_KEY_RE = /(?:[a-z]Session|session[A-Z]|^Session[A-Z])/;

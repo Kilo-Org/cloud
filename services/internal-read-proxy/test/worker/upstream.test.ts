@@ -226,6 +226,12 @@ describe('isSensitiveFieldKey', () => {
     'sessionKeyTotal',
     'sessionkey_count',
     'secretCount',
+    'sessionIdCount',
+    'session_id_count',
+    'sessionid_count',
+    'pat_count',
+    'bearer_total',
+    'bearer_token_count',
   ])('does not exempt secret-bearing metric key %s', key => {
     expect(isSensitiveFieldKey(key)).toBe(true);
   });

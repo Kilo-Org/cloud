@@ -117,7 +117,8 @@ export function createMobileUtsTrpcLink(
     },
   });
   // Innermost first, so the first table group ends up the outermost split link.
-  for (const [scope, paths] of [...mobileUtsProcedureScopes()].toReversed()) {
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  for (const [scope, paths] of [...mobileUtsProcedureScopes()].reverse()) {
     rest = splitLink({
       condition: op => paths.has(op.path),
       true: splitLink({

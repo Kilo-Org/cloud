@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "hermes-compat", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "hermes-compat/no-es2023-array-methods": "error"
+  }
+}

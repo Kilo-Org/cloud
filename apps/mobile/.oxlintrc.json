@@ -30,6 +30,10 @@
     {
       "name": "validated-route-params",
       "specifier": "../../tools/oxlint/validated-route-params/index.ts"
+    },
+    {
+      "name": "hermes-compat",
+      "specifier": "../../tools/oxlint/hermes-compat/index.ts"
     }
   ],
   "options": {
@@ -368,6 +372,7 @@
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
     "validated-route-params/require-parsed-param": "error",
+    "hermes-compat/no-es2023-array-methods": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -526,6 +531,7 @@
         "anti-slop/no-reflect-get": "off",
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
+        "hermes-compat/no-es2023-array-methods": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",

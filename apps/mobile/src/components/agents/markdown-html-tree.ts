@@ -224,7 +224,7 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
   };
 
   const closeTag = (name: string, start: number, end: number) => {
-    const depth = stack.findLastIndex(element => element.name === name);
+    const depth = stack.map(element => element.name).lastIndexOf(name);
     const element = stack[depth];
     if (element) {
       pushText(start);
@@ -241,9 +241,11 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
     pushText(start);
     const implied = IMPLIED_CLOSES.get(name);
     const barrier = implied
-      ? stack.findLastIndex(element => implied.barriers.has(element.name))
+      ? stack.map(element => implied.barriers.has(element.name)).lastIndexOf(true)
       : -1;
-    const target = implied ? stack.findLastIndex(element => implied.targets.has(element.name)) : -1;
+    const target = implied
+      ? stack.map(element => implied.targets.has(element.name)).lastIndexOf(true)
+      : -1;
     if (target > barrier) {
       closeFrom(target, start);
     } else if (!implied && HTML_BLOCK_TAGS.has(name) && stack.at(-1)?.name === 'p') {

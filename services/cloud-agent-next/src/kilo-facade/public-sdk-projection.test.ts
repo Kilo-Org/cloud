@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+  createPublicShareTextProjector,
   projectKnownCloudAgentPath,
   projectPrivateWorktreePaths,
   projectPublicSharedSnapshot,
@@ -551,8 +552,14 @@ describe('projectPrivateWorktreePaths', () => {
             {
               text: 'Local /Users/alice/workspace/proj/sessions/420ae020-e3c4-4e67-878b-66672c3d997e.json',
             },
+            {
+              text: 'Local /Users/alice/workspace/proj/sessions/workspace_420ae020-e3c4-4e67-878b-66672c3d997e/src/a.ts',
+            },
             { text: 'Local /home/bob/workspace/kilo/worktrees/worktree_foo/x' },
             { text: 'URL https://github.com/acme/workspace/blob/sessions/ses_1.ts' },
+            {
+              text: 'URL https://github.com/acme/workspace/blob/sessions/ses_420ae020-e3c4-4e67-878b-66672c3d997e',
+            },
           ],
         },
       ],
@@ -589,6 +596,12 @@ describe('projectPrivateWorktreePaths', () => {
             { text: `\u001b[32m${uuidSessionDir}/a.ts\u001b[0m` },
             { text: `vscode://file${uuidSessionDir}/a.ts` },
             { text: `file://localhost${uuidSessionDir}/a.ts` },
+            { text: `file://sandbox-1${uuidSessionDir}/a.ts` },
+            { text: `+${uuidSessionDir}/a.ts -${uuidSessionDir}/b.ts @${uuidSessionDir}/c.ts` },
+            { text: `-isystem${uuidSessionDir}/inc $ROOT${uuidSessionDir}/d.ts` },
+            {
+              text: `http://localhost:3000/@fs${uuidSessionDir}/a.ts 日本語${uuidSessionDir}/e.ts`,
+            },
             { text: `file://${uuidSessionDir.replace('/workspace/', '/workspace//')}/a.ts` },
             { text: encodeURIComponent(`file://${uuidSessionDir}/a.ts`) },
             { text: `https://host/${encodeURIComponent(`${uuidSessionDir}/a.ts`)}` },
@@ -601,6 +614,32 @@ describe('projectPrivateWorktreePaths', () => {
     expect(serializedForms).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
     expect(serializedForms).not.toContain('oauth-google-1234');
     expect(serializedForms).not.toContain('agent_420ae020-e3c4-4e67-878b-66672c3d997e');
+
+    // Non-UUID prefixed Cloud Agent paths in embedded forms + trailing period + `$` replacement safety.
+    const shortSessionDir = '/workspace/oauth-google-1234/sessions/ses_1234567890abcdef';
+    const shortForms = {
+      info: { id: 'ses_short_forms' },
+      messages: [
+        {
+          info: { role: 'user' },
+          parts: [
+            { text: `diff --git a${shortSessionDir}/a.ts b${shortSessionDir}/a.ts` },
+            { text: `-I${shortSessionDir}/include` },
+            { text: `vscode://file${shortSessionDir}/a.ts` },
+            { text: `file://localhost${shortSessionDir}/a.ts` },
+            { text: `/${shortSessionDir}/a.ts` },
+            { text: `Read ${shortSessionDir}.` },
+          ],
+        },
+      ],
+    };
+    const projectedShort = projectPublicSharedSnapshot(shortForms);
+    expect(JSON.stringify(projectedShort)).not.toContain('oauth-google-1234');
+    expect(projectedShort.messages[0]?.parts[5]).toEqual({
+      text: `Read ${PUBLIC_SHARED_WORKSPACE_DIRECTORY}.`,
+    });
+    const dollarProjector = createPublicShareTextProjector([], '/public/$&/$1/$$');
+    expect(dollarProjector(`Read ${shortSessionDir}/a.ts`)).toBe('Read /public/$&/$1/$$/a.ts');
 
     const sessionDir =
       '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e';

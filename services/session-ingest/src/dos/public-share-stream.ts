@@ -47,18 +47,24 @@ function stepBeforeEscapeAndSurrogate(raw: string, index: number): number {
       }
       continue;
     }
-    const lastCode = raw.charCodeAt(cut - 1);
-    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-      cut -= 1;
-      continue;
-    }
-    if (
-      cut >= 6 &&
-      /^\\u[dD][89abAB][0-9a-fA-F]{2}$/.test(raw.slice(cut - 6, cut)) &&
-      countPrecedingBackslashes(raw, cut - 6) % 2 === 0
-    ) {
-      cut -= 6;
-      continue;
+    const nextCode = cut < raw.length ? raw.charCodeAt(cut) : -1;
+    const nextIsLowSurrogate =
+      (nextCode >= 0xdc00 && nextCode <= 0xdfff) ||
+      (cut + 6 <= raw.length && /^\\u[dD][c-fC-F][0-9a-fA-F]{2}$/.test(raw.slice(cut, cut + 6)));
+    if (nextIsLowSurrogate) {
+      const lastCode = raw.charCodeAt(cut - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        cut -= 1;
+        continue;
+      }
+      if (
+        cut >= 6 &&
+        /^\\u[dD][89abAB][0-9a-fA-F]{2}$/.test(raw.slice(cut - 6, cut)) &&
+        countPrecedingBackslashes(raw, cut - 6) % 2 === 0
+      ) {
+        cut -= 6;
+        continue;
+      }
     }
     if (cut === prev) break;
   }
@@ -66,34 +72,71 @@ function stepBeforeEscapeAndSurrogate(raw: string, index: number): number {
 }
 
 const SAFE_DELIMITER_CHAR_PATTERN = /[ ,;)\]}<>&?#=:]/;
-const POTENTIAL_ROOT_START_PATTERN = /(?:\\?\/|%2f)workspace(?:\\?\/|%2f)/gi;
+const WORKSPACE_ROOT_START_PATTERN = /(?:\\?\/|\\u002f|%2f)workspace(?:\\?\/|\\u002f|%2f)/gi;
 const ROOT_BREAK_PATTERN = /\s|\\[nrt"]|\\u0000/i;
 
-function avoidSpanningWorkspaceRoot(raw: string, cut: number): number {
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildCollectedStartPattern(directories: readonly string[]): RegExp | null {
+  const nonWorkspacePrefixes = new Set<string>();
+  for (const dir of directories) {
+    if (/^\/workspace\//i.test(dir)) continue;
+    const sepIndex = dir.toLowerCase().indexOf('/worktrees/');
+    if (sepIndex <= 0) continue;
+    const prefix = dir.slice(0, sepIndex);
+    // Match plain `/`, JSON-escaped `\/`, unicode-escaped `\u002f`, or percent-encoded `%2f`.
+    const pattern = prefix
+      .split('/')
+      .map(escapeRegexLiteral)
+      .join(String.raw`(?:\\?\/|\\u002f|%2f)`);
+    nonWorkspacePrefixes.add(pattern + String.raw`(?:\\?\/|\\u002f|%2f)worktrees`);
+  }
+  if (nonWorkspacePrefixes.size === 0) return null;
+  return new RegExp([...nonWorkspacePrefixes].join('|'), 'gi');
+}
+
+function avoidSpanningWorkspaceRoot(
+  raw: string,
+  cut: number,
+  collectedStartPattern: RegExp | null
+): number {
   const safeCut = stepBeforeEscapeAndSurrogate(raw, cut);
   if (safeCut <= 0) return 0;
   const scanStart = Math.max(0, safeCut - STREAM_RAW_CARRY_CHARS);
   const scanWindow = raw.slice(scanStart, Math.min(raw.length, safeCut + 64));
-  let lastSpanningStart = -1;
-  POTENTIAL_ROOT_START_PATTERN.lastIndex = 0;
-  let match = POTENTIAL_ROOT_START_PATTERN.exec(scanWindow);
-  while (match !== null) {
-    const absStart = scanStart + match.index;
-    if (absStart < safeCut && !ROOT_BREAK_PATTERN.test(raw.slice(absStart, safeCut))) {
-      lastSpanningStart = absStart;
+  let spanningStart = -1;
+
+  const checkPattern = (pattern: RegExp) => {
+    pattern.lastIndex = 0;
+    let match = pattern.exec(scanWindow);
+    while (match !== null) {
+      const absStart = scanStart + match.index;
+      if (absStart < safeCut && !ROOT_BREAK_PATTERN.test(raw.slice(absStart, safeCut))) {
+        if (absStart > spanningStart) {
+          spanningStart = absStart;
+        }
+      }
+      match = pattern.exec(scanWindow);
     }
-    match = POTENTIAL_ROOT_START_PATTERN.exec(scanWindow);
+  };
+
+  checkPattern(WORKSPACE_ROOT_START_PATTERN);
+  if (collectedStartPattern !== null) {
+    checkPattern(collectedStartPattern);
   }
-  if (lastSpanningStart > 0) {
+
+  if (spanningStart > 0) {
     // Rewind up to MAX_LEFT_CONTEXT_REWIND_CHARS to the start of the enclosing
     // path token so local prefixes (e.g. `/Users/alice` before `/workspace/...`)
     // stay intact, while guaranteeing forward progress on long delimiter-free runs.
-    const rewindFloor = Math.max(0, lastSpanningStart - MAX_LEFT_CONTEXT_REWIND_CHARS);
-    let tokenStart = lastSpanningStart;
+    const rewindFloor = Math.max(0, spanningStart - MAX_LEFT_CONTEXT_REWIND_CHARS);
+    let tokenStart = spanningStart;
     let foundBoundary = false;
     while (tokenStart > rewindFloor) {
       if (
-        /[\s"'`<>&?#=,;:([{]/.test(raw[tokenStart - 1] ?? '') ||
+        /[\s"'`<>&?#=,;:()[\]{}]/.test(raw[tokenStart - 1] ?? '') ||
         (tokenStart >= 2 &&
           raw[tokenStart - 2] === '\\' &&
           (raw[tokenStart - 1] === 'n' ||
@@ -107,13 +150,17 @@ function avoidSpanningWorkspaceRoot(raw: string, cut: number): number {
       }
       tokenStart -= 1;
     }
-    const chosen = foundBoundary && tokenStart > 0 ? tokenStart : lastSpanningStart;
+    const chosen = foundBoundary && tokenStart > 0 ? tokenStart : spanningStart;
     return stepBeforeEscapeAndSurrogate(raw, chosen);
   }
   return safeCut;
 }
 
-function findSafeJsonStringCut(raw: string, maxCut: number): number {
+function findSafeJsonStringCut(
+  raw: string,
+  maxCut: number,
+  collectedStartPattern: RegExp | null
+): number {
   const limit = Math.min(maxCut, raw.length);
   for (let i = limit; i >= 1; i -= 1) {
     const ch = raw[i - 1];
@@ -123,7 +170,7 @@ function findSafeJsonStringCut(raw: string, maxCut: number): number {
       countPrecedingBackslashes(raw, i - 1) % 2 === 0 &&
       !isInsideUnicodeEscape(raw, i)
     ) {
-      const safe = avoidSpanningWorkspaceRoot(raw, i);
+      const safe = avoidSpanningWorkspaceRoot(raw, i, collectedStartPattern);
       if (safe > 0) return safe;
     }
     if (
@@ -132,7 +179,7 @@ function findSafeJsonStringCut(raw: string, maxCut: number): number {
       (ch === 'n' || ch === 'r' || ch === 't' || ch === '"') &&
       countPrecedingBackslashes(raw, i - 2) % 2 === 0
     ) {
-      const safe = avoidSpanningWorkspaceRoot(raw, i);
+      const safe = avoidSpanningWorkspaceRoot(raw, i, collectedStartPattern);
       if (safe > 0) return safe;
     }
     if (
@@ -140,11 +187,11 @@ function findSafeJsonStringCut(raw: string, maxCut: number): number {
       raw.slice(i - 6, i).toLowerCase() === '\\u0000' &&
       countPrecedingBackslashes(raw, i - 6) % 2 === 0
     ) {
-      const safe = avoidSpanningWorkspaceRoot(raw, i);
+      const safe = avoidSpanningWorkspaceRoot(raw, i, collectedStartPattern);
       if (safe > 0) return safe;
     }
   }
-  return avoidSpanningWorkspaceRoot(raw, limit);
+  return avoidSpanningWorkspaceRoot(raw, limit, collectedStartPattern);
 }
 
 function projectJsonStringSegment(rawSegment: string, replace: (text: string) => string): string {
@@ -163,6 +210,7 @@ function projectJsonStringSegment(rawSegment: string, replace: (text: string) =>
 export interface ProjectJsonStreamOptions {
   flushThresholdChars?: number;
   carryChars?: number;
+  collectedDirectories?: readonly string[];
 }
 
 /**
@@ -182,6 +230,9 @@ export async function pipeProjectedJsonByteStream(
 ): Promise<void> {
   const flushThreshold = options.flushThresholdChars ?? STREAM_STRING_FLUSH_THRESHOLD_CHARS;
   const carryChars = options.carryChars ?? STREAM_RAW_CARRY_CHARS;
+  const collectedStartPattern = options.collectedDirectories
+    ? buildCollectedStartPattern(options.collectedDirectories)
+    : null;
   const reader = body.getReader();
   const decoder = new TextDecoder();
 
@@ -194,7 +245,7 @@ export async function pipeProjectedJsonByteStream(
     if (stringBuf.length < flushThreshold) return;
     const maxCut = stringBuf.length - carryChars;
     if (maxCut <= 0) return;
-    const cut = findSafeJsonStringCut(stringBuf, maxCut);
+    const cut = findSafeJsonStringCut(stringBuf, maxCut, collectedStartPattern);
     if (cut <= 0) return;
     const prefix = stringBuf.slice(0, cut);
     stringBuf = stringBuf.slice(cut);
@@ -291,7 +342,14 @@ export async function enqueueProjectedR2Stream(
   controller: ReadableStreamDefaultController<Uint8Array>,
   obj: R2ObjectBody,
   encoder: TextEncoder,
-  replace: (text: string) => string
+  replace: (text: string) => string,
+  collectedDirectories?: readonly string[]
 ): Promise<void> {
-  await pipeProjectedJsonByteStream(obj.body, chunk => controller.enqueue(chunk), encoder, replace);
+  await pipeProjectedJsonByteStream(
+    obj.body,
+    chunk => controller.enqueue(chunk),
+    encoder,
+    replace,
+    { collectedDirectories }
+  );
 }

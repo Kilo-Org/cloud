@@ -2,7 +2,7 @@ import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
   PUBLIC_SHARED_WORKSPACE_DIRECTORY,
-  collectPrivateWorkspaceDirectories,
+  collectPublicShareWorkspaceDirectories,
   createPublicShareTextProjector,
   decodeKiloSdkMessagesCursor,
   getSessionShareExpiresAt,
@@ -2575,7 +2575,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           const collectPublicMetadataOnly = (value: unknown): boolean => {
             if (privateDirectories.size >= MAX_STREAM_COLLECTED_DIRECTORIES) return false;
             const before = privateDirectories.size;
-            collectPrivateWorkspaceDirectories([value], privateDirectories);
+            collectPublicShareWorkspaceDirectories([value], privateDirectories);
             return privateDirectories.size > before;
           };
           const collectPublicMetadata = (value: unknown): void => {
@@ -2616,39 +2616,58 @@ export class SessionIngestDO extends DurableObject<Env> {
           };
 
           if (publicShareDirectory !== undefined) {
-            if (options.shareInfo) collectJsonMetadataOnly(options.shareInfo);
-            const sessionRow = db
-              .select({
-                item_data: ingestItems.item_data,
-                item_data_r2_key: ingestItems.item_data_r2_key,
-              })
-              .from(ingestItems)
-              .where(eq(ingestItems.item_type, 'session'))
-              .limit(1)
-              .get();
-            if (sessionRow) {
-              if (sessionRow.item_data_r2_key) {
-                try {
-                  const resolvedSession = await resolveExportItemData(sessionRow, r2);
-                  if (resolvedSession?.kind === 'r2') {
-                    if (resolvedSession.obj.size <= MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES) {
-                      collectJsonMetadataOnly(await resolvedSession.obj.text());
-                    } else {
-                      await cancelResolvedR2Body(resolvedSession);
+            let shareInfoHasDirectory = false;
+            if (options.shareInfo) {
+              try {
+                const parsedShareInfo: unknown = JSON.parse(options.shareInfo);
+                collectPublicMetadataOnly(parsedShareInfo);
+                shareInfoHasDirectory =
+                  typeof parsedShareInfo === 'object' &&
+                  parsedShareInfo !== null &&
+                  'directory' in parsedShareInfo &&
+                  typeof parsedShareInfo.directory === 'string' &&
+                  parsedShareInfo.directory.length > 0;
+              } catch {
+                // Ignore malformed shareInfo JSON during metadata pre-scan.
+              }
+            }
+            // Skip reading the stored session row (and any R2 blob behind it) when
+            // `shareInfo` already supplies the session directory.
+            if (!shareInfoHasDirectory) {
+              const sessionRow = db
+                .select({
+                  item_data: ingestItems.item_data,
+                  item_data_r2_key: ingestItems.item_data_r2_key,
+                })
+                .from(ingestItems)
+                .where(eq(ingestItems.item_type, 'session'))
+                .limit(1)
+                .get();
+              if (sessionRow) {
+                if (sessionRow.item_data_r2_key) {
+                  try {
+                    const resolvedSession = await resolveExportItemData(sessionRow, r2);
+                    if (resolvedSession?.kind === 'r2') {
+                      if (resolvedSession.obj.size <= MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES) {
+                        collectJsonMetadataOnly(await resolvedSession.obj.text());
+                      } else {
+                        await cancelResolvedR2Body(resolvedSession);
+                      }
+                    } else if (resolvedSession?.kind === 'inline') {
+                      collectJsonMetadataOnly(resolvedSession.data);
                     }
-                  } else if (resolvedSession?.kind === 'inline') {
-                    collectJsonMetadataOnly(resolvedSession.data);
+                  } catch {
+                    // Session metadata pre-scan is optional; embedded Cloud Agent root
+                    // redaction still applies without it.
                   }
-                } catch {
-                  // Session metadata pre-scan is optional; embedded Cloud Agent root
-                  // redaction still applies without it.
+                } else {
+                  collectJsonMetadataOnly(sessionRow.item_data);
                 }
-              } else {
-                collectJsonMetadataOnly(sessionRow.item_data);
               }
             }
             // Extract only small path metadata fields in SQLite instead of hydrating full
-            // inline message bodies (which may carry multi-MiB summary.diffs).
+            // inline message bodies (which may carry multi-MiB summary.diffs), ordered
+            // deterministically.
             const inlineMessagePaths = db
               .selectDistinct({
                 directory: sql<
@@ -2666,6 +2685,7 @@ export class SessionIngestDO extends DurableObject<Env> {
                   ingestedBeforeCondition
                 )
               )
+              .orderBy(sql`1, 2, 3, 4`)
               .limit(512)
               .all();
             for (const row of inlineMessagePaths) {
@@ -2857,7 +2877,8 @@ export class SessionIngestDO extends DurableObject<Env> {
                         controller,
                         resolved.obj,
                         encoder,
-                        replacePublicText
+                        replacePublicText,
+                        [...privateDirectories]
                       );
                     } else {
                       const rawMessage =
@@ -2897,7 +2918,8 @@ export class SessionIngestDO extends DurableObject<Env> {
                       controller,
                       resolved.obj,
                       encoder,
-                      replacePublicText
+                      replacePublicText,
+                      [...privateDirectories]
                     );
                   } else {
                     const rawPart =

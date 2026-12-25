@@ -46,19 +46,43 @@ const WORKTREE_NAME_PATTERN = /worktree_/i;
 const SESSION_NAME_PATTERN = /sessions/i;
 const BOTH_NAMES_PATTERN = /worktree_|sessions/i;
 const WORKSPACE_NAME_PATTERN = /workspace/i;
-const EMBEDDED_WORKSPACE_SEGMENTS =
-  String.raw`\/workspace\/(?!app\/)(?:(?!\.\.?\/)[^/\s"'` + '`' + String.raw`<>&?#\\]+\/){1,2}`;
-const EMBEDDED_UUID_ROOT_BRANCH =
-  EMBEDDED_WORKSPACE_SEGMENTS +
-  String.raw`(?:sessions\/${CLOUD_AGENT_PATH_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN})`;
-const EMBEDDED_PREFIXED_ROOT_BRANCH =
+// Left boundary allows prose/punctuation delimiters, URI schemes (`file://`,
+// `file://localhost`, `vscode://file`, `//`), git diff `a/`/`b/` prefixes,
+// short compiler flags (`-I`), and ANSI SGR color escapes, while rejecting
+// ordinary parent path segments such as `/Users/alice/workspace/...` or
+// `https://github.com/acme/workspace/...`.
+// For minted prefixed UUID roots (`agent_<uuid>`, `workspace_<uuid>`,
+// `worktree_<uuid>`, `ses_<uuid>`, `sess_<uuid>`), exclude only ordinary local
+// parent paths (`/Users/alice/workspace/...`) and non-`@fs` HTTP(S) URLs
+// (`https://github.com/acme/workspace/...`) so diff markers (`+`/`-`/`a/`),
+// compiler flags (`-isystem`), file mentions (`@`), `$ROOT`, box-drawing chars,
+// URIs (`file://sandbox-1`, `vscode://file`, `/@fs`), and CJK text all redact.
+// Bounded lookbehind (strictly O(1) per candidate) excludes ordinary local parent
+// paths (`/Users/alice/workspace/...`) and non-`@fs` HTTP(S) URLs
+// (`https://github.com/acme/workspace/...`).
+const MINTED_UUID_NEGATIVE_BOUNDARY = String.raw`(?<!(?<![/:])\/[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,64}|(?:https?:)?\/\/[A-Za-z0-9._:-]{1,128}\/(?!@fs(?:\/|$))[A-Za-z0-9._/-]{1,128})`;
+// For short non-UUID ids and bare UUIDs, require a clear root/prose/URI boundary
+// (including `//workspace/...` where one leading `/` precedes `/workspace/`).
+const EMBEDDED_LEFT_BOUNDARY =
   String.raw`(?<=^|[\s"'` +
   '`' +
-  String.raw`<>&?#=,;:(\[{|*\x1b]|file:\/\/|\/\/)` +
+  String.raw`<>&?#=,;:(\[{|*]|(?:^|[\s"'` +
+  '`' +
+  String.raw`<>&?#=,;:(\[{|*])\/|(?:^|\s)[ab]|(?:^|\s)-[A-Za-z]|\x1b\[[0-9;]*m|file:\/\/(?:localhost)?|vscode:\/\/file|\/\/)`;
+const EMBEDDED_WORKSPACE_SEGMENTS =
+  String.raw`\/workspace\/(?!app\/)(?:(?!\.\.?\/)[^/\s"'` + '`' + String.raw`<>&?#\\]+\/){1,2}`;
+// Match internal dots without consuming trailing sentence punctuation.
+const EMBEDDED_ID_TAIL = String.raw`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`;
+const EMBEDDED_MINTED_UUID_BRANCH =
+  MINTED_UUID_NEGATIVE_BOUNDARY +
   EMBEDDED_WORKSPACE_SEGMENTS +
-  String.raw`(?:sessions\/(?:${CLOUD_AGENT_PATH_ID_PREFIX_PATTERN}[A-Za-z0-9._-]+|${LOWERCASE_UUID_PATTERN})|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}[A-Za-z0-9._-]+)`;
+  String.raw`(?:sessions\/${CLOUD_AGENT_PATH_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN})`;
+const EMBEDDED_DELIMITED_BRANCH =
+  EMBEDDED_LEFT_BOUNDARY +
+  EMBEDDED_WORKSPACE_SEGMENTS +
+  String.raw`(?:sessions\/(?:${CLOUD_AGENT_PATH_ID_PREFIX_PATTERN}${EMBEDDED_ID_TAIL}|${LOWERCASE_UUID_PATTERN})|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${EMBEDDED_ID_TAIL})`;
 const EMBEDDED_CLOUD_AGENT_ROOT_PATTERN = new RegExp(
-  `${EMBEDDED_UUID_ROOT_BRANCH}|${EMBEDDED_PREFIXED_ROOT_BRANCH}`,
+  `${EMBEDDED_MINTED_UUID_BRANCH}|${EMBEDDED_DELIMITED_BRANCH}`,
   'gi'
 );
 const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
@@ -146,7 +170,11 @@ function canonicalPath(path: string): string {
   return leading + segments.join('/');
 }
 
-function isPrivateWorkspaceDirectory(directory: unknown): directory is string {
+function isPrivateWorktreeDirectory(directory: unknown): directory is string {
+  return typeof directory === 'string' && PRIVATE_WORKTREE_DIRECTORY_PATTERN.test(directory);
+}
+
+function isPublicSharePrivateWorkspaceDirectory(directory: unknown): directory is string {
   return (
     typeof directory === 'string' &&
     (PRIVATE_WORKTREE_DIRECTORY_PATTERN.test(directory) ||
@@ -446,12 +474,13 @@ function projectStrings(target: object, replace: (text: string) => string): void
   renameKeys(target, keys, replace);
 }
 
-export function collectPrivateWorkspaceDirectories(
+function collectDirectoriesByPredicate(
   metadata: readonly unknown[],
-  target: Set<string> = new Set<string>()
+  predicate: (directory: unknown) => directory is string,
+  target: Set<string>
 ): Set<string> {
   const addDirectory = (directory: unknown) => {
-    if (isPrivateWorkspaceDirectory(directory)) target.add(directory);
+    if (predicate(directory)) target.add(directory);
   };
 
   for (const info of metadata) {
@@ -472,6 +501,13 @@ export function collectPrivateWorkspaceDirectories(
   return target;
 }
 
+export function collectPublicShareWorkspaceDirectories(
+  metadata: readonly unknown[],
+  target: Set<string> = new Set<string>()
+): Set<string> {
+  return collectDirectoriesByPredicate(metadata, isPublicSharePrivateWorkspaceDirectory, target);
+}
+
 export function projectPrivateWorkspaceObject<T extends object>(
   value: T,
   replace: (text: string) => string
@@ -486,7 +522,11 @@ export function projectPrivateWorktreePaths<T extends object>(
   metadata: readonly unknown[],
   publicDirectory: string
 ): T {
-  const privateDirectories = collectPrivateWorkspaceDirectories(metadata);
+  const privateDirectories = collectDirectoriesByPredicate(
+    metadata,
+    isPrivateWorktreeDirectory,
+    new Set<string>()
+  );
   const projected = structuredClone(value);
   if (privateDirectories.size === 0) return projected;
 
@@ -513,7 +553,8 @@ function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: strin
   ) {
     return text;
   }
-  let projected = text.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, publicDirectory);
+  const literalPublicDirectory = () => publicDirectory;
+  let projected = text.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
   if (
     !hasPrivateMarker(projected, WORKSPACE_NAME_PATTERN) ||
     !hasPrivateMarker(projected, BOTH_NAMES_PATTERN)
@@ -529,17 +570,34 @@ function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: strin
         return token;
       }
       const canonical = canonicalPath(token);
-      const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, publicDirectory);
+      if (canonical === token) return token;
+      const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
       return replaced === canonical ? token : replaced;
     });
   }
   if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
+  // Project purely percent-encoded path segments (e.g. `https://host/%2Fworkspace%2F...`)
+  // before mixed tokens so an outer URL's literal `/` does not swallow `%2Fworkspace`.
+  projected = projected.replace(/%2F[^\s"'`<>&?#/]*/gi, token => {
+    const decoded = safeDecodePercent(token);
+    const canonical = canonicalPath(decoded);
+    const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
+    if (replaced === canonical) return token;
+    return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+  });
+  if (
+    !ENCODED_PATH_PATTERN.test(projected) ||
+    !hasPrivateMarker(projected, WORKSPACE_NAME_PATTERN) ||
+    !hasPrivateMarker(projected, BOTH_NAMES_PATTERN)
+  ) {
+    return projected;
+  }
   return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
     if (!ENCODED_PATH_PATTERN.test(token)) return token;
     const isMixed = token.includes('/');
     const decoded = safeDecodePercent(token);
     const canonical = canonicalPath(decoded);
-    const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, publicDirectory);
+    const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
     if (replaced === canonical) return token;
     if (isMixed) {
       const rawMatch =
@@ -589,7 +647,7 @@ export function projectPublicSharedSnapshot<
     ...extraMetadata,
     ...(snapshot.messages ?? []).map(message => message.info),
   ];
-  const privateDirectories = collectPrivateWorkspaceDirectories(metadata);
+  const privateDirectories = collectPublicShareWorkspaceDirectories(metadata);
   const projected = structuredClone(snapshot);
   projectStrings(
     projected,

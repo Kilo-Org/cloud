@@ -45,10 +45,10 @@ import {
   useBotRequestsList,
   type BotRequestsCursor,
 } from './hooks';
+import { BOT_REQUESTS_DEFAULT_DAYS } from '@/routers/admin-bot-requests-schemas';
 import { BotRequestStatusBadge } from './BotRequestStatusBadge';
 
 const MESSAGE_PREVIEW_LENGTH = 80;
-const DEFAULT_DAYS = 30;
 const DEFAULT_PAGE = 1;
 const PLATFORM_COLORS = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#0891b2', '#475569'];
 
@@ -105,7 +105,7 @@ function formatPlatformLabel(platform: string) {
 }
 
 function WeeklyActiveUsersChart() {
-  const { data, isLoading, error } = useWeeklyActiveUsers(DEFAULT_DAYS);
+  const { data, isLoading, error } = useWeeklyActiveUsers(BOT_REQUESTS_DEFAULT_DAYS);
 
   if (isLoading) return <ChartSkeleton title="Weekly Active Users" description="Loading..." />;
   if (error) return <ChartError title="Weekly Active Users" message={error.message} />;
@@ -166,7 +166,7 @@ function WeeklyActiveUsersChart() {
 }
 
 function NewUsersPerDayChart() {
-  const { data, isLoading, error } = useNewUsersPerDay(DEFAULT_DAYS);
+  const { data, isLoading, error } = useNewUsersPerDay(BOT_REQUESTS_DEFAULT_DAYS);
 
   if (isLoading) return <ChartSkeleton title="New Users per Day" description="Loading..." />;
   if (error) return <ChartError title="New Users per Day" message={error.message} />;
@@ -227,7 +227,7 @@ function NewUsersPerDayChart() {
 }
 
 function DailyUsageChart() {
-  const { data, isLoading, error } = useDailyUsage(DEFAULT_DAYS);
+  const { data, isLoading, error } = useDailyUsage(BOT_REQUESTS_DEFAULT_DAYS);
 
   if (isLoading) return <ChartSkeleton title="Daily Usage" description="Loading..." />;
   if (error) return <ChartError title="Daily Usage" message={error.message} />;

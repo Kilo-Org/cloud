@@ -4,12 +4,12 @@
  * has no component-test runner).
  */
 
-// Mirrors ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_* in
-// @/lib/service-fees/organization-exemptions, which is server-only and cannot
-// be imported from a client component. The router remains the enforcement
-// boundary; these only drive client-side enablement and hints.
-export const SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH = 3;
-export const SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH = 500;
+import {
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH as SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH as SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH,
+} from '@kilocode/web-shared/lib/service-fees/constants';
+
+export { SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH, SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH };
 
 export type ServiceFeeExemptionDialogOpenChange = {
   open: boolean;

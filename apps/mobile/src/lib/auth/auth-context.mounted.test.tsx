@@ -308,6 +308,36 @@ describe('AuthProvider protected-data restore', () => {
     expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
   });
 
+  it('releases cold-start loading while persisting the restored identity hint', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    const hintWrite = Promise.withResolvers<undefined>();
+    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+      hoisted.metadata.set(key, value);
+      if (key === ACTIVE_USER_ID_KEY) {
+        return hintWrite.promise;
+      }
+      return Promise.resolve();
+    });
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await waitFor(() => {
+      if (captured === undefined) {
+        return false;
+      }
+      return !captured.isLoading && captured.hasSession;
+    });
+
+    expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(
+      ACTIVE_USER_ID_KEY,
+      session.subject.userId
+    );
+    await act(async () => {
+      hintWrite.resolve(undefined);
+      await hintWrite.promise;
+    });
+  });
+
   it('waits for protected data to unlock before restoring', async () => {
     hoisted.protectedData.available = false;
     const unlock = Promise.withResolvers<undefined>();
@@ -735,6 +765,41 @@ describe('AuthProvider account boundary', () => {
       vi.useRealTimers();
     }
     expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('completes sign-in while persisting the identity hint is still pending', async () => {
+    const auth = await mount();
+    const hintWrite = Promise.withResolvers<undefined>();
+    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+      hoisted.metadata.set(key, value);
+      if (key === ACTIVE_USER_ID_KEY) {
+        return hintWrite.promise;
+      }
+      return Promise.resolve();
+    });
+
+    const outcome = await Promise.race([
+      auth
+        .signInWithUtsSession(session, new AbortController().signal)
+        .then(() => 'signed-in' as const),
+      new Promise<'blocked'>(resolve => {
+        setTimeout(() => {
+          resolve('blocked');
+        }, 1000);
+      }),
+    ]);
+
+    expect(outcome).toBe('signed-in');
+    expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(
+      ACTIVE_USER_ID_KEY,
+      session.subject.userId
+    );
+    expect(isSignOutActive()).toBe(false);
+
+    await act(async () => {
+      hintWrite.resolve(undefined);
+      await hintWrite.promise;
+    });
   });
 
   it('blanks the glanceable surface while the leaving account can still be named', async () => {

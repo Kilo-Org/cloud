@@ -338,8 +338,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (!isRestoreCurrent()) {
           return;
         }
-        // Offline identity: a cold start with no network names the restored account.
-        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
+        // Offline identity: a cold start with no network names the restored account. The
+        // write captures the epoch synchronously, so it stays fenced without blocking loading.
+        // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget best-effort hint
+        void setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
       } else {
         // A positively signed-out launch converges an interrupted sign-out by
         // removing every persisted SSH row.
@@ -475,7 +477,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setCurrentDeepLinkUserId(session.subject.userId);
         setActiveSshAccountUserId(session.subject.userId);
         setUtsUserId(session.subject.userId);
-        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
+        // Capture the epoch synchronously without holding the sign-in reveal on SecureStore.
+        // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget best-effort hint
+        void setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
         setBlockedAccountExplanation(null);
         setSignOutActive(false);
         restoreUtsFences = undefined;

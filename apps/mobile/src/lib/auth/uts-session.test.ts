@@ -709,6 +709,61 @@ describe('mobile UTS grant ownership', () => {
     expect(order).toEqual(['retired', 'revoke']);
   });
 
+  it('returns from retirement while the remote revocation is still pending', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const revocation = Promise.withResolvers<undefined>();
+    deps.revokeMobileGrant.mockReturnValueOnce(revocation.promise);
+
+    const outcome = await Promise.race([
+      retireMobileGrant().then(() => 'retired' as const),
+      new Promise<'blocked'>(resolve => {
+        setTimeout(() => {
+          resolve('blocked');
+        }, 1000);
+      }),
+    ]);
+
+    expect(outcome).toBe('retired');
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+
+    revocation.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
+  it('keeps a replacement grant staged while a pending retirement settles', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const revocation = Promise.withResolvers<undefined>();
+    deps.revokeMobileGrant.mockReturnValueOnce(revocation.promise);
+
+    await retireMobileGrant();
+
+    const replacement = {
+      kind: 'grant',
+      key,
+      refreshToken: `kilo_rt_${'B'.repeat(65)}`,
+    };
+    deps.store.set(grantKey, JSON.stringify(replacement));
+    revocation.resolve(undefined);
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    // The background cleanup checks ownership on the auth-transition queue; wait behind it.
+    await chainSave('auth-transition', () => Promise.resolve());
+
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual(replacement);
+  });
+
   it('keeps a durable revoking record when the held grant cannot be revoked offline', async () => {
     const epoch = currentAuthEpoch();
     publishMobileGrant(newSession(), epoch);
@@ -1072,7 +1127,9 @@ describe('mobile UTS grant ownership', () => {
 
     await retireMobileGrant();
 
-    expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(nativeKey);
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(nativeKey);
+    });
     // The key failure must not skip the revoke: both parts settle before the record clears.
     expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
     // The key is still there, so the durable `revoking` record waits for the next attempt.

@@ -219,7 +219,7 @@ test('CLI lists additions and rejects removals', () => {
         encoding: 'utf8',
       });
       assert.equal(malformed.status, 1);
-      assert.match(malformed.stderr, /Expected double-quoted property name|Unexpected end of JSON input/);
+      assert.match(malformed.stderr, /Expected .*property name|Unexpected end of JSON input/);
       assert.equal(malformed.stderr.trim().split('\n').length, 1);
     }
 

@@ -5,6 +5,7 @@ import {
   TOKEN_SIGNER_DEADLINE_MS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
+import cloudflareCatalog from './policy/cloudflare-catalog.json';
 
 /** Refresher cadence: one read of each manager folder every four minutes (design 4.4). */
 export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
@@ -422,106 +423,17 @@ export type CloudflareDeployGroupPin = {
 
 /**
  * The permission-group catalog every Cloudflare deploy pin derives from: one canonical name for
- * each id Cloudflare lists, so policies, validation and mint checks cannot drift apart.
+ * each id Cloudflare lists, so policies, validation and mint checks cannot drift apart. The
+ * canonical records live in `policy/cloudflare-catalog.json`.
+ *
+ * Kilo-Org/cloud's deploy groups were taken 2026-11-27 from Cloudflare's global permission-group
+ * list as published in alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts,
+ * which gives the first ids exactly; setup step 3 confirms them against this account's list, and
+ * the first mint deletes a token whose returned name for an id differs.
  */
-export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
-  workersScriptsWrite: {
-    id: 'e086da7e2179491d91ee5f35b3ca210a',
-    name: 'Workers Scripts Write',
-    scope: 'account',
-  },
-  workersContainersWrite: {
-    id: 'bdbcd690c763475a985e8641dddc09f7',
-    name: 'Workers Containers Write',
-    scope: 'account',
-  },
-  workersRoutesWrite: {
-    id: '28f4b596e7d643029c524985477ae49a',
-    name: 'Workers Routes Write',
-    scope: 'zone',
-  },
-  workersRoutesRead: {
-    id: '2072033d694d415a936eaeb94e6405b8',
-    name: 'Workers Routes Read',
-    scope: 'zone',
-  },
-  zoneRead: {
-    id: 'c8fed203ed3043cba015a93ad1616f1f',
-    name: 'Zone Read',
-    scope: 'zone',
-  },
-  // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
-  // 2026-11-27 from Cloudflare's global permission-group list as published in
-  // alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts, which gives the
-  // three ids above exactly; setup step 3 confirms them against this account's list, and the
-  // first mint deletes a token whose returned name for an id differs.
-  queuesWrite: {
-    id: '366f57075ffc42689627bcf8242a1b6d',
-    name: 'Queues Write',
-    scope: 'account',
-  },
-  d1Write: {
-    id: '09b2857d1c31407795e75e3fed8617a1',
-    name: 'D1 Write',
-    scope: 'account',
-  },
-  workersR2StorageWrite: {
-    id: 'bf7481a1826f439697cb59a20b22293e',
-    name: 'Workers R2 Storage Write',
-    scope: 'account',
-  },
-  vectorizeWrite: {
-    id: '64156ba5be47441096c83c7fc17c488b',
-    name: 'Vectorize Write',
-    scope: 'account',
-  },
-  vectorizeRead: {
-    id: '1799edaae5db489294430e20d9b519e0',
-    name: 'Vectorize Read',
-    scope: 'account',
-  },
-  workersAiRead: {
-    id: 'a92d2450e05d4e7bb7d0a64968f83d11',
-    name: 'Workers AI Read',
-    scope: 'account',
-  },
-  workersAiWrite: {
-    id: 'bacc64e0f6c34fc0883a1223f938a104',
-    name: 'Workers AI Write',
-    scope: 'account',
-  },
-  // Read-only Cloudflare groups for OpenTofu infra plan & state import (ci-infra-* policies).
-  accessAppsAndPoliciesRead: {
-    id: '7ea222f6d5064cfa89ea366d7c1fee89',
-    name: 'Access: Apps and Policies Read',
-    scope: 'account',
-  },
-  d1Read: {
-    id: '192192df92ee43ac90f2aeeffce67e35',
-    name: 'D1 Read',
-    scope: 'account',
-  },
-  hyperdriveRead: {
-    id: '4d62ccf834df44808bc9283d65c4e4e9',
-    name: 'Hyperdrive Read',
-    scope: 'account',
-  },
-  queuesRead: {
-    id: '84a7755d54c646ca87cd50682a34bf7c',
-    name: 'Queues Read',
-    scope: 'account',
-  },
-  workersKvStorageRead: {
-    id: '8b47d2786a534c08a1f94ee8f9f599ef',
-    name: 'Workers KV Storage Read',
-    scope: 'account',
-  },
-  workersR2StorageRead: {
-    id: 'b4992e1108244f5d8bfbd5744320c2e1',
-    name: 'Workers R2 Storage Read',
-    scope: 'account',
-  },
-} as const satisfies Record<string, CloudflareDeployGroupPin>;
+export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = cloudflareCatalog.permissionGroups as Readonly<
+  Record<keyof typeof cloudflareCatalog.permissionGroups, CloudflareDeployGroupPin>
+>;
 
 export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID =
   CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersRoutesWrite.id;
@@ -530,15 +442,13 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID =
  * The production zones a Cloudflare deploy grant may list, keyed by canonical zone name. Both
  * `allowedZones.production` and `namedZones` derive from this one table so a zone id cannot drift
  * between the allowlist and the named-zone checks (`kiloapps.io` Custom Domains, `kilo-sts.dev`).
+ * The canonical zone records live in `policy/cloudflare-catalog.json`:
+ * - `kiloapps.ai`: cloud-agent-next's zone route; Igor, 2026-11-27
+ * - `kilo-sts.dev`: dedicated STS zone; ci-deploy-sts only
  */
-export const CLOUDFLARE_PRODUCTION_ZONES = {
-  'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
-  'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799', // cloud-agent-next's zone route; Igor, 2026-11-27
-  'kiloclaw.ai': '3edc43fcb932d0f7678af035a2dc1faf',
-  'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
-  'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
-  'kilo-sts.dev': '9015982a6cbafaed20fc9ed84b5fdaca', // dedicated STS zone; ci-deploy-sts only
-} as const;
+export const CLOUDFLARE_PRODUCTION_ZONES = cloudflareCatalog.productionZones as Readonly<
+  Record<keyof typeof cloudflareCatalog.productionZones, string>
+>;
 
 /**
  * What every Cloudflare deploy grant is checked against, by id, copied from `GET

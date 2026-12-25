@@ -31,13 +31,14 @@ import {
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { policyChangedEvent } from '../../src/audit/events';
 import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { CLOUDFLARE_DEPLOY_PINS, type CloudflareDeployPins } from '../../src/constants';
-import { loadPolicies } from '../../src/policy/load';
+import { loadPolicies, parsePolicySources } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
-import { PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
+import { PolicySchema, PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 import {
@@ -979,6 +980,155 @@ ${extra}    maxActive: 2
         'ci-deploy-x.yaml': deploy(`    zonesByScript:\n      web: ['${kiloapps}']\n`),
       })
     ).toThrow(/zonesByScript must map worker only if it has a zone-scoped permission group/);
+  });
+
+  it('resolves symbolic Cloudflare catalog keys and zones to the exact explicit records', async () => {
+    const group = (id: string, name: string, scope: 'account' | 'zone') =>
+      `      - { id: ${id}, name: ${name}, scope: ${scope} }\n`;
+    const deploy = (groups: string, zones: string, extra = '') => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+${groups}    zones:
+${zones}    intendedScripts: [web]
+    scriptTags: { web: '${'a'.repeat(32)}' }
+    intendedRoutes: ['a.kiloapps.io/*']
+    intendedRoutesByScript:
+      web: ['a.kiloapps.io/*']
+${extra}    maxActive: 2
+    maxPerHour: 12
+`;
+    const scriptsWriteId = 'e086da7e2179491d91ee5f35b3ca210a';
+    const routesWriteId = '28f4b596e7d643029c524985477ae49a';
+    const zoneReadId = 'c8fed203ed3043cba015a93ad1616f1f';
+    const kiloappsZoneId = '9f7103cbcadbe93a052c120f231e8507';
+    const symbolic = deploy(
+      '      - workersScriptsWrite\n      - workersRoutesWrite\n      - zoneRead\n',
+      '      - kiloapps.io\n',
+      `    permissionGroupsByScript:
+      web: [workersRoutesWrite, zoneRead]
+    zonesByScript:
+      web: [kiloapps.io]
+`
+    );
+    const explicit = deploy(
+      group(scriptsWriteId, 'Workers Scripts Write', 'account') +
+        group(routesWriteId, 'Workers Routes Write', 'zone') +
+        group(zoneReadId, 'Zone Read', 'zone'),
+      `      - '${kiloappsZoneId}'\n`,
+      `    permissionGroupsByScript:
+      web: ['${routesWriteId}', '${zoneReadId}']
+    zonesByScript:
+      web: ['${kiloappsZoneId}']
+`
+    );
+
+    expect(parsePolicySources({ 'ci-deploy-x.yaml': symbolic })).toEqual(
+      parsePolicySources({ 'ci-deploy-x.yaml': explicit })
+    );
+    // Raw symbolic YAML resolves in PolicySchema itself, without parsePolicySources pre-resolving.
+    expect(PolicySchema.parse(parseYaml(symbolic)).dynamic[0]).toMatchObject({
+      permissionGroups: [
+        { id: scriptsWriteId, name: 'Workers Scripts Write', scope: 'account' },
+        { id: routesWriteId, name: 'Workers Routes Write', scope: 'zone' },
+        { id: zoneReadId, name: 'Zone Read', scope: 'zone' },
+      ],
+      zones: [kiloappsZoneId],
+      permissionGroupsByScript: { web: [routesWriteId, zoneReadId] },
+      zonesByScript: { web: [kiloappsZoneId] },
+    });
+    const fromSymbolic = loadPolicies({ 'ci-deploy-x.yaml': symbolic });
+    const fromExplicit = loadPolicies({ 'ci-deploy-x.yaml': explicit });
+    expect(fromSymbolic.get('production', 'ci-deploy-x')).toEqual(
+      fromExplicit.get('production', 'ci-deploy-x')
+    );
+    expect(fromSymbolic.snapshot('production')).toEqual(fromExplicit.snapshot('production'));
+    expect(await fromSymbolic.hash('production')).toBe(await fromExplicit.hash('production'));
+    expect(await fromSymbolic.workloadHash('production', 'ci-deploy-x')).toBe(
+      await fromExplicit.workloadHash('production', 'ci-deploy-x')
+    );
+    expect(fromSymbolic.get('production', 'ci-deploy-x')?.dynamic[0]).toMatchObject({
+      permissionGroups: [
+        { id: scriptsWriteId, name: 'Workers Scripts Write', scope: 'account' },
+        { id: routesWriteId, name: 'Workers Routes Write', scope: 'zone' },
+        { id: zoneReadId, name: 'Zone Read', scope: 'zone' },
+      ],
+      zones: [kiloappsZoneId],
+      permissionGroupsByScript: { web: [routesWriteId, zoneReadId] },
+      zonesByScript: { web: [kiloappsZoneId] },
+    });
+  });
+
+  it('fails closed on unknown Cloudflare catalog keys and zone names', () => {
+    const deploy = (groups: string, zones: string, extra = '') => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+${groups}    zones:
+${zones}    intendedScripts: [web]
+    scriptTags: { web: '${'a'.repeat(32)}' }
+    intendedRoutes: ['a.kiloapps.io/*']
+    intendedRoutesByScript:
+      web: ['a.kiloapps.io/*']
+${extra}    maxActive: 2
+    maxPerHour: 12
+`;
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy('      - workersNonexistent\n', '      - kiloapps.io\n'),
+      })
+    ).toThrow(/does not match the policy schema/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy('      - workersScriptsWrite\n', '      - unknown.example\n'),
+      })
+    ).toThrow(/does not match the policy schema/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          '      - workersScriptsWrite\n      - workersRoutesWrite\n',
+          '      - kiloapps.io\n',
+          `    permissionGroupsByScript:
+      web: [workersNonexistent]
+`
+        ),
+      })
+    ).toThrow(/does not match the policy schema/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          '      - workersScriptsWrite\n      - workersRoutesWrite\n',
+          '      - kiloapps.io\n',
+          `    zonesByScript:
+      web: [unknown.example]
+`
+        ),
+      })
+    ).toThrow(/does not match the policy schema/);
   });
 
   it('rejects more than 256 distinct merged secrets at load time', () => {

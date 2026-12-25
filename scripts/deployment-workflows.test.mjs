@@ -5453,8 +5453,15 @@ test('dedicated Workers pin in their own workflows while o11y pins through deplo
 test('the STS deploy policies intend exactly the Workers deploy-workers.yml can deploy', () => {
   const deployable = deployableWorkers();
   const names = [...deployable.map(worker => worker.production), ...PRODUCTION_MANUAL_ONLY_WORKERS];
-  const read = file =>
-    load(readFileSync(new URL(`../services/sts/policy/${file}`, import.meta.url), 'utf8'));
+  // Read compiled policies: symbolic catalog references are resolved to the exact explicit
+  // permission-group records and zone ids that STS validates and mints against.
+  const compiledPolicies = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
+  );
+  const read = file => compiledPolicies[file];
   const cloud = read('ci-deploy-cloud.yaml');
   const dedicated = [
     {
@@ -6404,9 +6411,13 @@ const ROUTE_ZONE_IDS = {
 };
 
 test('ci-deploy-cloud covers exactly the zones of production routes and custom domains', () => {
-  const policy = load(
-    readFileSync(new URL('../services/sts/policy/ci-deploy-cloud.yaml', import.meta.url), 'utf8')
+  const compiledPolicies = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
   );
+  const policy = compiledPolicies['ci-deploy-cloud.yaml'];
   const [grant] = policy.dynamic;
   const sharedNames = new Set(grant.intendedScripts);
   const configs = deployableWorkers()

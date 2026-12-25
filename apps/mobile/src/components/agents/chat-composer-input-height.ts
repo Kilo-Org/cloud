@@ -20,18 +20,20 @@ const COMPOSER_INPUT_BORDER_WIDTH = 1;
 export const SESSION_HEADER_HEIGHT = 92;
 
 /**
- * Starter chips: the empty session shows four chips that wrap to two rows.
- * Budget two rows of ~48 min height each plus the 8px gap and 8px bottom
- * padding (112). Kept out of the input's remaining-space budget so the input
- * stays clear of the keyboard with starters shown.
+ * Legacy reserve retained from the removed empty-session starter chips: two
+ * rows at ~48 min height plus the 8px gap and 8px bottom padding (112). The
+ * mobile UI no longer renders starter chips, but the chat composer budget still
+ * folds this value into `COMPOSER_CHROME_HEIGHT`.
  */
 export const STARTER_ROW_HEIGHT = 112;
 
 /**
  * Composer chrome other than the input itself, kept out of the input's
  * remaining-space budget: the control-row padding (20), the toolbar (48), the
- * counter (16), the starter rows (112), and a reserve for the attachment strip
- * (40). The toolbar allowance is the row's tallest control: the voice toggle
+ * counter (16), the retained legacy `STARTER_ROW_HEIGHT` reserve (112), and a
+ * reserve for the attachment strip (40). The legacy reserve stays folded in so
+ * the existing chat composer cap remains 236 even though no starter row renders.
+ * The toolbar allowance is the row's tallest control: the voice toggle
  * renders the shared 48dp target box on either platform, so the row reaches
  * 48dp even where the send control keeps its 44pt frame. Conservative so the
  * input stays clear of the keyboard at every Dynamic Type scale.
@@ -253,7 +255,7 @@ export function resolveNewSessionPromptHeight(lineHeight: number, lineCount: num
  * Remaining-space cap for the composer input, bounded by an absolute cap. The
  * input may grow only into the space left after the keyboard, the safe areas,
  * the session header, and every other piece of composer chrome (attachment
- * strip, send/stop, mic, newline control, starters, counter) are subtracted
+ * strip, send/stop, mic, newline control, counter) are subtracted
  * from the window height, and never past `absoluteMaxHeight`. The result is
  * floored at `minHeight` so a single-line input is always readable, and a
  * degenerate window (keyboard + chrome exceeding the window) can never return

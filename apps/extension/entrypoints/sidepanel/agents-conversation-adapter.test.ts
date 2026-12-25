@@ -1295,6 +1295,52 @@ describe('conversation item memoization', () => {
     }
   });
 
+  it('sweeps expired entries that are never queried again', () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const makeStaticMessage = (id: string): StoredMessage => ({
+        info: assistantInfo(id, { time: { completed: 2100, created: 2000 } }),
+        parts: [
+          {
+            id: `p-${id}`,
+            messageID: id,
+            sessionID: 'ses-1',
+            text: id,
+            type: 'text',
+          },
+        ],
+      });
+      const makeTailMessage = (id: string): StoredMessage => ({
+        info: assistantInfo(id),
+        parts: [
+          {
+            id: `p-${id}`,
+            messageID: id,
+            sessionID: 'ses-1',
+            text: id,
+            type: 'text',
+          },
+        ],
+      });
+      const retiredStatic = countArrayReads([makeStaticMessage('msg-retired')]);
+      const retiredTail = makeTailMessage('msg-retired-tail');
+      toAgentConversationItemList(retiredStatic.messages, [retiredTail]);
+      const readsAfterFirst = retiredStatic.reads();
+      expect(readsAfterFirst).toBeGreaterThan(0);
+
+      nowSpy.mockReturnValue(1000 + AGENT_CONVERSATION_CACHE_TTL_MS);
+      toAgentConversationItemList(countArrayReads([makeStaticMessage('msg-fresh')]).messages, [
+        makeTailMessage('msg-fresh-tail'),
+      ]);
+
+      nowSpy.mockReturnValue(1000);
+      toAgentConversationItemList(retiredStatic.messages, [retiredTail]);
+      expect(retiredStatic.reads()).toBeGreaterThan(readsAfterFirst);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('evicts the oldest cached prefix past the entry bound', () => {
     const firstMessage: StoredMessage = {
       info: assistantInfo('msg-bound-first', { time: { completed: 2100, created: 2000 } }),

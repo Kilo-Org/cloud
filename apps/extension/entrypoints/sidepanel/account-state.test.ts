@@ -1,5 +1,6 @@
 /* eslint-disable jest/max-expects, jest/no-hooks -- test fixture constraints */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { getDefaultStore } from 'jotai';
 import {
   getToolImage,
@@ -20,6 +21,10 @@ import {
   getTabListQueryKey,
 } from '@/src/shared/side-panel-query-options';
 import { clearAccountScopedState } from './account-state';
+import {
+  clearAgentConversationCache,
+  toAgentConversationItemList,
+} from './agents-conversation-adapter';
 import {
   clearPendingApproval,
   decidePendingApproval,
@@ -171,6 +176,7 @@ describe('account scoped state cleanup', () => {
   beforeEach(() => {
     harness.control.failRemoveItems = false;
     harness.localStore.clear();
+    clearAgentConversationCache();
   });
 
   afterEach(async () => {
@@ -213,6 +219,52 @@ describe('account scoped state cleanup', () => {
     expect(queryClient.getQueryData(getOrganizationsQueryKey('token-a'))).toBeUndefined();
     expect(queryClient.getQueryData(['side-panel', 'agent-conversations'])).toBeUndefined();
     expect(queryClient.getQueryData(getTabListQueryKey())).toStrictEqual([{ id: 1 }]);
+  });
+
+  it('clears cached agent conversation items', async () => {
+    const queryClient = createSidePanelQueryClient();
+    let partReads = 0;
+    const parts = new Proxy<StoredMessage['parts']>(
+      [
+        {
+          id: 'p-account',
+          messageID: 'msg-account',
+          sessionID: 'ses-account',
+          text: 'account transcript',
+          type: 'text' as const,
+        },
+      ],
+      {
+        get(target, property, receiver) {
+          partReads += 1;
+          return Reflect.get(target, property, receiver) as unknown;
+        },
+      }
+    );
+    const messages: StoredMessage[] = [
+      {
+        info: {
+          agent: '',
+          id: 'msg-account',
+          model: { modelID: 'test', providerID: 'kilo' },
+          role: 'user',
+          sessionID: 'ses-account',
+          time: { created: 1000 },
+        },
+        parts,
+      },
+    ];
+    toAgentConversationItemList(messages);
+    const readsAfterFirst = partReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    toAgentConversationItemList(messages);
+    expect(partReads).toBe(readsAfterFirst);
+
+    await clearAccountScopedState(queryClient, 'subject-a');
+
+    toAgentConversationItemList(messages);
+    expect(partReads).toBeGreaterThan(readsAfterFirst);
   });
 
   it('clears in-memory state even when account storage removal fails', async () => {

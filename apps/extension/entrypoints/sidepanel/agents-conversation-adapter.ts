@@ -283,20 +283,24 @@ interface CachedStaticPrefix {
 
 const staticPrefixCache = new Map<readonly StoredMessage[], CachedStaticPrefix>();
 
+const sweepExpiredCacheEntries = <Key, Value extends { expiresAt: number }>(
+  cache: Map<Key, Value>,
+  now: number
+): void => {
+  for (const [key, value] of cache) {
+    if (value.expiresAt <= now) {
+      cache.delete(key);
+    }
+  }
+};
+
 const getBoundedCacheEntry = <Key, Value extends { expiresAt: number }>(
   cache: Map<Key, Value>,
   key: Key,
   now: number
 ): Value | undefined => {
-  const entry = cache.get(key);
-  if (entry === undefined) {
-    return undefined;
-  }
-  if (entry.expiresAt <= now) {
-    cache.delete(key);
-    return undefined;
-  }
-  return entry;
+  sweepExpiredCacheEntries(cache, now);
+  return cache.get(key);
 };
 
 const setBoundedCacheEntry = <Key, Value>(cache: Map<Key, Value>, key: Key, value: Value): void => {
@@ -427,7 +431,8 @@ const buildIncrementalMessage = (
 const reuseIncrementalMessage = (
   message: StoredMessage,
   cached: CachedIncrementalMessage,
-  toolImagesRevision: number
+  toolImagesRevision: number,
+  now: number
 ): IncrementalMessageResult | undefined => {
   const { info, parts } = message;
   const { role } = info;
@@ -502,7 +507,7 @@ const reuseIncrementalMessage = (
   const entry: CachedIncrementalMessage = {
     committedHasCompletedTool,
     committedSegments,
-    expiresAt: Date.now() + AGENT_CONVERSATION_CACHE_TTL_MS,
+    expiresAt: now + AGENT_CONVERSATION_CACHE_TTL_MS,
     id: info.id,
     parts,
     role,
@@ -526,7 +531,7 @@ const mapTailMessage = (
       cached.toolImagesRevision === undefined ||
       cached.toolImagesRevision === toolImagesRevision
     ) {
-      const reused = reuseIncrementalMessage(message, cached, toolImagesRevision);
+      const reused = reuseIncrementalMessage(message, cached, toolImagesRevision, now);
       if (reused !== undefined) {
         setBoundedCacheEntry(incrementalMessageCache, key, reused.entry);
         return reused.span;

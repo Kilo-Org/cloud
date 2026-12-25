@@ -273,7 +273,50 @@ describe('runCloudAgentOpenStockCollection emission', () => {
       collector: AGENT_OPEN_METRIC,
       observedAt,
       status: 'failed',
+      errorName: 'Error',
     });
+  });
+
+  it('attributes wrapped PostgreSQL errors with bounded sqlState without leaking messages or secrets', async () => {
+    const pgError = Object.assign(new Error('duplicate key value violates'), {
+      name: 'error',
+      code: '23505',
+    });
+    class DatabaseError extends Error {}
+    Object.defineProperty(pgError, 'constructor', { value: DatabaseError });
+    const wrapped = new Error('query failed', { cause: pgError });
+    getPgDbMock.mockReturnValue(makeDb(wrapped).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'Error',
+      sqlState: '23505',
+    });
+    expect(JSON.stringify(record)).not.toContain('duplicate key value');
+    expect(JSON.stringify(record)).not.toContain('query failed');
+  });
+
+  it('omits sqlState for non-PostgreSQL socket failures', async () => {
+    const socketError = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    getPgDbMock.mockReturnValue(makeDb(socketError).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record.errorName).toBe('Error');
+    expect(record).not.toHaveProperty('sqlState');
+    expect(JSON.stringify(record)).not.toContain('ECONNRESET');
   });
 
   it('logs one agent_open collection row when the database binding throws', async () => {
@@ -290,5 +333,7 @@ describe('runCloudAgentOpenStockCollection emission', () => {
     const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(record.metric).toBe(COLLECTION_METRIC);
     expect(record.collector).toBe(AGENT_OPEN_METRIC);
+    expect(record.errorName).toBe('Error');
+    expect(JSON.stringify(record)).not.toContain('HYPERDRIVE');
   });
 });

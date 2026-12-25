@@ -77,6 +77,29 @@ function log(event: string, fields: Record<string, unknown>): void {
 }
 
 /**
+ * Error names known to come from the runtime, the platform and this Worker's secret readers.
+ * Any other name is replaced: a caught error can carry request data in an invented name.
+ */
+const SAFE_ERROR_CLASSES = [
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'AbortError',
+  'TimeoutError',
+  'SecretNotConfiguredError',
+  'SecretUnavailableError',
+] as const;
+
+/** A fixed label for a caught value; a message, stack or name can quote request data. */
+function errorClassName(error: unknown): string {
+  if (!(error instanceof Error)) return 'non_error';
+  const safeClass = SAFE_ERROR_CLASSES.find(className => className === error.name);
+  return safeClass ?? 'Error';
+}
+
+/**
  * Reads one closed window from Analytics Engine and writes one `kilo_internal_auth` line per row.
  * Never throws: a failure is reported as one fixed line and the cron continues.
  */
@@ -89,28 +112,43 @@ export async function summarizeInternalAuthCounter(
   let token: string;
   try {
     token = await readO11yAnalyticsToken(env, ctx);
-  } catch {
-    log('o11y_internal_auth_summary_failed', { reason: 'token' });
+  } catch (error) {
+    log('o11y_internal_auth_summary_failed', {
+      reason: 'token',
+      errorClass: errorClassName(error),
+    });
+    return;
+  }
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`,
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: sqlFor(window) }
+    );
+  } catch (error) {
+    log('o11y_internal_auth_summary_failed', {
+      reason: 'fetch',
+      errorClass: errorClassName(error),
+    });
+    return;
+  }
+  if (!response.ok) {
+    log('o11y_internal_auth_summary_failed', { reason: 'query', status: response.status });
     return;
   }
   let rows: unknown[];
   try {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`,
-      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: sqlFor(window) }
-    );
-    if (!response.ok) {
-      log('o11y_internal_auth_summary_failed', { reason: 'query', status: response.status });
-      return;
-    }
     const parsed = z.object({ data: z.array(z.unknown()) }).safeParse(await response.json());
     if (!parsed.success) {
       log('o11y_internal_auth_summary_failed', { reason: 'shape' });
       return;
     }
     rows = parsed.data.data;
-  } catch {
-    log('o11y_internal_auth_summary_failed', { reason: 'fetch' });
+  } catch (error) {
+    log('o11y_internal_auth_summary_failed', {
+      reason: error instanceof SyntaxError ? 'shape' : 'fetch',
+      errorClass: errorClassName(error),
+    });
     return;
   }
 

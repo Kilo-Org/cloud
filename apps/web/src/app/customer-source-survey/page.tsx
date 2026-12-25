@@ -1,16 +1,12 @@
 import { redirect } from 'next/navigation';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
+import { resolvePostAuthRedirect } from '@/lib/account-verification';
 
 export default async function CustomerSourceSurveyPage({ searchParams }: AppPageProps) {
-  await getUserFromAuthOrRedirect('/users/sign_in');
+  const user = await getUserFromAuthOrRedirect('/users/sign_in');
   const params = await searchParams;
+  const rawCallback = params.callbackPath;
+  const callbackPath = typeof rawCallback === 'string' ? rawCallback : null;
 
-  const callbackParam = params.callbackPath;
-  const redirectPath =
-    callbackParam && typeof callbackParam === 'string' && isValidCallbackPath(callbackParam)
-      ? callbackParam
-      : '/get-started';
-
-  redirect(redirectPath);
+  redirect(resolvePostAuthRedirect(user, callbackPath));
 }

@@ -58,8 +58,9 @@ import {
   type PatRecord,
 } from './index';
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
-import { WorkloadNameSchema } from './service-names';
+import { STAFF_PASSKEY_STEP_UP_MAX_AGE_SECONDS, WorkloadNameSchema } from './service-names';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
   SecretCrudResultSchema,
@@ -588,5 +589,10 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.includes(status)
       );
     }
+  });
+
+  it('derives the approver step-up window from the canonical staff passkey constant', () => {
+    expect(STAFF_PASSKEY_STEP_UP_MAX_AGE_SECONDS).toBe(600);
+    expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(STAFF_PASSKEY_STEP_UP_MAX_AGE_SECONDS);
   });
 });

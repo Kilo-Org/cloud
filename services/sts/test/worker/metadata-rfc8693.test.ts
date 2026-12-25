@@ -6,6 +6,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
   STS_AUTHORIZATION_SERVER_METADATA_PATH,
   STS_OAUTH_TOKEN_HTTP_PATH,
   STS_PROTECTED_RESOURCE_METADATA_PATH,
@@ -148,8 +149,9 @@ describe('STS RFC 8414 & RFC 9728 metadata endpoints', () => {
     expect(stsBearerChallenge(config, 'invalid_token')).toBe(
       `Bearer resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}", error="invalid_token"`
     );
+    expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(600);
     expect(stsStepUpChallenge(config)).toBe(
-      `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="${UTS_ACR_AAL2}", max_age="600", resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}"`
+      `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="${UTS_ACR_AAL2}", max_age="${APPROVER_STEP_UP_MAX_AGE_SECONDS}", resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}"`
     );
   });
 });

@@ -537,6 +537,8 @@ export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = stsScope(
 
 export const STS_SECRET_CRUD = stsScope('sts', 'secret-crud');
 export const STS_SECRET_CRUD_APPROVE = stsScope('sts', 'secret-crud.approve');
+/** A staff member's passkey step-up (`auth_time`) must be no older than this. */
+export const STAFF_PASSKEY_STEP_UP_MAX_AGE_SECONDS = 600;
 export const SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH = 32;
 export const SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH = 128;
 export const SECRET_CRUD_APPROVAL_ACTIONS = ['secret_crud_approve', 'secret_crud_reject'] as const;

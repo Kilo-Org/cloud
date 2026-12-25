@@ -1,4 +1,8 @@
-import { UTS_ACR_AAL1, UTS_ACR_AAL2 } from '@kilocode/uts-contracts';
+import {
+  UTS_ACR_AAL1,
+  UTS_ACR_AAL2,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { stepUpRequired } from '../../src/bff/responses';
 import { gateRequiredResponse, stepUpChallenge } from '../../src/gates/challenge';
@@ -27,6 +31,7 @@ describe('RFC 9470 step-up challenge', () => {
   });
 
   it('keeps the staff step-up refusal to max_age only, since an /authorize level never clears it', async () => {
+    expect(UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(600);
     const response = stepUpRequired();
     expect(response.status).toBe(401);
     expect(response.headers.get('WWW-Authenticate')).toBe(

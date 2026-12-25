@@ -3,7 +3,10 @@
  * module with no internal imports so scope/route contract files can reference it without cycles.
  */
 
-import { UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/sts-contracts';
+import {
+  STAFF_PASSKEY_STEP_UP_MAX_AGE_SECONDS,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+} from '@kilocode/sts-contracts';
 
 /**
  * The header carrying the approving operator's own UTS access token on a staff route (the
@@ -11,7 +14,7 @@ import { UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/sts-contracts';
  * the same header). Re-exported from `@kilocode/sts-contracts` so both contract packages share
  * one canonical spelling.
  */
-export { UTS_STAFF_AUTHORIZATION_HEADER };
+export { STAFF_PASSKEY_STEP_UP_MAX_AGE_SECONDS, UTS_STAFF_AUTHORIZATION_HEADER };
 
 /** The `amr` value of a passkey sign-in or step-up. */
 export const UTS_PASSKEY_AMR = 'passkey';

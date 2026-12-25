@@ -111,10 +111,15 @@ export function TourAutoOpen() {
   const { userId } = useCurrentUserId();
   const { isLoaded, isCompleted } = useTourCompletion(userId);
   const consentGate = useConsentGateState(userId);
-  const { isLoaded: usageLoaded, hasUsage } = useTourGatewayUsage(
-    userId,
-    !isTourAutoOpenAttemptSpent()
-  );
+  const usageEnabled =
+    userId !== undefined &&
+    !isTourAutoOpenAttemptSpent() &&
+    isLoaded &&
+    !isCompleted &&
+    consentGate === 'accepted' &&
+    !CONSENT_PATHNAMES.has(pathname) &&
+    !TOUR_PATHNAMES.has(pathname);
+  const { isLoaded: usageLoaded, hasUsage } = useTourGatewayUsage(userId, usageEnabled);
   const openedForRef = useRef<string | null>(null);
 
   useEffect(() => {

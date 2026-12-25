@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- mounted suite covers the once-per-process tour auto-open gate and its eligibility holds. */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,8 +20,15 @@ const state = vi.hoisted(() => ({
 const boot = vi.hoisted(() => ({ spent: false, attemptUserId: null as string | null }));
 
 // The account's gateway-usage read. `isLoaded` true means the server answered;
-// `hasUsage` is the account's answer once it did.
-const usage = vi.hoisted(() => ({ isLoaded: true, hasUsage: false }));
+// `hasUsage` is the account's answer once it did. `enabledCalls` records every
+// eligibility gate the component passes to the query across all renders, so an
+// early render that enables the read cannot be masked by a later disabled one.
+const usage = vi.hoisted(() => ({
+  isLoaded: true,
+  hasUsage: false,
+  enabled: false,
+  enabledCalls: [] as boolean[],
+}));
 
 // The account's consent-gate state, standing in for the SecureStore record the
 // bootstrap gate reads. `accepted` by default: the pre-existing cases assume
@@ -93,7 +101,11 @@ vi.mock('@/lib/tour/tour-auto-open-boot', () => ({
 }));
 
 vi.mock('@/lib/tour/use-tour-gate-usage', () => ({
-  useTourGatewayUsage: () => ({ isLoaded: usage.isLoaded, hasUsage: usage.hasUsage }),
+  useTourGatewayUsage: (_userId: string | undefined, enabled: boolean) => {
+    usage.enabled = enabled;
+    usage.enabledCalls.push(enabled);
+    return { isLoaded: usage.isLoaded, hasUsage: usage.hasUsage };
+  },
 }));
 
 vi.mock('@/lib/consent-gate', () => ({
@@ -141,6 +153,8 @@ describe('TourAutoOpen', () => {
     boot.attemptUserId = null;
     usage.isLoaded = true;
     usage.hasUsage = false;
+    usage.enabled = false;
+    usage.enabledCalls = [];
     state.userId = 'user-1';
     state.isLoaded = true;
     state.isCompleted = false;
@@ -174,6 +188,95 @@ describe('TourAutoOpen', () => {
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
+
+    renderer.unmount();
+  });
+
+  // A brand-new account's usage query must stay disabled until every local
+  // tour-eligibility condition is resolved.
+  it.each([
+    [
+      'signed out',
+      () => {
+        state.userId = undefined;
+      },
+    ],
+    [
+      'warm entry',
+      () => {
+        boot.spent = true;
+      },
+    ],
+    [
+      'completion loading',
+      () => {
+        state.isLoaded = false;
+      },
+    ],
+    [
+      'tour already completed',
+      () => {
+        state.isCompleted = true;
+      },
+    ],
+    [
+      'consent pending',
+      () => {
+        consentGate.status = 'needs-consent';
+      },
+    ],
+    [
+      'consent error',
+      () => {
+        consentGate.status = 'error';
+      },
+    ],
+    [
+      'consent route',
+      () => {
+        state.pathname = '/consent';
+      },
+    ],
+    [
+      'tour route',
+      () => {
+        state.pathname = '/(app)/tour';
+      },
+    ],
+  ])('keeps the gateway-usage query disabled while %s', async (_label, arrange) => {
+    arrange();
+    const renderer = mountAutoOpen();
+    await flushConsentRead();
+
+    expect(usage.enabled).toBe(false);
+    expect(usage.enabledCalls).not.toContain(true);
+
+    renderer.unmount();
+  });
+
+  it('keeps the gateway-usage query disabled while consent is loading', async () => {
+    const renderer = mountAutoOpen();
+
+    // The gate read has not resolved yet on the first render.
+    expect(usage.enabledCalls).not.toContain(true);
+
+    await flushConsentRead();
+    expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
+
+    renderer.unmount();
+  });
+
+  it('enables the gateway-usage query only after an eligible account resolves consent', async () => {
+    const renderer = mountAutoOpen();
+
+    // The cold-boot render has not resolved the gate yet: no query.
+    expect(usage.enabledCalls).not.toContain(true);
+
+    await flushConsentRead();
+
+    expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
+    expect(usage.enabled).toBe(true);
+    expect(usage.enabledCalls).toContain(true);
 
     renderer.unmount();
   });

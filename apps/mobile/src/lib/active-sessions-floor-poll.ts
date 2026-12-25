@@ -102,24 +102,20 @@ function areCapabilitiesEqual(
   current: CachedActiveSession['capabilities'],
   next: CachedActiveSession['capabilities']
 ): boolean {
-  if (current === next) {
-    return true;
-  }
-  if (current === undefined || next === undefined) {
-    return false;
-  }
-  return Object.is(current.attachments, next.attachments);
+  return (
+    current === next ||
+    (current !== undefined &&
+      next !== undefined &&
+      Object.is(current.attachments, next.attachments))
+  );
 }
 
 function areAssociatedPrEqual(
   current: CachedActiveSession['associatedPr'],
   next: CachedActiveSession['associatedPr']
 ): boolean {
-  if (current === next) {
-    return true;
-  }
   if (current === undefined || next === undefined) {
-    return false;
+    return current === next;
   }
   return (
     Object.is(current.url, next.url) &&
@@ -276,9 +272,10 @@ type UseActiveSessionsFloorPollOptions = {
  * only while `enabled && visible` and re-arms when `connected` flips (30s
  * connected, 10s offline, the intervals the query shipped). A tick is skipped
  * while the app is not foregrounded, while the device is offline, while a tick
- * is already in flight, or before the first payload is in the cache (nothing
- * to compare against, and an empty cache belongs to the initial fetch, not
- * this poll).
+ * is already in flight, while React Query is already fetching this exact query
+ * key (an observer mount, pull-to-refresh or live-sync refresh owns that
+ * request), or before the first payload is in the cache (nothing to compare
+ * against, and an empty cache belongs to the initial fetch, not this poll).
  *
  * On the false->true edge of the `enabled && visible` gate — a surface that
  * shows live agents becoming visible, or the read gate re-arming — one leading
@@ -314,6 +311,9 @@ export function useActiveSessionsFloorPoll({
     const controller = new AbortController();
     const tick = async (): Promise<void> => {
       if (AppState.currentState !== 'active' || !onlineManager.isOnline() || inFlight.current) {
+        return;
+      }
+      if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') {
         return;
       }
       // The payload this tick compares against, captured before the fetch.

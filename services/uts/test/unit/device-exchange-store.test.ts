@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
+import { ZodError } from 'zod';
 import { IdentityStore } from '../../src/db/client';
 import type { DeviceExchangeInput } from '../../src/signin/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
@@ -332,7 +333,7 @@ function lockedRows(row: LockedState = {}) {
       row.selectedSsoActivation ?? null,
       row.authTime ?? '2026-01-01T00:00:00.000Z',
       row.provenAuthTime ?? null,
-      row.amr ?? ['pwd'],
+      row.amr ?? ['oauth'],
       row.grantId ?? null,
       state.jkt,
       state.live,
@@ -704,6 +705,27 @@ describe('device code exchange store', () => {
     });
     expect(queries.some(isProofInsert)).toBe(false);
     expect(queries.some(isDeviceLockedSelect)).toBe(true);
+  });
+
+  it('rejects an approved first-party exchange with an unknown amr before account checks or row updates', async () => {
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({ status: 'approved', accountId: 'acct-1', jkt: Buffer.from(JKT) });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1', amr: ['pwd'] });
+      if (isProofInsert(query)) return [['proof-1']];
+      return undefined;
+    });
+    await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).rejects.toBeInstanceOf(
+      ZodError
+    );
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(queries.some(isSubjectUnrevokedSelect)).toBe(false);
+    expect(queries.some(isAccountStatusSelect)).toBe(false);
+    expect(
+      queries.some(query => query.text.toLowerCase().includes('insert into "uts"."refresh_grants"'))
+    ).toBe(false);
   });
 
   it('rejects an approved third-party exchange whose approving session ended before touching grant families', async () => {

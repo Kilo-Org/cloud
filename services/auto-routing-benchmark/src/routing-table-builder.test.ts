@@ -689,9 +689,9 @@ describe('buildRoutingTable', () => {
         switchCostFactor: 3,
         bestAccuracySwitchThreshold: 0.05,
         deciderModels: [{ id: 'model/value', variant: 'thinking', reasoningEffort: null }],
-        summaries: summariesForEveryRoute(),
+        summaries: TAXONOMY_ROUTE_KEYS.map(rk => summary('model/value', rk, 0.9, 0.002)),
       })
-    ).toThrow(/no snapshot row/);
+    ).toThrow(/no snapshot row for model model\/value variant "medium"/);
   });
 
   it('throws when multiple snapshot rows exist and none matches the summary pair', () => {

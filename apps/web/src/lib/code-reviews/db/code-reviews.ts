@@ -1206,22 +1206,31 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
 }
 
 export async function updateCodeReviewAttemptForCallback(
-  params: AttemptCallbackFields,
+  params: AttemptCallbackFields & {
+    verifiedAttempt?: Pick<CloudAgentCodeReviewAttempt, 'id' | 'code_review_id'>;
+  },
   captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt> {
   try {
     if (params.attemptId) {
-      const explicitAttempt = await getCodeReviewAttemptForReview(
-        params.codeReviewId,
-        params.attemptId,
-        captureOperation
-      );
-      if (!explicitAttempt) {
-        throw new Error(
-          `Code review attempt ${params.attemptId} not found for review ${params.codeReviewId}`
+      const verifiedAttempt = params.verifiedAttempt;
+      const hasVerifiedAttempt =
+        verifiedAttempt !== undefined &&
+        verifiedAttempt.id === params.attemptId &&
+        verifiedAttempt.code_review_id === params.codeReviewId;
+      if (!hasVerifiedAttempt) {
+        const explicitAttempt = await getCodeReviewAttemptForReview(
+          params.codeReviewId,
+          params.attemptId,
+          captureOperation
         );
+        if (!explicitAttempt) {
+          throw new Error(
+            `Code review attempt ${params.attemptId} not found for review ${params.codeReviewId}`
+          );
+        }
       }
-      return await updateAttemptUnlessTerminal(explicitAttempt.id, {
+      return await updateAttemptUnlessTerminal(params.attemptId, {
         status: params.status,
         sessionId: params.sessionId,
         cliSessionId: params.cliSessionId,

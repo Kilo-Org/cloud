@@ -1,7 +1,10 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
+  UTS_BOT_LINK_SCOPE,
   UTS_ENDPOINTS,
   UTS_EXCHANGE_LIMITS,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_LINK_PATH,
   UTS_WORK_GRANT_LINK_SCOPE,
@@ -14,6 +17,8 @@ import { newExchangeWindows } from '../../src/exchange/limits';
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
 import {
   automationRuntimeLinkValidator,
+  botRuntimeLinkValidator,
+  securityPrincipalResolver,
   workGrantLinkValidator,
   type PrincipalMintBinding,
 } from '../../src/workflow-grants/security-principal';
@@ -33,6 +38,67 @@ const config: UtsConfig = {
 };
 
 const grantId = 'c0bf70eb-a135-49c3-ab7b-d8ffb1475338';
+
+const validationBrokerProof = {
+  key: 'synthetic-uts-work-grant-test-broker-key',
+  caller: 'uts',
+  environment: config.environment,
+};
+
+const securityPrincipalInput = {
+  org: grantId,
+  target: `finding:${grantId}`,
+  grant_id: grantId,
+} as const;
+
+const attemptHash = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+const securityLinkInput = {
+  grant_id: grantId,
+  target: `finding:${grantId}:${attemptHash}`,
+  scope: UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  root: `security-config:${grantId}`,
+  org: grantId,
+} as const;
+
+const automationSource = {
+  scope: UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  subject: 'user-id',
+  organizationId: null,
+  grantId: '11111111-1111-4111-8111-111111111111',
+  rootGrantId: '22222222-2222-4222-8222-222222222222',
+  target: `finding:${grantId}:${attemptHash}`,
+} as const;
+
+const botLinkInput = {
+  grantId,
+  subject: 'user-id',
+  purpose: 'slack-bot',
+  target: `installation:${grantId}`,
+  organizationId: null,
+} as const;
+
+function logged(errors: { mock: { calls: unknown[][] } }): Record<string, unknown>[] {
+  return errors.mock.calls.map(([line]) => JSON.parse(String(line)));
+}
+
+function webTokenBinding(scope: string, token = 'synthetic-web-token'): PrincipalMintBinding {
+  return {
+    mintTokens: async () => ({
+      status: 'ok',
+      tokens: [
+        {
+          status: 'issued',
+          audience: 'web',
+          scope,
+          token,
+          jti: 'synthetic-web-mint',
+          expiresAt: Math.floor(Date.now() / 1000) + 600,
+        },
+      ],
+    }),
+  };
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -352,4 +418,340 @@ it('clears the admission deadline after fast settlement and preserves rejection 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('logs an unavailable security-principal binding once without its input', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const resolve = securityPrincipalResolver(
+    undefined,
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(resolve(securityPrincipalInput)).resolves.toEqual({ status: 'unavailable' });
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    event: 'uts.workflow_grant.validation_failed',
+    validator: 'security_principal',
+    stage: 'unavailable',
+    reason: 'no_binding',
+  });
+  expect(lines[0]?.elapsedMs).toEqual(expect.any(Number));
+  expect(JSON.stringify(lines[0])).not.toContain(grantId);
+});
+
+it('logs a denied security-principal token with its stage and denied reason', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const resolve = securityPrincipalResolver(
+    { mintTokens: async () => ({ status: 'identity_rejected' }) },
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(resolve(securityPrincipalInput)).resolves.toEqual({ status: 'unavailable' });
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'security_principal',
+    stage: 'token',
+    reason: 'token_denied',
+    deniedReason: 'identity_rejected',
+  });
+  expect(JSON.stringify(lines[0])).not.toContain('synthetic-web-token');
+});
+
+it('logs a failed security-principal Web request as a bounded network category', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('sensitive network detail'));
+  const resolve = securityPrincipalResolver(
+    webTokenBinding(UTS_SECURITY_PRINCIPAL_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(resolve(securityPrincipalInput)).resolves.toEqual({ status: 'unavailable' });
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'security_principal',
+    stage: 'request',
+    reason: 'failed',
+    error: 'network',
+  });
+  expect(JSON.stringify(lines[0])).not.toContain('sensitive network detail');
+});
+
+it('does not log expected security-principal 404 or work-grant-link 404 outcomes', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const notFound = new Response('missing', { status: 404 });
+  vi.spyOn(notFound.body!, 'cancel').mockRejectedValue(new Error('cancel failed'));
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(notFound);
+
+  const resolve = securityPrincipalResolver(
+    webTokenBinding(UTS_SECURITY_PRINCIPAL_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+  await expect(resolve(securityPrincipalInput)).resolves.toEqual({ status: 'not_found' });
+
+  const validateLink = workGrantLinkValidator(
+    webTokenBinding(UTS_WORK_GRANT_LINK_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+  await expect(validateLink(securityLinkInput)).resolves.toBe('not_found');
+
+  expect(errors.mock.calls).toEqual([]);
+});
+
+it('logs an unexpected security-principal status once even when body cancellation rejects', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const failed = Response.json({ detail: 'synthetic-body-detail' }, { status: 500 });
+  vi.spyOn(failed.body!, 'cancel').mockRejectedValue(new Error('cancel failed'));
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(failed);
+  const resolve = securityPrincipalResolver(
+    webTokenBinding(UTS_SECURITY_PRINCIPAL_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(resolve(securityPrincipalInput)).resolves.toEqual({ status: 'unavailable' });
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'security_principal',
+    stage: 'http',
+    reason: 'not_ok',
+    status: 500,
+  });
+  expect(JSON.stringify(lines[0])).not.toContain('synthetic-body-detail');
+});
+
+it.each([
+  {
+    name: 'invalid JSON',
+    response: () => new Response('sensitive-not-json', { status: 200 }),
+    error: 'invalid_json',
+  },
+  {
+    name: 'invalid schema',
+    response: () => Response.json({ subject: 123 }, { status: 200 }),
+    error: 'invalid_schema',
+  },
+])('logs a security-principal response with $name', async ({ response, error }) => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(response());
+  const resolve = securityPrincipalResolver(
+    webTokenBinding(UTS_SECURITY_PRINCIPAL_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(resolve(securityPrincipalInput)).resolves.toEqual({ status: 'unavailable' });
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'security_principal',
+    stage: 'response',
+    reason: 'invalid',
+    error,
+  });
+  expect(JSON.stringify(lines[0])).not.toContain('sensitive-not-json');
+});
+
+it('logs a bot-runtime-link schema failure with the validator name', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ valid: 'yes' }, { status: 200 }));
+  const validateLink = botRuntimeLinkValidator(
+    webTokenBinding(UTS_BOT_LINK_SCOPE),
+    config,
+    createExecutionContext(),
+    validationBrokerProof
+  );
+
+  await expect(validateLink(botLinkInput)).resolves.toBe('unavailable');
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'bot_runtime_link',
+    stage: 'response',
+    reason: 'invalid',
+    error: 'invalid_schema',
+  });
+});
+
+it('logs a missing webhook admission binding for automation runtime links', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const validate = automationRuntimeLinkValidator(
+    undefined,
+    config,
+    createExecutionContext(),
+    undefined,
+    validationBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('unavailable');
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'automation_runtime_link',
+    stage: 'webhook',
+    reason: 'no_binding',
+  });
+});
+
+it('logs a failed webhook runtime admission token without dispatching', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const authorizeDispatch = vi.fn(async () => true);
+  const validate = automationRuntimeLinkValidator(
+    { mintTokens: async () => ({ status: 'identity_rejected' }) },
+    config,
+    createExecutionContext(),
+    { authorizeDispatch },
+    validationBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('unavailable');
+  expect(authorizeDispatch).not.toHaveBeenCalled();
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'automation_runtime_link',
+    stage: 'token',
+    reason: 'token_denied',
+    deniedReason: 'identity_rejected',
+  });
+});
+
+it('logs a thrown webhook dispatch failure without its message', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const validate = automationRuntimeLinkValidator(
+    undefined,
+    config,
+    createExecutionContext(),
+    {
+      authorizeDispatch: vi.fn(async () => {
+        throw new Error('sensitive dispatch detail');
+      }),
+    },
+    validationBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'renew')).resolves.toBe('unavailable');
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'automation_runtime_link',
+    stage: 'webhook',
+    reason: 'failed',
+    error: 'threw',
+  });
+  expect(JSON.stringify(lines[0])).not.toContain('sensitive dispatch detail');
+});
+
+it('logs a timed-out webhook dispatch as a timeout category', async () => {
+  vi.useFakeTimers();
+  try {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const validate = automationRuntimeLinkValidator(
+      undefined,
+      config,
+      createExecutionContext(),
+      { authorizeDispatch: vi.fn(() => new Promise<boolean>(() => {})) },
+      validationBrokerProof
+    );
+
+    const result = validate(webhookSource, webhookSessionId, 'lease');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(settleOrPending(result)).resolves.toEqual({
+      status: 'settled',
+      value: 'unavailable',
+    });
+
+    const lines = logged(errors);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      validator: 'automation_runtime_link',
+      stage: 'webhook',
+      reason: 'failed',
+      error: 'timeout',
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not log expected automation 403 and does not duplicate logs when Web is unavailable', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const forbidden = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 403 }));
+  const deny = automationRuntimeLinkValidator(
+    webTokenBinding(UTS_WORK_GRANT_LINK_SCOPE),
+    config,
+    createExecutionContext(),
+    undefined,
+    validationBrokerProof
+  );
+  await expect(deny(automationSource, webhookSessionId, 'lease')).resolves.toBe('invalid');
+  expect(errors.mock.calls).toEqual([]);
+
+  forbidden.mockRestore();
+  const unavailable = automationRuntimeLinkValidator(
+    undefined,
+    config,
+    createExecutionContext(),
+    undefined,
+    validationBrokerProof
+  );
+  await expect(unavailable(automationSource, webhookSessionId, 'lease')).resolves.toBe(
+    'unavailable'
+  );
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'automation_runtime_link',
+    stage: 'unavailable',
+    reason: 'no_binding',
+  });
+});
+
+it('logs an unexpected 200 automation response as an HTTP failure', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+  const validate = automationRuntimeLinkValidator(
+    webTokenBinding(UTS_WORK_GRANT_LINK_SCOPE),
+    config,
+    createExecutionContext(),
+    undefined,
+    validationBrokerProof
+  );
+
+  await expect(validate(automationSource, webhookSessionId, 'lease')).resolves.toBe('unavailable');
+
+  const lines = logged(errors);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({
+    validator: 'automation_runtime_link',
+    stage: 'http',
+    reason: 'not_ok',
+    status: 200,
+  });
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement } from 'react';
+import React, { act, createElement, type ComponentProps } from 'react';
 import type { Root } from 'react-dom/client';
 import type { SupportAccessContent as ContentComponent } from './SupportAccessContent';
 
@@ -130,6 +130,14 @@ jest.mock('@/lib/trpc/utils', () => ({
     },
   }),
 }));
+// Linkedom dispatches input events but does not emulate the browser change-event plugin.
+jest.mock('@/components/ui/input', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    Input: ({ onChange, ...props }: ComponentProps<'input'>) =>
+      ReactActual.createElement('input', { ...props, onInput: onChange }),
+  };
+});
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -159,6 +167,7 @@ describe('SupportAccessContent', () => {
       window,
       document,
       HTMLElement: window.HTMLElement,
+      HTMLInputElement: window.HTMLInputElement,
       HTMLTextAreaElement: window.HTMLTextAreaElement,
       Event: window.Event,
       IS_REACT_ACT_ENVIRONMENT: true,
@@ -304,6 +313,46 @@ describe('SupportAccessContent', () => {
     const other = rowFor('holder-user-third@example.com');
     act(() => other.find('Mark reviewed').click());
     expect(mockMutate).toHaveBeenCalledWith({ grantId: otherId });
+  });
+
+  it('explains why Revoke is disabled for invalid reasons', () => {
+    mockMine.data = [writeRow({ id: requestId, actorKiloUserId: approverId, status: 'active' })];
+    render();
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Revocation reason"]'
+    );
+    if (!input) throw new Error('Revocation reason input missing');
+    const revoke = rowFor('Customer organization').find('Revoke');
+    const setReason = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      act(() => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+
+    expect(revoke.disabled).toBe(true);
+    setReason('Contact user@example.com about billing');
+    expect(revoke.disabled).toBe(true);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    const describedBy = input.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(container.querySelector(`#${describedBy}`)?.textContent).toBe(
+      'Reason must not contain email addresses'
+    );
+
+    setReason('a'.repeat(2001));
+    expect(revoke.disabled).toBe(true);
+    expect(container.querySelector(`#${describedBy}`)?.textContent).toBe(
+      'Reason must be at most 2000 characters'
+    );
+
+    setReason('Investigating a customer incident');
+    expect(revoke.disabled).toBe(false);
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    expect(input.getAttribute('aria-describedby')).toBeNull();
   });
 
   it('disables Mark reviewed for the issuer’s own grant', () => {

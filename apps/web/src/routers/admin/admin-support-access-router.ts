@@ -10,8 +10,11 @@ import { freshUtsSessionStepUpState } from '@kilocode/web-shared/lib/admin/step-
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
   clampSupportDuration,
+  validateSupportReason,
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
@@ -42,7 +45,21 @@ import {
   toSupportGrantSummary,
 } from '@/lib/admin/support-access-service';
 
-const ReasonSchema = z.string().trim().min(10).max(2000);
+const ReasonSchema = z
+  .string()
+  .trim()
+  .superRefine((value, ctx) => {
+    const result = validateSupportReason(value);
+    if (!result.valid) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          result.error === 'email'
+            ? 'Reason must not contain email addresses'
+            : `Reason must be between ${SUPPORT_REASON_MIN_LENGTH} and ${SUPPORT_REASON_MAX_LENGTH} characters`,
+      });
+    }
+  });
 const TicketReferenceSchema = z.string().trim().max(200).optional();
 const ActionClassSchema = z.enum(['support_read', 'support_write']);
 

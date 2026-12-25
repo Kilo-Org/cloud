@@ -1,4 +1,4 @@
-import { ISOLATED_REPOSITORY_INFERENCE_VERSION } from '@kilocode/uts-contracts';
+import { ISOLATED_REPOSITORY_INFERENCE_VERSION } from '@kilocode/web-shared/lib/ai-gateway/isolated-repository-inference';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 

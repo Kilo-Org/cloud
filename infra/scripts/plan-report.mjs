@@ -28,7 +28,6 @@ const PERMISSION_PATTERNS = [
 ];
 const USAGE =
   'Usage: plan-report.mjs plan --root <dir> [--plan-dir <dir>] | apply --root <dir> --plan-dir <dir>\n';
-
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const options = {};

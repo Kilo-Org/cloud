@@ -1,8 +1,11 @@
 name: Infra Apply
 
-# Scoped to manual workflow_dispatch (defaulting to plan-only) until a live
-# zero-diff plan is proven for each root.
+# Manual workflow_dispatch defaults to plan-only; the daily schedule is plan-only by construction.
+# Scheduled runs never apply, never take a state lock, and report drift to Slack.
+# Add a root to INFRA_DRIFT_ROOTS only after it has a proven no-change plan and a scheduled token.
 on:
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       root:
@@ -25,14 +28,175 @@ on:
 
 permissions: {}
 
+env:
+  # infra/vercel joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event.
+  INFRA_DRIFT_ROOTS: |
+    infra/gcp
+
 concurrency:
-  group: infra-apply
+  # Separate groups and manual keying by mode: one pending run per group, so a new plan cannot cancel a waiting apply.
+  group: infra-${{ github.event_name }}-${{ inputs.mode || 'scheduled' }}
   cancel-in-progress: false
 
 jobs:
+  drift:
+    name: Plan drift roots
+    if: github.event_name == 'schedule' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      summary: ${{ steps.plan.outputs.summary }}
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install OpenTofu 1.9.1 (SHA256 verified)
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64; SHA=ebb3eb2d12833422543c3f04a7ec21d9fd260e893ad221c63dbcf0a319ff563a ;;
+            aarch64|arm64) ARCH=arm64; SHA=a0a64db5f1e38f4374f2dd11fb82b6038ece465ee3b60d3938ef44ff14cc92e1 ;;
+            *) echo "Unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/tofu.tar.gz "https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_${ARCH}.tar.gz"
+          echo "${SHA}  /tmp/tofu.tar.gz" | sha256sum -c -
+          tar -xz -C /usr/local/bin -f /tmp/tofu.tar.gz tofu
+          rm -f /tmp/tofu.tar.gz
+          tofu version
+
+      - name: Authenticate to Google Cloud (GCS state)
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions
+          service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
+
+      # Only the Vercel root needs this token, and only the plan step receives it.
+      # A failed exchange marks only the Vercel root unchecked; other roots still plan.
+      - name: Exchange the GitHub OIDC token for a Vercel token
+        id: vercel_oidc
+        if: contains(env.INFRA_DRIFT_ROOTS, 'infra/vercel')
+        continue-on-error: true
+        uses: ./.github/actions/vercel-oidc-token
+        with:
+          policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
+
+      - name: Plan each drift root
+        id: plan
+        env:
+          TF_CLI_ARGS_plan: '-lock=false'
+          VERCEL_API_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          report_dir="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/infra-drift-XXXXXX")"
+          chmod 700 "$report_dir"
+          summary="$report_dir/summary.txt"
+          : > "$summary"
+          vercel_token="${VERCEL_API_TOKEN:-}"
+          unset VERCEL_API_TOKEN
+          failed=0
+          while IFS= read -r root; do
+            [ -n "$root" ] || continue
+            report="$report_dir/plan-report-${root//\//-}.txt"
+            plan_dir="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/infra-plan-XXXXXX")"
+            chmod 700 "$plan_dir"
+            set +e
+            if [ "$root" = "infra/vercel" ]; then
+              if [ -z "$vercel_token" ]; then
+                printf 'root: %s\nstate: unchecked\nstage: auth\nerror: missing_vercel_token\n' "$root" > "$report"
+                code=1
+              else
+                VERCEL_API_TOKEN="$vercel_token" node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" > "$report"
+                code=$?
+              fi
+            else
+              node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" > "$report"
+              code=$?
+            fi
+            set -e
+            rm -rf -- "$plan_dir"
+            cat "$report"
+            state="$(sed -n 's/^state: //p' "$report" | sed -n '1p')"
+            counts="$(sed -n 's/^counts: //p' "$report" | sed -n '1p')"
+            if [ "$code" -eq 0 ] && [ "$state" = clean ] && [ -n "$counts" ]; then
+              printf '%s clean %s\n' "$root" "$counts" >> "$summary"
+            elif [ "$code" -eq 2 ] && [ "$state" = drift ] && [ -n "$counts" ]; then
+              printf '%s drift %s\n' "$root" "$counts" >> "$summary"
+            else
+              printf '%s unchecked -\n' "$root" >> "$summary"
+              failed=1
+            fi
+            if [ "$code" -ne 0 ]; then
+              failed=1
+            fi
+          done <<< "$INFRA_DRIFT_ROOTS"
+          {
+            printf 'summary<<__INFRA_DRIFT_SUMMARY__\n'
+            cat "$summary"
+            printf '__INFRA_DRIFT_SUMMARY__\n'
+          } >> "$GITHUB_OUTPUT"
+          exit "$failed"
+
+      - name: Remove private plan files
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf -- "${RUNNER_TEMP:?RUNNER_TEMP is required}"/infra-plan-* "${RUNNER_TEMP:?RUNNER_TEMP is required}"/infra-drift-*
+
+  notify:
+    name: Report infra drift to Slack
+    needs: drift
+    if: always() && github.event_name == 'schedule' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Notify Slack on drift
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          DRIFT_SUMMARY: ${{ needs.drift.outputs.summary }}
+          DRIFT_RESULT: ${{ needs.drift.result }}
+          DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL }}
+        run: |
+          set -euo pipefail
+          node infra/scripts/drift-notify.mjs \
+            --label cloud \
+            --roots "$INFRA_DRIFT_ROOTS" \
+            --summary "$DRIFT_SUMMARY" \
+            --result "$DRIFT_RESULT" \
+            --webhook-env DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL
+
   apply:
-    name: OpenTofu ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'apply' }}
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    name: OpenTofu ${{ inputs.mode }}
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     environment: production
@@ -88,11 +252,11 @@ jobs:
         uses: ./.github/actions/vercel-oidc-token
         with:
           policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
-
       - name: Plan and report
         id: plan
         env:
           TF_ROOT: ${{ inputs.root }}
+          TF_CLI_ARGS_plan: ${{ inputs.mode == 'plan' && '-lock=false' || '' }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           VERCEL_API_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
         run: |
@@ -126,7 +290,7 @@ jobs:
           node infra/scripts/check-plan-no-destroy.mjs "$PLAN_DIR/tfplan.json"
 
       - name: Enforce import-only apply
-        if: inputs.mode == 'apply'
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'
         env:
           TF_ROOT: ${{ inputs.root }}
           PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
@@ -144,7 +308,7 @@ jobs:
           policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
 
       - name: Apply plan
-        if: inputs.mode == 'apply'
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'
         env:
           TF_ROOT: ${{ inputs.root }}
           PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}

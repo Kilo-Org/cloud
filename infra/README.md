@@ -13,6 +13,7 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
    A `for_each` key prints only when its literal appears in the root's `.tf` files (quoted or identifier before `=`); others print `["<redacted>"]`. `TF_LOG` set fails the script.
    Guards run directly on the saved plan; `infra-plan.yml` keeps normal `tofu init`/`tofu validate` output for PR contributors.
 6. **Provider tokens stay in plan and apply:** `infra-apply.yml` passes a provider token to its plan and apply steps only, and `plan-report.mjs` removes it from `tofu init` and `tofu show`.
+7. **Daily drift detection is read-only:** the scheduled `infra-apply.yml` run plans each root in `INFRA_DRIFT_ROOTS` with `-lock=false`, never applies, and never writes state. It reports drift without changing any provider or state.
 
 ## Ownership Boundaries (Single Source of Truth)
 
@@ -39,6 +40,14 @@ These settings stay outside this public repository, whatever their live value:
 |Log drains|Endpoints and headers are not public|
 |Blob stores|Vercel offers no read-only Blob permission for the token, and the sign-in used here gets a 403 for store settings|
 |Static IPs|Egress addresses are not public|
+
+## Daily drift detection
+
+Every day at 06:00 UTC, `infra-apply.yml` runs a plan-only schedule for each root in its one-line `INFRA_DRIFT_ROOTS` list (currently `infra/gcp`). `infra/vercel` joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event; `infra` (Cloudflare) stays out until its scheduled STS token exists. Add a root there only after it has a proven no-change plan and a scheduled token.
+
+The drift job signs in to GCP Workload Identity for state; when `infra/vercel` is listed it also exchanges a Vercel token only for that root, and only the plan step receives it. Each root runs `plan-report.mjs` into a private report printed to the job log, so the run log carries the full masked report, and writes one line in the job output `summary`: root, state (`clean`, `drift` or `unchecked`) and counts (`-` when unchecked). A missing root line counts as `unchecked`, and one failing root never stops the next. Manual plan dispatches are keyed by mode and run with `-lock=false`, so they cannot block or cancel an apply; an apply's own plan keeps the state lock.
+
+The schedule deliberately has no deduplication: while any root is not clean or the drift job did not succeed, the separate `notify` job posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL`; a clean run posts nothing. The message has the repo label, the workflow run link, and one line per configured root; it contains no addresses and no artifacts are uploaded or downloaded. The notify job has no cloud credentials and only `contents: read`, and sharing `drift-notify.mjs` across repos uses `--label`, `--webhook-env` (cloud) or `--sts-workload`/`--sts-secret` (byok_lambda). Pull requests, forks and manual runs never post or read the summary.
 
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 

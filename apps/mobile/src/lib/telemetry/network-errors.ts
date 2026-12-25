@@ -466,6 +466,15 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
   }
 }
 
+/** Clone a response so telemetry can parse the body without consuming it. */
+function cloneResponse(response: Response): Response | undefined {
+  try {
+    return response.clone();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Read the tRPC error out of a batch response body without consuming the
  * original: the clone is parsed, so the caller still owns `response`. A
@@ -477,14 +486,6 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
  * `undefined` from a batch means the body carries no error item, which is not a
  * failure: the caller records nothing for it.
  */
-function cloneResponse(response: Response): Response | undefined {
-  try {
-    return response.clone();
-  } catch {
-    return undefined;
-  }
-}
-
 export async function readTrpcResponseError(
   response: Response
 ): Promise<TrpcResponseError | undefined> {
@@ -763,8 +764,29 @@ const MAX_REPORTED_NETWORK_ERRORS = 200;
 /** Invalidates in-flight response observations when the process state resets. */
 let reportGeneration = 0;
 
+/**
+ * The most detached response observations tracked at once. Each observation
+ * holds its response context (including `init`) until its reader settles, so
+ * past this cap the oldest observation is abandoned instead of retained.
+ */
+const MAX_PENDING_NETWORK_ERROR_OBSERVATIONS = 50;
+
+/**
+ * How long a detached response observation may wait for its reader before it
+ * is abandoned. A reader that stalls after headers would otherwise retain its
+ * response context for the life of the process.
+ */
+const NETWORK_ERROR_OBSERVATION_TTL_MS = 30_000;
+
+/** A detached response observation and the handles needed to abandon it. */
+type PendingNetworkErrorObservation = {
+  promise: Promise<void>;
+  abandon: () => void;
+  timeout: ReturnType<typeof setTimeout>;
+};
+
 /** Detached response observations still settling, awaited by tests. */
-const pendingNetworkErrorObservations = new Set<Promise<void>>();
+const pendingNetworkErrorObservations = new Set<PendingNetworkErrorObservation>();
 
 /**
  * Test seam: forget the process's network-error reports and its
@@ -773,6 +795,10 @@ const pendingNetworkErrorObservations = new Set<Promise<void>>();
  */
 export function resetNetworkErrorReports(): void {
   reportGeneration += 1;
+  for (const observation of pendingNetworkErrorObservations) {
+    observation.abandon();
+  }
+  pendingNetworkErrorObservations.clear();
   reportedNetworkErrors.clear();
   expectedAnswerBreadcrumbs.clear();
 }
@@ -782,12 +808,11 @@ export function resetNetworkErrorReports(): void {
  * so tests can assert on the telemetry it recorded.
  */
 export async function flushPendingNetworkErrorReports(): Promise<void> {
-  if (pendingNetworkErrorObservations.size === 0) {
-    return;
-  }
-  await Promise.allSettled(pendingNetworkErrorObservations);
-  if (pendingNetworkErrorObservations.size > 0) {
-    await flushPendingNetworkErrorReports();
+  while (pendingNetworkErrorObservations.size > 0) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each settled observation is removed before the next check
+    await Promise.allSettled(
+      [...pendingNetworkErrorObservations].map(observation => observation.promise)
+    );
   }
 }
 
@@ -795,6 +820,10 @@ export async function flushPendingNetworkErrorReports(): Promise<void> {
  * Finish observing a failed response with an asynchronously parsed body. Runs
  * detached from the response handoff: errors are swallowed, stale generations
  * record nothing, and the promise is tracked for {@link flushPendingNetworkErrorReports}.
+ * An observation whose reader does not settle within
+ * {@link NETWORK_ERROR_OBSERVATION_TTL_MS}, or that is pushed past
+ * {@link MAX_PENDING_NETWORK_ERROR_OBSERVATIONS}, is abandoned and records
+ * nothing so its response context is not retained for the process lifetime.
  */
 function observeFailedResponse(params: {
   readResult: Promise<TrpcResponseError | undefined>;
@@ -803,37 +832,66 @@ function observeFailedResponse(params: {
   generation: number;
 }): void {
   const { readResult, context, isExpectedAnswer, generation } = params;
+  const state = { abandoned: false };
+  let signalAbandon: () => void = () => undefined;
+  const abandonment = new Promise<undefined>(resolve => {
+    signalAbandon = () => {
+      resolve(undefined);
+    };
+  });
   const observation = (async () => {
     try {
       let error: TrpcResponseError | undefined = undefined;
       try {
-        error = await readResult;
+        error = await Promise.race([readResult, abandonment]);
       } catch {
         error = undefined;
       }
-      if (generation !== reportGeneration) {
+      if (state.abandoned || generation !== reportGeneration) {
         return;
       }
-      const observedContext: NetworkErrorContext =
-        error === undefined ? context : { ...context, error };
-      if (isBatchEnvelopeWithoutError(observedContext)) {
-        return;
-      }
-      recordFailedResponse(observedContext, isExpectedAnswer);
+      recordObservedResponseError(error, context, isExpectedAnswer);
     } catch {
       // Telemetry must never change what the caller receives or reject.
     }
   })();
-  pendingNetworkErrorObservations.add(observation);
-  void settleNetworkErrorObservation(observation);
+  const timeout: ReturnType<typeof setTimeout> = setTimeout(() => {
+    if (state.abandoned) {
+      return;
+    }
+    state.abandoned = true;
+    signalAbandon();
+  }, NETWORK_ERROR_OBSERVATION_TTL_MS);
+  const entry: PendingNetworkErrorObservation = {
+    promise: observation,
+    abandon: () => {
+      if (state.abandoned) {
+        return;
+      }
+      state.abandoned = true;
+      signalAbandon();
+    },
+    timeout,
+  };
+  while (pendingNetworkErrorObservations.size >= MAX_PENDING_NETWORK_ERROR_OBSERVATIONS) {
+    const oldest = pendingNetworkErrorObservations.values().next();
+    if (oldest.done === true) {
+      break;
+    }
+    pendingNetworkErrorObservations.delete(oldest.value);
+    oldest.value.abandon();
+  }
+  pendingNetworkErrorObservations.add(entry);
+  void settleNetworkErrorObservation(entry);
 }
 
 /** Track a detached observation's settlement for {@link flushPendingNetworkErrorReports}. */
-async function settleNetworkErrorObservation(observation: Promise<void>): Promise<void> {
+async function settleNetworkErrorObservation(entry: PendingNetworkErrorObservation): Promise<void> {
   try {
-    await observation;
+    await entry.promise;
   } finally {
-    pendingNetworkErrorObservations.delete(observation);
+    clearTimeout(entry.timeout);
+    pendingNetworkErrorObservations.delete(entry);
   }
 }
 
@@ -1141,14 +1199,7 @@ function safeShouldReport(url: string, shouldReport: (url: string) => boolean): 
   }
 }
 
-/**
- * Record one failed response: an expected answer leaves at most one breadcrumb
- * per fingerprint per process
- * ({@link claimExpectedAnswerBreadcrumb}), and any other answer files the
- * process's single event ({@link reportNetworkError}). Never throws: the caller
- * already holds the response, and its outer `catch` would turn a throw here into
- * a rejected fetch.
- */
+/** Attach a parsed body error to the response context and record it. */
 function recordObservedResponseError(
   error: TrpcResponseError | undefined,
   context: NetworkErrorContext,
@@ -1161,6 +1212,14 @@ function recordObservedResponseError(
   }
 }
 
+/**
+ * Record one failed response: an expected answer leaves at most one breadcrumb
+ * per fingerprint per process
+ * ({@link claimExpectedAnswerBreadcrumb}), and any other answer files the
+ * process's single event ({@link reportNetworkError}). Never throws: the caller
+ * already holds the response, and its outer `catch` would turn a throw here into
+ * a rejected fetch.
+ */
 function recordFailedResponse(
   context: NetworkErrorContext,
   isExpectedAnswer: ((context: NetworkErrorContext) => boolean) | undefined

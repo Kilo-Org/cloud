@@ -7,10 +7,13 @@ import {
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
+  INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
   InternalReadProxyDbQueryRequestSchema,
   InternalReadProxyDbQueryResultSchema,
   InternalReadProxyMintBindingTargetSchema,
@@ -82,6 +85,26 @@ const AXIOM_REQUEST_ATTRS = {
 };
 
 describe('internal-read-proxy contracts', () => {
+  it('derives credential-prefix guards from the shared prefix list', () => {
+    expect(INTERNAL_READ_PROXY_TOKEN_PREFIX).toBe('kilo_irp_');
+    expect(INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES).toEqual([
+      'xaat-',
+      'xapt-',
+      'sntry[su]_',
+      'phx_',
+    ]);
+    for (const leaked of [
+      'kilo_irp_db_secret',
+      'xaat-0123456789abcdef',
+      'xapt-0123456789abcdef',
+      'sntrys_eyJpYXQiOjE3MDAwMDAwMDB9',
+      'sntryu_0123456789abcdef',
+      'phx_0123456789abcdef',
+    ]) {
+      expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(leaked)).toBe(true);
+    }
+  });
+
   it('validates token format and mint defaults', () => {
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(`kilo_irp_db_${'A'.repeat(43)}`)).toBe(true);
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(`kilo_irp_db_${'A'.repeat(42)}`)).toBe(false);

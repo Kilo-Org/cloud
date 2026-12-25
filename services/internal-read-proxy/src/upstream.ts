@@ -9,6 +9,8 @@ import {
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
@@ -1066,17 +1068,17 @@ function redactKeyValueEquals(text: string): string {
 
 const IRP_TOKEN_PREFIX_LITERAL = escapeRegExpLiteral(INTERNAL_READ_PROXY_TOKEN_PREFIX);
 const UTS_TOKEN_PREFIX_PATTERN = `(?:${escapeRegExpLiteral(PAT_PREFIX)}|${escapeRegExpLiteral(BOT_KEY_PREFIX)})`;
+const UPSTREAM_CREDENTIAL_PREFIX_RE = new RegExp(
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.join('|')
+);
 
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
       text.indexOf(INTERNAL_READ_PROXY_TOKEN_PREFIX) !== -1 ||
-      text.indexOf('xaat-') !== -1 ||
-      text.indexOf('xapt-') !== -1 ||
-      text.indexOf('sntry') !== -1 ||
-      text.indexOf('phx_') !== -1,
+      UPSTREAM_CREDENTIAL_PREFIX_RE.test(text),
     pattern: new RegExp(
-      `${IRP_TOKEN_PREFIX_LITERAL}[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_+/=-]+|phx_[A-Za-z0-9_-]+`,
+      `${IRP_TOKEN_PREFIX_LITERAL}[a-z0-9-]+_[A-Za-z0-9_-]+|${INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS.join('|')}`,
       'g'
     ),
     replacement: SECRET,

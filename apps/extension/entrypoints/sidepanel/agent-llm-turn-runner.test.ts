@@ -1161,7 +1161,7 @@ describe('safe turn runner workflow wiring', () => {
     expect(discoverWebMcpTools).toHaveBeenCalledTimes(2);
   });
 
-  it('marks only proven read-only tool calls as eligible for concurrent execution', async () => {
+  it('keeps browser calls serialized while proven non-browser read-only tool calls run concurrently', async () => {
     vi.mocked(runLlmTurn).mockClear();
 
     await runAgentLlmTurn(
@@ -1183,8 +1183,9 @@ describe('safe turn runner workflow wiring', () => {
       isReadOnlyToolCall!(event);
 
     const cases: [Parameters<typeof isReadOnly>[0], boolean][] = [
-      [createToolCall({ arguments: {}, name: 'kilo_browser_snapshot', tabId: 7 }), true],
-      [createToolCall({ arguments: {}, name: 'kilo_browser_find', tabId: 7 }), true],
+      // Browser reads share the per-tab runtime, lease queue and single take-over prompt, so they stay barriers.
+      [createToolCall({ arguments: {}, name: 'kilo_browser_snapshot', tabId: 7 }), false],
+      [createToolCall({ arguments: {}, name: 'kilo_browser_find', tabId: 7 }), false],
       [createToolCall({ arguments: {}, name: 'kilo_browser_take_screenshot', tabId: 7 }), false],
       [createToolCall({ arguments: {}, name: 'kilo_browser_click', tabId: 7 }), false],
       [

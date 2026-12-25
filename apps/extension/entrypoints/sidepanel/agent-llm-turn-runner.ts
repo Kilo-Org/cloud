@@ -70,10 +70,6 @@ const EMPTY_REMOTE_MCP_ROUTES: ReadonlyMap<string, RemoteMcpToolRoute> = new Map
 type RunToolCallEvent = Exclude<ReturnType<typeof toToolCallEvents>[number], ToolResultEvent>;
 
 const READ_ONLY_BROWSER_TOOL_NAMES = new Set(KILO_SAFE_BROWSER_TOOL_NAMES);
-// Screenshots read the page but can be slow enough to gate the batch; only pure read-only calls run concurrently.
-const CONCURRENT_READ_ONLY_BROWSER_TOOL_NAMES = new Set(
-  KILO_SAFE_BROWSER_TOOL_NAMES.filter(name => name !== 'kilo_browser_take_screenshot')
-);
 const READ_ONLY_WORKFLOW_TOOL_NAMES = new Set(['search_workflows', 'get_workflow']);
 const READ_ONLY_SAFE_TOOL_NAMES = new Set(['web_search', 'search_memories', 'get_memory']);
 
@@ -129,7 +125,9 @@ const isReadOnlyToolCall = (toolCall: RunToolCallEvent): boolean => {
   }
 
   if (isKiloBrowserToolCallEvent(toolCall)) {
-    return CONCURRENT_READ_ONLY_BROWSER_TOOL_NAMES.has(toolCall.name);
+    // The background already serializes calls per tab; running browser reads concurrently adds no parallelism and can
+    // queue duplicate same-caller lease waiters or cancel each other's single tab take-over prompt.
+    return false;
   }
 
   if (isWorkflowToolCallEvent(toolCall)) {

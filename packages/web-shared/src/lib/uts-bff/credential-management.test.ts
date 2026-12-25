@@ -1276,7 +1276,7 @@ describe('listPatsForRender', () => {
     const controller = new AbortController();
     mockMint.mockImplementationOnce(async () => {
       controller.abort();
-      return { kind: 'ok', value: 'minted-pat-token' };
+      return { kind: 'ok', value: await accountBearer(PAT_SCOPE) };
     });
     expect(await listPatsRender({ ...params(), signal: controller.signal })).toBeNull();
     const mintSignal = mintSignals.at(-1);

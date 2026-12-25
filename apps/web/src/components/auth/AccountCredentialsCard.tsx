@@ -403,14 +403,12 @@ export function AccountCredentialsCard({
         return;
       }
       if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
+      let failedMessage: string | null = null;
       if (!response.ok) {
-        setChangeState({
-          status: 'failed',
-          message:
-            response.status === 403
-              ? 'You don’t have permission to manage these keys.'
-              : `Couldn’t ${change.action} the ${credential}. Check the list before trying again.`,
-        });
+        failedMessage =
+          response.status === 403
+            ? 'You don’t have permission to manage these keys.'
+            : `Couldn’t ${change.action} the ${credential}. Check the list before trying again.`;
       } else if (change.action === 'create') {
         const created = CredentialSecretSchema.parse(await response.json());
         signal.throwIfAborted();
@@ -418,14 +416,19 @@ export function AccountCredentialsCard({
         setSecret(created.token);
       }
       await keys.refetch();
+      if (failedMessage !== null && !signal.aborted) {
+        setChangeState({ status: 'failed', message: failedMessage });
+      }
     } catch {
       if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
       if (!signal.aborted) {
-        setChangeState({
-          status: 'failed',
-          message: 'Couldn’t confirm the change. Check the list before trying again.',
-        });
-        await keys.refetch();
+        await keys.refetch().catch(() => undefined);
+        if (!signal.aborted) {
+          setChangeState({
+            status: 'failed',
+            message: 'Couldn’t confirm the change. Check the list before trying again.',
+          });
+        }
       }
     } finally {
       busy.current = false;

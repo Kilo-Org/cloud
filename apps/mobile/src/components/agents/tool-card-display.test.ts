@@ -570,6 +570,20 @@ describe('getToolDisplay badge rules', () => {
     expect(grep).toEqual({ title: 'grep', subtitle: 'x', badge: undefined, translatable: true });
     expect(countResultRows).not.toHaveBeenCalled();
   });
+
+  it('skips the read badge when badges are excluded', () => {
+    const read = getToolDisplay(
+      makeToolPart('read', completed({ filePath: 'src/a.ts', offset: 10, limit: 20 })),
+      { includeBadge: false }
+    );
+
+    expect(read).toEqual({
+      title: 'read',
+      subtitle: 'a.ts',
+      badge: undefined,
+      translatable: true,
+    });
+  });
 });
 
 describe('getToolDisplay badge rules — live CLI shapes', () => {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
-import { formatList, formatNumber } from '@/lib/format';
+import { formatNumber } from '@/lib/format';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getDirectoryName, getFilename, truncateText } from './tool-card-utils';
 import { listPatchFilePaths } from './tool-patch-model';
@@ -12,6 +12,7 @@ import { countResultRows } from './tool-list-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
 import {
   agentNoticeDisplay,
+  readToolBadge,
   searchToolDisplay,
   summaryToolDisplay,
   type ToolDisplay,
@@ -65,20 +66,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const offset = fields.offset;
       const limit = fields.limit;
 
-      const badgeParts: string[] = [];
-      if (offset !== undefined) {
-        badgeParts.push(`L${offset}`);
-      }
-      if (limit !== undefined) {
-        badgeParts.push(
-          // i18n-dup-ok: 'agentChat.toolCard.linesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
-          i18n.t('agentChat.toolCard.linesBadge', {
-            count: limit,
-            displayCount: formatNumber(limit, i18n.language),
-          })
-        );
-      }
-      const badge = badgeParts.length > 0 ? formatList(badgeParts, i18n.language) : undefined;
+      const badge = includeBadge ? readToolBadge(offset, limit) : undefined;
 
       return {
         title: i18n.t('agentChat.toolCard.toolRead'),

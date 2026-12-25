@@ -8,6 +8,7 @@ import {
   groupPreparedAgentSessionsByDate,
   prepareAgentSessionsForDateGrouping,
 } from './agent-session-groups';
+import { calendarDayIndex } from './device-calendar-day';
 
 type FakeSession = {
   session_id: string;
@@ -215,8 +216,8 @@ describe('groupAgentSessionsByDate', () => {
   it('computes calendar-day indices only for the in-window prefix', () => {
     const recent: FakeSession = {
       session_id: 'recent',
-      created_at: iso(3, 8),
-      updated_at: iso(3, 8),
+      created_at: iso(0, 8),
+      updated_at: iso(0, 8),
     };
     const old: FakeSession = {
       session_id: 'old',
@@ -233,12 +234,14 @@ describe('groupAgentSessionsByDate', () => {
     expect(indices).toHaveLength(count);
 
     const groups = groupPreparedAgentSessionsByDate(prepared, {
-      todayIndex: new Date(NOW).getTime(),
+      todayIndex: calendarDayIndex(NOW, 'UTC'),
       inWindowCount: count,
       inWindowDayIndices: indices,
       timeZone: 'UTC',
     });
     expect(groups.map(group => group.label)).toContain('Older');
+    const today = groups.find(group => group.label === 'Today');
+    expect(today?.sessions.map(session => session.session_id)).toEqual(['recent']);
   });
 
   it('formats each distinct weekday label once per grouping call', () => {

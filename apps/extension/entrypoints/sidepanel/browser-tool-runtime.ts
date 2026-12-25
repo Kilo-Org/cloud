@@ -23,9 +23,10 @@ interface BrowserToolCallTarget {
 /**
  * The browser tools run behind the background's per-tab runtime; the side
  * panel sends the model-facing tool name, the upstream arguments and its caller
- * identity verbatim. An unreachable background and a thrown or malformed
- * message resolve to an error result — never a rejected promise — so a
- * transport failure becomes a tool error the turn loop can show.
+ * identity verbatim. This helper throws on a non-ok response or a transport
+ * failure; `executeKiloBrowserToolCall` catches every failure and resolves to
+ * an error result, so a transport failure becomes a tool error the turn loop
+ * can show.
  */
 const sendBrowserToolCall = async (
   event: KiloBrowserToolCallEvent,

@@ -65,14 +65,15 @@ const DENIAL_SOURCES: Record<string, string> = {
   'provider/ungranted-catalog': 'no_grant',
 };
 let mockProviderRoutes: Record<string, ReadonlySet<string>>;
-const mockDecision = jest.fn(async (_policy: unknown, id: string) =>
-  DENIAL_SOURCES[id]
+const mockDecision = jest.fn(async (policy: unknown, id: string) => {
+  if ((policy as MockModelPolicy).memberGrant.mode === 'unrestricted') return { allowed: true };
+  return DENIAL_SOURCES[id]
     ? { allowed: false, denialSource: DENIAL_SOURCES[id] }
     : {
         allowed: true,
         ...(mockProviderRoutes[id] && { eligibleProviderRoutes: mockProviderRoutes[id] }),
-      }
-);
+      };
+});
 const mockIsNonTrialEnterprise = jest.fn(async (_organizationId: string, _db: unknown) => false);
 const INFERENCE_PROVIDER_BYOK_MODELS = new Set([
   'provider/ceiling-inference',
@@ -1548,29 +1549,38 @@ describe('filterAvailableModelIdsForOrganization', () => {
     expect([...result]).toEqual(['provider/allowed']);
   });
 
-  it('applies each candidate policy decision even under an unrestricted grant', async () => {
+  it('matches the catalog reader under an unrestricted grant and skips per-model access lookups', async () => {
+    const candidateIds = ['provider/allowed', 'provider/blocked'];
+    mockEvaluatePolicy.mockReturnValueOnce({
+      policyRevision: 7,
+      memberGrant: { mode: 'unrestricted' },
+    });
+    const catalog = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false }
+    );
+    const expected = catalog.data
+      .map(model => model.id)
+      .filter(id => candidateIds.includes(id))
+      .sort();
+
     mockEvaluatePolicy.mockReturnValueOnce({
       policyRevision: 7,
       memberGrant: { mode: 'unrestricted' },
     });
     mockDecision.mockClear();
-
     const result = await producer.filterAvailableModelIdsForOrganization(
       'fixture-org',
       subject,
-      ['provider/allowed', 'provider/blocked'],
+      candidateIds,
       { countryCode: null }
     );
 
-    expect([...result]).toEqual(['provider/allowed']);
-    expect(mockDecision).toHaveBeenCalledWith(
-      expect.objectContaining({ memberGrant: { mode: 'unrestricted' } }),
-      'provider/allowed'
-    );
-    expect(mockDecision).toHaveBeenCalledWith(
-      expect.objectContaining({ memberGrant: { mode: 'unrestricted' } }),
-      'provider/blocked'
-    );
+    expect(expected).toEqual(['provider/allowed', 'provider/blocked']);
+    expect([...result].sort()).toEqual(expected);
+    expect(mockDecision).not.toHaveBeenCalled();
   });
 
   it('matches the catalog reader for free and training models when data collection is denied', async () => {

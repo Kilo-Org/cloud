@@ -328,19 +328,25 @@ export async function filterAvailableModelIdsForOrganization(
 
   const filteredCatalog: OpenRouterCatalogModel[] = [];
   const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
-  for (const model of catalogCandidates) {
-    const decision: EffectiveModelDecision = await getEffectiveModelDecision(policy, model.id);
-    if (!decision.allowed) {
-      const serving = await getDirectByokCatalogServing();
-      if (!serving.has(model.id)) {
-        if (!allowsInferenceProviderUserByok(decision)) continue;
-        const byokProviderIds = await getByokProviderIds();
-        if (!(await hasInferenceProviderUserByokForModel(model.id, byokProviderIds))) continue;
+  if (policy.memberGrant.mode === 'unrestricted') {
+    // Parity with `applyModelPolicyToCatalog`: an unrestricted grant admits
+    // every catalog model and records no provider routes, so skip the walk.
+    filteredCatalog.push(...catalogCandidates);
+  } else {
+    for (const model of catalogCandidates) {
+      const decision: EffectiveModelDecision = await getEffectiveModelDecision(policy, model.id);
+      if (!decision.allowed) {
+        const serving = await getDirectByokCatalogServing();
+        if (!serving.has(model.id)) {
+          if (!allowsInferenceProviderUserByok(decision)) continue;
+          const byokProviderIds = await getByokProviderIds();
+          if (!(await hasInferenceProviderUserByokForModel(model.id, byokProviderIds))) continue;
+        }
       }
-    }
-    filteredCatalog.push(model);
-    if (decision.eligibleProviderRoutes) {
-      allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
+      filteredCatalog.push(model);
+      if (decision.eligibleProviderRoutes) {
+        allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
+      }
     }
   }
 

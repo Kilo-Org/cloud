@@ -226,7 +226,7 @@ function RequestsTab({
   onFiltersChange: (update: FilterParamUpdate) => void;
 }) {
   const trpc = useTRPC();
-  const [selectedRow, setSelectedRow] = useState<RequestLogRow | null>(null);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
   const debouncedProjectId = useDebouncedValue(projectId, FILTER_DEBOUNCE_MS);
   const startTimeError =
@@ -257,6 +257,10 @@ function RequestsTab({
   const logsQuery = scope.kind === 'organization' ? organizationLogsQuery : personalLogsQuery;
   const columns = columnsFor(scope);
   const rows = logsQuery.data ?? [];
+  const selectedRow = rows.find(row => row.id === selectedRowId) ?? null;
+  useEffect(() => {
+    if (selectedRowId !== null && selectedRow === null) setSelectedRowId(null);
+  }, [selectedRowId, selectedRow]);
   const isFiltered = Boolean(
     (scope.kind === 'organization' && filters.userId) ||
     filters.modelPrefix ||
@@ -398,8 +402,8 @@ function RequestsTab({
                     key={row.id}
                     row={row}
                     showUser={scope.kind === 'organization'}
-                    selected={selectedRow?.id === row.id}
-                    onSelect={setSelectedRow}
+                    selected={selectedRowId === row.id}
+                    onSelect={row => setSelectedRowId(row.id)}
                   />
                 ))
               )}
@@ -412,7 +416,7 @@ function RequestsTab({
         organizationId={scope.kind === 'organization' ? scope.organizationId : null}
         row={selectedRow}
         onOpenChange={open => {
-          if (!open) setSelectedRow(null);
+          if (!open) setSelectedRowId(null);
         }}
       />
     </div>

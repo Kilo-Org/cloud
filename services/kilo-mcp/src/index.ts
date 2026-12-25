@@ -1460,7 +1460,7 @@ async function handleRpcMessage(
   const feedbackSuffix = feedbackAvailable ? ` ${FEEDBACK_TOOL_POINTER}` : '';
   const rpcStartedAt = performance.now();
   const analyticsMethod = PUBLISHED_RPC_METHODS.has(method) ? method : 'unknown';
-  const logNonToolTrace = (success: boolean, errorType?: string) => {
+  const logNonToolTrace = (success: boolean, errorType?: string, errorCode?: number) => {
     if (trace && method !== 'tools/call') {
       logTracedMcpOperation({
         trace,
@@ -1469,6 +1469,7 @@ async function handleRpcMessage(
         success,
         durationMs: performance.now() - rpcStartedAt,
         ...(errorType !== undefined ? { errorType } : {}),
+        ...(errorCode !== undefined ? { errorCode } : {}),
       });
     }
   };
@@ -1483,7 +1484,7 @@ async function handleRpcMessage(
             METHOD_NOT_FOUND,
             'Unknown method "server/discover" in legacy protocol version.'
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         analytics.sessionStarted({
@@ -1528,7 +1529,7 @@ async function handleRpcMessage(
             undefined,
             404
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         const parsed = initializeParamsSchema.safeParse(message.params ?? {});
@@ -1582,7 +1583,7 @@ async function handleRpcMessage(
             undefined,
             404
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         response = jsonRpcResult(id, {});
@@ -1843,7 +1844,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         const parsed = tasksListParamsSchema.safeParse(message.params);
@@ -1876,7 +1877,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
@@ -1909,7 +1910,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         const parsed = taskUpdateParamsSchema.safeParse(message.params);
@@ -1943,7 +1944,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
@@ -1978,7 +1979,7 @@ async function handleRpcMessage(
             undefined,
             isModern ? 404 : 200
           );
-          logNonToolTrace(false, 'method_not_found');
+          logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
         const parsed = taskIdParamsSchema.safeParse(message.params);
@@ -2038,6 +2039,17 @@ async function handleRpcMessage(
       case 'tools/call': {
         const parsed = toolsCallParamsSchema.safeParse(message.params);
         if (!parsed.success) {
+          if (trace) {
+            logTracedMcpOperation({
+              trace,
+              method,
+              protocolVersion: effectiveProtocolVersion,
+              success: false,
+              durationMs: performance.now() - rpcStartedAt,
+              errorType: 'invalid_params',
+              errorCode: INVALID_PARAMS,
+            });
+          }
           throw new JsonRpcFailure(
             INVALID_PARAMS,
             `Invalid tools/call params: ${describeZodIssues(parsed.error)}`
@@ -2143,6 +2155,7 @@ async function handleRpcMessage(
               success: false,
               durationMs,
               errorType: errorClass,
+              ...(error instanceof JsonRpcFailure ? { errorCode: error.code } : {}),
             });
           }
           const schemaLocations = extractSchemaLocationsFromError(error);
@@ -2200,11 +2213,15 @@ async function handleRpcMessage(
           undefined,
           isModern ? 404 : 200
         );
-        logNonToolTrace(false, 'method_not_found');
+        logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
         return response;
     }
   } catch (error) {
-    logNonToolTrace(false, classifyToolError(error));
+    logNonToolTrace(
+      false,
+      classifyToolError(error),
+      error instanceof JsonRpcFailure ? error.code : undefined
+    );
     if (error instanceof JsonRpcFailure) {
       return jsonRpcError(id, error.code, error.message, error.data);
     }

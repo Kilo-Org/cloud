@@ -1,6 +1,6 @@
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { type Href, useLocalSearchParams } from 'expo-router';
-import { hashKey, useQuery } from '@tanstack/react-query';
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useRef, useSyncExternalStore } from 'react';
@@ -104,6 +104,7 @@ export default function SessionDetailScreen() {
     sessionId === null ? '' : `/(app)/agent-chat/${sessionId}`
   );
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const { t } = useTranslation();
   // System Back answers the way the header's back control does: it pops the
   // route the person came from, and it never leaves the app while this screen
@@ -111,32 +112,6 @@ export default function SessionDetailScreen() {
   useSessionRouteBack();
   // The header's Back answers the same way: history first, then the list.
   const sessionHeaderBack = useSessionHeaderBack();
-  // The open's clock starts at route mount — before the metadata query and
-  // the transcript screen — so the slow-load threshold measures from when
-  // the user tapped, not from when SessionDetailContent happens to mount.
-  // Keyed on the session id: a reused route instance opening a different
-  // session restarts the clock.
-  const openStart = useRef({ sessionId, startedAt: Date.now() });
-  if (openStart.current.sessionId !== sessionId) {
-    openStart.current = { sessionId, startedAt: Date.now() };
-  }
-  const sessionRendered = useRef<string | null>(null);
-  if (sessionRendered.current !== null && sessionRendered.current !== sessionId) {
-    // A reused route instance opening a different session restarts the
-    // rendered guard with the clock.
-    sessionRendered.current = null;
-  }
-  // Narrow the metadata invalidation to this session's own query key. The whole
-  // `cliSessionsV2` procedure prefix would also invalidate the stored
-  // `cliSessionsV2.list` pages behind this pushed route, so returning to the app
-  // (or refocusing the route) refetched every retained list page alongside the
-  // metadata. `SessionDetailContent` already refetches `getWithRuntimeState` on
-  // focus, and this key still refreshes the opened session's metadata.
-  useRouteForegroundRefresh([
-    trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
-    [['modelPreferences']],
-  ]);
-
   // The account that owns this device's persisted transcript. The live
   // confirmation wins; the id restored from the encrypted read cache keeps the
   // cached transcript readable only when the account cannot be confirmed at all
@@ -147,6 +122,47 @@ export default function SessionDetailScreen() {
   // a fresh sign-in is not a restore, so the route must stay pending
   // (`identityPending`) until `user.getMe` answers.
   const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored);
+  // The open identity captures everything that makes this route render a
+  // different session scope: the owner generation and resolved account, the
+  // session id, and the route organization. A retained route instance swaps
+  // identity when any of these change.
+  const sessionScopeUserId = owner.userId ?? restoredUserId;
+  const identityPending = sessionScopeUserId === null;
+  const identityFailed = identityPending && confirmation.isError;
+  const providerKey = `${owner.generation}:${sessionScopeUserId}:${sessionId}:${routeOrganizationId ?? 'personal'}`;
+  // The open's clock starts at route mount — before the metadata query and
+  // the transcript screen — so the slow-load threshold measures from when
+  // the user tapped, not from when SessionDetailContent happens to mount.
+  // Keyed on the open identity: a reused route instance opening a different
+  // session or account scope restarts the clock.
+  const openStart = useRef({ identity: providerKey, startedAt: Date.now() });
+  if (openStart.current.identity !== providerKey) {
+    openStart.current = { identity: providerKey, startedAt: Date.now() };
+  }
+  const sessionRendered = useRef<string | null>(null);
+  if (sessionRendered.current !== null && sessionRendered.current !== providerKey) {
+    // A reused route instance opening a different session or account scope
+    // restarts the rendered guard with the clock.
+    sessionRendered.current = null;
+  }
+  // Narrow the metadata invalidation to this session's own query key. The whole
+  // `cliSessionsV2` procedure prefix would also invalidate the stored
+  // `cliSessionsV2.list` pages behind this pushed route, so returning to the app
+  // (or refocusing the route) refetched every retained list page alongside the
+  // metadata. Once the session has rendered with fresh metadata,
+  // `SessionDetailContent` already refetches `getWithRuntimeState` on focus, so
+  // this route only refreshes model preferences; before the first fresh render
+  // (offline, stalled, or error) it still refreshes the opened session's row.
+  const metadataQueryKey = trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' });
+  useRouteForegroundRefresh([metadataQueryKey, [['modelPreferences']]], {
+    onRefresh: () => {
+      void queryClient.invalidateQueries({ queryKey: [['modelPreferences']] });
+      if (sessionRendered.current !== providerKey) {
+        void queryClient.invalidateQueries({ queryKey: metadataQueryKey });
+      }
+    },
+  });
+
   const sessionQuery = useQuery(
     {
       ...trpc.cliSessionsV2.get.queryOptions(
@@ -201,11 +217,6 @@ export default function SessionDetailScreen() {
     // The route renders the session's own subtree; no suspense boundary.
   );
 
-  // Sign-in clears the prior hint before storing new credentials.
-  const sessionScopeUserId = owner.userId ?? restoredUserId;
-  const identityPending = sessionScopeUserId === null;
-  const identityFailed = identityPending && confirmation.isError;
-  const providerKey = `${owner.generation}:${sessionScopeUserId}:${sessionId}:${routeOrganizationId ?? 'personal'}`;
   const displayedProviderKey = useRef<string | null>(null);
 
   const displayScope = {
@@ -305,7 +316,7 @@ export default function SessionDetailScreen() {
   // beside), and the guard must be armed from that data. A previous mount's
   // cached row carries an earlier `dataUpdatedAt`, so it never arms.
   if (sessionQuery.data != null && sessionQuery.dataUpdatedAt >= openStart.current.startedAt) {
-    sessionRendered.current = sessionId;
+    sessionRendered.current = providerKey;
   }
   // A failed background refresh does not invalidate owner-scoped cached
   // metadata. Keep its provider mounted; only an authoritative denial retires it.
@@ -321,7 +332,7 @@ export default function SessionDetailScreen() {
     (routeOrganizationId === undefined &&
       sessionQuery.isError &&
       metadataAccessDenied &&
-      sessionRendered.current !== sessionId)
+      sessionRendered.current !== providerKey)
   ) {
     // An identity failure stays retriable. An authoritative metadata denial
     // (NOT_FOUND / UNAUTHORIZED / FORBIDDEN) and an id the store cannot address
@@ -387,6 +398,20 @@ export default function SessionDetailScreen() {
   // Same-scope metadata is background work once the transcript has mounted.
   // Confirmation/reconnection must not replace it with the initial skeleton.
   displayedProviderKey.current = providerKey;
+  // Personal routes already fetched this session's metadata before mounting the
+  // provider; share it so the manager's first resolve does not serialize a
+  // duplicate `cliSessionsV2.get`. Explicit organization routes never run the
+  // route-level read, and a cold cached row (`dataUpdatedAt <= 0`) is ignored.
+  const initialCatalogSession =
+    routeOrganizationId === undefined &&
+    sessionQuery.data?.session_id === sessionId &&
+    sessionQuery.dataUpdatedAt > 0
+      ? {
+          sessionId: sessionId as KiloSessionId,
+          row: sessionQuery.data,
+          updatedAt: sessionQuery.dataUpdatedAt,
+        }
+      : undefined;
 
   return (
     <AgentSessionProvider
@@ -409,6 +434,7 @@ export default function SessionDetailScreen() {
       organizationId={organizationId}
       restoredUserId={restoredUserId ?? undefined}
       clonedSessionId={cloned === '1' ? (sessionId as KiloSessionId) : undefined}
+      initialCatalogSession={initialCatalogSession}
     >
       <SessionDetailContent
         sessionId={sessionId as KiloSessionId}

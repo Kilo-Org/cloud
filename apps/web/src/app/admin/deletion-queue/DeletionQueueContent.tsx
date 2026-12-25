@@ -80,6 +80,28 @@ export function DeletionQueueContent() {
   const tab = parseDeletionQueueTab(searchParams.get('tab'));
   const searchEmail = searchParams.get('email')?.trim() || undefined;
   const [searchDraft, setSearchDraft] = useState(searchEmail ?? '');
+  const requestedEmailRef = useRef(searchEmail);
+  const lastSyncedEmailRef = useRef(searchEmail);
+  const lastRequestedQueryStringRef = useRef(searchParams.toString());
+  const pendingNavigationQueriesRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    const queryString = searchParams.toString();
+    const nextEmail = searchParams.get('email')?.trim() || undefined;
+    const pendingNavigationQueries = pendingNavigationQueriesRef.current;
+    const pendingIndex = pendingNavigationQueries.indexOf(queryString);
+    if (pendingIndex !== -1) {
+      pendingNavigationQueries.splice(0, pendingIndex + 1);
+      lastSyncedEmailRef.current = nextEmail;
+      return;
+    }
+    pendingNavigationQueries.length = 0;
+    lastRequestedQueryStringRef.current = queryString;
+    requestedEmailRef.current = nextEmail;
+    if (nextEmail === lastSyncedEmailRef.current) return;
+    lastSyncedEmailRef.current = nextEmail;
+    setSearchDraft(nextEmail ?? '');
+  }, [searchParams]);
   const [addOpen, setAddOpen] = useState(false);
   const [bulkRetryOpen, setBulkRetryOpen] = useState(false);
   const [credentialOpen, setCredentialOpen] = useState(false);
@@ -111,14 +133,28 @@ export function DeletionQueueContent() {
       const nextTab = next.tab ?? tab;
       if (nextTab === 'open') params.delete('tab');
       else params.set('tab', nextTab);
-      const email = next.email === undefined ? searchEmail : next.email || undefined;
+      const email = next.email === undefined ? requestedEmailRef.current : next.email || undefined;
+      requestedEmailRef.current = email;
       if (email) params.set('email', email);
       else params.delete('email');
       const query = params.toString();
+      if (query === lastRequestedQueryStringRef.current) return;
+      lastRequestedQueryStringRef.current = query;
+      const pendingNavigationQueries = pendingNavigationQueriesRef.current;
+      pendingNavigationQueries.push(query);
+      if (pendingNavigationQueries.length > 100) {
+        pendingNavigationQueries.splice(0, pendingNavigationQueries.length - 100);
+      }
       router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
     },
-    [pathname, router, searchEmail, searchParams, tab]
+    [pathname, router, searchParams, tab]
   );
+
+  const applySearchEmail = useCallback(() => {
+    const nextEmail = searchDraft.trim() || undefined;
+    if (nextEmail === requestedEmailRef.current) return;
+    setParams({ email: nextEmail ?? null });
+  }, [searchDraft, setParams]);
 
   const rows = listQuery.data?.rows ?? [];
   const asOf = listQuery.data?.asOf;
@@ -185,7 +221,7 @@ export function DeletionQueueContent() {
           className="flex items-center gap-1"
           onSubmit={event => {
             event.preventDefault();
-            setParams({ email: searchDraft.trim() || null });
+            applySearchEmail();
           }}
         >
           <Label htmlFor="deletion-queue-search" className="sr-only">
@@ -197,7 +233,7 @@ export function DeletionQueueContent() {
               id="deletion-queue-search"
               value={searchDraft}
               onChange={event => setSearchDraft(event.target.value)}
-              onBlur={() => setParams({ email: searchDraft.trim() || null })}
+              onBlur={applySearchEmail}
               placeholder="Filter email"
               className="h-8 w-44 pl-7 font-mono text-xs"
               maxLength={320}

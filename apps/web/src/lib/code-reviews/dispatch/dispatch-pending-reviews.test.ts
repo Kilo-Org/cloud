@@ -3042,9 +3042,21 @@ describe('tryDispatchPendingReviews', () => {
     }
 
     expect(await getStoredReview(review.id)).toMatchObject({
-      status: 'failed',
-      dispatchReservationId: null,
+      status: 'queued',
+      dispatchReservationId: expect.any(String),
     });
+    const [attempt] = await db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
+    expect(attempt).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        error_message: null,
+        terminal_reason: null,
+        completed_at: null,
+      })
+    );
     expect(captureException).toHaveBeenCalledWith(
       expect.objectContaining({
         cause: expect.objectContaining({ message: 'attempt write rejected by test trigger' }),
@@ -3487,7 +3499,11 @@ describe('tryDispatchPendingReviews', () => {
       .from(cloud_agent_code_review_attempts)
       .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
     expect(attempt).toEqual(
-      expect.objectContaining({ status: 'failed', terminal_reason: 'billing' })
+      expect.objectContaining({
+        attempt_number: 1,
+        status: 'failed',
+        terminal_reason: 'billing',
+      })
     );
 
     const [repoOwner, repoName] = REPO.split('/');
@@ -3510,6 +3526,104 @@ describe('tryDispatchPendingReviews', () => {
       'standard',
       userIntegrationId,
       'workflow'
+    );
+  });
+
+  it('releases a billing-refused review claim when its attempt write is rejected', async () => {
+    const timestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(0);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: 'inst-1',
+      github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          checkRunId: 44,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    if (!review) {
+      throw new Error('Expected review to be inserted');
+    }
+    const [attempt] = await db
+      .insert(cloud_agent_code_review_attempts)
+      .values({
+        code_review_id: review.id,
+        attempt_number: 1,
+        status: 'queued',
+      })
+      .returning({ id: cloud_agent_code_review_attempts.id });
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_billing_attempt_failure() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'billing attempt write rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_billing_attempt_failure
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_billing_attempt_failure()
+      `);
+      const result = await tryDispatchPendingReviews({
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      });
+      expect(result).toEqual({ dispatched: 0, notDispatched: 1, activeCount: 0 });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_billing_attempt_failure
+        ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_billing_attempt_failure()`);
+    }
+
+    expect(await getStoredReview(review.id)).toEqual(
+      expect.objectContaining({
+        status: 'pending',
+        dispatchReservationId: null,
+        terminalReason: null,
+      })
+    );
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt?.id ?? ''),
+    });
+    expect(storedAttempt).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        error_message: null,
+        terminal_reason: null,
+        completed_at: null,
+      })
+    );
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: expect.objectContaining({
+          message: 'billing attempt write rejected by test trigger',
+        }),
+      }),
+      expect.objectContaining({ tags: { operation: 'dispatch-review-insufficient-credits' } })
     );
   });
 

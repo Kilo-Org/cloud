@@ -135,6 +135,7 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
   afterEach(() => {
     clearKiloSessionTokenCache();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   function fetchStub(handler: (url: string, init: RequestInit) => Promise<Response>) {
@@ -336,5 +337,243 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
     }
+  });
+
+  function captureErrorLogs(): string[] {
+    const logs: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(arg => (typeof arg === 'string' ? arg : String(arg))).join(' '));
+    });
+    return logs;
+  }
+
+  function parseSingleLog(logs: string[]): Record<string, unknown> {
+    expect(logs).toHaveLength(1);
+    return JSON.parse(logs[0]!) as Record<string, unknown>;
+  }
+
+  it('emits bounded structured diagnostics for non-OK upstream statuses', async () => {
+    for (const status of [401, 503]) {
+      const logs = captureErrorLogs();
+      const { fetchImpl } = fetchStub(async () => new Response('secret-body', { status }));
+      expect(
+        await verifyKiloSessionToken({
+          webBaseUrl: 'https://app.kilo.ai',
+          token: 'kilo-session-token',
+          fetchImpl,
+        })
+      ).toBeNull();
+      expect(parseSingleLog(logs)).toEqual({
+        event: 'kilo_mcp.session_token_verify.failed',
+        reason: 'http_error',
+        status,
+      });
+      expect(logs[0]).not.toContain('kilo-session-token');
+      expect(logs[0]).not.toContain('https://app.kilo.ai');
+      expect(logs[0]).not.toContain('secret-body');
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('logs only bounded metadata for transport failures', async () => {
+    const logs = captureErrorLogs();
+    const network = fetchStub(async () => {
+      const error = Object.assign(
+        new TypeError('failed https://app.kilo.ai Bearer kilo-session-token'),
+        { cause: { code: 'ECONNREFUSED' } }
+      );
+      throw error;
+    });
+    expect(
+      await verifyKiloSessionToken({
+        webBaseUrl: 'https://app.kilo.ai',
+        token: 'kilo-session-token',
+        fetchImpl: network.fetchImpl,
+      })
+    ).toBeNull();
+    expect(parseSingleLog(logs)).toEqual({
+      event: 'kilo_mcp.session_token_verify.failed',
+      reason: 'fetch_error',
+      errorName: 'TypeError',
+      errorCode: 'ECONNREFUSED',
+    });
+    expect(logs[0]).not.toContain('kilo-session-token');
+    expect(logs[0]).not.toContain('https://app.kilo.ai');
+    vi.restoreAllMocks();
+
+    const nonErrorLogs = captureErrorLogs();
+    const thrown = fetchStub(async () => {
+      throw { name: 'Unsafe Name', code: 'bad code and token kilo-session-token' };
+    });
+    expect(
+      await verifyKiloSessionToken({
+        webBaseUrl: 'https://app.kilo.ai',
+        token: 'kilo-session-token',
+        fetchImpl: thrown.fetchImpl,
+      })
+    ).toBeNull();
+    expect(parseSingleLog(nonErrorLogs)).toEqual({
+      event: 'kilo_mcp.session_token_verify.failed',
+      reason: 'fetch_error',
+      errorName: 'NonError',
+    });
+  });
+
+  it('classifies timeouts and malformed JSON responses', async () => {
+    for (const name of ['AbortError', 'TimeoutError']) {
+      const logs = captureErrorLogs();
+      const timedOut = fetchStub(async () => {
+        throw new DOMException('timed out with kilo-session-token', name);
+      });
+      expect(
+        await verifyKiloSessionToken({
+          webBaseUrl: 'https://app.kilo.ai',
+          token: 'kilo-session-token',
+          fetchImpl: timedOut.fetchImpl,
+        })
+      ).toBeNull();
+      expect(parseSingleLog(logs)).toEqual({
+        event: 'kilo_mcp.session_token_verify.failed',
+        reason: 'timeout',
+        errorName: name,
+      });
+      expect(logs[0]).not.toContain('kilo-session-token');
+      vi.restoreAllMocks();
+    }
+
+    for (const [thrown, expectedName] of [
+      [new DOMException('timed out', 'Timeout Error kilo-session-token'), 'NonError'],
+      [{ name: 'TimeoutError' }, 'NonError'],
+    ] as const) {
+      const logs = captureErrorLogs();
+      const { fetchImpl } = fetchStub(async () => {
+        throw thrown;
+      });
+      expect(
+        await verifyKiloSessionToken({
+          webBaseUrl: 'https://app.kilo.ai',
+          token: 'kilo-session-token',
+          fetchImpl,
+        })
+      ).toBeNull();
+      expect(parseSingleLog(logs)).toEqual({
+        event: 'kilo_mcp.session_token_verify.failed',
+        reason: 'fetch_error',
+        errorName: expectedName,
+      });
+      expect(logs[0]).not.toContain('kilo-session-token');
+      vi.restoreAllMocks();
+    }
+
+    const malformedLogs = captureErrorLogs();
+    const malformed = fetchStub(
+      async () => new Response('not json kilo-session-token', { status: 200 })
+    );
+    expect(
+      await verifyKiloSessionToken({
+        webBaseUrl: 'https://app.kilo.ai',
+        token: 'kilo-session-token',
+        fetchImpl: malformed.fetchImpl,
+      })
+    ).toBeNull();
+    expect(parseSingleLog(malformedLogs)).toEqual({
+      event: 'kilo_mcp.session_token_verify.failed',
+      reason: 'invalid_json',
+      errorName: 'SyntaxError',
+    });
+    expect(malformedLogs[0]).not.toContain('kilo-session-token');
+  });
+
+  it('classifies timeouts from a DOMException that is not an Error instance', async () => {
+    // Some runtimes (for example Workers) do not make DOMException inherit
+    // from Error, unlike Node; simulate that shape so the DOMException check
+    // cannot be dropped without failing this test.
+    class NonErrorDOMException {
+      constructor(readonly name: string) {}
+    }
+    vi.stubGlobal('DOMException', NonErrorDOMException);
+
+    for (const name of ['AbortError', 'TimeoutError']) {
+      const logs = captureErrorLogs();
+      const timedOut = fetchStub(async () => {
+        throw new NonErrorDOMException(name);
+      });
+      expect(
+        await verifyKiloSessionToken({
+          webBaseUrl: 'https://app.kilo.ai',
+          token: 'kilo-session-token',
+          fetchImpl: timedOut.fetchImpl,
+        })
+      ).toBeNull();
+      expect(parseSingleLog(logs)).toEqual({
+        event: 'kilo_mcp.session_token_verify.failed',
+        reason: 'timeout',
+        errorName: name,
+      });
+      expect(logs[0]).not.toContain('kilo-session-token');
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('classifies invalid bodies, invalid authorities, and missing authority claims', async () => {
+    for (const response of [Response.json({}), Response.json([{ id: 'user-1' }])]) {
+      const logs = captureErrorLogs();
+      const { fetchImpl } = fetchStub(async () => response);
+      expect(
+        await verifyKiloSessionToken({
+          webBaseUrl: 'https://app.kilo.ai',
+          token: 'kilo-session-token',
+          fetchImpl,
+        })
+      ).toBeNull();
+      expect(parseSingleLog(logs)).toEqual({
+        event: 'kilo_mcp.session_token_verify.failed',
+        reason: 'invalid_body',
+      });
+      vi.restoreAllMocks();
+    }
+
+    const authorityLogs = captureErrorLogs();
+    const invalidAuthority = fetchStub(async () =>
+      Response.json({
+        id: 'user-1',
+        cloudAgentAuthority: {
+          version: 1,
+          ownerId: 'user-2',
+          parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: null,
+          authorizationId: '22222222-2222-4222-8222-222222222222',
+          expiresAt: Math.floor(Date.now() / 1000) + 60,
+        },
+      })
+    );
+    expect(
+      await verifyKiloSessionToken({
+        webBaseUrl: 'https://app.kilo.ai',
+        token: 'kilo-session-token',
+        fetchImpl: invalidAuthority.fetchImpl,
+      })
+    ).toBeNull();
+    expect(parseSingleLog(authorityLogs)).toEqual({
+      event: 'kilo_mcp.session_token_verify.failed',
+      reason: 'invalid_authority',
+    });
+    vi.restoreAllMocks();
+
+    const missingLogs = captureErrorLogs();
+    const claimToken = `header.${btoa(JSON.stringify({ cloudAgentAuthority: true }))}.signature`;
+    const missingAuthority = fetchStub(async () => Response.json({ id: 'user-1' }));
+    expect(
+      await verifyKiloSessionToken({
+        webBaseUrl: 'https://app.kilo.ai',
+        token: claimToken,
+        fetchImpl: missingAuthority.fetchImpl,
+      })
+    ).toBeNull();
+    expect(parseSingleLog(missingLogs)).toEqual({
+      event: 'kilo_mcp.session_token_verify.failed',
+      reason: 'missing_authority',
+    });
+    expect(missingLogs[0]).not.toContain(claimToken);
   });
 });

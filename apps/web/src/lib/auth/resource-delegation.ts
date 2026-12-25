@@ -47,6 +47,7 @@ import {
   type ModernKiloTokenClaims,
   type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -98,6 +99,8 @@ export type ResourceDelegationAuthority = {
   credentialKind: CredentialKind;
   expiresAt?: number;
   organizationId?: string;
+  /** Verified WorkOS organization attested by a live UTS browser session. */
+  ssoOrganizationId?: string;
   audience?: string | string[];
   tokenSource?: string;
   deviceSessionId?: string;
@@ -341,17 +344,21 @@ async function resolveResourceDelegationAuthority(
       unauthorized();
     }
     const user = session.user;
+    // Only a live UTS browser session carries verified WorkOS organization provenance:
+    // legacy NextAuth cookies hold only the Kilo UUID, which survives an IdP replacement.
+    const parsedBrowserSsoOrg =
+      session.browserSessionFamily === 'uts'
+        ? ssoOrganizationIdSchema.safeParse(session.browserSessionSsoOrganization)
+        : undefined;
+    const browserSessionSsoOrganization = parsedBrowserSsoOrg?.success
+      ? parsedBrowserSsoOrg.data
+      : undefined;
     if (options?.organizationId !== undefined) {
       if (policyResult.status === 'rejected') throw policyResult.reason;
       const policy = policyResult.value as EffectiveOrganizationSsoPolicy;
-      // Require live WorkOS organization provenance from a UTS browser session for
-      // SSO-required organizations (matching `/api/organizations/[id]/user-tokens`
-      // and `scoped-browser-client.ts`): legacy NextAuth cookies carry only the
-      // Kilo UUID, which survives an IdP replacement.
       const browserSso =
-        session.browserSessionFamily === 'uts' &&
-        session.browserSessionSsoOrganization !== undefined
-          ? { workosOrganizationId: session.browserSessionSsoOrganization }
+        browserSessionSsoOrganization !== undefined
+          ? { workosOrganizationId: browserSessionSsoOrganization }
           : {};
       if (!admitsSsoPolicy(policy, browserSsoProof(browserSso))) {
         forbidden('This organization requires SSO sign-in');
@@ -360,6 +367,9 @@ async function resolveResourceDelegationAuthority(
     return {
       user,
       credentialKind: 'human-api',
+      ...(browserSessionSsoOrganization !== undefined && {
+        ssoOrganizationId: browserSessionSsoOrganization,
+      }),
       runtimeAdmission: userAdmission(user),
     };
   }
@@ -490,6 +500,9 @@ async function createModernControlToken(
     credentialExchange: false,
     extra: {
       organizationId: (options?.organizationId ?? authority.organizationId)?.toLowerCase(),
+      ...(authority.ssoOrganizationId !== undefined && {
+        ssoOrganizationId: authority.ssoOrganizationId,
+      }),
       tokenSource: options?.tokenSource ?? authority.tokenSource,
       deviceSessionId: authority.deviceSessionId,
       botId: options?.extra?.botId,
@@ -552,11 +565,15 @@ export async function createVerifiedBrowserReadControlToken(
   ) {
     return null;
   }
+  const parsedSessionSsoOrg =
+    session.sso !== null ? ssoOrganizationIdSchema.safeParse(session.sso.organization) : undefined;
+  const ssoOrganizationId = parsedSessionSsoOrg?.success ? parsedSessionSsoOrg.data : undefined;
   const { token } = await createModernControlToken(
     {
       user: ctx.user,
       credentialKind: 'human-api',
       expiresAt: session.expiresAt,
+      ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
       runtimeAdmission: userAdmission(ctx.user),
     },
     { expiresIn: VERIFIED_BROWSER_READ_TOKEN_SECONDS, tokenSource: 'cloud-agent' }

@@ -42,6 +42,8 @@ import {
 } from './health-summary';
 import {
   DEFAULT_HEALTH_PERIOD,
+  HEALTH_PERIOD_OPTIONS,
+  getHealthPeriodOption,
   getStoredHealthPeriod,
   isHealthPeriod,
   setStoredHealthPeriod,
@@ -57,27 +59,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 
-type RangeValue = HealthPeriod;
-type RangeOption = {
-  value: RangeValue;
-  label: string;
-  durationMs: number;
-};
-
-const RANGE_OPTIONS = [
-  { value: '1h', label: 'Last hour', durationMs: 60 * 60 * 1000 },
-  { value: '3h', label: 'Last 3 hours', durationMs: 3 * 60 * 60 * 1000 },
-  {
-    value: '24h',
-    label: 'Last 24 hours',
-    durationMs: 24 * 60 * 60 * 1000,
-  },
-  { value: '7d', label: 'Last 7 days', durationMs: 7 * 24 * 60 * 60 * 1000 },
-  { value: '14d', label: 'Last 14 days', durationMs: 14 * 24 * 60 * 60 * 1000 },
-  { value: '30d', label: 'Last 30 days', durationMs: 30 * 24 * 60 * 60 * 1000 },
-] satisfies ReadonlyArray<RangeOption>;
-
-const DEFAULT_RANGE: RangeValue = DEFAULT_HEALTH_PERIOD;
+const DEFAULT_RANGE: HealthPeriod = DEFAULT_HEALTH_PERIOD;
 
 const utcLongLabel = new Intl.DateTimeFormat('en-US', {
   timeZone: 'UTC',
@@ -89,9 +71,8 @@ const utcLongLabel = new Intl.DateTimeFormat('en-US', {
   hourCycle: 'h23',
 });
 
-function intervalForRange(range: RangeValue): CloudAgentNextHealthFilters {
-  const selectedRange = RANGE_OPTIONS.find(option => option.value === range) ?? RANGE_OPTIONS[3];
-  return rollingHealthInterval(selectedRange);
+function intervalForRange(range: HealthPeriod): CloudAgentNextHealthFilters {
+  return rollingHealthInterval(getHealthPeriodOption(range));
 }
 
 const outcomePresentation = {
@@ -648,7 +629,7 @@ type HealthData = NonNullable<ReturnType<typeof useCloudAgentNextHealthOverview>
 type TopError = HealthData['topErrors'][number];
 
 export default function CloudAgentNextOutcomesPage() {
-  const [range, setRange] = useState<RangeValue>(DEFAULT_RANGE);
+  const [range, setRange] = useState<HealthPeriod>(DEFAULT_RANGE);
   const [interval, setInterval] = useState(() => intervalForRange(DEFAULT_RANGE));
   const [responsibility, setResponsibility] = useState<CloudAgentFailureResponsibilityFilter>(
     DEFAULT_FAILURE_RESPONSIBILITY_FILTER
@@ -716,7 +697,7 @@ export default function CloudAgentNextOutcomesPage() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {RANGE_OPTIONS.map(option => (
+                {HEALTH_PERIOD_OPTIONS.map(option => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>

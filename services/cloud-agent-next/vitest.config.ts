@@ -159,6 +159,18 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: /^cloudflare:durable-objects$/, replacement: durableObjectsStub },
+      {
+        find: /^server-only$/,
+        replacement: fileURLToPath(
+          new URL('../../apps/web/src/tests/setup/__mocks__/server-only.js', import.meta.url).href
+        ),
+      },
+      {
+        find: /^@kilocode\/sts-contracts$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/sts-contracts/src/index.ts', import.meta.url).href
+        ),
+      },
       ...webAppAliases,
       ...webSharedAliases,
     ],

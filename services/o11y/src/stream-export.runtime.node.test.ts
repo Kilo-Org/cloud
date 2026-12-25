@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -277,12 +278,11 @@ it('exports each request independently while an earlier send is held', async () 
   expect(cCompletedBeforeRelease).toBe(true);
   expect(aCompletedBeforeRelease).toBe(false);
   expect(state.aeWrites).toHaveLength(4);
-  expect(state.aeWrites.map(write => write.blobs?.[6])).toEqual([
-    'user_a',
-    'user_b',
-    'user_c',
-    'user_d',
-  ]);
+  expect(state.aeWrites.map(write => write.blobs?.[6])).toEqual(
+    ['user_a', 'user_b', 'user_c', 'user_d'].map(user =>
+      createHash('sha256').update(user).digest('hex')
+    )
+  );
   expect(state.sends.filter(send => send.completed).map(send => send.users)).toEqual(
     expect.arrayContaining([['user_a'], ['user_b'], ['user_c'], ['user_d']])
   );

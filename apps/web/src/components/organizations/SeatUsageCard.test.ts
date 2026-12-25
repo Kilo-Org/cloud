@@ -1,11 +1,13 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { TRPCClientError } from '@trpc/client';
 import {
   useOrganizationSeatUsage,
   useOrganizationTrial,
   useOrganizationWithMembers,
 } from '@/app/api/organizations/hooks';
+import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { SeatUsageCard } from './SeatUsageCard';
 
 jest.mock('@/app/api/organizations/hooks');
@@ -24,20 +26,55 @@ const orgRefetch = jest.fn();
 const seatRefetch = jest.fn();
 const trialRefetch = jest.fn();
 
+type OrgQueryResult = ReturnType<typeof useOrganizationWithMembers>;
+type SeatQueryResult = ReturnType<typeof useOrganizationSeatUsage>;
+type TrialQueryResult = ReturnType<typeof useOrganizationTrial>;
+
 const org = {
   id: 'org_123',
-  require_seats: true,
+  name: 'Acme Inc',
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
+  microdollars_used: 0,
+  total_microdollars_acquired: 0,
+  next_credit_expiration_at: null,
+  stripe_customer_id: null,
+  auto_top_up_enabled: false,
   settings: {
     suppress_trial_messaging: false,
     is_sales_demo: false,
   },
-};
+  seat_count: 5,
+  require_seats: true,
+  created_by_kilo_user_id: null,
+  deleted_at: null,
+  sso_domains: [],
+  parent_organization_id: null,
+  plan: 'teams',
+  free_trial_end_at: null,
+  company_domain: null,
+  callerRole: 'owner',
+  members: [],
+  childOrganizations: [],
+  effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
+} satisfies NonNullable<OrgQueryResult['data']>;
+
+function trialData(status: OrganizationTrialDisplayStatus) {
+  return {
+    status,
+    daysRemaining: 0,
+    trialEndsAt: '2026-01-01T00:00:00.000Z',
+    plan: 'teams',
+    isParentManaged: false,
+    checkoutOrganization: null,
+  } satisfies NonNullable<TrialQueryResult['data']>;
+}
 
 function mockQueries(overrides?: {
-  orgError?: unknown;
-  seatError?: unknown;
-  trialError?: unknown;
-  trialStatus?: string;
+  orgError?: Error | null;
+  seatError?: Error | null;
+  trialError?: Error | null;
+  trialStatus?: OrganizationTrialDisplayStatus;
   requireSeats?: boolean;
   suppressTrialMessaging?: boolean;
   isSalesDemo?: boolean;
@@ -52,22 +89,31 @@ function mockQueries(overrides?: {
       },
     },
     isLoading: false,
-    error: overrides?.orgError ?? null,
+    error: overrides?.orgError ? TRPCClientError.from(overrides.orgError) : null,
     refetch: orgRefetch,
-  } as never);
+  } satisfies Pick<
+    OrgQueryResult,
+    'data' | 'isLoading' | 'error' | 'refetch'
+  > as unknown as OrgQueryResult);
   seatQuery.mockReturnValue({
     data: { usedSeats: 2, totalSeats: 5 },
     isLoading: false,
-    error: overrides?.seatError ?? null,
+    error: overrides?.seatError ? TRPCClientError.from(overrides.seatError) : null,
     refetch: seatRefetch,
-  } as never);
+  } satisfies Pick<
+    SeatQueryResult,
+    'data' | 'isLoading' | 'error' | 'refetch'
+  > as unknown as SeatQueryResult);
   trialQuery.mockReturnValue({
-    data: overrides?.trialError ? undefined : { status: overrides?.trialStatus ?? 'subscribed' },
+    data: overrides?.trialError ? undefined : trialData(overrides?.trialStatus ?? 'subscribed'),
     isLoading: false,
     isError: Boolean(overrides?.trialError),
-    error: overrides?.trialError ?? null,
+    error: overrides?.trialError ? TRPCClientError.from(overrides.trialError) : null,
     refetch: trialRefetch,
-  } as never);
+  } satisfies Pick<
+    TrialQueryResult,
+    'data' | 'isLoading' | 'isError' | 'error' | 'refetch'
+  > as unknown as TrialQueryResult);
 }
 
 type CardElement = React.ReactElement<{
@@ -148,7 +194,7 @@ describe('SeatUsageCard', () => {
   });
 
   it('hides the card for non-subscribed orgs without require_seats', () => {
-    mockQueries({ trialStatus: 'trial', requireSeats: false });
+    mockQueries({ trialStatus: 'trial_active', requireSeats: false });
 
     expect(renderCard()).toBeNull();
   });

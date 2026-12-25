@@ -21,7 +21,7 @@ import {
   sidebarUserQueryKey,
   type sidebarWorkspaceListInput,
 } from './sidebar-queries';
-import { sidebarQueryInput } from './sidebar-query-scope';
+import { sidebarQueryMatchesScope } from './sidebar-query-scope';
 import { MAX_STACK_ANCESTRY } from '../workspace-stacks';
 
 export type WorkspaceListData = inferRouterOutputs<RootRouter>['cliSessionsV2']['listWorkspaces'];
@@ -71,15 +71,6 @@ export function useWorkspaceSummaries(
   };
 }
 
-function queryMatchesScope(
-  queryKey: readonly unknown[],
-  organizationId: string | null,
-  userId?: string
-): boolean {
-  const input = sidebarQueryInput(queryKey);
-  return !!input && input.organizationId === organizationId && input.userId === userId;
-}
-
 export function useCachedWorkspaceSummaries(
   organizationId: string | null,
   userId?: string
@@ -98,7 +89,7 @@ export function useCachedWorkspaceSummaries(
       .filter(
         query =>
           query.state.data !== undefined &&
-          queryMatchesScope(query.queryKey, organizationId, userId)
+          sidebarQueryMatchesScope(query.queryKey, organizationId, userId)
       )
       .map(query => `${query.queryHash}:${query.state.dataUpdateCount}`)
       .join('|');
@@ -107,14 +98,14 @@ export function useCachedWorkspaceSummaries(
     const lists = queryClient
       .getQueriesData<InfiniteData<WorkspaceListData>>(listFilter)
       .flatMap(([key, data]) =>
-        data && queryMatchesScope(key, organizationId, userId)
+        data && sidebarQueryMatchesScope(key, organizationId, userId)
           ? [{ key, workspaces: data.pages.flatMap(page => page.workspaces) }]
           : []
       );
     const summaries = queryClient
       .getQueriesData<WorkspaceSummariesData>(summaryFilter)
       .flatMap(([key, data]) =>
-        data && queryMatchesScope(key, organizationId, userId)
+        data && sidebarQueryMatchesScope(key, organizationId, userId)
           ? [{ key, workspaces: data.workspaces }]
           : []
       );
@@ -204,7 +195,7 @@ export function useWorkspaceSummaryLookup({
   const initialDataUpdatedAt = () => {
     const times = new Map<string, number>();
     const retainTime = (key: readonly unknown[], rows: readonly WorkspaceSummary[]) => {
-      if (!queryMatchesScope(key, organizationId, userId)) return;
+      if (!sidebarQueryMatchesScope(key, organizationId, userId)) return;
       const updatedAt = queryClient.getQueryState(key)?.dataUpdatedAt ?? 0;
       for (const row of rows)
         times.set(row.worktreeId, Math.max(times.get(row.worktreeId) ?? 0, updatedAt));

@@ -4,8 +4,14 @@ import Stripe from 'stripe';
 import { captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
-const skipStripeApi =
-  process.env.NODE_ENV !== 'production' && process.env.SKIP_STRIPE_API === 'true';
+/**
+ * Whether local Stripe API calls should be skipped. Evaluated per call so runtime
+ * toggles of `SKIP_STRIPE_API` take effect, including after module load in tests.
+ * Production never skips Stripe calls.
+ */
+export function isStripeApiSkipped(): boolean {
+  return process.env.NODE_ENV !== 'production' && process.env.SKIP_STRIPE_API === 'true';
+}
 
 // Stripe rejects requests that hit a locked object ("another API request or
 // Stripe process is currently accessing it") and advises retrying; the SDK
@@ -52,7 +58,7 @@ export async function getStripeClient(): Promise<Stripe> {
  * unchanged.
  */
 const fixtureInvoicesPath =
-  skipStripeApi && process.env.E2E_KILO_PASS_INVOICES_JSON
+  isStripeApiSkipped() && process.env.E2E_KILO_PASS_INVOICES_JSON
     ? process.env.E2E_KILO_PASS_INVOICES_JSON
     : null;
 
@@ -205,7 +211,7 @@ type CreateParams = Omit<Stripe.CustomerCreateParams, 'metadata'> & ConstrainedM
 export async function createStripeCustomer(
   customer: CreateParams
 ): Promise<Pick<Stripe.Customer, 'id'>> {
-  if (skipStripeApi) {
+  if (isStripeApiSkipped()) {
     const metadataId =
       'kiloUserId' in customer.metadata
         ? customer.metadata.kiloUserId
@@ -217,7 +223,7 @@ export async function createStripeCustomer(
 }
 
 export async function deleteStripeCustomer(stripeCustomerId: string) {
-  if (skipStripeApi) return;
+  if (isStripeApiSkipped()) return;
 
   await (await getStripeClient()).customers.del(stripeCustomerId);
 }
@@ -271,7 +277,7 @@ export async function hasPaymentMethodInStripe({
 }: {
   stripeCustomerId: string;
 }): Promise<boolean> {
-  if (skipStripeApi) return false;
+  if (isStripeApiSkipped()) return false;
 
   const cached = readCachedPaymentMethodLookup(stripeCustomerId);
   if (cached !== undefined) return cached;

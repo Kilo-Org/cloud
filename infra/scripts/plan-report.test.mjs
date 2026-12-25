@@ -26,7 +26,7 @@ shift || true
 has_arg() { local want="$1"; shift; for arg in "$@"; do [ "$arg" = "$want" ] && return 0; done; return 1; }
 has_arg -no-color "$@" || exit 97
 if [ -n "\${FAKE_ENV_LOG:-}" ]; then
-  echo "$cmd cloudflare=\${CLOUDFLARE_API_TOKEN-unset} vercel=\${VERCEL_API_TOKEN-unset}" >> "$FAKE_ENV_LOG"
+  echo "$cmd $(env | grep -E '_(API_TOKEN|ACCESS_TOKEN|API_KEY)=.*-test$' | sort | paste -sd ' ' -)" >> "$FAKE_ENV_LOG"
 fi
 is_saved_plan() { [ "\${1##*/}" = tfplan ] && cmp -s "$1" "$FAKE_PLAN_JSON"; }
 case "$cmd" in
@@ -763,16 +763,26 @@ test('canary near permission, address, credential, and status words never leaks'
 test('only tofu plan and tofu apply receive the provider tokens', () => {
   const fixture = setup();
   const log = join(fixture.base, 'env.log');
-  const env = { FAKE_ENV_LOG: log, CLOUDFLARE_API_TOKEN: 'cf-test', VERCEL_API_TOKEN: 'vc-test' };
+  const tokens = {
+    AXIOM_API_TOKEN: 'ax-test',
+    CLOUDFLARE_API_TOKEN: 'cf-test',
+    STRIPE_API_KEY: 'st-test',
+    SUPABASE_ACCESS_TOKEN: 'sb-test',
+    VERCEL_API_TOKEN: 'vc-test',
+  };
+  const all = Object.entries(tokens)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(' ');
+  const env = { FAKE_ENV_LOG: log, ...tokens };
   const args = ['--root', fixture.root, '--plan-dir', fixture.planDir];
   try {
     assert.equal(run(fixture, ['plan', ...args], env).status, 0);
     assert.equal(run(fixture, ['apply', ...args], env).status, 0);
-    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
-      'init cloudflare=unset vercel=unset',
-      'plan cloudflare=cf-test vercel=vc-test',
-      'show cloudflare=unset vercel=unset',
-      'apply cloudflare=cf-test vercel=vc-test',
+    assert.deepEqual(readFileSync(log, 'utf8').trimEnd().split('\n'), [
+      'init ',
+      `plan ${all}`,
+      'show ',
+      `apply ${all}`,
     ]);
   } finally {
     cleanup(fixture);

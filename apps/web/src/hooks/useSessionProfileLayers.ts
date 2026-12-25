@@ -2,7 +2,11 @@
 'use client';
 
 import { useMemo } from 'react';
-import { appliesRepoBindings, resolveProfileLayers } from '@kilocode/cloud-agent-profile';
+import {
+  canApplyRepoBinding,
+  resolveProfileLayers,
+  resolveRepoBindingProfileId,
+} from '@kilocode/cloud-agent-profile';
 import {
   useCombinedProfiles,
   useProfiles,
@@ -14,7 +18,7 @@ type SessionProfileLayersInput = {
   organizationId?: string;
   selectedOverrideProfileId: string | null;
   repoFullName?: string;
-  platform?: 'github' | 'gitlab';
+  platform?: string;
   /** The session's environment. A V2 environment skips the repo binding; the effective default still applies. */
   environment?: { repositories?: unknown } | null;
 };
@@ -61,23 +65,23 @@ export function useSessionProfileLayers({
     [organizationId, combinedData, personalProfilesData]
   );
 
-  const binds = appliesRepoBindings(environment);
   const effectiveDefaultProfileId = organizationId
     ? (combinedData?.effectiveDefaultId ?? null)
     : (personalProfilesData?.find(p => p.isDefault)?.id ?? null);
 
-  const canApplyBindings = binds && Boolean(repoFullName);
+  const canApplyBindings = canApplyRepoBinding({ environment, repoFullName, platform });
   const { data: repoBindings } = useRepoBindings({ organizationId, enabled: canApplyBindings });
 
-  const repoBindingProfileId = useMemo(() => {
-    if (!binds || !repoFullName || !repoBindings) return null;
-    const binding = repoBindings.find(
-      b =>
-        b.repoFullName.toLowerCase() === repoFullName.toLowerCase() &&
-        (!platform || b.platform === platform)
-    );
-    return binding?.profileId ?? null;
-  }, [binds, repoFullName, repoBindings, platform]);
+  const repoBindingProfileId = useMemo(
+    () =>
+      resolveRepoBindingProfileId({
+        bindings: repoBindings,
+        environment,
+        repoFullName,
+        platform,
+      }),
+    [repoBindings, environment, repoFullName, platform]
+  );
 
   // Shared resolution logic — same rules as the server-side merge.
   const layers = useMemo(

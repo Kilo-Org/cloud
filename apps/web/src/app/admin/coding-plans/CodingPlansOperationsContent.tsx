@@ -67,6 +67,8 @@ import {
   CODING_PLAN_INSIGHTS_RANGE_DAYS,
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES,
+  type CodingPlanSubscriptionDisplayStatus,
   type InsightsRangeDays,
 } from '@/lib/coding-plans/admin-contract';
 import {
@@ -80,8 +82,6 @@ import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/pro
 import type { CodingPlanId } from '@/lib/coding-plans/pricing';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
-
-type SubscriptionDisplayStatus = 'active' | 'pending_cancellation' | 'past_due' | 'canceled';
 
 type OperationsState = {
   providerId: UserByokProviderId;
@@ -186,9 +186,9 @@ export function CodingPlansOperationsContent() {
   const [subscriptionPage, setSubscriptionPage] = useState(1);
   const [subscriptionSearchDraft, setSubscriptionSearchDraft] = useState('');
   const [subscriptionSearch, setSubscriptionSearch] = useState('');
-  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionDisplayStatus | 'all'>(
-    'all'
-  );
+  const [subscriptionStatus, setSubscriptionStatus] = useState<
+    CodingPlanSubscriptionDisplayStatus | 'all'
+  >('all');
   const setProviderId = (providerId: UserByokProviderId) => updateState({ providerId });
   const setPlanId = (planId: CodingPlanId) => updateState({ planId });
   const setEntriesText = (entriesText: string) => updateState({ entriesText });
@@ -1127,15 +1127,22 @@ function formatInsightsRangeLabel(rangeDays: InsightsRangeDays): string {
   return `last ${rangeDays} days`;
 }
 
+const SUBSCRIPTION_STATUS_LABELS: Record<CodingPlanSubscriptionDisplayStatus, string> = {
+  active: 'Active',
+  pending_cancellation: 'Cancellation pending',
+  past_due: 'Past due',
+  canceled: 'Canceled',
+};
+
 const SUBSCRIPTION_STATUS_FILTERS: Array<{
-  value: SubscriptionDisplayStatus | 'all';
+  value: CodingPlanSubscriptionDisplayStatus | 'all';
   label: string;
 }> = [
   { value: 'all', label: 'All statuses' },
-  { value: 'active', label: 'Active' },
-  { value: 'pending_cancellation', label: 'Cancellation pending' },
-  { value: 'past_due', label: 'Past due' },
-  { value: 'canceled', label: 'Canceled' },
+  ...CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES.map(value => ({
+    value,
+    label: SUBSCRIPTION_STATUS_LABELS[value],
+  })),
 ];
 
 function SubscriptionsTable({
@@ -1164,10 +1171,10 @@ function SubscriptionsTable({
   isError: boolean;
   searchDraft: string;
   search: string;
-  status: SubscriptionDisplayStatus | 'all';
+  status: CodingPlanSubscriptionDisplayStatus | 'all';
   onSearchDraftChange: (value: string) => void;
   onSearch: (value: string) => void;
-  onStatusChange: (value: SubscriptionDisplayStatus | 'all') => void;
+  onStatusChange: (value: CodingPlanSubscriptionDisplayStatus | 'all') => void;
   onPageChange: (page: number) => void;
   onCancel: (item: AdminCodingPlanSubscriptionItem) => void;
   onTerminate: (item: AdminCodingPlanSubscriptionItem) => void;
@@ -1205,7 +1212,9 @@ function SubscriptionsTable({
             <Label htmlFor="coding-plan-subscription-status">Status</Label>
             <Select
               value={status}
-              onValueChange={value => onStatusChange(value as SubscriptionDisplayStatus | 'all')}
+              onValueChange={value =>
+                onStatusChange(value as CodingPlanSubscriptionDisplayStatus | 'all')
+              }
             >
               <SelectTrigger id="coding-plan-subscription-status">
                 <SelectValue placeholder="All statuses" />

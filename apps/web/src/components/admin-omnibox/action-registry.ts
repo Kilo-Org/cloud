@@ -88,7 +88,9 @@ export const createAdminLinks = (): OmniboxAdminLink[] => [
   },
   {
     label: 'Organization Admin',
-    href: '', // Will be dynamically set based on organizationId
+    href: '', // Resolved dynamically from organizationId
+    resolveHref: (ctx: OmniboxContext) =>
+      ctx.organizationId ? `/admin/organizations/${encodeURIComponent(ctx.organizationId)}` : null,
     icon: ExternalLink,
     condition: isOrganizationPage,
   },
@@ -132,9 +134,14 @@ export const filterRegistry = (
     .filter(group => group.actions.length > 0)
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 
-  const filteredLinks = registry.adminLinks.filter(
-    link => !link.condition || link.condition(context)
-  );
+  const filteredLinks = registry.adminLinks
+    .filter(link => !link.condition || link.condition(context))
+    .map(link => {
+      if (!link.resolveHref) return link;
+      const { resolveHref, ...rest } = link;
+      return { ...rest, href: resolveHref(context) ?? '' };
+    })
+    .filter(link => link.href.trim().length > 0);
 
   return {
     groups: filteredGroups,

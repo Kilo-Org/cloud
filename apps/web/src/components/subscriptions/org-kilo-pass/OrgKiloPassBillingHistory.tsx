@@ -1,13 +1,13 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
+// React must be in scope for the classic JSX runtime used by the jest transform.
+import React from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { BillingHistoryTable } from '@/components/subscriptions/BillingHistoryTable';
-import { useCursorPagination } from '@/components/subscriptions/useCursorPagination';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { OrgKiloPassBillingHistoryCard } from './OrgKiloPassBillingHistoryCard';
 import { useOpenBillingPortal } from './useOpenBillingPortal';
@@ -21,25 +21,19 @@ export function OrgKiloPassBillingHistory({ organizationId }: { organizationId: 
   const trpcClient = useRawTRPCClient();
   const { openBillingPortal, isOpeningPortal } = useOpenBillingPortal(organizationId);
 
-  const billingQuery = useQuery(
-    trpc.organizations.kiloPass.billingHistory.queryOptions(
-      { organizationId },
-      { enabled: Boolean(organizationId) }
-    )
-  );
-  const fetchMoreBilling = useCallback(
-    (cursor: string) =>
+  const billingQuery = useInfiniteQuery({
+    queryKey: trpc.organizations.kiloPass.billingHistory.queryKey({ organizationId }),
+    queryFn: ({ pageParam }) =>
       trpcClient.organizations.kiloPass.billingHistory.query({
         organizationId,
-        cursor,
+        cursor: pageParam ?? undefined,
       }),
-    [trpcClient, organizationId]
-  );
-  const billing = useCursorPagination({
-    initialData: billingQuery.data,
-    fetchMore: fetchMoreBilling,
-    resetKey: organizationId,
+    initialPageParam: null as string | null,
+    getNextPageParam: page => (page.hasMore && page.cursor ? page.cursor : undefined),
+    enabled: Boolean(organizationId),
   });
+
+  const entries = billingQuery.data?.pages.flatMap(page => page.entries) ?? [];
 
   return (
     <OrgKiloPassBillingHistoryCard
@@ -82,10 +76,14 @@ export function OrgKiloPassBillingHistory({ organizationId }: { organizationId: 
           </p>
           <BillingHistoryTable
             variant="stripe"
-            entries={billing.entries}
-            hasMore={billing.hasMore}
-            onLoadMore={() => void billing.loadMore()}
-            isLoading={billing.isLoadingMore}
+            entries={entries}
+            hasMore={billingQuery.hasNextPage ?? false}
+            onLoadMore={() => {
+              if (billingQuery.hasNextPage && !billingQuery.isFetchingNextPage) {
+                void billingQuery.fetchNextPage();
+              }
+            }}
+            isLoading={billingQuery.isFetchingNextPage}
           />
         </div>
       )}

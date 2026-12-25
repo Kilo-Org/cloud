@@ -135,7 +135,7 @@ describe('operation_ledgers hosted_delete_due partial covering index', () => {
       concurrently: true,
       where: { sql: `"operation_ledgers"."domain" = 'code_review'`, params: [] },
     });
-    expect(indexes.size).toBe(7);
+    expect(indexes.size).toBe(8);
   });
 
   it('links the generated snapshot to the previous migration and records the index', () => {

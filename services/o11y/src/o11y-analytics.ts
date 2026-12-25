@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AlertingModelIdSchema } from '@kilocode/app-shared/observability';
 import type { z } from 'zod';
 import type { ApiMetricsParamsSchema } from './api-metrics-routes';
@@ -17,6 +18,16 @@ const MAX_TOOL_ENTRY_BYTES = 256;
 /** Cloudflare Analytics Engine sampling indexes are capped at 96 bytes. */
 const MAX_MODEL_INDEX_BYTES = 96;
 const UNKNOWN_MODEL_INDEX = 'unknown';
+
+/**
+ * Hash the user identifier deterministically before storing it in Analytics Engine.
+ * Preserves `count(DISTINCT blob7)` for alerting queries without retaining raw IDs.
+ * Empty values stay empty instead of collapsing to the digest of an empty string.
+ */
+function hashApiMetricsUserId(kiloUserId: string): string {
+  if (kiloUserId === '') return '';
+  return createHash('sha256').update(kiloUserId).digest('hex');
+}
 
 /**
  * Bound the Analytics Engine model sampling index to valid model identifiers within
@@ -120,7 +131,7 @@ function serializeToolList(tools: readonly string[]): string {
  *   blob4   = "1" if error (statusCode >= 400), "0" otherwise
  *   blob5   = inferenceProvider (best-effort)
  *   blob6   = "1" if userByok, "0" otherwise
- *   blob7   = kiloUserId
+ *   blob7   = SHA-256 hex digest of kiloUserId ("" when empty)
  *   blob8   = streamOutcome ("" when an older sender omits it)
  *   blob9   = organizationId ("" when omitted)
  *   blob10  = requestedModel
@@ -159,7 +170,7 @@ export function writeApiMetricsDataPoint(
       isError ? '1' : '0',
       params.inferenceProvider,
       params.userByok ? '1' : '0',
-      params.kiloUserId,
+      hashApiMetricsUserId(params.kiloUserId),
       params.streamOutcome ?? '',
       params.organizationId ?? '',
       params.requestedModel,

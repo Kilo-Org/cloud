@@ -468,8 +468,8 @@ export class WorkspaceProcesses {
         collector.droppedBytes > 0 ||
         collector.outputGaps.length > 0 ||
         // Without an exit frame the wrapper's withheld/dropped metadata never
-        // arrived; a settlement at the credit limit may have left output behind.
-        (collector.bytes >= EXEC_OUTPUT_LIMIT_BYTES && !collector.exitMetadataReceived) ||
+        // arrived; any collected output may have left a withheld record behind.
+        (collector.bytes > 0 && !collector.exitMetadataReceived) ||
         record?.error === 'output_drain_timeout' ||
         started.replayed;
       logControlDiagnostic('sandbox_v1_exec_finished', {

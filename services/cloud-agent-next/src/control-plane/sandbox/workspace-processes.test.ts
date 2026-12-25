@@ -1089,6 +1089,79 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     expect(execCollectorCount(h.processes)).toBe(0);
   });
 
+  it('reports an exitless inventory settlement below the output credit limit as truncated', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const processId = 'p-exitless-withheld';
+    const execution = observeExec(
+      h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, processId)?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+
+    const chunkBytes = SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES;
+    const chunk = Buffer.alloc(chunkBytes, 'a').toString('base64');
+    const sentChunks = (1024 * 1024) / chunkBytes - 1;
+    for (let seq = 0; seq < sentChunks; seq += 1) {
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId,
+        seq,
+        stream: 'stdout',
+        data: chunk,
+      });
+    }
+
+    await deliverHeartbeat(db, h.processes, h.state, [{ processId, status: 'exited' }]);
+    await waitFor(
+      () => execution.isSettled(),
+      'exitless inventory settlement left the exec waiter hanging'
+    );
+    const result = await execution.promise;
+    expect(result).toMatchObject({
+      ok: true,
+      processId,
+      exitCode: null,
+      truncated: true,
+    });
+    expect(result.stdout.length).toBe(sentChunks * chunkBytes);
+    expect(execCollectorCount(h.processes)).toBe(0);
+  });
+
+  it('does not report an exitless inventory settlement without output as truncated', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const processId = 'p-exitless-empty';
+    const execution = observeExec(
+      h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, processId)?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+
+    await deliverHeartbeat(db, h.processes, h.state, [{ processId, status: 'exited' }]);
+    await waitFor(
+      () => execution.isSettled(),
+      'exitless inventory settlement left the exec waiter hanging'
+    );
+    const result = await execution.promise;
+    expect(result).toMatchObject({
+      ok: true,
+      processId,
+      exitCode: null,
+      truncated: false,
+    });
+    expect(result.stdout).toBe('');
+    expect(execCollectorCount(h.processes)).toBe(0);
+  });
+
   it('does not report an exit frame at the output credit limit as truncated', async () => {
     const { db } = await sqliteFixture();
     const h = createExecHarness({ db });
@@ -1485,7 +1558,7 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
       exitCode: null,
       stdout: 'early-shared',
       stderr: '',
-      truncated: false,
+      truncated: true,
       error: { code: 'terminal_result_missing', retryable: true },
     });
     expect(replayedResult).toMatchObject({

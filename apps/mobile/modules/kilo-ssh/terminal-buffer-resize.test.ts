@@ -258,14 +258,12 @@ function createHarness() {
   };
 
   const Arrays = {
-    fill(array: unknown[], ...args: number[]): void {
-      const value = args[0] ?? 0;
+    fill(array: unknown[], ...args: unknown[]): void {
       if (args.length === 3) {
-        const from = args[1] ?? 0;
-        const to = args[2] ?? array.length;
+        const [from, to, value] = args as [number, number, unknown];
         for (let i = from; i < to; i++) array[i] = value;
       } else {
-        array.fill(value);
+        array.fill(args[0]);
       }
     },
   };
@@ -537,6 +535,28 @@ describe('TerminalBuffer column-changing resize', () => {
     expect(activeRowText(buffer, 3)).toBe('');
     expect(activeRowText(buffer, 4)).toBe('');
     expect(activeRowStyles(buffer, 4)).toEqual(Array.from({ length: 12 }, () => 77));
+  });
+
+  it('clears transcript rows to null using the Java Arrays.fill overload', () => {
+    const harness = createHarness();
+    const buffer = harness.createBuffer(10, 12, 3);
+    writeText(buffer, 0, '0123456789', 11);
+    writeText(buffer, 1, 'abcdefghij', 22);
+    writeText(buffer, 2, 'klmnopqrst', 33);
+    const cursor = [9, 2];
+
+    buffer.resize(5, 3, 12, cursor, 55, false);
+    expect(buffer.getActiveTranscriptRows()).toBe(3);
+    expect(inactiveSlotCount(buffer)).toBe(6);
+
+    buffer.clearTranscript();
+
+    expect(buffer.getActiveTranscriptRows()).toBe(0);
+    expect(activeSlotCount(buffer)).toBe(3);
+    expect(inactiveSlotCount(buffer)).toBe(9);
+    expect(activeRowText(buffer, 0)).toBe('fghij');
+    expect(activeRowText(buffer, 1)).toBe('klmno');
+    expect(activeRowText(buffer, 2)).toBe('pqrst');
   });
 
   it('keeps margin-fixed rows fixed when margin-bounded scrolling lazily allocates', () => {

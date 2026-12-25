@@ -14,9 +14,9 @@ import { TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE } from '@/lib/storage-keys';
  * the cap counts every entry and needs no key-prefix filter — unlike
  * `session-transcript-cache.ts`, whose `transcript:` keys share the read-cache
  * scope with an unrelated blob.
- * {@link encryptedKv.listEntries} is oldest-first by `updated_at`, so a write
- * past {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP} deletes the oldest entries
- * first.
+ * {@link encryptedKv.evictOldestEntries} evicts oldest-first by `updated_at`,
+ * and only touches the table when the scope overflows
+ * {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP}.
  *
  * Expiry is the caller's decision: {@link readToolSummaryTranslations} returns
  * each entry's `storedAt`, and this module applies no TTL, so the runtime owns
@@ -302,18 +302,13 @@ export async function clearToolSummaryTranslationsForSignOut(): Promise<void> {
 
 /**
  * Keeps at most {@link TOOL_SUMMARY_TRANSLATION_CACHE_CAP} entries. This scope
- * holds nothing but translations, so every listed entry counts and no key
- * prefix filter is needed. `listEntries` is oldest-first by `updated_at`, so
- * the oldest translations go first.
+ * holds nothing but translations, so every row counts and no key prefix filter
+ * is needed. `evictOldestEntries` checks the count inside SQLite and deletes
+ * the oldest overflow rows there, oldest-first by `updated_at`.
  */
 async function evictOldestBeyondCap(): Promise<void> {
-  const entries = await encryptedKv.listEntries(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE);
-  const overflow = entries.length - TOOL_SUMMARY_TRANSLATION_CACHE_CAP;
-  if (overflow <= 0) {
-    return;
-  }
-  await encryptedKv.removeItems(
+  await encryptedKv.evictOldestEntries(
     TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE,
-    entries.slice(0, overflow).map(entry => entry.k)
+    TOOL_SUMMARY_TRANSLATION_CACHE_CAP
   );
 }

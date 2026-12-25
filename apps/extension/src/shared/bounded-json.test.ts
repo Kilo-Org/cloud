@@ -85,12 +85,137 @@ describe('bounded JSON serialization', () => {
     expect(() => JSON.stringify(new Object(10n))).toThrow(TypeError);
   });
 
+  it('serializes callable values with toJSON and omits callables without it', () => {
+    const withToJSON = Object.assign(() => {}, {
+      toJSON: (key: string) => ({ key }),
+    });
+    const withoutToJSON = () => {};
+
+    expectPrefixesMatch(withToJSON);
+    expectPrefixesMatch([withToJSON, withoutToJSON]);
+    expectPrefixesMatch({ callable: withToJSON, omitted: withoutToJSON });
+    expect(stringifyJsonBounded(withToJSON, 100)).toBe('{"key":""}');
+    expect(stringifyJsonBounded(withoutToJSON, 100)).toBeUndefined();
+  });
+
+  it('unboxes genuine wrapper slots without consulting Symbol.toStringTag', () => {
+    // oxlint-disable-next-line unicorn/new-for-builtins, eslint/no-new-wrappers -- genuine boxed wrappers are required to test wrapper-slot unboxing
+    const boxedNumber = (value: number) => new Number(value);
+    // oxlint-disable-next-line unicorn/new-for-builtins, eslint/no-new-wrappers -- genuine boxed wrappers are required to test wrapper-slot unboxing
+    const boxedString = (value: string) => new String(value);
+    // oxlint-disable-next-line unicorn/new-for-builtins, eslint/no-new-wrappers -- genuine boxed wrappers are required to test wrapper-slot unboxing
+    const boxedBoolean = (value: boolean) => new Boolean(value);
+
+    const taggedPlain = { [Symbol.toStringTag]: 'Number', value: 1 };
+    const throwingTag = Object.defineProperty({}, Symbol.toStringTag, {
+      get() {
+        throw new Error('Symbol.toStringTag must not be read');
+      },
+    });
+    const taggedNumber = Object.defineProperty(boxedNumber(5), Symbol.toStringTag, {
+      value: 'String',
+    });
+    const taggedString = Object.defineProperty(boxedString('boxed'), Symbol.toStringTag, {
+      value: 'Number',
+    });
+    const booleanWrapper = boxedBoolean(false);
+    booleanWrapper.valueOf = () => true;
+    const numberWithValueOf = boxedNumber(2);
+    numberWithValueOf.valueOf = () => 7;
+    const numberWithToPrimitive = boxedNumber(3);
+    Object.defineProperty(numberWithToPrimitive, Symbol.toPrimitive, { value: () => 9 });
+    const stringWithToString = boxedString('old');
+    stringWithToString.toString = () => 'new';
+    const stringWithToPrimitive = boxedString('old');
+    Object.defineProperty(stringWithToPrimitive, Symbol.toPrimitive, { value: () => 12 });
+
+    const values: unknown[] = [
+      taggedPlain,
+      throwingTag,
+      taggedNumber,
+      taggedString,
+      booleanWrapper,
+      numberWithValueOf,
+      numberWithToPrimitive,
+      stringWithToString,
+      stringWithToPrimitive,
+      Number.prototype,
+      String.prototype,
+      Boolean.prototype,
+      { list: [taggedString, throwingTag], nested: taggedNumber },
+    ];
+
+    for (const value of values) {
+      expectPrefixesMatch(value);
+    }
+    expect(stringifyJsonBounded(taggedPlain, 100)).toBe('{"value":1}');
+    expect(stringifyJsonBounded(taggedNumber, 100)).toBe('5');
+    expect(stringifyJsonBounded(booleanWrapper, 100)).toBe('false');
+  });
+
+  it('snapshots array length before iterating elements', () => {
+    const makeArray = (): unknown[] => {
+      const array: unknown[] = ['a', 'b', 'c'];
+      Object.defineProperty(array, '0', {
+        enumerable: true,
+        get() {
+          array.length = 1;
+          return 'a';
+        },
+      });
+      return array;
+    };
+
+    expect(JSON.stringify(makeArray())).toBe('["a",null,null]');
+    expect(stringifyJsonBounded(makeArray(), 100)).toBe('["a",null,null]');
+  });
+
+  it('snapshots own enumerable keys without walking the prototype chain', () => {
+    const inheritedProxy = new Proxy(
+      { inherited: 'value' },
+      {
+        ownKeys() {
+          throw new Error('prototype keys must not be enumerated');
+        },
+      }
+    );
+    const value = { own: 'value' };
+    Object.setPrototypeOf(value, inheritedProxy);
+
+    expectPrefixesMatch(value);
+    expect(stringifyJsonBounded(value, 100)).toBe('{"own":"value"}');
+  });
+
   it('throws TypeError for circular references and bigint values', () => {
     const circular: { self?: unknown } = {};
     circular.self = circular;
 
     expect(() => stringifyJsonBounded(circular, 100)).toThrow(TypeError);
     expect(() => stringifyJsonBounded({ nested: 10n }, 100)).toThrow(TypeError);
+  });
+
+  it('checks the budget before resolving any object property', () => {
+    let reads = 0;
+    const value: Record<string, unknown> = {};
+    Object.defineProperty(value, 'first', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return 'first';
+      },
+    });
+
+    const omitted: Record<string, unknown> = {};
+    Object.defineProperty(omitted, 'leadingOmitted', {
+      enumerable: true,
+      get() {
+        reads += 1;
+      },
+    });
+
+    expect(serializeJsonBounded(value, 1)).toStrictEqual({ text: '{', truncated: true });
+    expect(serializeJsonBounded(omitted, 1)).toStrictEqual({ text: '{', truncated: true });
+    expect(reads).toBe(0);
   });
 
   it('stops traversing once the output budget is exceeded', () => {

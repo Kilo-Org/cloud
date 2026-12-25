@@ -76,6 +76,10 @@ const isBoolean = (value: unknown): value is boolean =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- mirrors JSON.stringify dispatch over arbitrary tool values
   typeof value === 'boolean';
 
+const isObjectOrCallable = (value: unknown): value is object =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- mirrors JSON.stringify reading toJSON from objects and callables
+  value !== null && (typeof value === 'object' || typeof value === 'function');
+
 const isOmitted = (value: unknown): boolean =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- mirrors JSON.stringify omission of non-JSON value types
   value === undefined || typeof value === 'function' || typeof value === 'symbol';
@@ -162,13 +166,62 @@ const appendJsonString = (value: string, writer: BoundedJsonWriter): void => {
   writer.append('"');
 };
 
+const NO_BOXED_PRIMITIVE = Symbol('no boxed primitive');
+
+type BoxedPrimitive = string | number | boolean | bigint;
+
+// JSON.stringify unboxes values with genuine wrapper internal slots based on slots, not
+// Symbol.toStringTag, then applies the spec's ToNumber/ToString conversions to them.
+// oxlint-disable-next-line anti-slop/no-object-parameters -- mirrors JSON.stringify wrapper-slot checks on arbitrary object values
+const unboxBoxedPrimitive = (value: object): BoxedPrimitive | typeof NO_BOXED_PRIMITIVE => {
+  let isNumberObject = false;
+  try {
+    Number.prototype.valueOf.call(value);
+    isNumberObject = true;
+  } catch {
+    // Not a boxed Number.
+  }
+
+  if (isNumberObject) {
+    // Number() performs the spec ToNumber conversion, including user conversion hooks.
+    return Number(value);
+  }
+
+  let isStringObject = false;
+  try {
+    String.prototype.valueOf.call(value);
+    isStringObject = true;
+  } catch {
+    // Not a boxed String.
+  }
+
+  if (isStringObject) {
+    // oxlint-disable-next-line typescript/no-base-to-string -- spec ToString conversion is required for boxed String wrappers
+    return String(value);
+  }
+
+  try {
+    return Boolean.prototype.valueOf.call(value);
+  } catch {
+    // Not a boxed Boolean.
+  }
+
+  try {
+    return BigInt.prototype.valueOf.call(value);
+  } catch {
+    // Not a boxed BigInt.
+  }
+
+  return NO_BOXED_PRIMITIVE;
+};
+
 // Mirrors JSON.stringify's toJSON and boxed-primitive conversion before type dispatch.
 // oxlint-disable-next-line anti-slop/no-unknown-returns -- JSON serialization accepts any value shape
 const resolveValue = (raw: unknown, key: string): unknown => {
   let value = raw;
 
-  if (isObjectLike(value) || isBigInt(value)) {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON.stringify reads toJSON from objects and boxed bigints alike.
+  if (isObjectOrCallable(value) || isBigInt(value)) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON.stringify reads toJSON from objects, callables, and boxed bigints alike.
     const holder = value as { toJSON?: unknown };
     const { toJSON } = holder;
 
@@ -182,25 +235,8 @@ const resolveValue = (raw: unknown, key: string): unknown => {
     return value;
   }
 
-  const tag = Object.prototype.toString.call(value);
-
-  if (tag === '[object Number]') {
-    return Number.prototype.valueOf.call(value);
-  }
-
-  if (tag === '[object String]') {
-    return String.prototype.valueOf.call(value);
-  }
-
-  if (tag === '[object Boolean]') {
-    return Boolean.prototype.valueOf.call(value);
-  }
-
-  if (tag === '[object BigInt]') {
-    return BigInt.prototype.valueOf.call(value);
-  }
-
-  return value;
+  const unboxed = unboxBoxedPrimitive(value);
+  return unboxed === NO_BOXED_PRIMITIVE ? value : unboxed;
 };
 
 function serializeArray(
@@ -216,8 +252,9 @@ function serializeArray(
 
   try {
     writer.append('[');
+    const { length } = value;
 
-    for (let index = 0; index < value.length; index += 1) {
+    for (let index = 0; index < length; index += 1) {
       if (index > 0) {
         writer.append(',');
       }
@@ -256,13 +293,8 @@ function serializeObject(
     writer.append('{');
     let first = true;
 
-    for (const key in value) {
-      if (!Object.hasOwn(value, key)) {
-        // eslint-disable-next-line no-continue -- for-in also yields inherited enumerable keys.
-        continue;
-      }
-
-      if (!first && writer.isFull()) {
+    for (const key of Object.keys(value)) {
+      if (writer.isFull()) {
         throw BUDGET_EXCEEDED;
       }
 

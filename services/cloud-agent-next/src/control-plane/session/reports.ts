@@ -33,6 +33,7 @@ import {
   type ControlPlaneRunFailure,
 } from '../../telemetry/control-plane-failure.js';
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
+import { errorLogFields } from '../sandbox/error-log-fields.js';
 import { messageFailureText, storedDiagnosticText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 
@@ -263,9 +264,13 @@ export function buildControlPlaneMessageReport(params: {
       return undefined;
     }
     return parsed.data;
-  } catch {
+  } catch (error) {
     logger
-      .withFields({ sessionId: params.cloudAgentSessionId, messageId: message.messageId })
+      .withFields({
+        sessionId: params.cloudAgentSessionId,
+        messageId: message.messageId,
+        ...errorLogFields(error),
+      })
       .warn('Cloud Agent report could not be built; the turn is unaffected');
     return undefined;
   }

@@ -1811,6 +1811,113 @@ describe('workflow metadata index and cache', () => {
     ]);
   });
 
+  it('loads only indexed workflows from an untouched legacy-written index', async () => {
+    const storage = createBatchedStorage();
+    const listed: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-listed',
+      name: 'Listed',
+      updatedAt: 1,
+    };
+    const stale: AgentWorkflow = {
+      ...listed,
+      createdAt: 2,
+      id: 'wf-stale',
+      name: 'Stale',
+      updatedAt: 2,
+    };
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [listed, stale]);
+    storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [workflowMetadata(listed)],
+      revision: 'legacy-revision',
+    });
+    storage.values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'legacy-revision');
+
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([listed]);
+    await expect(loadAgentWorkflowById(storage, listed.id)).resolves.toStrictEqual(listed);
+    await expect(loadAgentWorkflowById(storage, stale.id)).resolves.toBeUndefined();
+  });
+
+  it('does not serve stale legacy workflows for missing records in a partial per-record store', async () => {
+    const storage = createBatchedStorage();
+    const current: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-present',
+      name: 'Present',
+      script: 'return "current";',
+      updatedAt: 2,
+    };
+    const stale: AgentWorkflow = {
+      ...current,
+      script: 'return "stale";',
+      updatedAt: 1,
+    };
+    const missingId = 'wf-missing';
+    const corruptId = 'wf-corrupt';
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [
+      stale,
+      { ...stale, id: missingId, name: 'Missing Legacy' },
+      { ...stale, id: corruptId, name: 'Corrupt Legacy' },
+    ]);
+    storage.values.set(itemKey(current.id), current);
+    storage.values.set(itemKey(corruptId), 'not-a-workflow');
+    storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [
+        workflowMetadata(current),
+        workflowMetadata({ ...current, id: missingId }),
+        workflowMetadata({ ...current, id: corruptId }),
+      ],
+      revision: 'revision-1',
+    });
+    storage.values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
+
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([current]);
+    await expect(loadAgentWorkflowById(storage, missingId)).resolves.toBeUndefined();
+    await expect(loadAgentWorkflowById(storage, corruptId)).resolves.toBeUndefined();
+    await expect(loadAgentWorkflowById(storage, current.id)).resolves.toStrictEqual(current);
+  });
+
+  it('does not re-import legacy snapshots over records in a partial per-record store', async () => {
+    const storage = createBatchedStorage();
+    const current: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-present',
+      name: 'Present',
+      script: 'return "current";',
+      updatedAt: 2,
+    };
+    const stale: AgentWorkflow = {
+      ...current,
+      script: 'return "stale";',
+      updatedAt: 1,
+    };
+    const missingId = 'wf-missing';
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [
+      stale,
+      { ...stale, id: missingId, name: 'Missing Legacy' },
+    ]);
+    storage.values.set(itemKey(current.id), current);
+    storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [workflowMetadata(current), workflowMetadata({ ...current, id: missingId })],
+      revision: 'revision-1',
+    });
+    storage.values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
+
+    const added = await baseCreate(storage, { name: 'Added' });
+
+    expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+    expect(storage.values.get(itemKey(current.id))).toStrictEqual(current);
+    expect(storage.values.has(itemKey(missingId))).toBe(false);
+    expect(storage.values.get(itemKey(added.id))).toMatchObject({ id: added.id });
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([current, added]);
+  });
+
   it('propagates a revision read failure instead of hiding migrated workflows', async () => {
     const listStorage = createStorage();
     await baseCreate(listStorage, { name: 'Saved' });

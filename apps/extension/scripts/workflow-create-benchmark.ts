@@ -1699,28 +1699,28 @@ const readStoredBenchWorkflows = async (sidePanel: Page): Promise<BenchWorkflow[
   );
   const index = storedWorkflowMetadataIndexSchema.safeParse(indexRaw);
   if (index.success && revisionRaw === index.data.revision) {
-    const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
-    const records: unknown[] = [];
-    let sawRecord = false;
-    for (const entry of index.data.metadata) {
-      const metadata = agentWorkflowMetadataSchema.safeParse(entry);
-      if (!metadata.success) {
-        continue;
+    const metadata = agentWorkflowMetadataSchema.array().safeParse(index.data.metadata);
+    if (metadata.success) {
+      const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
+      const records: unknown[] = [];
+      let sawRecord = false;
+      for (const entry of metadata.data) {
+        const raw = await readExtensionLocalStorage(
+          sidePanel,
+          `${itemPrefix}${encodeURIComponent(entry.id)}`
+        );
+        if (raw !== undefined && raw !== null) {
+          sawRecord = true;
+        }
+        const parsed = agentWorkflowSchema.safeParse(raw);
+        if (parsed.success && parsed.data.id === entry.id) {
+          records.push(raw);
+        }
       }
-      const raw = await readExtensionLocalStorage(
-        sidePanel,
-        `${itemPrefix}${encodeURIComponent(metadata.data.id)}`
-      );
-      if (raw !== undefined && raw !== null) {
-        sawRecord = true;
+      const workflows = validateWorkflows(records);
+      if (workflows.length > 0 || metadata.data.length === 0 || sawRecord) {
+        return workflows;
       }
-      if (agentWorkflowSchema.safeParse(raw).success) {
-        records.push(raw);
-      }
-    }
-    const workflows = validateWorkflows(records);
-    if (workflows.length > 0 || index.data.metadata.length === 0 || sawRecord) {
-      return workflows;
     }
   }
   return validateWorkflows(

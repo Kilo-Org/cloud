@@ -126,7 +126,7 @@ const isReadOnlyToolCall = (toolCall: RunToolCallEvent): boolean => {
 
   if (isKiloBrowserToolCallEvent(toolCall)) {
     // The background already serializes calls per tab; running browser reads concurrently adds no parallelism and can
-    // queue duplicate same-caller lease waiters or cancel each other's single tab take-over prompt.
+    // Queue duplicate same-caller lease waiters or cancel each other's single tab take-over prompt.
     return false;
   }
 

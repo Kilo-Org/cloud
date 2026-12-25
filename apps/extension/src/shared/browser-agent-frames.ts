@@ -115,8 +115,8 @@ const flattenFrameTree = (
  * child frame with an opaque declared `securityOrigin` is reported as
  * `opaque:null` regardless of URL; otherwise the origin comes from the frame
  * URL when it is a web URL, else the declared `securityOrigin` (an
- * `about:`/`data:`/sandboxed frame without a web URL is reported as
- * `opaque:null`, which no grant can match).
+ * `about:`/`data:`/sandboxed frame whose declared `securityOrigin` is opaque
+ * or absent is reported as `opaque:null`, which no grant can match).
  */
 const readSameProcessFrames = async (
   session: Pick<BrowserToolPageSession, 'send'>

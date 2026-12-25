@@ -1046,6 +1046,30 @@ describe('listSignedInDevicesForRender', () => {
     await expect(listDevicesForRender(params())).resolves.toEqual({ status: 'empty' });
   });
 
+  it('requires user, session family, and web session id before authority', async () => {
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [DEVICE] });
+    expect(
+      await listDevicesForRender({
+        ...params(),
+        auth: { ...fixtureAuth, user: null as never },
+      })
+    ).toBeNull();
+    expect(
+      await listDevicesForRender({
+        ...params(),
+        auth: { ...fixtureAuth, webSessionId: undefined },
+      })
+    ).toBeNull();
+    expect(
+      await listDevicesForRender({
+        ...params(),
+        auth: { ...fixtureAuth, browserSessionFamily: undefined as never },
+      })
+    ).toBeNull();
+    expect(mockBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockListDevices).not.toHaveBeenCalled();
+  });
+
   it('returns null without seeding errors for stale or non-matching sessions', async () => {
     expect(await listDevicesForRender({ ...params(), sessionRef: null })).toBeNull();
     expect(await listDevicesForRender({ ...params(), sessionRef: 'another-session' })).toBeNull();

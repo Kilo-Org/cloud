@@ -27,6 +27,7 @@ import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-sco
 import { clearFormDrafts } from '@/lib/form-draft';
 import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
+import { clearReviewConfigSaveSenders } from '@/lib/hooks/review-config-save-senders';
 import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import {
   clearTrustedImageHosts,
@@ -270,6 +271,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // The debounced council save keeps the same pending intent, timer, and
     // server baseline, so the account boundary drops them too.
     clearCouncilSaveSenders,
+    // The debounced reviewer config save keeps a merged pending patch, its
+    // timer, and rollback baseline, so the account boundary drops them too.
+    clearReviewConfigSaveSenders,
     clearUserSessionTitles,
     clearSessionGoalCollapseState,
     // The analytics platform and period are a per-organization choice held in

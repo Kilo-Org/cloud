@@ -298,6 +298,7 @@ const mocks = vi.hoisted(() => ({
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
   clearCouncilSaveSenders: vi.fn(),
+  clearReviewConfigSaveSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
   waitForLastOpenedSessionClear: vi.fn<() => Promise<void>>(),
@@ -383,6 +384,9 @@ vi.mock('@/lib/hooks/repo-selection-senders', () => ({
 vi.mock('@/lib/hooks/council-save-senders', () => ({
   clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
 }));
+vi.mock('@/lib/hooks/review-config-save-senders', () => ({
+  clearReviewConfigSaveSenders: mocks.clearReviewConfigSaveSenders,
+}));
 // The OS launcher surfaces and the two durable records are device-wide and their
 // modules reach the native launcher bridge and SecureStore on import, so the
 // boundary suite observes their clears through these spies. Their own suites
@@ -425,6 +429,7 @@ const SESSION_MEMBERS = [
   mocks.clearSettingsToolsEnabled,
   mocks.clearRepoSelectionSenders,
   mocks.clearCouncilSaveSenders,
+  mocks.clearReviewConfigSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,
   mocks.clearLauncherSurfaces,

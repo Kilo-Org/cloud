@@ -1,13 +1,22 @@
 /* eslint-disable max-lines -- one file for the save/toggle serialization and generation-guard rollback suites */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ReactModule from 'react';
 
 import { i18n } from '@/i18n';
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ConfigPatch, PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
+import { AccountChangedError } from './account-save-chain';
+import {
+  clearReviewConfigSaveSenders,
+  getReviewConfigSaveSender,
+  REVIEW_CONFIG_SAVE_DEBOUNCE_MS,
+  REVIEW_CONFIG_SAVE_SENDER_IDLE_TTL_MS,
+  reviewConfigSaveSenderCount,
+} from './review-config-save-senders';
 import {
   useGitHubStatus,
   useGitLabStatus,
@@ -22,6 +31,7 @@ function makeServerError(code: string, message: string): Error {
 }
 
 type MutationOptions = {
+  mutationKey?: readonly unknown[];
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onMutate?: (vars: unknown) => Promise<unknown> | unknown;
   onError?: (error: unknown, vars?: unknown, context?: unknown) => void;
@@ -30,6 +40,40 @@ type MutationOptions = {
   ) => Promise<void> | void;
   onSuccess?: (data: unknown) => void;
   scope?: { id: string };
+};
+
+type MutationFunctionContext = {
+  client: unknown;
+  meta: unknown;
+  mutationKey?: readonly unknown[];
+};
+
+type MutationCallOptions = {
+  onSuccess?: (
+    ...args: [
+      data: unknown,
+      vars?: unknown,
+      context?: unknown,
+      functionContext?: MutationFunctionContext,
+    ]
+  ) => void;
+  onError?: (
+    ...args: [
+      error: unknown,
+      vars?: unknown,
+      context?: unknown,
+      functionContext?: MutationFunctionContext,
+    ]
+  ) => void;
+  onSettled?: (
+    ...args: [
+      data: unknown,
+      error: unknown,
+      vars?: unknown,
+      context?: unknown,
+      functionContext?: MutationFunctionContext,
+    ]
+  ) => void;
 };
 
 type PersonalPatch = {
@@ -66,6 +110,40 @@ const getQueryDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
 const toastErrorMock = vi.fn();
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const reportMutationCacheErrorMock = vi.hoisted(() => vi.fn());
+const deferredRenderEffects = vi.hoisted(() => ({
+  defer: false,
+  pending: [] as (() => unknown)[],
+}));
+const externalStoreSubscriptions = vi.hoisted(() => ({
+  notifications: 0,
+  unsubscribers: [] as (() => void)[],
+}));
+
+vi.mock('react', async importOriginal => {
+  const actual = await importOriginal<typeof ReactModule>();
+  return {
+    ...actual,
+    // Real effects need a rendering context; run them synchronously unless a
+    // test parks a speculative render to prove it did not commit.
+    useEffect: vi.fn((effect: () => unknown) => {
+      if (deferredRenderEffects.defer) {
+        deferredRenderEffects.pending.push(effect);
+        return;
+      }
+      effect();
+    }),
+    useSyncExternalStore: vi.fn(
+      (subscribe: (onStoreChange: () => void) => () => void, getSnapshot: () => unknown) => {
+        const unsubscribe = subscribe(() => {
+          externalStoreSubscriptions.notifications += 1;
+        });
+        externalStoreSubscriptions.unsubscribers.push(unsubscribe);
+        return getSnapshot();
+      }
+    ),
+  };
+});
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
@@ -77,20 +155,145 @@ const queryClientMock = {
 };
 
 let lastCapturedOptions: MutationOptions | null = null;
+let sharedObserverEnabled = false;
+let sharedObserverOptions: MutationOptions | null = null;
+let sharedObserverSnapshot: {
+  status: 'idle' | 'pending' | 'success' | 'error';
+  isPending: boolean;
+  variables: unknown;
+} = { status: 'idle', isPending: false, variables: undefined };
 const queryCalls: { queryKey?: unknown[]; enabled?: boolean }[] = [];
+const openGates: (() => void)[] = [];
 
-vi.mock('@tanstack/react-query', () => ({
-  useMutation: (opts: MutationOptions) => {
-    lastCapturedOptions = opts;
-    return { mutate: vi.fn() };
-  },
-  useQuery: (options: { queryKey?: unknown[]; enabled?: boolean }) => {
-    queryCalls.push(options);
-    return { data: undefined };
-  },
-  useQueryClient: () => queryClientMock,
-  hashKey: (key: unknown) => JSON.stringify(key),
-}));
+function makeTestGate<T>(fallback: T) {
+  const gate = Promise.withResolvers<T>();
+  openGates.push(() => {
+    gate.resolve(fallback);
+  });
+  return gate;
+}
+
+vi.mock('@tanstack/react-query', () => {
+  type ObserverState = {
+    currentRunId: number;
+    status: 'idle' | 'pending' | 'success' | 'error';
+    isPending: boolean;
+    variables: unknown;
+  };
+  const makeMutation = (resolveOptions: () => MutationOptions, publishShared = false) => {
+    const state: ObserverState = {
+      currentRunId: 0,
+      status: 'idle',
+      isPending: false,
+      variables: undefined,
+    };
+    const syncShared = () => {
+      if (publishShared) {
+        sharedObserverSnapshot = {
+          status: state.status,
+          isPending: state.isPending,
+          variables: state.variables,
+        };
+      }
+    };
+    syncShared();
+    const runWith = async (vars: unknown, callOptions?: MutationCallOptions) => {
+      const runId = state.currentRunId + 1;
+      state.currentRunId = runId;
+      state.status = 'pending';
+      state.isPending = true;
+      state.variables = vars;
+      syncShared();
+      let context: unknown = undefined;
+      let data: unknown = undefined;
+      try {
+        context = await resolveOptions().onMutate?.(vars);
+        data = await resolveOptions().mutationFn?.(vars);
+      } catch (error) {
+        const errorOptions = resolveOptions();
+        errorOptions.onError?.(error, vars, context);
+        await errorOptions.onSettled?.(undefined, error, vars, context);
+        if (state.currentRunId === runId) {
+          state.status = 'error';
+          state.isPending = false;
+          syncShared();
+          callOptions?.onError?.(error, vars, context);
+          callOptions?.onSettled?.(undefined, error, vars, context);
+        }
+        throw error;
+      }
+      await resolveOptions().onSettled?.(data, null, vars, context);
+      if (state.currentRunId === runId) {
+        state.status = 'success';
+        state.isPending = false;
+        syncShared();
+        callOptions?.onSuccess?.(data, vars, context);
+        callOptions?.onSettled?.(data, null, vars, context);
+      }
+      return data;
+    };
+    return {
+      get status() {
+        return state.status;
+      },
+      get isPending() {
+        return state.isPending;
+      },
+      get variables() {
+        return state.variables;
+      },
+      reset: () => {
+        state.currentRunId += 1;
+        state.status = 'idle';
+        state.isPending = false;
+        state.variables = undefined;
+        syncShared();
+      },
+      mutate: (vars: unknown, callOptions?: MutationCallOptions) => {
+        void (async () => {
+          try {
+            await runWith(vars, callOptions);
+          } catch {
+            // mutateAsync exposes the rejection to its caller.
+          }
+        })();
+      },
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- returns the mutation pipeline promise directly
+      mutateAsync: (vars: unknown, callOptions?: MutationCallOptions) => runWith(vars, callOptions),
+    };
+  };
+  let sharedMutation: ReturnType<typeof makeMutation> | null = null;
+  return {
+    useMutation: (opts: MutationOptions) => {
+      lastCapturedOptions = opts;
+      if (sharedObserverEnabled) {
+        if (sharedObserverOptions === null) {
+          sharedMutation = null;
+        }
+        const prevKey =
+          sharedObserverOptions?.mutationKey === undefined
+            ? null
+            : JSON.stringify(sharedObserverOptions.mutationKey);
+        const nextKey = opts.mutationKey === undefined ? null : JSON.stringify(opts.mutationKey);
+        sharedObserverOptions = opts;
+        if (sharedMutation === null) {
+          const initialOptions = opts;
+          sharedMutation = makeMutation(() => sharedObserverOptions ?? initialOptions, true);
+        } else if (prevKey !== null && nextKey !== null && prevKey !== nextKey) {
+          sharedMutation.reset();
+        }
+        return sharedMutation;
+      }
+      return makeMutation(() => opts);
+    },
+    useQuery: (options: { queryKey?: unknown[]; enabled?: boolean }) => {
+      queryCalls.push(options);
+      return { data: undefined };
+    },
+    useQueryClient: () => queryClientMock,
+    hashKey: (key: unknown) => JSON.stringify(key),
+  };
+});
 
 // `use-code-reviewer` settles its writes through `settleReviewerWrite`, which
 // reconciles the organization audit log for an organization scope. Only that
@@ -100,6 +303,9 @@ vi.mock('@/lib/query/infinite-retention', async importOriginal => {
   const actual = await importOriginal<typeof InfiniteRetentionModule>();
   return { ...actual, reconcileFirstPage: reconcileFirstPageMock };
 });
+vi.mock('@/lib/query/mutation-error-reporting', () => ({
+  reportMutationCacheError: reportMutationCacheErrorMock,
+}));
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -224,8 +430,31 @@ function getToggleOptions(
   return lastCapturedOptions;
 }
 
+function getSaveHook(scope: string, platform: 'github' | 'gitlab' | 'bitbucket') {
+  lastCapturedOptions = null;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const save = useSaveReviewConfig(scope, platform);
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+  if (!lastCapturedOptions) {
+    throw new Error('mutation options for useSaveReviewConfig were not captured');
+  }
+  return { save, options: lastCapturedOptions };
+}
+
+function getToggleHook(scope: string, platform: 'github' | 'gitlab' | 'bitbucket') {
+  lastCapturedOptions = null;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const toggle = useToggleReviewer(scope, platform);
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+  if (!lastCapturedOptions) {
+    throw new Error('mutation options for useToggleReviewer were not captured');
+  }
+  return { toggle, options: lastCapturedOptions };
+}
+
 beforeEach(() => {
   lastCapturedOptions = null;
+  externalStoreSubscriptions.notifications = 0;
   queryCalls.length = 0;
   personalPatchMutateMock.mockReset();
   orgPatchMutateMock.mockReset();
@@ -239,6 +468,7 @@ beforeEach(() => {
   setQueryDataMock.mockReset();
   toastErrorMock.mockReset();
   reconcileFirstPageMock.mockClear();
+  reportMutationCacheErrorMock.mockReset();
   billing.canManage = false;
   billing.action = undefined;
   // Default: each patch mutate resolves to a successful payload. Tests
@@ -249,8 +479,23 @@ beforeEach(() => {
   orgToggleMutateMock.mockResolvedValue({ success: true });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  for (const unsubscribe of externalStoreSubscriptions.unsubscribers.splice(0)) {
+    unsubscribe();
+  }
+  externalStoreSubscriptions.notifications = 0;
+  while (openGates.length > 0) {
+    openGates.pop()?.();
+  }
+  await Promise.resolve();
+  deferredRenderEffects.defer = false;
+  deferredRenderEffects.pending.length = 0;
+  clearReviewConfigSaveSenders();
   setSignOutActive(false);
+  sharedObserverEnabled = false;
+  sharedObserverOptions = null;
+  sharedObserverSnapshot = { status: 'idle', isPending: false, variables: undefined };
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -1032,5 +1277,1039 @@ describe('reviewer writes refresh the organization audit log', () => {
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['personalReviewAgent', 'getReviewConfig'],
     });
+  });
+});
+
+type TestConfigCache = {
+  focusAreas?: string[];
+  reviewStyle?: string;
+  gateThreshold?: string;
+  selectedRepositoryIds?: (number | string)[];
+  isEnabled?: boolean;
+};
+
+type TestConfigCacheUpdater = (old: TestConfigCache | undefined) => TestConfigCache | undefined;
+
+function installStatefulCache(initial: TestConfigCache) {
+  let cache: TestConfigCache | undefined = initial;
+  getQueryDataMock.mockImplementation(() => cache);
+  setQueryDataMock.mockImplementation(
+    (_key: unknown, updater: TestConfigCacheUpdater | boolean) => {
+      if (typeof updater === 'function') {
+        cache = updater(cache);
+        return cache;
+      }
+      return updater;
+    }
+  );
+  return () => cache;
+}
+
+describe('useSaveReviewConfig coalesced debounce', () => {
+  it('coalesces three rapid save.mutate edits into a single PATCH request', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'performance'] });
+    save.mutate({ reviewStyle: 'strict' });
+    save.mutate({ focusAreas: ['security', 'performance', 'bugs'] });
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      platform: 'github',
+      focusAreas: ['security', 'performance', 'bugs'],
+      reviewStyle: 'strict',
+    });
+  });
+
+  it('applies optimistic updates synchronously and flushes rapid edits as one PATCH', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'performance'] });
+    expect(cache()?.focusAreas).toEqual(['security', 'performance']);
+    save.mutate({ reviewStyle: 'strict' });
+    expect(cache()?.reviewStyle).toBe('strict');
+    save.mutate({ focusAreas: ['security', 'performance', 'bugs'] });
+    expect(cache()?.focusAreas).toEqual(['security', 'performance', 'bugs']);
+
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      platform: 'github',
+      focusAreas: ['security', 'performance', 'bugs'],
+      reviewStyle: 'strict',
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('rolls back all merged keys to the pre-burst baseline with one toast on failure', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    personalPatchMutateMock.mockResolvedValue({ success: false, webhookSync: null });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    save.mutate({ reviewStyle: 'strict' });
+    expect(cache()).toEqual({ focusAreas: ['security', 'bugs'], reviewStyle: 'strict' });
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(cache()).toEqual({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a patch whose field value matches the cached value', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ selectedRepositoryIds: [7] });
+    const { save } = getSaveHook('org-1', 'gitlab');
+
+    save.mutate({ selectedRepositoryIds: [7] });
+    save.mutate({ selectedRepositoryIds: [7] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org-1',
+      platform: 'gitlab',
+      selectedRepositoryIds: [7],
+      autoConfigureWebhooks: true,
+    });
+  });
+
+  it('flushes mutateAsync immediately and merges the pending debounced patch', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await save.mutateAsync({ reviewStyle: 'strict' });
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      platform: 'github',
+      focusAreas: ['security', 'bugs'],
+      reviewStyle: 'strict',
+    });
+    expect(cache()).toEqual({ focusAreas: ['security', 'bugs'], reviewStyle: 'strict' });
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes a pending config edit before the toggle joins the save chain', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const { toggle } = getToggleHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await toggle.mutateAsync({ isEnabled: true });
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.calls[0]?.[0]).toMatchObject({
+      focusAreas: ['security', 'bugs'],
+    });
+    expect(personalToggleMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      personalToggleMutateMock.mock.invocationCallOrder[0] ?? 0
+    );
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers settle until a newer debounced batch settles, then settles once', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const firstGate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    orgPatchMutateMock.mockReturnValueOnce(firstGate.promise);
+    const { save } = getSaveHook('org-1', 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    save.mutate({ reviewStyle: 'strict' });
+    firstGate.resolve({ success: true, webhookSync: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(2);
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(reconcileFirstPageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a tap after its sender was evicted from the idle cache', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    personalPatchMutateMock.mockClear();
+
+    vi.advanceTimersByTime(REVIEW_CONFIG_SAVE_SENDER_IDLE_TTL_MS + 1);
+    getReviewConfigSaveSender('org-other:github', currentAuthEpoch());
+    expect(reviewConfigSaveSenderCount()).toBe(1);
+
+    save.mutate({ reviewStyle: 'strict' });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      platform: 'github',
+      reviewStyle: 'strict',
+    });
+    expect(cache()?.reviewStyle).toBe('strict');
+  });
+
+  it('dispatches an armed edit to its original scope after a re-render switches the shared observer', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'] });
+    sharedObserverEnabled = true;
+    const first = getSaveHook('org-1', 'github');
+    const second = getSaveHook('org-2', 'github');
+    expect(second.options).not.toBe(first.options);
+
+    first.save.mutate({ focusAreas: ['security', 'bugs'] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org-1',
+      platform: 'github',
+      focusAreas: ['security', 'bugs'],
+    });
+    expect(getReviewConfigSaveSender('org-1:github', currentAuthEpoch()).inFlight).toBe(0);
+  });
+
+  it('keeps a newer optimistic edit when an older batch fails and rolls back to the pre-burst baseline when the newer batch also fails', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'] });
+    const firstGate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    personalPatchMutateMock.mockReturnValueOnce(firstGate.promise);
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    save.mutate({ focusAreas: ['security', 'bugs', 'style'] });
+    expect(cache()?.focusAreas).toEqual(['security', 'bugs', 'style']);
+
+    firstGate.resolve({ success: false, webhookSync: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache()?.focusAreas).toEqual(['security', 'bugs', 'style']);
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+
+    personalPatchMutateMock.mockResolvedValueOnce({ success: false, webhookSync: null });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(2);
+    expect(personalPatchMutateMock.mock.calls[1]?.[0]).toEqual({
+      platform: 'github',
+      focusAreas: ['security', 'bugs', 'style'],
+    });
+    expect(cache()?.focusAreas).toEqual(['security']);
+  });
+
+  it('does not re-apply a dispatched patch over a newer tap while cancelQueries is pending', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'] });
+    const cancelGate = makeTestGate<undefined>(undefined);
+    let cancelCall = 0;
+    cancelQueriesMock.mockImplementation(() => {
+      cancelCall += 1;
+      // Call 1: the tap's optimistic update. Call 2: the coalesced chain
+      // reservation. Call 3: the mutation's onMutate, which this test gates.
+      return cancelCall === 3 ? cancelGate.promise : Promise.resolve(undefined);
+    });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(cancelQueriesMock).toHaveBeenCalledTimes(3);
+
+    save.mutate({ focusAreas: ['security', 'style'] });
+    expect(cache()?.focusAreas).toEqual(['security', 'style']);
+
+    cancelGate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache()?.focusAreas).toEqual(['security', 'style']);
+  });
+
+  it('returns the typed save result and forwards per-call success options', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'] });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const onMutateSuccess = vi.fn();
+    const onAsyncSuccess = vi.fn();
+
+    save.mutate(
+      { reviewStyle: 'strict' },
+      {
+        onSuccess: () => {
+          onMutateSuccess();
+        },
+      }
+    );
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(onMutateSuccess).toHaveBeenCalledTimes(1);
+
+    const result = await save.mutateAsync(
+      { focusAreas: ['security', 'bugs'] },
+      {
+        onSuccess: () => {
+          onAsyncSuccess();
+        },
+      }
+    );
+    expect(result.success).toBe(true);
+    expect(onAsyncSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs every merged tap callback when rapid edits coalesce', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const firstSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const firstError = vi.fn<NonNullable<MutationCallOptions['onError']>>();
+    const firstSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+    const secondSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+
+    save.mutate(
+      { focusAreas: ['security', 'bugs'] },
+      { onSuccess: firstSuccess, onError: firstError, onSettled: firstSettled }
+    );
+    save.mutate({ reviewStyle: 'strict' });
+    save.mutate({ gateThreshold: 'critical' }, { onSuccess: secondSuccess });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(firstSuccess).toHaveBeenCalledTimes(1);
+    expect(firstError).not.toHaveBeenCalled();
+    expect(firstSettled).toHaveBeenCalledTimes(1);
+    expect(secondSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs merged error callbacks once when a coalesced save fails', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    personalPatchMutateMock.mockResolvedValueOnce({ success: false, webhookSync: null });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const firstError = vi.fn<NonNullable<MutationCallOptions['onError']>>();
+    const firstSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+    const secondError = vi.fn<NonNullable<MutationCallOptions['onError']>>();
+
+    save.mutate(
+      { focusAreas: ['security', 'bugs'] },
+      { onError: firstError, onSettled: firstSettled }
+    );
+    await expect(
+      save.mutateAsync({ reviewStyle: 'strict' }, { onError: secondError })
+    ).rejects.toThrow();
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(firstError).toHaveBeenCalledTimes(1);
+    expect(secondError).toHaveBeenCalledTimes(1);
+    expect(firstSettled).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a pending debounced tap callback when mutateAsync flushes the burst', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const debouncedSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const debouncedSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+    const immediateSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+
+    save.mutate(
+      { focusAreas: ['security', 'bugs'] },
+      { onSuccess: debouncedSuccess, onSettled: debouncedSettled }
+    );
+    await save.mutateAsync({ reviewStyle: 'strict' }, { onSuccess: immediateSuccess });
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      platform: 'github',
+      focusAreas: ['security', 'bugs'],
+      reviewStyle: 'strict',
+    });
+    expect(debouncedSuccess).toHaveBeenCalledTimes(1);
+    expect(immediateSuccess).toHaveBeenCalledTimes(1);
+    expect(debouncedSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects mutateAsync with AccountChangedError after the auth epoch advances', async () => {
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    bumpAuthEpoch();
+
+    await expect(save.mutateAsync({ reviewStyle: 'strict' })).rejects.toBeInstanceOf(
+      AccountChangedError
+    );
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a toggle behind a debounced dispatch whose cancellation is pending', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const cancelGate = makeTestGate<undefined>(undefined);
+    cancelQueriesMock.mockReturnValueOnce(undefined).mockReturnValueOnce(cancelGate.promise);
+    const { save } = getSaveHook('org-1', 'github');
+    const { toggle } = getToggleHook('org-1', 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    const pendingToggle = toggle.mutateAsync({ isEnabled: true });
+    expect(orgPatchMutateMock).not.toHaveBeenCalled();
+    expect(orgToggleMutateMock).not.toHaveBeenCalled();
+
+    cancelGate.resolve(undefined);
+    await pendingToggle;
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgToggleMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgPatchMutateMock.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      orgToggleMutateMock.mock.invocationCallOrder[0] ?? 0
+    );
+  });
+
+  it('keeps a toggle behind a mutateAsync dispatch whose cancellation is pending', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const cancelGate = makeTestGate<undefined>(undefined);
+    cancelQueriesMock.mockReturnValueOnce(undefined).mockReturnValueOnce(cancelGate.promise);
+    const { save } = getSaveHook('org-1', 'github');
+    const { toggle } = getToggleHook('org-1', 'github');
+
+    const pendingSave = save.mutateAsync({ focusAreas: ['security', 'bugs'] });
+    const pendingToggle = toggle.mutateAsync({ isEnabled: true });
+    expect(orgPatchMutateMock).not.toHaveBeenCalled();
+    expect(orgToggleMutateMock).not.toHaveBeenCalled();
+
+    cancelGate.resolve(undefined);
+    await Promise.all([pendingSave, pendingToggle]);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgToggleMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgPatchMutateMock.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      orgToggleMutateMock.mock.invocationCallOrder[0] ?? 0
+    );
+  });
+
+  it('preserves two rapid toggles in user-action order behind a flushed save', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const saveGate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    orgPatchMutateMock.mockReturnValueOnce(saveGate.promise);
+    const { save } = getSaveHook('org-1', 'github');
+    const { toggle } = getToggleHook('org-1', 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    const first = toggle.mutateAsync({ isEnabled: true });
+    const second = toggle.mutateAsync({ isEnabled: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(orgToggleMutateMock).not.toHaveBeenCalled();
+
+    saveGate.resolve({ success: true, webhookSync: null });
+    await Promise.all([first, second]);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgToggleMutateMock.mock.calls.map(call => call[0])).toEqual([
+      expect.objectContaining({ isEnabled: true }),
+      expect.objectContaining({ isEnabled: false }),
+    ]);
+    expect(orgPatchMutateMock.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      orgToggleMutateMock.mock.invocationCallOrder[0] ?? 0
+    );
+    expect(orgToggleMutateMock.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      orgToggleMutateMock.mock.invocationCallOrder[1] ?? 0
+    );
+  });
+
+  it('rolls back a failed toggle after its flushed save succeeds', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    personalToggleMutateMock.mockRejectedValueOnce(new Error('toggle failed'));
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const { toggle } = getToggleHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await expect(toggle.mutateAsync({ isEnabled: true })).rejects.toThrow('toggle failed');
+
+    expect(cache()?.focusAreas).toEqual(['security', 'bugs']);
+    expect(cache()?.isEnabled).toBe(false);
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers a flushed save settle until its toggle settles once', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const toggleGate = makeTestGate<unknown>({ success: true });
+    orgToggleMutateMock.mockReturnValueOnce(toggleGate.promise);
+    const { save } = getSaveHook('org-1', 'github');
+    const { toggle } = getToggleHook('org-1', 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    const pending = toggle.mutateAsync({ isEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+
+    toggleGate.resolve({ success: true });
+    await pending;
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(reconcileFirstPageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a successful toggle while rolling back a failed flushed save', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    orgPatchMutateMock.mockResolvedValueOnce({ success: false, webhookSync: null });
+    orgToggleMutateMock.mockResolvedValueOnce({ success: true });
+    const { save } = getSaveHook('org-1', 'github');
+    const { toggle } = getToggleHook('org-1', 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    await toggle.mutateAsync({ isEnabled: true });
+
+    expect(cache()).toEqual({ focusAreas: ['security'], isEnabled: true });
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(reconcileFirstPageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the save mutation callbacks and settlement when a toggle flushes the patch', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const onSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const onError = vi.fn<NonNullable<MutationCallOptions['onError']>>();
+    const onSettled = vi.fn<(data?: unknown, error?: unknown) => void>();
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const { toggle } = getToggleHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] }, { onSuccess, onError, onSettled });
+    await toggle.mutateAsync({ isEnabled: true });
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onSettled.mock.calls[0]?.[1]).toBeNull();
+    expect(cache()).toEqual({ focusAreas: ['security', 'bugs'], isEnabled: true });
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed toggle-flushed save through its callbacks and rolls back once', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    personalPatchMutateMock.mockResolvedValueOnce({ success: false, webhookSync: null });
+    const onSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const onError = vi.fn<NonNullable<MutationCallOptions['onError']>>();
+    const onSettled = vi.fn<(data?: unknown, error?: unknown) => void>();
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const { toggle } = getToggleHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] }, { onSuccess, onError, onSettled });
+    await toggle.mutateAsync({ isEnabled: true });
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onSettled.mock.calls[0]?.[1]).toBeInstanceOf(Error);
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    expect(cache()).toEqual({ focusAreas: ['security'], isEnabled: true });
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('captures the pre-toggle burst at the call boundary while toggle cancellation is pending', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const cancelGate = makeTestGate<undefined>(undefined);
+    let gateCancellation = false;
+    cancelQueriesMock.mockImplementation(() =>
+      gateCancellation ? cancelGate.promise : Promise.resolve(undefined)
+    );
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const { toggle } = getToggleHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    gateCancellation = true;
+    const pendingToggle = toggle.mutateAsync({ isEnabled: true });
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+
+    // A later edit must stay after the toggle instead of merging into the
+    // pre-toggle burst while the toggle's cancellation is pending.
+    save.mutate({ reviewStyle: 'strict' });
+    expect(cache()?.reviewStyle).toBe('strict');
+    cancelGate.resolve(undefined);
+    gateCancellation = false;
+    await pendingToggle;
+
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      platform: 'github',
+      focusAreas: ['security', 'bugs'],
+    });
+    expect(personalToggleMutateMock).toHaveBeenCalledTimes(1);
+    expect(personalPatchMutateMock.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      personalToggleMutateMock.mock.invocationCallOrder[0] ?? 0
+    );
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(2);
+    expect(personalPatchMutateMock.mock.calls[1]?.[0]).toEqual({
+      platform: 'github',
+      reviewStyle: 'strict',
+    });
+    expect(personalToggleMutateMock.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      personalPatchMutateMock.mock.invocationCallOrder[1] ?? 0
+    );
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(cache()?.reviewStyle).toBe('strict');
+  });
+
+  it('ends the original scope toggle write and settles that scope after the observer switches', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const { save } = getSaveHook('org-1', 'github');
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+
+    sharedObserverEnabled = true;
+    const toggleGate = makeTestGate<unknown>({ success: true });
+    orgToggleMutateMock.mockReturnValueOnce(toggleGate.promise);
+    const first = getToggleHook('org-1', 'github');
+    const pending = first.toggle.mutateAsync({ isEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(orgToggleMutateMock).toHaveBeenCalledTimes(1);
+
+    getToggleHook('org-2', 'github');
+    toggleGate.resolve({ success: true });
+    await pending;
+
+    expect(getReviewConfigSaveSender('org-1:github', currentAuthEpoch()).toggleWrites).toBe(0);
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+  });
+
+  it('defers a toggle settle when a newer save burst is pending', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], isEnabled: false });
+    const toggleGate = makeTestGate<unknown>({ success: true });
+    orgToggleMutateMock.mockReturnValueOnce(toggleGate.promise);
+    const { save } = getSaveHook('org-1', 'github');
+    const { toggle } = getToggleHook('org-1', 'github');
+
+    save.mutate({ focusAreas: ['security', 'bugs'] });
+    const pending = toggle.mutateAsync({ isEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+
+    save.mutate({ reviewStyle: 'strict' });
+    expect(cache()?.reviewStyle).toBe('strict');
+    toggleGate.resolve({ success: true });
+    await pending;
+
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(2);
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(reconcileFirstPageMock).toHaveBeenCalledTimes(1);
+    expect(cache()?.reviewStyle).toBe('strict');
+  });
+
+  it('refuses a stale toggle callback after an epoch bump and observer rebind without touching the new account', async () => {
+    const cache = installStatefulCache({ isEnabled: false });
+    sharedObserverEnabled = true;
+    const oldAccount = getToggleHook('00000000-0000-4000-8000-000000000001', 'github');
+
+    bumpAuthEpoch();
+    const newAccount = getToggleHook('00000000-0000-4000-8000-000000000002', 'github');
+    expect(newAccount.options).not.toBe(oldAccount.options);
+
+    oldAccount.toggle.mutate({ isEnabled: true });
+    await Promise.resolve();
+    await expect(oldAccount.toggle.mutateAsync({ isEnabled: true })).rejects.toBeInstanceOf(
+      AccountChangedError
+    );
+
+    expect(orgToggleMutateMock).not.toHaveBeenCalled();
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(cache()?.isEnabled).toBe(false);
+    expect(newAccount.toggle.status).toBe('idle');
+    expect(sharedObserverSnapshot).toEqual({
+      isPending: false,
+      status: 'idle',
+      variables: undefined,
+    });
+
+    // Also verify active sign-out refuses both wrappers before invoking the observer.
+    setSignOutActive(true);
+    newAccount.toggle.mutate({ isEnabled: true });
+    await Promise.resolve();
+    await expect(newAccount.toggle.mutateAsync({ isEnabled: true })).rejects.toBeInstanceOf(
+      AccountChangedError
+    );
+    expect(orgToggleMutateMock).not.toHaveBeenCalled();
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(sharedObserverSnapshot).toEqual({
+      isPending: false,
+      status: 'idle',
+      variables: undefined,
+    });
+  });
+
+  it('keeps a new scope slow mutateAsync and its callbacks intact when an earlier scope debounced save fires', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    sharedObserverEnabled = true;
+
+    const scopeA = '00000000-0000-4000-8000-000000000001';
+    const scopeB = '00000000-0000-4000-8000-000000000002';
+    const scopeBGate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    orgPatchMutateMock.mockImplementation((input: OrgPatch) =>
+      input.organizationId === scopeB
+        ? scopeBGate.promise
+        : Promise.resolve({ success: true, webhookSync: null })
+    );
+
+    const first = getSaveHook(scopeA, 'github');
+    first.save.mutate({ focusAreas: ['security', 'bugs'] });
+
+    const second = getSaveHook(scopeB, 'github');
+    const onScopeBSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const onScopeBSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+    const pendingB = second.save.mutateAsync(
+      { reviewStyle: 'strict' },
+      { onSuccess: onScopeBSuccess, onSettled: onScopeBSettled }
+    );
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledWith({
+      organizationId: scopeA,
+      platform: 'github',
+      focusAreas: ['security', 'bugs'],
+    });
+    expect(sharedObserverSnapshot).toEqual({
+      isPending: true,
+      status: 'pending',
+      variables: { reviewStyle: 'strict' },
+    });
+
+    scopeBGate.resolve({ success: true, webhookSync: null });
+    await pendingB;
+
+    expect(onScopeBSuccess).toHaveBeenCalledTimes(1);
+    expect(onScopeBSettled).toHaveBeenCalledTimes(1);
+    expect(sharedObserverSnapshot).toEqual({
+      isPending: false,
+      status: 'success',
+      variables: { reviewStyle: 'strict' },
+    });
+  });
+
+  it('runs per-call callbacks for overlapping debounced batches on the shared observer', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'] });
+    sharedObserverEnabled = true;
+    const firstGate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    orgPatchMutateMock.mockReturnValueOnce(firstGate.promise);
+    const { save } = getSaveHook('org-1', 'github');
+    const firstSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const firstSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+    const secondSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const secondSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+
+    save.mutate(
+      { focusAreas: ['security', 'bugs'] },
+      { onSuccess: firstSuccess, onSettled: firstSettled }
+    );
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    // The second batch starts on the same observer while the first PATCH is
+    // still in flight; the save chain still serializes the two requests.
+    save.mutate({ reviewStyle: 'strict' }, { onSuccess: secondSuccess, onSettled: secondSettled });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(sharedObserverSnapshot).toEqual({
+      isPending: true,
+      status: 'pending',
+      variables: { reviewStyle: 'strict' },
+    });
+
+    firstGate.resolve({ success: true, webhookSync: null });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(2);
+    expect(firstSuccess).toHaveBeenCalledTimes(1);
+    expect(firstSettled).toHaveBeenCalledTimes(1);
+    expect(secondSuccess).toHaveBeenCalledTimes(1);
+    expect(secondSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs per-call callbacks for overlapping toggles on the shared observer', async () => {
+    installStatefulCache({ isEnabled: false });
+    sharedObserverEnabled = true;
+    const { toggle } = getToggleHook(PERSONAL_SCOPE, 'github');
+    const firstSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const firstSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+    const secondSuccess = vi.fn<NonNullable<MutationCallOptions['onSuccess']>>();
+    const secondSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+
+    const first = toggle.mutateAsync(
+      { isEnabled: true },
+      { onSuccess: firstSuccess, onSettled: firstSettled }
+    );
+    const second = toggle.mutateAsync(
+      { isEnabled: false },
+      { onSuccess: secondSuccess, onSettled: secondSettled }
+    );
+    await Promise.all([first, second]);
+
+    const expectedCallbackContext = {
+      client: queryClientMock,
+      meta: undefined,
+      mutationKey: ['toggleReviewer', `${PERSONAL_SCOPE}:github`, currentAuthEpoch()],
+    };
+    expect(personalToggleMutateMock).toHaveBeenCalledTimes(2);
+    expect(firstSuccess).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(firstSettled).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      null,
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(secondSuccess).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      expect.objectContaining({ isEnabled: false }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(secondSettled).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      null,
+      expect.objectContaining({ isEnabled: false }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+  });
+
+  it('passes the mutation function context to per-call toggle error callbacks', async () => {
+    installStatefulCache({ isEnabled: false });
+    const failure = new Error('Network request failed');
+    orgToggleMutateMock.mockRejectedValueOnce(failure);
+    const { toggle } = getToggleHook('org-1', 'github');
+    const onError = vi.fn<NonNullable<MutationCallOptions['onError']>>();
+    const onSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+
+    await expect(toggle.mutateAsync({ isEnabled: true }, { onError, onSettled })).rejects.toThrow(
+      failure
+    );
+
+    const expectedCallbackContext = {
+      client: queryClientMock,
+      meta: undefined,
+      mutationKey: ['toggleReviewer', 'org-1:github', currentAuthEpoch()],
+    };
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      failure,
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(
+      undefined,
+      failure,
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+  });
+
+  it('rolls back a coalesced save failure that settles during a transient sign-out', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ focusAreas: ['security'], reviewStyle: 'balanced' });
+    const gate = makeTestGate<unknown>({ success: false, webhookSync: null });
+    personalPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+
+    save.mutate({ reviewStyle: 'strict' });
+    expect(cache()?.reviewStyle).toBe('strict');
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    setSignOutActive(true);
+    gate.reject(new Error('Network request failed'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The failed sign-out restores the session without an epoch bump, so the
+    // optimistic value that never reached the server must be rolled back.
+    expect(cache()?.reviewStyle).toBe('balanced');
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    setSignOutActive(false);
+    expect(cache()?.reviewStyle).toBe('balanced');
+  });
+
+  it('keeps an accepted coalesced save and its webhook warning when a transient sign-out begins in flight', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ selectedRepositoryIds: [3] });
+    const gate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    orgPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const { save } = getSaveHook('org-1', 'gitlab');
+
+    save.mutate({ selectedRepositoryIds: [7] });
+    expect(cache()?.selectedRepositoryIds).toEqual([7]);
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    setSignOutActive(true);
+    gate.resolve({
+      success: true,
+      webhookSync: { errors: ['repo 7 webhook sync failed'] },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The server accepted the edit and the sign-out may still fail and restore
+    // this same session/cache, so the optimistic value and the authoritative
+    // webhook warning both stay.
+    expect(cache()?.selectedRepositoryIds).toEqual([7]);
+    expect(setQueryDataMock).toHaveBeenCalledWith(
+      ['codeReviewerGitLabWebhookWarning', 'org-1', 'gitlab'],
+      true
+    );
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    setSignOutActive(false);
+    expect(cache()?.selectedRepositoryIds).toEqual([7]);
+  });
+
+  it('routes a detached coalesced save failure through the mutation cache error path', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'] });
+    sharedObserverEnabled = true;
+    const scopeA = '00000000-0000-4000-8000-000000000001';
+    const scopeB = '00000000-0000-4000-8000-000000000002';
+    const failure = new Error('Network request failed');
+    orgPatchMutateMock.mockImplementation((input: OrgPatch) =>
+      input.organizationId === scopeA
+        ? Promise.reject(failure)
+        : Promise.resolve({ success: true, webhookSync: null })
+    );
+
+    const first = getSaveHook(scopeA, 'github');
+    first.save.mutate({ focusAreas: ['security', 'bugs'] });
+    getSaveHook(scopeB, 'github');
+
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(orgPatchMutateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: scopeA })
+    );
+    expect(reportMutationCacheErrorMock).toHaveBeenCalledTimes(1);
+    expect(reportMutationCacheErrorMock).toHaveBeenCalledWith(failure);
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not treat a speculative render for another scope as the committed observer owner', async () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'] });
+    sharedObserverEnabled = true;
+    const scopeA = '00000000-0000-4000-8000-000000000001';
+    const scopeB = '00000000-0000-4000-8000-000000000002';
+    const gate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    orgPatchMutateMock.mockReturnValueOnce(gate.promise);
+
+    const committed = getSaveHook(scopeA, 'github');
+    deferredRenderEffects.defer = true;
+    getSaveHook(scopeB, 'github');
+    deferredRenderEffects.defer = false;
+
+    committed.save.mutate({ focusAreas: ['security', 'bugs'] });
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(sharedObserverSnapshot).toEqual({
+      isPending: true,
+      status: 'pending',
+      variables: { focusAreas: ['security', 'bugs'] },
+    });
+
+    gate.resolve({ success: true, webhookSync: null });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('reports an armed debounced save as pending before it dispatches', () => {
+    vi.useFakeTimers();
+    installStatefulCache({ focusAreas: ['security'] });
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    expect(save.isPending).toBe(false);
+    expect(externalStoreSubscriptions.unsubscribers).toHaveLength(1);
+
+    save.mutate({ reviewStyle: 'strict' });
+    expect(externalStoreSubscriptions.notifications).toBeGreaterThan(0);
+
+    const armed = getSaveHook(PERSONAL_SCOPE, 'github');
+    expect(armed.save.isPending).toBe(true);
+    expect(armed.save.status).toBe('pending');
+  });
+
+  it('rolls back a failed toggle even when an unrelated config edit was tapped while the toggle was in flight', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ isEnabled: false, reviewStyle: 'balanced' });
+    const toggleGate = makeTestGate<unknown>({ success: true });
+    personalToggleMutateMock.mockReturnValueOnce(toggleGate.promise);
+    personalPatchMutateMock.mockRejectedValueOnce(new Error('Network request failed'));
+
+    const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
+    const { toggle } = getToggleHook(PERSONAL_SCOPE, 'github');
+
+    const pendingToggle = toggle.mutateAsync({ isEnabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache()).toEqual({ isEnabled: true, reviewStyle: 'balanced' });
+
+    // An unrelated config tap advances the config cache while the toggle is in flight.
+    save.mutate({ reviewStyle: 'strict' });
+    expect(cache()).toEqual({ isEnabled: true, reviewStyle: 'strict' });
+
+    // The toggle fails; onError must restore isEnabled even though save is pending
+    // and onSettled defers the config refetch until the save finishes.
+    toggleGate.reject(new Error('Network request failed'));
+    await expect(pendingToggle).rejects.toThrow('Network request failed');
+    expect(cache()).toEqual({ isEnabled: false, reviewStyle: 'strict' });
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+
+    // Even when the later save also fails offline (no refetch can repair cache),
+    // both fields end restored to their pre-edit values.
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(cache()).toEqual({ isEnabled: false, reviewStyle: 'balanced' });
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
   });
 });

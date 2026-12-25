@@ -5,10 +5,11 @@ import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-de
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { countMissingBlockedAt } from './blocked-at';
 import { countMissingBlockedUserPeppers } from './blocked-user-pepper';
-import { countMissingUserBackfills } from './counts';
+import { countMissingUserBackfills, MISSING_BACKFILL_JOBS } from './counts';
 import { countMissingEmailDomains } from './email-domain';
 import { countMissingNormalizedEmails } from './normalized-email';
 import { countMissingSafetyIdentifiers } from './safety-identifiers';
+import { BACKFILL_JOBS, BACKFILL_MANIFEST } from './manifest';
 
 beforeEach(async () => {
   await cleanupDbForTest();
@@ -16,6 +17,29 @@ beforeEach(async () => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+});
+
+it('derives missing-count jobs from the shared manifest in schedule order', () => {
+  expect(BACKFILL_JOBS).toEqual([
+    'normalized-email',
+    'email-domain',
+    'block-blacklisted-domains',
+    'blocked-at',
+    'blocked-user-pepper',
+    'safety-identifiers',
+  ]);
+  expect(MISSING_BACKFILL_JOBS).toEqual(
+    BACKFILL_JOBS.filter(job => BACKFILL_MANIFEST[job].countField === 'missing')
+  );
+  expect(new Set(BACKFILL_JOBS.map(job => BACKFILL_MANIFEST[job].scheduledName)).size).toBe(
+    BACKFILL_JOBS.length
+  );
+  expect(new Set(BACKFILL_JOBS.map(job => BACKFILL_MANIFEST[job].endpoint)).size).toBe(
+    BACKFILL_JOBS.length
+  );
+  expect(new Set(BACKFILL_JOBS.map(job => BACKFILL_MANIFEST[job].auditAction)).size).toBe(
+    BACKFILL_JOBS.length
+  );
 });
 
 it('computes all five missing counts in a single query over users', async () => {

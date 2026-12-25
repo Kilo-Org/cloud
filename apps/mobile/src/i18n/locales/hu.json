@@ -1221,6 +1221,7 @@
       "replied": "Válasz elküldve",
       "empty": "Írj egy választ, majd küldd el.",
       "failed": "Nem sikerült válaszolni. Koppints újra az újrapróbálkozáshoz.",
+      "locked": "Nyisd meg a Kilo alkalmazást a feloldáshoz és a válaszadáshoz.",
       "unavailable": "Ez a kérelem már nem várakozik."
     }
   },

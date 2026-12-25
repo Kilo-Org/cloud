@@ -1703,7 +1703,7 @@ describe('runNeedsInputInteraction', () => {
           },
         });
 
-        expect(outcome, label).toBe('retryable');
+        expect(outcome, label).toBe(label === 'enabled' ? 'locked' : 'retryable');
         expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
         expect(getSession).not.toHaveBeenCalled();
         expect(getUserId).not.toHaveBeenCalled();

@@ -34,6 +34,8 @@
  * - `empty` — nothing was sent because the reply carried no visible
  *   characters. The raise is untouched, so the caller keeps the actions
  *   without restoring the break-through: a non-answer must not interrupt.
+ * - `locked` — App Lock is enabled, so nothing was answered or sent here: the
+ *   caller keeps the actions and guides the user to open the app and unlock.
  * - `unavailable` — the session read returned `NOT_FOUND`; the session does
  *   not wait on the raise the notification presented; or a live transport opened,
  *   replayed its snapshot, and reported no raise of either kind while the
@@ -86,7 +88,7 @@ import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-conn
 
 export type NeedsInputAction = 'approve' | 'reply';
 
-export type NeedsInputActionOutcome = 'ok' | 'retryable' | 'unavailable' | 'empty';
+export type NeedsInputActionOutcome = 'ok' | 'retryable' | 'unavailable' | 'empty' | 'locked';
 
 /** The id-bearing shape both standalone pending-request atoms hold. */
 type PendingRequest = { requestId: string };
@@ -230,8 +232,11 @@ export async function runNeedsInputInteraction({
   } catch {
     // An unreadable preference stays 'unreadable' and refuses below.
   }
-  if (!isFenceCurrent() || appUnlock !== 'disabled') {
+  if (!isFenceCurrent() || appUnlock === 'unreadable') {
     return 'retryable';
+  }
+  if (appUnlock === 'enabled') {
+    return 'locked';
   }
 
   const replyText = text ?? '';
@@ -411,11 +416,8 @@ function readPendingRequestId(
   manager: NeedsInputSessionManager,
   action: NeedsInputAction
 ): string | null {
-  const request = store.get(
-    action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion
-  );
-  const requestId = request?.requestId;
-  return requestId ?? null;
+  const atom = action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion;
+  return store.get(atom)?.requestId ?? null;
 }
 
 /**

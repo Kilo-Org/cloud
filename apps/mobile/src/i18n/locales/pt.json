@@ -1277,6 +1277,7 @@
       "replied": "Resposta enviada",
       "empty": "Escreva uma resposta e envie-a de seguida.",
       "failed": "Não foi possível responder. Toque novamente para tentar de novo.",
+      "locked": "Abre o Kilo para desbloquear e responder.",
       "unavailable": "Este pedido já não está à espera."
     }
   },

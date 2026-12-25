@@ -1221,6 +1221,7 @@
       "replied": "Svar sendt",
       "empty": "Skriv et svar og send det.",
       "failed": "Kunne ikke svare. Trykk på nytt for å prøve igjen.",
+      "locked": "Åpne Kilo for å låse opp og svare.",
       "unavailable": "Denne forespørselen venter ikke lenger."
     }
   },

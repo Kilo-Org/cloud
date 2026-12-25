@@ -1249,6 +1249,7 @@
       "replied": "Răspuns trimis",
       "empty": "Scrieți un răspuns, apoi trimiteți-l.",
       "failed": "Nu s-a putut răspunde. Atingeți din nou pentru a reîncerca.",
+      "locked": "Deschide Kilo pentru a debloca și a răspunde.",
       "unavailable": "Această cerere nu mai așteaptă."
     }
   },

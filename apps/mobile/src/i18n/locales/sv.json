@@ -1221,6 +1221,7 @@
       "replied": "Svar skickat",
       "empty": "Skriv ett svar och skicka det sedan.",
       "failed": "Kunde inte svara. Tryck igen för att försöka igen.",
+      "locked": "Öppna Kilo för att låsa upp och svara.",
       "unavailable": "Denna begäran väntar inte längre."
     }
   },

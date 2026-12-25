@@ -663,6 +663,7 @@
       "replied": "Odpowiedź wysłana",
       "empty": "Wpisz odpowiedź i ją wyślij.",
       "failed": "Nie udało się odpowiedzieć. Dotknij ponownie, aby spróbować.",
+      "locked": "Otwórz Kilo, aby odblokować i odpowiedzieć.",
       "unavailable": "To żądanie już nie oczekuje."
     }
   },

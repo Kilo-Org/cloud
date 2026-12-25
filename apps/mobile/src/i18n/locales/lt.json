@@ -1277,6 +1277,7 @@
       "replied": "Atsakymas išsiųstas",
       "empty": "Įrašykite atsakymą, tada jį siųskite.",
       "failed": "Nepavyko atsakyti. Bakstelėkite dar kartą, kad pabandytumėte.",
+      "locked": "Atidarykite Kilo, kad atrakintumėte ir atsakytumėte.",
       "unavailable": "Šios užklausos nebelaukiama."
     }
   },

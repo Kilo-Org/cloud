@@ -79,16 +79,21 @@ export function observedRegistrationVersions(
  * The observed version of one session's row. A cleanup of the whole token names no session, and the
  * observations of this process may cover only some of its rows, so it answers none.
  */
-function observationFor(token: string, sessionId: string | undefined): ObservedRegistration[] {
-  if (sessionId === undefined) {
-    return [];
+function observationFor(
+  token: string,
+  sessionId: string | undefined
+): ObservedRegistration | undefined {
+  if (sessionId === undefined || observedRegistrations.size === 0) {
+    return undefined;
   }
-  const exact = observedRegistrations.get(observationKey(token, sessionId));
-  return exact === undefined ? [] : [exact];
+  return observedRegistrations.get(observationKey(token, sessionId));
 }
 
 /** Forgets the versions a delete retired, or was refused for. */
 function forgetObservations(token: string, sessionId: string | undefined): void {
+  if (observedRegistrations.size === 0) {
+    return;
+  }
   if (sessionId !== undefined) {
     observedRegistrations.delete(observationKey(token, sessionId));
     return;
@@ -139,6 +144,155 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
   return [...merged];
 }
 
+// The lookup procedure accepts at most 100 tokens per request.
+const ACTIVITY_LOOKUP_CHUNK_SIZE = 100;
+// The unregister procedure accepts at most MAX_ACTIVITY_TOKENS_PER_USER (200) registrations.
+const ACTIVITY_UNREGISTER_CHUNK_SIZE = 200;
+
+const APNS_DEVICE_TOKEN_PATTERN = /^[a-fA-F0-9]{32,512}$/;
+
+/** The row's token may be canonicalized by the server, so match it the same way. */
+function canonicalActivityToken(token: string): string {
+  return token.length >= 32 && token.length <= 512 && APNS_DEVICE_TOKEN_PATTERN.test(token)
+    ? token.toLowerCase()
+    : token;
+}
+
+type DeleteContext = {
+  authToken: string;
+  sessionId: string | undefined;
+  observedByToken: Map<string, ObservedRegistration[]>;
+  failedTokens: Set<string>;
+};
+
+type UnregisterChunk = {
+  registrations: ObservedRegistration[];
+  owners: string[];
+};
+
+function appendObservedRow(
+  observedByToken: Map<string, ObservedRegistration[]>,
+  owner: string,
+  registration: ObservedRegistration
+): void {
+  const rows = observedByToken.get(owner);
+  if (rows === undefined) {
+    observedByToken.set(owner, [registration]);
+  } else {
+    rows.push(registration);
+  }
+}
+
+type LookupActivityRow = {
+  id: string;
+  updatedAt: string;
+  token: string;
+  sessionId: string | null;
+};
+
+function recordLookedUpRows(
+  chunk: readonly string[],
+  activity: readonly LookupActivityRow[],
+  context: DeleteContext
+): void {
+  const ownersByToken = new Map<string, string>();
+  let extraOwners: Map<string, string[]> | undefined = undefined;
+  for (const token of chunk) {
+    const key = canonicalActivityToken(token);
+    if (!ownersByToken.has(key)) {
+      ownersByToken.set(key, token);
+    } else {
+      extraOwners ??= new Map();
+      const extras = extraOwners.get(key);
+      if (extras === undefined) {
+        extraOwners.set(key, [token]);
+      } else {
+        extras.push(token);
+      }
+    }
+  }
+  for (const row of activity) {
+    if (context.sessionId === undefined || row.sessionId === context.sessionId) {
+      const key = ownersByToken.has(row.token) ? row.token : canonicalActivityToken(row.token);
+      const owner = ownersByToken.get(key);
+      if (owner !== undefined) {
+        const registration: ObservedRegistration = { id: row.id, updatedAt: row.updatedAt };
+        appendObservedRow(context.observedByToken, owner, registration);
+        for (const token of extraOwners?.get(key) ?? []) {
+          appendObservedRow(context.observedByToken, token, registration);
+        }
+      }
+    }
+  }
+}
+
+async function lookupActivityChunk(chunk: string[], context: DeleteContext): Promise<void> {
+  try {
+    const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+      activityTokens: chunk,
+    });
+    recordLookedUpRows(chunk, activity, context);
+  } catch (error) {
+    noteUnregisterFailure(context.authToken, error);
+    for (const token of chunk) {
+      context.failedTokens.add(token);
+    }
+  }
+}
+
+function retainUnregisterFailures(
+  pending: readonly string[] | undefined,
+  chunk: UnregisterChunk,
+  failedTokens: Set<string>
+): void {
+  if (pending !== undefined && pending.length > 0) {
+    const pendingIds = new Set(pending);
+    for (const [index, registration] of chunk.registrations.entries()) {
+      const owner = chunk.owners[index];
+      if (owner !== undefined && pendingIds.has(registration.id)) {
+        failedTokens.add(owner);
+      }
+    }
+    return;
+  }
+  for (const token of chunk.owners) {
+    failedTokens.add(token);
+  }
+}
+
+async function unregisterActivityChunk(
+  chunk: UnregisterChunk,
+  context: DeleteContext
+): Promise<void> {
+  try {
+    const answer = await trpcClient.user.unregisterActivityToken.mutate({
+      registrations: chunk.registrations,
+    });
+    /* A versioned delete answers `success: false` when a row moved since it
+       was observed. The attempted tokens' observations are stale, so a retry
+       reads the current versions instead of sending the refused ones again. */
+    if (observedRegistrations.size > 0) {
+      let previous: string | null = null;
+      for (const token of chunk.owners) {
+        if (token !== previous) {
+          forgetObservations(token, context.sessionId);
+          previous = token;
+        }
+      }
+    }
+    if (!answer.success) {
+      const pending =
+        'pendingRegistrationIds' in answer ? answer.pendingRegistrationIds : undefined;
+      retainUnregisterFailures(pending, chunk, context.failedTokens);
+    }
+  } catch (error) {
+    noteUnregisterFailure(context.authToken, error);
+    for (const token of chunk.owners) {
+      context.failedTokens.add(token);
+    }
+  }
+}
+
 /**
  * Delete each token for the authenticated owner and drop every deleted token
  * from the given record sets. Returns the tokens whose delete failed, so the
@@ -151,49 +305,72 @@ export async function deleteActivityTokens(
   records: readonly Set<string>[],
   sessionId?: string
 ): Promise<string[]> {
-  const results = await Promise.all(
-    tokens.map(async token => {
-      try {
-        let observed = observationFor(token, sessionId);
-        if (observed.length === 0) {
-          // A UTS delivery grant retires only the registration version it
-          // names, and this process may not have observed every row: a restart
-          // empties the map, and one device token names a row per followed
-          // session. Read the current versions, so a token's cleanup retires
-          // every row the server holds for it.
-          const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
-            activityTokens: [token],
-          });
-          observed = activity
-            .filter(row => sessionId === undefined || row.sessionId === sessionId)
-            .map(row => ({ id: row.id, updatedAt: row.updatedAt }));
-          if (observed.length === 0) {
-            // The server holds no row for it: already retired.
-            for (const record of records) {
-              record.delete(token);
-            }
-            return true;
-          }
-        }
-        const answer = await trpcClient.user.unregisterActivityToken.mutate({
-          registrations: observed,
-        });
-        /* A versioned delete answers `success: false` when the row moved since it was observed.
-           The token stays for the retry; its observation is stale, so the retry reads the current
-           version instead of sending the refused one again. */
-        forgetObservations(token, sessionId);
-        if (!answer.success) {
-          return false;
-        }
-        for (const record of records) {
-          record.delete(token);
-        }
-        return true;
-      } catch (error) {
-        noteUnregisterFailure(authToken, error);
-        return false;
+  if (tokens.length === 0) {
+    return [];
+  }
+  const uniqueTokens = tokens.length === 1 ? tokens : [...new Set(tokens)];
+  const observedByToken = new Map<string, ObservedRegistration[]>();
+  const tokensToLookUp: string[] = [];
+  for (const token of uniqueTokens) {
+    const observed = observationFor(token, sessionId);
+    if (observed !== undefined) {
+      observedByToken.set(token, [observed]);
+    } else {
+      tokensToLookUp.push(token);
+    }
+  }
+  const failedTokens = new Set<string>();
+  const context: DeleteContext = { authToken, sessionId, observedByToken, failedTokens };
+  // A UTS delivery grant retires only the registration version it names, and
+  // this process may not have observed every row: a restart empties the map,
+  // and one device token names a row per followed session. Read the current
+  // versions in batches, so a token's cleanup retires every row the server
+  // holds for it.
+  if (tokensToLookUp.length > 0) {
+    const lookupPromises: Promise<void>[] = [];
+    for (let start = 0; start < tokensToLookUp.length; start += ACTIVITY_LOOKUP_CHUNK_SIZE) {
+      lookupPromises.push(
+        lookupActivityChunk(
+          tokensToLookUp.slice(start, start + ACTIVITY_LOOKUP_CHUNK_SIZE),
+          context
+        )
+      );
+    }
+    await Promise.all(lookupPromises);
+  }
+  const registrations: ObservedRegistration[] = [];
+  const registrationOwners: string[] = [];
+  for (const token of uniqueTokens) {
+    const rows = observedByToken.get(token);
+    if (rows !== undefined) {
+      for (const registration of rows) {
+        registrations.push(registration);
+        registrationOwners.push(token);
       }
-    })
-  );
-  return tokens.filter((_token, index) => !results[index]);
+    }
+  }
+  if (registrations.length > 0) {
+    const unregisterPromises: Promise<void>[] = [];
+    for (let start = 0; start < registrations.length; start += ACTIVITY_UNREGISTER_CHUNK_SIZE) {
+      const end = start + ACTIVITY_UNREGISTER_CHUNK_SIZE;
+      unregisterPromises.push(
+        unregisterActivityChunk(
+          {
+            registrations: registrations.slice(start, end),
+            owners: registrationOwners.slice(start, end),
+          },
+          context
+        )
+      );
+    }
+    await Promise.all(unregisterPromises);
+  }
+  for (const record of records) {
+    for (const token of uniqueTokens) {
+      if (failedTokens.size === 0 || !failedTokens.has(token)) {
+        record.delete(token);
+      }
+    }
+  }
+  return failedTokens.size === 0 ? [] : tokens.filter(token => failedTokens.has(token));
 }

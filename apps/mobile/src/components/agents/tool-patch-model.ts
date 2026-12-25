@@ -84,38 +84,40 @@ export type ToolPatchModel = { files: ToolPatchFile[]; truncated: boolean };
  * and a corrupt chunk still names its files.
  */
 export function listPatchFilePaths(patchText: string): string[] {
-  const normalized = patchText.replaceAll('\r\n', '\n');
-  const lines = normalized.split('\n');
+  const paths: string[] = [];
+  let inEnvelope = false;
+  let pos = 0;
 
-  let beginIndex = -1;
-  let endIndex = -1;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i]?.trim() === '*** Begin Patch') {
-      beginIndex = i;
-      break;
+  while (pos <= patchText.length) {
+    const markerIndex = patchText.indexOf('***', pos);
+    if (markerIndex === -1) {
+      return [];
     }
-  }
-  if (beginIndex !== -1) {
-    for (let i = beginIndex + 1; i < lines.length; i += 1) {
-      if (lines[i]?.trim() === '*** End Patch') {
-        endIndex = i;
-        break;
+
+    const lineStart = patchText.lastIndexOf('\n', markerIndex - 1) + 1;
+    const nextNewline = patchText.indexOf('\n', markerIndex);
+    const lineEnd = nextNewline === -1 ? patchText.length : nextNewline;
+    const line = patchText.slice(lineStart, lineEnd);
+    pos = nextNewline === -1 ? patchText.length + 1 : nextNewline + 1;
+
+    const marker = line.trim();
+    if (marker === '*** Begin Patch') {
+      inEnvelope = true;
+    } else if (inEnvelope) {
+      if (marker === '*** End Patch') {
+        return paths;
+      }
+
+      for (const match of line.matchAll(PATCH_FILE_HEADER_RE)) {
+        const path = match[1]?.trim() ?? '';
+        if (path) {
+          paths.push(path);
+        }
       }
     }
   }
-  if (beginIndex === -1 || endIndex === -1) {
-    return [];
-  }
 
-  const paths: string[] = [];
-  const envelope = lines.slice(beginIndex + 1, endIndex).join('\n');
-  for (const match of envelope.matchAll(PATCH_FILE_HEADER_RE)) {
-    const path = match[1]?.trim() ?? '';
-    if (path) {
-      paths.push(path);
-    }
-  }
-  return paths;
+  return [];
 }
 
 /**

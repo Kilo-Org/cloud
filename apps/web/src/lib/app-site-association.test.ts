@@ -10,7 +10,9 @@ import {
   androidPlayIntegrityCertDigestsBase64Url,
   androidReleaseWebAuthnOrigins,
 } from '@kilocode/app-shared/universal-links';
+import type { AasaComponent } from '@kilocode/app-shared/universal-links';
 import { load as loadYaml } from 'js-yaml';
+import { GET, HEAD } from '@/app/.well-known/apple-app-site-association/route';
 
 const wellKnownDir = join(__dirname, '../../public/.well-known');
 const repoRoot = join(__dirname, '../../../..');
@@ -24,12 +26,11 @@ function readEnvManifest(path: string): EnvManifest {
 }
 
 describe('apple-app-site-association', () => {
-  const raw = readFileSync(join(wellKnownDir, 'apple-app-site-association'), 'utf8');
-  const parsed = JSON.parse(raw) as {
+  type AssociationDocument = {
     applinks: {
       details: Array<{
         appIDs: string[];
-        components: ReturnType<typeof aasaComponents>;
+        components: AasaComponent[];
       }>;
     };
     webcredentials?: {
@@ -37,20 +38,41 @@ describe('apple-app-site-association', () => {
     };
   };
 
-  it('parses as JSON with a single applinks.details entry', () => {
+  async function fetchAssociation() {
+    const response = GET();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    return {
+      response,
+      parsed: (await response.json()) as AssociationDocument,
+    };
+  }
+
+  it('serves JSON with a single applinks.details entry', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.applinks.details).toHaveLength(1);
   });
 
-  it('targets the Kilo iOS app ID', () => {
+  it('targets the Kilo iOS app ID', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.applinks.details[0]?.appIDs).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
   });
 
-  it('components match aasaComponents() from app-shared', () => {
+  it('components match aasaComponents() from app-shared', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.applinks.details[0]?.components).toEqual(aasaComponents());
   });
 
-  it('declares webcredentials for the Kilo iOS app ID', () => {
+  it('declares webcredentials for the Kilo iOS app ID', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.webcredentials?.apps).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
+  });
+
+  it('answers HEAD with the same headers and an empty body', async () => {
+    const response = HEAD();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(await response.text()).toBe('');
   });
 });
 

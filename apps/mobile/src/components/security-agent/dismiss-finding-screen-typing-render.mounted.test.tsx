@@ -16,8 +16,23 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn((_scope: string, _k: string): Promise<string | null> => Promise.resolve(null)),
   setItem: vi.fn((_scope: string, _k: string, _v: string): Promise<void> => Promise.resolve()),
   removeItem: vi.fn((_scope: string, _k: string): Promise<void> => Promise.resolve()),
+  removeItems: vi.fn((_scope: string, _keys: readonly string[]): Promise<void> =>
+    Promise.resolve()
+  ),
   listEntries: vi.fn((_scope: string): Promise<{ k: string; updatedAt: number }[]> =>
     Promise.resolve([])
+  ),
+  countEntries: vi.fn((_scope: string): Promise<number> => Promise.resolve(0)),
+  listOldestKeys: vi.fn(
+    (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> =>
+      Promise.resolve([])
+  ),
+  listBlankStringCandidates: vi.fn(
+    (
+      _scope: string,
+      _after: { k: string; updatedAt: number } | null,
+      _limit: number
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => Promise.resolve([])
   ),
 }));
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -169,6 +184,25 @@ beforeEach(() => {
     kvStore.delete(`${scope}\u0000${k}`);
     return Promise.resolve();
   });
+  kvMock.removeItems.mockImplementation((scope, keys) => {
+    for (const key of keys) {
+      kvStore.delete(`${scope}\u0000${key}`);
+    }
+    return Promise.resolve();
+  });
+  kvMock.countEntries.mockImplementation(
+    scope =>
+      new Promise(resolve => {
+        const prefix = `${scope}\u0000`;
+        let count = 0;
+        for (const key of kvStore.keys()) {
+          if (key.startsWith(prefix)) {
+            count += 1;
+          }
+        }
+        resolve(count);
+      })
+  );
 });
 
 describe('DismissFindingScreen typing re-render', () => {

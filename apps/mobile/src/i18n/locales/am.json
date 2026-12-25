@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "ከGoogle Play ጋር መገናኘት አልተቻለም። ግንኙነትዎን ያረጋግጡ እና እንደገና ይሞክሩ።",
     "productsUnavailablePlay": "የGoogle Play ምርቶች የማይገኙ ናቸው",
     "purchaseDifferentAccountPlay": "ይህ የGoogle Play ግዢ ከKilo መለያዎ ጋር የተገናኘ አይደለም። ለግዢው ጥቅም ላይ የዋለውን የGoogle መለያ ይግቡ፣ ከዚያ እንደገና ይሞክሩ።",
-    "purchaseMissingPurchaseToken": "የGoogle Play ግዢ የግዢ ቶከን አላካተተም።"
+    "purchaseMissingPurchaseToken": "የGoogle Play ግዢ የግዢ ቶከን አላካተተም።",
+    "shareReferral": "ሪፈራልን አጋራ"
   },
   "consent": {
     "kilo": "Kilo",

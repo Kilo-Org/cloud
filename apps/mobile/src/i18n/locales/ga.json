@@ -3487,7 +3487,8 @@
     "couldNotConnectToPlay": "Níorbh fhéidir ceangal le Google Play. Seiceáil do cheangal agus bain triail as arís.",
     "productsUnavailablePlay": "Táirgí Google Play gan fáil",
     "purchaseDifferentAccountPlay": "Níl an ceannach Google Play seo nasctha le do chuntas Kilo. Sínigh isteach leis an Google account a úsáideadh don cheannach, ansin bain triail as arís.",
-    "purchaseMissingPurchaseToken": "Ní raibh comhartha ceannaigh san áireamh i gceannach Google Play."
+    "purchaseMissingPurchaseToken": "Ní raibh comhartha ceannaigh san áireamh i gceannach Google Play.",
+    "shareReferral": "Comhroinn atreorú"
   },
   "consent": {
     "kilo": "Kilo",

@@ -2702,7 +2702,8 @@
     "couldNotConnectToPlay": "無法連線至 Google Play。請檢查連線後再試一次。",
     "productsUnavailablePlay": "Google Play 產品無法使用",
     "purchaseDifferentAccountPlay": "此 Google Play 購買未連結至您的 Kilo 帳戶。請登入用於購買的 Google 帳戶，然後再試一次。",
-    "purchaseMissingPurchaseToken": "Google Play 購買未包含購買權杖。"
+    "purchaseMissingPurchaseToken": "Google Play 購買未包含購買權杖。",
+    "shareReferral": "分享推薦"
   },
   "consent": {
     "kilo": "Kilo",

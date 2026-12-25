@@ -2773,7 +2773,8 @@
     "couldNotConnectToPlay": "Impossibile connettersi a Google Play. Controlla la connessione e riprova.",
     "productsUnavailablePlay": "Prodotti di Google Play non disponibili",
     "purchaseDifferentAccountPlay": "Questo acquisto di Google Play non è collegato al tuo account Kilo. Accedi con l'account Google usato per l'acquisto, poi riprova.",
-    "purchaseMissingPurchaseToken": "L'acquisto su Google Play non includeva un purchase token."
+    "purchaseMissingPurchaseToken": "L'acquisto su Google Play non includeva un purchase token.",
+    "shareReferral": "Condividi invito"
   },
   "consent": {
     "kilo": "Kilo",

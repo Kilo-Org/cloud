@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Ma xiriiri karin Google Play. Hubi xiriirkaaga oo mar kale isku day.",
     "productsUnavailablePlay": "Alaabooyinka Google Play ma heli karo",
     "purchaseDifferentAccountPlay": "Iibsashadan Google Play kuma xirna akoontigaaga Kilo. Ku soo gal Google Account-ka loo adeegsaday iibsashada, ka dibna mar kale isku day.",
-    "purchaseMissingPurchaseToken": "Iibsashada Google Play-ga kuma jirin purchase token."
+    "purchaseMissingPurchaseToken": "Iibsashada Google Play-ga kuma jirin purchase token.",
+    "shareReferral": "Wadaag tixraaca"
   },
   "consent": {
     "kilo": "Kilo",

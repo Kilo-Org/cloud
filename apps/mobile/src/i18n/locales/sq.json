@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Nuk u arrit të lidhej me Google Play. Kontrolloni lidhjen tuaj dhe provoni përsëri.",
     "productsUnavailablePlay": "Produktet e Google Play nuk janë të disponueshme",
     "purchaseDifferentAccountPlay": "Kjo blerje në Google Play nuk është e lidhur me llogarinë tuaj Kilo. Hyni në llogarinë Google të përdorur për blerjen, pastaj provoni përsëri.",
-    "purchaseMissingPurchaseToken": "Blerja në Google Play nuk përfshinte një token blerjeje."
+    "purchaseMissingPurchaseToken": "Blerja në Google Play nuk përfshinte një token blerjeje.",
+    "shareReferral": "Shpërndaj referimin"
   },
   "consent": {
     "kilo": "Kilo",

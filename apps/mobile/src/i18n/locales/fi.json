@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Playhin ei voitu muodostaa yhteyttä. Tarkista yhteys ja yritä uudelleen.",
     "productsUnavailablePlay": "Google Play -tuotteet eivät ole saatavilla",
     "purchaseDifferentAccountPlay": "Tämä Google Play -osto ei ole liitetty Kilo-tiliisi. Kirjaudu sisään ostoon käytetylle Google-tilille ja yritä uudelleen.",
-    "purchaseMissingPurchaseToken": "Google Play -osto ei sisältänyt ostotunnusta."
+    "purchaseMissingPurchaseToken": "Google Play -osto ei sisältänyt ostotunnusta.",
+    "shareReferral": "Jaa suosittelu"
   },
   "consent": {
     "kilo": "Kilo",

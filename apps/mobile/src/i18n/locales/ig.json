@@ -3244,7 +3244,8 @@
     "couldNotConnectToPlay": "Enweghị ike ijikọ na Google Play. Lelee njikọ gị wee nwaa ọzọ.",
     "productsUnavailablePlay": "Ngwaahịa Google Play adịghị",
     "purchaseDifferentAccountPlay": "Ịzụrụ Google Play a ejikọghị na akaụntụ Kilo gị. Banye na akaụntụ Google e ji zụọ ya, wee nwaa ọzọ.",
-    "purchaseMissingPurchaseToken": "Ịzụrụ Google Play agụnyeghị token ịzụrụ."
+    "purchaseMissingPurchaseToken": "Ịzụrụ Google Play agụnyeghị token ịzụrụ.",
+    "shareReferral": "Kesaa ntụnye"
   },
   "consent": {
     "kilo": "Kilo",

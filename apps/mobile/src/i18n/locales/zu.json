@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Ayikwazanga ukuxhuma ku-Google Play. Bheka ukuxhumana kwakho bese uzama futhi.",
     "productsUnavailablePlay": "Imikhiqizo ye-Google Play ayitholakali",
     "purchaseDifferentAccountPlay": "Lokhu kuthengwa kwe-Google Play akuxhunyiwe ku-akhawunti yakho ye-Kilo. Ngena nge-Google Account esetshenziselwe ukuthenga, bese uzama futhi.",
-    "purchaseMissingPurchaseToken": "Ukuthenga kwe-Google Play akufakanga i-purchase token."
+    "purchaseMissingPurchaseToken": "Ukuthenga kwe-Google Play akufakanga i-purchase token.",
+    "shareReferral": "Yabelana ngesimemo"
   },
   "consent": {
     "kilo": "Kilo",

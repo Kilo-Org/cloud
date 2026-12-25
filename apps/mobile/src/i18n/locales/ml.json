@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Play കണക്ട് ചെയ്യാൻ കഴിഞ്ഞില്ല. നിങ്ങളുടെ കണക്ഷൻ പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക.",
     "productsUnavailablePlay": "Google Play ഉൽപ്പന്നങ്ങൾ ലഭ്യമല്ല",
     "purchaseDifferentAccountPlay": "ഈ Google Play വാങ്ങൽ നിങ്ങളുടെ Kilo അക്കൗണ്ടുമായി ലിങ്ക് ചെയ്തിട്ടില്ല. വാങ്ങലിന് ഉപയോഗിച്ച Google അക്കൗണ്ടിൽ സൈൻ ഇൻ ചെയ്ത് വീണ്ടും ശ്രമിക്കുക.",
-    "purchaseMissingPurchaseToken": "Google Play വാങ്ങലിൽ പർച്ചേസ് ടോക്കൺ ഉൾപ്പെട്ടില്ല."
+    "purchaseMissingPurchaseToken": "Google Play വാങ്ങലിൽ പർച്ചേസ് ടോക്കൺ ഉൾപ്പെട്ടില്ല.",
+    "shareReferral": "റെഫറൽ പങ്കിടുക"
   },
   "consent": {
     "kilo": "Kilo",

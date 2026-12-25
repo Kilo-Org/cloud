@@ -41,6 +41,7 @@ export const appShellTargetSchema = z.discriminatedUnion('page', [
     organizationId: organizationIdSchema.optional(),
   }),
   z.object({ page: z.literal('connected-accounts') }),
+  z.object({ page: z.literal('kilo-pass-refer') }),
   z.object({ page: z.literal('organization-sso'), organizationId: organizationIdSchema }),
   z.object({
     page: z.literal('organization-data-collection'),

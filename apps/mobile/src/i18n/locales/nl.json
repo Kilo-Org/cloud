@@ -2736,7 +2736,8 @@
     "couldNotConnectToPlay": "Kan geen verbinding maken met Google Play. Controleer je verbinding en probeer het opnieuw.",
     "productsUnavailablePlay": "Google Play-producten niet beschikbaar",
     "purchaseDifferentAccountPlay": "Deze Google Play-aankoop is niet gekoppeld aan je Kilo-account. Meld je aan bij het Google-account dat voor de aankoop is gebruikt en probeer het opnieuw.",
-    "purchaseMissingPurchaseToken": "De Google Play-aankoop bevatte geen aankooptoken."
+    "purchaseMissingPurchaseToken": "De Google Play-aankoop bevatte geen aankooptoken.",
+    "shareReferral": "Referral delen"
   },
   "consent": {
     "kilo": "Kilo",

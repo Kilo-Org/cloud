@@ -18,13 +18,15 @@ import {
 import { SheetHeader } from '@/components/sheet-header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Crown } from '@/components/ui/icons';
+import { ConfigureRow } from '@/components/ui/configure-row';
+import { Crown, Share2 } from '@/components/ui/icons';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { modalSheetSurfaceClass } from '@/lib/form-sheet';
 import {
   type KiloPassBillingHistory,
@@ -131,6 +133,22 @@ function KiloPassErrorScreen({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+function ShareReferralRow() {
+  const { t } = useTranslation();
+  const label = t('kiloPass.shareReferral');
+  return (
+    <RowGroup>
+      <ConfigureRow
+        icon={Share2}
+        title={label}
+        onPress={() => {
+          void openAppShellHandoff({ page: 'kilo-pass-refer' }, { label, retryOnError: true });
+        }}
+      />
+    </RowGroup>
+  );
+}
+
 /**
  * A resolved pass: the same details the web console prints, the actions the
  * subscriber can take from the phone, and both ledgers.
@@ -173,6 +191,7 @@ function KiloPassDetailBody({
             ))}
           </RowGroup>
         ) : null}
+        <ShareReferralRow />
         <KiloPassManagementSections subscription={subscription} scheduledChange={scheduledChange} />
         <KiloPassCreditHistorySection history={creditHistory} />
         {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
@@ -187,15 +206,18 @@ function KiloPassDetailBody({
 function KiloPassMessageBody({ title, description }: { title: string; description: string }) {
   return (
     <KiloPassFrame>
-      <View className="flex-1 justify-center">
-        <EmptyState
-          placement="static"
-          inset="gutter"
-          icon={Crown}
-          title={title}
-          description={description}
-        />
-      </View>
+      <DetailScreenScrollView contentContainerClassName={cn(SCREEN_BODY_CLASS, 'flex-grow')}>
+        <View className="flex-1 justify-center">
+          <EmptyState
+            placement="static"
+            inset="none"
+            icon={Crown}
+            title={title}
+            description={description}
+          />
+        </View>
+        <ShareReferralRow />
+      </DetailScreenScrollView>
     </KiloPassFrame>
   );
 }
@@ -223,6 +245,7 @@ function KiloPassEndedBody({
           <Text variant="large">{detail.planLabel}</Text>
           <Text variant="muted">{detail.endedLabel}</Text>
         </View>
+        <ShareReferralRow />
         <KiloPassCreditHistorySection history={creditHistory} />
         {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
         {!isStoreManagedPass(subscription) && (

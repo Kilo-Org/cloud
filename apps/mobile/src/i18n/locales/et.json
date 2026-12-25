@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Playga ühendamine ebaõnnestus. Kontrolli ühendust ja proovi uuesti.",
     "productsUnavailablePlay": "Google Play tooted pole saadaval",
     "purchaseDifferentAccountPlay": "See Google Play ost pole sinu Kilo kontoga seotud. Logi sisse ostuks kasutatud Google kontoga ja proovi uuesti.",
-    "purchaseMissingPurchaseToken": "Google Play ost ei sisaldanud ostu tokenit."
+    "purchaseMissingPurchaseToken": "Google Play ost ei sisaldanud ostu tokenit.",
+    "shareReferral": "Jaga soovitust"
   },
   "consent": {
     "kilo": "Kilo",

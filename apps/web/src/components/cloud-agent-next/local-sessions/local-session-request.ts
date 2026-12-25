@@ -1,5 +1,6 @@
 import type { TRPCClient } from '@trpc/client';
 import type { inferRouterInputs } from '@trpc/server';
+import * as z from 'zod';
 import { cloudAgentAttachmentKey } from '@/lib/cloud-agent/constants';
 import type { RootRouter } from '@/routers/root-router';
 
@@ -10,22 +11,35 @@ type RouterInputs = inferRouterInputs<RootRouter>;
 type WithoutAttempt<Input> = Input extends unknown ? Omit<Input, keyof LocalSessionAttempt> : never;
 type PromptPrepareSessionInput<Input> = WithoutAttempt<Extract<Input, { prompt: string }>>;
 
+type PersonalPrepareSessionInput = PromptPrepareSessionInput<
+  RouterInputs['cloudAgentNext']['prepareSession']
+>;
+type OrganizationPrepareSessionInput = PromptPrepareSessionInput<
+  RouterInputs['organizations']['cloudAgentNext']['prepareSession']
+>;
+
 /**
  * The create request a local session stands for, kept as data so it can be
- * stored and sent again after a reload under the same attempt.
+ * stored and sent again after a reload under the same attempt. The server
+ * validates the request input itself when it is sent again, so it is preserved
+ * verbatim.
  */
-export type LocalSessionRequest =
-  | { kind: 'worktree-chat'; sourceKiloSessionId: string }
-  | {
-      kind: 'new-session';
-      input: PromptPrepareSessionInput<RouterInputs['cloudAgentNext']['prepareSession']>;
-    }
-  | {
-      kind: 'new-organization-session';
-      input: PromptPrepareSessionInput<
-        RouterInputs['organizations']['cloudAgentNext']['prepareSession']
-      >;
-    };
+export const localSessionRequestSchema = z.discriminatedUnion('kind', [
+  z.looseObject({
+    kind: z.literal('worktree-chat'),
+    sourceKiloSessionId: z.string(),
+  }),
+  z.looseObject({
+    kind: z.literal('new-session'),
+    input: z.custom<PersonalPrepareSessionInput>(),
+  }),
+  z.looseObject({
+    kind: z.literal('new-organization-session'),
+    input: z.custom<OrganizationPrepareSessionInput>(),
+  }),
+]);
+
+export type LocalSessionRequest = z.infer<typeof localSessionRequestSchema>;
 
 export async function releaseLocalSessionUploads(
   client: TRPCClient<RootRouter>,

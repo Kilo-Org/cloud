@@ -334,6 +334,25 @@ describe('LocalSessionsProvider discard ownership', () => {
     expect(onDiscard).not.toHaveBeenCalled();
   });
 
+  it('does not clean up a failed session reconciled and discarded in the same task', async () => {
+    mount(async () => {
+      throw definitiveError;
+    });
+    const id = await create();
+    expect(sessions.localSessions[0]?.sync).toMatchObject({
+      state: 'failed',
+      canReleaseUploads: true,
+    });
+
+    act(() => {
+      sessions.settleLocalSessions(new Set([id]), null);
+      sessions.discardLocalSession(id);
+    });
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(onDiscard).not.toHaveBeenCalled();
+  });
+
   it.each(['same-id', 'adopted-id'])('does not clean up a successful %s session', async kind => {
     mount(async (_session, attempt) => (kind === 'same-id' ? attempt.kiloSessionId : 'ses_server'));
     const id = await create();

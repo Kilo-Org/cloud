@@ -3,9 +3,11 @@ import type { AddressInfo } from 'node:net';
 import jwt from 'jsonwebtoken';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
+  issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import type * as RuntimeProxyAttestationModule from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BALANCE_VALIDATION_TIMEOUT_MS,
@@ -19,13 +21,13 @@ import {
 } from './balance-validation.js';
 import type { Env } from './types.js';
 
-vi.mock('./logger.js', () => ({
-  logger: {
-    withFields: () => ({ error: vi.fn(), warn: vi.fn() }),
-    error: vi.fn(),
-    warn: vi.fn(),
-  },
-}));
+vi.mock('@kilocode/worker-utils/runtime-proxy-attestation', async importOriginal => {
+  const actual = await importOriginal<typeof RuntimeProxyAttestationModule>();
+  return {
+    ...actual,
+    issueRuntimeProxyAttestation: vi.fn(actual.issueRuntimeProxyAttestation),
+  };
+});
 
 describe('balance-validation', () => {
   const originalFetch = global.fetch;
@@ -65,6 +67,58 @@ describe('balance-validation', () => {
     vi.restoreAllMocks();
     global.fetch = originalFetch;
   });
+
+  function captureLogs() {
+    const records: Record<string, unknown>[] = [];
+    const capture = (...args: unknown[]) => {
+      const first = args[0];
+      if (first && typeof first === 'object') {
+        records.push(first as Record<string, unknown>);
+        return;
+      }
+      if (typeof first !== 'string') return;
+      try {
+        const parsed = JSON.parse(first);
+        if (parsed && typeof parsed === 'object') records.push(parsed as Record<string, unknown>);
+      } catch {
+        // Ignore non-JSON console output from unrelated code.
+      }
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    return {
+      records,
+      runtimeFailures: () =>
+        records.filter(record => record.logTag === 'runtime_balance_authorization_failed'),
+    };
+  }
+
+  function runtimeAuthorizationToken(
+    options: {
+      secret?: string;
+      organizationId?: string;
+      authorizationId?: string;
+    } = {}
+  ) {
+    return jwt.sign(
+      {
+        version: 3,
+        kiloUserId: 'user_123',
+        apiTokenPepper: 'current-pepper',
+        aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
+        tokenPurpose: 'delegated-workload',
+        credentialExchange: false,
+        ...(options.organizationId ? { organizationId: options.organizationId } : {}),
+        runtimeAuthorization: {
+          id: options.authorizationId ?? '00000000-0000-4000-8000-000000000001',
+          resourceKind: 'cloud-agent-next',
+          resourceId: 'workspace_parent',
+        },
+      },
+      options.secret ?? 'test-secret',
+      { expiresIn: 3600 }
+    );
+  }
 
   describe('validateBalanceOnly', () => {
     it('attests trusted parent model credentials for balance checks without widening their audience or organization', async () => {
@@ -113,6 +167,144 @@ describe('balance-validation', () => {
         status: 500,
       });
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    describe('runtime balance authorization failure logging', () => {
+      it('logs classified secret read failures with bounded attribution', async () => {
+        const logs = captureLogs();
+        const env = {
+          ...mockEnv,
+          ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          STS: {
+            getBundle: vi.fn(async () => ({
+              status: 'ok',
+              workload: 'cloud-agent-next',
+              environment: 'production',
+              etag: '"0123456789abcdef"',
+              stale: false,
+              fetchedAt: '2026-11-27T00:00:00.000Z',
+              secrets: {},
+              missing: ['NEXTAUTH_SECRET'],
+            })),
+          },
+        } as unknown as Env;
+
+        await expect(
+          validateBalanceOnly(runtimeAuthorizationToken(), undefined, env)
+        ).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Failed to verify runtime balance authorization',
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(logs.runtimeFailures()).toEqual([
+          expect.objectContaining({
+            stage: 'secret_read',
+            secretReason: 'missing',
+            retryable: false,
+            errorClass: 'SecretUnavailableError',
+          }),
+        ]);
+      });
+
+      it('logs unclassified secret read failures', async () => {
+        const logs = captureLogs();
+        const env = {
+          ...mockEnv,
+          NEXTAUTH_SECRET: undefined,
+          SECRETS_SOURCE: 'sts',
+        } as unknown as Env;
+
+        await expect(
+          validateBalanceOnly(runtimeAuthorizationToken(), undefined, env)
+        ).resolves.toMatchObject({ success: false, status: 500 });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(logs.runtimeFailures()).toEqual([
+          expect.objectContaining({
+            stage: 'secret_read',
+            secretReason: 'unclassified',
+            retryable: false,
+            errorClass: 'Error',
+          }),
+        ]);
+      });
+
+      it('logs empty secrets distinctly', async () => {
+        const logs = captureLogs();
+        const env = { ...mockEnv, NEXTAUTH_SECRET: '' } as unknown as Env;
+
+        await expect(
+          validateBalanceOnly(runtimeAuthorizationToken(), undefined, env)
+        ).resolves.toMatchObject({ success: false, status: 500 });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(logs.runtimeFailures()).toEqual([
+          expect.objectContaining({
+            stage: 'secret_read',
+            secretReason: 'empty',
+            retryable: false,
+          }),
+        ]);
+      });
+
+      it('logs token verification failures', async () => {
+        const logs = captureLogs();
+        const token = runtimeAuthorizationToken({ secret: 'wrong-secret' });
+
+        await expect(validateBalanceOnly(token, undefined, mockEnv)).resolves.toMatchObject({
+          success: false,
+          status: 500,
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(logs.runtimeFailures()).toEqual([
+          expect.objectContaining({
+            stage: 'token_verification',
+            errorClass: expect.any(String),
+            error: expect.any(String),
+          }),
+        ]);
+      });
+
+      it('logs runtime authorization scope mismatches', async () => {
+        const logs = captureLogs();
+        const token = runtimeAuthorizationToken({ organizationId: 'org_123' });
+
+        await expect(validateBalanceOnly(token, 'other-org', mockEnv)).resolves.toMatchObject({
+          success: false,
+          status: 500,
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(logs.runtimeFailures()).toEqual([
+          expect.objectContaining({
+            stage: 'authorization_scope',
+            reason: 'organization_mismatch',
+          }),
+        ]);
+      });
+
+      it('logs attestation issuance failures and scrubs credentials', async () => {
+        const logs = captureLogs();
+        const token = runtimeAuthorizationToken();
+        vi.mocked(issueRuntimeProxyAttestation).mockRejectedValueOnce(
+          new Error(`attestation failed for ${token} using test-secret`)
+        );
+
+        await expect(validateBalanceOnly(token, undefined, mockEnv)).resolves.toMatchObject({
+          success: false,
+          status: 500,
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        const failures = logs.runtimeFailures();
+        expect(failures).toEqual([
+          expect.objectContaining({
+            stage: 'attestation_issuance',
+            errorClass: 'Error',
+          }),
+        ]);
+        const serialized = JSON.stringify(failures);
+        expect(serialized).not.toContain(token);
+        expect(serialized).not.toContain('test-secret');
+      });
     });
 
     it('fails closed if bearer classification throws', async () => {

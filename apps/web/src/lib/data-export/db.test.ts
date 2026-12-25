@@ -14,6 +14,7 @@ import type { DataExportDb } from './db';
 type DataExportModule = {
   isDataExportDbConfigured(): Promise<boolean>;
   getDataExportDb(): Promise<DataExportDb>;
+  closeDataExportDbConnection(): Promise<void>;
 };
 
 const VALID_EXPORT_URL = 'postgresql://user:password@127.0.0.1:5432/data_export';
@@ -128,6 +129,70 @@ describe('dataExportClientConfig', () => {
     expect(ssl).toMatchObject({
       ca: '-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----',
     });
+  });
+});
+
+describe('creating a remote pool under the production TLS policy', () => {
+  const REMOTE_EXPORT_URL = 'postgresql://db.example.com:5432/data_export?sslmode=disable';
+
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalUseProductionDb = process.env.USE_PRODUCTION_DB;
+  const originalDatabaseCa = process.env.DATABASE_CA;
+  const originalExportCa = process.env.DATA_EXPORT_DATABASE_CA;
+
+  afterEach(() => {
+    restoreEnv('NODE_ENV', originalNodeEnv);
+    restoreEnv('USE_PRODUCTION_DB', originalUseProductionDb);
+    restoreEnv('DATABASE_CA', originalDatabaseCa);
+    restoreEnv('DATA_EXPORT_DATABASE_CA', originalExportCa);
+  });
+
+  const policyTriggers = [
+    {
+      policy: 'NODE_ENV=production',
+      enable: () => {
+        // NODE_ENV is typed read-only, but tests need to activate the production policy.
+        Object.assign(process.env, { NODE_ENV: 'production' });
+      },
+    },
+    {
+      policy: 'USE_PRODUCTION_DB=true',
+      enable: () => {
+        process.env.USE_PRODUCTION_DB = 'true';
+      },
+    },
+  ];
+  const cases = policyTriggers.flatMap(trigger => [
+    { ...trigger, ca: 'without an export CA', exportCa: undefined },
+    { ...trigger, ca: 'with an export CA', exportCa: 'export-ca' },
+  ]);
+
+  it.each(cases)('builds a verified TLS pool under $policy $ca', async ({ enable, exportCa }) => {
+    delete process.env.VERCEL;
+    delete process.env.USE_PRODUCTION_DB;
+    delete process.env.DATABASE_CA;
+    delete process.env.DATA_EXPORT_DATABASE_CA;
+    if (exportCa) process.env.DATA_EXPORT_DATABASE_CA = exportCa;
+    process.env.DATA_EXPORT_POSTGRES_URL = REMOTE_EXPORT_URL;
+    globalThis.__kilocodeServerSecretRead = undefined;
+
+    const db = await loadDataExportModule();
+    enable();
+
+    try {
+      const client = await db.getDataExportDb();
+      const expectedSsl = exportCa
+        ? {
+            ca: exportCa,
+            minVersion: 'TLSv1.3',
+            rejectUnauthorized: true,
+            servername: 'db.example.com',
+          }
+        : { minVersion: 'TLSv1.3', rejectUnauthorized: true };
+      expect(client.$client).toMatchObject({ options: { ssl: expectedSsl } });
+    } finally {
+      await db.closeDataExportDbConnection();
+    }
   });
 });
 

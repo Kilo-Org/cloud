@@ -49,7 +49,11 @@ const state = vi.hoisted(() => {
     preferences,
     gate,
     /** The inputs `infiniteQueryOptions` was built with, newest last. */
-    historyInputs: [] as { category?: string }[],
+    historyInputs: [] as { category?: string; excludePushTypes?: string[] }[],
+    /** The inputs `infiniteQueryKey` was built with, newest last. */
+    historyKeyInputs: [] as { category?: string; excludePushTypes?: string[] }[],
+    /** Whether the fake server honors `excludePushTypes` like the current server. */
+    serverHonorsExclusions: false,
     /** The option objects the screen built, newest last. */
     historyOptions: [] as Record<string, unknown>[],
     /** Rows on page one while a fixture wants a second page. */
@@ -146,11 +150,14 @@ vi.mock('@/lib/trpc', () => ({
         // tRPC's real shapes: the path is the first element, and only the path
         // prefix matches every variant of the read.
         pathKey: () => [HISTORY_PATH],
-        infiniteQueryKey: (input: { category?: string }) => [
-          HISTORY_PATH,
-          { input, type: 'infinite' },
-        ],
-        infiniteQueryOptions: (input: { category?: string }, options: Record<string, unknown>) => {
+        infiniteQueryKey: (input: { category?: string; excludePushTypes?: string[] }) => {
+          state.historyKeyInputs.push(input);
+          return [HISTORY_PATH, { input, type: 'infinite' }];
+        },
+        infiniteQueryOptions: (
+          input: { category?: string; excludePushTypes?: string[] },
+          options: Record<string, unknown>
+        ) => {
           state.historyInputs.push(input);
           state.historyOptions.push(options);
           return {
@@ -166,8 +173,11 @@ vi.mock('@/lib/trpc', () => ({
               if (state.historyError) {
                 throw state.historyError;
               }
+              const excluded = state.serverHonorsExclusions ? (input.excludePushTypes ?? []) : [];
               const items = state.rows.filter(
-                entry => input.category === undefined || entry.category === input.category
+                entry =>
+                  (input.category === undefined || entry.category === input.category) &&
+                  !excluded.includes(entry.pushType)
               );
               if (state.pageSize === undefined) {
                 return { items, nextCursor: null };
@@ -280,7 +290,9 @@ beforeEach(() => {
     pushEnabled: true,
   };
   state.historyInputs = [];
+  state.historyKeyInputs = [];
   state.historyOptions = [];
+  state.serverHonorsExclusions = false;
   state.pageSize = undefined;
   state.pageError = undefined;
   state.pageRequests = 0;
@@ -359,6 +371,46 @@ describe('NotificationHistoryScreen', () => {
 
     expect(byType('Cell')).toHaveLength(1);
     expect(byType('Pressable')).toHaveLength(1);
+  });
+
+  it('sends the retired push types as an exclusion filter', async () => {
+    state.rows = [row()];
+    await mount();
+
+    expect(state.historyInputs.at(-1)?.excludePushTypes).toEqual([
+      'chat.message',
+      'instance-lifecycle',
+      'scheduled-action',
+    ]);
+
+    act(() => {
+      state.listProps?.onRefresh?.();
+    });
+    await waitFor(() => state.historyKeyInputs.length > 0);
+    expect(state.historyKeyInputs.at(-1)?.excludePushTypes).toEqual([
+      'chat.message',
+      'instance-lifecycle',
+      'scheduled-action',
+    ]);
+  });
+
+  it('loads in one page when the server excludes retired push types', async () => {
+    state.serverHonorsExclusions = true;
+    state.pageSize = 1;
+    state.rows = [
+      row({
+        id: 'retired',
+        pushType: 'chat.message',
+        payload: { type: 'chat.message', conversationId: 'c1' },
+      }),
+      row({ id: 'kept' }),
+      row({ id: 'kept-older' }),
+    ];
+    await mount();
+
+    await waitFor(() => byType('Cell').length === 1);
+    expect(byType('Cell')).toHaveLength(1);
+    expect(state.pageRequests).toBe(0);
   });
 
   it('reads past a page of retired rows instead of reporting an empty account', async () => {

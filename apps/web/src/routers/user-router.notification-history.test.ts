@@ -218,6 +218,98 @@ describe('user.getNotificationHistory', () => {
     expect(await caller.user.getNotificationHistory({})).toEqual({ items: [], nextCursor: null });
   });
 
+  it('excludes retired push types before paginating and cursors over the kept rows', async () => {
+    const user = await insertTestUser();
+    const retiredNewest = await insertHistory(user.id, {
+      push_type: 'chat.message',
+      created_at: iso(1 * 60 * 1000),
+      idempotency_key: 'excl-retired-newest',
+    });
+    const keptNewest = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(2 * 60 * 1000),
+      idempotency_key: 'excl-kept-newest',
+    });
+    const retiredMiddle = await insertHistory(user.id, {
+      push_type: 'instance-lifecycle',
+      created_at: iso(3 * 60 * 1000),
+      idempotency_key: 'excl-retired-middle',
+    });
+    const keptMiddle = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(4 * 60 * 1000),
+      idempotency_key: 'excl-kept-middle',
+    });
+    const keptOldest = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(5 * 60 * 1000),
+      idempotency_key: 'excl-kept-oldest',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const page1 = await caller.user.getNotificationHistory({
+      limit: 2,
+      excludePushTypes: ['chat.message', 'instance-lifecycle'],
+    });
+    expect(page1.items.map(item => item.id)).toEqual([keptNewest.id, keptMiddle.id]);
+    expect(page1.items.map(item => item.id)).not.toContain(retiredNewest.id);
+    expect(page1.items.map(item => item.id)).not.toContain(retiredMiddle.id);
+    expect(page1.nextCursor).not.toBeNull();
+
+    const page2 = await caller.user.getNotificationHistory({
+      limit: 2,
+      cursor: page1.nextCursor ?? undefined,
+      excludePushTypes: ['chat.message', 'instance-lifecycle'],
+    });
+    expect(page2.items.map(item => item.id)).toEqual([keptOldest.id]);
+    expect(page2.nextCursor).toBeNull();
+  });
+
+  it('returns an empty page when every row is excluded', async () => {
+    const user = await insertTestUser();
+    await insertHistory(user.id, {
+      push_type: 'chat.message',
+      created_at: iso(1 * 60 * 1000),
+      idempotency_key: 'excl-all-retired',
+    });
+    const kept = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(2 * 60 * 1000),
+      idempotency_key: 'excl-all-kept',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const empty = await caller.user.getNotificationHistory({
+      excludePushTypes: ['chat.message', 'low_balance'],
+    });
+    expect(empty).toEqual({ items: [], nextCursor: null });
+
+    const unfiltered = await caller.user.getNotificationHistory({});
+    expect(unfiltered.items).toHaveLength(2);
+    expect(unfiltered.items.map(item => item.id)).toContain(kept.id);
+  });
+
+  it('rejects an invalid excludePushTypes filter', async () => {
+    const user = await insertTestUser();
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.user.getNotificationHistory({ excludePushTypes: [''] })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.user.getNotificationHistory({ excludePushTypes: ['x'.repeat(65)] })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.user.getNotificationHistory({
+        excludePushTypes: Array.from({ length: 33 }, (_, index) => `type-${index}`),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('rejects a malformed cursor and an out-of-range limit', async () => {
     const user = await insertTestUser();
     const caller = await createCallerForUser(user.id);

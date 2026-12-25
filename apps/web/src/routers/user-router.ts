@@ -3302,6 +3302,11 @@ export const userRouter = createTRPCRouter({
          * answer an empty page, not a validation error.
          */
         category: z.string().min(1).max(64).optional(),
+        /**
+         * Push `data.type` values to exclude before pagination, so retired
+         * kinds do not consume the page or advance the cursor.
+         */
+        excludePushTypes: z.array(z.string().min(1).max(64)).max(32).optional(),
         /** Opaque cursor from a previous page's `nextCursor`. */
         cursor: z.string().min(1).max(512).optional(),
         limit: z.number().int().min(1).max(NOTIFICATION_HISTORY_MAX_PAGE_SIZE).optional(),
@@ -3311,6 +3316,7 @@ export const userRouter = createTRPCRouter({
       listNotificationHistory({
         userId: ctx.user.id,
         category: input.category,
+        excludePushTypes: input.excludePushTypes,
         cursor: input.cursor,
         limit: input.limit,
       })

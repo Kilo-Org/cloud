@@ -15,6 +15,9 @@ const RETIRED_PUSH_TYPES = {
   'scheduled-action': true,
 } satisfies Record<string, true>;
 
+/** Stable list of retired push types sent to the server as an exclusion filter. */
+export const RETIRED_PUSH_TYPE_LIST: string[] = Object.keys(RETIRED_PUSH_TYPES);
+
 /** Whether a push or a recorded row belongs to a kind this app has retired. */
 export function isRetiredPushType(pushType: string): boolean {
   return Object.hasOwn(RETIRED_PUSH_TYPES, pushType);

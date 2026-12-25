@@ -45,6 +45,16 @@ export const RuntimeProfileLimits = {
   MAX_RUNTIME_AGENT_PROMPT: 50_000,
   MAX_RUNTIME_AGENT_DESCRIPTION: 2000,
   MAX_RUNTIME_AGENT_MODEL_LENGTH: 200,
+  MAX_RUNTIME_AGENT_PERMISSION_TOOLS: 64,
+  MAX_RUNTIME_AGENT_PERMISSION_PATTERNS: 128,
+  MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH: 256,
+  MAX_RUNTIME_AGENT_PERMISSION_RULE_BYTES: 16 * 1024,
+  MAX_RUNTIME_AGENT_PERMISSION_BYTES: 64 * 1024,
+  MAX_RUNTIME_AGENT_OPTIONS_TOP_LEVEL_KEYS: 64,
+  MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES: 2048,
+  MAX_RUNTIME_AGENT_OPTIONS_KEY_LENGTH: 256,
+  MAX_RUNTIME_AGENT_OPTIONS_NESTING_DEPTH: 32,
+  MAX_RUNTIME_AGENT_OPTIONS_BYTES: 64 * 1024,
   MAX_RUNTIME_KILO_COMMANDS: 50,
   MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH: 100,
   MAX_RUNTIME_KILO_COMMAND_TEMPLATE: 100_000,
@@ -256,11 +266,219 @@ export const PersistedRuntimeSkillsSchema = z.preprocess(
 export type RuntimeSkillInput = z.infer<typeof RuntimeSkillSchema>;
 
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
-// Flat permissive shape — the runtime tolerates any shape the CLI accepts
-// (bare action string, per-tool map with per-pattern maps, null sentinels).
-// Schema-level typing kept loose so the zod inference used by MetadataSchema
-// stays tractable; tighter validation lives at the web-app boundary.
-const PermissionConfigSchema = z.union([PermissionActionSchema, z.record(z.string(), z.unknown())]);
+
+const JSON_BYTE_ENCODER = new TextEncoder();
+
+function serializedJsonByteLength(value: unknown): number {
+  return JSON_BYTE_ENCODER.encode(JSON.stringify(value) ?? '').length;
+}
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype = Reflect.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isPermissionActionOrNull(value: unknown): boolean {
+  return value === null || value === 'allow' || value === 'ask' || value === 'deny';
+}
+
+function permissionRuleIssue(value: unknown): string | null {
+  if (isPermissionActionOrNull(value)) return null;
+  if (!isPlainJsonObject(value)) {
+    return 'Permission rules must be an action or a pattern map';
+  }
+  const keys = Object.keys(value);
+  if (keys.length > RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_PATTERNS) {
+    return `Permission rules may contain at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_PATTERNS} patterns`;
+  }
+  for (const key of keys) {
+    if (key.length > RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH) {
+      return `Permission keys may be at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH} characters`;
+    }
+    if (!isPermissionActionOrNull(value[key])) {
+      return 'Permission rules must map patterns to an action';
+    }
+  }
+  if (
+    serializedJsonByteLength(value) > RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_RULE_BYTES
+  ) {
+    return `Permission rules must serialize to at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_RULE_BYTES} bytes`;
+  }
+  return null;
+}
+
+function permissionConfigIssue(value: Record<string, unknown>): string | null {
+  const keys = Object.keys(value);
+  if (keys.length > RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_TOOLS) {
+    return `Permission config may contain at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_TOOLS} tools`;
+  }
+  for (const key of keys) {
+    if (key.length > RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH) {
+      return `Permission keys may be at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH} characters`;
+    }
+    const issue = permissionRuleIssue(value[key]);
+    if (issue !== null) return issue;
+  }
+  if (serializedJsonByteLength(value) > RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_BYTES) {
+    return `Permission config must serialize to at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_PERMISSION_BYTES} bytes`;
+  }
+  return null;
+}
+
+const PermissionConfigSchema = z
+  .union([PermissionActionSchema, z.record(z.string(), z.unknown())])
+  .superRefine((value, ctx) => {
+    if (typeof value === 'string') return;
+    if (!isPlainJsonObject(value)) {
+      ctx.addIssue({ code: 'custom', message: 'Permission config must be a JSON object' });
+      return;
+    }
+    const issue = permissionConfigIssue(value);
+    if (issue !== null) ctx.addIssue({ code: 'custom', message: issue });
+  });
+
+type AgentOptionsStackEntry =
+  | { kind: 'value'; value: unknown; depth: number }
+  | { kind: 'leave'; value: object };
+
+/**
+ * Validate an agent `options` bag iteratively. Rejects non-JSON values,
+ * active reference cycles, excessive nesting, key/node counts, key lengths,
+ * and serialized byte size. Budgets are checked before children are queued
+ * and bytes are accumulated during traversal, so oversized values do not
+ * allocate a stack entry per item or trigger a full serialization.
+ */
+function agentOptionsIssue(root: Record<string, unknown>): string | null {
+  if (!isPlainJsonObject(root)) return 'Agent options must be a JSON object';
+  const topLevelKeys = Object.keys(root);
+  if (topLevelKeys.length > RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOP_LEVEL_KEYS) {
+    return `Agent options may contain at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOP_LEVEL_KEYS} top-level keys`;
+  }
+
+  const active = new Set<object>();
+  let nodes = 0;
+  let queued = 1;
+  let bytes = 0;
+  const stack: AgentOptionsStackEntry[] = [{ kind: 'value', value: root, depth: 0 }];
+  const maxBytes = RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_BYTES;
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (entry === undefined) continue;
+    if (entry.kind === 'leave') {
+      active.delete(entry.value);
+      continue;
+    }
+    queued -= 1;
+    nodes += 1;
+    if (nodes > RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES) {
+      return `Agent options may contain at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES} values`;
+    }
+
+    const { value, depth } = entry;
+    if (value === null) {
+      bytes += 4;
+    } else if (typeof value === 'string') {
+      if (value.length + 2 > maxBytes - bytes) {
+        return `Agent options must serialize to at most ${maxBytes} bytes`;
+      }
+      bytes += serializedJsonByteLength(value);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) {
+        return 'Agent options must contain only JSON-compatible values';
+      }
+      bytes += String(value).length;
+    } else if (typeof value === 'boolean') {
+      bytes += value ? 4 : 5;
+    } else if (typeof value === 'object') {
+      if (active.has(value)) return 'Agent options must not contain cycles';
+      active.add(value);
+      stack.push({ kind: 'leave', value });
+      if (depth >= RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_NESTING_DEPTH) {
+        return `Agent options may not nest deeper than ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_NESTING_DEPTH} levels`;
+      }
+
+      if (Array.isArray(value)) {
+        if (
+          nodes + queued + value.length >
+          RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES
+        ) {
+          return `Agent options may contain at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, value.length - 1);
+        if (bytes + value.length > maxBytes) {
+          return `Agent options must serialize to at most ${maxBytes} bytes`;
+        }
+        const items: readonly unknown[] = value;
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          stack.push({ kind: 'value', value: items[index], depth: depth + 1 });
+        }
+        queued += value.length;
+      } else if (isPlainJsonObject(value)) {
+        const keys = Object.keys(value);
+        if (
+          nodes + queued + keys.length >
+          RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES
+        ) {
+          return `Agent options may contain at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, keys.length - 1);
+        if (bytes > maxBytes) {
+          return `Agent options must serialize to at most ${maxBytes} bytes`;
+        }
+        for (const key of keys.reverse()) {
+          if (key.length > RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_KEY_LENGTH) {
+            return `Agent option keys may be at most ${RuntimeProfileLimits.MAX_RUNTIME_AGENT_OPTIONS_KEY_LENGTH} characters`;
+          }
+          bytes += serializedJsonByteLength(key) + 1;
+          if (bytes > maxBytes) {
+            return `Agent options must serialize to at most ${maxBytes} bytes`;
+          }
+          stack.push({
+            kind: 'value',
+            value: value[key],
+            depth: depth + 1,
+          });
+        }
+        queued += keys.length;
+      } else {
+        return 'Agent options must contain only JSON-compatible values';
+      }
+    } else {
+      return 'Agent options must contain only JSON-compatible values';
+    }
+
+    if (bytes > maxBytes) {
+      return `Agent options must serialize to at most ${maxBytes} bytes`;
+    }
+  }
+
+  return null;
+}
+
+const RuntimeAgentOptionsSchema = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
+  const issue = agentOptionsIssue(value);
+  if (issue !== null) ctx.addIssue({ code: 'custom', message: issue });
+});
+
+const RUNTIME_AGENT_CONFIG_FIELDS = {
+  prompt: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_PROMPT).optional(),
+  description: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_DESCRIPTION).optional(),
+  mode: z.enum(['subagent', 'primary', 'all']).optional(),
+  model: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_MODEL_LENGTH).nullable().optional(),
+  variant: z.string().max(50).optional(),
+  temperature: z.number().optional(),
+  top_p: z.number().optional(),
+  steps: z.number().int().positive().optional(),
+  hidden: z.boolean().optional(),
+  disable: z.boolean().optional(),
+  color: z.string().max(50).optional(),
+} satisfies z.ZodRawShape;
+
+function variantRequiresModel(config: { variant?: string; model?: string | null }): boolean {
+  return !config.variant || (typeof config.model === 'string' && config.model.length > 0);
+}
 
 /**
  * Runtime agent schema. Each entry is materialized into
@@ -286,27 +504,13 @@ export const RuntimeAgentSchema = z.object({
   name: z.string().min(1).max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_NAME_LENGTH),
   config: z
     .object({
-      prompt: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_PROMPT).optional(),
-      description: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_DESCRIPTION).optional(),
-      mode: z.enum(['subagent', 'primary', 'all']).optional(),
-      model: z
-        .string()
-        .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_MODEL_LENGTH)
-        .nullable()
-        .optional(),
-      variant: z.string().max(50).optional(),
-      temperature: z.number().optional(),
-      top_p: z.number().optional(),
-      steps: z.number().int().positive().optional(),
-      hidden: z.boolean().optional(),
-      disable: z.boolean().optional(),
-      color: z.string().max(50).optional(),
+      ...RUNTIME_AGENT_CONFIG_FIELDS,
       permission: PermissionConfigSchema.optional(),
-      options: z.record(z.string(), z.unknown()).optional(),
+      options: RuntimeAgentOptionsSchema.optional(),
     })
     // Variant keys are model-specific, so a `variant` without a `model`
     // has no anchor — mirror the web-side AgentConfigSchema invariant.
-    .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
+    .refine(variantRequiresModel, {
       message: 'variant requires a model — variants are model-specific',
       path: ['variant'],
     }),
@@ -319,15 +523,49 @@ export const RuntimeAgentsSchema = z
     `Maximum ${RuntimeProfileLimits.MAX_RUNTIME_AGENTS} runtime agents allowed`
   );
 
+const StoredPermissionConfigSchema = z.union([
+  PermissionActionSchema,
+  z.record(z.string(), z.unknown()),
+]);
+
+const StoredRuntimeAgentSchema = z.object({
+  slug: z
+    .string()
+    .min(1)
+    .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_SLUG_LENGTH)
+    .regex(/^[a-z][a-z0-9-]*$/, 'Agent slug must start with a letter')
+    .refine(slug => !isReservedRuntimeAgentSlug(slug), {
+      message: 'Slug conflicts with a built-in agent; choose a different slug',
+    }),
+  name: z.string().min(1).max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_NAME_LENGTH),
+  config: z
+    .object({
+      ...RUNTIME_AGENT_CONFIG_FIELDS,
+      permission: StoredPermissionConfigSchema.optional(),
+      options: z.record(z.string(), z.unknown()).optional(),
+    })
+    .refine(variantRequiresModel, {
+      message: 'variant requires a model — variants are model-specific',
+      path: ['variant'],
+    }),
+});
+
 /**
  * Runtime agents read back from storage. A bundle written under an earlier
  * slug rule keeps loading: entries whose slug the CLI owns are dropped, so a
  * stored session or registration parses with the rest of its configuration.
+ * Entries written before the permission and options bounds keep loading too.
  * Anything a caller supplies is validated with `RuntimeAgentsSchema` instead.
  */
 export const PersistedRuntimeAgentsSchema = z.preprocess(
   projectStoredRuntimeAgents,
-  RuntimeAgentsSchema.optional()
+  z
+    .array(StoredRuntimeAgentSchema)
+    .max(
+      RuntimeProfileLimits.MAX_RUNTIME_AGENTS,
+      `Maximum ${RuntimeProfileLimits.MAX_RUNTIME_AGENTS} runtime agents allowed`
+    )
+    .optional()
 );
 
 export type RuntimeAgentInput = z.infer<typeof RuntimeAgentSchema>;

@@ -106,9 +106,15 @@ function isWildcardAll(tokens: readonly GlobToken[]): boolean {
   return tokens.length === 1 && tokens[0]?.kind === 'run';
 }
 
+const MAX_GLOB_OVERLAP_TOKENS = 256;
+const MAX_GLOB_OVERLAP_WORK = 10_000;
+
 function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
   const leftLength = left.length;
   const rightLength = right.length;
+  if (leftLength > MAX_GLOB_OVERLAP_TOKENS || rightLength > MAX_GLOB_OVERLAP_TOKENS) {
+    return true;
+  }
   if (leftLength === 0) return rightLength === 0 || isWildcardAll(right);
   if (rightLength === 0) return isWildcardAll(left);
   if (isWildcardAll(left) || isWildcardAll(right)) return true;
@@ -141,7 +147,10 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
     visited[state] = 1;
     stack.push(state);
   };
+  let work = 0;
   while (stack.length > 0) {
+    work += 1;
+    if (work > MAX_GLOB_OVERLAP_WORK) return true;
     const state = stack.pop() as number;
     const i = Math.floor(state / width);
     const j = state - i * width;

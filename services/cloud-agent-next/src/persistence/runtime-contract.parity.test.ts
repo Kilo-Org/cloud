@@ -6,6 +6,7 @@ import {
   RuntimeKiloCommandsSchema,
   RuntimeInstructionSchema,
   RuntimeInstructionsSchema,
+  RuntimeProfileLimits,
   RuntimeSkillSchema,
   RuntimeSkillsSchema,
 } from './schemas.js';
@@ -19,6 +20,7 @@ import {
   parseLocalConfigArchive,
   instructionImportSchema,
   MAX_IMPORT_INSTRUCTIONS,
+  RUNTIME_LIMITS,
 } from '@kilocode/cloud-agent-profile/import';
 import { buildRepresentativeImportArchive } from '@kilocode/cloud-agent-profile/import/testing';
 
@@ -63,8 +65,81 @@ function fileMap(count: number, content = 'x'): Record<string, string> {
   );
 }
 
+function permissionTools(count: number, value: unknown = 'allow'): Record<string, unknown> {
+  return Object.fromEntries(Array.from({ length: count }, (_, index) => [`tool_${index}`, value]));
+}
+
+function permissionRules(count: number): Record<string, unknown> {
+  return Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`path/${index}`, 'allow'])
+  );
+}
+
+function deepOptions(): Record<string, unknown> {
+  let deep: unknown = 'leaf';
+  for (
+    let index = 0;
+    index < RUNTIME_LIMITS.MAX_RUNTIME_AGENT_OPTIONS_NESTING_DEPTH + 2;
+    index += 1
+  ) {
+    deep = { nested: deep };
+  }
+  return { deep };
+}
+
 describe('runtime contract mirror parity', () => {
+  it('matches permission and options limits between the mirror and runtime schemas', () => {
+    const keys = [
+      'MAX_RUNTIME_AGENT_PERMISSION_TOOLS',
+      'MAX_RUNTIME_AGENT_PERMISSION_PATTERNS',
+      'MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH',
+      'MAX_RUNTIME_AGENT_PERMISSION_RULE_BYTES',
+      'MAX_RUNTIME_AGENT_PERMISSION_BYTES',
+      'MAX_RUNTIME_AGENT_OPTIONS_TOP_LEVEL_KEYS',
+      'MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES',
+      'MAX_RUNTIME_AGENT_OPTIONS_KEY_LENGTH',
+      'MAX_RUNTIME_AGENT_OPTIONS_NESTING_DEPTH',
+      'MAX_RUNTIME_AGENT_OPTIONS_BYTES',
+    ] as const;
+    for (const key of keys) {
+      expect(RUNTIME_LIMITS[key], key).toBe(RuntimeProfileLimits[key]);
+    }
+  });
+
   it('matches RuntimeAgentSchema across boundary probes', () => {
+    const longPermissionKey = 'k'.repeat(
+      RUNTIME_LIMITS.MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH + 1
+    );
+    const longOptionKey = 'k'.repeat(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_OPTIONS_KEY_LENGTH + 1);
+    const maxPermissionTools = RUNTIME_LIMITS.MAX_RUNTIME_AGENT_PERMISSION_TOOLS;
+    const maxPermissionPatterns = RUNTIME_LIMITS.MAX_RUNTIME_AGENT_PERMISSION_PATTERNS;
+    const toolsAtLimit = permissionTools(maxPermissionTools);
+    const toolsOverLimit = permissionTools(maxPermissionTools + 1);
+    const patternsAtLimit = { read: permissionRules(maxPermissionPatterns) };
+    const patternsOverLimit = { read: permissionRules(maxPermissionPatterns + 1) };
+    const largeRule = Object.fromEntries(
+      Array.from({ length: 70 }, (_, index) => [`${'x'.repeat(250)}${index}`, 'allow'])
+    );
+    const mediumRule = Object.fromEntries(
+      Array.from({ length: 40 }, (_, index) => [`path/${'x'.repeat(240)}/${index}`, 'allow'])
+    );
+    const oversizedPermission = Object.fromEntries(
+      Array.from({ length: 7 }, (_, index) => [`tool_${index}`, mediumRule])
+    );
+    const maxTopKeys = RUNTIME_LIMITS.MAX_RUNTIME_AGENT_OPTIONS_TOP_LEVEL_KEYS;
+    const maxNodes = RUNTIME_LIMITS.MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES;
+    const wideOptions = Object.fromEntries(
+      Array.from({ length: maxTopKeys + 1 }, (_, index) => [`key_${index}`, index])
+    );
+    const manyOptionNodes = Object.fromEntries(
+      Array.from({ length: maxTopKeys }, (_, index) => [
+        `key_${index}`,
+        Array.from({ length: maxNodes / 16 }, () => 1),
+      ])
+    );
+    const oversizedOptions = Object.fromEntries(
+      Array.from({ length: 8 }, (_, index) => [`key_${index}`, 'x'.repeat(10_000)])
+    );
     const probes: unknown[] = [
       agent(),
       agent({ slug: 'code' }),
@@ -103,9 +178,30 @@ describe('runtime contract mirror parity', () => {
       agent({ config: { hidden: true, disable: false } }),
       agent({ config: { color: '#aabbcc' } }),
       agent({ config: { permission: 'allow' } }),
+      agent({ config: { permission: 'ask' } }),
+      agent({ config: { permission: toolsAtLimit } }),
+      agent({ config: { permission: toolsOverLimit } }),
       agent({ config: { permission: { edit: 'deny', bash: { 'git *': 'allow' } } } }),
       agent({ config: { permission: { edit: null } } }),
+      agent({ config: { permission: patternsAtLimit } }),
+      agent({ config: { permission: patternsOverLimit } }),
+      agent({ config: { permission: { [longPermissionKey]: 'allow' } } }),
+      agent({ config: { permission: { read: { [longPermissionKey]: 'allow' } } } }),
+      agent({ config: { permission: { read: largeRule } } }),
+      agent({ config: { permission: oversizedPermission } }),
+      agent({ config: { permission: { edit: 42 } } }),
+      agent({ config: { permission: { edit: ['allow'] } } }),
+      agent({ config: { permission: { edit: { nested: 'allow' } } } }),
+      agent({ config: { permission: { bash: { '*': 'maybe' } } } }),
       agent({ config: { options: { foo: 'bar' } } }),
+      agent({ config: { options: wideOptions } }),
+      agent({ config: { options: { [longOptionKey]: 'value' } } }),
+      agent({ config: { options: deepOptions() } }),
+      agent({ config: { options: manyOptionNodes } }),
+      agent({ config: { options: oversizedOptions } }),
+      agent({ config: { options: { bad: undefined } } }),
+      agent({ config: { options: { bad: Number.NaN } } }),
+      agent({ config: { options: [1, 2] } }),
       agent({ config: { extra: 'field' } }),
       agent({ config: { timeout: undefined } }),
       { ...agent(), extra: 'field' },

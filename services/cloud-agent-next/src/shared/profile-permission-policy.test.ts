@@ -1800,6 +1800,32 @@ describe('glob coverage edge cases', () => {
       bash: { '*': 'allow', 'git *': 'deny', 'git status *': 'allow', '* --verbose': 'ask' },
     });
   });
+
+  it('bounds glob overlap token length conservatively while preserving deny rules', () => {
+    const sessionDenyPattern = 'a'.repeat(300);
+    const agentAskPattern = 'b'.repeat(300);
+    expect(
+      narrowProfilePermission(
+        { bash: { [sessionDenyPattern]: 'deny' } },
+        { bash: { [agentAskPattern]: 'ask' } }
+      )
+    ).toEqual({ bash: { [agentAskPattern]: 'ask', [sessionDenyPattern]: 'deny' } });
+
+    expect(
+      narrowProfilePermission({ bash: { 'git push *': 'deny' } }, { bash: { 'git log *': 'ask' } })
+    ).toEqual({ bash: { 'git log *': 'ask' } });
+  });
+
+  it('bounds glob overlap search work conservatively while preserving deny rules', () => {
+    const sessionDenyPattern = `a${'?'.repeat(250)}c`;
+    const agentAskPattern = `a*${'b'.repeat(251)}c`;
+    expect(
+      narrowProfilePermission(
+        { bash: { [sessionDenyPattern]: 'deny' } },
+        { bash: { [agentAskPattern]: 'ask' } }
+      )
+    ).toEqual({ bash: { [agentAskPattern]: 'ask', [sessionDenyPattern]: 'deny' } });
+  });
 });
 
 describe('built-in agent overrides', () => {

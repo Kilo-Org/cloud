@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { checkSelfServeDiff, collectDeclaredNames } from './check-self-serve-diff.mjs';
@@ -140,6 +140,14 @@ test('exact refusal text for a typo top-level key', () => {
     'd1_databases entry "my-db" must have exactly the fields jurisdiction, primary_location_hint: add missing and remove extra fields.'
   );
   assert.equal(check({}, []).error, 'Head file must be a JSON object: replace it with an object.');
+  assert.equal(
+    check({}, { d1_databases: [] }).error,
+    'd1_databases must be an object keyed by name: replace the array with an object.'
+  );
+  assert.equal(
+    check({}, { kv_namespaces: {} }).error,
+    'kv_namespaces must be an array of names: replace the object with an array.'
+  );
 });
 
 test('rejects names already declared in infra/*.tf', () => {
@@ -167,7 +175,7 @@ test('rejects names already declared in infra/*.tf', () => {
   }
 });
 
-test('CLI lists additions, rejects removals, and treats a missing base as empty', () => {
+test('CLI lists additions and rejects removals', () => {
   const root = mkdtempSync(join(tmpdir(), 'self-serve-cli-'));
   const script = fileURLToPath(new URL('./check-self-serve-diff.mjs', import.meta.url));
   try {
@@ -206,6 +214,43 @@ test('CLI lists additions, rejects removals, and treats a missing base as empty'
     assert.match(malformed.stderr, /Failed to read or parse/);
 
     assert.equal(spawnSync(process.execPath, [script, basePath]).status, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('tofu test reads resources.auto.tfvars.json via -var-file', t => {
+  if (spawnSync('tofu', ['version']).error) {
+    t.skip('tofu not installed');
+    return;
+  }
+  const workflow = readFileSync(
+    new URL('../../.github/workflows/infra-plan.yml', import.meta.url),
+    'utf8'
+  );
+  assert.match(workflow, /tofu test -verbose -no-color -var-file=resources\.auto\.tfvars\.json/);
+  const root = mkdtempSync(join(tmpdir(), 'self-serve-tfvars-'));
+  try {
+    const dest = join(root, 'self-serve');
+    cpSync(fileURLToPath(new URL('../self-serve/', import.meta.url)), dest, {
+      recursive: true,
+      filter: src => !src.split(sep).includes('.terraform'),
+    });
+    writeFileSync(
+      join(dest, 'resources.auto.tfvars.json'),
+      '{"queues":{"my_jobs":{"jurisdiction":null,"message_retention_seconds":345600}}}'
+    );
+    const init = spawnSync('tofu', ['init', '-backend=false', '-input=false', '-lockfile=readonly'], {
+      cwd: dest,
+      encoding: 'utf8',
+    });
+    assert.equal(init.status, 0, `${init.stdout}${init.stderr}`);
+    const run = spawnSync('tofu', ['test', '-no-color', '-var-file=resources.auto.tfvars.json'], {
+      cwd: dest,
+      encoding: 'utf8',
+    });
+    assert.notEqual(run.status, 0);
+    assert.match(`${run.stdout}${run.stderr}`, /Offending queues keys: my_jobs/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

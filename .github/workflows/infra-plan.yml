@@ -66,9 +66,12 @@ jobs:
 
       - name: Check self-serve resource diff
         if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          git rev-parse --verify "HEAD^1^{commit}" >/dev/null
+          git rev-parse -q --verify "HEAD^2^{commit}" >/dev/null
+          test "$(git rev-parse "HEAD^1^{commit}")" = "$BASE_SHA"
           base_file="$RUNNER_TEMP/self-serve-base.tfvars.json"
           if git cat-file -e "HEAD^1:infra/self-serve/resources.auto.tfvars.json" 2>/dev/null; then
             git show "HEAD^1:infra/self-serve/resources.auto.tfvars.json" > "$base_file"
@@ -77,9 +80,7 @@ jobs:
           fi
           {
             echo '### Self-serve resources diff'
-            echo '```text'
             node infra/scripts/check-self-serve-diff.mjs "$base_file" infra/self-serve/resources.auto.tfvars.json
-            echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run credential-free self-serve plan test (mocked Cloudflare provider)
@@ -89,7 +90,5 @@ jobs:
           set -euo pipefail
           {
             echo '### Self-serve mocked plan (tofu test)'
-            echo '```text'
-            tofu test -verbose -no-color
-            echo '```'
+            tofu test -verbose -no-color -var-file=resources.auto.tfvars.json
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

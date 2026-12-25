@@ -58,6 +58,18 @@ export function checkSelfServeDiff({ base, head, declaredNames = new Set(), fiel
       );
   }
   for (const collection of collections) {
+    const shape = head[collection];
+    const wrongKind = Array.isArray(shape) ? 'array' : shape === null ? 'null' : typeof shape;
+    const wrongShape =
+      shape !== undefined &&
+      (collection === 'kv_namespaces'
+        ? !Array.isArray(shape)
+        : !shape || typeof shape !== 'object' || Array.isArray(shape));
+    if (wrongShape) {
+      errors.push(
+        `${collection} must be ${collection === 'kv_namespaces' ? 'an array of names' : 'an object keyed by name'}: replace the ${wrongKind} with ${collection === 'kv_namespaces' ? 'an array' : 'an object'}.`
+      );
+    }
     const baseMap = entryMap(base, collection, errors, null);
     const headMap = entryMap(head, collection, errors, fields?.[collection]);
     for (const name of new Set([...baseMap.keys(), ...headMap.keys()])) {

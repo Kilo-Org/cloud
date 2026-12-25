@@ -70,7 +70,7 @@ Engineer steps:
 1. Open a PR that edits `infra/self-serve/resources.auto.tfvars.json` only. Additions only: CI rejects a removed or changed entry, an unknown top-level key, a wrong or missing field, a duplicate KV name, and a name already used by any existing resource in `infra/*.tf` (names must be unique across all resource types).
 2. The `infra-plan.yml` validate job runs on pull requests, including forks, with no secrets or OIDC. Its self-serve steps compare the base and head file, list additions, run `tofu test` against a mocked Cloudflare provider, and write both results to the job summary.
 3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval. Once creation is enabled, a second approval from the `infra-create` environment reviewers is required before creation.
-4. After merge, the main run plans and pauses for the `infra-create` approval, then creates the resources and prints the new D1 database and KV namespace IDs. Do not merge a second PR that binds the resource before this step succeeds.
+4. Once creation is switched on (it is not switched on yet), after merge the main run plans and pauses for the `infra-create` approval, then creates the resources and prints the new D1 database and KV namespace IDs. Do not merge a second PR that binds the resource before this step succeeds.
 5. Add the binding to the worker's `wrangler.jsonc`: D1 `d1_databases[].database_id` (from step 4), KV `kv_namespaces[].id` (from step 4), R2 `r2_buckets[].bucket_name`, or Queue `queues.producers[].queue` / `queues.consumers[].queue`. D1 and KV require explicit IDs.
 
 Write path still needed (awaits approval):

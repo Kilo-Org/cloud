@@ -1,8 +1,11 @@
 import type { SecurityFinding } from '@kilocode/db/schema';
 import {
   SECURITY_DISMISSAL_REASONS,
+  truncateDismissComment,
   type SecurityDismissalReason,
 } from '@kilocode/app-shared/security-agent';
+
+export { MAX_DISMISS_COMMENT_LENGTH } from '@kilocode/app-shared/security-agent';
 
 const DISMISS_REASON_COPY = {
   fix_started: {
@@ -39,17 +42,10 @@ type DismissFindingFormDefaults = {
   comment: string;
 };
 
-export const MAX_DISMISS_COMMENT_LENGTH = 280;
-
 const EMPTY_DISMISS_FORM: DismissFindingFormDefaults = {
   reason: 'not_used',
   comment: '',
 };
-
-function truncateDismissComment(comment: string): string {
-  if (comment.length <= MAX_DISMISS_COMMENT_LENGTH) return comment;
-  return `${comment.slice(0, MAX_DISMISS_COMMENT_LENGTH - 1)}…`;
-}
 
 export function getDismissFindingFormDefaults(
   analysis: SecurityFinding['analysis'] | undefined

@@ -20,7 +20,27 @@ import {
   toSecurityFindingParams,
   toSecurityFindingQuery,
 } from './filters';
-import { SECURITY_DISMISSAL_REASONS } from './presentation';
+import {
+  MAX_DISMISS_COMMENT_LENGTH,
+  SECURITY_DISMISSAL_REASONS,
+  truncateDismissComment,
+} from './presentation';
+
+describe('dismissal comment contract', () => {
+  it('matches the GitHub dismissed_comment limit of 280 characters', () => {
+    expect(MAX_DISMISS_COMMENT_LENGTH).toBe(280);
+  });
+
+  it('leaves comments within the limit unchanged', () => {
+    const comment = 'x'.repeat(280);
+    expect(truncateDismissComment(comment)).toBe(comment);
+    expect(truncateDismissComment('')).toBe('');
+  });
+
+  it('truncates longer comments to 279 characters plus an ellipsis', () => {
+    expect(truncateDismissComment('x'.repeat(281))).toBe(`${'x'.repeat(279)}…`);
+  });
+});
 
 const STATUS_IMPLYING_OUTCOMES_IN_TEST = [
   'exploitable',

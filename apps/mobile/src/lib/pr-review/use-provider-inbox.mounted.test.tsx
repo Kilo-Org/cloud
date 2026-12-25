@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the authorization, revocation, and fetch-state harnesses share one tRPC mock setup */
 import { parseTimestampSpy } from './use-provider-inbox.test-helpers';
 import { act, createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -112,12 +113,16 @@ function hosts(mounted: Awaited<ReturnType<typeof renderWithProviders>>, type: s
 }
 
 describe('GitHub inbox authorization', () => {
-  it('keeps an empty inbox loading while authorization is pending', async () => {
+  it('starts the first page in parallel while authorization is pending', async () => {
     mocks.gitlabConnected = false;
     mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
     const mounted = await mountInbox();
     expect(mounted.inbox().isPending).toBe(true);
-    expect(mocks.githubPage).not.toHaveBeenCalled();
+    await waitFor(() => mocks.githubPage.mock.calls.length === 1);
+    // The speculative page result stays hidden until authorization confirms.
+    expect(mounted.inbox().items).toEqual([]);
+    expect(mounted.inbox().firstPageErrorState).toBeNull();
+    expect(mounted.inbox().laterPageError).toBe(false);
   });
 
   it.each([true, false])(
@@ -130,7 +135,6 @@ describe('GitHub inbox authorization', () => {
         () => mounted.inbox().laterPageError || mounted.inbox().firstPageErrorState !== null
       );
       expect(mounted.inbox().isPending).toBe(false);
-      expect(mocks.githubPage).not.toHaveBeenCalled();
       mocks.authorization.mockResolvedValue({ connected: true });
       act(() => {
         if (gitlabConnected) {
@@ -139,12 +143,12 @@ describe('GitHub inbox authorization', () => {
           mounted.inbox().refetch();
         }
       });
-      await waitFor(() => mocks.githubPage.mock.calls.length === 1);
+      await waitFor(() => mounted.inbox().items.some(row => row.title === 'GitHub PR'));
     }
   );
 
   it.each([undefined, { connected: false }, { connected: false, revoked: true }])(
-    'does not query or retry GitHub without user authorization (%j)',
+    'does not expose or retry GitHub without user authorization (%j)',
     async authorization => {
       if (authorization === undefined) {
         mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
@@ -154,6 +158,10 @@ describe('GitHub inbox authorization', () => {
       const mounted = await mountInbox();
       await waitFor(() => mounted.inbox().items.length > 0);
       expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR']);
+      // A pending cold open may have started the speculative first page, but
+      // once status settles (or while still pending) actions must not retry it.
+      expect(mocks.githubPage.mock.calls.length).toBeLessThanOrEqual(1);
+      mocks.githubPage.mockClear();
       act(() => {
         mounted.inbox().refetch();
         mounted.inbox().fetchNextPage();
@@ -170,7 +178,10 @@ describe('GitHub inbox authorization', () => {
     const authorization = Promise.withResolvers<{ connected: boolean }>();
     mocks.authorization.mockReturnValue(authorization.promise);
     const mounted = await mountInbox();
-    expect(mocks.githubPage).not.toHaveBeenCalled();
+    await waitFor(
+      () => mocks.githubPage.mock.calls.length === 1 && mounted.inbox().items.length === 1
+    );
+    expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR']);
     act(() => {
       authorization.resolve({ connected: true });
     });
@@ -220,6 +231,12 @@ describe('GitHub inbox authorization', () => {
     expect(mounted.inbox().items).toEqual([]);
     expect(mounted.inbox().isPending).toBe(false);
     expect(mounted.inbox().firstPageErrorState).toBeNull();
+    mocks.githubPage.mockClear();
+    act(() => {
+      mounted.inbox().refetch();
+      mounted.inbox().fetchNextPage();
+      mounted.inbox().retryFailedPages();
+    });
     expect(mocks.githubPage).not.toHaveBeenCalled();
   });
 
@@ -244,6 +261,7 @@ describe('revoked GitHub inbox recovery', () => {
     onTestFinished(mounted.unmount);
     const buttons = () => hosts(mounted, 'Button');
     await waitFor(() => buttons().length === 1);
+    mocks.githubPage.mockClear();
     mocks.providerPage.mockRejectedValue(new Error('GitLab unavailable'));
     await act(async () => {
       await mounted.queryClient.refetchQueries({ queryKey: ['provider-inbox'] });
@@ -278,7 +296,7 @@ describe('revoked GitHub inbox recovery', () => {
       const check = mounted.renderer.root.findByProps({ accessibilityLabel: 'Check connection' });
       expect(hosts(mounted, 'EmptyState')).toHaveLength(0);
       expect(hosts(mounted, 'Row')).toHaveLength(gitlabRowCount);
-      expect(mocks.githubPage).not.toHaveBeenCalled();
+      mocks.githubPage.mockClear();
       mocks.providerPage.mockClear();
       act(() => {
         (check.props.onPress as () => void)();
@@ -309,10 +327,31 @@ it('reuses the merged items array across a re-render with unchanged query data',
   act(() => {
     mounted.bump();
   });
-  // eslint-disable-next-line no-console -- the PR proof quotes this measured parse count
-  console.log(
-    `[inbox] parses load=${parsesBefore} rerender=${parseTimestampSpy.mock.calls.length}`
-  );
   expect(mounted.inbox().items).toBe(itemsBefore);
   expect(parseTimestampSpy.mock.calls.length).toBe(parsesBefore);
+});
+
+it('reuses merged items across fetch-state changes without re-sorting or parsing', async () => {
+  mocks.authorization.mockResolvedValue({ connected: true });
+  const nextPage = Promise.withResolvers<{ items: unknown[]; nextCursor: null }>();
+  let page = 0;
+  mocks.providerPage.mockImplementation(() => {
+    page += 1;
+    if (page === 1) {
+      return Promise.resolve({ items: [gitlabItem], nextCursor: 'page-2' });
+    }
+    return nextPage.promise;
+  });
+  const mounted = await mountInbox();
+  await waitFor(() => mounted.inbox().items.length === 2);
+  const itemsBefore = mounted.inbox().items;
+  const parsesBefore = parseTimestampSpy.mock.calls.length;
+  act(() => {
+    mounted.inbox().fetchNextPage();
+  });
+  await waitFor(() => mounted.inbox().isFetchingNextPage);
+  expect(mounted.inbox().items).toBe(itemsBefore);
+  expect(parseTimestampSpy.mock.calls.length).toBe(parsesBefore);
+  nextPage.resolve({ items: [gitlabItem], nextCursor: null });
+  await waitFor(() => !mounted.inbox().isFetchingNextPage);
 });

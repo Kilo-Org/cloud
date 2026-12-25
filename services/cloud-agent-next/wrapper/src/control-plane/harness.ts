@@ -2,6 +2,7 @@ import type {
   ControlPlaneAnswerReply,
   ControlPlaneSessionCredentialsPayload,
 } from '../../../src/shared/control-plane-protocol.js';
+import type { TerminalPty, TerminalSize } from '../../../src/shared/sandbox-control-protocol.js';
 import type { BoundedSlashCommandCatalog } from '../../../src/shared/slash-commands.js';
 import type { WorktreeKiloCleanupClient } from '../control/delete-worktree.js';
 import type { CondenseResult } from '../condense-on-complete.js';
@@ -45,15 +46,7 @@ export type ModelCatalogCheck =
   | { state: 'ready' }
   | { state: 'transient_failure'; kind: ModelCatalogFailureKind; status?: number }
   | { state: 'unavailable' };
-export type HarnessTerminal = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
+export type HarnessTerminal = TerminalPty;
 export type HarnessTerminalConnection = {
   socket: WebSocket;
   /** Sent to the browser before any socket message, to restore the screen. */
@@ -69,11 +62,7 @@ export type HarnessTerminals = {
     title: string;
     env: Record<string, string>;
   }): Promise<HarnessTerminal>;
-  resizePty(
-    id: string,
-    size: { cols: number; rows: number },
-    directory?: string
-  ): Promise<HarnessTerminal>;
+  resizePty(id: string, size: TerminalSize, directory?: string): Promise<HarnessTerminal>;
   deletePty(id: string, directory?: string): Promise<boolean>;
   /** `attachmentId` is unique to one browser connection. */
   connectPty(

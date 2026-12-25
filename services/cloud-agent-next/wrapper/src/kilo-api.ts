@@ -7,6 +7,7 @@
  */
 
 import type { KiloClient as SDKClient } from '@kilocode/sdk';
+import type { TerminalPty, TerminalSize } from '../../src/shared/sandbox-control-protocol.js';
 import {
   createKiloClient as createV2Client,
   type PermissionRequest,
@@ -695,20 +696,9 @@ export type NetworkWait = {
   restored: boolean;
 };
 
-export type WrapperPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
+export type WrapperPty = TerminalPty;
 
-export type WrapperPtySize = {
-  cols: number;
-  rows: number;
-};
+export type WrapperPtySize = TerminalSize;
 
 /**
  * Whether two directory strings name the same place. The native server stores

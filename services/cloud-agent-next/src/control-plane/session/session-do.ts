@@ -188,7 +188,7 @@ import {
   BOT_LAUNCH_CONSUMED_KEY,
   createBotSessionRuntime,
 } from '../../session/bot-session-runtime.js';
-import type { WrapperPty } from '../../terminal/types.js';
+import type { TerminalPty } from '../../shared/sandbox-control-protocol.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
   CurrentSessionMetadataSchema,
@@ -7622,7 +7622,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     operationId: string;
     cols?: number;
     rows?: number;
-  }): Promise<OperationResult<{ pty: WrapperPty }>> {
+  }): Promise<OperationResult<{ pty: TerminalPty }>> {
     await this.initialized;
     return this.terminals.create(input);
   }
@@ -7631,7 +7631,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     ptyId: string;
     cols: number;
     rows: number;
-  }): Promise<OperationResult<{ pty: WrapperPty }>> {
+  }): Promise<OperationResult<{ pty: TerminalPty }>> {
     await this.initialized;
     return this.terminals.resize(input);
   }

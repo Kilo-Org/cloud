@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import {
   getCachedCreditCategoryStats,
   invalidateCreditCategoryStatsCache,
   type CreditCategoryAggregateStats,
 } from './credit-category-stats';
 
+// Keep the global `jest`: the SWC transform only hoists `jest.mock` above static imports without
+// the `@jest/globals` binding.
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
 function stats(category: string, totalDollars: number): CreditCategoryAggregateStats {

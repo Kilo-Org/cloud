@@ -9,6 +9,20 @@ import { type GlanceableLiveActivityProps } from './view-props';
 
 export type Activity = LiveActivity<Partial<GlanceableLiveActivityProps>>;
 
+export type NativeActivitySnapshot = {
+  instance: Activity;
+  id: string;
+  state: ReturnType<Activity['getInfo']>['state'];
+};
+
+/** Materialize each discovered instance once so callers do not re-read getInfo. */
+export function snapshotInstances(instances: readonly Activity[]): NativeActivitySnapshot[] {
+  return instances.map(instance => {
+    const info = instance.getInfo();
+    return { instance, id: info.id, state: info.state };
+  });
+}
+
 type EndIntent = {
   /** Milliseconds ActivityKit retains the card, or null to dismiss it at once. */
   dismissMs: number | null;
@@ -108,10 +122,12 @@ export function endExtra(instance: Activity, id: string): void {
   void scheduleEnd(ending);
 }
 
-export function endOtherVisible(keptId: string, instances: readonly Activity[]): void {
-  for (const instance of instances) {
-    const id = instance.getInfo().id;
-    if (id !== keptId && instance.getInfo().state !== 'dismissed') {
+export function endOtherVisible(
+  keptId: string,
+  instances: readonly NativeActivitySnapshot[]
+): void {
+  for (const { instance, id, state } of instances) {
+    if (id !== keptId && state !== 'dismissed') {
       endExtra(instance, id);
     }
   }

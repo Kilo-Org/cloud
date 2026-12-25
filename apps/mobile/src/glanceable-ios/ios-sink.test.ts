@@ -140,6 +140,7 @@ const mockState = vi.hoisted(() => ({
   startError: null as { code: string; message: string } | null,
   instancesError: null as { code: string; message: string } | null,
   instances: [] as object[],
+  getInstancesCalls: 0,
   started: [] as { props: unknown; url?: string; ended: boolean; dismissAt: number | null }[],
   updated: [] as unknown[],
   snapshots: [] as unknown[],
@@ -195,6 +196,7 @@ vi.mock('expo-widgets', () => ({
       return instance;
     },
     getInstances: (includeEnded = false) => {
+      mockState.getInstancesCalls += 1;
       if (mockState.instancesError !== null) {
         const error = new Error(mockState.instancesError.message) as Error & { code: string };
         error.code = mockState.instancesError.code;
@@ -295,6 +297,7 @@ beforeEach(() => {
   mockState.startError = null;
   mockState.instancesError = null;
   mockState.instances = [];
+  mockState.getInstancesCalls = 0;
   mockState.started = [];
   mockState.updated = [];
   mockState.snapshots = [];
@@ -431,6 +434,38 @@ describe('iosSink start and update', () => {
     iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
     expect(mockState.started.length).toBe(1);
     expect(getActivityKitDenied()).toBe(false);
+  });
+
+  it('materializes each discovered instance once per refresh', async () => {
+    const card = (id: string) => {
+      const getInfo = vi.fn(() => ({ id, state: 'active' }));
+      const end = vi.fn().mockResolvedValue(undefined);
+      const update = vi.fn().mockResolvedValue(undefined);
+      return { getInfo, end, update, getPushToken: vi.fn().mockResolvedValue(null) };
+    };
+    const cards = [card('a'), card('b'), card('c')];
+    mockState.instances = cards;
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(mockState.getInstancesCalls).toBe(1);
+    for (const item of cards) {
+      expect(item.getInfo).toHaveBeenCalledTimes(1);
+    }
+    await vi.waitFor(() => {
+      expect(cards[0]?.end).toHaveBeenCalledTimes(1);
+      expect(cards[1]?.end).toHaveBeenCalledTimes(1);
+    });
+    expect(cards[2]?.end).not.toHaveBeenCalled();
+    expect(cards[2]?.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('enumerates native instances once before starting on publish', () => {
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 1), CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    // One read before the start plus startCard's post-start duplicate check.
+    expect(mockState.getInstancesCalls).toBe(2);
   });
 
   it('adopts the newest existing instance instead of starting a second activity', () => {
@@ -1356,6 +1391,36 @@ describe('iosSink followed sessions', () => {
       needsInputSince: rows[1]?.statusUpdatedAt,
       scheduledAt: rows[3]?.scheduledAt,
     });
+  });
+
+  it('reconciles followed sessions once per publish that starts the card', () => {
+    const rows = [
+      { id: 'followed', status: 'busy' },
+      { id: 'other', status: 'busy' },
+    ];
+    const ids = vi.fn(() => ['followed']);
+    const counts = vi.fn(() => ({
+      running: 1,
+      needsInput: 0,
+      needsApproval: 0,
+      idle: 0,
+      scheduled: 0,
+    }));
+    setFollowedSessionsSource({ ids, counts });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+
+    iosSink.publish(snapshot, CTX);
+
+    expect(mockState.started).toHaveLength(1);
+    expect(mockState.started[0]?.props).toMatchObject({ running: 1 });
+    expect(counts).toHaveBeenCalledTimes(1);
+    expect(ids).toHaveBeenCalledTimes(1);
   });
 });
 

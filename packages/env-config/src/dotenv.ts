@@ -1,12 +1,33 @@
+function findClosingQuote(value: string, quote: '"' | "'"): number {
+  for (let i = 1; i < value.length; i++) {
+    if (value[i] === '\\') {
+      i += 1;
+    } else if (value[i] === quote) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function decodeQuotedDotenvValue(value: string, quote: '"' | "'"): string {
+  if (quote === "'") return value;
+  return value.replace(/\\(["\\n])/g, (_match, ch: string) => (ch === 'n' ? '\n' : ch));
+}
+
 /**
  * Decodes a dotenv value using the same rules as Node's `util.parseEnv` and
  * `dev/local/env-sync/parse.ts`.
  */
 export function parseDotenvValue(value: string): string {
+  const quote = value[0];
+  if (quote === '"' || quote === "'") {
+    const closingQuote = findClosingQuote(value, quote);
+    if (closingQuote !== -1 && /^\s*(?:#.*)?$/.test(value.slice(closingQuote + 1))) {
+      return decodeQuotedDotenvValue(value.slice(1, closingQuote), quote);
+    }
+  }
   if (value.startsWith('"') && value.endsWith('"')) {
-    return value
-      .slice(1, -1)
-      .replace(/\\(["\\n])/g, (_match, ch: string) => (ch === 'n' ? '\n' : ch));
+    return decodeQuotedDotenvValue(value.slice(1, -1), '"');
   }
   if (value.startsWith("'") && value.endsWith("'")) {
     return value.slice(1, -1);
@@ -43,6 +64,9 @@ export function encodePortableDotenvValue(value: string): string | undefined {
     value.includes('#') ||
     value.startsWith('`');
   if (!needsQuoting) return value;
+  // A single-quoted value ending in `\` escapes its closing quote under dotenv and
+  // `@next/env`, which would swallow the next line. No quoted form is portable then.
+  if (value.endsWith('\\')) return undefined;
   if (!value.includes('"') && !value.includes('\\')) {
     return `"${value.replaceAll('\n', '\\n')}"`;
   }

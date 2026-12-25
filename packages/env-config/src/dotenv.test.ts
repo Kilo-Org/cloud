@@ -34,11 +34,23 @@ describe('dotenv codec', () => {
     expect(encodePortableDotenvValue('FlyV1 abc')).toBe('"FlyV1 abc"');
   });
 
+  it('decodes quoted values followed by inline comments', () => {
+    expect(parseDotenvValue('"value" # note')).toBe('value');
+    expect(parseDotenvValue("'value' # note")).toBe('value');
+    expect(parseDotenvValue('"val # inside" # note')).toBe('val # inside');
+    expect(parseDotenvValue("'val # inside' # note")).toBe('val # inside');
+    expect(parseDotenvValue('"say \\"hi\\"" # note')).toBe('say "hi"');
+    expect(parseDotenvValue('plain # note')).toBe('plain');
+  });
+
   it('rejects values with no portable form', () => {
     expect(() => formatDotenvValue(`both ' and "`)).toThrow();
     expect(() => formatDotenvValue('line\r\nbreak')).toThrow();
+    expect(() => formatDotenvValue('C:\\Program Files\\')).toThrow();
     expect(encodePortableDotenvValue(`both ' and "`)).toBeUndefined();
     expect(encodePortableDotenvValue('line\r\nbreak')).toBeUndefined();
+    expect(encodePortableDotenvValue('C:\\Program Files\\')).toBeUndefined();
+    expect(encodePortableDotenvValue('C:\\Users\\dev\\')).toBe('C:\\Users\\dev\\');
   });
 
   it('keeps an escaped fallback that still round-trips through parseDotenvValue', () => {

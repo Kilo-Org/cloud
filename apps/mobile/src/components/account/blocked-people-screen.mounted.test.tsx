@@ -84,9 +84,15 @@ describe('BlockedPeopleScreen', () => {
 
   it('shows the server message when a reveal is refused', async () => {
     await mount();
+    const input = { githubLogin: 'spammer' };
+    const context = await state.mutations.unblock?.onMutate?.(input);
 
     act(() => {
-      state.mutations.unblock?.onError?.(new Error('That account is no longer hidden'));
+      state.mutations.unblock?.onError?.(
+        new Error('That account is no longer hidden'),
+        input,
+        context
+      );
       state.mutations.unblock?.onSettled?.();
     });
 
@@ -222,7 +228,7 @@ describe('BlockedPeopleScreen', () => {
       throw new Error('the unblock mutation was never created');
     }
 
-    const context = await unblock.onMutate?.();
+    const context = await unblock.onMutate?.({ githubLogin: 'SPAMMER' });
     expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
     await act(async () => {
       await unblock.onSuccess?.({ ok: true }, { githubLogin: 'SPAMMER' }, context);
@@ -247,7 +253,7 @@ describe('BlockedPeopleScreen', () => {
       throw new Error('the unmute mutation was never created');
     }
 
-    const context = await unmute.onMutate?.();
+    const context = await unmute.onMutate?.({ githubLogin: 'loudmouth' });
     expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
     await act(async () => {
       await unmute.onSuccess?.({ ok: true }, { githubLogin: 'loudmouth' }, context);
@@ -269,7 +275,7 @@ describe('BlockedPeopleScreen', () => {
       throw new Error('the reveal mutations were never created');
     }
 
-    const context = await unblock.onMutate?.();
+    const context = await unblock.onMutate?.({ githubLogin: 'ghost' });
     await act(async () => {
       await unblock.onSuccess?.({ ok: true }, { githubLogin: 'ghost' }, context);
       unblock.onSettled?.();
@@ -278,8 +284,10 @@ describe('BlockedPeopleScreen', () => {
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
 
     state.queryData = { blockedLogins: ['spammer'], mutedLogins: ['loudmouth'] };
+    const unmuteInput = { githubLogin: 'loudmouth' };
+    const unmuteContext = await unmute.onMutate?.(unmuteInput);
     act(() => {
-      unmute.onError?.(new Error('That account is no longer muted'));
+      unmute.onError?.(new Error('That account is no longer muted'), unmuteInput, unmuteContext);
       unmute.onSettled?.();
     });
     expect(state.queryData).toEqual({ blockedLogins: ['spammer'], mutedLogins: ['loudmouth'] });
@@ -299,7 +307,7 @@ describe('BlockedPeopleScreen', () => {
       throw new Error('the reveal mutations were never created');
     }
 
-    const unblockContext = await unblock.onMutate?.();
+    const unblockContext = await unblock.onMutate?.({ githubLogin: 'spammer' });
     bumpAuthEpoch();
     await act(async () => {
       await unblock.onSuccess?.({ ok: true }, { githubLogin: 'spammer' }, unblockContext);
@@ -314,7 +322,7 @@ describe('BlockedPeopleScreen', () => {
       blockedLogins: ['spammer'],
       mutedLogins: ['LoudMouth', 'other'],
     };
-    const unmuteContext = await unmute.onMutate?.();
+    const unmuteContext = await unmute.onMutate?.({ githubLogin: 'loudmouth' });
     setSignOutActive(true);
     try {
       await act(async () => {
@@ -342,7 +350,7 @@ describe('BlockedPeopleScreen', () => {
       throw new Error('the unblock mutation was never created');
     }
 
-    const context = await unblock.onMutate?.();
+    const context = await unblock.onMutate?.({ githubLogin: 'spammer' });
     const deliverStaleRead = startDelayedRead({
       blockedLogins: ['spammer', 'other'],
       mutedLogins: ['loudmouth'],
@@ -371,7 +379,7 @@ describe('BlockedPeopleScreen', () => {
       throw new Error('the unmute mutation was never created');
     }
 
-    const context = await unmute.onMutate?.();
+    const context = await unmute.onMutate?.({ githubLogin: 'loudmouth' });
     const deliverStaleRead = startDelayedRead({
       blockedLogins: ['spammer'],
       mutedLogins: ['loudmouth', 'other'],
@@ -387,5 +395,156 @@ describe('BlockedPeopleScreen', () => {
       mutedLogins: ['other'],
     });
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('refuses to dispatch a reveal after its epoch changes during cancellation', async () => {
+    await mount();
+    const unblock = state.mutations.unblock;
+    if (!unblock) {
+      throw new Error('the unblock mutation was never created');
+    }
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { githubLogin: 'spammer' };
+    const pending = unblock.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    await expect(unblock.mutationFn?.(input)).rejects.toThrow();
+    expect(state.dispatch.unblock).not.toHaveBeenCalled();
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+  });
+
+  it('refuses to dispatch an unmute after its epoch changes during cancellation', async () => {
+    await mount();
+    const unmute = state.mutations.unmute;
+    if (!unmute) {
+      throw new Error('the unmute mutation was never created');
+    }
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { githubLogin: 'loudmouth' };
+    const pending = unmute.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    await expect(unmute.mutationFn?.(input)).rejects.toThrow();
+    expect(state.dispatch.unmute).not.toHaveBeenCalled();
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a reveal for the current account', async () => {
+    await mount();
+    const unblock = state.mutations.unblock;
+    if (!unblock) {
+      throw new Error('the unblock mutation was never created');
+    }
+    const input = { githubLogin: 'spammer' };
+    const context = await unblock.onMutate?.(input);
+    expect(context).toBeDefined();
+    state.dispatch.unblock.mockResolvedValueOnce({ ok: true });
+
+    await expect(unblock.mutationFn?.(input)).resolves.toEqual({ ok: true });
+    expect(state.dispatch.unblock).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a reveal failure whose epoch changed during cancellation', async () => {
+    await mount();
+    const unblock = state.mutations.unblock;
+    if (!unblock) {
+      throw new Error('the unblock mutation was never created');
+    }
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { githubLogin: 'spammer' };
+    const pending = unblock.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    act(() => {
+      unblock.onError?.(new Error('stale failure'), input, context);
+    });
+    expect(state.toastError).not.toHaveBeenCalled();
+  });
+
+  it('reconciles instead of clearing the stale error notice when unblock succeeds', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer', 'other'],
+      mutedLogins: ['loudmouth'],
+    };
+    state.error = true;
+    await mount();
+    const unblock = state.mutations.unblock;
+    if (!unblock) {
+      throw new Error('the unblock mutation was never created');
+    }
+    const input = { githubLogin: 'spammer' };
+    const context = await unblock.onMutate?.(input);
+    expect(context?.stale).toBe(true);
+
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, input, context);
+      unblock.onSettled?.();
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.error).toBe(true);
+    expect(state.queryData).toEqual({
+      blockedLogins: ['spammer', 'other'],
+      mutedLogins: ['loudmouth'],
+    });
+  });
+
+  it('reconciles instead of clearing the paused notice when unmute succeeds', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth', 'other'],
+    };
+    state.fetchStatus = 'paused';
+    await mount();
+    const unmute = state.mutations.unmute;
+    if (!unmute) {
+      throw new Error('the unmute mutation was never created');
+    }
+    const input = { githubLogin: 'loudmouth' };
+    const context = await unmute.onMutate?.(input);
+    expect(context?.stale).toBe(true);
+    expect(state.fetchStatus).toBe('idle');
+
+    await act(async () => {
+      await unmute.onSuccess?.({ ok: true }, input, context);
+      unmute.onSettled?.();
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData).toEqual({
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth', 'other'],
+    });
   });
 });

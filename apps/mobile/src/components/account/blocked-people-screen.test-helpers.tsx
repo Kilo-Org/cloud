@@ -16,14 +16,25 @@ import type * as ReactQuery from '@tanstack/react-query';
 
 export type HiddenUsers = { blockedLogins: string[]; mutedLogins: string[] };
 type DelayedRead = { snapshot: HiddenUsers; canceled: boolean };
+type RevealInput = { githubLogin: string };
 type MutationOptions = {
-  onMutate?: () => Promise<{ authEpoch: number }> | { authEpoch: number };
+  mutationFn?: (input: RevealInput, context?: unknown) => Promise<unknown>;
+  onMutate?: (
+    input: RevealInput
+  ) =>
+    | Promise<{ authEpoch: number; stale: boolean } | undefined>
+    | { authEpoch: number; stale: boolean }
+    | undefined;
   onSuccess?: (
     result: unknown,
-    input: { githubLogin: string },
-    context?: { authEpoch: number }
+    input: RevealInput,
+    context?: { authEpoch: number; stale: boolean }
   ) => Promise<void> | void;
-  onError?: (error: Error) => void;
+  onError?: (
+    error: Error,
+    input: RevealInput,
+    context?: { authEpoch: number; stale: boolean }
+  ) => void;
   onSettled?: () => void;
 };
 
@@ -40,6 +51,7 @@ type ScreenState = {
   connectivity: 'online' | 'offline' | 'unknown';
   errorCode: string | undefined;
   mutations: Record<string, MutationOptions>;
+  dispatch: { unblock: Mock; unmute: Mock };
   pending: string | null;
   pendingVariables: { githubLogin: string } | null;
   calls: { name: string; input: unknown }[];
@@ -50,6 +62,7 @@ type ScreenState = {
     cancelQueries: Mock;
     setQueryData: Mock;
     getQueryData: Mock;
+    getQueryState: Mock;
   };
   lastRefreshControl: { props: { refreshing: boolean; onRefresh: unknown } } | null;
 };
@@ -67,6 +80,7 @@ const state = vi.hoisted((): ScreenState => ({
   connectivity: 'online' as 'online' | 'offline' | 'unknown',
   errorCode: undefined as string | undefined,
   mutations: {},
+  dispatch: { unblock: vi.fn(), unmute: vi.fn() },
   pending: null,
   pendingVariables: null,
   calls: [],
@@ -77,6 +91,7 @@ const state = vi.hoisted((): ScreenState => ({
     cancelQueries: vi.fn(),
     setQueryData: vi.fn(),
     getQueryData: vi.fn(),
+    getQueryState: vi.fn(),
   },
   lastRefreshControl: null as { props: { refreshing: boolean; onRefresh: unknown } } | null,
 }));
@@ -134,10 +149,18 @@ vi.mock('@/lib/trpc', () => ({
     moderation: {
       listHiddenUsers: { queryOptions: () => ({}), queryKey: () => [] },
       unblockUser: {
-        mutationOptions: (options: MutationOptions) => ({ kind: 'unblock', ...options }),
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'unblock',
+          mutationFn: state.dispatch.unblock,
+          ...options,
+        }),
       },
       unmuteUser: {
-        mutationOptions: (options: MutationOptions) => ({ kind: 'unmute', ...options }),
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'unmute',
+          mutationFn: state.dispatch.unmute,
+          ...options,
+        }),
       },
     },
   }),
@@ -227,10 +250,17 @@ export function resetState() {
       read.canceled = true;
     }
     state.pendingReads = [];
+    // Cancelling a paused retryer returns it to idle, as the real query does.
+    if (state.fetchStatus !== 'idle') {
+      state.fetchStatus = 'idle';
+    }
     return Promise.resolve();
   });
   state.client.setQueryData.mockReset();
   state.client.setQueryData.mockImplementation((_key: unknown, updater: unknown) => {
+    // A cache write dispatches a success state and clears the previous error.
+    state.error = false;
+    state.errorCode = undefined;
     state.queryData =
       typeof updater === 'function'
         ? (updater as (data: HiddenUsers | undefined) => HiddenUsers | undefined)(state.queryData)
@@ -239,6 +269,13 @@ export function resetState() {
   });
   state.client.getQueryData.mockReset();
   state.client.getQueryData.mockImplementation(() => state.queryData);
+  state.client.getQueryState.mockReset();
+  state.client.getQueryState.mockImplementation(() => ({
+    status: state.error ? 'error' : 'success',
+    fetchStatus: state.fetchStatus,
+  }));
+  state.dispatch.unblock.mockReset();
+  state.dispatch.unmute.mockReset();
   state.lastRefreshControl = null;
 }
 

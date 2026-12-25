@@ -25,8 +25,7 @@ import { KeyRound, Plus } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   providerKeyAddHref,
   providerKeyNewHref,
@@ -36,6 +35,11 @@ import {
 } from '@/lib/byok/provider-key-scope';
 import { announceTestOutcome } from '@/lib/byok/key-test-outcome';
 import { providerKeyName } from '@/lib/byok/provider-key-name';
+import {
+  assertCurrentMutationEpoch,
+  isCurrentMutationEpoch,
+  settleCurrentMutation,
+} from '@/lib/hooks/mutation-auth-fence';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
@@ -66,7 +70,18 @@ type ToggleTrack = {
   authEpoch: number;
   pending: Set<number>;
   confirmedGeneration: number;
+  /**
+   * Every generation whose server write succeeded while this track was live.
+   * Two successes can commit on the server in either order, so once the last
+   * request settles the list is invalidated to reconcile instead of trusting
+   * the highest client generation alone.
+   */
+  successfulGenerations: Set<number>;
 };
+
+// Keep the epoch beside the original variables, never in the mutation input.
+// Weak keys survive a hook render without retaining completed operations.
+const operationEpochs = new WeakMap<object, number>();
 
 /**
  * Tracks live per query client so a remounted screen shares pending and
@@ -88,15 +103,16 @@ function dropPendingToggle(
   tracks: Map<string, ToggleTrack>,
   trackKey: string,
   generation: number
-): void {
+): ToggleTrack | undefined {
   const track = tracks.get(trackKey);
   if (!track) {
-    return;
+    return undefined;
   }
   track.pending.delete(generation);
   if (track.pending.size === 0 && tracks.get(trackKey) === track) {
     tracks.delete(trackKey);
   }
+  return track;
 }
 
 /**
@@ -135,101 +151,184 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   const rowMutationKey = (id: string) => `${listHash}:${id}`;
   const toggleTrackKey = (id: string, authEpoch: number) => `${listHash}:${id}:${authEpoch}`;
 
-  const setEnabled = useMutation(
-    trpc.byok.setEnabled.mutationOptions({
-      onMutate: async input => {
-        const authEpoch = currentAuthEpoch();
-        const signingOut = isSignOutActive();
-        await queryClient.cancelQueries({ queryKey: listKey });
-        if (signingOut || !isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
-          return undefined;
-        }
-        const generation = nextMutationGeneration(rowMutationKey(input.id));
-        const trackKey = toggleTrackKey(input.id, authEpoch);
-        const currentRows = queryClient.getQueryData<ProviderKey[]>(listKey);
-        const existing = toggleTracks.get(trackKey);
-        const track: ToggleTrack = existing ?? {
-          baseline: currentRows?.find(row => row.id === input.id),
-          authEpoch,
-          pending: new Set<number>(),
-          confirmedGeneration: 0,
-        };
-        track.pending.add(generation);
-        toggleTracks.set(trackKey, track);
+  /**
+   * Cancel turns a paused retryer back to idle, after which the pause is
+   * invisible, so callers sample this before cancelling the list read.
+   */
+  const isListStale = () => {
+    const queryState = queryClient.getQueryState(listKey);
+    return queryState?.status === 'error' || queryState?.fetchStatus === 'paused';
+  };
+
+  const applyConfirmedToggle = async (
+    updated: ProviderKey,
+    input: Readonly<{ id: string }>,
+    context: Readonly<{ authEpoch: number; generation: number; stale: boolean }>
+  ): Promise<boolean> => {
+    const trackKey = toggleTrackKey(input.id, context.authEpoch);
+    const track = toggleTracks.get(trackKey);
+    if (
+      !track ||
+      track.authEpoch !== context.authEpoch ||
+      !isCurrentMutationEpoch(context.authEpoch)
+    ) {
+      return false;
+    }
+    track.successfulGenerations.add(context.generation);
+    if (context.generation > track.confirmedGeneration) {
+      track.baseline = updated;
+      track.confirmedGeneration = context.generation;
+    }
+    const superseded = [...track.pending].some(pending => pending > context.generation);
+    if (track.confirmedGeneration !== context.generation || superseded) {
+      return false;
+    }
+    const stale = context.stale || isListStale();
+    await queryClient.cancelQueries({ queryKey: listKey });
+    if (
+      toggleTracks.get(trackKey) !== track ||
+      track.confirmedGeneration !== context.generation ||
+      [...track.pending].some(pending => pending > context.generation) ||
+      !isCurrentMutationEpoch(context.authEpoch)
+    ) {
+      return false;
+    }
+    if (stale || isListStale()) {
+      return true;
+    }
+    queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+      rows?.map(row => (row.id === input.id ? updated : row))
+    );
+    return false;
+  };
+
+  const rollbackFailedToggle = async (
+    input: Readonly<{ id: string }>,
+    context: Readonly<{ authEpoch: number; generation: number; stale: boolean }>
+  ): Promise<boolean> => {
+    const trackKey = toggleTrackKey(input.id, context.authEpoch);
+    const track = toggleTracks.get(trackKey);
+    if (
+      !track ||
+      track.authEpoch !== context.authEpoch ||
+      !isCurrentMutationEpoch(context.authEpoch) ||
+      !isLatestMutationGeneration(rowMutationKey(input.id), context.generation)
+    ) {
+      return false;
+    }
+    const stale = context.stale || isListStale();
+    await queryClient.cancelQueries({ queryKey: listKey });
+    if (
+      toggleTracks.get(trackKey) !== track ||
+      track.authEpoch !== context.authEpoch ||
+      !isCurrentMutationEpoch(context.authEpoch) ||
+      !isLatestMutationGeneration(rowMutationKey(input.id), context.generation)
+    ) {
+      return false;
+    }
+    const baseline = track.baseline;
+    if (stale || isListStale()) {
+      return true;
+    }
+    if (!baseline) {
+      return false;
+    }
+    queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+      rows?.map(row => (row.id === input.id ? baseline : row))
+    );
+    return false;
+  };
+
+  const setEnabledOptions = trpc.byok.setEnabled.mutationOptions({
+    onMutate: async input => {
+      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
+      operationEpochs.set(input, authEpoch);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      const stale = isListStale();
+      await queryClient.cancelQueries({ queryKey: listKey });
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      const generation = nextMutationGeneration(rowMutationKey(input.id));
+      const trackKey = toggleTrackKey(input.id, authEpoch);
+      const currentRows = queryClient.getQueryData<ProviderKey[]>(listKey);
+      const existing = toggleTracks.get(trackKey);
+      const track: ToggleTrack = existing ?? {
+        baseline: currentRows?.find(row => row.id === input.id),
+        authEpoch,
+        pending: new Set<number>(),
+        confirmedGeneration: 0,
+        successfulGenerations: new Set<number>(),
+      };
+      track.pending.add(generation);
+      toggleTracks.set(trackKey, track);
+      // Writing the optimistic row would mark a failed or paused read as
+      // successful and clear its notice before any recovery; keep the cached
+      // rows untouched and reconcile once the request settles.
+      if (!stale) {
         queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
           rows?.map(row => (row.id === input.id ? { ...row, is_enabled: input.is_enabled } : row))
         );
-        return { previousRow: track.baseline, generation, authEpoch };
-      },
-      onSuccess: async (updated, input, context) => {
-        if (!context) {
-          return;
-        }
+      }
+      return { previousRow: track.baseline, generation, authEpoch, stale };
+    },
+    onSuccess: async (updated, input, context) => {
+      if (!context) {
+        return;
+      }
+      const trackKey = toggleTrackKey(input.id, context.authEpoch);
+      let reconcile = await applyConfirmedToggle(updated, input, context);
+      const settled = dropPendingToggle(toggleTracks, trackKey, context.generation);
+      if (
+        settled?.pending.size === 0 &&
+        settled.successfulGenerations.size > 1 &&
+        isCurrentMutationEpoch(context.authEpoch)
+      ) {
+        reconcile = true;
+      }
+      if (reconcile && isCurrentMutationEpoch(context.authEpoch)) {
+        void queryClient.invalidateQueries({ queryKey: listKey });
+      }
+    },
+    onError: async (error, input, context) => {
+      if (context) {
         const trackKey = toggleTrackKey(input.id, context.authEpoch);
-        const track = toggleTracks.get(trackKey);
+        let reconcile = await rollbackFailedToggle(input, context);
+        const settled = dropPendingToggle(toggleTracks, trackKey, context.generation);
         if (
-          track &&
-          track.authEpoch === context.authEpoch &&
-          isCurrentAuthEpoch(context.authEpoch) &&
-          !isSignOutActive()
+          settled?.pending.size === 0 &&
+          settled.successfulGenerations.size > 1 &&
+          isCurrentMutationEpoch(context.authEpoch)
         ) {
-          if (context.generation > track.confirmedGeneration) {
-            track.baseline = updated;
-            track.confirmedGeneration = context.generation;
-          }
-          if (
-            track.confirmedGeneration === context.generation &&
-            ![...track.pending].some(pending => pending > context.generation)
-          ) {
-            await queryClient.cancelQueries({ queryKey: listKey });
-            if (
-              toggleTracks.get(trackKey) === track &&
-              track.confirmedGeneration === context.generation &&
-              ![...track.pending].some(pending => pending > context.generation) &&
-              isCurrentAuthEpoch(context.authEpoch) &&
-              !isSignOutActive()
-            ) {
-              queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-                rows?.map(row => (row.id === input.id ? updated : row))
-              );
-            }
-          }
+          reconcile = true;
         }
-        dropPendingToggle(toggleTracks, trackKey, context.generation);
-      },
-      onError: async (error, input, context) => {
-        if (context) {
-          const trackKey = toggleTrackKey(input.id, context.authEpoch);
-          const generationKey = rowMutationKey(input.id);
-          const track = toggleTracks.get(trackKey);
-          if (
-            track &&
-            track.authEpoch === context.authEpoch &&
-            isCurrentAuthEpoch(context.authEpoch) &&
-            isLatestMutationGeneration(generationKey, context.generation)
-          ) {
-            await queryClient.cancelQueries({ queryKey: listKey });
-            if (
-              toggleTracks.get(trackKey) === track &&
-              track.authEpoch === context.authEpoch &&
-              isCurrentAuthEpoch(context.authEpoch) &&
-              !isSignOutActive() &&
-              isLatestMutationGeneration(generationKey, context.generation)
-            ) {
-              const baseline = track.baseline;
-              if (baseline) {
-                queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-                  rows?.map(row => (row.id === input.id ? baseline : row))
-                );
-              }
-            }
-          }
-          dropPendingToggle(toggleTracks, trackKey, context.generation);
+        if (reconcile && isCurrentMutationEpoch(context.authEpoch)) {
+          void queryClient.invalidateQueries({ queryKey: listKey });
         }
+      }
+      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
         toast.error(error.message);
-      },
-    })
-  );
+      }
+    },
+  });
+
+  const setEnabled = useMutation({
+    ...setEnabledOptions,
+    mutationFn: async (input, context) => {
+      const epoch = operationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!setEnabledOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(
+        epoch,
+        setEnabledOptions.mutationFn(input, context)
+      );
+      return result;
+    },
+  });
 
   const test = useMutation(
     trpc.byok.testApiKey.mutationOptions({
@@ -241,30 +340,60 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     })
   );
 
-  const remove = useMutation(
-    trpc.byok.delete.mutationOptions({
-      onMutate: async () => {
-        const authEpoch = currentAuthEpoch();
+  const removeOptions = trpc.byok.delete.mutationOptions({
+    onMutate: async input => {
+      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
+      operationEpochs.set(input, authEpoch);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      const stale = isListStale();
+      await queryClient.cancelQueries({ queryKey: listKey });
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      return { authEpoch, stale };
+    },
+    onSuccess: async (_result, input, context) => {
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
+        const stale = context.stale || isListStale();
         await queryClient.cancelQueries({ queryKey: listKey });
-        return { authEpoch };
-      },
-      onSuccess: async (_result, input, context) => {
-        if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
-          await queryClient.cancelQueries({ queryKey: listKey });
-          if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
+        if (isCurrentMutationEpoch(context.authEpoch)) {
+          if (stale || isListStale()) {
+            void queryClient.invalidateQueries({ queryKey: listKey });
+          } else {
             queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
               rows?.filter(row => row.id !== input.id)
             );
           }
         }
+      }
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
         announcingToast.success(t('profile.providerKeys.removed'));
-      },
-      onError: error => toast.error(error.message),
-      onSettled: (_result, _error, input) => {
-        setDeletingId(current => (current === input.id ? null : current));
-      },
-    })
-  );
+      }
+    },
+    onError: (error, input, context) => {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+        toast.error(error.message);
+      }
+    },
+    onSettled: (_result, _error, input) => {
+      setDeletingId(current => (current === input.id ? null : current));
+    },
+  });
+
+  const remove = useMutation({
+    ...removeOptions,
+    mutationFn: async (input, context) => {
+      const epoch = operationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!removeOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(epoch, removeOptions.mutationFn(input, context));
+      return result;
+    },
+  });
 
   const confirmRemove = (providerKey: ProviderKey) => {
     confirm({
@@ -275,7 +404,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       confirmLabel: t('common.remove'),
       onConfirm: () => {
         setDeletingId(providerKey.id);
-        remove.mutate({ ...scopeInput, id: providerKey.id });
+        const input = { ...scopeInput, id: providerKey.id };
+        operationEpochs.set(input, currentAuthEpoch());
+        remove.mutate(input);
       },
     });
   };
@@ -345,7 +476,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
               test.mutate({ ...scopeInput, id: providerKey.id });
             }}
             onToggle={enabled => {
-              setEnabled.mutate({ ...scopeInput, id: providerKey.id, is_enabled: enabled });
+              const input = { ...scopeInput, id: providerKey.id, is_enabled: enabled };
+              operationEpochs.set(input, currentAuthEpoch());
+              setEnabled.mutate(input);
             }}
             onEdit={() => {
               router.push(providerKeyNewHref(scope, providerKey.provider_id, providerKey.id));

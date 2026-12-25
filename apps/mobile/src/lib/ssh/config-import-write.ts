@@ -1,0 +1,179 @@
+import { type SqlValue, type SshDatabase } from './database';
+import { forwardInputSchema, SshForwardConflictError } from './forwards';
+import { type SshHost } from './hosts';
+import { newId } from './id';
+import { type SshConfigForwardDraft } from './ssh-config-forward';
+
+export const HOST_COLUMNS = [
+  'id',
+  'account_id',
+  'label',
+  'hostname',
+  'port',
+  'username',
+  'auth_method',
+  'password',
+  'key_id',
+  'jump_host_id',
+  'tmux_attach',
+  'tmux_session_name',
+  'sort_order',
+  'created_at',
+  'updated_at',
+  'last_connected_at',
+] as const;
+
+export const FORWARD_COLUMNS = [
+  'id',
+  'account_id',
+  'host_id',
+  'direction',
+  'bind_host',
+  'bind_port',
+  'destination_host',
+  'destination_port',
+  'auto_start',
+  'label',
+] as const;
+
+/** SQLite binds at most 999 parameters per statement. */
+const MAX_BOUND_PARAMETERS = 999;
+
+export type BatchedInsert = Readonly<{
+  table: 'ssh_hosts' | 'ssh_forwards';
+  columns: readonly string[];
+  rows: readonly (readonly SqlValue[])[];
+}>;
+
+/** Inserts rows in chunks that stay under SQLite's bound parameter limit. */
+export function insertRows(db: SshDatabase, batch: BatchedInsert): void {
+  const { table, columns, rows } = batch;
+  const chunkSize = Math.max(1, Math.floor(MAX_BOUND_PARAMETERS / columns.length));
+  const placeholders = `(${columns.map(() => '?').join(', ')})`;
+  for (let offset = 0; offset < rows.length; offset += chunkSize) {
+    const chunk = rows.slice(offset, offset + chunkSize);
+    const values = chunk.map(() => placeholders).join(', ');
+    const params: SqlValue[] = [];
+    for (const row of chunk) {
+      params.push(...row);
+    }
+    db.runSync(`insert into ${table} (${columns.join(', ')}) values ${values}`, params);
+  }
+}
+
+export type ExistingJumpHost = Readonly<{ id: string; label: string; jumpHostId: string | null }>;
+
+export type ParsedHost = Readonly<{
+  label: string;
+  hostname: string;
+  port: number;
+  username: string;
+  authMethod: SshHost['authMethod'];
+  password: string | null;
+  keyId: string | null;
+  tmuxAttach: boolean;
+  tmuxSessionName: string | null;
+  sortOrder: number;
+  lastConnectedAt: number | null;
+}>;
+
+export type JumpNode = Readonly<{ id: string; index: number; jumpHostId: string | null }>;
+
+function insertByIndex<T extends JumpNode>(ready: T[], node: T): void {
+  let low = 0;
+  let high = ready.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if ((ready[middle]?.index ?? 0) < node.index) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  ready.splice(low, 0, node);
+}
+
+/**
+ * Orders jump targets before the hosts that name them, keeping the original
+ * order among hosts whose jump targets are ready at the same time.
+ */
+export function jumpOrderOf<T extends JumpNode>(nodes: readonly T[]): T[] {
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const indegrees = new Map<string, number>();
+  const dependents = new Map<string, T[]>();
+  for (const node of nodes) {
+    const parent = node.jumpHostId === null ? undefined : byId.get(node.jumpHostId);
+    indegrees.set(node.id, parent === undefined ? 0 : 1);
+    if (parent !== undefined) {
+      const list = dependents.get(parent.id) ?? [];
+      list.push(node);
+      dependents.set(parent.id, list);
+    }
+  }
+  const ready = nodes.filter(node => indegrees.get(node.id) === 0);
+  const ordered: T[] = [];
+  while (ready.length > 0) {
+    const node = ready.shift();
+    if (node === undefined) {
+      break;
+    }
+    ordered.push(node);
+    for (const dependent of dependents.get(node.id) ?? []) {
+      const remaining = (indegrees.get(dependent.id) ?? 1) - 1;
+      indegrees.set(dependent.id, remaining);
+      if (remaining === 0) {
+        insertByIndex(ready, dependent);
+      }
+    }
+  }
+  return ordered;
+}
+
+export type PreparedForward = Readonly<{
+  id: string;
+  hostId: string;
+  direction: 'local' | 'remote';
+  bindHost: string;
+  bindPort: number;
+  destinationHost: string;
+  destinationPort: number;
+  autoStart: boolean;
+  label: string | null;
+}>;
+
+export type ForwardHost = Readonly<{
+  id: string;
+  draft: Readonly<{ forwards: readonly SshConfigForwardDraft[] }>;
+}>;
+
+/** Validates every forward and refuses two that take the same bind address. */
+export function prepareForwards(hosts: readonly ForwardHost[]): PreparedForward[] {
+  const prepared: PreparedForward[] = [];
+  const takenBindAddresses = new Set<string>();
+  for (const host of hosts) {
+    for (const draft of host.draft.forwards) {
+      const forward = forwardInputSchema.parse({ hostId: host.id, ...draft });
+      const bindKey = [forward.hostId, forward.direction, forward.bindHost, forward.bindPort].join(
+        '\u0000'
+      );
+      if (takenBindAddresses.has(bindKey)) {
+        throw new SshForwardConflictError(
+          `ssh_forwards: ${forward.bindHost}:${forward.bindPort} is already forwarded`
+        );
+      }
+      takenBindAddresses.add(bindKey);
+      prepared.push({
+        id: newId(),
+        hostId: forward.hostId,
+        direction: forward.direction,
+        bindHost: forward.bindHost,
+        bindPort: forward.bindPort,
+        destinationHost: forward.destinationHost,
+        destinationPort: forward.destinationPort,
+        autoStart: forward.autoStart,
+        label: forward.label,
+      });
+    }
+  }
+  return prepared;
+}

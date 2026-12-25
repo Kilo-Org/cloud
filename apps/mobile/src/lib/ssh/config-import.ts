@@ -1,8 +1,18 @@
 import { type SSH_AUTH_METHODS } from '@/lib/persist/schema';
 
-import { type SshDatabase } from './database';
-import { createForward } from './forwards';
-import { createHost, getHost, type SshHost, updateHost } from './hosts';
+import {
+  type ExistingJumpHost,
+  FORWARD_COLUMNS,
+  HOST_COLUMNS,
+  insertRows,
+  jumpOrderOf,
+  type ParsedHost,
+  prepareForwards,
+} from './config-import-write';
+import { requireAccountId, type SqlValue, type SshDatabase } from './database';
+import { SshForwardConflictError } from './forwards';
+import { hostInputSchema, type SshHost, SshJumpHostCycleError } from './hosts';
+import { newId } from './id';
 import { jumpChainsEnd, MAX_IMPORT_ROWS } from './import-limits';
 import {
   forwardsOf,
@@ -306,11 +316,20 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
 
 export type SshConfigImportResult = Readonly<{ hosts: SshHost[]; forwardCount: number }>;
 
+type PreparedHost = Readonly<{
+  id: string;
+  draft: SshConfigHostDraft;
+  index: number;
+  parsed: ParsedHost;
+  jumpHostId: string | null;
+}>;
+
 /**
  * Writes the checked hosts, their jumps and their forwards as one transaction:
- * a config that fails partway leaves the store exactly as it was. The rows
- * returned are read back after their jump is applied, so they describe what
- * was stored rather than what was inserted.
+ * a config that fails partway leaves the store exactly as it was. Hosts are
+ * validated and resolved first, then inserted in jump order with chunked
+ * multi-row inserts, so the returned rows describe what was stored without
+ * reading each row back.
  */
 export function importSshConfig(
   db: SshDatabase,
@@ -319,43 +338,154 @@ export function importSshConfig(
 ): SshConfigImportResult {
   const results: SshConfigImportResult[] = [];
   db.withTransactionSync(() => {
-    const ids = new Map<string, string>();
-    const hosts = plan.hosts.map((draft, index) => {
-      const host = createHost(
-        db,
-        {
-          label: draft.alias,
-          hostname: draft.hostname,
-          port: draft.port,
-          username: draft.username,
-          authMethod: draft.authMethod,
-          sortOrder: plan.startSortOrder + index,
-        },
-        at
-      );
-      ids.set(draft.alias.toLowerCase(), host.id);
-      return host;
+    const accountId = requireAccountId(db);
+    const parsedHosts = plan.hosts.map((draft, index) => {
+      const parsed = hostInputSchema.parse({
+        label: draft.alias,
+        hostname: draft.hostname,
+        port: draft.port,
+        username: draft.username,
+        authMethod: draft.authMethod,
+        sortOrder: plan.startSortOrder + index,
+      });
+      return { id: newId(), draft, index, parsed };
     });
-    const forwards = plan.hosts.flatMap((draft, index) => {
-      const host = hosts[index];
-      return host === undefined ? [] : [{ draft, host }];
-    });
-    let forwardCount = 0;
-    for (const { draft, host } of forwards) {
-      const jumpHostId =
-        draft.jumpTarget === null
-          ? draft.jumpHostId
-          : (ids.get(draft.jumpTarget.toLowerCase()) ?? draft.jumpHostId);
-      if (jumpHostId !== null) {
-        updateHost(db, host.id, { jumpHostId });
+
+    const batchIds = new Map<string, string>();
+    for (const host of parsedHosts) {
+      batchIds.set(host.draft.alias.toLowerCase(), host.id);
+    }
+
+    const needsExistingHosts = parsedHosts.some(host => {
+      const target = host.draft.jumpTarget;
+      if (target === null) {
+        return host.draft.jumpHostId !== null;
       }
-      for (const forward of draft.forwards) {
-        createForward(db, { hostId: host.id, ...forward });
-        forwardCount += 1;
+      return !batchIds.has(target.toLowerCase());
+    });
+    const existingRows = needsExistingHosts
+      ? db.getAllSync<ExistingJumpHost>(
+          'select id, label, jump_host_id as jumpHostId from ssh_hosts where account_id = ?',
+          [accountId]
+        )
+      : [];
+    const existingById = new Map(existingRows.map(host => [host.id, host]));
+    const existingByLabel = new Map(existingRows.map(host => [host.label.toLowerCase(), host]));
+
+    const preparedHosts: PreparedHost[] = parsedHosts.map(host => {
+      const target = host.draft.jumpTarget;
+      let jumpHostId: string | null = null;
+      if (target !== null) {
+        const batchId = batchIds.get(target.toLowerCase());
+        if (batchId !== undefined) {
+          jumpHostId = batchId;
+        } else if (host.draft.jumpHostId !== null) {
+          if (!existingById.has(host.draft.jumpHostId)) {
+            throw new Error(
+              `ssh_hosts: jump host ${host.draft.jumpHostId} is not stored for this account`
+            );
+          }
+          jumpHostId = host.draft.jumpHostId;
+        } else {
+          const existing = existingByLabel.get(target.toLowerCase());
+          if (existing === undefined) {
+            throw new Error(`ssh_hosts: jump host ${target} is not stored for this account`);
+          }
+          jumpHostId = existing.id;
+        }
+      } else if (host.draft.jumpHostId !== null) {
+        if (!existingById.has(host.draft.jumpHostId)) {
+          throw new Error(
+            `ssh_hosts: jump host ${host.draft.jumpHostId} is not stored for this account`
+          );
+        }
+        jumpHostId = host.draft.jumpHostId;
+      }
+      return { id: host.id, draft: host.draft, index: host.index, parsed: host.parsed, jumpHostId };
+    });
+
+    const batchJumps = new Map(preparedHosts.map(host => [host.id, host.jumpHostId]));
+    const existingJumps = new Map(existingRows.map(host => [host.id, host.jumpHostId]));
+    for (const host of preparedHosts) {
+      const seen = new Set<string>();
+      let current = host.jumpHostId;
+      while (current !== null && !seen.has(current)) {
+        if (current === host.id) {
+          throw new SshJumpHostCycleError(`ssh_hosts: ${host.id} cannot jump through itself`);
+        }
+        seen.add(current);
+        current = batchJumps.has(current)
+          ? (batchJumps.get(current) ?? null)
+          : (existingJumps.get(current) ?? null);
       }
     }
-    const written = hosts.flatMap(host => getHost(db, host.id) ?? []);
-    results.push({ hosts: written, forwardCount });
+
+    const insertionOrder = jumpOrderOf(preparedHosts);
+    if (insertionOrder.length !== preparedHosts.length) {
+      throw new SshJumpHostCycleError('ssh_hosts: imported jump hosts form a cycle');
+    }
+
+    const preparedForwards = prepareForwards(preparedHosts);
+
+    const hostRows: SqlValue[][] = insertionOrder.map(host => [
+      host.id,
+      accountId,
+      host.parsed.label,
+      host.parsed.hostname,
+      host.parsed.port,
+      host.parsed.username,
+      host.parsed.authMethod,
+      host.parsed.password,
+      host.parsed.keyId,
+      host.jumpHostId,
+      Number(host.parsed.tmuxAttach),
+      host.parsed.tmuxSessionName,
+      host.parsed.sortOrder,
+      at,
+      at,
+      host.parsed.lastConnectedAt,
+    ]);
+    insertRows(db, { table: 'ssh_hosts', columns: HOST_COLUMNS, rows: hostRows });
+
+    const forwardRows: SqlValue[][] = preparedForwards.map(forward => [
+      forward.id,
+      accountId,
+      forward.hostId,
+      forward.direction,
+      forward.bindHost,
+      forward.bindPort,
+      forward.destinationHost,
+      forward.destinationPort,
+      Number(forward.autoStart),
+      forward.label,
+    ]);
+    try {
+      insertRows(db, { table: 'ssh_forwards', columns: FORWARD_COLUMNS, rows: forwardRows });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+        throw new SshForwardConflictError(error.message);
+      }
+      throw error;
+    }
+
+    const hosts: SshHost[] = preparedHosts.map(host => ({
+      id: host.id,
+      label: host.parsed.label,
+      hostname: host.parsed.hostname,
+      port: host.parsed.port,
+      username: host.parsed.username,
+      authMethod: host.parsed.authMethod,
+      password: host.parsed.password,
+      keyId: host.parsed.keyId,
+      jumpHostId: host.jumpHostId,
+      tmuxAttach: host.parsed.tmuxAttach,
+      tmuxSessionName: host.parsed.tmuxSessionName,
+      sortOrder: host.parsed.sortOrder,
+      createdAt: at,
+      updatedAt: at,
+      lastConnectedAt: host.parsed.lastConnectedAt,
+    }));
+    results.push({ hosts, forwardCount: preparedForwards.length });
   });
   const result = results[0];
   if (result === undefined) {

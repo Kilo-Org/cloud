@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { importSshConfig, planSshConfigImport } from './config-import';
-import { type SshDatabase } from './database';
+import { type SqlValue, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import {
   createForward,
@@ -11,7 +11,14 @@ import {
   SshForwardConflictError,
   updateForward,
 } from './forwards';
-import { createHost, getHost, listHosts, SshJumpHostCycleError, updateHost } from './hosts';
+import {
+  createHost,
+  deleteHost,
+  getHost,
+  listHosts,
+  SshJumpHostCycleError,
+  updateHost,
+} from './hosts';
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -30,6 +37,22 @@ let db: SshDatabase = createSshTestDatabase();
 beforeEach(() => {
   db = createSshTestDatabase();
 });
+
+function recordStatements(source: SshDatabase) {
+  const statements: { kind: 'select' | 'write'; source: string }[] = [];
+  const recorded: SshDatabase = {
+    ...source,
+    getAllSync: <T>(sql: string, params: SqlValue[]) => {
+      statements.push({ kind: 'select', source: sql });
+      return source.getAllSync<T>(sql, params);
+    },
+    runSync: (sql: string, params: SqlValue[]) => {
+      statements.push({ kind: 'write', source: sql });
+      source.runSync(sql, params);
+    },
+  };
+  return { db: recorded, statements };
+}
 
 const host = (label: string, extra: Record<string, unknown> = {}) =>
   createHost(db, {
@@ -170,5 +193,97 @@ Host internal
     expect(() => importSshConfig(db, { ...plan, hosts })).toThrow();
     expect(listHosts(db)).toEqual([]);
     expect(listForwards(db)).toEqual([]);
+  });
+
+  it('inserts a jump target before the host that names it using bounded statements', () => {
+    const { db: recorded, statements } = recordStatements(db);
+
+    const result = importSshConfig(
+      recorded,
+      planSshConfigImport(
+        `Host app
+  User igor
+  ProxyJump bastion
+  LocalForward 8080 localhost:80
+Host bastion
+  User jump
+`,
+        []
+      )
+    );
+
+    expect(result.hosts.map(row => row.label)).toEqual(['app', 'bastion']);
+    const [app, bastion] = result.hosts;
+    expect(app?.jumpHostId).toBe(bastion?.id);
+    expect(result.forwardCount).toBe(1);
+    expect(statements.filter(statement => statement.kind === 'select')).toEqual([]);
+    const writes = statements.filter(statement => statement.kind === 'write');
+    expect(writes).toHaveLength(2);
+    expect(writes.every(statement => statement.source.startsWith('insert into '))).toBe(true);
+  });
+
+  it('refuses a batch whose jump hosts form a cycle', () => {
+    const plan = planSshConfigImport('Host a\n  User igor\nHost b\n  User igor\n', []);
+    const [a, b] = plan.hosts;
+    if (a === undefined || b === undefined) {
+      throw new Error('the fixture config produced fewer than two hosts');
+    }
+    const hosts = [
+      { ...a, jumpTarget: 'b', jumpHostId: null },
+      { ...b, jumpTarget: 'a', jumpHostId: null },
+    ];
+
+    expect(() => importSshConfig(db, { ...plan, hosts })).toThrow(SshJumpHostCycleError);
+    expect(listHosts(db)).toEqual([]);
+  });
+
+  it('refuses a jump to a stored host that is no longer there', () => {
+    const stored = host('bastion');
+    const plan = planSshConfigImport(
+      'Host internal\n  User igor\n  ProxyJump bastion\n',
+      listHosts(db)
+    );
+    deleteHost(db, stored.id);
+
+    expect(() => importSshConfig(db, plan)).toThrow(/jump host/);
+    expect(listHosts(db)).toEqual([]);
+  });
+
+  it('refuses duplicate forwards on one bind address and rolls the import back', () => {
+    const plan = planSshConfigImport(
+      `Host target
+  User igor
+  LocalForward 8080 localhost:80
+  LocalForward 127.0.0.1:8080 localhost:81
+`,
+      []
+    );
+
+    expect(() => importSshConfig(db, plan)).toThrow(SshForwardConflictError);
+    expect(listHosts(db)).toEqual([]);
+    expect(listForwards(db)).toEqual([]);
+  });
+
+  it('reads the account once when the batch jumps through a stored host', () => {
+    const stored = host('bastion');
+    const plan = planSshConfigImport(
+      `Host internal
+  User igor
+  ProxyJump bastion
+  LocalForward 8080 localhost:80
+`,
+      listHosts(db)
+    );
+    const { db: recorded, statements } = recordStatements(db);
+
+    const result = importSshConfig(recorded, plan);
+
+    expect(result.hosts[0]?.jumpHostId).toBe(stored.id);
+    const selects = statements.filter(statement => statement.kind === 'select');
+    expect(selects).toHaveLength(1);
+    expect(selects[0]?.source).toMatch(/from ssh_hosts where account_id = \?/);
+    const writes = statements.filter(statement => statement.kind === 'write');
+    expect(writes).toHaveLength(2);
+    expect(writes.every(statement => statement.source.startsWith('insert into '))).toBe(true);
   });
 });

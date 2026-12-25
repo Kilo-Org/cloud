@@ -1,3 +1,11 @@
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  GITHUB_USER_DISCONNECT_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
+} from '@kilocode/uts-contracts';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -7,9 +15,6 @@ import {
   gitServiceReceiver,
   type GitAssertionEnv,
 } from './git-assertion-auth';
-
-const GITHUB_SCOPE = 'git-token-service:github-user-authorizations.read';
-const GITLAB_SCOPE = 'git-token-service:gitlab.credentials.read';
 
 let uts: UtsFixture;
 
@@ -36,14 +41,14 @@ describe('gitBrowserResourceMetadata', () => {
     const served = await metadata();
     expect(served.status).toBe(200);
     expect(served.scopes).toEqual([
-      'git-token-service:github-user-authorizations.disconnect',
-      GITHUB_SCOPE,
-      'git-token-service:bitbucket.workspace-access-token',
-      GITLAB_SCOPE,
-      'git-token-service:bitbucket.code-review.pull-request',
-      'git-token-service:bitbucket.code-review.webhooks.ensure',
-      'git-token-service:bitbucket.code-review.webhooks.delete',
-      'git-token-service:bitbucket.repositories.read',
+      GITHUB_USER_DISCONNECT_SCOPE,
+      GITHUB_USER_TOKEN_SCOPE,
+      BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+      GITLAB_CREDENTIALS_READ_SCOPE,
+      BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+      BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure,
+      BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete,
+      BITBUCKET_REPOSITORIES_READ_SCOPE,
     ]);
   });
 

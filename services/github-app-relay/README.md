@@ -73,12 +73,20 @@ sudo journalctl -u github-app-relay --since -1h
 
 ## Configuration
 
-Non-secret environment variables (`deploy/github-app-relay.service`):
+`deploy/config.json` is the single source of truth for the relay's public origin,
+loopback host, and loopback port. `src/main.ts` imports those defaults at build
+time, and `deploy/deploy.sh` renders concrete `Caddyfile` and
+`github-app-relay.service` artifacts from them. Non-secret environment variables
+(`deploy/github-app-relay.service`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RELAY_PUBLIC_URL` | `https://github-app-relay.kiloapps.io` | Public origin for RFC 9728 challenges |
-| `RELAY_PORT` | `8080` | Loopback port Caddy proxies to |
+| `RELAY_PUBLIC_URL` | `deploy/config.json` `publicOrigin` | Public origin for RFC 9728 challenges |
+| `RELAY_LOOPBACK_HOST` | `deploy/config.json` `loopbackHost` | Loopback interface to bind |
+| `RELAY_PORT` | `deploy/config.json` `loopbackPort` | Loopback port Caddy proxies to |
+
+`deploy/deploy.sh` also accepts `RELAY_PUBLIC_URL`, `RELAY_LOOPBACK_HOST`, and
+`RELAY_PORT` overrides for rendering deployment artifacts.
 
 ## Checks
 
@@ -97,9 +105,9 @@ reserved regional static IP `136.119.16.41` (`migration-proxy-github-relay`, `us
 Premium tier) on the Kilo-Org GitHub IP allow list. Debian 12, no service account, Shielded VM,
 OS Login. Caddy serves TLS 1.3 on 443 with X25519MLKEM768 or P-384 key exchange and two-year
 HSTS including subdomains. It obtains a P-384 certificate via Let's Encrypt TLS-ALPN-01 in a
-separate store, preserving the previous certificate for rollback. The relay listens on
-`127.0.0.1:8080` under systemd `github-app-relay.service` with `DynamicUser`. The host holds no
-secret.
+separate store, preserving the previous certificate for rollback. The relay listens on the
+loopback host and port from `deploy/config.json` under systemd `github-app-relay.service` with
+`DynamicUser`. The host holds no secret.
 
 Set instance metadata `startup-script` to `deploy/startup.sh` on provisioning and whenever the
 pins change. Deploy also installs the SHA-512-verified upstream Caddy binary on existing hosts

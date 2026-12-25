@@ -19,7 +19,7 @@ This document owns service semantics, admission, storage, and rollout gates.
 
 - Local execution never waits for a cloud round trip.
 - Workspace synchronization uses the CLI's configured destination.
-- The service can decrypt stored content and enforces personal or organization access.
+- The service applies no encryption of its own to stored content: it stores and reads plaintext JSON and raw bytes, and enforces personal or organization access.
 - Native v2 supplies the live protocol; old sessions use a separate historical conversion path.
 - Retain current transcript and portable state until deletion or idle expiry, subject to explicit quotas.
 - Keep a bounded replay tail rather than permanent per-token revision history.
@@ -344,7 +344,7 @@ The initial storage policy is explicit:
 | Inline entity bytes per session | 64 MiB |
 | Current entities per session | 100,000 |
 | Retained batch receipts | 256 |
-| Session idle retention | 90 days since the last accepted batch or blob commit |
+| Session idle retention | 90 days since the last accepted batch, blob commit, or status write that changes the status |
 
 Verified uploads without a current entity reference enter `unreferenced` for 15 minutes.
 Replacing or removing the last reference sets its cleanup deadline to the batch commit time.
@@ -493,9 +493,12 @@ anonymization. Its acceptance checkpoint prevents unnecessary requests during la
 ingest retries, while an unacknowledged request is retried at least once. Each user
 alarm handles only a bounded page and checkpoints individual successful sessions.
 
-An idle session expires 90 days after its latest successful batch or blob commit;
-registration anchors an empty session. Reads, repeated registration, and beginning
-or aborting an upload do not refresh that deadline. Retention shares the session's
+An idle session expires 90 days after its latest accepted batch, blob commit, or
+producer status write that changes the status; registration anchors an empty session.
+Reads, repeated registration, beginning or aborting an upload, and a replayed or
+unchanged status write do not refresh that deadline. Hosted sessions
+(`retention_policy = 'hosted_explicit'`) have no idle expiry, and hosted metadata
+status updates do not refresh an idle deadline. Retention shares the session's
 single alarm scheduler with blob sweeping and lease reconciliation, and uses the
 same permanent tombstone and quota-release path as explicit deletion. The service
 had no stored sessions before this retention-enabled cutover, so every session is
@@ -507,9 +510,22 @@ A hosted Cloud Agent session is created before its sandbox exists. The Cloud Age
 control plane call to `POST /internal/sessions/:id/precreate` reserves the tenant
 quota and the creator's summary index entry first, then writes the session with
 `source_id = null`, `producer_epoch` 0 or 1, `retention_policy = 'hosted_explicit'`,
-and its Cloud Agent binding. An identical replay is a no-op; a different creator,
-tenant, allocation, or Cloud Agent session ID fails with `source_conflict`, and a
-tombstone returns `session_deleted`.
+and its Cloud Agent binding. An identical replay is a no-op. A different tenant
+routes to a different session object and never sees this row. For the same tenant,
+visibility is checked first: another creator fails with `creator_mismatch`, a
+tombstone returns `session_deleted`, and a visible live non-identical row fails with
+`source_conflict` unless it is adoptable.
+
+A precreate with `adoptExisting: true` upgrades an eligible live local session in
+place when it has the same creator and tenant, no Cloud Agent session ID, no hosted
+allocation, and `producer_epoch` 0. Adoption preserves transcript entities, blobs,
+revision, lifetime batch count, and creation time. It changes retention to
+`hosted_explicit` and applies the Cloud Agent binding and metadata. A supplied
+`allocationID` becomes the lease owner at epoch 1; otherwise the row stays fenced
+until `advance-lease`. An existing title override is not replaced, and the response
+reports `created: false` with `adopted: true`. Without `adoptExisting`, or when the
+row is not adoptable, a non-identical precreate on a visible live row still fails
+with `source_conflict`.
 
 Hosted write authority is the authenticated runtime allocation, never a null
 `source_id`. The Cloud Agent upload credential carries an optional `allocationID`

@@ -68,6 +68,20 @@ describe('formatLinkHost', () => {
     expect(formatLinkHost('not a url')).toBeNull();
     expect(formatLinkHost('https://')).toBeNull();
   });
+
+  it.each([
+    String.raw`https://trusted.com\@evil.com/path`,
+    String.raw`https://\evil.com/path`,
+    String.raw`https:\\evil.com/path`,
+    String.raw`https:/\evil.com/path`,
+    String.raw`https:///trusted.com\@evil.com/path`,
+  ])('returns null for a backslash or malformed authority in %s', href => {
+    expect(formatLinkHost(href)).toBeNull();
+  });
+
+  it('allows backslashes after the authority ends', () => {
+    expect(formatLinkHost(String.raw`https://example.com/a\b?q=c\d#e\f`)).toBe('example.com');
+  });
 });
 
 describe('confirmAndOpenMarkdownLink', () => {
@@ -148,6 +162,33 @@ describe('confirmAndOpenMarkdownLink', () => {
     expect(alert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    String.raw`https://trusted.com\@evil.com/path`,
+    String.raw`https:///trusted.com\@evil.com/path`,
+  ])('rejects the ambiguous authority in %s even when the parsed host is trusted', href => {
+    trusted.add('trusted.com');
+    trusted.add('example.com');
+
+    confirmAndOpenMarkdownLink(href, { label: 'link' });
+
+    expect(toastError).toHaveBeenCalledWith("This link can't be opened.");
+    expect(alert).not.toHaveBeenCalled();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('opens the canonicalized href whose host was confirmed', () => {
+    confirmAndOpenMarkdownLink('https://Example.COM:443/path#section', { label: 'link' });
+    const buttons = (alert.mock.calls[0] as AlertCall)[2];
+    expect(alert.mock.calls[0]?.[1]).toBe('This link opens example.com in your browser.');
+
+    buttons[1]?.onPress?.();
+
+    expect(openExternalUrl).toHaveBeenCalledWith('https://example.com/path#section', {
+      label: 'link',
+      retryOnError: true,
+    });
+  });
+
   it('opens a non-HTTP(S) scheme without showing the Alert', () => {
     confirmAndOpenMarkdownLink('mailto:hello@kilo.ai', { label: 'link' });
 
@@ -194,4 +235,15 @@ describe('confirmAndOpenViewLink', () => {
       expect(toastError).toHaveBeenCalledOnce();
     }
   );
+
+  it.each([
+    String.raw`https://trusted.com\@evil.com/path`,
+    String.raw`https:///trusted.com\@evil.com/path`,
+  ])('refuses the ambiguous authority in %s without asking', href => {
+    confirmAndOpenViewLink(href);
+
+    expect(alert).not.toHaveBeenCalled();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledOnce();
+  });
 });

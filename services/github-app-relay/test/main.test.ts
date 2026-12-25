@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import {
   createServer,
   request as httpRequest,
@@ -15,7 +16,7 @@ import {
 import { createVerifier, type JwksSource } from '@kilocode/verify';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startRelay, type RunningRelay } from '../src/main';
+import { RELAY_DEFAULTS, startRelay, type RunningRelay } from '../src/main';
 import { RELAY_AUTHORIZATION_HEADER, type StsVerifier } from '../src/relay';
 
 const PRODUCTION_ISSUER = 'https://sts.test';
@@ -306,6 +307,45 @@ async function withTimeout(promise: Promise<unknown>, ms: number, message: strin
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+describe('relay deployment defaults', () => {
+  it('derives runtime defaults from deploy/config.json', () => {
+    const config = JSON.parse(
+      readFileSync(new URL('../deploy/config.json', import.meta.url), 'utf8')
+    ) as { publicOrigin: string; loopbackHost: string; loopbackPort: number };
+    expect(RELAY_DEFAULTS).toEqual({
+      publicUrl: config.publicOrigin,
+      loopbackHost: config.loopbackHost,
+      port: config.loopbackPort,
+    });
+  });
+
+  it('ignores an empty RELAY_LOOPBACK_HOST and rejects non-loopback hosts', async () => {
+    const previous = process.env.RELAY_LOOPBACK_HOST;
+    const options = {
+      port: 0,
+      publicUrl: 'https://github-app-relay.test',
+      verifiers: [verifierOf(production)],
+      fetch: async () => new Response(null, { status: 500 }),
+      log: () => undefined,
+      onListening: () => undefined,
+      exit: () => undefined,
+    };
+    try {
+      process.env.RELAY_LOOPBACK_HOST = '';
+      running = startRelay(options);
+      await once(running.server, 'listening');
+      expect((running.server.address() as AddressInfo).address).toBe(RELAY_DEFAULTS.loopbackHost);
+      for (const host of ['0.0.0.0', '::', '127.0.0.1:8080', '::1::', 'relay.example.test']) {
+        process.env.RELAY_LOOPBACK_HOST = host;
+        expect(() => startRelay(options)).toThrow(/loopback IP address/);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.RELAY_LOOPBACK_HOST;
+      else process.env.RELAY_LOOPBACK_HOST = previous;
+    }
+  });
+});
 
 describe('the relay process shutdown lifecycle', () => {
   it('drains a held compensating revocation before exit and treats duplicate SIGTERM idempotently', async () => {

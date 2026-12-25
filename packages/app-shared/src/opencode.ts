@@ -28,7 +28,29 @@ export type UserMessage = generated.UserMessage & {
   editorContext?: EditorContext;
 };
 
-export type Message = UserMessage | generated.AssistantMessage;
+export type UnknownError = {
+  name: 'UnknownError';
+  data: {
+    message: string;
+    originalName?: string;
+  };
+};
+
+export type ContentFilterError = {
+  name: 'ContentFilterError';
+  data: {
+    message: string;
+  };
+};
+
+export type AssistantMessage = Omit<generated.AssistantMessage, 'error'> & {
+  error?:
+    | Exclude<NonNullable<generated.AssistantMessage['error']>, generated.UnknownError>
+    | UnknownError
+    | ContentFilterError;
+};
+
+export type Message = UserMessage | AssistantMessage;
 
 export type EventMessageUpdated = Omit<generated.EventMessageUpdated, 'properties'> & {
   properties: Omit<generated.EventMessageUpdated['properties'], 'info'> & { info: Message };

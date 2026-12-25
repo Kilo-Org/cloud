@@ -1782,6 +1782,33 @@
       }
     ]
   },
+  "ci-infra-byok-apply.yaml": {
+    "workload": "ci-infra-byok-apply",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/byok_lambda",
+      "repositoryId": "1437566158",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml@refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "directWorkflow": true,
+      "events": [
+        "schedule"
+      ]
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ]
+  },
   "ci-infra-cloud-apply.yaml": {
     "workload": "ci-infra-cloud-apply",
     "environments": [

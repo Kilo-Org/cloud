@@ -4,6 +4,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type SystemSearchUpdate } from '@/lib/native-system-search';
+import { type SystemSearchCollection } from '@/lib/system-search-collect';
 import {
   findingSearchDocument,
   storedSessionSearchDocument,
@@ -546,6 +547,85 @@ describe('SystemSearchIndexSync', () => {
 
     expect(collect).toHaveBeenCalledOnce();
     detach();
+  });
+
+  it('starts the fingerprint read before document collection settles', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const documents = Promise.withResolvers<SystemSearchCollection>();
+    const collect = vi.fn(async () => documents.promise);
+    const fingerprints = vi.fn(async () => ({}));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect,
+      fingerprints,
+      apply: async () => undefined,
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+    });
+
+    const syncRun = sync.syncNow();
+    await Promise.resolve();
+    expect(collect).toHaveBeenCalledOnce();
+    expect(fingerprints).toHaveBeenCalledOnce();
+
+    documents.resolve({
+      documents: [],
+      sessions: null,
+      observedSources: new Set(),
+      accessibleOrganizations: null,
+    });
+    await expect(syncRun).resolves.toBe('skipped');
+  });
+
+  it('reports a failed fingerprint read once and leaves the index untouched', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const report = vi.fn<(error: unknown) => void>();
+    const apply = vi.fn(async () => undefined);
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => ({
+        documents: [],
+        sessions: null,
+        observedSources: new Set(),
+        accessibleOrganizations: null,
+      }),
+      fingerprints: async () => {
+        throw new Error('The system search ledger did not respond.');
+      },
+      apply,
+      report,
+      isEnabled: () => true,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed collection once and leaves the index untouched', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const report = vi.fn<(error: unknown) => void>();
+    const apply = vi.fn(async () => undefined);
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        throw new Error('The search collection did not settle.');
+      },
+      fingerprints: async () => ({}),
+      apply,
+      report,
+      isEnabled: () => true,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it('resolves failed instead of rejecting when a dependency throws', async () => {

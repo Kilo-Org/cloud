@@ -40,6 +40,28 @@ const HOT_TRPC_PATHS = [
   '/api/trpc/user.getMe',
   '/api/trpc/workspaceFolders.grantStatus',
   '/api/trpc/byok.list',
+  '/api/trpc/cliSessionsV2.workspaceSummaries',
+  '/api/trpc/cliSessionsV2.get',
+  '/api/trpc/cliSessionsV2.getWithRuntimeState',
+  '/api/trpc/modelPreferences.get',
+  '/api/trpc/agentBriefing.preferences',
+  '/api/trpc/agentBriefing.list',
+  '/api/trpc/maintenance.active',
+  '/api/trpc/agentProfiles.list',
+  '/api/trpc/user.getMyPushTokens',
+  '/api/trpc/cloudAgentNext.getSessionMessagesPage',
+  '/api/trpc/cloudAgentNext.getSession',
+  '/api/trpc/todos.items.forSession',
+  '/api/trpc/userExports.uiAccess',
+  '/api/trpc/activeSessions.widgetCredential',
+  '/api/trpc/activeSessions.listInstances',
+  '/api/trpc/computeBilling.sessionCharges',
+  '/api/trpc/openAiChatGpt.status',
+  '/api/trpc/credits.getMobileStoreProducts',
+  '/api/trpc/usageAnalytics.getBenchmarkCharges',
+  '/api/trpc/usageAnalytics.getTimeseries',
+  '/api/trpc/usageAnalytics.getBreakdown',
+  '/api/trpc/usageAnalytics.getCoverage',
 ] as const;
 
 const HOT_NON_BROWSER_API_PATHS = [
@@ -234,7 +256,7 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/trpc/activeSessions.list,admin.users.list', true],
   ['/api/trpc/admin.users.list,activeSessions.list', true],
   ['/api/trpc/activeSessions%2Elist', true],
-  ['/api/trpc/activeSessions.listInstances', true],
+  ['/api/trpc/activeSessions.listOther', true],
   ['/api/trpc/activeSessions.listX', true],
   ['/api/trpc/activeSessions.list/extra', true],
   // Exact cliSessionsV2.getSessionMessagesPage tRPC exclusion: same
@@ -244,7 +266,7 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/trpc/cliSessionsV2%2EgetSessionMessagesPage', true],
   ['/api/trpc/cliSessionsV2.getSessionMessagesPageX', true],
   ['/api/trpc/cliSessionsV2.getSessionMessagesPage/extra', true],
-  ['/api/trpc/cliSessionsV2.get', true],
+  ['/api/trpc/cliSessionsV2.getOther', true],
   ['/api/trpc/cliSessionsV2.getSessionMessagesPage?source=vscode', true],
   // Exact Cloud Agent read tRPC exclusions: batch queries skip, `?source=`
   // re-enables, comma batches and encoded spellings run the proxy.
@@ -346,7 +368,7 @@ describe('proxy matcher', () => {
       'trpc/activeSessions\\.list/?$',
       'trpc/cliSessionsV2\\.getSessionMessagesPage/?$',
       'trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$',
-      'trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table)|activeSessions\\.createWebTicket|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list)/?$',
+      'trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts)/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
@@ -357,7 +379,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('site\\.webmanifest$');
     expect(PROXY_MATCHER[3]).toEqual({
       source:
-        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table)|activeSessions\\.createWebTicket|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list))/?|site\\.webmanifest)$)',
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts))/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
     });
   });

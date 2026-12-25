@@ -2,6 +2,7 @@ import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   PendingIdentityDenialError,
   StsTransportError,
+  TOKEN_SIGNER_DEADLINE_MS,
   verifyBrokerCallerProof,
   type MintRequest,
   type MintResult,
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
 import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
+import type * as SharedTokenModule from '../src/vercel/shared-token';
 import {
   brokerProofFromEnv,
   createWorkerServiceTokens,
@@ -818,6 +820,21 @@ describe('failure codes', () => {
 });
 
 describe('token-signer deadline contract', () => {
+  it('derives HTTP_ATTEMPT_TIMEOUT_MS from DEFAULT_SETTINGS.deadlineMs', async () => {
+    vi.resetModules();
+    vi.doMock('../src/vercel/shared-token', async importOriginal => {
+      const actual = await importOriginal<typeof SharedTokenModule>();
+      return { ...actual, DEFAULT_SETTINGS: { ...actual.DEFAULT_SETTINGS, deadlineMs: 13_000 } };
+    });
+    try {
+      const http = await import('../src/http');
+      expect(http.HTTP_ATTEMPT_TIMEOUT_MS).toBe(13_000 + TOKEN_SIGNER_DEADLINE_MS + 5_000);
+    } finally {
+      vi.doUnmock('../src/vercel/shared-token');
+      vi.resetModules();
+    }
+  });
+
   it('derives HTTP and Worker timeouts and the mint reserve from TOKEN_SIGNER_DEADLINE_MS', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/sts-contracts', async importOriginal => {

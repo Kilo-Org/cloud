@@ -978,12 +978,15 @@ export const sdkApiErrorSchema = z.object({
 });
 export type KiloSdkApiError = z.infer<typeof sdkApiErrorSchema>;
 
-export const sdkAssistantErrorSchema = z.discriminatedUnion('name', [
+const knownSdkAssistantErrorSchema = z.discriminatedUnion('name', [
   z.object({
     name: z.literal('ProviderAuthError'),
     data: z.object({ providerID: z.string(), message: z.string() }),
   }),
-  z.object({ name: z.literal('UnknownError'), data: z.object({ message: z.string() }) }),
+  z.object({
+    name: z.literal('UnknownError'),
+    data: z.object({ message: z.string(), originalName: z.string().optional() }),
+  }),
   z.object({ name: z.literal('MessageOutputLengthError'), data: sdkMetadataSchema }),
   z.object({ name: z.literal('MessageAbortedError'), data: z.object({ message: z.string() }) }),
   z.object({
@@ -994,8 +997,29 @@ export const sdkAssistantErrorSchema = z.discriminatedUnion('name', [
     name: z.literal('ContextOverflowError'),
     data: z.object({ message: z.string(), responseBody: z.string().optional() }),
   }),
+  z.object({ name: z.literal('ContentFilterError'), data: z.object({ message: z.string() }) }),
   sdkApiErrorSchema,
 ]);
+
+const KNOWN_SDK_ASSISTANT_ERROR_NAMES: ReadonlySet<string> = new Set(
+  knownSdkAssistantErrorSchema.options.map(option => option.shape.name.value)
+);
+
+function normalizeUnrecognizedSdkAssistantError(value: unknown): unknown {
+  if (!isRecord(value) || typeof value['name'] !== 'string' || value['name'] === '') {
+    return value;
+  }
+  const name = value['name'];
+  if (KNOWN_SDK_ASSISTANT_ERROR_NAMES.has(name)) return value;
+  const data = isRecord(value['data']) ? value['data'] : {};
+  const message = typeof data['message'] === 'string' ? data['message'] : name;
+  return { name: 'UnknownError', data: { message, originalName: name } };
+}
+
+export const sdkAssistantErrorSchema = z.preprocess(
+  normalizeUnrecognizedSdkAssistantError,
+  knownSdkAssistantErrorSchema
+);
 export type KiloSdkAssistantError = z.infer<typeof sdkAssistantErrorSchema>;
 
 export const sdkSnapshotFileDiffSchema = sdkSnapshotFileDiffBaseSchema

@@ -174,6 +174,15 @@ function syntheticUserMessageWithText(id: string, text: string) {
   };
 }
 
+function assistantMessageWithStreamedTextAt(id: string, created: number, text: string) {
+  const base = assistantMessageWithTextAt(id, created);
+  const [part] = base.parts;
+  if (part !== undefined) {
+    part.text = text;
+  }
+  return base;
+}
+
 function assistantMessageWithTextAt(id: string, created: number) {
   return {
     info: {
@@ -1394,6 +1403,362 @@ describe('condenseTranscriptToolRuns caching', () => {
       messageFragment: 1,
       toolRun: 0,
     });
+  });
+
+  it('reuses cached prefix part keys when collecting keys for a streamed tail delta', () => {
+    clearCondenseTranscriptCache();
+    const { before, after } = streamingScenario();
+
+    const first = condenseTranscriptToolRuns(before);
+    const carried = collectTranscriptItemKeysByPart(first);
+    const second = condenseTranscriptToolRuns(after, carried);
+    const prefixPartIds = new Set([
+      'pt1',
+      'pt2',
+      'sp1',
+      'sp2',
+      'msg_prefix_plain:text',
+      'msg_prefix_user:text',
+      'msg_split:text',
+    ]);
+
+    resetTranscriptMemoCalls();
+    const collectWithSetSpy = () => {
+      const setSpy = vi.spyOn(Map.prototype, 'set');
+      try {
+        const keys = collectTranscriptItemKeysByPart(second);
+        const prefixInsertions = setSpy.mock.calls.filter(
+          ([key]) => typeof key === 'string' && prefixPartIds.has(key)
+        );
+        return { keys, prefixInsertions };
+      } finally {
+        setSpy.mockRestore();
+      }
+    };
+    const { keys: secondKeys, prefixInsertions } = collectWithSetSpy();
+
+    // Only the changed tail is walked: no visible-part memo calls or Map.set
+    // insertions for the cached prefix items.
+    expect(transcriptMemoCalls.visibleParts).toBe(1);
+    expect(prefixInsertions).toHaveLength(0);
+
+    const expected = [
+      ['msg_prefix_plain:text', 'msg_prefix_plain'],
+      ['msg_prefix_user:text', 'msg_prefix_user'],
+      ['msg_split:text', 'message-parts:msg_split:msg_split:text'],
+      ['msg_tail:text', 'msg_tail'],
+      ['pt1', 'tool-run:pt1'],
+      ['pt2', 'tool-run:pt1'],
+      ['sp1', 'tool-run:sp1'],
+      ['sp2', 'tool-run:sp1'],
+    ] as const;
+    expect(secondKeys.size).toBe(expected.length);
+    expect([...secondKeys].sort(([left], [right]) => left.localeCompare(right))).toEqual(expected);
+
+    resetTranscriptMemoCalls();
+    expect(collectTranscriptItemKeysByPart(second)).toBe(secondKeys);
+    expect(transcriptMemoCalls.visibleParts).toBe(0);
+  });
+
+  it('tracks overlay deletions, size changes, and additions across carried-key deltas', () => {
+    clearCondenseTranscriptCache();
+    const prefixTools = assistantToolOnlyMessageAt('msg_prefix_tools', base, ['pt1', 'pt2']);
+    const prefixPlain = assistantMessageWithTextAt('msg_prefix_plain', base + 500);
+    const prefixUser = userMessageWithTextAt('msg_prefix_user', base + 1000, 'next');
+    const split = assistantMixedMessageAt('msg_split', base + 2000, ['sp1', 'sp2']);
+    const tail = assistantMessageWithTextAt('msg_tail', base + 3000);
+
+    const first = condenseTranscriptToolRuns(
+      mergeSessionTranscript([prefixTools, prefixPlain, prefixUser, split, tail], [])
+    );
+    const firstKeys = collectTranscriptItemKeysByPart(first);
+    const sizeBefore = firstKeys.size;
+    expect(firstKeys.has('msg_tail:text')).toBe(true);
+
+    // Removing the suffix after the cached prefix deletes its part id through the
+    // overlay and decrements its size.
+    const withoutTail = condenseTranscriptToolRuns(
+      mergeSessionTranscript([prefixTools, prefixPlain, prefixUser, split], []),
+      firstKeys
+    );
+    const deletedKeys = collectTranscriptItemKeysByPart(withoutTail);
+    expect(deletedKeys.has('msg_tail:text')).toBe(false);
+    expect(deletedKeys.size).toBe(sizeBefore - 1);
+    const deletedEntries = [...deletedKeys];
+    expect(deletedEntries).toHaveLength(sizeBefore - 1);
+    expect(deletedEntries.some(([partId]) => partId === 'msg_tail:text')).toBe(false);
+    for (const [partId, key] of firstKeys) {
+      if (partId !== 'msg_tail:text') {
+        expect(deletedKeys.get(partId)).toBe(key);
+      }
+    }
+
+    // A fresh tail part id that was not in the prefix increments the overlay size.
+    const newTail = assistantMessageWithTextAt('msg_tail_2', base + 4000);
+    const withNewTail = condenseTranscriptToolRuns(
+      mergeSessionTranscript([prefixTools, prefixPlain, prefixUser, split, newTail], []),
+      deletedKeys
+    );
+    const addedKeys = collectTranscriptItemKeysByPart(withNewTail);
+    expect(addedKeys.get('msg_tail_2:text')).toBe('msg_tail_2');
+    expect(addedKeys.size).toBe(sizeBefore);
+    const addedEntries = [...addedKeys];
+    expect(addedEntries).toHaveLength(sizeBefore);
+    expect(addedEntries).toContainEqual(['msg_tail_2:text', 'msg_tail_2']);
+    expect(addedEntries.some(([partId]) => partId === 'msg_tail:text')).toBe(false);
+    for (const [partId, key] of deletedEntries) {
+      expect(addedKeys.get(partId)).toBe(key);
+    }
+  });
+
+  it('flattens the part-key overlay after the depth limit while streaming chained deltas', () => {
+    clearCondenseTranscriptCache();
+    const prefixTools = assistantToolOnlyMessageAt('msg_prefix_tools', base, ['pt1', 'pt2']);
+    const prefixPlain = assistantMessageWithTextAt('msg_prefix_plain', base + 500);
+    const prefixUser = userMessageWithTextAt('msg_prefix_user', base + 1000, 'next');
+    const split = assistantMixedMessageAt('msg_split', base + 2000, ['sp1', 'sp2']);
+    const initialTail = assistantMessageWithTextAt('msg_tail', base + 3000);
+    const initial = condenseTranscriptToolRuns(
+      mergeSessionTranscript([prefixTools, prefixPlain, prefixUser, split, initialTail], [])
+    );
+    let keys = collectTranscriptItemKeysByPart(initial);
+    expect(keys).toBeInstanceOf(Map);
+
+    for (let delta = 1; delta <= 9; delta += 1) {
+      const tailId = delta === 9 ? 'msg_tail_flat' : 'msg_tail';
+      const tail = assistantMessageWithStreamedTextAt(
+        tailId,
+        base + 3000,
+        `streamed delta ${delta}`
+      );
+      const next = condenseTranscriptToolRuns(
+        mergeSessionTranscript([prefixTools, prefixPlain, prefixUser, split, tail], []),
+        keys
+      );
+      const nextKeys = collectTranscriptItemKeysByPart(next);
+
+      expect(nextKeys.get(`${tailId}:text`)).toBe(tailId);
+      expect(nextKeys.get('pt1')).toBe('tool-run:pt1');
+      expect(nextKeys.size).toBe(8);
+      if (delta <= 8) {
+        expect(nextKeys).not.toBeInstanceOf(Map);
+        expect(nextKeys.has('msg_tail_flat:text')).toBe(false);
+      } else {
+        // Entering the flatten path must apply the delta's deletions and additions
+        // rather than only replaying the accumulated prefix.
+        expect(nextKeys).toBeInstanceOf(Map);
+        expect(nextKeys.has('msg_tail:text')).toBe(false);
+      }
+      keys = nextKeys;
+    }
+  });
+
+  it('iterates overlay entries lazily without snapshot maps or public base iterators', () => {
+    clearCondenseTranscriptCache();
+    const prefixTools = assistantToolOnlyMessageAt('msg_prefix_tools', base, ['pt1', 'pt2']);
+    const prefixPlain = assistantMessageWithTextAt('msg_prefix_plain', base + 500);
+    const prefixUser = userMessageWithTextAt('msg_prefix_user', base + 1000, 'next');
+    const split = assistantMixedMessageAt('msg_split', base + 2000, ['sp1', 'sp2']);
+
+    const collectStreamedKeys = (
+      delta: number,
+      carried?: ReturnType<typeof collectTranscriptItemKeysByPart>
+    ) => {
+      const tail = assistantMessageWithStreamedTextAt(
+        'msg_tail',
+        base + 3000,
+        `streamed delta ${delta}`
+      );
+      return collectTranscriptItemKeysByPart(
+        condenseTranscriptToolRuns(
+          mergeSessionTranscript([prefixTools, prefixPlain, prefixUser, split, tail], []),
+          carried
+        )
+      );
+    };
+    const initialKeys = collectTranscriptItemKeysByPart(
+      condenseTranscriptToolRuns(
+        mergeSessionTranscript(
+          [
+            prefixTools,
+            prefixPlain,
+            prefixUser,
+            split,
+            assistantMessageWithTextAt('msg_tail', base + 3000),
+          ],
+          []
+        )
+      )
+    );
+    const baseOverlay = collectStreamedKeys(1, initialKeys);
+    const topOverlay = collectStreamedKeys(2, baseOverlay);
+    expect(baseOverlay).not.toBeInstanceOf(Map);
+    expect(topOverlay).not.toBeInstanceOf(Map);
+    expect(topOverlay.size).toBe(8);
+
+    const observed = (() => {
+      const baseEntriesSpy = vi.spyOn(baseOverlay, 'entries');
+      const baseIteratorSpy = vi.spyOn(baseOverlay, Symbol.iterator);
+      const baseKeysSpy = vi.spyOn(baseOverlay, 'keys');
+      const baseValuesSpy = vi.spyOn(baseOverlay, 'values');
+      const setSpy = vi.spyOn(Map.prototype, 'set');
+      try {
+        const entries = [...topOverlay.entries()];
+        const entriesSetCalls = setSpy.mock.calls.length;
+        setSpy.mockClear();
+        const keys = [...topOverlay.keys()];
+        const keysSetCalls = setSpy.mock.calls.length;
+        setSpy.mockClear();
+        const values = [...topOverlay.values()];
+        const valuesSetCalls = setSpy.mock.calls.length;
+        setSpy.mockClear();
+        const iterated = [...topOverlay];
+        const iteratedSetCalls = setSpy.mock.calls.length;
+        setSpy.mockClear();
+        const forEachEntries: [string, string][] = [];
+        // oxlint-disable-next-line unicorn/no-array-for-each -- exercising ReadonlyMap.forEach, not an array
+        topOverlay.forEach((value, key) => {
+          forEachEntries.push([key, value]);
+        });
+        return {
+          entries,
+          entriesSetCalls,
+          keys,
+          keysSetCalls,
+          values,
+          valuesSetCalls,
+          iterated,
+          iteratedSetCalls,
+          forEachEntries,
+          forEachSetCalls: setSpy.mock.calls.length,
+          baseEntriesCalls: baseEntriesSpy.mock.calls.length,
+          baseIteratorCalls: baseIteratorSpy.mock.calls.length,
+          baseKeysCalls: baseKeysSpy.mock.calls.length,
+          baseValuesCalls: baseValuesSpy.mock.calls.length,
+        };
+      } finally {
+        setSpy.mockRestore();
+        baseValuesSpy.mockRestore();
+        baseKeysSpy.mockRestore();
+        baseIteratorSpy.mockRestore();
+        baseEntriesSpy.mockRestore();
+      }
+    })();
+
+    expect(observed.entriesSetCalls).toBe(0);
+    expect(observed.keysSetCalls).toBe(0);
+    expect(observed.valuesSetCalls).toBe(0);
+    expect(observed.iteratedSetCalls).toBe(0);
+    expect(observed.forEachSetCalls).toBe(0);
+    expect(observed.baseEntriesCalls).toBe(0);
+    expect(observed.baseIteratorCalls).toBe(0);
+    expect(observed.baseKeysCalls).toBe(0);
+    expect(observed.baseValuesCalls).toBe(0);
+    expect(observed.entries).toEqual(observed.iterated);
+    expect(observed.keys).toEqual(observed.entries.map(([partId]) => partId));
+    expect(observed.values).toEqual(observed.entries.map(([, key]) => key));
+    expect(observed.forEachEntries).toEqual(observed.entries);
+    expect(observed.keys).toContain('pt1');
+
+    const topEntriesSpy = vi.spyOn(topOverlay, 'entries');
+    const topIteratorSpy = vi.spyOn(topOverlay, Symbol.iterator);
+    const topForEachEntries: [string, string][] = [];
+    let topEntriesCalls = 0;
+    let topIteratorCalls = 0;
+    try {
+      // oxlint-disable-next-line unicorn/no-array-for-each -- exercising ReadonlyMap.forEach, not an array
+      topOverlay.forEach((value, key) => {
+        topForEachEntries.push([key, value]);
+      });
+      topEntriesCalls = topEntriesSpy.mock.calls.length;
+      topIteratorCalls = topIteratorSpy.mock.calls.length;
+    } finally {
+      topIteratorSpy.mockRestore();
+      topEntriesSpy.mockRestore();
+    }
+    expect(topEntriesCalls).toBe(0);
+    expect(topIteratorCalls).toBe(0);
+    expect(topForEachEntries).toEqual(observed.entries);
+
+    const partiallyConsumed = topOverlay.entries();
+    partiallyConsumed.next();
+    expect([...topOverlay.entries()]).toEqual(observed.entries);
+  });
+
+  it('flattens a deep overlay from its internal entries without public iteration', () => {
+    clearCondenseTranscriptCache();
+    const prefixTools = assistantToolOnlyMessageAt('msg_prefix_tools', base, ['pt1', 'pt2']);
+    const prefixPlain = assistantMessageWithTextAt('msg_prefix_plain', base + 500);
+    const prefixUser = userMessageWithTextAt('msg_prefix_user', base + 1000, 'next');
+    const split = assistantMixedMessageAt('msg_split', base + 2000, ['sp1', 'sp2']);
+
+    const tailMessage = (id: string, delta: number) =>
+      assistantMessageWithStreamedTextAt(id, base + 3000, `streamed delta ${delta}`);
+
+    let keys = collectTranscriptItemKeysByPart(
+      condenseTranscriptToolRuns(
+        mergeSessionTranscript(
+          [prefixTools, prefixPlain, prefixUser, split, tailMessage('msg_tail', 0)],
+          []
+        )
+      )
+    );
+    for (let delta = 1; delta <= 8; delta += 1) {
+      const next = condenseTranscriptToolRuns(
+        mergeSessionTranscript(
+          [prefixTools, prefixPlain, prefixUser, split, tailMessage('msg_tail', delta)],
+          []
+        ),
+        keys
+      );
+      keys = collectTranscriptItemKeysByPart(next);
+    }
+    const deepOverlay = keys;
+    expect(deepOverlay).not.toBeInstanceOf(Map);
+    expect(deepOverlay.size).toBe(8);
+
+    const flattenedSource = condenseTranscriptToolRuns(
+      mergeSessionTranscript(
+        [prefixTools, prefixPlain, prefixUser, split, tailMessage('msg_tail_flat', 9)],
+        []
+      ),
+      deepOverlay
+    );
+    const observed = (() => {
+      const publicIteratorSpy = vi.spyOn(deepOverlay, Symbol.iterator);
+      const entriesSpy = vi.spyOn(deepOverlay, 'entries');
+      const keysSpy = vi.spyOn(deepOverlay, 'keys');
+      const valuesSpy = vi.spyOn(deepOverlay, 'values');
+      const deleteSpy = vi.spyOn(Map.prototype, 'delete');
+      try {
+        const flatKeys = collectTranscriptItemKeysByPart(flattenedSource);
+        return {
+          flatKeys,
+          deletedKeys: deleteSpy.mock.calls.map(([key]) => key),
+          publicIteratorCalls: publicIteratorSpy.mock.calls.length,
+          entriesCalls: entriesSpy.mock.calls.length,
+          keysCalls: keysSpy.mock.calls.length,
+          valuesCalls: valuesSpy.mock.calls.length,
+        };
+      } finally {
+        deleteSpy.mockRestore();
+        valuesSpy.mockRestore();
+        keysSpy.mockRestore();
+        entriesSpy.mockRestore();
+        publicIteratorSpy.mockRestore();
+      }
+    })();
+
+    expect(observed.publicIteratorCalls).toBe(0);
+    expect(observed.entriesCalls).toBe(0);
+    expect(observed.keysCalls).toBe(0);
+    expect(observed.valuesCalls).toBe(0);
+    expect(observed.deletedKeys).toEqual(['msg_tail:text']);
+    expect(observed.flatKeys).toBeInstanceOf(Map);
+    expect(observed.flatKeys.size).toBe(8);
+    expect(observed.flatKeys.get('msg_tail_flat:text')).toBe('msg_tail_flat');
+    expect(observed.flatKeys.has('msg_tail:text')).toBe(false);
+    expect(observed.flatKeys.get('pt1')).toBe('tool-run:pt1');
   });
 
   it('reuses unchanged condensed items across a history prepend', () => {

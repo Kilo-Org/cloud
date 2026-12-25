@@ -587,7 +587,7 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
 
     await runTick(sqlite);
 
-    expect(receiptPosts).toBe(4);
+    expect(receiptPosts).toBe(1);
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get('receipts-tick-1')
     ).toEqual({ state: 'admitted' });

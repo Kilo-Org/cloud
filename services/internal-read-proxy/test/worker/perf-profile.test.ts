@@ -519,6 +519,56 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     );
   });
 
+  it('reads HTTP 200 trace upstream bodies from streams into a successful waterfall response', async () => {
+    const traceId = '00000000-0000-4000-8000-000000000001';
+    const spanId = '00000000-0000-4000-8000-000000000002';
+    const streamResponse = (body: unknown) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(ENCODER.encode(JSON.stringify(body)));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname.endsWith('/projects/')) {
+        return streamResponse([
+          { id: '101', slug: 'kilocode-web' },
+          { id: '102', slug: 'kilo-cloud-agent' },
+        ]);
+      }
+      const project = url.searchParams.get('project');
+      return streamResponse({
+        data:
+          project === '101'
+            ? [
+                {
+                  trace: traceId,
+                  id: spanId,
+                  'span.description': 'http.server',
+                  'span.duration': 25,
+                  project: 'kilocode-web',
+                },
+              ]
+            : [],
+      });
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(result.status).toBe(200);
+    const parsed = InternalReadProxyTraceWaterfallResultSchema.parse(result.body);
+    expect(parsed.status).toBe('ok');
+    if (parsed.status !== 'ok') throw new Error('expected ok');
+    expect(parsed.traces).toHaveLength(1);
+    expect(parsed.traces[0]?.traceId).toBe(traceId);
+    expect(parsed.traces[0]?.spans.map(span => span.spanId)).toEqual([spanId]);
+  });
+
   it('caches Sentry project IDs across trace waterfalls and invalidates only for stale-mapping span failures', async () => {
     let projectCalls = 0;
     let failMode: '400' | '404' | '429' | '500' | 'malformed' | null = null;

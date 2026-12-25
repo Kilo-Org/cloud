@@ -14,13 +14,15 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { type AnyPgColumn } from 'drizzle-orm/pg-core';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  ORGANIZATION_MANAGE_ROLES,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import {
   byok_api_keys,
   claude_billing_connection_grants,
   claude_billing_connections,
-  organization_memberships,
-  organizations,
   type ClaudeBillingConnectionRow,
 } from '@kilocode/db/schema';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
@@ -1049,53 +1051,82 @@ function compareScopes(
   );
 }
 
+export type ClaudeBillingSharingScopes = {
+  visibleOrgIds: string[];
+  managedOrgIds: string[];
+  orgNames: ReadonlyMap<string, string>;
+};
+
+/**
+ * The organization scopes a person can see or manage for sharing: their live
+ * memberships plus live children of organizations they manage, read in one query.
+ */
+export async function loadClaudeBillingSharingScopes(
+  userId: string,
+  fromDb: DrizzleConnection = db
+): Promise<ClaudeBillingSharingScopes> {
+  const manageRoles = sql.join(
+    ORGANIZATION_MANAGE_ROLES.map(role => sql`${role}`),
+    sql`, `
+  );
+  const result = await fromDb.execute(sql`
+    SELECT
+      memberships.organization_id AS "orgId",
+      org.name AS "orgName",
+      memberships.role AS "role"
+    FROM organization_memberships AS memberships
+    INNER JOIN organizations AS org
+      ON org.id = memberships.organization_id
+    WHERE memberships.kilo_user_id = ${userId}
+      AND org.deleted_at IS NULL
+    UNION ALL
+    SELECT
+      child.id AS "orgId",
+      child.name AS "orgName",
+      memberships.role AS "role"
+    FROM organizations AS child
+    INNER JOIN organizations AS parent
+      ON parent.id = child.parent_organization_id
+    INNER JOIN organization_memberships AS memberships
+      ON memberships.organization_id = parent.id
+    WHERE memberships.kilo_user_id = ${userId}
+      AND memberships.role IN (${manageRoles})
+      AND child.deleted_at IS NULL
+      AND parent.deleted_at IS NULL
+  `);
+  const orgNames = new Map<string, string>();
+  const visibleOrgIds = new Set<string>();
+  const managedOrgIds = new Set<string>();
+  for (const row of result.rows as Array<{
+    orgId: string;
+    orgName: string;
+    role: OrganizationRole;
+  }>) {
+    orgNames.set(row.orgId, row.orgName);
+    visibleOrgIds.add(row.orgId);
+    if (canManageOrganization(row.role)) {
+      managedOrgIds.add(row.orgId);
+    }
+  }
+  return {
+    visibleOrgIds: [...visibleOrgIds],
+    managedOrgIds: [...managedOrgIds],
+    orgNames,
+  };
+}
+
 export async function describeClaudeBillingSharing(
   userId: string,
   targetOwner: ClaudeBillingOwner,
   canManageTarget: boolean,
   current: ClaudeBillingConnectionRow | null,
-  fromDb: DrizzleConnection = db
+  fromDb: DrizzleConnection = db,
+  preloadedScopes?: ClaudeBillingSharingScopes
 ): Promise<ClaudeBillingScopeSharing> {
-  const memberships = await fromDb
-    .select({
-      orgId: organization_memberships.organization_id,
-      orgName: organizations.name,
-      role: organization_memberships.role,
-    })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .where(
-      and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at))
-    );
-
-  const orgNames = new Map<string, string>();
-  const memberOrgIds = new Set<string>();
-  const managedOrgIds = new Set<string>();
-  for (const membership of memberships) {
-    orgNames.set(membership.orgId, membership.orgName);
-    memberOrgIds.add(membership.orgId);
-    if (canManageOrganization(membership.role)) {
-      managedOrgIds.add(membership.orgId);
-    }
-  }
-
-  if (managedOrgIds.size > 0) {
-    const childOrgs = await fromDb
-      .select({ orgId: organizations.id, orgName: organizations.name })
-      .from(organizations)
-      .where(
-        and(
-          inArray(organizations.parent_organization_id, [...managedOrgIds]),
-          isNull(organizations.deleted_at)
-        )
-      );
-    for (const child of childOrgs) {
-      orgNames.set(child.orgId, child.orgName);
-      managedOrgIds.add(child.orgId);
-    }
-  }
-
-  const visibleOrgIds = [...new Set([...memberOrgIds, ...managedOrgIds])];
+  const scopes = preloadedScopes ?? (await loadClaudeBillingSharingScopes(userId, fromDb));
+  const orgNames = scopes.orgNames;
+  const managedOrgIds = new Set(scopes.managedOrgIds);
+  const visibleOrgIds = scopes.visibleOrgIds;
   const targetKey = claudeBillingOwnerKey(targetOwner);
   const targetOrganizationId =
     targetOwner.kind === 'personal' ? undefined : targetOwner.organizationId;
@@ -1141,55 +1172,58 @@ export async function describeClaudeBillingSharing(
   }
 
   const managedOrgList = [...managedOrgIds];
-  const grantedRows = await fromDb
-    .select({
-      connection: claude_billing_connections,
-      grantUserId: claude_billing_connection_grants.kilo_user_id,
-      grantOrganizationId: claude_billing_connection_grants.organization_id,
-    })
-    .from(claude_billing_connection_grants)
-    .innerJoin(
-      claude_billing_connections,
-      eq(claude_billing_connection_grants.payer_connection_id, claude_billing_connections.id)
-    )
-    .where(
-      and(
-        liveClaudeBillingGrantWhere(),
-        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
-        claudeBillingVisibleWhere(
-          claude_billing_connection_grants.kilo_user_id,
-          claude_billing_connection_grants.organization_id,
-          userId,
-          managedOrgList
-        )
+  const [grantedRows, ungrantedRows] = await Promise.all([
+    fromDb
+      .select({
+        connection: claude_billing_connections,
+        grantUserId: claude_billing_connection_grants.kilo_user_id,
+        grantOrganizationId: claude_billing_connection_grants.organization_id,
+      })
+      .from(claude_billing_connection_grants)
+      .innerJoin(
+        claude_billing_connections,
+        eq(claude_billing_connection_grants.payer_connection_id, claude_billing_connections.id)
       )
-    );
-
-  const ungrantedRows = await fromDb
-    .select()
-    .from(claude_billing_connections)
-    .where(
-      and(
-        eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
-        claudeBillingVisibleWhere(
-          claude_billing_connections.kilo_user_id,
-          claude_billing_connections.organization_id,
-          userId,
-          managedOrgList
-        ),
-        notExists(
-          fromDb
-            .select({ id: claude_billing_connection_grants.id })
-            .from(claude_billing_connection_grants)
-            .where(
-              eq(
-                claude_billing_connection_grants.payer_connection_id,
-                claude_billing_connections.id
+      .where(
+        and(
+          liveClaudeBillingGrantWhere(),
+          eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+          eq(claude_billing_connections.created_by, userId),
+          claudeBillingVisibleWhere(
+            claude_billing_connection_grants.kilo_user_id,
+            claude_billing_connection_grants.organization_id,
+            userId,
+            managedOrgList
+          )
+        )
+      ),
+    fromDb
+      .select()
+      .from(claude_billing_connections)
+      .where(
+        and(
+          eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+          eq(claude_billing_connections.created_by, userId),
+          claudeBillingVisibleWhere(
+            claude_billing_connections.kilo_user_id,
+            claude_billing_connections.organization_id,
+            userId,
+            managedOrgList
+          ),
+          notExists(
+            fromDb
+              .select({ id: claude_billing_connection_grants.id })
+              .from(claude_billing_connection_grants)
+              .where(
+                eq(
+                  claude_billing_connection_grants.payer_connection_id,
+                  claude_billing_connections.id
+                )
               )
-            )
+          )
         )
-      )
-    );
+      ),
+  ]);
 
   const byPayer = new Map<
     string,

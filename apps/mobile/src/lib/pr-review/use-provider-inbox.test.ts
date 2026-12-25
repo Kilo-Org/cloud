@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- row construction, merge gating, pagination inputs, and retry decisions share one import surface */
 // Imported first: the helper registers the partial `@/lib/utils` mock (a
 // `parseTimestamp` spy delegating to the real export) before the hook loads.
 import { parseTimestampSpy } from './use-provider-inbox.test-helpers';
@@ -8,8 +9,10 @@ import {
   buildBitbucketInboxQueryOptions,
   buildGitLabInboxQueryOptions,
   inboxRetryAction,
+  mergeProviderInboxRows,
   mergeProviderInboxSources,
   type ProviderInboxSource,
+  shouldStartInboxFirstPage,
   toGitHubInboxRows,
   toProviderInboxRows,
 } from './use-provider-inbox';
@@ -43,6 +46,7 @@ function loose(options: unknown) {
   return options as {
     input: Record<string, unknown>;
     enabled: boolean;
+    retry?: boolean;
     maxPages: number;
     getNextPageParam: (page: { nextCursor: string | null }) => string | undefined;
   };
@@ -127,17 +131,68 @@ describe('inbox rows', () => {
 });
 
 describe('mergeProviderInboxSources', () => {
-  it('merges every enabled provider newest-first, parsing each timestamp once', () => {
-    // The comparator used to call `parseTimestamp` on BOTH operands of every
-    // comparison, so a three-provider merge re-parsed its timestamps O(n log n)
-    // times. The merge decorates once, so the count equals the row count.
+  it('precomputes each row sort key once and merges without re-parsing', () => {
     const spy = vi.mocked(parseTimestampSpy).mockClear();
+    const built = [
+      ...toGitHubInboxRows([
+        {
+          owner: 'octocat',
+          repo: 'hello',
+          number: 7,
+          title: 'GitHub PR',
+          isDraft: false,
+          updatedAt: '2026-01-02T00:00:00Z',
+        },
+      ]),
+      ...toProviderInboxRows([
+        {
+          ref: { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 },
+          title: 'GitLab MR',
+          author: null,
+          state: 'open',
+          draft: true,
+          updatedAt: '2026-01-03T00:00:00Z',
+        },
+      ]),
+    ];
+    expect(spy).toHaveBeenCalledTimes(2);
+    const [githubRow, gitlabRow] = built;
+    if (!githubRow || !gitlabRow) {
+      throw new Error('expected rows to be constructed');
+    }
+    expect(githubRow.updatedAtMs).toBe(Date.parse('2026-01-02T00:00:00Z'));
+    expect(gitlabRow.updatedAtMs).toBe(Date.parse('2026-01-03T00:00:00Z'));
+
+    const merged = mergeProviderInboxRows([
+      source({ platform: 'github', rows: [githubRow] }),
+      source({ platform: 'gitlab', rows: [gitlabRow] }),
+    ]);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(merged.map(row => row.title)).toEqual(['GitLab MR', 'GitHub PR']);
+  });
+
+  it('falls back to one-pass timestamp parsing for hand-built rows', () => {
+    const spy = vi.mocked(parseTimestampSpy).mockClear();
+    const [githubRow, gitlabRow] = [githubRows[0], gitlabRows[0]];
+    if (!githubRow || !gitlabRow) {
+      throw new Error('expected fixture rows');
+    }
+    const manualGithub = { ...githubRow, updatedAtMs: undefined };
+    const manualGitlab = { ...gitlabRow, updatedAtMs: undefined };
+    const merged = mergeProviderInboxRows([
+      source({ platform: 'github', rows: [manualGithub] }),
+      source({ platform: 'gitlab', rows: [manualGitlab] }),
+    ]);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(merged.map(row => row.title)).toEqual(['GitLab MR', 'GitHub PR']);
+  });
+
+  it('merges every enabled provider newest-first', () => {
     const merged = mergeProviderInboxSources([
       source({ platform: 'github', rows: githubRows }),
       source({ platform: 'gitlab', rows: gitlabRows }),
       source({ platform: 'bitbucket', rows: bitbucketRows }),
     ]);
-    expect(spy).toHaveBeenCalledTimes(3);
     expect(merged.items.map(row => row.title)).toEqual(['GitLab MR', 'GitHub PR', 'Bitbucket PR']);
   });
 
@@ -273,6 +328,52 @@ describe('mergeProviderInboxSources', () => {
   });
 });
 
+describe('shouldStartInboxFirstPage', () => {
+  it('starts in parallel while the connection status is pending', () => {
+    expect(shouldStartInboxFirstPage(true, { data: undefined, isPending: true })).toBe(true);
+    expect(shouldStartInboxFirstPage(true, { data: undefined })).toBe(true);
+  });
+
+  it('starts once the provider is connected', () => {
+    expect(shouldStartInboxFirstPage(true, { data: { connected: true } })).toBe(true);
+  });
+
+  it('never starts for a disconnected or revoked provider', () => {
+    expect(shouldStartInboxFirstPage(true, { data: { connected: false } })).toBe(false);
+    expect(
+      shouldStartInboxFirstPage(true, {
+        data: { connected: false, revoked: true },
+        isPending: true,
+      })
+    ).toBe(false);
+  });
+
+  it('never starts for a status-error state or a disabled inbox', () => {
+    expect(
+      shouldStartInboxFirstPage(true, { isError: true, error: new Error('status failed') })
+    ).toBe(false);
+    expect(shouldStartInboxFirstPage(true, { error: new Error('status failed') })).toBe(false);
+    expect(shouldStartInboxFirstPage(false, { data: { connected: true } })).toBe(false);
+  });
+
+  it('trusts a cached status answer over a failed background refetch', () => {
+    expect(
+      shouldStartInboxFirstPage(true, {
+        data: { connected: true },
+        isError: true,
+        error: new Error('status refetch failed'),
+      })
+    ).toBe(true);
+    expect(
+      shouldStartInboxFirstPage(true, {
+        data: { connected: false },
+        isError: true,
+        error: new Error('status refetch failed'),
+      })
+    ).toBe(false);
+  });
+});
+
 describe('per-provider pagination inputs', () => {
   it('sends no organization for a personal GitLab inbox and caps at 20 pages', () => {
     const { trpc } = makeTrpc();
@@ -314,6 +415,30 @@ describe('per-provider pagination inputs', () => {
       { platform: 'gitlab' },
       { platform: 'bitbucket', organizationId: 'org-1' },
     ]);
+  });
+
+  it('marks only speculative provider reads non-retryable', () => {
+    const { trpc } = makeTrpc();
+    const gitlab = loose(
+      buildGitLabInboxQueryOptions(trpc, {
+        enabled: true,
+        organizationId: null,
+        retry: false,
+      })
+    );
+    const bitbucket = loose(
+      buildBitbucketInboxQueryOptions(trpc, {
+        enabled: true,
+        organizationId: 'org-1',
+        retry: false,
+      })
+    );
+    const settled = loose(
+      buildGitLabInboxQueryOptions(trpc, { enabled: true, organizationId: null, retry: true })
+    );
+    expect(gitlab.retry).toBe(false);
+    expect(bitbucket.retry).toBe(false);
+    expect(settled.retry).toBeUndefined();
   });
 });
 

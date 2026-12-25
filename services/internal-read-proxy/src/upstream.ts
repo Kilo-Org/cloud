@@ -4,11 +4,16 @@ import {
   workerSecretsFor,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
-import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils';
+import {
+  readBoundedBody as readSharedBoundedBody,
+  withTimeoutSignal,
+} from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
@@ -276,14 +281,109 @@ export async function readBoundedResponse(
   return read.ok ? read : { ok: false, kind: RESPONSE_READ_FAILURES[read.kind] };
 }
 
+export type FetchBoundedUpstreamOptions = {
+  fetchImpl: typeof fetch;
+  url: string | URL;
+  init: Omit<RequestInit, 'signal'>;
+  signal: AbortSignal;
+  maxBytes: number;
+  deadlineMs: number;
+  retryAfterFallbackHeader?: string;
+};
+
+export type BoundedUpstreamResult =
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; error: InternalReadProxyServiceError };
+
+/**
+ * Performs one bounded upstream request: manual redirects, status mapping, body cancellation,
+ * byte-capped body read, and timeout classification when the caller's signal has aborted.
+ */
+export async function fetchBoundedUpstream(
+  options: FetchBoundedUpstreamOptions
+): Promise<BoundedUpstreamResult> {
+  const { fetchImpl, url, init, signal, maxBytes, deadlineMs, retryAfterFallbackHeader } = options;
+  // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is another object.
+  let response: Response;
+  try {
+    response = await fetchImpl(url, { ...init, redirect: 'manual', signal });
+  } catch {
+    return { ok: false, error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE };
+  }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    const fallback =
+      retryAfterFallbackHeader === undefined
+        ? undefined
+        : response.headers.get(retryAfterFallbackHeader);
+    return {
+      ok: false,
+      error: mapUpstreamStatus(response.status, response.headers.get('Retry-After'), fallback),
+    };
+  }
+  const read = await readBoundedResponse(response, maxBytes, deadlineMs);
+  if (!read.ok) {
+    return {
+      ok: false,
+      error:
+        signal.aborted || read.kind === 'timeout'
+          ? { status: 'timeout' }
+          : read.kind === 'unavailable'
+            ? UPSTREAM_UNAVAILABLE
+            : { status: read.kind },
+    };
+  }
+  return { ok: true, bytes: read.bytes };
+}
+
+const upstreamDecoder = new TextDecoder();
+
+/** Runs a bounded upstream request and parses/decodes its JSON body into a contract payload. */
+export async function fetchBoundedJson<Payload>(
+  options: FetchBoundedUpstreamOptions,
+  decode: (value: unknown) => Payload | null
+): Promise<{ ok: true; data: Payload } | { ok: false; error: InternalReadProxyServiceError }> {
+  const result = await fetchBoundedUpstream(options);
+  if (!result.ok) return result;
+  let value: unknown;
+  try {
+    value = JSON.parse(upstreamDecoder.decode(result.bytes));
+  } catch {
+    return { ok: false, error: UPSTREAM_UNAVAILABLE };
+  }
+  const data = decode(value);
+  return data === null ? { ok: false, error: UPSTREAM_UNAVAILABLE } : { ok: true, data };
+}
+
+/** Clamps a route timeout to the hard deadline and runs `run` with a timeout-abortable signal. */
+export async function fetchBoundedUpstreamWithTimeout<Result>(options: {
+  timeoutMs: number;
+  hardDeadlineMs: number;
+  timeoutValue: () => Result;
+  run: (context: {
+    signal: AbortSignal;
+    deadlineMs: number;
+    startedAtMs: number;
+  }) => Promise<Result>;
+}): Promise<Result> {
+  const startedAtMs = Date.now();
+  const timeoutMs = Math.min(options.timeoutMs, options.hardDeadlineMs - startedAtMs - 1);
+  if (timeoutMs <= 0) return options.timeoutValue();
+  return await withTimeoutSignal(timeoutMs, signal =>
+    options.run({ signal, deadlineMs: startedAtMs + timeoutMs, startedAtMs })
+  );
+}
+
 const SECRET = '[secret]';
 const IP = '[ip]';
 
 type PatternTier =
   | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
   | { guard: (text: string) => boolean; redact: (text: string) => string };
-const SECRET_HINT_RE =
+export const SECRET_HINT_RE =
   /token|secret|pass|key|auth|cookie|credential|session|jwt|connection|database|dsn|bearer|(?<![A-Za-z0-9])pat(?![A-Za-z0-9])/i;
+/** Whole-line Cookie/Set-Cookie header matcher shared by the redactor and Sentry projections. */
+export const COOKIE_HEADER_RE = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 // Canonical credential-prefix matcher shared by query guards and audit scrubbers.
 export function hasCredentialPrefix(text: string): boolean {
   return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
@@ -291,17 +391,38 @@ export function hasCredentialPrefix(text: string): boolean {
 
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
 const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
-export function isSensitiveFieldKey(key: string): boolean {
-  if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
+  /(?:token|secret|password|passwd|passphrase|api[_.-]?key|access[_.-]?key|private[_.-]?key|(?:session|encryption|master|service|signing|hmac)[_.-]?key|client[_.-]?secret|authorization|auth[_.-]?header|cookie|set[_.-]?cookie|credential|jwt|session[_.-]?id|connection[_.-]?string|database[_.-]?url|dsn|(?:^|[_.-])(?:bearer|pat)(?:$|[_.-]))/i;
+const SESSION_FIELD_KEY_RE = /(?:^|[_.-])session(?:$|[_.-])/i;
+// Hard-secret segments that keep a count/total metric redacted. Mirrors the credential-bearing
+// alternatives of `SENSITIVE_FIELD_KEY_RE` (excluding generic `token`), including
+// separator-optional compounds (`apikey_total`, `authheader_count`, `sessionid_count`) and
+// bounded `key`/`auth`/`bearer`/`pat`.
+const HARD_SECRET_METRIC_SEGMENT_RE =
+  /(?:secret|password|passwd|passphrase|credential|authorization|cookie|jwt|dsn|connection|database|session[_.-]?id|(?:api|access|private|session|encryption|master|service|signing|hmac)[_.-]?key|auth[_.-]?header|(?:^|[_.-])(?:auth|key|bearer|pat)(?:$|[_.-]))/;
+// Preserves camelCase/PascalCase session fields (`userSession`, `appSession`, `sessionValue`)
+// while leaving unrelated plain text like `xsession` untouched.
+const CAMEL_CASE_SESSION_FIELD_KEY_RE = /(?:[a-z]Session|session[A-Z]|^Session[A-Z])/;
+export function isSensitiveFieldKey(key: string, options?: { includeSession?: boolean }): boolean {
+  if (
+    !SENSITIVE_FIELD_KEY_RE.test(key) &&
+    !(
+      options?.includeSession === true &&
+      (SESSION_FIELD_KEY_RE.test(key) || CAMEL_CASE_SESSION_FIELD_KEY_RE.test(key))
+    )
+  )
+    return false;
   // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
   // a trailing count segment with no harder secret segment is a measurement, not a credential.
+  // Split camelCase/PascalCase into separator-delimited segments so camelCase suffixes and
+  // hard-secret segments classify the same way as snake_case/dotted keys.
   const lower = key.toLowerCase();
+  const segmented = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase();
   if (
-    /(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) &&
-    !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
-      lower
-    )
+    /(?:^|[_.-])(?:count|total|sum|avg|number)$/.test(segmented) &&
+    !HARD_SECRET_METRIC_SEGMENT_RE.test(segmented)
   )
     return false;
   if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))
@@ -1066,17 +1187,17 @@ function redactKeyValueEquals(text: string): string {
 
 const IRP_TOKEN_PREFIX_LITERAL = escapeRegExpLiteral(INTERNAL_READ_PROXY_TOKEN_PREFIX);
 const UTS_TOKEN_PREFIX_PATTERN = `(?:${escapeRegExpLiteral(PAT_PREFIX)}|${escapeRegExpLiteral(BOT_KEY_PREFIX)})`;
+const UPSTREAM_CREDENTIAL_PREFIX_RE = new RegExp(
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.join('|')
+);
 
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
       text.indexOf(INTERNAL_READ_PROXY_TOKEN_PREFIX) !== -1 ||
-      text.indexOf('xaat-') !== -1 ||
-      text.indexOf('xapt-') !== -1 ||
-      text.indexOf('sntry') !== -1 ||
-      text.indexOf('phx_') !== -1,
+      UPSTREAM_CREDENTIAL_PREFIX_RE.test(text),
     pattern: new RegExp(
-      `${IRP_TOKEN_PREFIX_LITERAL}[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_+/=-]+|phx_[A-Za-z0-9_-]+`,
+      `${IRP_TOKEN_PREFIX_LITERAL}[a-z0-9-]+_[A-Za-z0-9_-]+|${INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS.join('|')}`,
       'g'
     ),
     replacement: SECRET,
@@ -1108,7 +1229,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
     // would leave every subsequent cookie in the header readable.
     guard: text => /cookie/i.test(text),
-    pattern: /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi,
+    pattern: COOKIE_HEADER_RE,
     replacement: SECRET,
   },
   {
@@ -1525,25 +1646,56 @@ export function redactSensitive(text: string): string {
 }
 
 const MAX_REDACT_DEPTH = 32;
+const REDACT_MEMO_MAX_ENTRIES = 2048;
+const REDACT_MEMO_MAX_TOTAL_CHARS = 512 * 1024;
+
+/**
+ * Wraps a redactor (defaulting to `redactSensitive`) with a bounded memo so repeated cell strings
+ * in a large result are redacted once without letting the cache grow past its entry or character
+ * budget.
+ */
+export function createMemoizedRedactor(
+  redact: (text: string) => string = redactSensitive,
+  maxEntries = REDACT_MEMO_MAX_ENTRIES,
+  maxTotalChars = REDACT_MEMO_MAX_TOTAL_CHARS
+): (text: string) => string {
+  const entries = new Map<string, string>();
+  let totalChars = 0;
+  return text => {
+    const hit = entries.get(text);
+    if (hit !== undefined) return hit;
+    const redacted = redact(text);
+    const chars = text.length + redacted.length;
+    if (entries.size < maxEntries && totalChars + chars <= maxTotalChars) {
+      entries.set(text, redacted);
+      totalChars += chars;
+    }
+    return redacted;
+  };
+}
 
 /**
  * Applies `redactSensitive` to every string (keys included) of a parsed JSON value. Values nested
  * deeper than 32 levels are replaced rather than returned unredacted.
  */
-export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return redactSensitive(value);
+export function redactSensitiveDeep(
+  value: unknown,
+  depth = 0,
+  redact: (text: string) => string = redactSensitive
+): unknown {
+  if (typeof value === 'string') return redact(value);
   if (value === null || typeof value !== 'object') return value;
   if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
-  if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1));
+  if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1, redact));
   const out: Record<string, unknown> = {};
   const nextSuffix = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
     assignRedactedProperty(
       out,
-      redactSensitive(key),
+      redact(key),
       isSensitiveFieldKey(key) && item !== null && item !== undefined
         ? SECRET
-        : redactSensitiveDeep(item, depth + 1),
+        : redactSensitiveDeep(item, depth + 1, redact),
       nextSuffix
     );
   }

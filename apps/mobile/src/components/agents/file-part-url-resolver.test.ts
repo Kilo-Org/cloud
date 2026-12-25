@@ -549,6 +549,64 @@ describe('useResolvedFilePartUrl sweeper', () => {
 
     expect(textOf(renderer)).toBe(`ready|${R2_URL}/old|false`);
   });
+
+  it('never sweeps off-screen cached entries and renews them on remount', async () => {
+    const offscreenUuid = '11111111-1111-4111-8111-111111111111';
+    const mountedUuid = '22222222-2222-4222-8222-222222222222';
+    const now = Date.now();
+    // Off-screen entry is due on the next 30 s tick, but never mounted.
+    cacheRenewableEntry(
+      'part-offscreen',
+      { uuid: offscreenUuid, filename: 'a.png' },
+      { url: `${R2_URL}/offscreen-old`, urlExpiresAt: now + 130_000 }
+    );
+    cacheRenewableEntry(
+      'part-mounted',
+      { uuid: mountedUuid, filename: 'b.png' },
+      { url: `${R2_URL}/mounted-old`, urlExpiresAt: now + 900_000 }
+    );
+    await mountProbe(makeFilePart('part-mounted', mountedUuid, 'b.png'));
+
+    advance(30_000);
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+
+    // Mounting the off-screen part resumes renewing via the read path.
+    const renderer = await mountProbe(makeFilePart('part-offscreen', offscreenUuid, 'a.png'));
+    await flushMicrotasks();
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledWith({
+      messageUuid: offscreenUuid,
+      filename: 'a.png',
+    });
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/signed|false`);
+  });
+
+  it('re-arms to the remaining subscriber deadline after a part unmounts', async () => {
+    const unmountedUuid = '11111111-1111-4111-8111-111111111111';
+    const mountedUuid = '22222222-2222-4222-8222-222222222222';
+    const now = Date.now();
+    cacheRenewableEntry(
+      'part-unmounted',
+      { uuid: unmountedUuid, filename: 'a.png' },
+      { url: `${R2_URL}/first-old`, urlExpiresAt: now + 130_000 }
+    );
+    cacheRenewableEntry(
+      'part-mounted',
+      { uuid: mountedUuid, filename: 'b.png' },
+      { url: `${R2_URL}/second-old`, urlExpiresAt: now + 900_000 }
+    );
+    const first = await mountProbe(makeFilePart('part-unmounted', unmountedUuid, 'a.png'));
+    await mountProbe(makeFilePart('part-mounted', mountedUuid, 'b.png'));
+
+    act(() => {
+      first.unmount();
+    });
+    advance(30_000);
+    await flushMicrotasks();
+
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+  });
 });
 
 describe('useResolvedFilePartUrl renew-on-read', () => {
@@ -707,19 +765,18 @@ describe('refreshFilePartUrl', () => {
 
   it('no-ops a retry during an in-flight sweep presign without clearing renewing early', async () => {
     const uuid1 = '11111111-1111-4111-8111-111111111111';
-    // part-1 is already due, so the sweep re-presigns it.
+    // Not due on read (> 120s), but due after the first 30s tick.
     cacheRenewableEntry(
       'part-1',
       { uuid: uuid1, filename: 'a.png' },
-      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() - 1000 }
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() + 130_000 }
     );
-    // Mount an unrelated, non-due part so the shared sweeper starts without
-    // touching part-1 on the read path.
     cacheRenewableEntry(
       'part-2',
       { uuid: '22222222-2222-4222-8222-222222222222', filename: 'b.png' },
       { url: `${R2_URL}/old2`, urlExpiresAt: Date.now() + 900_000 }
     );
+    await mountProbe(makeFilePart('part-1', uuid1, 'a.png'));
     await mountProbe(makeFilePart('part-2', '22222222-2222-4222-8222-222222222222', 'b.png'));
 
     // The sweep presign stays in flight.

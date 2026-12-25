@@ -15,9 +15,6 @@ REPO_ROOT="$(cd -- "$RELAY_DIR/../.." && pwd -P)"
 RELAY_GCP_PROJECT="${RELAY_GCP_PROJECT:-kilocode}"
 RELAY_GCP_ZONE="${RELAY_GCP_ZONE:-us-central1-a}"
 RELAY_GCP_INSTANCE="${RELAY_GCP_INSTANCE:-github-relay}"
-RELAY_PUBLIC_URL="${RELAY_PUBLIC_URL:-https://github-app-relay.kiloapps.io}"
-RELAY_HEALTH_URL="${RELAY_HEALTH_URL:-${RELAY_PUBLIC_URL%/}/healthz}"
-RELAY_REFUSAL_URL="${RELAY_REFUSAL_URL:-${RELAY_PUBLIC_URL%/}/sts-github-app/orgs/Other-Org/installation}"
 RELAY_HEALTH_ATTEMPTS="${RELAY_HEALTH_ATTEMPTS:-15}"
 RELAY_HEALTH_SLEEP_SECONDS="${RELAY_HEALTH_SLEEP_SECONDS:-1}"
 RELAY_EXTERNAL_HEALTH_ATTEMPTS="${RELAY_EXTERNAL_HEALTH_ATTEMPTS:-30}"
@@ -38,6 +35,7 @@ RELAY_CADDY_DIR="${RELAY_CADDY_DIR:-/etc/caddy}"
 GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 CURL_BIN="${CURL_BIN:-curl}"
 PNPM_BIN="${PNPM_BIN:-pnpm}"
+NODE_BIN="${NODE_BIN:-node}"
 
 for var_name in RELAY_HEALTH_ATTEMPTS RELAY_EXTERNAL_HEALTH_ATTEMPTS RELAY_SSH_ATTEMPTS \
   RELAY_SSH_ATTEMPT_TIMEOUT RELAY_SSH_CONNECT_TIMEOUT RELAY_SSH_SERVER_ALIVE_INTERVAL \
@@ -55,7 +53,7 @@ for var_name in RELAY_HEALTH_SLEEP_SECONDS RELAY_EXTERNAL_HEALTH_SLEEP_SECONDS \
   fi
 done
 
-TMP_DIR=""
+TMP_DIR="$(mktemp -d)"
 cleanup() {
   if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
     rm -rf "$TMP_DIR"
@@ -63,11 +61,95 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# deploy/config.json is the single source of truth for the relay's public origin,
+# loopback host, and loopback port. Environment overrides let an operator deploy a
+# different endpoint without editing the checked-in defaults.
+CONFIG_FILE="$RELAY_DIR/deploy/config.json"
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  echo "::error::Missing relay configuration file: $CONFIG_FILE" >&2
+  exit 1
+fi
+if ! "$NODE_BIN" - "$CONFIG_FILE" \
+  "${RELAY_PUBLIC_URL:-}" "${RELAY_LOOPBACK_HOST:-}" "${RELAY_PORT:-}" <<'NODE' > "$TMP_DIR/config-values"
+const fs = require('node:fs');
+const net = require('node:net');
+const [configPath, publicOverride, hostOverride, portOverride] = process.argv.slice(2);
+const fail = message => {
+  console.error(`::error::${message}`);
+  process.exit(1);
+};
+let config;
+try {
+  config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+} catch (error) {
+  fail(`Invalid JSON in ${configPath}: ${error.message}`);
+}
+if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+  fail(`${configPath} must contain a JSON object`);
+}
+const publicRaw = publicOverride || config.publicOrigin;
+const loopbackHost = hostOverride || config.loopbackHost;
+const portRaw = portOverride || String(config.loopbackPort);
+if (typeof publicRaw !== 'string' || publicRaw.length === 0) {
+  fail('publicOrigin must be a non-empty URL string');
+}
+let publicUrl;
+try {
+  publicUrl = new URL(publicRaw);
+} catch {
+  fail(`Invalid publicOrigin URL: ${publicRaw}`);
+}
+if (
+  (publicUrl.protocol !== 'https:' && publicUrl.protocol !== 'http:') ||
+  publicUrl.username !== '' ||
+  publicUrl.password !== '' ||
+  publicUrl.search !== '' ||
+  publicUrl.hash !== '' ||
+  (publicUrl.pathname !== '/' && publicUrl.pathname !== '')
+) {
+  fail(`publicOrigin must be an http(s) origin without path, query, or credentials: ${publicRaw}`);
+}
+function isLoopbackHost(host) {
+  const family = net.isIP(host);
+  if (family === 4) return host.startsWith('127.');
+  if (family === 6) return new URL(`http://[${host}]`).hostname === '[::1]';
+  return false;
+}
+if (typeof loopbackHost !== 'string' || !isLoopbackHost(loopbackHost)) {
+  fail(`Invalid loopbackHost (must be 127.0.0.0/8 or ::1): ${String(loopbackHost)}`);
+}
+if (!/^[0-9]+$/.test(portRaw) || Number(portRaw) < 1 || Number(portRaw) > 65535) {
+  fail(`Invalid loopbackPort: ${portRaw}`);
+}
+if (!/^[A-Za-z0-9._~:/[\]-]+$/.test(publicUrl.origin)) {
+  fail(`Unsupported characters in publicOrigin: ${publicUrl.origin}`);
+}
+const dialHost = loopbackHost.includes(':') ? `[${loopbackHost}]` : loopbackHost;
+console.log(publicUrl.origin);
+console.log(publicUrl.host);
+console.log(loopbackHost);
+console.log(`${dialHost}:${portRaw}`);
+console.log(portRaw);
+NODE
+then
+  exit 1
+fi
+CONFIG_VALUES=()
+while IFS= read -r CONFIG_VALUES_LINE; do
+  CONFIG_VALUES+=("$CONFIG_VALUES_LINE")
+done < "$TMP_DIR/config-values"
+RELAY_PUBLIC_URL="${CONFIG_VALUES[0]}"
+RELAY_PUBLIC_HOST="${CONFIG_VALUES[1]}"
+RELAY_LOOPBACK_HOST="${CONFIG_VALUES[2]}"
+RELAY_LOOPBACK_ADDR="${CONFIG_VALUES[3]}"
+RELAY_PORT="${CONFIG_VALUES[4]}"
+RELAY_HEALTH_URL="${RELAY_HEALTH_URL:-${RELAY_PUBLIC_URL%/}/healthz}"
+RELAY_REFUSAL_URL="${RELAY_REFUSAL_URL:-${RELAY_PUBLIC_URL%/}/sts-github-app/orgs/Other-Org/installation}"
+
 SSH_KEY_ARGS=()
 if [[ -n "${RELAY_SSH_KEY_FILE:-}" ]]; then
   SSH_KEY_ARGS=(--ssh-key-file="$RELAY_SSH_KEY_FILE" --ssh-key-expire-after="$RELAY_SSH_KEY_EXPIRE_AFTER")
 elif [[ ! -f "${HOME:-}/.ssh/google_compute_engine" ]]; then
-  TMP_DIR="$(mktemp -d)"
   ssh-keygen -t ed25519 -N '' -f "$TMP_DIR/id_ed25519" -q
   SSH_KEY_ARGS=(--ssh-key-file="$TMP_DIR/id_ed25519" --ssh-key-expire-after="$RELAY_SSH_KEY_EXPIRE_AFTER")
 fi
@@ -202,10 +284,38 @@ if [[ "$RELAY_SKIP_BUILD" != "true" ]]; then
 fi
 
 SERVER_FILE="$RELAY_DIR/dist/server.mjs"
-CADDY_FILE="$RELAY_DIR/deploy/Caddyfile"
-UNIT_FILE="$RELAY_DIR/deploy/github-app-relay.service"
-
+CADDY_TEMPLATE="$RELAY_DIR/deploy/Caddyfile"
+UNIT_TEMPLATE="$RELAY_DIR/deploy/github-app-relay.service"
 STARTUP_FILE="$RELAY_DIR/deploy/startup.sh"
+
+mkdir -p "$TMP_DIR/artifacts"
+CADDY_FILE="$TMP_DIR/artifacts/Caddyfile"
+UNIT_FILE="$TMP_DIR/artifacts/github-app-relay.service"
+
+render_template() {
+  local template="$1"
+  local dest="$2"
+  sed \
+    -e "s|{\$RELAY_PUBLIC_HOST}|${RELAY_PUBLIC_HOST}|g" \
+    -e "s|{\$RELAY_LOOPBACK_ADDR}|${RELAY_LOOPBACK_ADDR}|g" \
+    -e "s|{\$RELAY_LOOPBACK_HOST}|${RELAY_LOOPBACK_HOST}|g" \
+    -e "s|{\$RELAY_PUBLIC_URL}|${RELAY_PUBLIC_URL}|g" \
+    -e "s|{\$RELAY_PORT}|${RELAY_PORT}|g" \
+    "$template" > "$dest"
+  if grep -q '{\$RELAY_' "$dest"; then
+    echo "::error::Unresolved relay placeholder remains in $template" >&2
+    exit 1
+  fi
+}
+
+for template in "$CADDY_TEMPLATE" "$UNIT_TEMPLATE"; do
+  if [[ ! -s "$template" ]]; then
+    echo "::error::Missing or empty deploy template: $template" >&2
+    exit 1
+  fi
+done
+render_template "$CADDY_TEMPLATE" "$CADDY_FILE"
+render_template "$UNIT_TEMPLATE" "$UNIT_FILE"
 for artifact in "$SERVER_FILE" "$CADDY_FILE" "$UNIT_FILE" "$STARTUP_FILE"; do
   if [[ ! -s "$artifact" ]]; then
     echo "::error::Missing or empty deploy artifact: $artifact" >&2
@@ -333,12 +443,31 @@ backup_if_present() {
 
 $RESTORE_CADDY
 
+unit_loopback_health_url() {
+  local unit="\$1"
+  local unit_file="\${SYSTEMD_DIR}/\${unit}.service"
+  # Restored units fall back to the relay's built-in loopback defaults, not this deploy's values.
+  local host="127.0.0.1"
+  local port="8080"
+  local value
+  if sudo test -f "\$unit_file"; then
+    value="\$(sudo sed -n 's/^Environment="\{0,1\}RELAY_LOOPBACK_HOST=\([^"]*\)"\{0,1\}\$/\1/p' "\$unit_file" | tail -n1)"
+    if [[ -n "\$value" ]]; then host="\$value"; fi
+    value="\$(sudo sed -n 's/^Environment="\{0,1\}RELAY_PORT=\([0-9][0-9]*\)"\{0,1\}\$/\1/p' "\$unit_file" | tail -n1)"
+    if [[ -n "\$value" ]]; then port="\$value"; fi
+  fi
+  if [[ "\$host" == *:* ]]; then host="[\$host]"; fi
+  printf 'http://%s:%s/healthz' "\$host" "\$port"
+}
+
 check_loopback_health() {
   local unit="\$1"
+  local health_url
   local attempt body
+  health_url="\$(unit_loopback_health_url "\$unit")"
   for attempt in \$(seq 1 "\$ATTEMPTS"); do
     if sudo systemctl is-active --quiet "\$unit" && sudo systemctl is-active --quiet caddy; then
-      body="\$(curl -fsS --connect-timeout "\$CURL_CONNECT_TIMEOUT" --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
+      body="\$(curl -fsS --connect-timeout "\$CURL_CONNECT_TIMEOUT" --max-time 3 "\$health_url" 2>/dev/null || true)"
       if [[ "\$body" == "ok" ]]; then
         return 0
       fi
@@ -362,7 +491,7 @@ rollback() {
     sudo systemctl daemon-reload || true
     sudo systemctl restart github-app-relay || true
     if check_loopback_health github-app-relay; then
-      echo "Rollback succeeded: previous github-app-relay is healthy on 127.0.0.1:8080/healthz." >&2
+      echo "Rollback succeeded: previous github-app-relay is healthy on \$(unit_loopback_health_url github-app-relay)." >&2
     else
       echo "::error::Rollback completed but github-app-relay loopback /healthz is still unhealthy." >&2
     fi
@@ -374,7 +503,7 @@ rollback() {
     sudo systemctl daemon-reload || true
     sudo systemctl enable --now github-relay || true
     if check_loopback_health github-relay; then
-      echo "Cutover rollback succeeded: legacy github-relay restored on 127.0.0.1:8080/healthz." >&2
+      echo "Cutover rollback succeeded: legacy github-relay restored on \$(unit_loopback_health_url github-relay)." >&2
     else
       echo "::error::Cutover rollback completed but legacy github-relay loopback /healthz is still unhealthy." >&2
     fi
@@ -502,6 +631,23 @@ cleanup_rollback() {
 
 $RESTORE_CADDY
 
+unit_loopback_health_url() {
+  local unit="\$1"
+  local unit_file="\${SYSTEMD_DIR}/\${unit}.service"
+  # Restored units fall back to the relay's built-in loopback defaults, not this deploy's values.
+  local host="127.0.0.1"
+  local port="8080"
+  local value
+  if sudo test -f "\$unit_file"; then
+    value="\$(sudo sed -n 's/^Environment="\{0,1\}RELAY_LOOPBACK_HOST=\([^"]*\)"\{0,1\}\$/\1/p' "\$unit_file" | tail -n1)"
+    if [[ -n "\$value" ]]; then host="\$value"; fi
+    value="\$(sudo sed -n 's/^Environment="\{0,1\}RELAY_PORT=\([0-9][0-9]*\)"\{0,1\}\$/\1/p' "\$unit_file" | tail -n1)"
+    if [[ -n "\$value" ]]; then port="\$value"; fi
+  fi
+  if [[ "\$host" == *:* ]]; then host="[\$host]"; fi
+  printf 'http://%s:%s/healthz' "\$host" "\$port"
+}
+
 snapshot_id=""
 if sudo test -f "\$SNAPSHOT_MARKER"; then
   snapshot_id="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
@@ -534,8 +680,9 @@ else
   cleanup_rollback
   exit 1
 fi
+health_url="\$(unit_loopback_health_url "\$target_unit")"
 for attempt in \$(seq 1 "\$ATTEMPTS"); do
-  body="\$(curl -fsS --connect-timeout "\$CURL_CONNECT_TIMEOUT" --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
+  body="\$(curl -fsS --connect-timeout "\$CURL_CONNECT_TIMEOUT" --max-time 3 "\$health_url" 2>/dev/null || true)"
   if [[ "\$body" == "ok" ]] && sudo systemctl is-active --quiet "\$target_unit"; then
     echo "External-check rollback restored healthy loopback /healthz (\$target_unit)." >&2
     cleanup_rollback

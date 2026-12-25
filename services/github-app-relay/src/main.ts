@@ -1,32 +1,45 @@
 import { realpathSync } from 'node:fs';
 import type { Server } from 'node:http';
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STS_GITHUB_APP_RELAY_STS_MINT, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
+import relayConfig from '../deploy/config.json';
 import { createRelay, type RelayDeps, type RelayLog, type StsVerifier } from './relay';
 import { createRelayServer, type RelayInternalErrorLog } from './server';
 
 /**
  * The GitHub App relay process (deploy/github-app-relay.service). Configuration is non-secret:
- * - `RELAY_PUBLIC_URL`: public origin for RFC 9728 challenges (default
- *   `https://github-app-relay.kiloapps.io`).
- * - `RELAY_PORT`: loopback port Caddy proxies to (default 8080).
+ * - `RELAY_PUBLIC_URL`: public origin for RFC 9728 challenges (default from `deploy/config.json`).
+ * - `RELAY_LOOPBACK_HOST`: loopback interface to bind (default from `deploy/config.json`).
+ * - `RELAY_PORT`: loopback port Caddy proxies to (default from `deploy/config.json`).
  */
 
 const environments = ['production'] as const;
-const DEFAULT_PUBLIC_URL = 'https://github-app-relay.kiloapps.io';
-const DEFAULT_PORT = 8080;
+export const RELAY_DEFAULTS = {
+  publicUrl: relayConfig.publicOrigin,
+  loopbackHost: relayConfig.loopbackHost,
+  port: relayConfig.loopbackPort,
+} as const;
 /** Above the server's 30 s request timeout, so draining requests can finish normally. */
 const SERVER_CLOSE_TIMEOUT_MS = 35_000;
 /** Above the 10 s compensating revocation deadline, so waitUntil tasks settle normally. */
 const BACKGROUND_DRAIN_TIMEOUT_MS = 15_000;
+
+function isLoopbackHost(host: string): boolean {
+  const family = isIP(host);
+  if (family === 4) return host.startsWith('127.');
+  if (family === 6) return new URL(`http://[${host}]`).hostname === '[::1]';
+  return false;
+}
 
 const writeLog = (line: RelayLog | RelayInternalErrorLog) =>
   process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
 
 export type StartRelayOptions = {
   publicUrl?: string;
+  loopbackHost?: string;
   port?: number;
   verifiers?: readonly StsVerifier[];
   fetch?: RelayDeps['fetch'];
@@ -96,8 +109,15 @@ async function drainBackground(
 }
 
 export function startRelay(options: StartRelayOptions = {}): RunningRelay {
-  const publicUrl = options.publicUrl ?? process.env.RELAY_PUBLIC_URL ?? DEFAULT_PUBLIC_URL;
-  const port = options.port ?? Number(process.env.RELAY_PORT ?? String(DEFAULT_PORT));
+  const publicUrl = options.publicUrl ?? process.env.RELAY_PUBLIC_URL ?? RELAY_DEFAULTS.publicUrl;
+  const loopbackHost =
+    options.loopbackHost || process.env.RELAY_LOOPBACK_HOST || RELAY_DEFAULTS.loopbackHost;
+  if (!isLoopbackHost(loopbackHost)) {
+    throw new Error(
+      `loopbackHost must be a loopback IP address (127.0.0.0/8 or ::1): ${loopbackHost}`
+    );
+  }
+  const port = options.port ?? Number(process.env.RELAY_PORT ?? String(RELAY_DEFAULTS.port));
   const log = options.log ?? writeLog;
   const fetchImpl = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
   const exit = options.exit ?? ((code: number) => process.exit(code));
@@ -151,7 +171,7 @@ export function startRelay(options: StartRelayOptions = {}): RunningRelay {
         `${JSON.stringify({ at: new Date().toISOString(), listening: boundPort, environments })}\n`
       );
     });
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, loopbackHost, () => {
     const address = server.address();
     const boundPort = typeof address === 'object' && address !== null ? address.port : port;
     announce(boundPort);

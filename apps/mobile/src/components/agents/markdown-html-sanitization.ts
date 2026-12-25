@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the memoized sanitizer and its single-pass streaming visibility precheck share one removal contract. */
 import { CharacterBoundedCache } from './character-bounded-cache';
 import { sanitizeHtmlRemovals } from './markdown-html-removal-run';
 
@@ -58,17 +59,225 @@ const WHITESPACE_RUN_RE = /\s*/y;
 const HTML_EMPTINESS_CACHE_CHARACTERS = 1_000_000;
 const emptinessCache = new CharacterBoundedCache<boolean>(HTML_EMPTINESS_CACHE_CHARACTERS);
 
+const LESS_THAN = 60;
+const GREATER_THAN = 62;
+const BANG = 33;
+const HYPHEN = 45;
+const SLASH = 47;
+const UNDERSCORE = 95;
+
+/** A code unit of `value` at `at`, or `-1` past the end. */
+function codeAt(value: string, at: number): number {
+  return value.codePointAt(at) ?? -1;
+}
+
+/** True for every ECMAScript whitespace or line-terminator code unit. */
+function isHtmlWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 160 ||
+    code === 5760 ||
+    (code >= 8192 && code <= 8202) ||
+    code === 8232 ||
+    code === 8233 ||
+    code === 8239 ||
+    code === 8287 ||
+    code === 12288 ||
+    code === 65279
+  );
+}
+
+function asciiLowerCode(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function isAsciiLetterCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameCode(code: number): boolean {
+  return isAsciiLetterCode(code) || (code >= 48 && code <= 57) || code === UNDERSCORE;
+}
+
+/** The end of the `[a-zA-Z_][a-zA-Z0-9_]*` tag-name run starting at `at`. */
+function tagNameRunEnd(value: string, at: number): number {
+  const length = value.length;
+  if (at >= length) {
+    return at;
+  }
+  const first = codeAt(value, at);
+  if (!isAsciiLetterCode(first) && first !== UNDERSCORE) {
+    return at;
+  }
+  let end = at + 1;
+  while (end < length && isTagNameCode(codeAt(value, end))) {
+    end += 1;
+  }
+  return end;
+}
+
+/** Whether the tag-name run is a removed tag, folded without the locale. */
+function isRemovedTagName(value: string, start: number, end: number): boolean {
+  const runLength = end - start;
+  if (runLength === 0) {
+    return false;
+  }
+  for (const candidate of REMOVED_HTML_TAGS) {
+    if (candidate.length === runLength) {
+      let index = 0;
+      while (
+        index < runLength &&
+        asciiLowerCode(codeAt(value, start + index)) === codeAt(candidate, index)
+      ) {
+        index += 1;
+      }
+      if (index === runLength) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Negative precheck step outcomes; non-negative values are the next offset. */
+const PRECHECK_VISIBLE = -1;
+const PRECHECK_DEFER = -2;
+
+/** The offset after a comment's `-->` at `start`, or `PRECHECK_DEFER`. */
+function commentEnd(value: string, start: number): number {
+  const length = value.length;
+  let scan = start;
+  while (scan + 2 < length) {
+    if (
+      codeAt(value, scan) === HYPHEN &&
+      codeAt(value, scan + 1) === HYPHEN &&
+      codeAt(value, scan + 2) === GREATER_THAN
+    ) {
+      return scan + 3;
+    }
+    scan += 1;
+  }
+  return PRECHECK_DEFER;
+}
+
+/**
+ * The offset after a tag's `>`, `PRECHECK_VISIBLE` when the tag is unterminated,
+ * or `PRECHECK_DEFER` when another `<` appears before the `>`.
+ */
+function tagEnd(value: string, from: number): number {
+  const length = value.length;
+  let scan = from;
+  while (scan < length) {
+    const code = codeAt(value, scan);
+    if (code === GREATER_THAN) {
+      return scan + 1;
+    }
+    if (code === LESS_THAN) {
+      return PRECHECK_DEFER;
+    }
+    scan += 1;
+  }
+  return PRECHECK_VISIBLE;
+}
+
+function stepOutcome(after: number): boolean | undefined {
+  return after === PRECHECK_DEFER ? undefined : false;
+}
+
+/** The next offset after a `<!...` construct, or a negative precheck outcome. */
+function bangStep(value: string, at: number, length: number): number {
+  if (at + 3 < length && codeAt(value, at + 2) === HYPHEN && codeAt(value, at + 3) === HYPHEN) {
+    return commentEnd(value, at + 4);
+  }
+  if (
+    (at + 2 < length && codeAt(value, at + 2) === LESS_THAN) ||
+    (at + 3 < length && codeAt(value, at + 3) === LESS_THAN)
+  ) {
+    // A removed tag or comment at +2 or +3 can synthesize `<!--` later.
+    return PRECHECK_DEFER;
+  }
+  return PRECHECK_VISIBLE;
+}
+
+/**
+ * A single character-code pass that proves emptiness or visible content before
+ * the full removal pipeline runs. `false` means a non-whitespace character is
+ * guaranteed to survive; `true` means only whitespace with no tag or comment
+ * was seen; `undefined` defers to the full pipeline for anything a later pass
+ * could rewrite (removed tags/containers, internal `<`, comments, or any
+ * complete tag, so tag-only values still memoize).
+ */
+function htmlEmptinessPrecheck(value: string): boolean | undefined {
+  const length = value.length;
+  let at = 0;
+  let sawTagOrComment = false;
+  while (at < length) {
+    const code = codeAt(value, at);
+    if (isHtmlWhitespaceCode(code)) {
+      at += 1;
+    } else if (code !== LESS_THAN) {
+      return false;
+    } else {
+      const next = at + 1 < length ? codeAt(value, at + 1) : -1;
+      if (next === BANG) {
+        const after = bangStep(value, at, length);
+        if (after < 0) {
+          return stepOutcome(after);
+        }
+        sawTagOrComment = true;
+        at = after;
+      } else if (next === SLASH) {
+        const nameStart = at + 2;
+        const nameEnd = tagNameRunEnd(value, nameStart);
+        if (nameEnd === nameStart) {
+          // A removed tag or comment at +2 can synthesize a removed end tag.
+          return nameStart < length && codeAt(value, nameStart) === LESS_THAN ? undefined : false;
+        }
+        sawTagOrComment = true;
+        const after = tagEnd(value, nameEnd);
+        if (after < 0) {
+          return stepOutcome(after);
+        }
+        at = after;
+      } else if (isAsciiLetterCode(next) || next === UNDERSCORE) {
+        const nameEnd = tagNameRunEnd(value, at + 1);
+        if (isRemovedTagName(value, at + 1, nameEnd)) {
+          return undefined;
+        }
+        sawTagOrComment = true;
+        const after = tagEnd(value, nameEnd);
+        if (after < 0) {
+          return stepOutcome(after);
+        }
+        at = after;
+      } else if (next === LESS_THAN) {
+        // A removed tag or comment right after this '<' can join its text to
+        // form a removed tag or comment on a later pass.
+        return undefined;
+      } else {
+        // A '<' that starts no tag, comment, or closer stays as visible text.
+        return false;
+      }
+    }
+  }
+  return sawTagOrComment ? undefined : true;
+}
+
 /** True when the HTML renderer removes every non-whitespace character. */
 export function htmlSanitizesToEmpty(value: string): boolean {
-  // Fast path for the streamed-text case: with no '<' there is no HTML to
-  // remove, so the sanitized text is the input itself. Skipping the four
-  // allocating removes keeps a long streamed part O(1) per publish here.
-  if (!value.includes('<')) {
-    return !/\S/.test(value);
-  }
+  // A repeated part value is pure, so a warm memo hit must stay cheaper than
+  // any scan; check it before the streaming visibility precheck.
   const cached = emptinessCache.get(value);
   if (cached !== undefined) {
     return cached;
+  }
+  // Streaming publishes ask about every prefix. A leading visible character
+  // cannot be removed by any later pass, so answer from one character-code
+  // pass before the multi-pass removal pipeline.
+  const precheck = htmlEmptinessPrecheck(value);
+  if (precheck !== undefined) {
+    return precheck;
   }
   const run = sanitizeHtmlRemovals(value);
   // A value that still changes on its last allowed pass is reported as visible,

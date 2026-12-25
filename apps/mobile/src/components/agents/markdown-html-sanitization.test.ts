@@ -1,11 +1,25 @@
+/* eslint-disable max-lines -- the oracle, boundary, memoization, and streaming regression suites share one sanitization fixture. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as RemovalRunModule from './markdown-html-removal-run';
 import {
   clearHtmlEmptinessCacheForTests,
   htmlRemovalPassesForTests,
   htmlSanitizedForTests,
   htmlSanitizesToEmpty,
 } from './markdown-html-sanitization';
+
+const removalRun = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('./markdown-html-removal-run', async importOriginal => {
+  const actual = await importOriginal<typeof RemovalRunModule>();
+  return {
+    ...actual,
+    sanitizeHtmlRemovals: (value: string) => {
+      removalRun.calls += 1;
+      return actual.sanitizeHtmlRemovals(value);
+    },
+  };
+});
 
 /** All-white nesting `depth` levels deep, with one text leaf inside. */
 function nestedEmptyContainers(depth: number): string {
@@ -42,6 +56,10 @@ const nativeReplace = Reflect.get(RegExp.prototype, Symbol.replace) as (
   value: string,
   replaceValue: unknown
 ) => string;
+const nativeCodePointAt = Reflect.get(String.prototype, 'codePointAt') as (
+  this: string,
+  index?: number
+) => number | undefined;
 
 /** What one cold scan of a value costs, under the spy model above. */
 type ScanCost = { readonly reads: number; readonly wholeValueReplaces: number };
@@ -111,8 +129,25 @@ function readsOnWarmCache(value: string): number {
   }).reads;
 }
 
+/** The character-code reads one ask about `value` performs. */
+function codePointReads(value: string): number {
+  let reads = 0;
+  const codePointSpy = vi.spyOn(String.prototype, 'codePointAt');
+  codePointSpy.mockImplementation(function countCodePointRead(this: string, index = 0) {
+    reads += 1;
+    return nativeCodePointAt.call(this, index);
+  } as never);
+  try {
+    htmlSanitizesToEmpty(value);
+  } finally {
+    codePointSpy.mockRestore();
+  }
+  return reads;
+}
+
 beforeEach(() => {
   clearHtmlEmptinessCacheForTests();
+  removalRun.calls = 0;
 });
 
 describe('htmlSanitizesToEmpty', () => {
@@ -180,6 +215,72 @@ describe('htmlSanitizesToEmpty', () => {
     const value = '<div><span></span></div>';
     expect(htmlSanitizesToEmpty(value)).toBe(true);
     expect(readsOnWarmCache(value)).toBe(0);
+  });
+
+  it('answers repeated comment, tag-only, and removed-tag-only values from the memo without rescanning', () => {
+    // The precheck is only a visibility probe; a completed comment or tag must
+    // fall back to the memo so repeated publishes do not walk the value again.
+    const values: readonly (readonly [string, boolean])[] = [
+      [`<!-- ${'comment '.repeat(500)}-->`, true],
+      ['<div>'.repeat(200), false],
+      ['</input>'.repeat(200), true],
+    ];
+    for (const [value, expected] of values) {
+      clearHtmlEmptinessCacheForTests();
+      expect(htmlSanitizesToEmpty(value)).toBe(expected);
+      expect(codePointReads(value)).toBe(0);
+    }
+  });
+
+  it('answers streaming prefixes with visible text before a < without full sanitization', () => {
+    const prefixes = [
+      'thinking through the plan <',
+      'comparison 1 < 2 and more',
+      '<b>bold reasoning',
+      'plain text <code',
+      '  visible <div>',
+    ];
+    for (const prefix of prefixes) {
+      clearHtmlEmptinessCacheForTests();
+      removalRun.calls = 0;
+      const cost = countScans(() => {
+        expect(htmlSanitizesToEmpty(prefix)).toBe(false);
+      });
+      expect(cost).toEqual({ reads: 0, wholeValueReplaces: 0 });
+      expect(removalRun.calls).toBe(0);
+    }
+  });
+
+  it('keeps multi-pass removals through synthesized tags and comments', () => {
+    expect(htmlSanitizesToEmpty('<sc<input>ript>hidden</script>')).toBe(false);
+    expect(htmlSanitizesToEmpty('<!-- --<input>>')).toBe(true);
+    expect(htmlSanitizesToEmpty('<!-- note --> <div><span></span></div>')).toBe(true);
+    expect(htmlSanitizesToEmpty('<!-- unterminated')).toBe(false);
+    expect(htmlSanitizesToEmpty('<div><b>visible</b></div>')).toBe(false);
+    expect(htmlSanitizesToEmpty('<<!--x-->div></div>')).toBe(true);
+    expect(htmlSanitizesToEmpty('<<!--x-->!-- comment -->')).toBe(true);
+    expect(htmlSanitizesToEmpty('<!<!--x-->-- comment -->')).toBe(true);
+    expect(htmlSanitizesToEmpty('<!-<!--x-->- comment -->')).toBe(true);
+    expect(htmlSanitizesToEmpty('<div></<!--x-->div>')).toBe(true);
+  });
+
+  it('defers ambiguous synthesis prefixes to the full removal pass', () => {
+    const cases: readonly (readonly [string, boolean])[] = [
+      ['<sc<input>ript></script>', true],
+      ['<div></<input>div>', true],
+      ['<<!--x-->div></div>', true],
+      ['<!<input>--x-->', true],
+      ['<!-<input>--x-->', true],
+      ['<!-- -<input>->', true],
+      ['<!-- unterminated <input>', false],
+      ['<sc<input>ript>hidden</script>', false],
+    ];
+    for (const [value, expected] of cases) {
+      clearHtmlEmptinessCacheForTests();
+      removalRun.calls = 0;
+      expect(htmlSanitizesToEmpty(value)).toBe(expected);
+      expect(removalRun.calls).toBe(1);
+    }
   });
 
   it('memoizes the visible answer too', () => {

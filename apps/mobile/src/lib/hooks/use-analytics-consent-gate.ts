@@ -8,6 +8,7 @@ import {
   resumePostHog,
 } from '@/lib/analytics/posthog';
 import { initAppsFlyer, resetAppsFlyerState } from '@/lib/appsflyer';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   allowsOptional,
   clearTelemetryDecision,
@@ -39,7 +40,7 @@ async function discardOptionalTelemetry(epoch: number): Promise<void> {
   if (currentEpoch() !== epoch) {
     return;
   }
-  purgePostHogPersistence();
+  await purgePostHogPersistence();
 }
 
 /**
@@ -123,6 +124,12 @@ export function useAnalyticsConsentGate({
       return;
     }
     if (!hasToken || !consentChecked || !accountId) {
+      // Sign-out clears the auth state before its analytics flush finishes;
+      // signOut() owns the flush-then-discard teardown, so the gate must not
+      // discard under that in-flight flush.
+      if (isSignOutActive()) {
+        return;
+      }
       clearTelemetryDecision();
       const epoch = currentEpoch();
       resetAppsFlyerState();

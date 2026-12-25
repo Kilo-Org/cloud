@@ -21,6 +21,7 @@ import {
   hashInternalReadProxyMintParams,
   isInternalReadProxyServiceEnabled,
   isInternalReadProxyWorkloadOnlyService,
+  type AuditEvent,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
@@ -191,8 +192,27 @@ function ledgerAuth(
   return signDoRpcCall(env, 'TokenLedgerDO', method, stub.id.toString());
 }
 
-function auditAuth(env: Env, stub: DurableObjectStub<AuditDO>): Promise<string | undefined> {
-  return signDoRpcCall(env, 'AuditDO', 'record', stub.id.toString());
+async function recordQueryAuditShard(
+  env: Env,
+  config: ProxyConfig,
+  tokenId: string,
+  event: AuditEvent
+): Promise<boolean> {
+  let recorded: { ok: boolean } | undefined;
+  try {
+    const shard = queryAuditShard(tokenId);
+    const auditStub = auditShardStub(env, config, shard);
+    recorded = await auditStub.record(
+      shard,
+      event,
+      await signDoRpcCall(env, 'AuditDO', 'record', auditStub.id.toString())
+    );
+    return recorded.ok === true;
+  } catch {
+    return false;
+  } finally {
+    if (recorded !== undefined) disposeRpcResult(recorded);
+  }
 }
 
 // Bounded isolate cache of strictly immutable token metadata (tokenId, subject, service,
@@ -819,12 +839,7 @@ export async function handleRequest(
         ).catch(() => undefined);
         deniedRecorded = rec?.ok === true;
         if (!deniedRecorded) {
-          const shard = queryAuditShard(workloadTokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const fallback = await plainRpcResult(
-            auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
-          ).catch(() => undefined);
-          deniedRecorded = fallback?.ok === true;
+          deniedRecorded = await recordQueryAuditShard(env, config, workloadTokenId, deniedEvent);
         }
         if (!deniedRecorded) {
           return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
@@ -864,12 +879,7 @@ export async function handleRequest(
         ).catch(() => undefined);
         let deniedRecorded = released?.outcomeRecorded === true;
         if (!deniedRecorded) {
-          const shard = queryAuditShard(workloadTokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const fallback = await plainRpcResult(
-            auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
-          ).catch(() => undefined);
-          deniedRecorded = fallback?.ok === true;
+          deniedRecorded = await recordQueryAuditShard(env, config, workloadTokenId, deniedEvent);
           if (deniedRecorded) {
             workloadLedger = tokenLedgerStub(env, config, workloadService);
             await plainRpcResult(
@@ -898,12 +908,9 @@ export async function handleRequest(
         lease: fencedLease,
         dispatch,
         recordAudit: async event => {
-          const shard = queryAuditShard(workloadTokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const recorded = await auditStub.record(shard, event, await auditAuth(env, auditStub));
-          const ok = recorded.ok;
-          disposeRpcResult(recorded);
-          if (!ok) throw new Error('audit_record_refused');
+          if (!(await recordQueryAuditShard(env, config, workloadTokenId, event))) {
+            throw new Error('audit_record_refused');
+          }
         },
         releaseLease: async outcomeEvent => {
           try {
@@ -1022,12 +1029,7 @@ export async function handleRequest(
         deniedRecorded = rec?.ok === true;
       }
       if (!deniedRecorded) {
-        const shard = queryAuditShard(token.tokenId);
-        const auditStub = auditShardStub(env, config, shard);
-        const fallback = await plainRpcResult(
-          auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
-        ).catch(() => undefined);
-        deniedRecorded = fallback?.ok === true;
+        deniedRecorded = await recordQueryAuditShard(env, config, token.tokenId, deniedEvent);
       }
       if (!deniedRecorded) {
         return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
@@ -1065,12 +1067,9 @@ export async function handleRequest(
         lease,
         dispatch,
         recordAudit: async event => {
-          const shard = queryAuditShard(authToken.tokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const recorded = await auditStub.record(shard, event, await auditAuth(env, auditStub));
-          const ok = recorded.ok;
-          disposeRpcResult(recorded);
-          if (!ok) throw new Error('audit_record_refused');
+          if (!(await recordQueryAuditShard(env, config, authToken.tokenId, event))) {
+            throw new Error('audit_record_refused');
+          }
         },
         releaseLease: async outcomeEvent => {
           try {

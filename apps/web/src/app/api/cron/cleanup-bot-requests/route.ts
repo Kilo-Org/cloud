@@ -6,7 +6,7 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { bot_requests } from '@kilocode/db/schema';
+import { bot_requests, slack_bot_requests } from '@kilocode/db/schema';
 import { asc, inArray, lt } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
@@ -21,7 +21,7 @@ type BatchResult = {
   hasMore: boolean;
 };
 
-async function deleteExpiredBatch(cutoffDate: string): Promise<BatchResult> {
+async function deleteExpiredBotRequestsBatch(cutoffDate: string): Promise<BatchResult> {
   const expiredRows = await db
     .select({ id: bot_requests.id })
     .from(bot_requests)
@@ -38,6 +38,45 @@ async function deleteExpiredBatch(cutoffDate: string): Promise<BatchResult> {
   return { deletedCount: result?.rowCount ?? 0, hasMore: expiredRows.length > BATCH_SIZE };
 }
 
+async function deleteExpiredSlackBotRequestsBatch(cutoffDate: string): Promise<BatchResult> {
+  const expiredRows = await db
+    .select({ id: slack_bot_requests.id })
+    .from(slack_bot_requests)
+    .where(lt(slack_bot_requests.created_at, cutoffDate))
+    .orderBy(asc(slack_bot_requests.created_at))
+    .limit(BATCH_SIZE + 1);
+
+  const batchIds = expiredRows.slice(0, BATCH_SIZE).map(row => row.id);
+  const result =
+    batchIds.length > 0
+      ? await db.delete(slack_bot_requests).where(inArray(slack_bot_requests.id, batchIds))
+      : null;
+
+  return { deletedCount: result?.rowCount ?? 0, hasMore: expiredRows.length > BATCH_SIZE };
+}
+
+async function drainExpiredRows(
+  cutoffDate: string,
+  deleteBatch: (cutoffDate: string) => Promise<BatchResult>
+): Promise<{ deletedCount: number; hasMore: boolean; batchesRun: number }> {
+  let deletedCount = 0;
+  let hasMore = false;
+  let batchesRun = 0;
+
+  for (let batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
+    const result = await deleteBatch(cutoffDate);
+    deletedCount += result.deletedCount;
+    hasMore = result.hasMore;
+    batchesRun++;
+
+    if (!hasMore || result.deletedCount === 0) {
+      break;
+    }
+  }
+
+  return { deletedCount, hasMore, batchesRun };
+}
+
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
@@ -50,24 +89,22 @@ export async function GET(request: Request) {
   try {
     const cutoffDate = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1_000).toISOString();
 
-    let deletedCount = 0;
-    let hasMore = false;
-    let batchesRun = 0;
+    const botRequestsResult = await drainExpiredRows(cutoffDate, deleteExpiredBotRequestsBatch);
+    const slackBotRequestsResult = await drainExpiredRows(
+      cutoffDate,
+      deleteExpiredSlackBotRequestsBatch
+    );
 
-    for (let batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
-      const result = await deleteExpiredBatch(cutoffDate);
-      deletedCount += result.deletedCount;
-      hasMore = result.hasMore;
-      batchesRun++;
-
-      if (!hasMore || result.deletedCount === 0) {
-        break;
-      }
-    }
+    const deletedBotRequestsCount = botRequestsResult.deletedCount;
+    const deletedSlackBotRequestsCount = slackBotRequestsResult.deletedCount;
+    const deletedCount = deletedBotRequestsCount + deletedSlackBotRequestsCount;
+    const hasMore = botRequestsResult.hasMore || slackBotRequestsResult.hasMore;
+    const batchesRun = botRequestsResult.batchesRun + slackBotRequestsResult.batchesRun;
 
     emitScheduledJobEvent(
       buildScheduledJobSuccessEvent(run, {
-        deleted_bot_requests_count: deletedCount,
+        deleted_bot_requests_count: deletedBotRequestsCount,
+        deleted_slack_bot_requests_count: deletedSlackBotRequestsCount,
         deleted_count: deletedCount,
         batch_size: BATCH_SIZE,
         batches_run: batchesRun,
@@ -77,6 +114,8 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       deletedCount,
+      deletedBotRequestsCount,
+      deletedSlackBotRequestsCount,
       batchSize: BATCH_SIZE,
       batchesRun,
       hasMore,

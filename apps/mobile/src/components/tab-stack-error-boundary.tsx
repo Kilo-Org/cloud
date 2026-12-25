@@ -135,8 +135,9 @@ class TabStackRenderBoundary extends Component<TabStackBoundaryProps, BoundarySt
  * against the very cached payload that just threw, so it would throw again and
  * pin the fallback through the refetch. Only the prefixes the tab's screens
  * read are refetched, so a crash on one tab never bursts the rest of the app's
- * cache; inactive observers are included, so a screen that unmounted with the
- * throw is refreshed too.
+ * cache; inactive entries are evicted without fetching, while active reads are
+ * refreshed (page one only for infinite queries) so a screen that unmounted with
+ * the throw loads fresh data on remount.
  */
 export function TabStackErrorBoundary({
   titleKey,

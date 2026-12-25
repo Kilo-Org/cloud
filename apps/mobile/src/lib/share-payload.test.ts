@@ -461,6 +461,35 @@ describe('share payload durable persistence', () => {
     armDraftStorage();
   });
 
+  it('put persists a single draft write and scope scan', async () => {
+    setSharePersistUserId('u1');
+    putSharePayload({ text: 'once', files: [], failedFiles: [] });
+    await drainAsync();
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('put with eviction persists a single draft write and scope scan', async () => {
+    for (let i = 0; i < SHARE_PAYLOAD_MAX_ENTRIES; i += 1) {
+      putSharePayload({ text: `seed-${i}`, files: [], failedFiles: [] });
+    }
+    await drainAsync();
+    vi.clearAllMocks();
+    setSharePersistUserId('u1');
+    putSharePayload({ text: 'overflow', files: [], failedFiles: [] });
+    await drainAsync();
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('restore persists a single draft write and scope scan', async () => {
+    setSharePersistUserId('u1');
+    restoreSharePayload('restored-id', { text: 'restored', files: [], failedFiles: [] }, 'u1');
+    await drainAsync();
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+  });
+
   it('put then restore fills peek', async () => {
     setSharePersistUserId('u1');
     const id = putSharePayload({ text: 'hello', files: [], failedFiles: [] });

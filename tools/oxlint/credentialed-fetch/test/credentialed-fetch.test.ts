@@ -68,7 +68,7 @@ test('reports exactly the credentialed fetches without redirect refusal', async 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 20);
+  assert.equal(expected.length, 24);
   assert.equal(exitCode, 1);
 });
 

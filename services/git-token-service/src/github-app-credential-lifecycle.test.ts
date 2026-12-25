@@ -355,4 +355,30 @@ describe('GitHub App credential lifecycle', () => {
     );
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(EGRESS_ORIGIN);
   });
+
+  it('rejects a refresh response missing the rotating-token contract', async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({ access_token: 'synthetic-access', expires_in: 3600 })
+    );
+
+    await expect(
+      lifecycle().refresh('synthetic-client', 'synthetic-secret', 'synthetic-refresh')
+    ).resolves.toEqual({ status: 'transient_failure' });
+  });
+
+  it('strips trailing slashes from a custom API base URL when revoking a grant', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const custom = new TestLifecycle({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GITHUB_APP_CLIENT_ID: 'synthetic-client',
+      STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
+      GITHUB_API_BASE_URL: 'https://api.github.example.test///',
+    } as unknown as CloudflareEnv);
+
+    await expect(custom.revoke('synthetic-access')).resolves.toBe('revoked');
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api.github.example.test/applications/synthetic-client/grant'
+    );
+  });
 });

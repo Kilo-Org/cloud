@@ -70,12 +70,15 @@ export function parseHttpUrlAuthority(uri: string): HttpUrlAuthority | null {
   if (protocol !== 'http' && protocol !== 'https') {
     return null;
   }
-  // The authority ends at the first path, query, fragment, or backslash
-  // delimiter. A backslash is a path separator for http(s) under WHATWG
-  // parsing, so it must end the authority here too.
+  // RFC 3986 ends the authority at the first path, query, or fragment
+  // delimiter. A backslash inside the authority is invalid, and WHATWG and
+  // RFC 3986 parsers would split it differently, so fail closed.
   const remainder = uri.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
+  const authorityEnd = remainder.search(/[/?#]/);
   const authority = authorityEnd === -1 ? remainder : remainder.slice(0, authorityEnd);
+  if (authority.includes('\\')) {
+    return null;
+  }
   // Userinfo ends at the last '@' in the authority; a path '@' is already
   // excluded above and can never be promoted to the host.
   const userInfoEnd = authority.lastIndexOf('@');
@@ -278,7 +281,7 @@ export function isPublicHttpsUrl(url: string): boolean {
 function urlPathOf(url: string): string {
   const schemeEnd = url.indexOf('://');
   const remainder = url.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
+  const authorityEnd = remainder.search(/[/?#]/);
   return authorityEnd === -1 ? '/' : remainder.slice(authorityEnd);
 }
 
@@ -336,10 +339,28 @@ export function resolveAllowedRedirectTarget(
   if (location === null) {
     return null;
   }
-  const target = location.trim().replaceAll('\\', '/');
-  if (target === '') {
+  const rawLocation = location.trim();
+  if (rawLocation === '') {
     return null;
   }
+  // A backslash in an absolute or scheme-relative authority is invalid and
+  // would otherwise be folded into a path after replacing it with '/'.
+  let authorityStart = -1;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawLocation)) {
+    authorityStart = rawLocation.indexOf('://') + 3;
+  } else if (/^\/\/|^\\\\/.test(rawLocation)) {
+    authorityStart = 2;
+  }
+  if (authorityStart !== -1) {
+    const authorityRemainder = rawLocation.slice(authorityStart);
+    const authorityEnd = authorityRemainder.search(/[/?#]/);
+    const authority =
+      authorityEnd === -1 ? authorityRemainder : authorityRemainder.slice(0, authorityEnd);
+    if (authority.includes('\\')) {
+      return null;
+    }
+  }
+  const target = rawLocation.replaceAll('\\', '/');
   // A scheme-relative reference names its own host, so it is adjudicated like
   // an absolute one.
   if (target.startsWith('//')) {

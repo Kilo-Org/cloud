@@ -170,7 +170,7 @@ function freezeClaimValue(value: unknown): void {
   Object.freeze(value);
 }
 
-type VerifiedKiloBearerContext = {
+export type VerifiedKiloBearerContext = {
   readonly [verifiedAuth]: true;
   readonly type: 'bearer';
   readonly userId: string;
@@ -189,6 +189,19 @@ export type VerifiedKiloAuthContext = VerifiedKiloBearerContext | VerifiedKiloSe
 // The private symbol brands the type; WeakSet membership checks verifier-created
 // object identity so copied, serialized, or fabricated contexts cannot qualify.
 const verifiedContexts = new WeakSet<VerifiedKiloAuthContext>();
+
+/**
+ * Whether `value` is a credential context this module's verifier created. A copied,
+ * serialized, or fabricated context fails the WeakSet membership check.
+ */
+export function isVerifiedKiloBearerContext(value: unknown): value is VerifiedKiloBearerContext {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    verifiedContexts.has(value as VerifiedKiloAuthContext) &&
+    (value as VerifiedKiloAuthContext).type === 'bearer'
+  );
+}
 
 export async function verifyKiloTokenForPolicy(
   token: string,

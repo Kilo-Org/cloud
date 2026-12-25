@@ -129,6 +129,38 @@ const DebugDataResponse = z.discriminatedUnion('success', [
 
 export type AIAttributionDebugData = z.infer<typeof DebugDataResponse>;
 
+/** Discards an upstream response body without reading it. */
+async function cancelResponseBody(response: Response): Promise<void> {
+  if (response.body === null) return;
+  await response.body.cancel().catch(() => undefined);
+}
+
+/** Turns a non-OK upstream reply into a caller-safe error without reading its body. */
+async function upstreamStatusError(response: Response): Promise<AIAttributionServiceError> {
+  await cancelResponseBody(response);
+  return new AIAttributionServiceError(
+    'upstream_error',
+    response.status,
+    `AI Attribution service error (${response.status})`
+  );
+}
+
+/** Parses a JSON response with a fixed error message so parser details never escape. */
+async function parseAttributionResponse<T>(
+  response: Response,
+  schema: { parse(input: unknown): T }
+): Promise<T> {
+  try {
+    return schema.parse(await response.json());
+  } catch {
+    throw new AIAttributionServiceError(
+      'upstream_error',
+      response.status,
+      'AI Attribution service returned an invalid response'
+    );
+  }
+}
+
 const DeleteAttributionResponse = z.discriminatedUnion('success', [
   z.object({
     success: z.literal(true),
@@ -213,14 +245,17 @@ export async function getFileAttributionEvents(
   );
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`AI Attribution service error (${response.status}): ${errorText}`);
+    throw await upstreamStatusError(response);
   }
 
-  const json = GetAttributionEventsResponse.parse(await response.json());
+  const json = await parseAttributionResponse(response, GetAttributionEventsResponse);
 
   if (!json.success) {
-    throw new Error(`AI Attribution service error: ${json.error}`);
+    throw new AIAttributionServiceError(
+      'upstream_error',
+      response.status,
+      'AI Attribution service returned an error response'
+    );
   }
 
   return json.data.events;
@@ -310,11 +345,14 @@ export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerP
   // Start the fetch immediately so it overlaps with chunk streaming, and catch here (not in
   // getStats) so a failure while streaming never becomes an unhandled rejection.
   const attributionEventsPromise = getFileAttributionEvents(params).catch(error => {
-    // Log but don't fail - AI attribution tracking is optional
+    // Log but don't fail - AI attribution tracking is optional. Never log file paths, branch
+    // names, project identifiers, raw error messages, stacks or the error object itself.
     attributionFetchFailed = true;
+    const status = error instanceof AIAttributionServiceError ? error.status : undefined;
     console.warn('Failed to fetch AI attribution events, skipping AI line counting', {
-      error: error instanceof Error ? error.message : String(error),
-      ...params,
+      organization_id: params.organization_id,
+      errorName: error instanceof Error ? error.name : typeof error,
+      ...(status === undefined ? {} : { status }),
     });
     return null;
   });
@@ -444,11 +482,10 @@ export async function getAIAttributionDebugData(
   );
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`AI Attribution service error (${response.status}): ${errorText}`);
+    throw await upstreamStatusError(response);
   }
 
-  return DebugDataResponse.parse(await response.json());
+  return parseAttributionResponse(response, DebugDataResponse);
 }
 
 type DeleteAttributionParams = {
@@ -522,22 +559,11 @@ export async function trackAIAttribution(
 
   if (!response.ok) {
     // Cancel the body rather than reading it: upstream error text must never surface to callers.
-    if (response.body !== null) {
-      await response.body.cancel().catch(() => undefined);
-    }
+    await cancelResponseBody(response);
     throw trackResponseFailure(response.status);
   }
 
-  let json: AttributionTrackResponse;
-  try {
-    json = AttributionTrackResponse.parse(await response.json());
-  } catch {
-    throw new AIAttributionServiceError(
-      'upstream_error',
-      response.status,
-      'AI Attribution service returned an invalid response'
-    );
-  }
+  const json = await parseAttributionResponse(response, AttributionTrackResponse);
   if (!json.success) {
     throw new AIAttributionServiceError(
       'upstream_error',
@@ -571,9 +597,8 @@ export async function deleteAIAttribution(
   );
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`AI Attribution service error (${response.status}): ${errorText}`);
+    throw await upstreamStatusError(response);
   }
 
-  return DeleteAttributionResponse.parse(await response.json());
+  return parseAttributionResponse(response, DeleteAttributionResponse);
 }

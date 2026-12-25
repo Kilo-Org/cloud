@@ -17,6 +17,8 @@ const stored = vi.hoisted(() => ({
   values: new Map<string, string>(),
   failingDeletes: 0,
   failingWrites: 0,
+  deleteSafeCalls: 0,
+  writeSafeCalls: 0,
 }));
 
 vi.mock('@/lib/auth/secure-store', () => ({
@@ -47,6 +49,7 @@ vi.mock('@/lib/auth/secure-store', () => ({
 // false. The real helpers also report the refusal; this fake has no sink.
 vi.mock('@/lib/auth/secure-store-value', () => ({
   deleteStoredValueSafe: async (key: string) => {
+    stored.deleteSafeCalls += 1;
     await Promise.resolve();
     if (stored.failingDeletes > 0) {
       stored.failingDeletes -= 1;
@@ -56,6 +59,7 @@ vi.mock('@/lib/auth/secure-store-value', () => ({
     return true;
   },
   writeStoredValueSafe: async (key: string, value: string) => {
+    stored.writeSafeCalls += 1;
     await Promise.resolve();
     if (stored.failingWrites > 0) {
       stored.failingWrites -= 1;
@@ -70,6 +74,8 @@ beforeEach(() => {
   stored.values.clear();
   stored.failingDeletes = 0;
   stored.failingWrites = 0;
+  stored.deleteSafeCalls = 0;
+  stored.writeSafeCalls = 0;
 });
 
 describe('a stored return target', () => {
@@ -106,7 +112,9 @@ describe('a stored return target', () => {
     await expect(readLanguageReturnTarget()).resolves.toBeNull();
   });
 
-  it('reads as no target when the keychain holds nothing', async () => {
+  it('reads as no target when the keychain holds nothing, without disarming an empty keychain', async () => {
     await expect(readLanguageReturnTarget()).resolves.toBeNull();
+    expect(stored.deleteSafeCalls).toBe(0);
+    expect(stored.writeSafeCalls).toBe(0);
   });
 });

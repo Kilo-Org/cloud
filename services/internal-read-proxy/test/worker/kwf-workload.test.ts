@@ -15,7 +15,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import type { AuthDeps } from '../../src/auth';
+import { verifyQueryWorkloadToken, verifyStsWorkload, type AuthDeps } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
@@ -91,7 +91,7 @@ function failingVerifier(status: number) {
 async function setup(
   fetchUpstream: typeof fetch,
   verifier: AuthDeps['verifier'],
-  options?: { nowMs?: () => number }
+  options?: { nowMs?: () => number; envOverrides?: Partial<Env> }
 ) {
   currentJti = crypto.randomUUID();
   const bundle: BundleResult = {
@@ -111,6 +111,7 @@ async function setup(
   const testEnv: Env = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
+    ...options?.envOverrides,
     DB_REPLICA: {
       connectionString: 'postgres://synthetic:synthetic@127.0.0.1:5432/synthetic',
     } as Env['DB_REPLICA'],
@@ -375,6 +376,35 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
+  it('records query.denied through AuditDO when the ledger refuses the audit', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>();
+    const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: -10 }), {
+      envOverrides: {
+        TOKEN_LEDGER_DO: {
+          ...env.TOKEN_LEDGER_DO,
+          idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = env.TOKEN_LEDGER_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'recordQueryAudit') {
+                  return async () => ({ ok: false as const, reason: 'do_rpc_auth_refused' });
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof env.TOKEN_LEDGER_DO,
+      },
+    });
+    const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ status: 'unauthorized' });
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    const events = await queryAudit('axiom', proxy.jti);
+    expect(events.map(e => e.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
+  });
+
   it('rejects an expired STS workload token and audits query.denied', async () => {
     const fetchUpstream = vi.fn<typeof fetch>();
     const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: -10 }));
@@ -419,5 +449,72 @@ describe('kwf-scanner STS workload authentication', () => {
     const limited = await proxy.post(PATHS.dbExplain, EXPLAIN_BODY);
     expect(limited.status).toBe(429);
     expect(limited.body).toMatchObject({ status: 'rate_limited' });
+  });
+});
+
+describe('shared STS workload verification', () => {
+  const waitUntil = () => {};
+  const scope = 'synthetic:read';
+  const workload = 'synthetic-service';
+  const queryTarget = { scope, workloads: [workload] };
+  const request = (headers?: HeadersInit) =>
+    new Request('https://example.test/resource', { headers });
+  const authorized = () => request({ authorization: 'Bearer synthetic-token' });
+
+  it('rejects a missing authorization header without calling the verifier', async () => {
+    const verifier = stsVerifier({ workload });
+    await expect(
+      verifyStsWorkload(request(), scope, workload, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'identity_rejected' });
+    await expect(
+      verifyQueryWorkloadToken(request(), queryTarget, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'unauthorized' });
+    expect(verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it('maps a verifier outage to unavailable', async () => {
+    const verifier = failingVerifier(503);
+    await expect(
+      verifyStsWorkload(authorized(), scope, workload, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'unavailable', retryAfterSeconds: 15 });
+    await expect(
+      verifyQueryWorkloadToken(authorized(), queryTarget, verifier, waitUntil)
+    ).resolves.toEqual({ ok: false, kind: 'unavailable', retryAfterSeconds: 15 });
+    expect(verifier.verify).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a mismatched credential, issuer, or workload in both paths', async () => {
+    for (const overrides of [
+      { workload, credential: 'pat' },
+      { workload, issuerKind: 'uts' },
+      { workload: 'other-service' },
+    ]) {
+      await expect(
+        verifyStsWorkload(authorized(), scope, workload, stsVerifier(overrides), waitUntil)
+      ).resolves.toEqual({ ok: false, kind: 'identity_rejected' });
+      await expect(
+        verifyQueryWorkloadToken(authorized(), queryTarget, stsVerifier(overrides), waitUntil)
+      ).resolves.toEqual({ ok: false, kind: 'unauthorized' });
+    }
+  });
+
+  it('returns the matched workload, token id, and expiry for a query token', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const result = await verifyQueryWorkloadToken(
+      authorized(),
+      queryTarget,
+      stsVerifier({ workload }),
+      waitUntil
+    );
+    expect(result).toEqual({
+      ok: true,
+      workload,
+      jti: currentJti,
+      expiresAtMs: expect.any(Number),
+    });
+    if (result.ok) {
+      expect(result.expiresAtMs).toBeGreaterThanOrEqual((now + 299) * 1000);
+      expect(result.expiresAtMs).toBeLessThanOrEqual((now + 301) * 1000);
+    }
   });
 });

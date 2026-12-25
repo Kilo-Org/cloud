@@ -190,16 +190,14 @@ export function useSecurityAgentCommands(scope: string): void {
   const personalActive = useQuery({
     ...trpc.securityAgent.listActiveCommands.queryOptions(),
     enabled: isPersonal,
-    refetchInterval: query =>
-      query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false,
+    refetchInterval: false,
   });
   const orgActive = useQuery({
     ...trpc.organizations.securityAgent.listActiveCommands.queryOptions({
       organizationId: scope,
     }),
     enabled: !isPersonal,
-    refetchInterval: query =>
-      query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false,
+    refetchInterval: false,
   });
   const recoveredCommands = (isPersonal ? personalActive.data : orgActive.data) ?? EMPTY_COMMANDS;
 

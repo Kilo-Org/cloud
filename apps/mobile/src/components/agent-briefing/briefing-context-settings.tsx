@@ -23,6 +23,7 @@ import { type BriefingPreferences } from '@/lib/agent-briefing';
 import {
   type BriefingSafeguardField,
   parseBriefingSafeguardInput,
+  safeguardsEqual,
 } from '@/lib/agent-briefing-state';
 import { formatNumber } from '@/lib/format';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
@@ -43,6 +44,9 @@ const SAFEGUARD_INPUT_FORMAT: Intl.NumberFormatOptions = {
 
 /** Commit typed limits to the estimate query after this pause. */
 const ESTIMATE_DEBOUNCE_MS = 300;
+
+/** Reuse a recent preview quote instead of re-reading on every revisit. */
+const ESTIMATE_STALE_TIME_MS = 15_000;
 
 export function BriefingContextSettings({
   preference,
@@ -74,13 +78,14 @@ export function BriefingContextSettings({
   });
   const [quotedLimits, setQuotedLimits] = useState(limits);
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setQuotedLimits(limits);
-    }, ESTIMATE_DEBOUNCE_MS);
+    if (limits === quotedLimits) {
+      return undefined;
+    }
+    const timer = setTimeout(setQuotedLimits, ESTIMATE_DEBOUNCE_MS, limits);
     return () => {
       clearTimeout(timer);
     };
-  }, [limits]);
+  }, [limits, quotedLimits]);
   const [problems, setProblems] = useState<readonly BriefingSafeguardField[]>([]);
   const valid = problems.length === 0;
   const contextName =
@@ -93,7 +98,7 @@ export function BriefingContextSettings({
       maxSpendMicrodollars: quotedLimits.maxSpendMicrodollars,
     }),
     enabled: !offline && valid && limits === quotedLimits,
-    staleTime: 0,
+    staleTime: ESTIMATE_STALE_TIME_MS,
     // The key carries the model and both limits, committed after the typing
     // pause above. Keeping the previous quote on screen lets the line and the
     // primary action stay on the last settled estimate while the commit is
@@ -160,7 +165,7 @@ export function BriefingContextSettings({
   const updateLimits = () => {
     const next = parseBriefingSafeguardInput(duration.current, spend.current, locale);
     if (next.kind === 'valid') {
-      setLimits(next.limits);
+      setLimits(previous => (safeguardsEqual(previous, next.limits) ? previous : next.limits));
     }
     setProblems(next.kind === 'valid' ? [] : next.fields);
   };

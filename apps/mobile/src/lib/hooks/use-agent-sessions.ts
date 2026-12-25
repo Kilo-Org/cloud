@@ -14,6 +14,7 @@ import {
 
 import { createOperationCoordinator } from '@/components/agents/use-history-backfill';
 import { sortActiveSessionsByCreatedAt } from '@/lib/active-session-order';
+import { stabilizeSessionIdSet } from '@/lib/stable-string-set';
 import {
   filterActiveSessionsByOrganization,
   selectActiveExclusionIds,
@@ -301,7 +302,18 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     [active.canRead, active.data, options?.organizationId]
   );
 
-  const activeSessionIds = useMemo(() => new Set(activeSessions.map(s => s.id)), [activeSessions]);
+  // Heartbeats and polls re-deliver the active list even when membership is
+  // unchanged. Keep the Set reference stable across those updates so list
+  // renderers that depend on it (and the departure effect below) do not churn.
+  const stableActiveIdsRef = useRef<ReadonlySet<string> | undefined>(undefined);
+  const activeSessionIds = useMemo(() => {
+    const stable = stabilizeSessionIdSet(
+      stableActiveIdsRef.current,
+      activeSessions.map(session => session.id)
+    );
+    stableActiveIdsRef.current = stable;
+    return stable;
+  }, [activeSessions]);
 
   // Unfiltered cache ids for history exclusion. Differs from
   // `activeSessionIds` (org-filtered, tray-oriented) by also covering live
@@ -337,7 +349,7 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
   // transition (first poll) is ignored, and the initial mount with a non-empty
   // set is ignored (no "before" to compare against). The reconcile keeps the
   // rows on screen while it refetches page one.
-  const previousActiveIdsRef = useRef<{ ids: Set<string>; epoch: number } | null>(null);
+  const previousActiveIdsRef = useRef<{ ids: ReadonlySet<string>; epoch: number } | null>(null);
   useEffect(() => {
     const epoch = currentAuthEpoch();
     const previous = previousActiveIdsRef.current;

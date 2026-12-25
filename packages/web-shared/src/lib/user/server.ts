@@ -151,6 +151,7 @@ import {
   type KiloCredentialExchangeEligibilityPolicy,
   type KiloResourceAudiencePolicy,
   type KiloTokenPolicyClaims,
+  type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
 import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
@@ -978,6 +979,12 @@ export type RequiredPermissions = {
   requestTarget?: (currentUser: User) => Promise<PrivilegedTarget>;
   /** Server-selected Kilo API bearer policy. Absent on non-opted-in routes. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * Verify a legacy HS256 credential once with `verifyKiloTokenForPolicy`, read its account row
+   * once from the primary, and check a bound device session on the primary. The verified context
+   * is returned for a credential exchange that would otherwise repeat the verification.
+   */
+  verifyBearerForPolicy?: true;
 };
 
 export type GetAuthResponse =
@@ -1037,6 +1044,7 @@ export type GetAuthResponse =
       botId?: string;
       tokenSource?: string;
       deviceSessionId?: string;
+      verifiedBearer?: undefined;
       cloudAgentAuthority?: CloudAgentAuthority;
       cloudAgentRuntimeProxied?: undefined;
       credential?: undefined;
@@ -1100,6 +1108,8 @@ export type GetAuthResponse =
       botId?: string;
       tokenSource?: string;
       deviceSessionId?: string;
+      /** Verified once under the legacy token policy when `verifyBearerForPolicy` was requested. */
+      verifiedBearer?: VerifiedKiloBearerContext;
       cloudAgentAuthority?: CloudAgentAuthority;
       /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
       cloudAgentRuntimeProxied?: boolean;
@@ -2367,6 +2377,138 @@ export async function refreshUtsPasskeyVerifiedAt(
     : null;
 }
 
+async function resolveUserFromVerifiedBearerPolicy(
+  opts: RequiredPermissions,
+  headersList: Headers,
+  rawAuthorization: string | null
+): Promise<GetAuthResponse> {
+  const credential = extractBearerToken(rawAuthorization);
+  if (credential === null || credential === 'anonymous') {
+    return authError(401, 'Unauthorized - authentication required', '?', {
+      credentialsRejected: false,
+    });
+  }
+  let signingSecret: string;
+  try {
+    signingSecret = await readKiloBearerSecret(credential);
+  } catch {
+    return credentialCheckUnavailable('Token verification unavailable');
+  }
+  let verified: VerifiedKiloBearerContext;
+  try {
+    verified = await verifyKiloTokenForPolicy(credential, signingSecret, {
+      audience: opts.expectedAudience ?? KILO_API_AUDIENCE,
+      mode: 'allow-legacy',
+    });
+  } catch {
+    return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
+  }
+
+  const claims = verified.claims;
+  const scope = claims.cloudAgentAuthority;
+  if (
+    scope &&
+    (claims.env !== process.env.NODE_ENV ||
+      !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname))
+  ) {
+    return authError(401, 'Invalid scoped API token', claims.kiloUserId, {
+      credentialsRejected: true,
+      cloudAgentAuthority: scope,
+    });
+  }
+  let cloudAgentRuntimeProxied = false;
+  if (claims.runtimeAuthorization !== undefined) {
+    const attestationAudience = RuntimeProxyAttestationAudienceSchema.safeParse(
+      opts.expectedAudience ?? KILO_API_AUDIENCE
+    );
+    const attested =
+      attestationAudience.success &&
+      (await verifyRuntimeProxyAttestation({
+        value: headersList.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+        secret: signingSecret,
+        audience: attestationAudience.data,
+        userId: verified.userId,
+        authorizationId: claims.runtimeAuthorization.id,
+        resourceId: claims.runtimeAuthorization.resourceId,
+        bearer: credential,
+      }));
+    if (!attested) {
+      return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
+    }
+    cloudAgentRuntimeProxied = true;
+  }
+  if (scope && opts.adminOnly) {
+    return authError(403, 'Scoped credentials cannot access admin APIs', scope.ownerId, {
+      credentialsRejected: true,
+      internalApiUse: claims.internalApiUse,
+      tokenSource: claims.tokenSource,
+      cloudAgentAuthority: scope,
+    });
+  }
+
+  const kiloUserId = verified.userId;
+  const deviceSessionId = claims.deviceSessionId;
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(kiloUserId, db);
+    if (!user) {
+      return authError(401, 'User not found', kiloUserId);
+    }
+    if (!isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+      return authError(401, 'Invalid API token', kiloUserId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
+    if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
+      return authError(403, 'Scoped organization mismatch', scope.ownerId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    const organizationId = scope
+      ? (scope.organizationId ?? undefined)
+      : requestOrganizationId(claims.organizationId, headerOrganizationId);
+    const signedOrganizationId = (
+      scope ? scope.organizationId : claims.organizationId
+    )?.toLowerCase();
+    const result = await validateUserAuthorization({
+      kiloUserId,
+      user,
+      opts,
+      isNewUser: false,
+      organizationId,
+      internalApiUse: claims.internalApiUse,
+      fromDb: db,
+      blacklistDb: db,
+      botId: claims.botId,
+      tokenSource: claims.tokenSource,
+      deviceSessionId,
+      deviceSessionCheck: 'primary',
+      cloudAgentAuthority: scope,
+      cloudAgentRuntimeProxied,
+    });
+    if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
+      return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    if (!result.user) return result;
+    return {
+      ...result,
+      ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+      verifiedBearer: verified,
+    };
+  });
+}
+
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
   headersList: Headers
@@ -2378,6 +2520,9 @@ async function resolveUserFromAuth(
     if (opts.uts !== undefined) {
       const resolved = await resolveKiloApiBearer(opts, opts.uts, headersList, rawAuthorization);
       if (typeof resolved !== 'string') return resolved;
+    }
+    if (opts.verifyBearerForPolicy === true) {
+      return await resolveUserFromVerifiedBearerPolicy(opts, headersList, rawAuthorization);
     }
     if (opts.accountPolicyCredential) {
       return getUserFromAccountBearer(headersList, {
@@ -2887,6 +3032,7 @@ type UserAuthorizationRequest = {
   botId?: string;
   tokenSource?: string;
   deviceSessionId?: string;
+  deviceSessionCheck?: 'cached' | 'primary';
   cloudAgentAuthority?: CloudAgentAuthority;
   /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
   cloudAgentRuntimeProxied?: boolean;
@@ -2949,6 +3095,7 @@ async function validateUserAuthorization({
   botId,
   tokenSource,
   deviceSessionId,
+  deviceSessionCheck,
   cloudAgentAuthority,
   cloudAgentRuntimeProxied,
   webSession,
@@ -3053,7 +3200,7 @@ async function validateUserAuthorization({
   // anonymous request.
   if (deviceSessionId !== undefined) {
     const session = await checkDeviceSession(deviceSessionId, kiloUserId, {
-      read: 'cached',
+      read: deviceSessionCheck ?? 'cached',
       refusal: 'rejected-credential',
     });
     if (!session.accepted) {

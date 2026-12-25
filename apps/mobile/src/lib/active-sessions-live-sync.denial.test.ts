@@ -149,7 +149,7 @@ describe('ActiveSessionsLiveSync — a denied scope', () => {
     await acceptScopeOnce(qc, sync);
 
     // A screen or an invalidation starts the read, not live sync.
-    const external = qc.query({ queryKey: ORG_KEY, queryFn: makeQueryFn() });
+    const external = qc.query({ queryKey: ORG_KEY, staleTime: 0, queryFn: makeQueryFn() });
     await flushQueryUpdates();
     expect(qc.__hasPendingFetch()).toBe(true);
     qc.__triggerFetchReject(forbidden);

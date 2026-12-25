@@ -6,13 +6,46 @@
  * validation also applies its own exact-value patterns alongside both.
  */
 
+/** Prefix of every internal-read-proxy bearer token (`kilo_irp_<service>_<secret>`). */
+export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
+
+/**
+ * Regex sources for upstream vendor credential prefixes (Sentry auth tokens, xAI/Anthropic-style
+ * keys, PostHog project keys, etc.). Defined once so admission guards, token validation, and
+ * response/preview redaction cannot drift.
+ */
+export const INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES = [
+  'xaat-',
+  'xapt-',
+  'sntry[su]_',
+  'phx_',
+] as const;
+
+type UpstreamCredentialPrefix = (typeof INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES)[number];
+
+/** Body matcher for each upstream credential prefix; kept beside the prefix list. */
+const UPSTREAM_CREDENTIAL_BODIES: Readonly<Record<UpstreamCredentialPrefix, string>> = {
+  'xaat-': '[A-Za-z0-9_-]+',
+  'xapt-': '[A-Za-z0-9_-]+',
+  'sntry[su]_': '[A-Za-z0-9_+/=-]+',
+  phx_: '[A-Za-z0-9_-]+',
+};
+
+/** Full upstream credential regex sources, derived from the canonical prefix list. */
+export const INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS: readonly string[] =
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.map(
+    prefix => `${prefix}${UPSTREAM_CREDENTIAL_BODIES[prefix]}`
+  );
+
 /**
  * Credential-like token prefixes, PostgreSQL connection URLs, and Sentry DSN-shaped URLs.
  * Used by SQL/APL admission, preview and attribute redaction, and audit validation.
  * Case-insensitive so upper-cased copies are still rejected.
  */
-export const INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN =
-  /kilo_irp_|kilo_pat_|kilo_bot_|xaat-|xapt-|sntry[su]_|phx_|postgres(?:ql)?:\/\/|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
+export const INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN = new RegExp(
+  `${INTERNAL_READ_PROXY_TOKEN_PREFIX}|kilo_pat_|kilo_bot_|${INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.join('|')}|postgres(?:ql)?:\\/\\/|https?:\\/\\/[0-9a-f]+@[^/\\s]+\\/\\d+`,
+  'i'
+);
 
 /**
  * Pasted Authorization header guard used by SQL preview redaction and audit validation (SQL/APL

@@ -392,7 +392,7 @@ function applyOverwrite(
     attachmentRef,
   };
   storeRecord(partId, entry, resolved?.diskFile);
-  if (attachmentRef !== undefined) {
+  if (attachmentRef !== undefined && hasActiveSubscribers(partId)) {
     renewableDeadlines.set(partId, renewableDeadline(entry));
   } else {
     renewableDeadlines.delete(partId);
@@ -519,6 +519,9 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
       const record = entriesByPartId.get(partId);
       if (record) {
         touchRecord(partId, record);
+        if (record.entry.attachmentRef !== undefined && record.entry.url !== undefined) {
+          renewableDeadlines.set(partId, renewableDeadline(record.entry));
+        }
       }
       const unsubscribe = subscriptions.subscribe(partId, listener);
       let subscribed = true;
@@ -534,6 +537,7 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
           return;
         }
         activeSubscriberCounts.delete(partId);
+        renewableDeadlines.delete(partId);
         pruneExpired();
         enforceCapacity();
       };

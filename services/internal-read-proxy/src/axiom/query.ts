@@ -13,13 +13,13 @@ import { isSensitiveOutputColumn } from '../sensitive-aliases';
 import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
-  assignRedactedProperty,
-  isSensitiveFieldKey,
+  createMemoizedRedactor,
   mapUpstreamStatus,
   readBoundedResponse,
   readRequiredProxySecret,
   redactLiteralPreview,
   redactSensitive,
+  redactSensitiveDeep,
 } from '../upstream';
 import { guardApl } from './apl-guard';
 
@@ -27,49 +27,6 @@ const AXIOM_QUERY_URL = 'https://us-east-1.aws.edge.axiom.co/v1/query/_apl?forma
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const decoder = new TextDecoder();
-const REDACT_MEMO_MAX_ENTRIES = 2048;
-const REDACT_MEMO_MAX_TOTAL_CHARS = 512 * 1024;
-const MAX_REDACT_DEPTH = 32;
-
-type RedactMemo = {
-  entries: Map<string, string>;
-  totalChars: number;
-};
-
-function redactSensitiveMemoized(text: string, memo: RedactMemo): string {
-  const hit = memo.entries.get(text);
-  if (hit !== undefined) return hit;
-  const redacted = redactSensitive(text);
-  const chars = text.length + redacted.length;
-  if (
-    memo.entries.size < REDACT_MEMO_MAX_ENTRIES &&
-    memo.totalChars + chars <= REDACT_MEMO_MAX_TOTAL_CHARS
-  ) {
-    memo.entries.set(text, redacted);
-    memo.totalChars += chars;
-  }
-  return redacted;
-}
-
-function redactCellDeep(value: unknown, memo: RedactMemo, depth = 0): unknown {
-  if (typeof value === 'string') return redactSensitiveMemoized(value, memo);
-  if (value === null || typeof value !== 'object') return value;
-  if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
-  if (Array.isArray(value)) return value.map(item => redactCellDeep(item, memo, depth + 1));
-  const out: Record<string, unknown> = {};
-  const nextSuffix = new Map<string, number>();
-  for (const [key, item] of Object.entries(value)) {
-    assignRedactedProperty(
-      out,
-      redactSensitiveMemoized(key, memo),
-      isSensitiveFieldKey(key) && item !== null && item !== undefined
-        ? '[secret]'
-        : redactCellDeep(item, memo, depth + 1),
-      nextSuffix
-    );
-  }
-  return out;
-}
 
 const PreparedRequestSchema = InternalReadProxyAxiomAplRequestSchema.transform((body, ctx) => {
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
@@ -252,7 +209,7 @@ async function executeAxiomAplWithSignal(
   }
   const rowCount = Math.min(sourceRowCount, maxRows);
   const rows: unknown[][] = [];
-  const redactMemo: RedactMemo = { entries: new Map(), totalChars: 0 };
+  const redact = createMemoizedRedactor(redactSensitive);
   // The service-level dataset allowlist, guarded APL parser, and response-provenance checks are the boundary; redaction is defense in depth.
   if (sourceColumns != null) {
     const sensitiveCols = fields.map(field =>
@@ -263,7 +220,7 @@ async function executeAxiomAplWithSignal(
         sourceColumns.map((column, columnIndex) =>
           sensitiveCols[columnIndex] === true && column[i] !== null && column[i] !== undefined
             ? '[secret]'
-            : redactCellDeep(column[i], redactMemo)
+            : redactSensitiveDeep(column[i], 0, redact)
         )
       );
     }
@@ -272,8 +229,8 @@ async function executeAxiomAplWithSignal(
     {
       status: 'ok',
       columns: fields.map(({ name, type }) => ({
-        name: redactSensitiveMemoized(name, redactMemo),
-        type: redactSensitiveMemoized(type, redactMemo),
+        name: redact(name),
+        type: redact(type),
       })),
       rows,
       rowCount,

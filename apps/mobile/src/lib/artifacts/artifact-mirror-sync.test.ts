@@ -199,9 +199,12 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   clearScope: vi.fn(),
   clearScopePrefix: vi.fn(),
   getItem: vi.fn(),
+  getItems: vi.fn(),
   listEntries: vi.fn(),
   removeItem: vi.fn(),
+  removeItems: vi.fn(),
   setItem: vi.fn(),
+  setItems: vi.fn(),
 }));
 
 /** The R2 S3 origin every Kilo artifact presign names: the only host the crawl downloads from. */
@@ -306,6 +309,38 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     return download();
   });
 
+  const listStateKeys = vi.fn(async (scope: string) => {
+    const prefix = `${scope}/`;
+    return [...store.keys()]
+      .filter(key => key.startsWith(prefix))
+      .map(key => key.slice(prefix.length));
+  });
+  const readState = vi.fn(
+    async (scope: string, key: string) => store.get(`${scope}/${key}`) ?? null
+  );
+  const readStateItems = vi.fn(async (scope: string, keys: readonly string[]) => {
+    const found = new Map<string, string>();
+    for (const key of keys) {
+      const value = store.get(`${scope}/${key}`);
+      if (value !== undefined) {
+        found.set(key, value);
+      }
+    }
+    return found;
+  });
+  const removeStateItems = vi.fn(async (scope: string, keys: readonly string[]) => {
+    for (const key of keys) {
+      store.delete(`${scope}/${key}`);
+    }
+  });
+  const writeStateItems = vi.fn(
+    async (scope: string, items: readonly { readonly k: string; readonly value: string }[]) => {
+      for (const item of items) {
+        store.set(`${scope}/${item.k}`, item.value);
+      }
+    }
+  );
+
   const deps: ArtifactMirrorSyncDeps = {
     applySnapshot: manifest => {
       applied.push(manifest);
@@ -314,19 +349,20 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     downloadFile,
     getSessionMessagesPage,
     listSessions,
+    listStateKeys,
     mirrorSessionDir: () => new Directory('file:///mirror/sessions'),
     notify,
     now: () => now,
     presignAttachmentDownload: vi.fn(async () => ({ signedUrl: `${STORAGE_ORIGIN}/signed` })),
-    readState: async (scope, key) => store.get(`${scope}/${key}`) ?? null,
+    readState,
+    readStateItems,
     // The index on disk is whatever the last applied snapshot set it to: the
     // mirror writes exactly the bytes it was handed, so a second run sees the
     // first run's manifest the way the device would.
     readSnapshot: (): ArtifactMirrorManifest | null => applied.at(-1) ?? null,
+    removeStateItems,
     resolveUserId: () => USER_ID,
-    writeState: async (scope, key, value) => {
-      store.set(`${scope}/${key}`, value);
-    },
+    writeStateItems,
     ...overrides,
   };
 
@@ -337,10 +373,15 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     downloads,
     getSessionMessagesPage,
     listSessions,
+    listStateKeys,
     notify,
     pages,
+    readState,
+    readStateItems,
+    removeStateItems,
     sessions,
     store,
+    writeStateItems,
     lastManifest: (): ArtifactMirrorManifest => {
       const manifest = applied.at(-1);
       if (!manifest) {
@@ -377,23 +418,28 @@ type StoredSessionState = {
   updatedAt: string;
 };
 
-/** The key the sync engine reads and writes its state under for `USER_ID`. */
-const SYNC_STATE_KEY = `${readCacheScope(USER_ID)}/artifact-mirror:${USER_ID}`;
+const CACHE_SCOPE = readCacheScope(USER_ID);
+const LEGACY_KEY_NAME = `artifact-mirror:${USER_ID}`;
+const META_KEY_NAME = `artifact-mirror:${USER_ID}:meta`;
+const SESSION_KEY_NAME_PREFIX = `artifact-mirror:${USER_ID}:session:`;
+/** Legacy monolithic row key, still seeded by migration cases. */
+const SYNC_STATE_KEY = `${CACHE_SCOPE}/${LEGACY_KEY_NAME}`;
+const SYNC_META_KEY = `${CACHE_SCOPE}/${META_KEY_NAME}`;
+const SESSION_KEY_PREFIX = `${CACHE_SCOPE}/${SESSION_KEY_NAME_PREFIX}`;
+
+function sessionStateKey(sessionId: string): string {
+  return `${SESSION_KEY_PREFIX}${sessionId}`;
+}
 
 /** The crawl state one session has in the persisted row, read as the run wrote it. */
 function storedSession(store: Map<string, string>, sessionId: string): StoredSessionState {
-  const raw = store.get(SYNC_STATE_KEY);
+  const raw = store.get(sessionStateKey(sessionId));
   if (raw === undefined) {
-    throw new Error('no state was persisted');
+    throw new Error(`no state was persisted for ${sessionId}`);
   }
   // The row is the engine's own JSON round trip, so this reads it back at the
   // shape the engine wrote instead of re-deriving it here.
-  const row = JSON.parse(raw) as { sessions: Record<string, StoredSessionState> };
-  const state = row.sessions[sessionId];
-  if (state === undefined) {
-    throw new Error(`no state was persisted for ${sessionId}`);
-  }
-  return state;
+  return JSON.parse(raw) as StoredSessionState;
 }
 
 beforeEach(() => {
@@ -984,7 +1030,7 @@ describe('syncArtifactMirror crawling', () => {
     const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });
     setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
-    h.deps.writeState = vi.fn(async () => {
+    h.deps.writeStateItems = vi.fn(async () => {
       setSignOutActive(true);
     });
 
@@ -1378,10 +1424,12 @@ describe('syncArtifactMirror safe path segments', () => {
     expect(h.downloadFile).toHaveBeenCalledTimes(1);
     expect(sessionIds(h.lastManifest())).toEqual(['s1']);
     expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
-    const stored = JSON.parse(h.store.get(SYNC_STATE_KEY) as string) as {
-      sessions: Record<string, unknown>;
-    };
-    expect(Object.keys(stored.sessions)).toEqual(['s1']);
+    expect(
+      [...h.store.keys()]
+        .filter(key => key.startsWith(SESSION_KEY_PREFIX))
+        .map(key => key.slice(SESSION_KEY_PREFIX.length))
+    ).toEqual(['s1']);
+    expect(h.store.has(SYNC_STATE_KEY)).toBe(false);
   });
 
   it('skips artifact ids that are not single path segments and still advances the cursor', async () => {
@@ -1464,11 +1512,13 @@ describe('syncArtifactMirror safe path segments', () => {
     });
 
     expect(seen).toEqual(['s1']);
-    const stored = JSON.parse(h.store.get(SYNC_STATE_KEY) as string) as {
-      sessions: Record<string, { files: { id: string }[] }>;
-    };
-    expect(Object.keys(stored.sessions)).toEqual(['s1']);
-    expect(stored.sessions.s1?.files.map(file => file.id)).toEqual(['keep']);
+    expect(
+      [...h.store.keys()]
+        .filter(key => key.startsWith(SESSION_KEY_PREFIX))
+        .map(key => key.slice(SESSION_KEY_PREFIX.length))
+    ).toEqual(['s1']);
+    expect(storedSession(h.store, 's1').files.map(file => file.id)).toEqual(['keep']);
+    expect(h.store.has(SYNC_STATE_KEY)).toBe(false);
     expect(
       fakeFs.entries.some(
         entry =>
@@ -1719,11 +1769,20 @@ describe('syncArtifactMirror failed runs', () => {
     lastRunAt: number | null;
     sessions: Record<string, unknown>;
   } {
-    const raw = store.get(`cache:${USER_ID}:2/artifact-mirror:${USER_ID}`);
+    const raw = store.get(SYNC_META_KEY);
     if (raw === undefined) {
       throw new Error('no sync state was written');
     }
-    return JSON.parse(raw) as { lastRunAt: number | null; sessions: Record<string, unknown> };
+    const sessions: Record<string, unknown> = {};
+    for (const [key, value] of store) {
+      if (key.startsWith(SESSION_KEY_PREFIX)) {
+        sessions[key.slice(SESSION_KEY_PREFIX.length)] = JSON.parse(value);
+      }
+    }
+    return {
+      lastRunAt: (JSON.parse(raw) as { lastRunAt: number | null }).lastRunAt,
+      sessions,
+    };
   }
 
   it('a failed run records the attempt so the next trigger is gated', async () => {
@@ -1809,5 +1868,186 @@ describe('syncArtifactMirror failed runs', () => {
 
     expect(await syncArtifactMirror({ deps: h.deps })).toEqual({ status: 'failed' });
     expect(h.store.size).toBe(0);
+  });
+});
+
+describe('syncArtifactMirror split state persistence', () => {
+  function sessionState(overrides: Record<string, unknown> = {}) {
+    return {
+      attempts: {},
+      cursor: null,
+      done: false,
+      files: [],
+      lastAdvancedAt: null,
+      terminal: {},
+      updatedAt: T1,
+      ...overrides,
+    };
+  }
+
+  it('rewrites only the metadata row and changed session rows on a successful run', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: 's2', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    setFiles(h, 's2', [{ id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` }]);
+    await syncArtifactMirror({ deps: h.deps });
+
+    h.writeStateItems.mockClear();
+    h.removeStateItems.mockClear();
+    h.readStateItems.mockClear();
+    h.listStateKeys.mockClear();
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 0,
+    });
+
+    expect(h.readStateItems).toHaveBeenCalledWith(CACHE_SCOPE, [
+      `${SESSION_KEY_NAME_PREFIX}s1`,
+      `${SESSION_KEY_NAME_PREFIX}s2`,
+    ]);
+    expect(h.writeStateItems).toHaveBeenCalledOnce();
+    const [, items] = h.writeStateItems.mock.calls[0] ?? [];
+    expect(items?.map(item => item.k)).toEqual([META_KEY_NAME]);
+    expect(h.removeStateItems).not.toHaveBeenCalled();
+  });
+
+  it('shared session state is not rewritten when only its metadata changes', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: 's2', updatedAt: T1 });
+    h.store.set(sessionStateKey('s1'), JSON.stringify(sessionState({ cursor: 'c1', done: true })));
+    h.store.set(sessionStateKey('s2'), JSON.stringify(sessionState({ cursor: 'c2', done: true })));
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 0,
+    });
+
+    const [, items] = h.writeStateItems.mock.calls[0] ?? [];
+    expect(items?.map(item => item.k)).toEqual([META_KEY_NAME]);
+    expect(storedSession(h.store, 's1').cursor).toBe('c1');
+    expect(storedSession(h.store, 's2').cursor).toBe('c2');
+  });
+
+  it('interval-gated skips read only the metadata row', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    await syncArtifactMirror({ deps: h.deps });
+
+    h.readState.mockClear();
+    h.readStateItems.mockClear();
+    h.listStateKeys.mockClear();
+    h.writeStateItems.mockClear();
+    h.removeStateItems.mockClear();
+    h.listSessions.mockClear();
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS - 1);
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toEqual({
+      status: 'skipped',
+      reason: 'interval',
+    });
+    expect(h.readState).toHaveBeenCalledOnce();
+    expect(h.readState).toHaveBeenCalledWith(CACHE_SCOPE, META_KEY_NAME);
+    expect(h.listSessions).not.toHaveBeenCalled();
+    expect(h.readStateItems).not.toHaveBeenCalled();
+    expect(h.listStateKeys).not.toHaveBeenCalled();
+    expect(h.writeStateItems).not.toHaveBeenCalled();
+    expect(h.removeStateItems).not.toHaveBeenCalled();
+  });
+
+  it('failed run stamps only metadata and still migrates legacy state on the next success', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    h.store.set(
+      SYNC_STATE_KEY,
+      JSON.stringify({
+        lastRunAt: null,
+        sessions: { s1: sessionState({ cursor: 'c1', done: true }) },
+      })
+    );
+    h.deps.listSessions = vi.fn(async () => {
+      throw new Error('the session list is unreachable');
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toEqual({ status: 'failed' });
+    expect(h.writeStateItems).toHaveBeenCalledOnce();
+    const [, failedItems] = h.writeStateItems.mock.calls[0] ?? [];
+    expect(failedItems).toEqual([{ k: META_KEY_NAME, value: JSON.stringify({ lastRunAt: NOW }) }]);
+    expect(h.store.has(SYNC_STATE_KEY)).toBe(true);
+    expect([...h.store.keys()].filter(key => key.startsWith(SESSION_KEY_PREFIX))).toEqual([]);
+    expect(h.removeStateItems).not.toHaveBeenCalled();
+
+    h.deps.listSessions = vi.fn(async () => ({
+      cliSessions: [{ session_id: 's1', title: 'Session s1', updated_at: T1 }],
+      nextCursor: null,
+    }));
+    h.writeStateItems.mockClear();
+    h.readStateItems.mockClear();
+    h.removeStateItems.mockClear();
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 0,
+    });
+    expect(h.readStateItems).toHaveBeenCalledWith(CACHE_SCOPE, [`${SESSION_KEY_NAME_PREFIX}s1`]);
+    const [, migratedItems] = h.writeStateItems.mock.calls[0] ?? [];
+    expect(migratedItems?.map(item => item.k)).toEqual([
+      META_KEY_NAME,
+      `${SESSION_KEY_NAME_PREFIX}s1`,
+    ]);
+    expect(h.removeStateItems).toHaveBeenCalledWith(CACHE_SCOPE, [LEGACY_KEY_NAME]);
+    expect(h.store.has(SYNC_STATE_KEY)).toBe(false);
+    expect(storedSession(h.store, 's1')).toMatchObject({ cursor: 'c1', done: true });
+  });
+
+  it('prunes malformed persisted session keys without probing their paths', async () => {
+    const mirrorSessionDir = vi.fn(
+      (sessionId: string) => new Directory(`file:///mirror/sessions/${sessionId}`)
+    );
+    const h = harness({ mirrorSessionDir });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    h.store.set(sessionStateKey('../outside'), JSON.stringify(sessionState()));
+    h.store.set(sessionStateKey('a/b'), JSON.stringify(sessionState()));
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      sessions: 1,
+    });
+
+    expect(h.readStateItems).toHaveBeenCalledWith(CACHE_SCOPE, [`${SESSION_KEY_NAME_PREFIX}s1`]);
+    expect(h.removeStateItems).toHaveBeenCalledWith(CACHE_SCOPE, [
+      `${SESSION_KEY_NAME_PREFIX}../outside`,
+      `${SESSION_KEY_NAME_PREFIX}a/b`,
+    ]);
+    expect(mirrorSessionDir.mock.calls.map(([sessionId]) => sessionId)).not.toContain('../outside');
+    expect(mirrorSessionDir.mock.calls.map(([sessionId]) => sessionId)).not.toContain('a/b');
+  });
+
+  it('resets only a corrupt session row without rewriting unchanged sessions', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: 's2', updatedAt: T1 });
+    h.store.set(
+      sessionStateKey('s1'),
+      JSON.stringify(sessionState({ cursor: 'c1', done: true, lastAdvancedAt: 5 }))
+    );
+    h.store.set(sessionStateKey('s2'), '{not-json');
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 0,
+    });
+
+    expect(storedSession(h.store, 's1')).toMatchObject({
+      cursor: 'c1',
+      done: true,
+      lastAdvancedAt: 5,
+    });
+    expect(storedSession(h.store, 's2')).toMatchObject({ cursor: null, done: true });
+    const [, items] = h.writeStateItems.mock.calls[0] ?? [];
+    expect(items?.map(item => item.k)).toEqual([META_KEY_NAME, `${SESSION_KEY_NAME_PREFIX}s2`]);
   });
 });

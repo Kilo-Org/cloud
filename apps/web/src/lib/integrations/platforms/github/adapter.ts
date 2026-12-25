@@ -7,6 +7,10 @@ import {
 } from '@kilocode/app-shared/cloud-agent';
 import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
+import {
+  buildGitHubOAuthAccessTokenUrl,
+  GitHubOAuthAccessTokenResponseSchema,
+} from '@kilocode/db/github-identity';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import crypto from 'crypto';
@@ -928,9 +932,6 @@ export async function replyToReviewComment(
 const GitHubOAuthErrorResponseSchema = z.object({
   error: z.string().min(1),
 });
-const GitHubOAuthTokenResponseSchema = z.object({
-  access_token: z.string().min(1),
-});
 
 /**
  * Used during installation request flow to identify the GitHub user.
@@ -967,7 +968,7 @@ export async function exchangeGitHubOAuthCode(
 
   let response: Response;
   try {
-    response = await fetch('https://github.com/login/oauth/access_token', {
+    response = await fetch(buildGitHubOAuthAccessTokenUrl(), {
       method: 'POST',
       signal: AbortSignal.timeout(10_000),
       redirect: 'error',
@@ -1005,7 +1006,7 @@ export async function exchangeGitHubOAuthCode(
   if (errorBody.success) {
     throw new Error('GitHub OAuth code exchange failed');
   }
-  const parsedToken = GitHubOAuthTokenResponseSchema.safeParse(responseBody);
+  const parsedToken = GitHubOAuthAccessTokenResponseSchema.safeParse(responseBody);
   if (!parsedToken.success) {
     throw new Error('GitHub OAuth code exchange returned an invalid token response');
   }

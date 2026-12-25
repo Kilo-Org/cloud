@@ -118,11 +118,13 @@ describe('useSessionMutations account publication', () => {
     const query = client.getQueryCache().find({ queryKey: QUERY_KEY, exact: true });
     await client.query({
       queryKey: QUERY_KEY,
+      staleTime: 0,
       queryFn: () => ({ sessions: [makeCached({ id: 's1', title: 'Old' })] }),
     });
     await expect(
       client.query({
         queryKey: QUERY_KEY,
+        staleTime: 0,
         queryFn: () => {
           throw new Error('offline');
         },

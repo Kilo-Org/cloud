@@ -41,6 +41,10 @@ import {
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
+import {
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentMessageResultStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -1610,6 +1614,28 @@ describe('baseGetMessageResultNextOutputSchema', () => {
       }).success
     ).toBe(true);
   });
+
+  it('reuses the canonical message result status schema', () => {
+    expect(baseGetMessageResultNextOutputSchema.shape.status).toBe(
+      CloudAgentMessageResultStatusSchema
+    );
+  });
+
+  it.each(CLOUD_AGENT_MESSAGE_RESULT_STATUSES)(
+    'accepts canonical %s result statuses and rejects unknown ones',
+    status => {
+      const result = {
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status,
+        createdAt: 1,
+      };
+      expect(baseGetMessageResultNextOutputSchema.safeParse(result).success).toBe(true);
+      expect(
+        baseGetMessageResultNextOutputSchema.safeParse({ ...result, status: 'canceled' }).success
+      ).toBe(false);
+    }
+  );
 });
 
 describe('terminal PTY schemas', () => {

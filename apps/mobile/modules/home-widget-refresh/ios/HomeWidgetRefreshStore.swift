@@ -95,17 +95,42 @@ enum HomeWidgetRefreshStore {
     guard status == errSecSuccess else { throw KeychainError(status: status) }
   }
 
-  private static func queueRevocationLocked(_ grant: [String: Any]?) throws {
+  /// Bound on how long a cleared grant's revocation waits for its push-token
+  /// unregister, so a process death mid-sign-out cannot strand the revocation.
+  static let unregisterHoldTTL: Double = 30_000
+
+  private static func queueRevocationLocked(_ grant: [String: Any]?, holdUnregister: Bool = false) throws {
     guard let grant, let id = grant["grantId"] as? String,
           let key = grant["key"] as? String, let token = grant["refreshToken"] as? String else { return }
     var queue = try protectedJSON(revocationQuery) ?? [:]
-    queue[id] = ["key": key, "refreshToken": token]
+    var entry: [String: Any] = ["key": key, "refreshToken": token]
+    if holdUnregister { entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL }
+    queue[id] = entry
     try writeProtected(revocationQuery, queue)
+  }
+
+  /// Releases the hold that keeps a cleared grant from being revoked before its
+  /// push-token unregister has completed.
+  static func releaseRevocationHold(_ config: [String: Any]?) {
+    guard let id = HomeWidgetUts.grant(config)?["grantId"] as? String else { return }
+    try? locked { _ in
+      guard var queue = try protectedJSON(revocationQuery),
+            var entry = queue[id] as? [String: Any],
+            entry["heldUntil"] != nil else { return }
+      entry.removeValue(forKey: "heldUntil")
+      queue[id] = entry
+      try writeProtected(revocationQuery, queue)
+    }
   }
 
   static func revokeRetired(limit: Int = Int.max) async {
     guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
-    for (id, grant) in queue.prefix(limit) {
+    let now = HomeWidgetUts.now
+    var attempted = 0
+    for (id, grant) in queue {
+      if attempted >= limit { break }
+      if let heldUntil = grant["heldUntil"] as? Double, heldUntil > now { continue }
+      attempted += 1
       guard await HomeWidgetUts.revoke(grant) else { continue }
       try? locked { _ in
         guard var remaining = try protectedJSON(revocationQuery) else { return }
@@ -248,9 +273,9 @@ enum HomeWidgetRefreshStore {
   }
 
 
-  static func retireLocked(_ defaults: UserDefaults, _ config: [String: Any]?) throws {
+  static func retireLocked(_ defaults: UserDefaults, _ config: [String: Any]?, holdUnregister: Bool = false) throws {
     clearWidgetDataLocked(defaults)
-    try queueRevocationLocked(HomeWidgetUts.grant(config))
+    try queueRevocationLocked(HomeWidgetUts.grant(config), holdUnregister: holdUnregister)
     let status = SecItemDelete(keyQuery as CFDictionary)
     if status != errSecSuccess && status != errSecItemNotFound { throw KeychainError(status: status) }
   }

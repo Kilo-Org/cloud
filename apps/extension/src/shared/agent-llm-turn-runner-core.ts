@@ -9,7 +9,7 @@ import type { AgentConversationEvent } from './agent-conversation';
 import { createTurnErrorEvent } from './agent-turn-error';
 import { runToolCalls } from './agent-tool-results';
 import type { FetchLike } from './kilo-api-url';
-import { buildGatewayMessagesFromEvents } from './agent-llm-harness';
+import { createGatewayMessageBuilder } from './agent-llm-harness';
 import type { KiloGatewayToolCallRequest, KiloGatewayToolDefinition } from './kilo-api-client';
 import {
   fetchKiloGatewayChatCompletionStream,
@@ -258,8 +258,9 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       ok: false,
     };
   };
+  const gatewayMessageBuilder = createGatewayMessageBuilder({ supportsImages });
   const getGatewayChatCompletion = async (
-    nextEvents: AgentConversationEvent[],
+    messages: Awaited<ReturnType<typeof gatewayMessageBuilder.getMessages>>,
     onContentDelta: (delta: string) => void,
     onReasoningDelta: (delta: string) => void
   ) => {
@@ -273,7 +274,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       // A high-effort model legitimately streams for minutes; anything else past two minutes is a pathological trickle worth cutting and retrying.
       completionTimeoutMs: isHighEffort(thinkingEffort) ? 300_000 : 120_000,
       fetch,
-      messages: buildGatewayMessagesFromEvents(nextEvents, { supportsImages }),
+      messages,
       model,
       onContentDelta,
       onReasoningDelta,
@@ -306,6 +307,10 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
     let pendingThinkingUpdate = false;
     let flushTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
+    gatewayMessageBuilder.sync(nextEvents, { supportsImages });
+    // Build the round's snapshot once so stream retries replay the same messages without rebuilding history.
+    const gatewayMessages = gatewayMessageBuilder.getMessages();
+
     const flushPendingUpdates = (): void => {
       if (flushTimer !== undefined) {
         clearTimeout(flushTimer);
@@ -335,7 +340,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
     try {
       const streamOnce = (): Promise<Awaited<ReturnType<typeof getGatewayChatCompletion>>> =>
         getGatewayChatCompletion(
-          nextEvents,
+          gatewayMessages,
           delta => {
             if (resetStreamedTextOnNextDelta) {
               resetStreamedTextOnNextDelta = false;

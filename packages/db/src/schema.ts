@@ -7872,6 +7872,18 @@ export const cloud_agent_code_reviews = pgTable(
       .where(
         sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
       ),
+    // Partial owner-scoped ordered indexes: review analytics and listings
+    // filter one owner branch and a created_at window or descending order, so
+    // the composite index serves the predicate and ordering (with early LIMIT
+    // stop) without scanning rows for the other owner branch.
+    index('idx_cloud_agent_code_reviews_org_created_at')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_user_created_at')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),

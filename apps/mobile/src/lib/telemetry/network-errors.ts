@@ -297,12 +297,16 @@ const PRECONDITION_FAILED_STATUS = 412;
  * as the answer, so filing it would name no defect:
  * `githubPrReview.listInbox` / `githubPrReview.getPullRequest` — their 412
  * is strictly a dead GitHub credential, which the reconnect UI presents in
- * its own copy. Any unlisted 412, or a 412 whose tRPC code is not
- * `PRECONDITION_FAILED`, stays reported.
+ * its own copy. `providerReview.listInbox` answers the same 412 for a dead
+ * GitLab/Bitbucket connection; its inbox renders the reconnect state, and a
+ * speculative first-page read for a still-pending status is an answer the
+ * inbox intentionally hides. Any unlisted 412, or a 412 whose tRPC code is
+ * not `PRECONDITION_FAILED`, stays reported.
  */
 const HANDLED_PRECONDITION_FAILED_PROCEDURES: ReadonlySet<string> = new Set([
   'githubPrReview.listInbox',
   'githubPrReview.getPullRequest',
+  'providerReview.listInbox',
 ]);
 
 /**

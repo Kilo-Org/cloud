@@ -104,6 +104,47 @@ export function registerTempFile(uri: string): void {
 }
 
 /**
+ * Atomically re-key a registered temp file from `previousUri` to `nextUri`,
+ * refreshing `createdAt`. Used after a completed download is moved from its
+ * `.part-` attempt name onto its destination name: the old entry would
+ * otherwise linger until the TTL reaper deleted a file that no longer exists.
+ * A destination that is already tracked is refreshed rather than duplicated.
+ * Persists at most once.
+ */
+export function replaceTempFile(previousUri: string, nextUri: string): void {
+  const current = loadEntries();
+  const now = Date.now();
+  if (previousUri === nextUri) {
+    const existing = current.find(entry => entry.uri === nextUri);
+    if (existing) {
+      existing.createdAt = now;
+    } else {
+      current.push({ uri: nextUri, createdAt: now });
+    }
+    persistEntries();
+    return;
+  }
+  const previousIndex = current.findIndex(entry => entry.uri === previousUri);
+  const nextIndex = current.findIndex(entry => entry.uri === nextUri);
+  const previous = current[previousIndex];
+  const next = current[nextIndex];
+  if (previous) {
+    if (next) {
+      next.createdAt = now;
+      current.splice(previousIndex, 1);
+    } else {
+      previous.uri = nextUri;
+      previous.createdAt = now;
+    }
+  } else if (next) {
+    next.createdAt = now;
+  } else {
+    current.push({ uri: nextUri, createdAt: now });
+  }
+  persistEntries();
+}
+
+/**
  * Delete registered temp files. `all: true` deletes every registered file;
  * the default deletes only files older than `TEMP_FILE_TTL_MS`. Missing
  * files are skipped. Never throws.

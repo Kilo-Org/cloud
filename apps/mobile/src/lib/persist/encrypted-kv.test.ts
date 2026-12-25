@@ -322,6 +322,7 @@ import {
   clearPersistedResetNotice,
   clearScope,
   clearScopePrefix,
+  evictOldestEntries,
   getItem,
   getItems,
   isValidDbKey,
@@ -1735,6 +1736,78 @@ describe('kv behavior', () => {
     await clearScopePrefix('cache:u1:1');
     await expect(getItem('cache:u1:1', 'a')).resolves.toBeNull();
     await expect(getItem('cache:u12:1', 'a')).resolves.toBe('y');
+  });
+
+  it('evictOldestEntries validates scope and maxEntries before opening the database', async () => {
+    await expect(evictOldestEntries('', 1)).rejects.toThrow(TypeError);
+    await Promise.all(
+      [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY].map(invalid =>
+        expect(evictOldestEntries('s', invalid)).rejects.toThrow(RangeError)
+      )
+    );
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('evictOldestEntries returns 0 from one count query when the scope is below or at cap', async () => {
+    await setItem('s', 'a', 'x');
+    sqlLog.length = 0;
+
+    await expect(evictOldestEntries('s', 1)).resolves.toBe(0);
+    await expect(evictOldestEntries('s', 5)).resolves.toBe(0);
+    await expect(evictOldestEntries('missing', 0)).resolves.toBe(0);
+
+    expect(sqlLog).toHaveLength(3);
+    for (const statement of sqlLog) {
+      expect(statement).toMatch(/^select count\(\*\) from "kv"/i);
+      expect(statement).not.toContain('updated_at');
+      expect(statement).not.toMatch(/^delete/i);
+    }
+    await expect(getItem('s', 'a')).resolves.toBe('x');
+  });
+
+  it('evictOldestEntries removes the oldest overflow rows in one statement and isolates scopes', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(500);
+      await setItem('other', 'oldest', 'keep');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'old', 'one');
+      clock.mockReturnValue(2000);
+      await setItem('s', 'middle', 'two');
+      clock.mockReturnValue(3000);
+      await setItem('s', 'new', 'three');
+      sqlLog.length = 0;
+
+      await expect(evictOldestEntries('s', 2)).resolves.toBe(1);
+
+      expect(sqlLog).toHaveLength(2);
+      expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+      expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+      expect(sqlLog[1]).toMatch(/order by updated_at asc limit/i);
+      await expect(getItem('s', 'old')).resolves.toBeNull();
+      await expect(getItem('s', 'middle')).resolves.toBe('two');
+      await expect(getItem('s', 'new')).resolves.toBe('three');
+      await expect(getItem('other', 'oldest')).resolves.toBe('keep');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('evictOldestEntries deletes the whole scope directly when maxEntries is 0', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    await setItem('other', 'a', 'keep');
+    sqlLog.length = 0;
+
+    await expect(evictOldestEntries('s', 0)).resolves.toBe(2);
+
+    expect(sqlLog).toHaveLength(2);
+    expect(sqlLog[0]).toMatch(/^select count\(\*\) from "kv"/i);
+    expect(sqlLog[1]).toMatch(/^delete from "kv"/i);
+    expect(sqlLog[1]).not.toMatch(/order by/i);
+    await expect(getItem('s', 'a')).resolves.toBeNull();
+    await expect(getItem('s', 'b')).resolves.toBeNull();
+    await expect(getItem('other', 'a')).resolves.toBe('keep');
   });
 
   it('listEntries returns k and updatedAt without values', async () => {

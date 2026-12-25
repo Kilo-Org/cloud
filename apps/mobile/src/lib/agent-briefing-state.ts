@@ -271,6 +271,14 @@ const MAX_BRIEFING_DURATION_SECONDS = 600;
 
 type BriefingSafeguards = { maxDurationSeconds: number; maxSpendMicrodollars: number };
 
+/** Whether two safeguard limits carry the same numeric values. */
+export function safeguardsEqual(a: BriefingSafeguards, b: BriefingSafeguards): boolean {
+  return (
+    a.maxDurationSeconds === b.maxDurationSeconds &&
+    a.maxSpendMicrodollars === b.maxSpendMicrodollars
+  );
+}
+
 /** The safeguard field a refusal names, in the order the card lists them. */
 export type BriefingSafeguardField = 'duration' | 'spend';
 

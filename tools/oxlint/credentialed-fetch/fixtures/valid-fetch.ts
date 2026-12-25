@@ -43,4 +43,18 @@ export async function safeFetches() {
     redirect: 'error',
   };
   await fetch(url, refusedFromInit);
+  await fetchWithTimeout(fetch, url, {
+    headers: { authorization: `Bearer ${token}` },
+    redirect: 'manual',
+  });
+  await fetchWithTimeout(url, {
+    headers: { authorization: `Bearer ${token}` },
+    redirect: 'error',
+  });
+  await fetchWithTimeout(fetch, url, init);
+  await fetchWithTimeout(fetch, url, { headers: { accept: 'application/json' } });
+  new Request(url);
+  new Request(url, { headers: { accept: 'application/json' } });
+  new Request(url, { headers: { authorization: `Bearer ${token}` }, redirect: 'error' });
+  new Request(url, { headers: { authorization: `Bearer ${token}` }, redirect: 'manual' });
 }

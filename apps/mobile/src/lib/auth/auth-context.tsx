@@ -159,7 +159,7 @@ async function clearAccountTelemetry(): Promise<void> {
     // Optional analytics teardown is best effort.
   }
   try {
-    purgePostHogPersistence();
+    await purgePostHogPersistence();
   } catch {
     // Optional telemetry storage purge is best effort.
   }
@@ -180,6 +180,19 @@ async function clearSessionScopedStateBounded(): Promise<void> {
   }, BOUNDARY_CLEAR_TIMEOUT_MS);
   try {
     await Promise.race([clearSessionScopedState(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Runs an optional account-boundary teardown step within the clear budget. */
+async function boundAccountBoundary<T>(action: () => Promise<T>): Promise<T | undefined> {
+  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    resolve(undefined);
+  }, BOUNDARY_CLEAR_TIMEOUT_MS);
+  try {
+    return await Promise.race([action(), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -568,49 +581,84 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setRestoreFailed(true);
           return;
         }
-        let sshTeardown: Promise<void> = Promise.resolve();
-        let sshRowsTeardown: Promise<unknown> = Promise.resolve();
+        const leavingUserId = readCachedUserId(queryClient);
+        const leavingSshAccountId = getActiveSshAccountUserId();
         try {
-          const leavingSshAccountId = getActiveSshAccountUserId();
-          setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
-          sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(() => undefined);
           reportAuthBranch({ cause });
-          captureEvent(LOGOUT_EVENT);
-          await flushLastPostHogEvent();
-          await clearAccountTelemetry();
-        } finally {
-          bumpAuthEpoch();
-          beginAuthenticatedOwner();
-          setAuthEpoch(currentAuthEpoch());
-          setCurrentDeepLinkUserId(null);
-          try {
-            await Promise.allSettled([
-              // The next sign-in can belong to a different account.
-              cause === 'user' && Platform.OS === 'ios'
-                ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
-                : undefined,
-              deleteAccountMetadata(ACTIVE_USER_ID_KEY),
-              deleteAccountBoundMetadata(),
-              deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-              clearCacheScopeForSignOut(readCachedUserId(queryClient)),
-              clearChatsForSignOut(readCachedUserId(queryClient)),
-              sshTeardown,
-              sshRowsTeardown,
-              clearSessionAttentionForSignOut(),
-              clearToolSummaryTranslations(),
-            ]);
-            clearAccountPreferences();
-            forgetRemoteMcp();
-            clearRemoteMcpServers();
-            await clearSessionScopedStateBounded();
-          } finally {
-            queryClient.clear();
-            setSessionEnded(ended);
-            setToken(undefined);
-            setUtsUserId(undefined);
-          }
+        } catch {
+          // Optional sign-out telemetry is best effort.
         }
+        try {
+          captureEvent(LOGOUT_EVENT);
+        } catch {
+          // Optional sign-out telemetry is best effort.
+        }
+        // Clear every in-memory trace of the account immediately after its
+        // credential retires; durable cleanup and analytics flush run below.
+        bumpAuthEpoch();
+        beginAuthenticatedOwner();
+        setAuthEpoch(currentAuthEpoch());
+        setCurrentDeepLinkUserId(null);
+        setActiveSshAccountUserId(null);
+        queryClient.clear();
+        setSessionEnded(ended);
+        setToken(undefined);
+        setUtsUserId(undefined);
+        clearAccountPreferences();
+        forgetRemoteMcp();
+        clearRemoteMcpServers();
+
+        const analyticsTeardown = (async () => {
+          try {
+            await boundAccountBoundary(flushLastPostHogEvent);
+          } catch {
+            // Optional analytics flush is best effort.
+          }
+          try {
+            await boundAccountBoundary(clearAccountTelemetry);
+          } catch {
+            // Optional analytics teardown is best effort.
+          }
+        })();
+
+        // Start the session-scoped clear now: its in-memory clears must not
+        // wait behind a durable native clear that may never answer.
+        const sessionScopedTeardown = clearSessionScopedStateBounded();
+
+        // Chat close and wipe have no teardown deadline: they stay on the
+        // auth-transition queue until they settle, so a late wipe cannot delete
+        // rows the next sign-in already wrote.
+        const chatTeardown = clearChatsForSignOut(leavingUserId).catch(() => undefined);
+
+        // Bound the device-wide clears so one unanswered native clear cannot
+        // hold the auth-transition queue and block the next sign-in forever.
+        const durableTeardown = boundAccountBoundary(async () => {
+          const sshTeardown = clearSshSessions();
+          const sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(
+            () => undefined
+          );
+          await Promise.allSettled([
+            // The next sign-in can belong to a different account.
+            cause === 'user' && Platform.OS === 'ios'
+              ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
+              : undefined,
+            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+            deleteAccountBoundMetadata(),
+            deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+            clearCacheScopeForSignOut(leavingUserId),
+            sshTeardown,
+            sshRowsTeardown,
+            clearSessionAttentionForSignOut(),
+            clearToolSummaryTranslations(),
+          ]);
+        });
+
+        await Promise.allSettled([
+          analyticsTeardown,
+          durableTeardown,
+          sessionScopedTeardown,
+          chatTeardown,
+        ]);
       });
     },
     []

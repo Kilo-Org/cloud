@@ -454,6 +454,57 @@ describe('needsConsent gate teardown', () => {
     vi.useRealTimers();
   });
 
+  it('awaits async purge before resuming telemetry', async () => {
+    vi.useFakeTimers();
+    const mod = await loadPostHogWithGate();
+    mod.ctrl.setTelemetryDecision('test-account', true);
+    mod.initPostHog();
+    const purgeGate = Promise.withResolvers<undefined>();
+    hoisted.storage.purgePostHogPersistence.mockImplementationOnce(() => purgeGate.promise);
+
+    type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
+    function GateWrapper(props: GateState): null {
+      mod.useAnalyticsConsentGate(props);
+      return null;
+    }
+
+    const renderer = TestRenderer.create(
+      createElement(GateWrapper, {
+        hasToken: true,
+        ...SETTLED,
+        consentChecked: true,
+        needsConsent: false,
+        email: 'test@example.com',
+        accountId: 'test-account',
+        optionalConsent: false,
+      })
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+
+    // Even after the resume debounce window, resume cannot unseal while purge drains.
+    await vi.advanceTimersByTimeAsync(120);
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      purgeGate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+
+    renderer.unmount();
+    vi.useRealTimers();
+  });
+
   it('starts the flags-only client once the user answers with analytics off', async () => {
     vi.useFakeTimers();
     const gate = await loadPostHogWithGate();
@@ -684,6 +735,51 @@ describe('unsettled consent teardown', () => {
     expect(hoisted.client.optOut).toHaveBeenCalled();
     expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
 
+    rendererRef.current?.unmount();
+  });
+
+  it('keeps the telemetry client and decision while sign-out owns the flush', async () => {
+    const mod = await loadPostHogWithGate();
+    const signOutState = await import('@/lib/auth/sign-out-state');
+    mod.ctrl.setTelemetryDecision('test-account', true);
+    mod.initPostHog();
+    hoisted.storage.sealPostHogStorage.mockClear();
+    hoisted.storage.purgePostHogPersistence.mockClear();
+    hoisted.client.optOut.mockClear();
+    signOutState.setSignOutActive(true);
+
+    type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
+    function GateWrapper(props: GateState): null {
+      mod.useAnalyticsConsentGate(props);
+      return null;
+    }
+
+    const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
+      current: undefined,
+    };
+    await act(async () => {
+      rendererRef.current = TestRenderer.create(
+        createElement(GateWrapper, {
+          hasToken: false,
+          ...SETTLED,
+          consentChecked: true,
+          needsConsent: false,
+          email: undefined,
+          accountId: undefined,
+          optionalConsent: true,
+        })
+      );
+      await Promise.resolve();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mod.ctrl.allowsOptional()).toBe(true);
+    expect(hoisted.storage.sealPostHogStorage).not.toHaveBeenCalled();
+    expect(hoisted.client.optOut).not.toHaveBeenCalled();
+    expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+
+    signOutState.setSignOutActive(false);
     rendererRef.current?.unmount();
   });
 

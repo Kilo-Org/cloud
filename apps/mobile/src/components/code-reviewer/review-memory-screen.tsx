@@ -70,7 +70,7 @@ export function ReviewMemoryScreen({ scope }: Readonly<{ scope: string }>) {
     trpc.reviewMemory.listProposalsPage.infiniteQueryOptions(
       { ...ownerInput, limit: PAGE_SIZE, statuses: [...REVIEW_MEMORY_DASHBOARD_PROPOSAL_STATUSES] },
       {
-        enabled,
+        enabled: summaryQuery.data?.enabled !== false,
         getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
       }
     )

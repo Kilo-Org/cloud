@@ -1395,29 +1395,30 @@ describe('createNetworkErrorFetch status policy', () => {
     ]);
   });
 
-  it.each(['githubPrReview.listInbox', 'githubPrReview.getPullRequest'])(
-    'records a rendered PRECONDITION_FAILED on %s as a breadcrumb',
-    async procedure => {
-      await respond(
-        `https://example.com/api/trpc/${procedure}`,
-        Response.json(
-          {
-            error: {
-              message: 'precondition failed',
-              code: -32_012,
-              data: { code: 'PRECONDITION_FAILED', httpStatus: 412, path: procedure },
-            },
+  it.each([
+    'githubPrReview.listInbox',
+    'githubPrReview.getPullRequest',
+    'providerReview.listInbox',
+  ])('records a rendered PRECONDITION_FAILED on %s as a breadcrumb', async procedure => {
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'precondition failed',
+            code: -32_012,
+            data: { code: 'PRECONDITION_FAILED', httpStatus: 412, path: procedure },
           },
-          { status: 412 }
-        )
-      );
+        },
+        { status: 412 }
+      )
+    );
 
-      expect(events).toHaveLength(0);
-      expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
-        `POST /api/trpc/${procedure} -> 412`,
-      ]);
-    }
-  );
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+      `POST /api/trpc/${procedure} -> 412`,
+    ]);
+  });
 
   it.each(Object.values(SECURITY_SYNC_PRECONDITION_CODES))(
     'records a handled sync precondition (%s) on triggerSync as a breadcrumb',

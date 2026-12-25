@@ -150,9 +150,12 @@ describe('ScreenErrorBoundary', () => {
     await act(async () => {
       recovery.resolve(undefined);
       await recovery.promise;
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
 
-    expect(refetch.mock.calls.every(call => call[0]?.type === 'all')).toBe(true);
+    expect(refetch.mock.calls.every(call => call[0]?.type === 'active')).toBe(true);
     expect(retry).toHaveBeenCalledOnce();
     expect(tree.root.findByType(QueryError as never).props.isRetrying).toBe(false);
   });
@@ -169,8 +172,9 @@ describe('ScreenErrorBoundary', () => {
 
     await act(async () => {
       pressRetry(tree);
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
 
     expect(refetch.mock.calls.map(call => call[0]?.queryKey)).toEqual([[['githubPrReview']]]);
@@ -187,7 +191,9 @@ describe('ScreenErrorBoundary', () => {
 
     await act(async () => {
       pressRetry(tree);
-      await Promise.resolve();
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
 
     expect(refetch).not.toHaveBeenCalled();

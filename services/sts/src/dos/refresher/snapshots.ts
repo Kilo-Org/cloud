@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  entryKey,
   FolderCopySchema,
   ReferenceRowSchema,
   ServedEntrySchema,
@@ -93,16 +94,13 @@ export async function sealCopy(
   let approvalDependent: Set<string> | undefined;
   for (const reference of copy.references ?? []) {
     if (reference.target !== null) {
-      (approvalDependent ??= new Set()).add(`${reference.path}\n${reference.name}`);
+      (approvalDependent ??= new Set()).add(entryKey(reference));
     }
   }
   let plainEntries: FolderCopy['entries'] | undefined;
   const aliases: Array<[number, FolderCopy['entries'][number]]> = [];
   for (const [index, entry] of copy.entries.entries()) {
-    if (
-      entry.sharedTarget === undefined &&
-      !approvalDependent?.has(`${entry.path}\n${entry.name}`)
-    ) {
+    if (entry.sharedTarget === undefined && !approvalDependent?.has(entryKey(entry))) {
       plainEntries?.push(entry);
     } else {
       plainEntries ??= copy.entries.slice(0, index);

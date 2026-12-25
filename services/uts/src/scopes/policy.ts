@@ -1,4 +1,6 @@
 import {
+  KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
   THIRD_PARTY_CLIENTS,
   UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
   type UtsOrgRole,
@@ -15,6 +17,18 @@ import {
  * scopes for their own flows.
  */
 export type ScopeRegistry = (scope: string) => UtsScopeEntry | null;
+
+/**
+ * Whether `scopes` is the current or the previous extension organization Cloud Agent scope set,
+ * in canonical order. The previous set stays accepted during rollout so already-installed
+ * extension builds can authorize an organization until they update.
+ */
+export function isExtensionOrgAgentScopeSet(scopes: readonly string[]): boolean {
+  return [KILO_EXTENSION_ORG_AGENT_SCOPES, KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES].some(
+    allowed =>
+      scopes.length === allowed.length && allowed.every((scope, index) => scopes[index] === scope)
+  );
+}
 
 export function roleAllowsScope(entry: UtsScopeEntry, role: UtsOrgRole | null): boolean {
   const { subjects } = entry;

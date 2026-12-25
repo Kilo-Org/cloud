@@ -3,7 +3,6 @@ import {
   KILO_MOBILE_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_EXTENSION_ORG_AGENT_SCOPES,
   OIDC_PROMPT_VALUES,
   UtsOAuthProviderSchema,
   type OAuthErrorCode,
@@ -42,6 +41,7 @@ import {
   type ScopeRegistry,
   accountOnlyRefusal,
   clientScopeRefusal,
+  isExtensionOrgAgentScopeSet,
   needsPerSessionMint,
   orgScopeRefusal,
 } from '../scopes/policy';
@@ -1060,12 +1060,7 @@ async function authorize(
   if (isExtension && orgHint !== null && (state === null || state.length === 0)) {
     return refuse('invalid_request', 'organization authorization requires state');
   }
-  if (
-    isExtension &&
-    orgHint !== null &&
-    (scopes.length !== KILO_EXTENSION_ORG_AGENT_SCOPES.length ||
-      !KILO_EXTENSION_ORG_AGENT_SCOPES.every(scope => scopes.includes(scope)))
-  ) {
+  if (isExtension && orgHint !== null && !isExtensionOrgAgentScopeSet(scopes)) {
     return refuse(
       'invalid_request',
       'organization authorization requires the extension Cloud Agent scopes'

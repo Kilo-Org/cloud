@@ -324,6 +324,12 @@ export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
   'kilo-api:cloud-agent.sessions.write',
 ] as const;
 
+/** The organization grant scopes shipped by extension builds before organization history hydration. */
+export const KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES = [
+  KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  'kilo-api:cloud-agent.sessions.write',
+] as const;
+
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
 /**

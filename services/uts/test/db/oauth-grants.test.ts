@@ -4,6 +4,7 @@ import {
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
+  KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_READ_SCOPE,
@@ -401,6 +402,28 @@ describe('authorization codes', () => {
       ).resolves.toEqual({ outcome: 'invalid_scope' });
     }
   );
+
+  it('accepts the previous extension organization scope set during rollout', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    await expect(
+      grants.issueCode({
+        environment,
+        codeHash: sha256(token()),
+        client: { kind: 'first_party', clientId: 'kilo-extension', dpopJkt: randomBytes(32) },
+        accountId,
+        browserSessionId: null,
+        redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+        audiences: [KILO_API_AUDIENCE],
+        scopes: [...KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES],
+        orgId,
+        codeChallenge: sha256(token()).toString('base64url'),
+        authTime: new Date(),
+        amr: ['passkey'],
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', orgRole: 'member' });
+  });
 
   it('stores a first-party code with its DPoP key and writes one audit row without the code', async () => {
     const accountId = await insertAccount(owner);

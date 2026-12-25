@@ -18,6 +18,7 @@ import {
   STRIPE_SUBSCRIPTION_STATUSES,
   getStripeStatusLabel,
 } from '@/lib/admin/stripe-subscription-statuses';
+import { ORGANIZATION_PLANS, getOrganizationPlanLabel } from '@/lib/admin/organization-plans';
 
 interface OrganizationFiltersProps {
   search: string;
@@ -124,8 +125,11 @@ export function OrganizationFilters({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All</SelectItem>
-              <SelectItem value="enterprise">Enterprise</SelectItem>
-              <SelectItem value="teams">Teams</SelectItem>
+              {ORGANIZATION_PLANS.map(planOption => (
+                <SelectItem key={planOption.value} value={planOption.value}>
+                  {planOption.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -212,7 +216,7 @@ export function OrganizationFilters({
               )}
               {plan && plan !== 'all' && (
                 <Badge variant="secondary" className="text-xs">
-                  Plan: {plan.charAt(0).toUpperCase() + plan.slice(1)}
+                  Plan: {getOrganizationPlanLabel(plan)}
                   <button
                     onClick={() => onPlanChange('')}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"

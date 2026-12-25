@@ -4,6 +4,7 @@ import {
   MAX_PAGE_NUMBER,
   MAX_PAGE_SIZE,
   PAGE_SIZE_OPTIONS,
+  PaginationMetadataSchema,
   isPageSize,
   parsePageNumber,
   parsePageSize,
@@ -55,5 +56,12 @@ describe('pagination constants and validation', () => {
     ['100', 100],
   ])('parses page size %p as %i', (raw, expected) => {
     expect(parsePageSize(raw)).toBe(expected);
+  });
+
+  it('validates pagination metadata with the shared schema', () => {
+    expect(
+      PaginationMetadataSchema.parse({ page: 2, limit: 25, total: 60, totalPages: 3 })
+    ).toEqual({ page: 2, limit: 25, total: 60, totalPages: 3 });
+    expect(() => PaginationMetadataSchema.parse({ page: 1, limit: 25, total: 10 })).toThrow();
   });
 });

@@ -190,13 +190,20 @@ function isActivityKitDenied(): boolean {
 
 type LiveCard = {
   instance: Activity;
-  id: string;
+  /** Native id, or null until the handle read recovers after answering no info. */
+  id: string | null;
   revision: number;
   lastProps: GlanceableLiveActivityProps | null;
   pendingUpdate: Promise<void> | null;
   reportedUpdateFailures: Set<string> | null;
 };
 let liveCard: LiveCard | null = null;
+
+/** Resolve the cached card's native id once a previously failing read recovers. */
+function ensureLiveCardId(card: LiveCard): string {
+  card.id ??= card.instance.getInfo().id;
+  return card.id;
+}
 
 function translate(key: string): string {
   return i18n.t(key);
@@ -251,6 +258,25 @@ function retireLiveCard(card: LiveCard): void {
   if (liveCard === card) {
     liveCard = null;
     getGlanceableDelivery().cleanupTokens('activity', readEndingToken(card.instance));
+  }
+}
+
+/**
+ * Retire the cached card when its own handle already reports it inactive.
+ * Called on a failed refresh so a card that ended remotely still releases its
+ * token even when native discovery could not complete.
+ */
+function retireInactiveLiveCard(): void {
+  if (liveCard === null) {
+    return;
+  }
+  try {
+    const { state } = liveCard.instance.getInfo();
+    if (state !== 'active' && state !== 'stale') {
+      retireLiveCard(liveCard);
+    }
+  } catch {
+    // The cached handle is unreadable too; keep it for a later refresh.
   }
 }
 
@@ -377,16 +403,18 @@ function startCard(
       STALE_AFTER_SECONDS,
       aggregateRelevance(snapshot)
     );
-    const startedId = started.getInfo().id;
     liveCard = {
       instance: started,
-      id: startedId,
+      id: null,
       pendingUpdate: null,
       lastProps: contentState,
       revision: snapshot.revision,
       reportedUpdateFailures: null,
     };
     getGlanceableDelivery().registerTokens(snapshot, ctx.organizationId, ctx.userId, started);
+    // Read the id only after retaining the handle and registering its token, so
+    // a failing native read cannot leave the started card untracked.
+    const startedId = ensureLiveCardId(liveCard);
     endOtherVisible(startedId, snapshotInstances(getActiveAgentsLiveActivity().getInstances(true)));
   } catch (error) {
     // Only ActivityKit unavailability is permanent; transient starts retry later.
@@ -405,10 +433,11 @@ function refreshActivity(
   prefetched?: readonly NativeActivitySnapshot[]
 ): readonly NativeActivitySnapshot[] | null {
   try {
-    const instances =
-      prefetched ?? snapshotInstances(getActiveAgentsLiveActivity().getInstances(true));
+    const instances = prefetched ?? [
+      ...snapshotInstances(getActiveAgentsLiveActivity().getInstances(true)),
+    ];
     if (liveCard !== null) {
-      const liveId = liveCard.id;
+      const liveId = ensureLiveCardId(liveCard);
       const live = instances.find(item => item.id === liveId);
       const state = live?.state ?? liveCard.instance.getInfo().state;
       if (state !== 'active' && state !== 'stale') {
@@ -433,7 +462,7 @@ function refreshActivity(
       };
     }
     // Exactly one card may ever be on screen. Retire every other instance here.
-    const keptId = liveCard?.id;
+    const keptId = liveCard?.id ?? undefined;
     for (const { instance, id } of visible) {
       if (id !== keptId) {
         endExtra(instance, id);
@@ -444,6 +473,7 @@ function refreshActivity(
     if (isActivityKitUnavailable(error)) {
       activityKitDeniedState = true;
     }
+    retireInactiveLiveCard();
     // Do not update an unverified cached handle or start a duplicate on a read failure.
     return null;
   }
@@ -483,10 +513,22 @@ function endNow(
   } else if (refreshActivity() === null) {
     return null;
   }
-  const currentId = liveCard?.id;
-  if (liveCard !== null && currentId !== undefined) {
-    targets.set(currentId, liveCard.instance);
+  if (liveCard !== null) {
+    let liveId = liveCard.id;
+    if (liveId === null) {
+      try {
+        liveId = ensureLiveCardId(liveCard);
+      } catch (error) {
+        if (isActivityKitUnavailable(error)) {
+          activityKitDeniedState = true;
+        }
+      }
+    }
+    if (liveId !== null) {
+      targets.set(liveId, liveCard.instance);
+    }
   }
+  const currentId = liveCard?.id ?? undefined;
   for (const [id, instance] of targets) {
     if (!endingActivities.has(id)) {
       const token = readEndingToken(instance);
@@ -780,19 +822,17 @@ function updateLiveActivityFromSnapshot(
   }
   // Recheck cached native work and preserve update/end ordering.
   const instances = refreshActivity();
-  if (instances === null) {
-    return;
-  }
-  if (liveCard !== null) {
+  if (instances !== null && liveCard !== null) {
     submitLiveCardUpdate(liveCard, contentState, card);
     return;
   }
-  // No live card. A follow change can make the reduced card startable again
-  // with no tray update behind it, so raise the card here when the caller
-  // carries a context; `startOrUpdateCard` owns the replacement of a card that
-  // is still waiting out its dismissal.
+  // No live card, or the native read failed. A follow change can make the
+  // reduced card startable again with no tray update behind it, so raise the
+  // card here when the caller carries a context; `startOrUpdateCard` owns the
+  // replacement of a card that is still waiting out its dismissal, and retries
+  // the native read when this one failed.
   if (ctx !== undefined && isStartableGlanceableWork(card)) {
-    startOrUpdateCard(card, ctx, instances);
+    startOrUpdateCard(card, ctx, instances ?? undefined);
   }
 }
 

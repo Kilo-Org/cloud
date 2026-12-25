@@ -15,12 +15,17 @@ export type NativeActivitySnapshot = {
   state: ReturnType<Activity['getInfo']>['state'];
 };
 
-/** Materialize each discovered instance once so callers do not re-read getInfo. */
-export function snapshotInstances(instances: readonly Activity[]): NativeActivitySnapshot[] {
-  return instances.map(instance => {
+/**
+ * Materialize each discovered instance once, lazily, so callers do not re-read
+ * getInfo and a failure part-way through keeps the work already visited.
+ */
+export function* snapshotInstances(
+  instances: readonly Activity[]
+): Generator<NativeActivitySnapshot> {
+  for (const instance of instances) {
     const info = instance.getInfo();
-    return { instance, id: info.id, state: info.state };
-  });
+    yield { instance, id: info.id, state: info.state };
+  }
 }
 
 type EndIntent = {
@@ -122,10 +127,7 @@ export function endExtra(instance: Activity, id: string): void {
   void scheduleEnd(ending);
 }
 
-export function endOtherVisible(
-  keptId: string,
-  instances: readonly NativeActivitySnapshot[]
-): void {
+export function endOtherVisible(keptId: string, instances: Iterable<NativeActivitySnapshot>): void {
   for (const { instance, id, state } of instances) {
     if (id !== keptId && state !== 'dismissed') {
       endExtra(instance, id);

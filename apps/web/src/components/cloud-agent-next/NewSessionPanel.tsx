@@ -677,13 +677,15 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const profileKiloCommands = useMemo(() => {
     const commandsByName = new Map<string, ProfileKiloCommand>();
+    // Match getKiloCommandsForSession: each layer loads only enabled commands
+    // before merging, so a disabled command never shadows a lower-layer entry.
     for (const command of baseProfileDetails?.kiloCommands ?? []) {
-      commandsByName.set(command.name, command);
+      if (command.enabled) commandsByName.set(command.name, command);
     }
     for (const command of topProfileDetails?.kiloCommands ?? []) {
-      commandsByName.set(command.name, command);
+      if (command.enabled) commandsByName.set(command.name, command);
     }
-    return Array.from(commandsByName.values()).filter(command => command.enabled);
+    return Array.from(commandsByName.values());
   }, [baseProfileDetails?.kiloCommands, topProfileDetails?.kiloCommands]);
   const customModeOptions: ModeOption<AgentMode>[] = visibleCustomAgents.map(a => ({
     value: a.slug as AgentMode,

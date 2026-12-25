@@ -16,6 +16,31 @@ import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPa
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+// The slash-command popover uses cmdk, which observes its list size and
+// schedules frame callbacks.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+}
+if (typeof globalThis.requestAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    configurable: true,
+    value: () => 0,
+  });
+}
+if (typeof globalThis.cancelAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    configurable: true,
+    value: () => {},
+  });
+}
+
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
 const mockPartitionRepositories = jest.fn();
@@ -474,6 +499,15 @@ function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+
+  // Linkedom has no layout, so the slash-command autocomplete's scrollIntoView
+  // call would otherwise throw inside its effect.
+  if (!('scrollIntoView' in window.HTMLElement.prototype)) {
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: () => {},
+    });
+  }
 
   const container = document.getElementById('root');
   if (!container) throw new Error('linkedom root missing');
@@ -1164,6 +1198,57 @@ describe('NewSessionPanel layered profile preview', () => {
       expect(labels).toContain('Base Only Agent');
       expect(labels).toContain('Top Shared Agent');
       expect(labels).not.toContain('Base Shared Agent');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockCombinedProfiles = undefined;
+      mockRepoBindings = [];
+      mockProfileDetailsById.clear();
+    }
+  });
+
+  it('keeps an enabled base command when the top layer disables it', async () => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockCombinedProfiles = {
+      effectiveDefaultId: 'default-profile',
+      allProfiles: [
+        { id: 'base-profile', name: 'Base Profile', ownerType: 'organization' },
+        { id: 'default-profile', name: 'Default Profile', ownerType: 'organization' },
+      ],
+    };
+    mockRepoBindings = [
+      { platform: 'github', repoFullName: mockRepository.fullName, profileId: 'base-profile' },
+    ];
+    mockProfileDetailsById.set('base-profile', {
+      agents: [],
+      kiloCommands: [{ name: 'base-command', description: 'base description', enabled: true }],
+    });
+    mockProfileDetailsById.set('default-profile', {
+      agents: [],
+      kiloCommands: [
+        { name: 'base-command', description: 'top description', enabled: false },
+        { name: 'top-disabled', description: 'disabled top description', enabled: false },
+      ],
+    });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-123' }));
+      });
+      await waitForStartButton(dom.container);
+      act(() => changeTextareaValue(dom.container, '/base'));
+
+      expect(dom.container.textContent).toContain('/base-command');
+      expect(dom.container.textContent).toContain('base description');
+      expect(dom.container.textContent).not.toContain('top description');
+      expect(dom.container.textContent).not.toContain('/top-disabled');
     } finally {
       act(() => root.unmount());
       dom.cleanup();

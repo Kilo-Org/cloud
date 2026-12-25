@@ -9,17 +9,8 @@ import {
 } from '@/app/api/organizations/hooks';
 import { SubscriptionStatusBadge } from './SubscriptionStatusBadge';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import type {
-  SubscriptionItemWithPeriod,
-  SubscriptionWithPeriod,
-} from '@/components/organizations/subscription/types';
-import {
-  formatDate,
-  formatCurrency,
-  canManageBilling,
-  findPaidSeatItem,
-  paidSeatQuantity,
-} from './utils';
+import type { SubscriptionWithPeriod } from '@/components/organizations/subscription/types';
+import { formatDate, formatCurrency, deriveSubscriptionBillingState } from './utils';
 import { useIsKiloAdmin } from '@/components/organizations/OrganizationContext';
 import { getSubscriptionStatusConfig, formatBillingInterval } from './subscriptionStatusConfig';
 import { useState } from 'react';
@@ -62,43 +53,6 @@ function SeatCountChangeNotification({
   );
 }
 
-type PendingCycleChange = {
-  targetCycleName: string;
-  effectiveDate: string;
-  description: string | null;
-  targetInterval: string;
-};
-
-function detectPendingCycleChange(
-  subscription: SubscriptionWithPeriod,
-  currentBillingInterval: string | undefined
-): PendingCycleChange | null {
-  const schedule = subscription.schedule;
-  if (!schedule || typeof schedule === 'string') return null;
-  if (schedule.status !== 'active' && schedule.status !== 'not_started') return null;
-
-  const phase2 = schedule.phases?.[1];
-  if (!phase2?.items?.length) return null;
-
-  const currentPriceIds = new Set(subscription.items.data.map(item => item.price?.id));
-  const phase2PriceIds = phase2.items.map(item =>
-    typeof item.price === 'string' ? item.price : item.price?.id
-  );
-
-  const hasChangedPrice = phase2PriceIds.some(id => id && !currentPriceIds.has(id));
-  if (!hasChangedPrice) return null;
-
-  const targetCycleName = currentBillingInterval === 'month' ? 'Annual' : 'Monthly';
-  const effectiveDate = formatDate(phase2.start_date);
-  const isUpgradeToAnnual = currentBillingInterval === 'month';
-  const description = isUpgradeToAnnual
-    ? 'No charges or proration until the switch takes effect.'
-    : null;
-  const targetInterval = currentBillingInterval === 'month' ? 'year' : 'month';
-
-  return { targetCycleName, effectiveDate, description, targetInterval };
-}
-
 export function SubscriptionOverviewCard({
   subscription,
   organizationId,
@@ -112,29 +66,22 @@ export function SubscriptionOverviewCard({
   seatsUsed: number;
   totalSeats: number;
 }) {
-  // Get current period dates from subscription.items[0] if it exists, otherwise from subscription
-  const firstItem = subscription.items?.data?.[0] as SubscriptionItemWithPeriod | undefined;
-  const subscriptionWithPeriod = subscription as SubscriptionWithPeriod;
-
-  // Try to get from items first, then fallback to subscription properties
-  // const currentPeriodStart =
-  //   firstItem?.current_period_start || subscriptionWithPeriod.current_period_start;
-  const currentPeriodEnd =
-    firstItem?.current_period_end || subscriptionWithPeriod.current_period_end;
-
-  // Derive billing interval from the paid seat item (unit_amount > 0),
-  // not free promotional items which may have a different cadence.
-  const currentBillingInterval = (
-    findPaidSeatItem(subscription.items.data) ?? subscription.items.data[0]
-  )?.price?.recurring?.interval;
+  const {
+    willCancelAtPeriodEnd,
+    ended,
+    currentPeriodEnd,
+    currentBillingInterval,
+    subscriptionQuantity,
+    billingAccess,
+    canStopCancellation,
+    pendingCycleChange,
+  } = deriveSubscriptionBillingState(subscription, userRole);
 
   const stopCancellation = useStopOrganizationSubscriptionCancellation();
   const subscriptionLink = useOrganizationSubscriptionLink();
   const cancelBillingCycleChange = useCancelBillingCycleChange();
   const isKiloAdmin = useIsKiloAdmin();
   const [resubscribeError, setResubscribeError] = useState<string | null>(null);
-
-  const pendingCycleChange = detectPendingCycleChange(subscription, currentBillingInterval);
 
   const handleCancelBillingCycleChange = async () => {
     try {
@@ -163,7 +110,7 @@ export function SubscriptionOverviewCard({
       // Only count paid seat items (unit_amount > 0). Free-seat items have
       // unit_amount === 0 and must not be included because checkout creates a
       // single paid line item — including free seats would overcharge.
-      const currentSeatCount = paidSeatQuantity(subscription.items.data) || 1;
+      const currentSeatCount = subscriptionQuantity || 1;
 
       // Preserve the billing cycle the org was on before cancellation
       const billingCycle = currentBillingInterval === 'month' ? 'monthly' : 'annual';
@@ -189,19 +136,8 @@ export function SubscriptionOverviewCard({
     }
   };
 
-  const willCancelAtPeriodEnd =
-    subscriptionWithPeriod.cancel_at || subscription.cancel_at_period_end;
-
-  const ended = Boolean(subscription.ended_at);
-
-  const billingAccess = canManageBilling(userRole);
-
-  const canStopCancellation =
-    billingAccess && subscription.status === 'active' && willCancelAtPeriodEnd;
-
   const statusConfig = getSubscriptionStatusConfig(subscription.status);
 
-  const subscriptionQuantity = paidSeatQuantity(subscription.items.data);
   const willSeatsDropNextCycle =
     totalSeats > subscriptionQuantity && !ended && !willCancelAtPeriodEnd;
 
@@ -295,9 +231,7 @@ export function SubscriptionOverviewCard({
                 </div>
                 <div className="text-xl font-bold">{daysUntilRenewal}</div>
                 <div className="text-muted-foreground text-sm">
-                  {subscription.cancel_at_period_end
-                    ? 'Will cancel at period end'
-                    : 'Auto-renewal enabled'}
+                  {willCancelAtPeriodEnd ? 'Will cancel at period end' : 'Auto-renewal enabled'}
                 </div>
               </div>
             )}
@@ -339,13 +273,11 @@ export function SubscriptionOverviewCard({
                 <p className="text-muted-foreground text-sm">{formatDate(subscription.ended_at)}</p>
               </div>
             ) : (
-              subscriptionWithPeriod.cancel_at && (
+              subscription.cancel_at && (
                 <div>
                   <p className="text-sm font-medium">Scheduled Cancellation</p>
                   <p className="text-muted-foreground text-sm">
-                    {subscriptionWithPeriod.cancel_at
-                      ? formatDate(subscriptionWithPeriod.cancel_at)
-                      : 'N/A'}
+                    {subscription.cancel_at ? formatDate(subscription.cancel_at) : 'N/A'}
                   </p>
                 </div>
               )

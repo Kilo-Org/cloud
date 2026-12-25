@@ -16,7 +16,7 @@ import Link from 'next/link';
 import { seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
 import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { formatDate, canManageBilling, findPaidSeatItem } from './utils';
+import { deriveSubscriptionBillingState } from './utils';
 import type { SubscriptionWithPeriod } from './types';
 
 export function SubscriptionQuickActions({
@@ -76,25 +76,14 @@ export function SubscriptionQuickActions({
     }
   };
 
-  const willCancelAtPeriodEnd = subscription.cancel_at_period_end;
-  const billingAccess = canManageBilling(userRole);
-  const canCancelSubscription =
-    billingAccess && subscription.status === 'active' && !willCancelAtPeriodEnd;
-  const canChangeSeatCount = billingAccess && subscription.status === 'active';
-  // Derive seat count and interval from the paid seat item (unit_amount > 0),
-  // not items[0] which could be a free-seat price in mixed subscriptions.
-  const paidSeatItem = findPaidSeatItem(subscription.items.data);
-  const currentSeatCount = paidSeatItem?.quantity || 0;
-  const currentInterval = paidSeatItem?.price?.recurring?.interval;
-  const isMonthly = currentInterval === 'month';
-  const schedule = subscription.schedule;
-  const hasPendingSchedule =
-    schedule != null &&
-    typeof schedule !== 'string' &&
-    (schedule.status === 'active' || schedule.status === 'not_started');
-  const canChangeBillingCycle = canCancelSubscription && !hasPendingSchedule;
-  const periodEnd = (subscription as SubscriptionWithPeriod).current_period_end;
-  const effectiveDateLabel = periodEnd ? formatDate(periodEnd) : null;
+  const {
+    subscriptionQuantity: currentSeatCount,
+    isMonthly,
+    canCancelSubscription,
+    canChangeSeatCount,
+    canChangeBillingCycle,
+    effectiveDateLabel,
+  } = deriveSubscriptionBillingState(subscription, userRole);
 
   return (
     <>

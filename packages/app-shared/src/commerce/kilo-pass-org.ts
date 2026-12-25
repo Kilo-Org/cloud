@@ -54,3 +54,22 @@ export const KILO_PASS_ORG_PROCESSING_CONDITIONS = [
   KiloPassOrgProcessingCondition.Failed,
   KiloPassOrgProcessingCondition.SuspendedForReview,
 ] as const;
+
+export const KiloPassOrgBonusState = {
+  Locked: 'locked',
+  Unlocked: 'unlocked',
+  UpfrontGranted: 'upfront_granted',
+  Expired: 'expired',
+  Missed: 'missed',
+} as const;
+
+export type KiloPassOrgBonusState =
+  (typeof KiloPassOrgBonusState)[keyof typeof KiloPassOrgBonusState];
+
+export const KILO_PASS_ORG_BONUS_STATES = [
+  KiloPassOrgBonusState.Locked,
+  KiloPassOrgBonusState.Unlocked,
+  KiloPassOrgBonusState.UpfrontGranted,
+  KiloPassOrgBonusState.Expired,
+  KiloPassOrgBonusState.Missed,
+] as const;

@@ -14,6 +14,7 @@ import {
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
+import { KiloPassOrgBonusState } from '@kilocode/app-shared/commerce';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   KiloPassOrgAgreementState,
@@ -126,7 +127,7 @@ export type OrganizationKiloPassService = {
       qualifyingSpendMicrodollars: number;
       unlockTargetMicrodollars: number;
       bonusCreditsMicrodollars: number;
-      bonusState: 'locked' | 'unlocked' | 'upfront_granted' | 'expired' | 'missed';
+      bonusState: KiloPassOrgBonusState;
     }[];
     nextAllocations: {
       organizationId: string;
@@ -1614,17 +1615,17 @@ function buildCurrentAllocations(input: {
     bonusCreditsMicrodollars: allocation.bonusCreditsMicrodollars,
     bonusState:
       allocation.passCount === 0
-        ? 'locked'
+        ? KiloPassOrgBonusState.Locked
         : allocation.bonusMode === KiloPassOrgBonusMode.Upfront
-          ? 'upfront_granted'
+          ? KiloPassOrgBonusState.UpfrontGranted
           : allocation.allBonusUnlocked
-            ? 'unlocked'
+            ? KiloPassOrgBonusState.Unlocked
             : currentWindowEnded &&
                 allocation.qualifyingSpendMicrodollars >= allocation.unlockTargetMicrodollars
-              ? 'missed'
+              ? KiloPassOrgBonusState.Missed
               : currentWindowEnded
-                ? 'expired'
-                : 'locked',
+                ? KiloPassOrgBonusState.Expired
+                : KiloPassOrgBonusState.Locked,
   }));
 }
 

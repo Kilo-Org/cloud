@@ -129,6 +129,36 @@ describe('OrgKiloPassDetailView', () => {
     expect(html).not.toContain('prorated Credit amount');
   });
 
+  test('renders copy for every bonus state', () => {
+    const states = [
+      ['locked', '$0 of $19 spent'],
+      ['unlocked', 'Bonus unlocked'],
+      ['upfront_granted', 'Bonus already added'],
+      ['expired', 'Bonus can no longer be earned'],
+      ['missed', 'checking your bonus'],
+    ] as const;
+
+    for (const [bonusState, expected] of states) {
+      const html = render({
+        currentAllocations: [
+          {
+            organizationId: 'org-parent',
+            organizationName: 'Acme',
+            kind: 'parent',
+            passCount: 1,
+            baseCreditsUsd: 19,
+            qualifyingSpendUsd: 0,
+            unlockTargetUsd: 19,
+            bonusCreditsUsd: 4,
+            bonusState,
+          },
+        ],
+      });
+
+      expect(html).toContain(expected);
+    }
+  });
+
   test('shows current-period allocation and usage for child organizations', () => {
     const html = render({
       currentAllocations: [

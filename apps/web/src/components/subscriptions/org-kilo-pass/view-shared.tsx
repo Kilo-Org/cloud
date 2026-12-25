@@ -6,9 +6,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { KiloPassOrgBonusState } from '@kilocode/app-shared/commerce';
 import { cn } from '@/lib/utils';
 import { formatOrgPassMoney } from './formatters';
-import type { OrgKiloPassAllocation, OrgKiloPassCondition } from './types';
+import type { OrgKiloPassAllocation, OrgKiloPassBonusState, OrgKiloPassCondition } from './types';
 
 export function getDirectChildTotal(allocations: OrgKiloPassAllocation[]): number {
   return allocations.reduce(
@@ -253,17 +254,18 @@ export function CurrentAllocationTable({
         const unlockTarget = allocation.unlockTargetUsd ?? 0;
         const progress =
           unlockTarget > 0 ? Math.min(100, Math.round((spend / unlockTarget) * 100)) : 0;
-        const state = allocation.bonusState ?? 'locked';
-        const stateCopy = hasCurrentAllocation
-          ? {
-              locked: `${formatOrgPassMoney(spend)} of ${formatOrgPassMoney(unlockTarget)} spent`,
-              unlocked: 'Bonus unlocked',
-              upfront_granted: 'Bonus already added',
-              expired: 'Bonus can no longer be earned',
-              missed: "We're checking your bonus",
-            }[state]
-          : 'No passes assigned for this period';
-        const isPositive = state === 'unlocked' || state === 'upfront_granted';
+        const state = allocation.bonusState ?? KiloPassOrgBonusState.Locked;
+        const stateCopy: Record<OrgKiloPassBonusState, string> = {
+          locked: `${formatOrgPassMoney(spend)} of ${formatOrgPassMoney(unlockTarget)} spent`,
+          unlocked: 'Bonus unlocked',
+          upfront_granted: 'Bonus already added',
+          expired: 'Bonus can no longer be earned',
+          missed: "We're checking your bonus",
+        };
+        const copy = hasCurrentAllocation ? stateCopy[state] : 'No passes assigned for this period';
+        const isPositive =
+          state === KiloPassOrgBonusState.Unlocked ||
+          state === KiloPassOrgBonusState.UpfrontGranted;
 
         return (
           <div
@@ -294,7 +296,7 @@ export function CurrentAllocationTable({
               <div className="w-full lg:w-[22rem]">
                 <div className="mb-2 flex items-center justify-between gap-3 type-label">
                   <span className={isPositive ? 'text-status-success' : 'text-muted-foreground'}>
-                    {stateCopy}
+                    {copy}
                   </span>
                   <span className="font-mono tabular-nums text-muted-foreground">
                     {formatOrgPassMoney(allocation.bonusCreditsUsd ?? 0)} bonus Credits

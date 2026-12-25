@@ -873,6 +873,7 @@ describe('Mailgun email', () => {
     expect(await send(message)).toBe('sent');
     const [request] = requests;
     expect(request.url).toBe('https://api.mailgun.test/v3/mail.example.com/messages');
+    expect(request.redirect).toBe('manual');
     expect(request.headers.get('Authorization')).toBe(`Basic ${btoa('api:synthetic-key')}`);
     const form = await request.formData();
     expect(form.getAll('to')).toEqual(['a@example.com', 'b@example.com']);

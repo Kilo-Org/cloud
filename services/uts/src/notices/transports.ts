@@ -102,6 +102,7 @@ export function mailgunEmailDetailed(
         {
           method: 'POST',
           headers: { Authorization: authorization },
+          redirect: 'manual',
           body: form,
         },
         PROVIDER_TIMEOUT_MS

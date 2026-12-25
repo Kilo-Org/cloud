@@ -100,7 +100,34 @@ if [ ${#lint_dirs[@]} -gt 0 ]; then
   # The config loads the plugin, so the plugin source is linted by the same
   # pass; the config's ignorePatterns allow exactly this file through the
   # blanket **/*.js ignore.
-  oxlint --config .oxlintrc.json oxlint-plugin-drizzle.js "${lint_dirs[@]}"
+  if [ -z "$group" ] && [ ${#lint_dirs[@]} -gt 20 ]; then
+    # A single type-aware pass across every workspace needs more memory than
+    # local machines and spot runners have. Split the full run into broad
+    # buckets, matching how CI groups the lint, so each tsgolint process stays
+    # within its memory budget.
+    web_lint_dirs=()
+    service_lint_dirs=()
+    package_lint_dirs=()
+    app_lint_dirs=()
+    for dir in "${lint_dirs[@]}"; do
+      case "$dir" in
+        apps/web/src) web_lint_dirs+=("$dir") ;;
+        services/*) service_lint_dirs+=("$dir") ;;
+        packages/*) package_lint_dirs+=("$dir") ;;
+        *) app_lint_dirs+=("$dir") ;;
+      esac
+    done
+    run_lint_bucket() {
+      [ "$#" -gt 0 ] || return 0
+      oxlint --config .oxlintrc.json oxlint-plugin-drizzle.js "$@"
+    }
+    run_lint_bucket "${web_lint_dirs[@]}"
+    run_lint_bucket "${service_lint_dirs[@]}"
+    run_lint_bucket "${package_lint_dirs[@]}"
+    run_lint_bucket "${app_lint_dirs[@]}"
+  else
+    oxlint --config .oxlintrc.json oxlint-plugin-drizzle.js "${lint_dirs[@]}"
+  fi
 fi
 
 if [ ${#mobile_lint_dirs[@]} -gt 0 ]; then

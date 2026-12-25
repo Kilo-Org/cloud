@@ -1092,3 +1092,118 @@ describe('UTS one-use live tickets', () => {
     expect(ipLimit).toHaveBeenCalledExactlyOnceWith({ key: 'ticket:198.51.100.12' });
   });
 });
+
+describe('live ticket dependency failure logging', () => {
+  const OPAQUE = 'B'.repeat(43);
+
+  function structuredLogs(log: { mock: { calls: unknown[][] } }) {
+    return log.mock.calls.map(([message, fields]) => {
+      expect(message).toBe('Session sync live ticket dependency failure');
+      expect(Object.keys(fields as object).sort()).toEqual(['errorClass', 'event', 'operation']);
+      expect(fields).toMatchObject({ event: 'session_sync_live_ticket_dependency_failure' });
+      expect(typeof (fields as { errorClass: unknown }).errorClass).toBe('string');
+      return fields as { operation: string; errorClass: string };
+    });
+  }
+
+  it('logs each dependency failure once with bounded fields and no leakage', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const secretEnv = {
+      ...env,
+      SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true',
+      SESSION_SYNC_SECRET: {
+        get: async () => {
+          throw new Error(`synthetic secret-store outage ${SECRET}`);
+        },
+      },
+    };
+    const token = await grant();
+
+    log.mockClear();
+    await expect(
+      issueCommandTicket(
+        { ...env, ENVIRONMENT: undefined },
+        { principal, expiresAt: nowSeconds() + 60 },
+        'session-relay',
+        SESSION
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log)).toEqual([
+      expect.objectContaining({ operation: 'ticket_claims', errorClass: 'ConfigurationError' }),
+    ]);
+
+    log.mockClear();
+    await expect(
+      mintTicket(
+        request(token),
+        { ...env, ENVIRONMENT: undefined },
+        principal,
+        'session-relay',
+        'viewer',
+        SESSION
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log)).toEqual([
+      expect.objectContaining({ operation: 'mint_ticket', errorClass: 'ConfigurationError' }),
+    ]);
+
+    const signingKey = vi
+      .spyOn(auth, 'syncSigningKey')
+      .mockRejectedValue(new Error(`synthetic signing-key outage ${SECRET}`));
+    log.mockClear();
+    await expect(
+      mintTicket(request(token), env, principal, 'session-relay', 'viewer', SESSION)
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log)).toEqual([
+      expect.objectContaining({ operation: 'sign_ticket', errorClass: 'Error' }),
+    ]);
+    signingKey.mockRestore();
+
+    log.mockClear();
+    await expect(
+      mintTicket(request(token), secretEnv, principal, 'session-relay', 'viewer', SESSION)
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log)).toEqual([
+      expect.objectContaining({ operation: 'mint_ticket_verify_grant', errorClass: 'Error' }),
+    ]);
+
+    const expected = await verified(await sign(ticketClaims()));
+    log.mockClear();
+    expect(await verifyLiveTicket(await sign(ticketClaims()), secretEnv, expected)).toEqual({
+      ok: false,
+      retryable: true,
+    });
+    expect(structuredLogs(log)).toEqual([
+      expect.objectContaining({
+        operation: 'verify_live_ticket_signing_key',
+        errorClass: 'Error',
+      }),
+    ]);
+
+    log.mockClear();
+    const result = await redeemLiveTicket(
+      {
+        ...env,
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: Object.assign(stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }), {
+          mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),
+        }),
+        UTS_TICKETS: {
+          redeem: vi.fn(async () => ({ status: 'unavailable' })),
+        },
+      },
+      OPAQUE,
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    expect(result).toEqual({ ok: false, retryable: true });
+    expect(structuredLogs(log)).toEqual([
+      expect.objectContaining({ operation: 'redeem_live_ticket_feed_auth' }),
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(SECRET);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(token);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(OPAQUE);
+  });
+});

@@ -62,6 +62,8 @@ const config: Config = {
     '**/src/**/*.test.ts',
     '**/src/**/*.test.tsx',
     '**/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
+    '**/src/components/cloud-agent-next/worktree-review-state.test.mts',
+    '**/src/components/cloud-agent-next/worktree-review.test.mts',
     '<rootDir>/../ai-gateway/**/*.test.mjs',
     // The workspace-tests job runs the other packages/db suites without a database.
     '!**/packages/db/src/**',

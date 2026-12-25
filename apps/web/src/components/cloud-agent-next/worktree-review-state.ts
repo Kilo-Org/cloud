@@ -1,6 +1,6 @@
 import type { QueryFunction, QueryKey, skipToken } from '@tanstack/react-query';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
-import { normalizeAlias } from './session-config';
+import { resolveSendSelection } from './session-config';
 import type {
   GetWorktreeChangesOutput,
   WorktreeChangesSnapshot,
@@ -8,6 +8,7 @@ import type {
 import { preserveNewerWorktreeChanges } from './worktree-changes';
 import {
   addWorktreeReviewComment,
+  createWorktreeReviewCapture,
   removeWorktreeReviewComment,
   sameWorktreeReviewCapture,
   sameWorktreeReviewScope,
@@ -18,6 +19,7 @@ import {
   type WorktreeReviewResult,
 } from './worktree-review';
 import type { WorktreeReviewEditor } from './worktree-review-bindings';
+import type { PersistedWorktreeReviewDraft } from './worktree-review-persistence-contract';
 import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
 import type {
   WorktreeReviewConfiguration,
@@ -51,14 +53,7 @@ export type WorktreeReviewDraft = {
 
 export type WorktreeReviewOutcome = WorktreeReviewSendResult;
 
-export type PersistedWorktreeReviewDraft = {
-  version: 1;
-  comments: readonly WorktreeReviewComment[];
-  editor: WorktreeReviewEditor | null;
-  overall: string;
-  destinationKiloSessionId: string | null;
-  allowOlderCapture: boolean;
-};
+export type { PersistedWorktreeReviewDraft };
 
 export type WorktreeReviewPersistence = {
   load: (key: string) => Promise<PersistedWorktreeReviewDraft | null>;
@@ -116,19 +111,20 @@ export function currentWorktreeReviewCapture(
   snapshot: WorktreeChangesSnapshot | null | undefined,
   file?: { path: string; scope?: WorktreeReviewCapture['scope'] }
 ): WorktreeReviewCapture | null {
-  const listed =
-    file && snapshot?.files.find(entry => entry.path === file.path && entry.scope === file.scope);
-  if (file && !listed) return null;
-  return snapshot
-    ? {
-        ...scope,
-        sourceCloudAgentSessionId,
-        revision: listed?.revision ?? snapshot.revision,
-        ...(file ? { scope: file.scope } : {}),
-        capturedAt: snapshot.capturedAt,
-        comparison: snapshot.comparison,
-      }
-    : null;
+  if (!snapshot) return null;
+  if (!file) {
+    return createWorktreeReviewCapture({ scope, sourceCloudAgentSessionId, snapshot });
+  }
+  const listed = snapshot.files.find(
+    entry => entry.path === file.path && entry.scope === file.scope
+  );
+  if (!listed) return null;
+  return createWorktreeReviewCapture({
+    scope,
+    sourceCloudAgentSessionId,
+    snapshot,
+    file: { revision: listed.revision, scope: file.scope },
+  });
 }
 
 export function worktreeReviewSavedReadOptions<TQueryKey extends QueryKey>(
@@ -155,18 +151,12 @@ export function snapshotWorktreeReviewConfiguration(
     | undefined
 ): WorktreeReviewConfiguration | undefined {
   if (destinationKiloSessionId !== activeKiloSessionId || !sessionConfig) return undefined;
-  const agent = sessionConfig.runtimeAgents?.find(
-    candidate => candidate.slug === sessionConfig.mode
-  );
-  const pinnedModel = agent?.model?.trim() || undefined;
-  const model = pinnedModel ?? sessionConfig.model;
-  if (!model?.trim()) return undefined;
+  const selected = resolveSendSelection(sessionConfig);
+  if (!selected.model.trim()) return undefined;
   return Object.freeze({
-    mode: normalizeAlias(sessionConfig.mode) || 'code',
-    model,
-    variant: pinnedModel
-      ? agent?.variant?.trim() || undefined
-      : (sessionConfig.variant ?? undefined),
+    mode: selected.mode,
+    model: selected.model,
+    variant: selected.variant,
   });
 }
 
@@ -283,7 +273,7 @@ function samePersistedWorktreeReviewDraft(
 function persistedDraft(draft: WorktreeReviewDraft): PersistedWorktreeReviewDraft {
   return {
     version: 1,
-    comments: draft.comments,
+    comments: [...draft.comments],
     editor: draft.editor,
     overall: draft.overall,
     destinationKiloSessionId: draft.destinationKiloSessionId,

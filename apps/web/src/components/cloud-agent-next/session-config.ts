@@ -5,6 +5,7 @@ import {
   normalizeLegacyAgentMode,
 } from '@kilocode/app-shared/agent-profile';
 import type { SessionConfig as CloudAgentSessionConfig } from '@kilocode/cloud-agent-sdk';
+import type { CloudRuntimeAgent } from '@kilocode/cloud-agent-sdk/schemas';
 import type { SessionConfig, ResumeConfig, AgentMode } from './types';
 
 // Re-export AgentMode for backwards compatibility
@@ -166,6 +167,10 @@ export type SendSelection = {
   variant: string | undefined;
 };
 
+type SendSelectionConfig = Partial<Pick<CloudAgentSessionConfig, 'mode' | 'model' | 'variant'>> & {
+  runtimeAgents?: ReadonlyArray<Partial<CloudRuntimeAgent> & Pick<CloudRuntimeAgent, 'slug'>>;
+};
+
 /**
  * A runtime agent's model pin wins because the worker materializes that agent
  * with its own model. Variants are model-specific and stay with their model.
@@ -173,10 +178,7 @@ export type SendSelection = {
  * session metadata.
  */
 export function resolveSendSelection(
-  config:
-    | Pick<CloudAgentSessionConfig, 'mode' | 'model' | 'variant' | 'runtimeAgents'>
-    | null
-    | undefined,
+  config: SendSelectionConfig | null | undefined,
   currentModel?: { model: string | undefined; variant: string | undefined }
 ): SendSelection {
   const mode = modeControlValue(config?.mode) ?? 'code';

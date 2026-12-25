@@ -191,7 +191,7 @@ export type VerifiedKiloAuthContext = VerifiedKiloBearerContext | VerifiedKiloSe
 const verifiedContexts = new WeakSet<VerifiedKiloAuthContext>();
 
 /**
- * Whether `value` is a bearer context this module's verifier created. A copied,
+ * Whether `value` is a credential context this module's verifier created. A copied,
  * serialized, or fabricated context fails the WeakSet membership check.
  */
 export function isVerifiedKiloBearerContext(value: unknown): value is VerifiedKiloBearerContext {

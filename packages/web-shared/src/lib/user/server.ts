@@ -980,9 +980,9 @@ export type RequiredPermissions = {
   /** Server-selected Kilo API bearer policy. Absent on non-opted-in routes. */
   uts?: KiloApiUtsPolicy;
   /**
-   * Verify a legacy HS256 bearer once with `verifyKiloTokenForPolicy`, read its account row once
-   * from the primary, and check a bound device session on the primary. The verified context, row,
-   * and device-session id are returned for a credential exchange that would otherwise repeat them.
+   * Verify a legacy HS256 credential once with `verifyKiloTokenForPolicy`, read its account row
+   * once from the primary, and check a bound device session on the primary. The verified context
+   * is returned for a credential exchange that would otherwise repeat the verification.
    */
   verifyBearerForPolicy?: true;
 };
@@ -1045,8 +1045,6 @@ export type GetAuthResponse =
       tokenSource?: string;
       deviceSessionId?: string;
       verifiedBearer?: undefined;
-      verifiedPrimaryUser?: undefined;
-      verifiedDeviceSessionId?: undefined;
       cloudAgentAuthority?: CloudAgentAuthority;
       cloudAgentRuntimeProxied?: undefined;
       credential?: undefined;
@@ -1110,12 +1108,8 @@ export type GetAuthResponse =
       botId?: string;
       tokenSource?: string;
       deviceSessionId?: string;
-      /** Verified once under the bearer policy when `verifyBearerForPolicy` was requested. */
+      /** Verified once under the legacy token policy when `verifyBearerForPolicy` was requested. */
       verifiedBearer?: VerifiedKiloBearerContext;
-      /** The primary account row read during that verification. */
-      verifiedPrimaryUser?: User;
-      /** The device session checked on the primary during that verification. */
-      verifiedDeviceSessionId?: string;
       cloudAgentAuthority?: CloudAgentAuthority;
       /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
       cloudAgentRuntimeProxied?: boolean;
@@ -2388,21 +2382,21 @@ async function resolveUserFromVerifiedBearerPolicy(
   headersList: Headers,
   rawAuthorization: string | null
 ): Promise<GetAuthResponse> {
-  const bearer = extractBearerToken(rawAuthorization);
-  if (bearer === null || bearer === 'anonymous') {
+  const credential = extractBearerToken(rawAuthorization);
+  if (credential === null || credential === 'anonymous') {
     return authError(401, 'Unauthorized - authentication required', '?', {
       credentialsRejected: false,
     });
   }
   let signingSecret: string;
   try {
-    signingSecret = await readKiloBearerSecret(bearer);
+    signingSecret = await readKiloBearerSecret(credential);
   } catch {
     return credentialCheckUnavailable('Token verification unavailable');
   }
   let verified: VerifiedKiloBearerContext;
   try {
-    verified = await verifyKiloTokenForPolicy(bearer, signingSecret, {
+    verified = await verifyKiloTokenForPolicy(credential, signingSecret, {
       audience: opts.expectedAudience ?? KILO_API_AUDIENCE,
       mode: 'allow-legacy',
     });
@@ -2436,7 +2430,7 @@ async function resolveUserFromVerifiedBearerPolicy(
         userId: verified.userId,
         authorizationId: claims.runtimeAuthorization.id,
         resourceId: claims.runtimeAuthorization.resourceId,
-        bearer,
+        bearer: credential,
       }));
     if (!attested) {
       return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
@@ -2498,13 +2492,19 @@ async function resolveUserFromVerifiedBearerPolicy(
       cloudAgentAuthority: scope,
       cloudAgentRuntimeProxied,
     });
+    if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
+      return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
     if (!result.user) return result;
     return {
       ...result,
       ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
       verifiedBearer: verified,
-      verifiedPrimaryUser: user,
-      ...(deviceSessionId === undefined ? {} : { verifiedDeviceSessionId: deviceSessionId }),
     };
   });
 }

@@ -89,8 +89,9 @@ while IFS= read -r pkg; do
   affects "$pkg" || continue
   if [ "$pkg" = apps/web ] && { [ "$group" = web-1 ] || [ "$group" = web-2 ]; }; then
     # Split apps/web/src by top-level entry. web-2 owns an explicit allowlist;
-    # web-1 owns every other entry, so a new top-level subdir is always linted.
-    for entry in "$pkg"/src/*; do
+    # web-1 owns every other entry (including dot-prefixed ones), so a new
+    # top-level entry is always linted.
+    for entry in "$pkg"/src/* "$pkg"/src/.[!.]* "$pkg"/src/..?*; do
       [ -e "$entry" ] || continue
       base=${entry##*/}
       case "$group:$base" in

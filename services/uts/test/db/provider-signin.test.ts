@@ -3065,15 +3065,10 @@ describe('email sign-in', () => {
     const email = address();
     const accountId = await accountWithEmailMethod(email);
     await sendEmail(email);
-    const [wrongClient, rightClient] = await Promise.all([
-      db.connect('uts_app_a'),
-      db.connect('uts_app_a'),
-    ]);
     const storeOn = (client: pg.Client) =>
       identityStoreProviderSignIn(new IdentityStore(client), authorityFixture.sso, {
         orgs: authorityFixture.orgs,
       });
-    const [wrongStore, rightStore] = [storeOn(wrongClient), storeOn(rightClient)];
     const entry = (entryStore: ProviderSignInStore, code: string, sessionToken: string) =>
       entryStore.verifyEmailCode({
         environment,
@@ -3085,18 +3080,24 @@ describe('email sign-in', () => {
         binderHashes: [...binders.values()].map(binder => sha256(binder)),
         unboundReturnTo: UNBOUND_RETURN,
       });
-    const blocker = await db.connectAsOwner();
-    const {
-      rows: [{ pid }],
-    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-    await blocker.query('BEGIN');
-    await blocker.query('SELECT 1 FROM uts.email_code_limits WHERE email_hash = $1 FOR UPDATE', [
-      limitKey(email),
-    ]);
-    const rightToken = token();
-    let wrong;
-    let right;
+    let wrongClient: pg.Client | undefined;
+    let rightClient: pg.Client | undefined;
+    let blocker: pg.Client | undefined;
     try {
+      wrongClient = await db.connect('uts_app_a');
+      rightClient = await db.connect('uts_app_a');
+      const [wrongStore, rightStore] = [storeOn(wrongClient), storeOn(rightClient)];
+      const rightToken = token();
+      let wrong;
+      let right;
+      blocker = await db.connectAsOwner();
+      const {
+        rows: [{ pid }],
+      } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT 1 FROM uts.email_code_limits WHERE email_hash = $1 FOR UPDATE', [
+        limitKey(email),
+      ]);
       try {
         wrong = entry(wrongStore, '000000', token());
         await waitForLockWaiters(owner, pid, 1);
@@ -3104,7 +3105,6 @@ describe('email sign-in', () => {
         await waitForLockWaiters(owner, pid, 2);
       } finally {
         await blocker.query('ROLLBACK');
-        await blocker.end();
       }
       expect(await wrong).toMatchObject({ outcome: 'invalid_code' });
       expect(await right).toEqual({ outcome: 'network_limited' });
@@ -3118,8 +3118,11 @@ describe('email sign-in', () => {
         (await owner.query('SELECT failures FROM uts.network_email_code_failures')).rows
       ).toEqual([{ failures: 30 }]);
     } finally {
-      await wrongClient.end();
-      await rightClient.end();
+      await Promise.allSettled([
+        ...(wrongClient ? [wrongClient.end()] : []),
+        ...(rightClient ? [rightClient.end()] : []),
+        ...(blocker ? [blocker.end()] : []),
+      ]);
     }
   });
 
@@ -3864,23 +3867,27 @@ describe('privileges and maintenance', () => {
               ('sign_in', $2, now() - interval '2 hours', now() - interval '2 days')`,
       [renewed, stale]
     );
-    const blocker = await db.connectAsOwner();
-    const maintenance = await db.connect('uts_app_b');
-    await blocker.query('BEGIN');
-    // A start renews the row and still holds it when the batch reaches it.
-    await blocker.query(
-      `UPDATE uts.email_code_limits SET hour_started_at = now(), day_started_at = now()
-       WHERE purpose = 'sign_in' AND email_hash = $1`,
-      [renewed]
-    );
+    let blocker: pg.Client | undefined;
+    let maintenance: pg.Client | undefined;
     try {
+      blocker = await db.connectAsOwner();
+      maintenance = await db.connect('uts_app_b');
+      await blocker.query('BEGIN');
+      // A start renews the row and still holds it when the batch reaches it.
+      await blocker.query(
+        `UPDATE uts.email_code_limits SET hour_started_at = now(), day_started_at = now()
+         WHERE purpose = 'sign_in' AND email_hash = $1`,
+        [renewed]
+      );
       await expect(
         maintainProviderSignInRows(new IdentityStore(maintenance))
       ).resolves.toBeDefined();
       await blocker.query('COMMIT');
     } finally {
-      await blocker.end();
-      await maintenance.end();
+      await Promise.allSettled([
+        ...(blocker ? [blocker.end()] : []),
+        ...(maintenance ? [maintenance.end()] : []),
+      ]);
     }
     const left = await owner.query<{ email_hash: Buffer }>(
       `SELECT email_hash FROM uts.email_code_limits WHERE email_hash IN ($1, $2)`,

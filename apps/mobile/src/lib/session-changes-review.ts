@@ -35,7 +35,11 @@ export type SessionChangesFile = SessionChangesSnapshot['files'][number];
 export type SessionChangesFileResult =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeFile'];
 
-export type SessionChangesDraft = { comments: WorktreeReviewComment[] };
+export type SessionChangesDraft = {
+  comments: WorktreeReviewComment[];
+  /** The last send attempt's prompt/id, persisted so a retry reuses its idempotency key. */
+  pendingSend?: SessionChangesReviewSend;
+};
 
 /**
  * A quote line resolved from a specific saved patch. The patch is carried so a
@@ -740,7 +744,7 @@ export function addSessionChangesComment(
   comment: WorktreeReviewComment
 ): { ok: true; draft: SessionChangesDraft } | { ok: false; error: string } {
   const result = addWorktreeReviewComment(draft.comments, comment);
-  return result.ok ? { ok: true, draft: { comments: result.value } } : result;
+  return result.ok ? { ok: true, draft: { ...draft, comments: result.value } } : result;
 }
 
 export function updateSessionChangesComment(
@@ -749,14 +753,15 @@ export function updateSessionChangesComment(
   text: string
 ): { ok: true; draft: SessionChangesDraft } | { ok: false; error: string } {
   const result = updateWorktreeReviewComment(draft.comments, id, text);
-  return result.ok ? { ok: true, draft: { comments: result.value } } : result;
+  return result.ok ? { ok: true, draft: { ...draft, comments: result.value } } : result;
 }
 
 export function removeSessionChangesComment(
   draft: SessionChangesDraft,
   id: string
 ): SessionChangesDraft {
-  return { comments: removeWorktreeReviewComment(draft.comments, id) };
+  const comments = removeWorktreeReviewComment(draft.comments, id);
+  return comments.length === 0 ? { comments } : { ...draft, comments };
 }
 
 export function sessionChangesCommentsForFile(

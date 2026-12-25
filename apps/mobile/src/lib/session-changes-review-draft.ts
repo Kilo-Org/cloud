@@ -18,19 +18,35 @@ import { type SessionChangesDraft } from './session-changes-review';
 /** Retention window for a stored review draft. */
 export const SESSION_CHANGES_REVIEW_DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * The largest serialized review draft the schema accepts: 50 maximum-size
+ * comments (each with a 12 KB quote and 4,000-character feedback, worst-case
+ * JSON escaping included) plus a pending send prompt, with headroom. The
+ * generic 64 KB draft cap would silently drop valid reviews, so review drafts
+ * get their own cap; it is high enough that no schema-valid draft exceeds it.
+ */
+export const SESSION_CHANGES_REVIEW_DRAFT_MAX_BYTES = 16 * 1024 * 1024;
+
 const SESSION_CHANGES_REVIEW_DRAFT_VERSION = 1;
 
-/** The account, organization and workspace a stored draft belongs to. */
+/** The account, organization, workspace and source session a stored draft belongs to. */
 type SessionChangesReviewDraftScope = {
   userId: string;
   organizationId: string | undefined;
   workspaceScope: string;
+  sourceCloudAgentSessionId: string;
 };
 
 const persistedSessionChangesReviewDraftScopeSchema = z.strictObject({
   userId: z.string().min(1).max(1_024),
   organizationId: z.string().min(1).max(1_024).optional(),
   workspaceScope: z.string().min(1).max(1_024),
+  sourceCloudAgentSessionId: z.string().min(1).max(1_024),
+});
+
+const persistedSessionChangesReviewDraftSendSchema = z.strictObject({
+  prompt: z.string().min(1).max(1_000_000),
+  messageId: z.string().min(1).max(1_024),
 });
 
 const persistedSessionChangesReviewDraftSchema = z.strictObject({
@@ -38,6 +54,7 @@ const persistedSessionChangesReviewDraftSchema = z.strictObject({
   savedAt: z.number().int().nonnegative(),
   scope: persistedSessionChangesReviewDraftScopeSchema,
   comments: z.array(worktreeReviewCommentSchema).max(MAX_WORKTREE_REVIEW_COMMENTS),
+  pendingSend: persistedSessionChangesReviewDraftSendSchema.optional(),
 });
 
 const versionedSessionChangesReviewDraftEnvelopeSchema = z
@@ -72,8 +89,10 @@ export function createPersistedSessionChangesReviewDraft(
       userId: scope.userId,
       ...(scope.organizationId === undefined ? {} : { organizationId: scope.organizationId }),
       workspaceScope: scope.workspaceScope,
+      sourceCloudAgentSessionId: scope.sourceCloudAgentSessionId,
     },
     comments: draft.comments,
+    ...(draft.pendingSend === undefined ? {} : { pendingSend: draft.pendingSend }),
   };
 }
 
@@ -116,13 +135,24 @@ export function restoreSessionChangesReviewDraft(
     return { status: 'discard', reason: 'invalid' };
   }
   if (
+    stored.scope.sourceCloudAgentSessionId !== expectedScope.sourceCloudAgentSessionId ||
     !sameWorktreeReviewScope(stored.scope, expectedScope) ||
-    comments.some(comment => !sameWorktreeReviewScope(comment.anchor.capture, expectedScope))
+    comments.some(
+      comment =>
+        !sameWorktreeReviewScope(comment.anchor.capture, expectedScope) ||
+        comment.anchor.capture.sourceCloudAgentSessionId !== expectedScope.sourceCloudAgentSessionId
+    )
   ) {
     return { status: 'discard', reason: 'scope-mismatch' };
   }
   if (now - stored.savedAt >= SESSION_CHANGES_REVIEW_DRAFT_RETENTION_MS) {
     return { status: 'discard', reason: 'expired' };
   }
-  return { status: 'restore', draft: { comments } };
+  return {
+    status: 'restore',
+    draft: {
+      comments,
+      ...(stored.pendingSend === undefined ? {} : { pendingSend: stored.pendingSend }),
+    },
+  };
 }

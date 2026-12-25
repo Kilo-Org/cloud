@@ -185,12 +185,12 @@ describe('draft scope and entity keys', () => {
     );
   });
 
-  it('builds the Session Changes review draft key from organization and workspace scope', () => {
-    expect(sessionChangesReviewDraftKey(undefined, 'worktree:wt-1')).toBe(
-      'session-changes-review:personal:worktree:wt-1'
+  it('builds the Session Changes review draft key from organization, workspace and source session', () => {
+    expect(sessionChangesReviewDraftKey(undefined, 'worktree:wt-1', 'ca-1')).toBe(
+      'session-changes-review:personal:worktree:wt-1:ca-1'
     );
-    expect(sessionChangesReviewDraftKey('org-1', 'session:ca-1')).toBe(
-      'session-changes-review:org-1:session:ca-1'
+    expect(sessionChangesReviewDraftKey('org-1', 'session:ca-1', 'ca-1')).toBe(
+      'session-changes-review:org-1:session:ca-1:ca-1'
     );
   });
 
@@ -560,6 +560,36 @@ describe('size cap', () => {
     seedStoredValue('draft:u1', 'k', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors a per-key cap override on save and load', async () => {
+    const maxBytes = DRAFT_MAX_BYTES * 4;
+    const large = 'x'.repeat(DRAFT_MAX_BYTES + 100);
+    saveDraft('u1', 'large', large, { maxBytes });
+    await flushDraft('u1', 'large');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'large', expect.any(String));
+    await expect(loadDraft('u1', 'large', isStringDraft, { maxBytes })).resolves.toBe(large);
+    await expect(loadDraft('u1', 'large', isStringDraft)).resolves.toBeNull();
+  });
+});
+
+describe('reader ordering', () => {
+  it('waits for a queued clear before reading a remounted draft', async () => {
+    seedStoredValue('draft:u1', 'k', '"old"');
+    let releaseRemove: (() => void) | undefined = undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseRemove = resolve;
+    });
+    kvMock.removeItem.mockImplementationOnce(async () => {
+      await gate;
+      kvStore.delete(storageKey('draft:u1', 'k'));
+    });
+    const clear = clearDraft('u1', 'k');
+    const load = loadDraft('u1', 'k', isStringDraft);
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
+    releaseRemove!();
+    await clear;
+    await expect(load).resolves.toBeNull();
   });
 });
 

@@ -171,6 +171,7 @@ function scopeFor(organizationId: string | undefined) {
       cloudAgentSessionId: CLOUD_SESSION_ID,
       worktreeId: WORKTREE_ID,
     }),
+    sourceCloudAgentSessionId: CLOUD_SESSION_ID,
   };
 }
 
@@ -183,9 +184,18 @@ function seedStoredDraft({
   organizationId: string | undefined;
   draft: SessionChangesDraft;
   savedAt?: number;
-  scope?: { userId: string; organizationId: string | undefined; workspaceScope: string };
+  scope?: {
+    userId: string;
+    organizationId: string | undefined;
+    workspaceScope: string;
+    sourceCloudAgentSessionId: string;
+  };
 }) {
-  const key = sessionChangesReviewDraftKey(organizationId, scope.workspaceScope);
+  const key = sessionChangesReviewDraftKey(
+    organizationId,
+    scope.workspaceScope,
+    scope.sourceCloudAgentSessionId
+  );
   const scopeName = draftScope(USER_ID);
   const persisted = createPersistedSessionChangesReviewDraft(draft, scope, savedAt);
   const serialized = JSON.stringify(persisted);
@@ -275,7 +285,7 @@ describe('useSessionChangesReviewDraft persistence', () => {
     const draft = draftFor(captureFor(ORGANIZATION_ID));
     const first = await mountDraft(ORG_PROPS);
     act(() => {
-      controller().setDraft(draft);
+      void controller().setDraft(draft);
     });
     first.unmount();
     await act(async () => {
@@ -316,7 +326,7 @@ describe('useSessionChangesReviewDraft persistence', () => {
     const mounted = await mountDraft(ORG_PROPS);
     const freshDraft = draftFor(captureFor(ORGANIZATION_ID), 'comment-new');
     act(() => {
-      controller().setDraft(freshDraft);
+      void controller().setDraft(freshDraft);
     });
     expect(controller().draft).toEqual(freshDraft);
 
@@ -343,7 +353,7 @@ describe('useSessionChangesReviewDraft persistence', () => {
 
     const mounted = await mountDraft(ORG_PROPS);
     act(() => {
-      controller().setDraft(EMPTY_SESSION_CHANGES_DRAFT);
+      void controller().setDraft(EMPTY_SESSION_CHANGES_DRAFT);
     });
     await waitFor(() => kvStore.size === 0);
     await act(async () => {
@@ -401,11 +411,97 @@ describe('useSessionChangesReviewDraft persistence', () => {
     mounted.unmount();
   });
 
+  it('keeps sibling sessions on the same worktree on separate drafts', async () => {
+    const draft = draftFor(captureFor(ORGANIZATION_ID));
+    const first = await mountDraft(ORG_PROPS);
+    act(() => {
+      void controller().setDraft(draft);
+    });
+    first.unmount();
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(kvStore.size).toBe(1);
+
+    const sibling = await mountDraft({
+      ...ORG_PROPS,
+      cloudAgentSessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(controller().draft).toEqual(EMPTY_SESSION_CHANGES_DRAFT);
+    sibling.unmount();
+  });
+
+  it('persists a review draft larger than the generic 64 KB cap', async () => {
+    const base = draftFor(captureFor(ORGANIZATION_ID));
+    const comment = base.comments[0];
+    if (comment === undefined) {
+      throw new Error('expected a comment');
+    }
+    const draft: SessionChangesDraft = {
+      comments: Array.from({ length: 20 }, (_, index) => ({
+        ...comment,
+        id: `comment-${index}`,
+        text: 'x'.repeat(4_000),
+      })),
+    };
+    const first = await mountDraft(ORG_PROPS);
+    act(() => {
+      void controller().setDraft(draft);
+    });
+    first.unmount();
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(kvStore.size).toBe(1);
+
+    const second = await mountDraft(ORG_PROPS);
+    await waitFor(() => controller().draft.comments.length === 20);
+    expect(controller().draft).toEqual(draft);
+    second.unmount();
+  });
+
+  it('persists a pending send identity before setDraft resolves', async () => {
+    const draft: SessionChangesDraft = {
+      ...draftFor(captureFor(ORGANIZATION_ID)),
+      pendingSend: { prompt: 'review prompt', messageId: 'msg-durable' },
+    };
+    const mounted = await mountDraft(ORG_PROPS);
+    await act(async () => {
+      await controller().setDraft(draft);
+    });
+    expect(kvStore.size).toBe(1);
+    expect([...kvStore.values()][0]?.v).toContain('msg-durable');
+    mounted.unmount();
+  });
+
+  it('keeps the draft and surfaces failure when clearing the stored entry fails', async () => {
+    const draft = draftFor(captureFor(ORGANIZATION_ID));
+    const mounted = await mountDraft(ORG_PROPS);
+    act(() => {
+      void controller().setDraft(draft);
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    kvMock.removeItem.mockRejectedValueOnce(new Error('kv down'));
+    let cleared = true;
+    await act(async () => {
+      cleared = await controller().setDraft(EMPTY_SESSION_CHANGES_DRAFT);
+      await flushMicrotasks();
+    });
+    expect(cleared).toBe(false);
+    expect(controller().draft).toEqual(draft);
+    mounted.unmount();
+  });
+
   it('flushes a pending write when the app leaves active state', async () => {
     const mounted = await mountDraft(ORG_PROPS);
     const draft = draftFor(captureFor(ORGANIZATION_ID), 'comment-background');
     act(() => {
-      controller().setDraft(draft);
+      void controller().setDraft(draft);
     });
     expect(kvStore.size).toBe(0);
     expect(appState.listeners).toHaveLength(1);

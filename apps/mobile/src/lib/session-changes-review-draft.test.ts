@@ -59,6 +59,7 @@ function expectedScope({
     userId,
     organizationId,
     workspaceScope: sessionChangesWorkspaceScope({ cloudAgentSessionId, worktreeId }),
+    sourceCloudAgentSessionId: cloudAgentSessionId,
   };
 }
 
@@ -125,6 +126,7 @@ describe('session changes review draft round trip', () => {
         userId: USER_ID,
         organizationId: ORGANIZATION_ID,
         workspaceScope: `worktree:${WORKTREE_ID}`,
+        sourceCloudAgentSessionId: CLOUD_SESSION_ID,
       },
       comments: draft.comments,
     });
@@ -148,6 +150,7 @@ describe('session changes review draft round trip', () => {
       scope: {
         userId: USER_ID,
         workspaceScope: `session:${CLOUD_SESSION_ID}`,
+        sourceCloudAgentSessionId: CLOUD_SESSION_ID,
       },
       comments: draft.comments,
     });
@@ -243,6 +246,38 @@ describe('session changes review draft round trip', () => {
     expect(
       restoreSessionChangesReviewDraft(orgPersisted, { ...orgScope, userId: 'user-two' }, NOW)
     ).toEqual({ status: 'discard', reason: 'scope-mismatch' });
+  });
+
+  it('discards a worktree draft stored by a sibling session', () => {
+    const scope = expectedScope({ organizationId: ORGANIZATION_ID });
+    const persisted = createPersistedSessionChangesReviewDraft(
+      draftFor(captureFor({ organizationId: ORGANIZATION_ID })),
+      scope,
+      NOW
+    );
+
+    expect(
+      restoreSessionChangesReviewDraft(
+        persisted,
+        { ...scope, sourceCloudAgentSessionId: 'workspace_sibling' },
+        NOW
+      )
+    ).toEqual({ status: 'discard', reason: 'scope-mismatch' });
+  });
+
+  it('round-trips the pending send identity with the draft', () => {
+    const scope = expectedScope({ organizationId: ORGANIZATION_ID });
+    const draft = {
+      ...draftFor(captureFor({ organizationId: ORGANIZATION_ID })),
+      pendingSend: { prompt: 'review prompt', messageId: 'msg-persisted' },
+    };
+    const persisted = createPersistedSessionChangesReviewDraft(draft, scope, NOW);
+
+    expect(isVersionedSessionChangesReviewDraftEnvelope(persisted)).toBe(true);
+    expect(restoreSessionChangesReviewDraft(persisted, scope, NOW)).toEqual({
+      status: 'restore',
+      draft,
+    });
   });
 
   it('discards a draft whose comments belong to another scope', () => {

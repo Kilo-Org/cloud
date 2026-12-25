@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
 import {
+  buildSessionChangesReviewPrompt,
   EMPTY_SESSION_CHANGES_DRAFT,
   sessionChangesAnchorForLine,
   sessionChangesCaptureForFile,
@@ -19,6 +20,12 @@ import type * as SessionChangesReviewModule from '@/lib/session-changes-review';
 const requests = vi.hoisted(() => ({
   getWorktreeFile: vi.fn(),
   sendMessage: vi.fn(),
+}));
+
+const messageIds = vi.hoisted(() => ({ generate: vi.fn(() => 'msg-fresh') }));
+
+vi.mock('@kilocode/cloud-agent-sdk/message-id', () => ({
+  generateMessageId: messageIds.generate,
 }));
 
 const quoteIndex = vi.hoisted(() => ({ calls: vi.fn() }));
@@ -166,14 +173,22 @@ type ReviewContext = {
 type Holder = {
   current: HookResult | null;
   draft: SessionChangesDraft | null;
-  setDraft: (draft: SessionChangesDraft) => void;
+  rejectClear: boolean;
+  setDraft: (draft: SessionChangesDraft) => Promise<boolean>;
   setSnapshot: (snapshot: SessionChangesSnapshot) => void;
   setOrganizationId: (organizationId: string | undefined) => void;
   setReviewContext: (context: ReviewContext) => void;
 };
 
 function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: SessionChangesDraft }) {
-  const [draft, setDraft] = useState(initialDraft);
+  const [draft, setDraftState] = useState(initialDraft);
+  const setDraft = (nextDraft: SessionChangesDraft): Promise<boolean> => {
+    if (holder.rejectClear && nextDraft.comments.length === 0) {
+      return Promise.resolve(false);
+    }
+    setDraftState(nextDraft);
+    return Promise.resolve(true);
+  };
   const [snapshot, setSnapshot] = useState<SessionChangesSnapshot | null>(OLD_SNAPSHOT);
   const [organizationId, setOrganizationId] = useState<string | undefined>(undefined);
   const [reviewContext, setReviewContextState] = useState<ReviewContext>({
@@ -225,7 +240,8 @@ async function mount(initialDraft: SessionChangesDraft) {
   const holder: Holder = {
     current: null,
     draft: null,
-    setDraft: () => undefined,
+    rejectClear: false,
+    setDraft: () => Promise.resolve(true),
     setSnapshot: () => undefined,
     setOrganizationId: () => undefined,
     setReviewContext: () => undefined,
@@ -260,6 +276,8 @@ beforeEach(() => {
   requests.sendMessage.mockResolvedValue({});
   dialogs.confirm.mockReset();
   quoteIndex.calls.mockReset();
+  messageIds.generate.mockClear();
+  messageIds.generate.mockReturnValue('msg-fresh');
 });
 
 function openWithPreparsedQuote(
@@ -349,6 +367,104 @@ describe('useSessionChangesReview comment anchoring', () => {
       expect(quoteIndex.calls).toHaveBeenNthCalledWith(1, PATCH);
       expect(quoteIndex.calls).toHaveBeenNthCalledWith(2, PATCH);
       expect(quoteIndex.calls).toHaveBeenNthCalledWith(3, CHANGED_PATCH);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe('useSessionChangesReview draft clearing', () => {
+  it('keeps the last comment when removing it cannot clear the stored draft', async () => {
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      await act(async () => {
+        current(holder).removeComment('comment-one');
+        await flushMicrotasks();
+      });
+      expect(currentDraft(holder).comments.map(comment => comment.id)).toEqual(['comment-two']);
+      holder.rejectClear = true;
+      await act(async () => {
+        current(holder).removeComment('comment-two');
+        await flushMicrotasks();
+      });
+      expect(current(holder).sendError).toBe('agentChat.newSession.discardFailed');
+      expect(currentDraft(holder).comments.map(comment => comment.id)).toEqual(['comment-two']);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps the sent review visible and surfaces failure when clearing the draft fails', async () => {
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      holder.rejectClear = true;
+      act(() => {
+        current(holder).setReviewOpen(true);
+      });
+      await act(async () => {
+        await current(holder).sendReview();
+        await flushMicrotasks();
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 1);
+      await waitFor(() => current(holder).sendError === 'agentChat.newSession.discardFailed');
+      expect(current(holder).sent).toBe(false);
+      expect(current(holder).reviewOpen).toBe(true);
+      expect(currentDraft(holder).comments).toEqual(draft.comments);
+      expect(currentDraft(holder).pendingSend?.messageId).toBe('msg-fresh');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps the review open and surfaces failure when clearing the draft fails', async () => {
+    dialogs.confirm.mockImplementation((options: { onConfirm: () => void }) => {
+      options.onConfirm();
+    });
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      holder.rejectClear = true;
+      act(() => {
+        current(holder).setReviewOpen(true);
+      });
+      await act(async () => {
+        current(holder).discardReview();
+        await flushMicrotasks();
+      });
+      expect(current(holder).sendError).toBe('agentChat.newSession.discardFailed');
+      expect(currentDraft(holder)).toEqual(draft);
+      expect(current(holder).reviewOpen).toBe(true);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe('useSessionChangesReview send identity', () => {
+  it('reuses the persisted pending send id after a remount', async () => {
+    const draft = oldDraft();
+    const built = buildSessionChangesReviewPrompt(draft);
+    if (!built.ok) {
+      throw new Error(built.error);
+    }
+    const restored = {
+      ...draft,
+      pendingSend: { prompt: built.prompt, messageId: 'msg-restored' },
+    };
+    requests.sendMessage.mockResolvedValue({});
+    const { holder, unmount } = await mount(restored);
+    try {
+      refreshSnapshot(holder, OLD_SNAPSHOT);
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 1);
+      const input = requests.sendMessage.mock.calls[0]?.[0] as { messageId: string };
+      expect(input.messageId).toBe('msg-restored');
+      expect(messageIds.generate).not.toHaveBeenCalled();
+      await waitFor(() => currentDraft(holder).comments.length === 0);
     } finally {
       unmount();
     }

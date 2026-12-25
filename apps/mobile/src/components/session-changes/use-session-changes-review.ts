@@ -60,7 +60,14 @@ export function useSessionChangesReview({
   commentsForFile,
 }: {
   draft: SessionChangesDraft;
-  setDraft: (draft: SessionChangesDraft) => void;
+  /**
+   * Applies a draft edit. The persisted draft controller resolves `false` when
+   * an empty draft could not be cleared; a synchronous setter (React state in
+   * tests) is treated as applied.
+   */
+  setDraft:
+    | ((draft: SessionChangesDraft) => Promise<boolean>)
+    | ((draft: SessionChangesDraft) => void);
   snapshot: SessionChangesSnapshot | null;
   cloudAgentSessionId: string | null;
   organizationId: string | undefined;
@@ -105,9 +112,18 @@ export function useSessionChangesReview({
   setDraftRef.current = setDraft;
   // Keep the ref ahead of React's commit so a verification that resolves between
   // a draft mutation and its render merges with that mutation instead of the old draft.
-  const writeDraft = useCallback((nextDraft: SessionChangesDraft) => {
+  const writeDraft = useCallback(async (nextDraft: SessionChangesDraft): Promise<boolean> => {
+    const previous = draftRef.current;
     draftRef.current = nextDraft;
-    setDraftRef.current(nextDraft);
+    const result = setDraftRef.current(nextDraft);
+    if (result === undefined) {
+      return true;
+    }
+    const cleared = await result;
+    if (!cleared) {
+      draftRef.current = previous;
+    }
+    return cleared;
   }, []);
   const snapshotKey = useMemo(
     () =>
@@ -308,7 +324,7 @@ export function useSessionChangesReview({
             candidate => replacements.get(candidate.id) ?? candidate
           ),
         };
-        writeDraft(nextDraft);
+        void writeDraft(nextDraft);
       }
       if (touched.size > 0) {
         setCommentStatuses(prev => {
@@ -365,8 +381,17 @@ export function useSessionChangesReview({
     setRetryNonce(current => current + 1);
   }, []);
 
+  const clearReviewDraft = async (onCleared: () => void): Promise<void> => {
+    const cleared = await writeDraft(EMPTY_SESSION_CHANGES_DRAFT);
+    if (!cleared) {
+      setSendError(t('agentChat.newSession.discardFailed'));
+      return;
+    }
+    onCleared();
+  };
+
   const sendMutation = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       prompt: string;
       mode: string;
       model: string;
@@ -377,8 +402,15 @@ export function useSessionChangesReview({
       }
       // One id per draft content: a retry after an ambiguous failure reuses it
       // so the worker cannot start a second turn; a changed draft mints a new one.
-      const send = sessionChangesReviewSend(sendRef.current, input.prompt, generateMessageId);
+      const send = sessionChangesReviewSend(
+        sendRef.current ?? draftRef.current.pendingSend ?? null,
+        input.prompt,
+        generateMessageId
+      );
       sendRef.current = send;
+      // Persist the send identity with the draft so a retry after navigation
+      // or a restart reuses the same worker idempotency key.
+      await writeDraft({ ...draftRef.current, pendingSend: send });
       const body = {
         cloudAgentSessionId,
         messageId: send.messageId,
@@ -485,12 +517,13 @@ export function useSessionChangesReview({
       {
         onSuccess: () => {
           sendRef.current = null;
-          backgroundRunTokenRef.current += 1;
-          sendRunTokenRef.current += 1;
-          writeDraft(EMPTY_SESSION_CHANGES_DRAFT);
-          setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
-          setReviewOpen(false);
-          setSent(true);
+          void clearReviewDraft(() => {
+            backgroundRunTokenRef.current += 1;
+            sendRunTokenRef.current += 1;
+            setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
+            setReviewOpen(false);
+            setSent(true);
+          });
         },
         onError: error => {
           setSendError(error.message);
@@ -507,9 +540,10 @@ export function useSessionChangesReview({
       onConfirm: () => {
         backgroundRunTokenRef.current += 1;
         sendRunTokenRef.current += 1;
-        writeDraft(EMPTY_SESSION_CHANGES_DRAFT);
-        setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
-        setReviewOpen(false);
+        void clearReviewDraft(() => {
+          setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
+          setReviewOpen(false);
+        });
       },
     });
   };
@@ -566,6 +600,7 @@ export function useSessionChangesReview({
           })
         : addSessionChangesComment(
             {
+              ...current,
               comments: current.comments.filter(comment => comment.id !== commentTarget.existingId),
             },
             { id: commentTarget.existingId, anchor: commentTarget.anchor, text: trimmed }
@@ -574,7 +609,7 @@ export function useSessionChangesReview({
       setCommentError(next.error);
       return;
     }
-    writeDraft(next.draft);
+    void writeDraft(next.draft);
     setCommentTarget(null);
     setCommentError(undefined);
     setSent(false);
@@ -613,7 +648,12 @@ export function useSessionChangesReview({
     sendReview,
     discardReview,
     removeComment: (id: string) => {
-      writeDraft(removeSessionChangesComment(draftRef.current, id));
+      void (async () => {
+        const cleared = await writeDraft(removeSessionChangesComment(draftRef.current, id));
+        if (!cleared) {
+          setSendError(t('agentChat.newSession.discardFailed'));
+        }
+      })();
     },
   };
 }

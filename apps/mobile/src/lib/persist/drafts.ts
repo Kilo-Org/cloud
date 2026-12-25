@@ -2,7 +2,7 @@
 import * as Sentry from '@sentry/react-native';
 import * as z from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
 import { utf8ByteLength } from '@/lib/utf8-utils';
 import { forgetShapeMismatch, reportShapeMismatch } from '@/lib/persist/draft-read-report';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
@@ -46,6 +46,9 @@ import { reportableError } from '@/lib/telemetry/reportable-error';
 export const DRAFT_DEBOUNCE_MS = 500;
 export const DRAFT_MAX_BYTES = 64 * 1024;
 export const DRAFT_MAX_ENTRIES = 100;
+
+/** Per-key byte overrides; callers with larger structured payloads may raise the default 64 KB cap. */
+type DraftSizeOptions = { maxBytes?: number };
 
 const DRAFT_SCOPE_PREFIX = 'draft:';
 
@@ -97,13 +100,15 @@ export const SESSION_SEARCH_DRAFT_KEY = 'session-search-query';
 
 /**
  * Session Changes review draft entity key, scoped to the account's active
- * organization (or personal) and the session's worktree/session workspace.
+ * organization (or personal), the session's worktree/session workspace, and
+ * the source Cloud Agent session whose comments they are.
  */
 export function sessionChangesReviewDraftKey(
   organizationId: string | undefined,
-  workspaceScope: string
+  workspaceScope: string,
+  sourceCloudAgentSessionId: string
 ): string {
-  return `session-changes-review:${organizationId ?? 'personal'}:${workspaceScope}`;
+  return `session-changes-review:${organizationId ?? 'personal'}:${workspaceScope}:${sourceCloudAgentSessionId}`;
 }
 
 /** Create-organization form draft entity key. */
@@ -252,6 +257,7 @@ type DraftWritePayload = {
   userId: string;
   entityKey: string;
   value: unknown;
+  maxBytes?: number;
 };
 
 type PendingSave = {
@@ -260,6 +266,7 @@ type PendingSave = {
   userId: string;
   entityKey: string;
   value: unknown;
+  maxBytes?: number;
 };
 
 const pendingSaves = new Map<string, PendingSave>();
@@ -293,7 +300,7 @@ function reportDraftFailure(
 
 /**
  * Loads one draft. Returns the parsed JSON value, or null when the key is
- * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
+ * absent, the value is corrupt/unreadable, the value exceeds its byte cap,
  * or the parsed value fails the caller's shape validator. The corrupt and
  * oversize cases report once and remove the entry so the next mount reads
  * nothing; the shape-mismatch case keeps the entry (another build may read it)
@@ -301,14 +308,20 @@ function reportDraftFailure(
  * caller's contract: composer text stores a JSON string, and pending-review
  * stores a JSON `PendingReviewItem[]`.
  */
+// eslint-disable-next-line eslint/max-params -- a structured draft may raise the per-key byte cap
 export async function loadDraft<T>(
   userId: string,
   entityKey: string,
-  isValid: DraftShapeValidator<T>
+  isValid: DraftShapeValidator<T>,
+  options: DraftSizeOptions = {}
 ): Promise<T | null> {
   if (!userId) {
     return null;
   }
+  const maxBytes = options.maxBytes ?? DRAFT_MAX_BYTES;
+  // A remount right after a clear or save must observe the queued mutation
+  // rather than racing the serialized chain and reading the previous value.
+  await awaitSaveChain(fullKey(userId, entityKey));
   // Held outside the try so a failure after the read can drop the exact entry
   // it could not load; a failed read leaves nothing to drop.
   let raw: string | null = null;
@@ -317,9 +330,9 @@ export async function loadDraft<T>(
     if (raw === null) {
       return null;
     }
-    if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
+    if (utf8ByteLength(raw) > maxBytes) {
       reportDraftFailure(
-        new Error('stored draft exceeds the 64 KB cap'),
+        new Error('stored draft exceeds its byte cap'),
         'read',
         'draft-read-size-limit'
       );
@@ -341,8 +354,14 @@ export async function loadDraft<T>(
   }
 }
 
-async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<void> {
-  const serialized = serializeDraft(value);
+async function writeDraft({
+  epoch,
+  userId,
+  entityKey,
+  value,
+  maxBytes,
+}: DraftWritePayload): Promise<void> {
+  const serialized = serializeDraft(value, maxBytes);
   if (serialized === null) {
     return;
   }
@@ -430,11 +449,12 @@ async function evictOldestBeyondCap(scope: string): Promise<void> {
  * This runs when the debounce fires rather than on every keystroke that resets
  * it: the composer saves the whole draft on every text change, so serializing
  * there multiplied the work by the length of the text on each character typed.
- * Values over 64 KB are skipped (never written partially; a previously stored
- * draft stays untouched), and unserializable values (circular references,
- * top-level undefined) are reported to Sentry and skipped.
+ * Values over the key's byte cap (64 KB unless overridden) are skipped (never
+ * written partially; a previously stored draft stays untouched), and
+ * unserializable values (circular references, top-level undefined) are
+ * reported to Sentry and skipped.
  */
-function serializeDraft(value: unknown): string | null {
+function serializeDraft(value: unknown, maxBytes: number = DRAFT_MAX_BYTES): string | null {
   try {
     // JSON.stringify produces no string for a top-level undefined, function,
     // or symbol; reject those before the byte-cap check, which needs a string.
@@ -447,7 +467,7 @@ function serializeDraft(value: unknown): string | null {
       );
       return null;
     }
-    if (utf8ByteLength(serialized) > DRAFT_MAX_BYTES) {
+    if (utf8ByteLength(serialized) > maxBytes) {
       return null;
     }
     return serialized;
@@ -464,7 +484,13 @@ function serializeDraft(value: unknown): string | null {
  * reset whatever the text's length. Returns nothing — the write is
  * fire-and-forget; use {@link flushDraft} to force it.
  */
-export function saveDraft(userId: string, entityKey: string, value: unknown): void {
+// eslint-disable-next-line eslint/max-params -- a structured draft may raise the per-key byte cap
+export function saveDraft(
+  userId: string,
+  entityKey: string,
+  value: unknown,
+  options: DraftSizeOptions = {}
+): void {
   if (!userId) {
     return;
   }
@@ -474,11 +500,19 @@ export function saveDraft(userId: string, entityKey: string, value: unknown): vo
     clearTimeout(previous.timer);
   }
   const epoch = currentAuthEpoch();
+  const { maxBytes } = options;
+  const payload: DraftWritePayload = {
+    epoch,
+    userId,
+    entityKey,
+    value,
+    ...(maxBytes === undefined ? {} : { maxBytes }),
+  };
   const timer = setTimeout(() => {
     pendingSaves.delete(key);
-    void writeDraftSafely({ epoch, userId, entityKey, value });
+    void writeDraftSafely(payload);
   }, DRAFT_DEBOUNCE_MS);
-  pendingSaves.set(key, { timer, epoch, userId, entityKey, value });
+  pendingSaves.set(key, { timer, ...payload });
 }
 
 /**

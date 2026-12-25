@@ -555,7 +555,7 @@ describe('session live-state publications', () => {
   it('does not arm an alarm for a due activity window without a registration', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {
-      await state.storage.kv.put('background_activity_publish_window', {
+      state.storage.kv.put('background_activity_publish_window', {
         dueAt: Date.now() - 1_000,
         dirty: true,
       });

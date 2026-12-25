@@ -7,7 +7,7 @@ import { withTimeout } from '@kilocode/worker-utils';
 export type SseDataReader = {
   next(): Promise<unknown>;
   /** The next frame, or null when the stream ended. */
-  nextOptional(): Promise<unknown | null>;
+  nextOptional(): Promise<unknown>;
   cancel(): Promise<void>;
 };
 
@@ -15,12 +15,12 @@ export function createSseDataReader(response: Response): SseDataReader {
   if (!response.body) {
     throw new Error('Expected an SSE response body');
   }
-  const reader = response.body.getReader();
+  const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder();
   let buffer = '';
   let done = false;
 
-  const readFrame = async (): Promise<unknown | null> => {
+  const readFrame = async (): Promise<unknown> => {
     for (;;) {
       const delimiter = buffer.indexOf('\n\n');
       if (delimiter >= 0) {

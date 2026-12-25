@@ -1,5 +1,5 @@
 import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { count, eq } from 'drizzle-orm';
+import { count, eq, isNotNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -922,6 +922,7 @@ describe('workspace artifact index', () => {
       }
       db.update(workspaceArtifactOrphans)
         .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .where(isNotNull(workspaceArtifactOrphans.object_key))
         .run();
     });
     expect(
@@ -1055,6 +1056,7 @@ describe('workspace artifact index', () => {
       const db = drizzle(state.storage, { logger: false });
       db.update(workspaceArtifactOrphans)
         .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .where(isNotNull(workspaceArtifactOrphans.object_key))
         .run();
     });
     expect(await runDurableObjectAlarm(stub)).toBe(true);

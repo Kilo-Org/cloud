@@ -14,11 +14,7 @@ import {
   KILO_FACADE_GLOBAL_FEED_PATH,
   KILO_FACADE_USER_ID_HEADER,
 } from '../src/kilo-facade/user-kilo-facade.js';
-import type {
-  NotificationsBinding,
-  SendCloudAgentSessionNotificationParams,
-  SendCloudAgentSessionNotificationResult,
-} from '../src/notifications-binding.js';
+import type { SendCloudAgentSessionNotificationParams } from '../src/notifications-binding.js';
 import { createTestSessionIngestDouble } from './integration/helpers/session-ingest-double.js';
 import { SENTRY_PROBE_CREDENTIALS } from './integration/helpers/sentry-durable-object.js';
 import { instrumentCloudAgentDurableObject } from '../src/sentry.js';
@@ -45,35 +41,6 @@ type RecordedPushCall = SendCloudAgentSessionNotificationParams;
 
 const recordedNotificationCalls: RecordedPushCall[] = [];
 let remainingNotificationDispatchFailures = 0;
-
-// In the Workers test runtime, we don't want to actually provision the real
-// notifications service binding. Swap it with an in-memory stub that records
-// every RPC call so integration tests can assert on dispatches.
-function createNotificationsStub(): NotificationsBinding {
-  const noopFetcher: Fetcher = {
-    // Minimal Fetcher surface — tests never invoke fetch() on this stub.
-    fetch: () => Promise.resolve(new Response('', { status: 501 })),
-    connect: () => {
-      throw new Error('connect not implemented on test notifications stub');
-    },
-  } as Fetcher;
-
-  return {
-    ...noopFetcher,
-    async sendCloudAgentSessionNotification(
-      params: SendCloudAgentSessionNotificationParams
-    ): Promise<SendCloudAgentSessionNotificationResult> {
-      recordedNotificationCalls.push(params);
-      if (remainingNotificationDispatchFailures > 0) {
-        remainingNotificationDispatchFailures -= 1;
-        return { dispatched: false, reason: 'dispatch_failed' };
-      }
-      return { dispatched: true };
-    },
-  } satisfies NotificationsBinding;
-}
-
-const notificationsStub = createNotificationsStub();
 
 // The Workers-runtime suite binds no `SESSION_INGEST` service and no Postgres,
 // so replace the binding with a storage-backed double. Integration tests seed it

@@ -1,12 +1,31 @@
 /* eslint-disable typescript-eslint/no-deprecated -- DOM-free mounted React Native regression tests. */
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as SessionIngestContracts from '@kilocode/session-ingest-contracts';
 
 import '@/i18n';
 import { KiloCommandRowView } from '@/components/profiles/kilo-command-row';
 import { SWITCH_HOST_CLASS } from '@/lib/a11y/tap-target';
 import { act, TestRenderer } from '@/test/renderer';
 
+const sessionLive = vi.hoisted(() => ({
+  inputLengths: [] as number[],
+  actual: null as null | ((raw: unknown, limit: number) => string | null),
+}));
+
+vi.mock('@kilocode/session-ingest-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof SessionIngestContracts>();
+  sessionLive.actual = actual.sessionLiveText;
+  return {
+    ...actual,
+    sessionLiveText: (raw: unknown, limit: number) => {
+      if (typeof raw === 'string') {
+        sessionLive.inputLengths.push(raw.length);
+      }
+      return actual.sessionLiveText(raw, limit);
+    },
+  };
+});
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: 'android' },
@@ -110,6 +129,7 @@ function previewNodes(root: TestRenderer.ReactTestInstance) {
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
+  sessionLive.inputLengths.length = 0;
 });
 
 describe('KiloCommandRowView template preview', () => {
@@ -131,6 +151,44 @@ describe('KiloCommandRowView template preview', () => {
     const texts = accessibleTexts(root);
     expect(texts.filter(text => text.includes('body line'))).toEqual([]);
     expect(texts.every(text => text.length <= 40)).toBe(true);
+  });
+
+  it('never passes a long single-line template to normalization whole', () => {
+    const template = 'Review the diff and explain every failing test '
+      .repeat(2500)
+      .slice(0, 100_000);
+    const root = renderRow({ template });
+
+    expect(template).toHaveLength(100_000);
+    expect(previewNodes(root)[0]?.children).toEqual([sessionLive.actual?.(template, 40)]);
+    expect(sessionLive.inputLengths.length).toBeGreaterThan(0);
+    expect(Math.max(...sessionLive.inputLengths)).toBeLessThanOrEqual(256);
+  });
+
+  it('widens the prefix past leading whitespace and format controls', () => {
+    const visible = 'Review the diff then explain the failing login test';
+    const template = `${' '.repeat(200)}\u202E${'\u200B'.repeat(200)}${visible}`;
+    const root = renderRow({ template });
+
+    expect(previewNodes(root)[0]?.children).toEqual([sessionLive.actual?.(template, 40)]);
+    expect(sessionLive.inputLengths.every(length => length <= template.length)).toBe(true);
+  });
+
+  it('renders no preview for a joiner-only first line but shows text after leading joiners', () => {
+    const joinersOnly = renderRow({ template: '\u200D'.repeat(300) });
+    expect(previewNodes(joinersOnly)).toEqual([]);
+
+    const withText = `${'\u200D'.repeat(10)}Review the diff`;
+    const root = renderRow({ template: withText });
+    expect(previewNodes(root)[0]?.children).toEqual([sessionLive.actual?.(withText, 40)]);
+  });
+
+  it('cuts an emoji or combining sequence at the preview edge without splitting it', () => {
+    for (const cluster of ['\u{1F600}', 'e\u0301']) {
+      const template = `${'\u200B'.repeat(100)}${'a'.repeat(38)}${cluster} tail`;
+      const root = renderRow({ template });
+      expect(previewNodes(root)[0]?.children).toEqual([sessionLive.actual?.(template, 40)]);
+    }
   });
 
   it('keeps a short one-line template whole', () => {

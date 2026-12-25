@@ -39,6 +39,9 @@ const TEMPLATE_PREVIEW_LIMIT = 40;
 /** Where a template's first line ends: the platform's line breaks. */
 const TEMPLATE_LINE_BREAK = /[\r\n\u2028\u2029]/;
 
+/** The initial prefix read from a template before it is widened. */
+const TEMPLATE_PREVIEW_PREFIX = 128;
+
 /**
  * The template's first line, bounded for the row's preview.
  *
@@ -52,11 +55,21 @@ const TEMPLATE_LINE_BREAK = /[\r\n\u2028\u2029]/;
  * a template pasted from a document can carry.
  */
 function templatePreview(template: string): string | null {
-  const lineBreak = template.search(TEMPLATE_LINE_BREAK);
-  return sessionLiveText(
-    lineBreak === -1 ? template : template.slice(0, lineBreak),
-    TEMPLATE_PREVIEW_LIMIT
-  );
+  let prefixLength = TEMPLATE_PREVIEW_PREFIX;
+  for (;;) {
+    const prefix = template.slice(0, prefixLength);
+    const lineBreak = prefix.search(TEMPLATE_LINE_BREAK);
+    const line = lineBreak === -1 ? prefix : prefix.slice(0, lineBreak);
+    const normalized = sessionLiveText(line, Number.MAX_SAFE_INTEGER);
+    if (
+      lineBreak !== -1 ||
+      prefixLength >= template.length ||
+      (normalized !== null && normalized.length >= TEMPLATE_PREVIEW_LIMIT + 2)
+    ) {
+      return sessionLiveText(line, TEMPLATE_PREVIEW_LIMIT);
+    }
+    prefixLength = Math.min(prefixLength * 2, template.length);
+  }
 }
 
 /**

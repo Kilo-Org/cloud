@@ -417,11 +417,29 @@ describe('UTS panel account lifecycle', () => {
       'local:kiloAccountOwner',
       JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
     );
+    state.storageValues.set('local:kiloAgentDrafts:subject-1', { draft: true });
+    state.storageValues.set('local:kiloAgentConversationItem:subject-1::conversation-1', {
+      events: [],
+    });
 
     renderApp();
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
     expect(state.migrate).not.toHaveBeenCalled();
+  });
+
+  it('migrates legacy unkeyed conversation items even when the account owner already matches', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.storageValues.set('local:kiloAgentConversationItem::conversation-1', { events: [] });
+
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
+    expect(state.migrate).toHaveBeenCalledOnce();
   });
 
   it('migrates legacy unkeyed stores even when the account owner already matches', async () => {

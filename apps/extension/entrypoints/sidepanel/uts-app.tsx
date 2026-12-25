@@ -28,7 +28,11 @@ import type {
   CleanupIntent,
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
-import { ACCOUNT_SCOPED_STORE_KEYS, setAccountScope } from '@/src/shared/account-scope';
+import {
+  ACCOUNT_SCOPED_STORE_KEYS,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  setAccountScope,
+} from '@/src/shared/account-scope';
 import {
   LEGACY_ACCOUNT_FENCE_KEY,
   migrateAccountStorage,
@@ -190,11 +194,17 @@ const signOutRevocationKey = (
   grantId: string | null
 ): string => `${environment}\n${grantId ?? 'unidentified'}`;
 
+const isStoredValue = (value: unknown): boolean => value !== null && value !== undefined;
+
 const hasUnkeyedAccountStores = async (): Promise<boolean> => {
-  const values = await Promise.all(
-    ACCOUNT_SCOPED_STORE_KEYS.map(key => storage.getItem<unknown>(key))
+  const snapshot = await storage.snapshot('local');
+  const itemPrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}::`;
+  return (
+    ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
+    Object.entries(snapshot).some(
+      ([name, value]) => name.startsWith(itemPrefix) && isStoredValue(value)
+    )
   );
-  return values.some(value => value !== null && value !== undefined);
 };
 
 const signedInState = (

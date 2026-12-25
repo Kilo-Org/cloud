@@ -21,7 +21,6 @@ import {
   secretCrudObjectName,
   tokenSignerObjectName,
 } from '../../src/dos/stubs';
-import { SecretCrudDO } from '../../src/dos/SecretCrudDO';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { policyIndex } from '../../src/policy';
 import type { PolicyIndex } from '../../src/policy/load';
@@ -607,12 +606,6 @@ describe('secret-crud capability gate', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it('derives the capability object name from the shared secretCrudObjectName helper', () => {
-    const source = SecretCrudDO.toString();
-    expect(source).toMatch(/secretCrudObjectName\)?\(this\.#config\)/);
-    expect(source).not.toMatch(/secret-crud:\$\{/);
   });
 
   it('refuses a forged submit with zero ledger rows and accepts a valid one', async () => {

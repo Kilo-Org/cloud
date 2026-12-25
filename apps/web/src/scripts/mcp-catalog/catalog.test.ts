@@ -679,6 +679,24 @@ describe('mcp-catalog catalog', () => {
         maxLength: 200,
       });
     });
+
+    it('publishes the optional includeRepositories projection flag for gitlab.getInstallation', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: { properties?: Record<string, unknown> };
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const row = catalog['gitlab.getInstallation'];
+      expect(row?.inputSchema?.properties?.['includeRepositories']).toEqual({
+        type: 'boolean',
+      });
+      expect(row?.tags).toContain('includerepositories');
+      expect(row?.searchBlob).toContain('includeRepositories');
+    });
   });
 
   describe('generateMissingSummaries', () => {

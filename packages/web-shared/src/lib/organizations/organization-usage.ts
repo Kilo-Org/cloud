@@ -333,7 +333,10 @@ export async function getProfileBalance(
   }
 }
 
-export { mutateOrganizationUsage } from '@kilocode/worker-utils/organization-usage';
+export {
+  mergeOrganizationUsage,
+  mutateOrganizationUsage,
+} from '@kilocode/worker-utils/organization-usage';
 import {
   mutateOrganizationUsage,
   type OrganizationUsageMutationResult,

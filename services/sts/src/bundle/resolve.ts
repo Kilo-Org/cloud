@@ -89,7 +89,7 @@ function referenceTarget(entry: ManagerEntry, prefix: string): string | null {
   return name.success ? name.data : null;
 }
 
-function entryKey(entry: { path: string; name: string }): string {
+export function entryKey(entry: { path: string; name: string }): string {
   return `${entry.path}\n${entry.name}`;
 }
 

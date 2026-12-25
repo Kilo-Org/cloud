@@ -14,16 +14,28 @@ export function useSystemFontScale(): number | null {
 }
 
 /**
+ * The scale the provider resolved for layout decisions: the live value, or
+ * React Native's window value where the build has no live module (iOS). The
+ * provider reads both once for the whole tree, so a row decides its shape from
+ * context alone and `useLiveFontScale` reads it without subscribing to window
+ * dimensions. `null` outside the provider, which reads as the default scale.
+ */
+export const LayoutFontScaleContext = createContext<number | null>(null);
+
+/**
  * The system font scale for anything that sizes itself from it.
  *
- * Prefers the live value; without one (a build with no `KiloFontScale` module,
- * or a tree rendered outside the provider) it falls back to React Native's own
- * dimensions, which is the value the app used before the live module existed.
+ * Reads the value the provider resolved (the live scale, or the window scale
+ * where the build has no `KiloFontScale` module) so consumers do not each
+ * subscribe to window dimensions. Outside the provider, falls back to React
+ * Native's own dimensions, which is the value the app used before the live
+ * module existed.
  */
 export function useLiveFontScale(): number {
-  const live = useSystemFontScale();
-  const { fontScale } = useWindowDimensions();
-  return live ?? fontScale;
+  const provided = useContext(LayoutFontScaleContext);
+  // Providers are fixed ancestors, so a consumer never gains or loses one.
+  // oxlint-disable-next-line react/rules-of-hooks
+  return provided ?? useWindowDimensions().fontScale;
 }
 
 /**
@@ -35,14 +47,6 @@ export function useLiveFontScale(): number {
  * 2.0) reach it.
  */
 export const LARGE_FONT_SCALE = 1.8;
-
-/**
- * The scale the provider resolved for layout decisions: the live value, or
- * React Native's window value where the build has no live module (iOS). The
- * provider reads both once for the whole tree, so a row decides its shape from
- * context alone. `null` outside the provider, which reads as the default scale.
- */
-export const LayoutFontScaleContext = createContext<number | null>(null);
 
 /** Whether the system font scale has reached {@link LARGE_FONT_SCALE}. */
 export function useIsLargeFontScale(): boolean {

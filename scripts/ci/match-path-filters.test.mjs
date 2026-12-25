@@ -12,6 +12,7 @@ import {
   evaluateFilters,
   loadFilters,
   matchesFilterPattern,
+  webTestFromTestOnly,
 } from './match-path-filters.mjs';
 
 test('resources filter matches DEPENDENCY_INPUTS exactly', () => {
@@ -54,6 +55,65 @@ test('docs-only PR matches zero filters', () => {
     assert.equal(out[name], 'false', name);
   }
   assert.equal(out.manifests, 'false');
+});
+
+test('web-test from test_only files requires a Jest test under apps/web', () => {
+  // A mobile-only change read as data by the Playwright mermaid-host spec
+  // selects the web package, but Jest never runs that spec: zero shards.
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['cloudflare-latency-ingest', 'web'],
+      test_only_files: [
+        'apps/web/tests/mobile-mermaid-host/diagram.spec.ts',
+        'services/latency-ingest/src/ingest.test.ts',
+      ],
+    }),
+    'false'
+  );
+  // A real apps/web Jest test file in test_only_files runs web-test.
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/lib/foo.test.ts'],
+    }),
+    'true'
+  );
+  // No apps/web test file listed beside the web package fails closed.
+  assert.equal(webTestFromTestOnly({ test_only_packages: ['web'], test_only_files: [] }), 'true');
+  // One Jest test beside a Playwright spec still runs web-test.
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
+      test_only_files: [
+        'apps/web/tests/mobile-mermaid-host/diagram.spec.ts',
+        'apps/web/src/lib/foo.test.tsx',
+      ],
+    }),
+    'true'
+  );
+  // A package other than web never triggers web-test.
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['cloudflare-latency-ingest'],
+      test_only_files: ['apps/web/src/lib/foo.test.ts'],
+    }),
+    'false'
+  );
+  // apps/web/src/scripts tests are ignored by Jest unless listed in testMatch.
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/db-script.test.ts'],
+    }),
+    'false'
+  );
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/mcp-catalog/catalog.test.ts'],
+    }),
+    'true'
+  );
 });
 
 test('scoped PR and merge_group web source changes select related web test mode while push selects full 36 shards', () => {

@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
+import { Skeleton } from '@/components/ui/skeleton';
 import { SpinningIcon } from '@/components/ui/spinning-icon';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
@@ -45,21 +46,21 @@ type PrReviewChecksSectionProps = {
   readonly repo: string;
   readonly number: number;
   /**
-   * The checks read, owned by the screen. It is passed in already settled
-   * (`isLoading` false), because the card's height depends on the answer: the
-   * screen holds the body until this read answers, so the card's first painted
-   * frame is its final one and the review and merge actions below it never
-   * move. Only the fields the section renders from are named here.
+   * The checks read, owned by the screen. The section renders its own loading
+   * card while the read is in flight, so the overview body can paint as soon
+   * as the PR/MR read answers. Only the fields the section renders from are
+   * named here.
    */
   readonly checks: PrReviewChecksRead;
 };
 
-/** The settled `listChecks` read as the section consumes it. */
+/** The `listChecks` read as the section consumes it. */
 type PrReviewChecksRead = {
   readonly data: PrChecksModel | undefined;
   readonly error: unknown;
   readonly isError: boolean;
   readonly isFetching: boolean;
+  readonly isLoading?: boolean;
   readonly refetch: VoidFunction;
 };
 
@@ -170,11 +171,13 @@ const STATUS_ORDER = ['success', 'failure', 'pending', 'skipped'] as const;
 // React Native on Android keeps a View's contentDescription when a later
 // render drops its `accessibilityLabel` (a loaded card once inherited the
 // placeholder's "Loading…" and a screen reader announced it over the loaded
-// rows, e2-scene.xml). No card here carries a label any more — the card is
-// only ever built from a settled read — so a state switch cannot leave one
-// behind. Every card keeps one stable key so a re-render of the same state
-// does not re-mount it and drop the expanded rows' state.
+// rows, e2-scene.xml). The loading card and every settled card use distinct
+// keys, so switching between them mounts a fresh native view instead of
+// carrying the loading label onto the settled rows. Every card keeps one
+// stable key per state so a re-render of the same state does not re-mount it
+// and drop the expanded rows' state.
 const CONTENT_CARD_KEY = 'checks-card';
+const LOADING_CARD_KEY = 'checks-loading-card';
 
 type CheckRunGroup = {
   status: PrReviewChecksStatus;
@@ -212,6 +215,23 @@ export function PrReviewChecksSection({ owner, repo, number, checks }: PrReviewC
   // answers (and always the fixed host on GitHub), so the section renders no
   // link until it has one.
   const prUrl = useProviderPrWebUrl();
+
+  if (checks.isLoading) {
+    return (
+      <Section label={t('prReview.checks.title')}>
+        <Card
+          key={LOADING_CARD_KEY}
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={t('common.loading')}
+          accessibilityState={{ busy: true }}
+        >
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-10 w-full" />
+        </Card>
+      </Section>
+    );
+  }
 
   if (checks.isError) {
     const state = classifyPrReviewQueryState(checks.error);

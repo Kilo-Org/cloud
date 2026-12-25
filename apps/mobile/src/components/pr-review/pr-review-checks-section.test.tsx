@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the loading, status-group and empty-state suites share one fixture and mock harness in this file. */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,6 +29,7 @@ const query = vi.hoisted(() => ({
   },
   isError: false,
   isFetching: false,
+  isLoading: false,
   error: undefined as unknown,
   refetch: vi.fn(),
 }));
@@ -63,6 +65,7 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
+vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/icons', () => ({
   AlertTriangle: 'AlertTriangle',
   CheckCircle2: 'CheckCircle2',
@@ -144,6 +147,7 @@ function setRuns(runs: Run[]) {
 beforeEach(() => {
   query.isError = false;
   query.isFetching = false;
+  query.isLoading = false;
   query.error = undefined;
   query.refetch.mockClear();
   setRuns([]);
@@ -281,6 +285,54 @@ describe('PrReviewChecksSection status groups', () => {
     const renderer = mount();
 
     expect(textNodes(renderer, 'prReview.checks.checksCount=2/2')).toHaveLength(1);
+  });
+});
+
+describe('PrReviewChecksSection loading state', () => {
+  it('shows a progress loading card instead of the empty state while checks load', () => {
+    query.isLoading = true;
+    const renderer = mount();
+
+    const progress = renderer.root.find(
+      node => String(node.type) === 'Card' && node.props.accessibilityRole === 'progressbar'
+    );
+    expect(progress.props.accessibilityLabel).toBe('common.loading');
+    expect(progress.props.accessibilityState).toEqual({ busy: true });
+    expect(renderer.root.findAll(node => String(node.type) === 'Skeleton').length).toBeGreaterThan(
+      0
+    );
+    expect(textNodes(renderer, 'prReview.checks.noChecksReported')).toHaveLength(0);
+  });
+
+  it('replaces the loading card with the settled card once the read answers', () => {
+    query.isLoading = true;
+    const renderer = mount();
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'Card' && node.props.accessibilityRole === 'progressbar'
+      )
+    ).toHaveLength(1);
+
+    query.isLoading = false;
+    act(() => {
+      renderer.update(
+        <ProviderPrWebUrlProvider value={PR_WEB_URL}>
+          {createElement(PrReviewChecksSection, {
+            owner: 'kilo',
+            repo: 'cloud',
+            number: 7,
+            checks: query,
+          })}
+        </ProviderPrWebUrlProvider>
+      );
+    });
+
+    expect(
+      renderer.root.findAll(
+        node => String(node.type) === 'Card' && node.props.accessibilityRole === 'progressbar'
+      )
+    ).toHaveLength(0);
+    expect(textNodes(renderer, 'prReview.checks.noChecksReported')).toHaveLength(1);
   });
 });
 

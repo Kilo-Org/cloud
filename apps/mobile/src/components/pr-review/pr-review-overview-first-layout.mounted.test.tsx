@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { act } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { PrReviewOverview } from './pr-review-overview';
 
@@ -21,14 +22,24 @@ const rendered = vi.hoisted(() => ({ names: [] as string[] }));
 
 const reads = vi.hoisted(() => {
   const checks = Promise.withResolvers<undefined>();
-  const state = { overviewAnswered: false, headSha: '0123456789abcdef0123456789abcdef01234567' };
+  const providerOverview = Promise.withResolvers<undefined>();
+  const state = {
+    overviewAnswered: false,
+    headSha: '0123456789abcdef0123456789abcdef01234567',
+    providerChecksStarted: false,
+  };
   return {
     state,
-    /** Let the checks read answer; the overview's gate must hold until then. */
+    /** Let the GitHub checks read answer. */
     releaseChecks: () => {
       checks.resolve(undefined);
     },
     checksAnswered: checks.promise,
+    /** Let the non-GitHub overview read answer. */
+    releaseProviderOverview: () => {
+      providerOverview.resolve(undefined);
+    },
+    providerOverviewAnswered: providerOverview.promise,
   };
 });
 
@@ -99,6 +110,27 @@ vi.mock('@/lib/trpc', () => ({
       pathFilter: () => ({ queryKey: ['githubPrReview'] }),
     },
     githubApps: { getUserAuthorization: { queryOptions: () => ({ queryKey: ['authorization'] }) } },
+    providerReview: {
+      getPullRequest: {
+        queryOptions: (input: unknown) => ({
+          queryKey: ['provider-overview', input],
+          queryFn: async () => {
+            await reads.providerOverviewAnswered;
+            return overview;
+          },
+        }),
+      },
+      listChecks: {
+        queryOptions: (input: unknown, options?: { readonly enabled?: boolean }) => ({
+          queryKey: ['provider-checks', input],
+          queryFn: () => {
+            reads.state.providerChecksStarted = true;
+            return checks;
+          },
+          enabled: options?.enabled ?? true,
+        }),
+      },
+    },
   }),
 }));
 vi.mock('@/components/pr-review/pr-review-overview-skeleton', () => ({
@@ -178,13 +210,13 @@ function bodyFrames() {
 }
 
 describe('PrReviewOverview first body frame', () => {
-  it('paints the checks card and both actions together, after the checks read settles', async () => {
+  it('paints the overview body as soon as the overview read answers', async () => {
     rendered.names.length = 0;
     const { unmount } = await renderWithProviders(createElement(PrReviewOverview, props));
 
     // The overview answered; the checks read is still in flight. Flush the
     // query scheduler a few times so that commit is observed: the body must
-    // still hold, whatever the overview read delivered.
+    // paint now rather than hold behind a serial checks round trip.
     await waitFor(() => reads.state.overviewAnswered);
     for (let flush = 0; flush < 5; flush += 1) {
       // eslint-disable-next-line no-await-in-loop -- each flush must be observed before the next
@@ -194,22 +226,44 @@ describe('PrReviewOverview first body frame', () => {
         });
       });
     }
-    expect(rendered.names.filter(name => name !== 'skeleton')).toEqual([]);
-
-    act(() => {
-      reads.releaseChecks();
-    });
-    await waitFor(() => rendered.names.includes('merge'));
 
     const [firstFrame] = bodyFrames();
     // The card's first frame is its final one: it paints in the same frame as
-    // the Review button and the merge section below it, never before them.
+    // the Review button and the merge section below it, never before them and
+    // never behind the in-flight checks read.
     expect(firstFrame).toEqual(['chip', 'checks', 'button', 'merge']);
     // Only the skeleton painted before that frame — no card, no action.
     const beforeBody = rendered.names.slice(0, rendered.names.indexOf('chip'));
     expect(beforeBody.length).toBeGreaterThan(0);
     expect(beforeBody.every(name => name === 'skeleton')).toBe(true);
 
+    act(() => {
+      reads.releaseChecks();
+    });
+    act(() => {
+      unmount();
+    });
+  });
+
+  it('starts non-GitHub checks in parallel with the overview read', async () => {
+    rendered.names.length = 0;
+    const scope = {
+      ref: { platform: 'gitlab' as const, projectPath: 'group/sub/repo', mrIid: 1 },
+      organizationId: null,
+    };
+    const { unmount } = await renderWithProviders(createElement(PrReviewOverview, props), {
+      wrapper: ({ children }) => (
+        <ProviderPrScopeProvider value={scope}>{children}</ProviderPrScopeProvider>
+      ),
+    });
+
+    // The overview has not answered yet, so no head SHA exists; GitLab and
+    // Bitbucket checks do not need one and must already be in flight.
+    await waitFor(() => reads.state.providerChecksStarted);
+
+    act(() => {
+      reads.releaseProviderOverview();
+    });
     act(() => {
       unmount();
     });
@@ -220,13 +274,13 @@ describe('PrReviewOverview first body frame', () => {
     // commit starts a new read. The body must keep painting from the card that
     // is already on screen: dropping back to the skeleton would replace the
     // whole settled page, which is a bigger shift than the one this gate fixes.
+    // This case settles the checks read itself, so it also runs alone: the
+    // other case releases the same read, and resolving twice is a no-op.
     rendered.names.length = 0;
     reads.state.headSha = '0123456789abcdef0123456789abcdef01234567';
     const { queryClient, unmount } = await renderWithProviders(
       createElement(PrReviewOverview, props)
     );
-    // This case settles the checks read itself, so it also runs alone: the
-    // other case releases the same read, and resolving twice is a no-op.
     act(() => {
       reads.releaseChecks();
     });

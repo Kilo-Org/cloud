@@ -295,7 +295,10 @@ describe('ContributorChampionsAdminPage credit grants', () => {
     expect(buttonWithTitle('Add contributor as ambassador').disabled).toBe(false);
     expect(buttonContaining('Upgrade to…').disabled).toBe(false);
     expect(section('Enrolled').textContent).not.toContain(noteText);
-    expect(section('Review Queue').textContent).not.toContain(noteText);
+    const reviewQueueText = section('Review Queue').textContent;
+    expect(reviewQueueText).not.toContain(noteText);
+    expect(reviewQueueText).toContain('$50/mo');
+    expect(reviewQueueText).not.toContain('$150/mo');
   });
 
   it('disables the credit-granting controls for a plain admin', () => {

@@ -35,6 +35,12 @@ describe('autoModelLabel', () => {
     expect(autoModelLabel('anthropic/claude-sonnet-4', 'Claude Sonnet 4')).toBe('Claude Sonnet 4');
   });
 
+  it('resolves an Auto model label in an explicitly requested language', async () => {
+    await i18n.loadLanguages('tr');
+
+    expect(autoModelLabel('kilo-auto/efficient', 'Auto Efficient', 'tr')).toBe('Otomatik Verimli');
+  });
+
   it.each(['constructor', '__proto__', 'toString'])('keeps the given name for the id %s', id => {
     expect(autoModelLabel(id, 'Given name')).toBe('Given name');
   });

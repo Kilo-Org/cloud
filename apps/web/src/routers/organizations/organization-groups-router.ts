@@ -29,6 +29,10 @@ import {
   updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT,
+  searchOrganizationGroupMembers,
+} from '@/lib/organizations/organization-group-member-search';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -55,6 +59,7 @@ import {
   organizationBillingProcedure,
   organizationMemberProcedure,
   organizationAdminMutationProcedure,
+  organizationAdminProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   getModelAccessPolicyEditorData,
@@ -123,6 +128,11 @@ const SetMemberGroupsInputSchema = OrganizationIdInputSchema.extend({
 
 const SetDefaultPolicyInputSchema = OrganizationIdInputSchema.extend({
   policy: ModelPolicySchema,
+}).strict();
+
+const SearchMembersInputSchema = OrganizationIdInputSchema.extend({
+  query: z.string().trim().max(100).default(''),
+  limit: z.number().int().min(1).max(ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT).optional(),
 }).strict();
 
 const NamedPolicyTargetSchema = OrganizationIdInputSchema.extend({
@@ -305,6 +315,17 @@ export const organizationGroupsRouter = createTRPCRouter({
         canEdit: false as const,
       };
     }),
+
+  searchMembers: organizationAdminProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(SearchMembersInputSchema)
+    .query(async ({ input }) =>
+      searchOrganizationGroupMembers({
+        organizationId: input.organizationId,
+        query: input.query,
+        limit: input.limit,
+      })
+    ),
 
   get: organizationBillingProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })

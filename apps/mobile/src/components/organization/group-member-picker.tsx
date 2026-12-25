@@ -3,7 +3,10 @@ import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import { type OrgGroupMemberPickerState } from '@/components/organization/org-group-form-model';
+import {
+  type OrgGroupMemberOption,
+  type OrgGroupMemberPickerState,
+} from '@/components/organization/org-group-form-model';
 import { selectOrgListErrorView } from '@/components/organization/org-list-error-view';
 import { QueryError } from '@/components/query-error';
 import { ChoiceRow } from '@/components/ui/choice-row';
@@ -15,7 +18,6 @@ import {
 } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
-import { type ActiveOrgMember } from '@/lib/hooks/use-organization-queries';
 
 /** A member row is a 48pt row with a one-line caption; 68pt keeps the caption in view. */
 const MEMBER_ROW_HEIGHT = 68;
@@ -43,7 +45,7 @@ type GroupMemberPickerProps = Readonly<{
   isRetrying: boolean;
   onRetry: () => void;
   /** The members the search leaves visible, in the order the server sent them. */
-  visibleMembers: readonly ActiveOrgMember[];
+  visibleMembers: readonly OrgGroupMemberOption[];
   memberIds: readonly string[];
   allVisibleSelected: boolean;
   busy: boolean;
@@ -83,7 +85,7 @@ const SelectAllVisibleRow = memo(function SelectAllVisibleRow({
 });
 
 type MemberPickerRowProps = Readonly<{
-  member: ActiveOrgMember;
+  member: OrgGroupMemberOption;
   selected: boolean;
   disabled: boolean;
   position: RowGroupPosition;
@@ -131,7 +133,7 @@ export function GroupMemberPicker({
   onToggleMember,
 }: GroupMemberPickerProps) {
   const { t } = useTranslation();
-  const listRef = useRef<FlashListRef<ActiveOrgMember>>(null);
+  const listRef = useRef<FlashListRef<OrgGroupMemberOption>>(null);
   const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
 
   // A narrowed search draws a shorter list under the current offset, so a deep
@@ -146,14 +148,14 @@ export function GroupMemberPicker({
   );
 
   const keyExtractor = useCallback(
-    (member: ActiveOrgMember | undefined, index: number) => member?.id ?? String(index),
+    (member: OrgGroupMemberOption | undefined, index: number) => member?.id ?? String(index),
     []
   );
 
   // FlashList can ask for an index past the end of a shorter rows array from a
   // render React discarded; the row is then undefined and renders nothing.
   const renderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<ActiveOrgMember | undefined>) => {
+    ({ item, index }: ListRenderItemInfo<OrgGroupMemberOption | undefined>) => {
       if (!item) {
         return null;
       }
@@ -194,7 +196,7 @@ export function GroupMemberPicker({
     return <Text variant="muted">{t('organization.groups.membersEmpty')}</Text>;
   }
   return (
-    <FlashList<ActiveOrgMember>
+    <FlashList<OrgGroupMemberOption>
       ref={listRef}
       nestedScrollEnabled
       keyboardShouldPersistTaps="handled"

@@ -1,0 +1,164 @@
+import { createCallerForUser } from '@/routers/test-utils';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  addUserToOrganization,
+  createOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import type { Organization, User } from '@kilocode/db/schema';
+import {
+  ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT,
+  searchOrganizationGroupMembers,
+} from './organization-group-member-search';
+
+async function organizationWithOwner(): Promise<{ organization: Organization; owner: User }> {
+  const owner = await insertTestUser({ google_user_name: 'Olive Owner' });
+  const organization = await createOrganization(`Group Members ${crypto.randomUUID()}`, owner.id);
+  return { organization, owner };
+}
+
+async function memberOf(organization: Organization, userData: Partial<User>): Promise<User> {
+  const user = await insertTestUser(userData);
+  await addUserToOrganization(organization.id, user.id, 'member');
+  return user;
+}
+
+describe('searchOrganizationGroupMembers', () => {
+  it('returns only id, name and email for active non-bot members of the organization', async () => {
+    const { organization, owner } = await organizationWithOwner();
+    const amira = await memberOf(organization, {
+      google_user_name: 'Amira Patel',
+      google_user_email: 'amira.patel@example.com',
+    });
+    await memberOf(organization, {
+      google_user_name: 'Amira Bot',
+      google_user_email: 'amira.bot@example.com',
+      is_bot: true,
+    });
+    const { organization: elsewhere } = await organizationWithOwner();
+    await memberOf(elsewhere, {
+      google_user_name: 'Amira Elsewhere',
+      google_user_email: 'amira.elsewhere@example.com',
+    });
+
+    const byName = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'amira',
+    });
+    expect(byName).toEqual({
+      members: [{ id: amira.id, name: 'Amira Patel', email: 'amira.patel@example.com' }],
+      hasMore: false,
+    });
+    expect(Object.keys(byName.members[0] ?? {}).sort()).toEqual(['email', 'id', 'name']);
+
+    const byEmail = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'amira.patel@example.com',
+    });
+    expect(byEmail.members.map(member => member.id)).toEqual([amira.id]);
+
+    const ownerMatch = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'olive',
+    });
+    expect(ownerMatch.members.map(member => member.id)).toEqual([owner.id]);
+  });
+
+  it('treats LIKE wildcards in the query as literal characters', async () => {
+    const { organization } = await organizationWithOwner();
+    const percent = await memberOf(organization, {
+      google_user_name: 'J% Literal',
+      google_user_email: 'jpercent@example.com',
+    });
+    const underscore = await memberOf(organization, {
+      google_user_name: 'J_ Literal',
+      google_user_email: 'junderscore@example.com',
+    });
+    const backslash = await memberOf(organization, {
+      google_user_name: 'J\\ Literal',
+      google_user_email: 'jbackslash@example.com',
+    });
+
+    const percentMatch = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'J%',
+    });
+    const underscoreMatch = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'J_',
+    });
+    const backslashMatch = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'J\\',
+    });
+    expect(percentMatch.members).toEqual([
+      { id: percent.id, name: 'J% Literal', email: 'jpercent@example.com' },
+    ]);
+    expect(underscoreMatch.members).toEqual([
+      { id: underscore.id, name: 'J_ Literal', email: 'junderscore@example.com' },
+    ]);
+    expect(backslashMatch.members).toEqual([
+      { id: backslash.id, name: 'J\\ Literal', email: 'jbackslash@example.com' },
+    ]);
+  });
+
+  it('caps the answer and reports hasMore', async () => {
+    const { organization } = await organizationWithOwner();
+    for (let index = 0; index <= ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT; index += 1) {
+      await memberOf(organization, {
+        google_user_name: `Zed ${String(index).padStart(2, '0')}`,
+        google_user_email: `zed-${index}@example.com`,
+      });
+    }
+
+    const capped = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'zed',
+    });
+    expect(capped.members).toHaveLength(ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT);
+    expect(capped.members[0]?.name).toBe('Zed 00');
+    expect(capped.hasMore).toBe(true);
+
+    const smaller = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'zed',
+      limit: 2,
+    });
+    expect(smaller.members.map(member => member.name)).toEqual(['Zed 00', 'Zed 01']);
+    expect(smaller.hasMore).toBe(true);
+
+    const tooLarge = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'zed',
+      limit: ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT + 100,
+    });
+    expect(tooLarge.members).toHaveLength(ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT);
+    expect(tooLarge.hasMore).toBe(true);
+  });
+
+  it('allows owners and admins but refuses ordinary members through the router', async () => {
+    const { organization, owner } = await organizationWithOwner();
+    const member = await memberOf(organization, {
+      google_user_name: 'Morgan Member',
+      google_user_email: 'morgan.member@example.com',
+    });
+
+    const ownerCaller = await createCallerForUser(owner.id);
+    await expect(
+      ownerCaller.organizations.groups.searchMembers({
+        organizationId: organization.id,
+        query: 'morgan',
+      })
+    ).resolves.toEqual({
+      members: [{ id: member.id, name: 'Morgan Member', email: 'morgan.member@example.com' }],
+      hasMore: false,
+    });
+
+    const memberCaller = await createCallerForUser(member.id);
+    await expect(
+      memberCaller.organizations.groups.searchMembers({
+        organizationId: organization.id,
+        query: 'morgan',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+});

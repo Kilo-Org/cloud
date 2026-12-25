@@ -51,6 +51,20 @@ export function useOrgGroups(organizationId: string | null, enabled: boolean) {
   );
 }
 
+export function useOrgGroupMemberSearch(input: {
+  organizationId: string | null;
+  query: string;
+  enabled: boolean;
+}) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.groups.searchMembers.queryOptions(
+      { organizationId: input.organizationId ?? '', query: input.query },
+      { enabled: input.enabled && input.organizationId != null }
+    )
+  );
+}
+
 /**
  * Create, update and delete for the organization's groups. Every one of these is
  * `organizationAdminMutationProcedure`, so the screens show them to an owner or

@@ -349,13 +349,17 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(fetchUpstream).toHaveBeenCalledTimes(PERF_PROFILE_MAX_PROFILES);
     expect(fetched.every(call => call.token === `Bearer ${PPROF_TOKEN}`)).toBe(true);
     expect(
-      fetched.every(call =>
-        call.url.startsWith(
-          `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/workers/`
-        )
-      )
+      fetched.every(call => {
+        const url = new URL(call.url);
+        return (
+          url.origin === 'https://api.cloudflare.com' &&
+          url.pathname ===
+            `/client/v4/accounts/${CF_ACCOUNT_ID}/workers/workers/${encodeURIComponent(
+              workerOf(call.url)
+            )}/versions/latest-deployed/profile`
+        );
+      })
     ).toBe(true);
-    expect(fetched.every(call => call.url.endsWith('/profile'))).toBe(true);
     expect(fetched.every(call => call.body.duration_ms === 1_000)).toBe(true);
     expect(new Set(fetched.map(call => workerOf(call.url)))).toEqual(
       new Set([

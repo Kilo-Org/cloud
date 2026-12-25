@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../env';
 
 const decide = vi.hoisted(() => vi.fn());
@@ -80,6 +80,10 @@ async function roster(
   );
 }
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 beforeEach(() => {
   decide.mockReset();
   tenantConnectionFetch.mockReset().mockResolvedValue(new Response('roster', { status: 200 }));
@@ -156,12 +160,57 @@ describe('tenant roster organization SSO policy', () => {
     expect(await unavailable.json()).toEqual({ error: 'Roster unavailable' });
   });
 
+  it('logs bounded failure fields on organization and account 503 responses without PII', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    readInteractiveOrganizationAccess.mockRejectedValue(
+      Object.assign(new Error('select * from org where user_id = user_1 token=secret'), {
+        code: '57014',
+      })
+    );
+    const orgUnavailable = await roster();
+    expect(orgUnavailable.status).toBe(503);
+    expect(orgUnavailable.headers.get('retry-after')).toBe('5');
+    expect(await orgUnavailable.json()).toEqual({ error: 'Roster unavailable' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith({
+      event: 'db_operation_failed',
+      operation: 'organization_access_read',
+      errorClass: 'Error',
+      sqlState: '57014',
+      reason: 'statement_timeout',
+    });
+    const raw = JSON.stringify(errorSpy.mock.calls[0]?.[0]);
+    expect(raw).not.toContain('user_1');
+    expect(raw).not.toContain('secret');
+    expect(raw).not.toContain('select');
+
+    errorSpy.mockClear();
+    readInteractiveOrganizationAccess.mockResolvedValue('admitted');
+    findKiloUserPepper.mockRejectedValue(
+      Object.assign(new Error('connection refused for user_1'), { code: '08006' })
+    );
+    const accountUnavailable = await roster();
+    expect(accountUnavailable.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith({
+      event: 'db_operation_failed',
+      attempt: 2,
+      operation: 'kilo_user_pepper_read',
+      errorClass: 'Error',
+      sqlState: '08006',
+      reason: 'connection_lost',
+    });
+  });
+
   it('refuses a blocked account before the organization lookup result', async () => {
     findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: true });
     readInteractiveOrganizationAccess.mockRejectedValue(new Error('sso unavailable'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const refused = await roster();
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: 'Unauthorized' });
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 
   it('emits a roster grant that satisfies the shared strict schema', async () => {

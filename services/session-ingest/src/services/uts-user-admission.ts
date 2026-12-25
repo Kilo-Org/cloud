@@ -3,6 +3,7 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 
+import { reportDbFailureOnce } from '../util/db-failure';
 import { readKiloUserPepper } from './kilo-user-pepper';
 
 /** The outcome of the shared verified-UTS admission policy. */
@@ -72,8 +73,8 @@ export async function admitVerifiedUtsUser(params: {
             kiloUserId: userId,
             organizationId,
           }).then(admitted => (admitted ? 'admitted' : 'not_member'));
-    } catch {
-      organizationPromise = Promise.reject(new Error('organization access lookup unavailable'));
+    } catch (error) {
+      organizationPromise = Promise.reject(error);
     }
     void organizationPromise.catch(() => {});
   }
@@ -81,7 +82,8 @@ export async function admitVerifiedUtsUser(params: {
   let account;
   try {
     account = await accountPromise;
-  } catch {
+  } catch (error) {
+    reportDbFailureOnce('kilo_user_pepper_read', error);
     return { kind: 'unavailable' };
   }
   if (!account || account.blocked) return { kind: 'account_refused' };
@@ -90,7 +92,8 @@ export async function admitVerifiedUtsUser(params: {
     let access: OrganizationAccess;
     try {
       access = await organizationPromise;
-    } catch {
+    } catch (error) {
+      reportDbFailureOnce('organization_access_read', error);
       return { kind: 'unavailable' };
     }
     if (access === 'not_member') return { kind: 'organization_refused' };

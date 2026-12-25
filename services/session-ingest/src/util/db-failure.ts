@@ -34,6 +34,7 @@ export type DbOperation =
   | 'relay_lineage_read'
   | 'session_access_read'
   | 'personal_diff_provenance_read'
+  | 'organization_access_read'
   | 'kilo_user_pepper_read'
   | 'metadata_projection_write'
   | 'partial_metadata_flush_write';

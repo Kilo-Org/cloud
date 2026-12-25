@@ -18,15 +18,15 @@ type OrganizationPrepareSessionInput = PromptPrepareSessionInput<
   RouterInputs['organizations']['cloudAgentNext']['prepareSession']
 >;
 
+const isObjectInput = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /**
  * The create request a local session stands for, kept as data so it can be
  * stored and sent again after a reload under the same attempt. The server
  * validates the request input itself when it is sent again, so it is preserved
  * verbatim.
  */
-const isObjectInput = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 export const localSessionRequestSchema = z.discriminatedUnion('kind', [
   z.looseObject({
     kind: z.literal('worktree-chat'),

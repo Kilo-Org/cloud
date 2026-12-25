@@ -12,6 +12,11 @@ import type * as PromotionalCreditsModule from '@kilocode/web-shared/lib/promoti
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import type * as PromoCreditCategoriesModule from '@kilocode/web-shared/lib/promoCreditCategories';
 import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import {
+  getCachedCreditCategoryStats,
+  invalidateCreditCategoryStatsCache,
+  type CreditCategoryAggregateStats,
+} from '@/lib/admin/credit-category-stats';
 
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => {
   const actual = jest.requireActual<typeof PromotionalCreditsModule>(
@@ -64,6 +69,15 @@ const mockedGrantBulkPersonalCreditsForCategoryConfig = jest.mocked(
   grantBulkPersonalCreditsForCategoryConfig
 );
 const mockedGetPromoCreditCategory = jest.mocked(getPromoCreditCategory);
+
+function statsFor(stats: CreditCategoryAggregateStats[], category: string) {
+  return (
+    stats.find(stat => stat.credit_category === category) ?? {
+      credit_count: 0,
+      total_dollars: 0,
+    }
+  );
+}
 
 const adminBulkGrantPromotion: PromoCreditCategoryConfig = {
   credit_category: 'admin-bulk-grant',
@@ -413,6 +427,47 @@ describe('bulk user credits router', () => {
       userId: recipients[2]!.id,
       success: true,
     });
+  });
+
+  it('invalidates warmed credit-category stats caches after a partial-success bulk grant', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const recipients = await Promise.all([insertTestUser(), insertTestUser()]);
+    const caller = await createSessionCallerForUser(admin.id);
+    const category = 'admin-bulk-grant';
+    const amountUsd = 4;
+    await db.insert(credit_transactions).values({
+      kilo_user_id: recipients[1]!.id,
+      amount_microdollars: 1000,
+      is_free: true,
+      credit_category: category,
+      check_category_uniqueness: true,
+    });
+    mockedGetPromoCreditCategory.mockResolvedValue({
+      ...adminBulkGrantPromotion,
+      is_idempotent: true,
+    });
+
+    invalidateCreditCategoryStatsCache();
+    try {
+      const beforeCategory = statsFor(await getCachedCreditCategoryStats(category), category);
+      const beforeAll = statsFor(await getCachedCreditCategoryStats(null), category);
+
+      const results = await caller.admin.bulkUserCredits.grantBulkCredits({
+        emails: recipients.map(recipient => recipient.google_user_email),
+        amountUsd,
+      });
+
+      expect(results.map(result => result.success)).toEqual([true, false]);
+
+      const afterCategory = statsFor(await getCachedCreditCategoryStats(category), category);
+      const afterAll = statsFor(await getCachedCreditCategoryStats(null), category);
+      expect(afterCategory.credit_count - beforeCategory.credit_count).toBe(1);
+      expect(afterCategory.total_dollars - beforeCategory.total_dollars).toBeCloseTo(amountUsd);
+      expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+      expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(amountUsd);
+    } finally {
+      invalidateCreditCategoryStatsCache();
+    }
   });
 
   it('isolates thrown per-user grant errors and records the thrown error code', async () => {

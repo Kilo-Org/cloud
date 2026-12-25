@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
+import { join } from 'node:path';
 
 // Parallel runner for `pnpm run test:scripts`. Each entry is an independent
 // unit suite with no shared mutable state; running them concurrently cuts wall
@@ -18,7 +20,17 @@ const SUITES = [
     ],
   ],
   ['test:firewall-rules', ['pnpm', 'run', 'test:firewall-rules']],
-  ['test:dev-local', ['pnpm', 'run', 'test:dev-local']],
+  // `test:dev-local` as one entry serializes ~45 files behind the slowest
+  // file's process tree (36.9s). One entry per file runs the exact same files
+  // under this runner's concurrency; the root script is unchanged for direct
+  // invocation.
+  ...readdirSync('dev', { recursive: true })
+    .filter(name => name.endsWith('.test.ts'))
+    .sort()
+    .map(name => {
+      const file = join('dev', name);
+      return [`test:dev-local:${file}`, ['node_modules/.bin/tsx', '--test', file]];
+    }),
   ['test:oxlint-plugins', ['pnpm', 'run', 'test:oxlint-plugins']],
   ['test:mobile-artifacts', ['pnpm', 'run', 'test:mobile-artifacts']],
   ['test:mobile-sbom', ['pnpm', 'run', 'test:mobile-sbom']],

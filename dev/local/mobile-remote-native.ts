@@ -29,7 +29,17 @@ const GH_TIMEOUT_MS = 60 * 1000;
 // A failed lookup does not prove that no producer exists.
 // Retry reads before stopping without a duplicate dispatch.
 const PRODUCER_LOOKUP_ATTEMPTS = 3;
-const PRODUCER_LOOKUP_RETRY_MS = 1000;
+// Tests set these to 0: they drive the retry/poll loops against fake `gh`
+// fixtures, and real waits only slow the suite without changing the path
+// taken. Any other host keeps the defaults.
+function intervalMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+const PRODUCER_LOOKUP_RETRY_MS = intervalMs('KILO_NATIVE_LOOKUP_RETRY_MS', 1000);
+const DISPATCH_POLL_MS = intervalMs('KILO_NATIVE_DISPATCH_POLL_MS', 5000);
 // Artifact zips run to a few hundred MB.
 const DOWNLOAD_MAX_BUFFER = 2 * 1024 * 1024 * 1024;
 
@@ -1004,7 +1014,7 @@ function dispatchAndWatch(platform: 'ios' | 'android', ref: PushedRef): boolean 
   log(`dispatched ${WORKFLOW_FILE} for ${platform} on ${branch}; waiting for the run`);
   let runId: number | undefined;
   for (let attempt = 0; attempt < 12 && runId === undefined; attempt++) {
-    sleepSync(5000);
+    sleepSync(DISPATCH_POLL_MS);
     try {
       runId = pickDispatchedRun(listDispatchRuns(branch), before, head);
     } catch {

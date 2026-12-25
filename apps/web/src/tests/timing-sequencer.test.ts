@@ -90,6 +90,60 @@ describe('timing-sequencer', () => {
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(8);
   });
 
+  it('weights heavy DB lib suites and spreads them onto distinct shards', () => {
+    expect(sequencerModule.testWeight('/repo/apps/web/src/lib/stripe/disputes.test.ts')).toBe(8);
+    expect(
+      sequencerModule.testWeight(
+        '/repo/apps/web/src/lib/auto-routing-analytics/turn-row-source.test.ts'
+      )
+    ).toBe(8);
+    expect(
+      sequencerModule.testWeight('/repo/apps/web/src/lib/integrations/discord-service.db.test.ts')
+    ).toBe(4);
+    expect(
+      sequencerModule.testWeight('/repo/apps/web/src/lib/kilo-pass/checkout-session.test.ts')
+    ).toBe(4);
+    expect(
+      sequencerModule.testWeight(
+        '/repo/apps/web/src/lib/user/deletion-queue/deletion-enqueue.test.ts'
+      )
+    ).toBe(4);
+
+    const heavyFiles = [
+      'charge-succeeded-webhook.test.ts',
+      'disputes.test.ts',
+      'index.test.ts',
+      'paid-seat-coverage-webhook.test.ts',
+      'payment-event-hook.test.ts',
+      'seat-update-lock.test.ts',
+      'successful-charge-routing.test.ts',
+      'successful-charge-settlement.test.ts',
+    ].map(file => `/repo/apps/web/src/lib/stripe/${file}`);
+    const turnFiles = [
+      'turn-row-source.test.ts',
+      'turn-row-source.comparison.test.ts',
+      'turn-row-source.continuations.test.ts',
+      'turn-row-source.missing-stats.scale.test.ts',
+      'turn-row-source.chain.scale.test.ts',
+    ].map(file => `/repo/apps/web/src/lib/auto-routing-analytics/${file}`);
+    const fillers = Array.from(
+      { length: 36 },
+      (_, index) => `/repo/apps/web/src/lib/unit-${index}.test.ts`
+    );
+    const heavy = [...heavyFiles, ...turnFiles];
+    const tests = [...heavy, ...fillers].map(path => ({ path }));
+
+    const shardOf = new Map<string, number>();
+    for (let shardIndex = 1; shardIndex <= 36; shardIndex++) {
+      for (const test of sequencerModule.shardTests(tests, { shardIndex, shardCount: 36 })) {
+        expect(shardOf.has(test.path)).toBe(false);
+        shardOf.set(test.path, shardIndex);
+      }
+    }
+    expect(shardOf.size).toBe(tests.length);
+    expect(new Set(heavy.map(path => shardOf.get(path))).size).toBe(heavy.length);
+  });
+
   it('exposes shard through the sequencer class Jest instantiates', () => {
     const sequencer = new sequencerModule({ contexts: [], globalConfig: {} });
     const tests = sampleTests();

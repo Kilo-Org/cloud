@@ -2935,6 +2935,10 @@ test('the UTS suite partitions are in the required test fan-in', () => {
     'shard-6',
     'shard-7',
     'shard-8',
+    'shard-9',
+    'shard-10',
+    'shard-11',
+    'shard-12',
     'repo-script',
   ];
   for (const suite of suites) {
@@ -2949,7 +2953,7 @@ test('the UTS suite partitions are in the required test fan-in', () => {
   assert.equal(uts?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     uts?.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/8"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/12"/
   );
 });
 

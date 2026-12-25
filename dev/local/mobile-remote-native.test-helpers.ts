@@ -128,7 +128,13 @@ if (JSON.stringify(args) === JSON.stringify(['rev-parse', 'HEAD'])) {
         ],
         {
           cwd: fileURLToPath(new URL('../../', import.meta.url)),
-          env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}`, KILO_REMOTE_NATIVE: '' },
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH ?? ''}`,
+            KILO_REMOTE_NATIVE: '',
+            KILO_NATIVE_LOOKUP_RETRY_MS: '0',
+            KILO_NATIVE_DISPATCH_POLL_MS: '0',
+          },
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
         }
@@ -354,7 +360,13 @@ fs.writeFileSync(path.join(dest, 'Kilo.apk'), 'apk-bytes');
         ],
         {
           cwd: fileURLToPath(new URL('../../', import.meta.url)),
-          env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}`, KILO_REMOTE_NATIVE: '' },
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH ?? ''}`,
+            KILO_REMOTE_NATIVE: '',
+            KILO_NATIVE_LOOKUP_RETRY_MS: '0',
+            KILO_NATIVE_DISPATCH_POLL_MS: '0',
+          },
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
         }

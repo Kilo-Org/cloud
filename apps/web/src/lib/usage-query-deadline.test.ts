@@ -254,3 +254,73 @@ describe('timedUsageQuery under a deadline-bounded read scope', () => {
     });
   });
 });
+
+describe('timedUsageQuery with unbounded statement timeouts', () => {
+  test('maps a statement timeout outside any read scope to an internal error', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const statementTimeout = Object.assign(new Error('canceling statement'), { code: '57014' });
+
+    await expect(
+      timedUsageQuery({ ...params, db: fake }, async () => {
+        throw statementTimeout;
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+  });
+
+  test('maps a wrapped statement timeout inside a read scope without a deadline to an internal error', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const statementTimeout = Object.assign(new Error('canceling statement'), { code: '57014' });
+    const wrapped = new Error('query failed', { cause: statementTimeout });
+
+    await expect(
+      withUsageReadScope(
+        async () => {
+          await timedUsageQuery({ ...params, db: fake }, async () => {
+            throw wrapped;
+          });
+        },
+        { now: () => 1000 }
+      )
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+  });
+
+  test('maps a statement timeout to an internal error when ignoring a bounded scope deadline', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const statementTimeout = Object.assign(new Error('canceling statement'), { code: '57014' });
+
+    await expect(
+      withUsageReadScope(
+        async () => {
+          await timedUsageQuery(
+            { ...params, db: fake, ignoreReadScopeDeadline: true },
+            async () => {
+              throw statementTimeout;
+            }
+          );
+        },
+        { now: () => 1000, deadlineAt: 1800 }
+      )
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+  });
+});

@@ -53,6 +53,7 @@ import { organizationBotUsageUserId } from '@kilocode/web-shared/lib/ai-gateway/
 import {
   bouncer_usage_event_outbox,
   finish_reason,
+  http_user_agent,
   microdollar_usage,
   inference_region,
   microdollar_usage_metadata,
@@ -3365,9 +3366,8 @@ describe('logMicrodollarUsage', () => {
 
   // The same redelivery can also arrive while the first write is still open: the
   // client's attempt timeout fires long before the database gives up. One
-  // transaction then loses on the primary key (or is picked as a deadlock victim
-  // and retried into that collision), and the surviving caller must still learn
-  // the identity of the single billed row.
+  // transaction then no-ops on the primary key, and the surviving caller must
+  // still learn the identity of the single billed row.
   test('insertUsageRecord bills a concurrent redelivery once and reports the identity', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -3401,6 +3401,213 @@ describe('logMicrodollarUsage', () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  test('a duplicate single-record insert is a clean no-op that bills once', async () => {
+    const user = await insertTestUser({
+      id: 'test-single-record-duplicate-user',
+      microdollars_used: 0,
+      google_user_email: 'single-record-duplicate@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 700 };
+    const first = await insertUsageRecord(usage, metadata);
+    expect(first).toMatchObject({
+      usageId: usage.id,
+      wasRedelivery: false,
+      newMicrodollarsUsed: 700,
+    });
+
+    const duplicateAgent = `duplicate-agent-${crypto.randomUUID()}`;
+    const execute = jest.spyOn(db, 'execute');
+    const onCommit = jest.fn();
+    try {
+      const duplicate = await insertUsageRecord(
+        usage,
+        { ...metadata, http_user_agent: duplicateAgent },
+        null,
+        null,
+        { onCommit }
+      );
+      expect(duplicate).toEqual({
+        usageId: usage.id,
+        createdAt: usage.created_at,
+        newMicrodollarsUsed: null,
+        wasRedelivery: true,
+        isFirstUsage: false,
+      });
+      const executions = await Promise.allSettled(
+        execute.mock.results.map(result => result.value as Promise<unknown>)
+      );
+      expect(executions.map(execution => execution.status)).toEqual(['fulfilled']);
+    } finally {
+      execute.mockRestore();
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    expect((await findUserById(user.id))?.microdollars_used).toBe(700);
+    const [usageRows, metadataRows, v2Rows, duplicateAgents] = await Promise.all([
+      db.select().from(microdollar_usage).where(eq(microdollar_usage.id, usage.id)),
+      db
+        .select()
+        .from(microdollar_usage_metadata)
+        .where(eq(microdollar_usage_metadata.id, usage.id)),
+      db.select().from(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, usage.id)),
+      db
+        .select()
+        .from(http_user_agent)
+        .where(eq(http_user_agent.http_user_agent, duplicateAgent)),
+    ]);
+    expect(usageRows).toHaveLength(1);
+    expect(metadataRows).toHaveLength(1);
+    expect(v2Rows).toHaveLength(1);
+    expect(duplicateAgents).toHaveLength(0);
+  });
+
+  test('a duplicate organization usage with a Bouncer event records once', async () => {
+    const user = await insertTestUser({
+      id: 'test-org-duplicate-bouncer-user',
+      microdollars_used: 0,
+      google_user_email: 'org-duplicate-bouncer@example.com',
+    });
+    const organization = await createTestOrganization(
+      'Duplicate organization usage',
+      user.id,
+      10_000
+    );
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, organization_id: organization.id, cost: 400 };
+    const requestId = `req-org-duplicate-${crypto.randomUUID()}`;
+    const duplicateRequestId = `${requestId}-duplicate`;
+    const first = await insertUsageRecord(usage, metadata, {
+      request_id: requestId,
+      payload: {
+        requestId,
+        accountId: `user:${user.id}`,
+        costMicrodollars: usage.cost,
+      },
+    });
+    expect(first).toMatchObject({
+      usageId: usage.id,
+      wasRedelivery: false,
+      newMicrodollarsUsed: null,
+    });
+
+    const transaction = jest.spyOn(db, 'transaction');
+    const onCommit = jest.fn();
+    try {
+      const duplicate = await insertUsageRecord(
+        usage,
+        metadata,
+        {
+          request_id: duplicateRequestId,
+          payload: {
+            requestId: duplicateRequestId,
+            accountId: `user:${user.id}`,
+            costMicrodollars: usage.cost,
+          },
+        },
+        null,
+        { onCommit }
+      );
+      expect(duplicate).toEqual({
+        usageId: usage.id,
+        createdAt: usage.created_at,
+        newMicrodollarsUsed: null,
+        wasRedelivery: true,
+        isFirstUsage: false,
+      });
+      const transactions = await Promise.allSettled(
+        transaction.mock.results.map(result => result.value as Promise<unknown>)
+      );
+      expect(transactions.map(result => result.status)).toEqual(['fulfilled']);
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    expect((await findUserById(user.id))?.microdollars_used).toBe(0);
+    const [organizationRow] = await db
+      .select({ microdollarsUsed: organizations.microdollars_used })
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(organizationRow?.microdollarsUsed).toBe(400);
+    const memberRows = await db
+      .select()
+      .from(organization_user_usage)
+      .where(eq(organization_user_usage.organization_id, organization.id));
+    expect(memberRows).toHaveLength(1);
+    expect(memberRows[0]?.microdollar_usage).toBe(400);
+    const [usageRows, metadataRows, v2Rows, outboxFirst, outboxDuplicate] = await Promise.all([
+      db.select().from(microdollar_usage).where(eq(microdollar_usage.id, usage.id)),
+      db
+        .select()
+        .from(microdollar_usage_metadata)
+        .where(eq(microdollar_usage_metadata.id, usage.id)),
+      db.select().from(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, usage.id)),
+      db
+        .select()
+        .from(bouncer_usage_event_outbox)
+        .where(eq(bouncer_usage_event_outbox.request_id, requestId)),
+      db
+        .select()
+        .from(bouncer_usage_event_outbox)
+        .where(eq(bouncer_usage_event_outbox.request_id, duplicateRequestId)),
+    ]);
+    expect(usageRows).toHaveLength(1);
+    expect(metadataRows).toHaveLength(1);
+    expect(v2Rows).toHaveLength(1);
+    expect(outboxFirst).toHaveLength(1);
+    expect(outboxDuplicate).toHaveLength(0);
+  });
+
+  test('a duplicate usage id owned by another user reports and returns null', async () => {
+    const owner = await insertTestUser({
+      id: 'test-duplicate-owner-user',
+      google_user_email: 'duplicate-owner@example.com',
+    });
+    const other = await insertTestUser({
+      id: 'test-duplicate-other-user',
+      microdollars_used: 0,
+      google_user_email: 'duplicate-other@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: owner.id, cost: 300 };
+    expect(await insertUsageRecord(usage, metadata)).toMatchObject({ wasRedelivery: false });
+
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(captureException).mockClear();
+    try {
+      const outcome = await insertUsageRecord({ ...usage, kilo_user_id: other.id }, metadata);
+      expect(outcome).toBeNull();
+      expect(consoleError).toHaveBeenCalledWith('insertUsageRecord failed', {
+        usageId: usage.id,
+        error: expect.objectContaining({
+          code: '23505',
+          constraint: 'PK_a71b90d910e7882358c3defe8e2',
+        }),
+      });
+      expect(captureException).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            'insertUsageRecord failed (code=23505 constraint=PK_a71b90d910e7882358c3defe8e2)',
+        }),
+        expect.objectContaining({
+          tags: expect.objectContaining({
+            source: 'insertUsageRecord',
+            databaseErrorCode: '23505',
+          }),
+          extra: expect.objectContaining({ sourceRecordId: usage.id }),
+        })
+      );
+    } finally {
+      consoleError.mockRestore();
+    }
+    expect((await findUserById(other.id))?.microdollars_used).toBe(0);
+    const [row] = await db
+      .select({ kiloUserId: microdollar_usage.kilo_user_id })
+      .from(microdollar_usage)
+      .where(eq(microdollar_usage.id, usage.id));
+    expect(row?.kiloUserId).toBe(owner.id);
   });
 
   describe('OpenRouter usage without a BYOK status', () => {

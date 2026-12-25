@@ -133,6 +133,7 @@ const SetDefaultPolicyInputSchema = OrganizationIdInputSchema.extend({
 const SearchMembersInputSchema = OrganizationIdInputSchema.extend({
   query: z.string().trim().max(100).default(''),
   limit: z.number().int().min(1).max(ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT).optional(),
+  offset: z.number().int().min(0).nullish(),
 }).strict();
 
 const NamedPolicyTargetSchema = OrganizationIdInputSchema.extend({
@@ -324,6 +325,7 @@ export const organizationGroupsRouter = createTRPCRouter({
         organizationId: input.organizationId,
         query: input.query,
         limit: input.limit,
+        offset: input.offset,
       })
     ),
 

@@ -89,6 +89,14 @@ vi.mock('@/components/query-error', async () => {
   };
 });
 
+vi.mock('@/components/ui/button', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    Button: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) =>
+      create('Button', props, children),
+  };
+});
+
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
@@ -121,6 +129,10 @@ function pickerProps(
     memberIds: [],
     allVisibleSelected: false,
     busy: false,
+    hasMore: false,
+    isLoadingMore: false,
+    loadMoreFailed: false,
+    onLoadMore: () => undefined,
     onToggleAll: () => undefined,
     onToggleMember: () => undefined,
     ...overrides,
@@ -172,6 +184,10 @@ function PickerHarness({ members, initialSelected = [] }: PickerHarnessProps) {
     memberIds: selectedIds,
     allVisibleSelected,
     busy: false,
+    hasMore: false,
+    isLoadingMore: false,
+    loadMoreFailed: false,
+    onLoadMore: () => undefined,
     onToggleAll,
     onToggleMember,
   });
@@ -401,5 +417,61 @@ describe('GroupMemberPicker list', () => {
     expect(choiceRows.renders.get(selectAllLabel())).toBe(1);
     expect(choiceRows.selected.get('Member 1')).toBe(false);
     expect(choiceRows.onPress.get('Member 2')).toBe(untouchedPress);
+  });
+
+  it('offers the next page while the server reports more members', () => {
+    const onLoadMore = vi.fn<() => void>();
+    const renderer = mount(
+      createElement(
+        GroupMemberPicker,
+        pickerProps({
+          visibleMembers: [member(0)],
+          hasMore: true,
+          onLoadMore,
+        })
+      )
+    );
+
+    expect(filesTexts(renderer)).toContain(i18n.t('common.loadMore'));
+    const [button] = renderer.root.findAll(node => String(node.type) === 'Button');
+    if (button === undefined) {
+      throw new Error('the load-more button did not mount');
+    }
+    press(button);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the loaded members and offers retry when the next page fails', () => {
+    const onLoadMore = vi.fn<() => void>();
+    const renderer = mount(
+      createElement(
+        GroupMemberPicker,
+        pickerProps({
+          visibleMembers: [member(0)],
+          hasMore: true,
+          loadMoreFailed: true,
+          onLoadMore,
+        })
+      )
+    );
+
+    expect(filesTexts(renderer)).toContain(i18n.t('common.couldNotLoadMore'));
+    expect(filesTexts(renderer)).toContain(i18n.t('common.retry'));
+    expect(choiceRowOf(renderer, 'Member 0')).toBeDefined();
+    const [button] = renderer.root.findAll(node => String(node.type) === 'Button');
+    if (button === undefined) {
+      throw new Error('the retry button did not mount');
+    }
+    press(button);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
+  it('hides the next-page footer once every page has loaded', () => {
+    const renderer = mount(
+      createElement(GroupMemberPicker, pickerProps({ visibleMembers: [member(0)], hasMore: false }))
+    );
+
+    expect(filesTexts(renderer)).not.toContain(i18n.t('common.loadMore'));
+    expect(renderer.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
   });
 });

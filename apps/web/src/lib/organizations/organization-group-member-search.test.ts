@@ -63,6 +63,44 @@ describe('searchOrganizationGroupMembers', () => {
     expect(ownerMatch.members.map(member => member.id)).toEqual([owner.id]);
   });
 
+  it('matches accented names from either spelling', async () => {
+    const { organization } = await organizationWithOwner();
+    // Neither email contains either searched name, so these matches can only
+    // come from folding the name column rather than from an unaccented email.
+    const anais = await memberOf(organization, {
+      google_user_name: 'Anaís Núñez',
+      google_user_email: 'member-1@example.com',
+    });
+    const oscar = await memberOf(organization, {
+      google_user_name: 'Oscar Plaza',
+      google_user_email: 'member-2@example.com',
+    });
+
+    const byUnaccentedSurname = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'nunez',
+    });
+    expect(byUnaccentedSurname.members.map(member => member.id)).toEqual([anais.id]);
+
+    const byUnaccentedGivenName = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'anais',
+    });
+    expect(byUnaccentedGivenName.members.map(member => member.id)).toEqual([anais.id]);
+
+    const byAccentedQuery = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'ÓSCAR',
+    });
+    expect(byAccentedQuery.members.map(member => member.id)).toEqual([oscar.id]);
+
+    const byAccentedSurname = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'núñez',
+    });
+    expect(byAccentedSurname.members.map(member => member.id)).toEqual([anais.id]);
+  });
+
   it('treats LIKE wildcards in the query as literal characters', async () => {
     const { organization } = await organizationWithOwner();
     const percent = await memberOf(organization, {
@@ -135,6 +173,50 @@ describe('searchOrganizationGroupMembers', () => {
     expect(tooLarge.hasMore).toBe(true);
   });
 
+  it('pages through ordered matches with an offset', async () => {
+    const { organization } = await organizationWithOwner();
+    for (let index = 0; index < 5; index += 1) {
+      await memberOf(organization, {
+        google_user_name: `Zed ${String(index).padStart(2, '0')}`,
+        google_user_email: `zed-page-${index}@example.com`,
+      });
+    }
+
+    const first = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'zed',
+      limit: 2,
+    });
+    expect(first.members.map(member => member.name)).toEqual(['Zed 00', 'Zed 01']);
+    expect(first.hasMore).toBe(true);
+
+    const second = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'zed',
+      limit: 2,
+      offset: 2,
+    });
+    expect(second.members.map(member => member.name)).toEqual(['Zed 02', 'Zed 03']);
+    expect(second.hasMore).toBe(true);
+
+    const third = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'zed',
+      limit: 2,
+      offset: 4,
+    });
+    expect(third.members.map(member => member.name)).toEqual(['Zed 04']);
+    expect(third.hasMore).toBe(false);
+
+    const pastTheEnd = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'zed',
+      limit: 2,
+      offset: 10,
+    });
+    expect(pastTheEnd).toEqual({ members: [], hasMore: false });
+  });
+
   it('allows owners and admins but refuses ordinary members through the router', async () => {
     const { organization, owner } = await organizationWithOwner();
     const member = await memberOf(organization, {
@@ -152,6 +234,13 @@ describe('searchOrganizationGroupMembers', () => {
       members: [{ id: member.id, name: 'Morgan Member', email: 'morgan.member@example.com' }],
       hasMore: false,
     });
+    await expect(
+      ownerCaller.organizations.groups.searchMembers({
+        organizationId: organization.id,
+        query: 'morgan',
+        offset: 1,
+      })
+    ).resolves.toEqual({ members: [], hasMore: false });
 
     const memberCaller = await createCallerForUser(member.id);
     await expect(

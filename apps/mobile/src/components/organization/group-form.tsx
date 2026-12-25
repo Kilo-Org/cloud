@@ -361,7 +361,10 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     leaveToList();
   };
 
-  const visibleMembers = useMemo(() => memberSearch.data?.members ?? [], [memberSearch.data]);
+  const visibleMembers = useMemo(
+    () => (memberSearch.data?.pages ?? []).flatMap(page => page.members),
+    [memberSearch.data]
+  );
   const visibleMemberIds = useMemo(() => visibleMembers.map(member => member.id), [visibleMembers]);
   const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
   const allVisibleSelected = useMemo(
@@ -398,6 +401,13 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     },
     [editValues]
   );
+  const { fetchNextPage, isFetchingNextPage } = memberSearch;
+  const onLoadMore = useCallback(() => {
+    if (isFetchingNextPage) {
+      return;
+    }
+    void fetchNextPage();
+  }, [fetchNextPage, isFetchingNextPage]);
   const save = () => {
     const name = nameRef.current.trim();
     const description = descriptionRef.current.trim();
@@ -527,6 +537,10 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
                 memberIds={memberIds}
                 allVisibleSelected={allVisibleSelected}
                 busy={busy}
+                hasMore={memberSearch.hasNextPage}
+                isLoadingMore={memberSearch.isFetchingNextPage}
+                loadMoreFailed={memberSearch.isFetchNextPageError}
+                onLoadMore={onLoadMore}
                 onToggleAll={onToggleAll}
                 onToggleMember={onToggleMember}
               />

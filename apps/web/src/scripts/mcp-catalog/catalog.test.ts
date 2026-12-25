@@ -157,6 +157,11 @@ describe('mcp-catalog catalog', () => {
       // Webhook request details carry raw captured headers/body, so they stay web-internal.
       expect(isDenylistedPath('webhookTriggers.listRequestSummaries')).toBe(true);
       expect(isDenylistedPath('webhookTriggers.getRequestDetails')).toBe(true);
+      // The mobile group member picker's typeahead stays out of MCP; groups and
+      // full rosters are already exposed through the group list/get and
+      // withMembers reads.
+      expect(isDenylistedPath('organizations.groups.searchMembers')).toBe(true);
+      expect(isDenylistedPath('organizations.groups.list')).toBe(false);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);

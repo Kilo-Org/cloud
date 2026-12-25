@@ -1,6 +1,6 @@
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { type ViewStyle } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -9,6 +9,7 @@ import {
 } from '@/components/organization/org-group-form-model';
 import { selectOrgListErrorView } from '@/components/organization/org-list-error-view';
 import { QueryError } from '@/components/query-error';
+import { Button } from '@/components/ui/button';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import {
   RowGroup,
@@ -49,6 +50,11 @@ type GroupMemberPickerProps = Readonly<{
   memberIds: readonly string[];
   allVisibleSelected: boolean;
   busy: boolean;
+  /** Whether the server has another page after the loaded members. */
+  hasMore: boolean;
+  isLoadingMore: boolean;
+  loadMoreFailed: boolean;
+  onLoadMore: () => void;
   onToggleAll: (selected: boolean) => void;
   onToggleMember: (memberId: string, selected: boolean) => void;
 }>;
@@ -129,6 +135,10 @@ export function GroupMemberPicker({
   memberIds,
   allVisibleSelected,
   busy,
+  hasMore,
+  isLoadingMore,
+  loadMoreFailed,
+  onLoadMore,
   onToggleAll,
   onToggleMember,
 }: GroupMemberPickerProps) {
@@ -136,11 +146,15 @@ export function GroupMemberPicker({
   const listRef = useRef<FlashListRef<OrgGroupMemberOption>>(null);
   const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
 
-  // A narrowed search draws a shorter list under the current offset, so a deep
-  // scroll would leave the matching members above the 320pt viewport.
+  // A narrowed search draws a new first row under the current offset, so a deep
+  // scroll would leave the matching members above the 320pt viewport. Appending
+  // another page keeps the first member, so Load more preserves the scroll.
+  const firstMemberId = visibleMembers[0]?.id;
   useEffect(() => {
-    listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [visibleMembers]);
+    if (firstMemberId !== undefined) {
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }
+  }, [firstMemberId]);
 
   const listStyle = useMemo(
     () => memberListStyle(visibleMembers.length + 1),
@@ -196,24 +210,44 @@ export function GroupMemberPicker({
     return <Text variant="muted">{t('organization.groups.membersEmpty')}</Text>;
   }
   return (
-    <FlashList<OrgGroupMemberOption>
-      ref={listRef}
-      nestedScrollEnabled
-      keyboardShouldPersistTaps="handled"
-      style={listStyle}
-      data={visibleMembers}
-      keyExtractor={keyExtractor}
-      maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
-      ListHeaderComponent={
-        <SelectAllVisibleRow
-          label={t('organization.groups.selectAllVisible')}
-          selected={allVisibleSelected}
-          disabled={busy}
-          position={rowGroupPosition({ first: true, last: visibleMembers.length === 0 })}
-          onToggleAll={onToggleAll}
-        />
-      }
-      renderItem={renderItem}
-    />
+    <>
+      <FlashList<OrgGroupMemberOption>
+        ref={listRef}
+        nestedScrollEnabled
+        keyboardShouldPersistTaps="handled"
+        style={listStyle}
+        data={visibleMembers}
+        keyExtractor={keyExtractor}
+        maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
+        ListHeaderComponent={
+          <SelectAllVisibleRow
+            label={t('organization.groups.selectAllVisible')}
+            selected={allVisibleSelected}
+            disabled={busy}
+            position={rowGroupPosition({ first: true, last: visibleMembers.length === 0 })}
+            onToggleAll={onToggleAll}
+          />
+        }
+        renderItem={renderItem}
+      />
+      {hasMore || loadMoreFailed ? (
+        <View className="items-center gap-2 py-2">
+          {loadMoreFailed ? (
+            <Text variant="caption" className="text-center">
+              {t('common.couldNotLoadMore')}
+            </Text>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={onLoadMore}
+            loading={isLoadingMore}
+            accessibilityLabel={t(loadMoreFailed ? 'common.retry' : 'common.loadMore')}
+          >
+            <Text>{t(loadMoreFailed ? 'common.retry' : 'common.loadMore')}</Text>
+          </Button>
+        </View>
+      ) : null}
+    </>
   );
 }

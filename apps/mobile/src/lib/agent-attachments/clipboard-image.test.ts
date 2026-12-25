@@ -117,6 +117,60 @@ describe('parseClipboardImageData', () => {
   it('returns null for a text/plain data URI', () => {
     expect(parseClipboardImageData('data:text/plain;base64,AAA')).toBeNull();
   });
+
+  it("returns 'too-large' without slicing the base64 data when the decoded size exceeds maxBytes", () => {
+    const payload = 'iVBORw0KGgo=';
+    const data = `data:image/png;base64,${payload}`;
+    const sliceSpy = vi.spyOn(String.prototype, 'slice');
+    try {
+      expect(parseClipboardImageData(data, 7)).toBe('too-large');
+      expect(sliceSpy.mock.results.some(result => result.value === payload)).toBe(false);
+    } finally {
+      sliceSpy.mockRestore();
+    }
+  });
+
+  it('accepts data whose decoded size equals maxBytes and rejects one byte over', () => {
+    // 'iVBORw0KGgo=' decodes to 8 bytes.
+    const data = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(parseClipboardImageData(data, 8)).toEqual({
+      base64: 'iVBORw0KGgo=',
+      mimeType: 'image/png',
+      extension: 'png',
+    });
+    expect(parseClipboardImageData(data, 7)).toBe('too-large');
+  });
+
+  it('excludes surrounding whitespace from size checks and returns the trimmed data', () => {
+    const data = 'data:image/png;base64, \n\tiVBORw0KGgo=\t \n';
+    expect(parseClipboardImageData(data, 8)).toEqual({
+      base64: 'iVBORw0KGgo=',
+      mimeType: 'image/png',
+      extension: 'png',
+    });
+    expect(parseClipboardImageData(data, 7)).toBe('too-large');
+  });
+
+  it('returns null for empty or whitespace-only data when maxBytes is set', () => {
+    expect(parseClipboardImageData('data:image/png;base64,', 10)).toBeNull();
+    expect(parseClipboardImageData('data:image/png;base64,   \n\t ', 10)).toBeNull();
+  });
+
+  it('applies maxBytes of 0 and skips the bound when maxBytes is omitted', () => {
+    const data = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(parseClipboardImageData(data, 0)).toBe('too-large');
+    expect(parseClipboardImageData(data)).toEqual({
+      base64: 'iVBORw0KGgo=',
+      mimeType: 'image/png',
+      extension: 'png',
+    });
+  });
+
+  it('returns null for unsupported types and missing commas even when maxBytes is set', () => {
+    expect(parseClipboardImageData('data:image/gif;base64,AAA', 10)).toBeNull();
+    expect(parseClipboardImageData('data:image/png;base64', 10)).toBeNull();
+    expect(parseClipboardImageData('iVBORw0KGgo=', 10)).toBeNull();
+  });
 });
 
 describe('decodedBase64ByteLength', () => {
@@ -137,6 +191,13 @@ describe('decodedBase64ByteLength', () => {
 
   it('returns 0 for an empty payload', () => {
     expect(decodedBase64ByteLength('')).toBe(0);
+  });
+
+  it('measures bounded spans and handles padding at the end bound', () => {
+    expect(decodedBase64ByteLength('xxTWFu  ', 2, 6)).toBe(3);
+    expect(decodedBase64ByteLength('xxTWE=  ', 2, 6)).toBe(2);
+    expect(decodedBase64ByteLength('xxTQ==  ', 2, 6)).toBe(1);
+    expect(decodedBase64ByteLength('xxTWFu')).toBe(4);
   });
 });
 

@@ -84,12 +84,44 @@ describe('FilePreviewSheet', () => {
         () => 'font-mono text-xs leading-[1rem] text-foreground'
       )
     );
-    const rendered = texts
-      .map(node =>
-        node.children.filter((child): child is string => typeof child === 'string').join('')
-      )
-      .join('');
-    expect(rendered).toBe(text);
+    const renderedChunks = texts.map(node =>
+      node.children.filter((child): child is string => typeof child === 'string').join('')
+    );
+    expect(renderedChunks.join('')).toBe(text);
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
+  it('drops the boundary newline between rendered chunks so no blank line is added', () => {
+    const lineCount = 205;
+    const text = Array.from({ length: lineCount }, (_, i) => `line ${i}\n`).join('');
+    const mounted = renderSheet(textPreview({ text }));
+
+    const texts = mounted.root.findAllByType('Text').filter(node => node.props.selectable === true);
+    const renderedChunks = texts.map(node =>
+      node.children.filter((child): child is string => typeof child === 'string').join('')
+    );
+    expect(renderedChunks.length).toBeGreaterThan(1);
+    expect(renderedChunks.every(chunk => !chunk.endsWith('\n'))).toBe(true);
+    expect(renderedChunks.join('\n')).toBe(text.replace(/\n$/, ''));
+
+    act(() => {
+      mounted.unmount();
+    });
+  });
+
+  it('renders a lone boundary newline chunk as empty text', () => {
+    const text = `${'z'.repeat(PREVIEW_CHUNK_MAX_CHARS)}\n`;
+    const mounted = renderSheet(textPreview({ text }));
+
+    const texts = mounted.root.findAllByType('Text').filter(node => node.props.selectable === true);
+    const renderedChunks = texts.map(node =>
+      node.children.filter((child): child is string => typeof child === 'string').join('')
+    );
+    expect(renderedChunks).toEqual([text.slice(0, -1), '']);
+    expect(renderedChunks.join('')).toBe(text.slice(0, -1));
 
     act(() => {
       mounted.unmount();
@@ -107,6 +139,7 @@ describe('FilePreviewSheet', () => {
     const data = flashList.props.data as string[];
     expect(data).toHaveLength(2);
     expect(data.every(chunk => chunk.length <= PREVIEW_CHUNK_MAX_CHARS)).toBe(true);
+    expect(flashList.props.contentContainerStyle).toEqual({ paddingBottom: 16 });
 
     act(() => {
       mounted.unmount();

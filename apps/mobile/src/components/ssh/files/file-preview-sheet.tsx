@@ -15,6 +15,16 @@ import { PREVIEW_TOO_LARGE, transferErrorMessage } from '@/lib/ssh/files/error-c
 import { chunkPreviewText } from '@/lib/ssh/files/preview-chunks';
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
+const listContentStyle = { paddingBottom: 16 } satisfies ViewStyle;
+
+/**
+ * Chunks keep their trailing newline so they concatenate back to the file text,
+ * but each chunk is its own text block: the boundary newline would lay out an
+ * extra blank line before the next cell, so drop it at render time.
+ */
+function renderChunkText(chunk: string): string {
+  return chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk;
+}
 
 export type FilePreview = Readonly<{
   name: string;
@@ -92,11 +102,12 @@ export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePre
         {!preview.loading && preview.code === null ? (
           <FlashList
             style={listStyle}
+            contentContainerStyle={listContentStyle}
             data={chunks}
             keyExtractor={(_, index) => String(index)}
             renderItem={({ item }) => (
               <Text selectable className="font-mono text-xs leading-[1rem] text-foreground">
-                {item}
+                {renderChunkText(item)}
               </Text>
             )}
           />

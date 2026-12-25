@@ -14,6 +14,34 @@ export const FORWARDED_UPSTREAM_HEADERS = [
   ...RETRY_HEADERS,
 ] as const;
 
+/**
+ * Headers that prevent intermediaries from compressing or caching streamed upstream responses.
+ * `Content-Encoding: identity` is needed because Vercel modifies encoding/compression, and
+ * `no-transform` keeps a proxy in front of the gateway from buffering a stream.
+ */
+export const UPSTREAM_STREAMING_PROTECTION_HEADERS = {
+  'Content-Encoding': 'identity',
+  'Cache-Control': 'no-cache, no-transform',
+} as const;
+
+/**
+ * Builds the response headers forwarded from an upstream response: allowlisted headers only,
+ * plus the streaming-protection headers. Never mutates the source response headers.
+ */
+export function buildUpstreamOutputHeaders(response: Response): Headers {
+  const outputHeaders = new Headers();
+
+  for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
+    const value = response.headers.get(headerKey);
+    if (value) outputHeaders.set(headerKey, value);
+  }
+  for (const [headerKey, value] of Object.entries(UPSTREAM_STREAMING_PROTECTION_HEADERS)) {
+    outputHeaders.set(headerKey, value);
+  }
+
+  return outputHeaders;
+}
+
 export const SecureProxyUpstreamUrlSchema = z.url({ protocol: /^https$/ });
 
 /** `url` is the full upstream URL and `headers` are all upstream request headers. */

@@ -14,8 +14,7 @@ import { getTokenSignerStub } from '../../src/dos/stubs';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
 import { serveMint } from '../../src/tokens/mint';
-import type { PolicyIndex } from '../../src/policy/load';
-import type { Policy } from '../../src/policy/schema';
+import { loadPolicyDocuments } from '../../src/policy/load';
 import type { KeyRing } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenSignerObject } from './reset';
@@ -30,28 +29,22 @@ beforeEach(async () => {
   await resetTokenSignerObject(signer());
   const probeAudiences = Array.from({ length: 8 }, (_, index) => `aud-${index + 1}`);
   const probeScopes = probeAudiences.map(aud => `${aud}:read`);
-  TokenSignerDO.scopeRegistryOverride = Object.fromEntries(
+  const scopeRegistry = Object.fromEntries(
     probeAudiences.map(aud => [aud, { scopes: [`${aud}:read`] }])
   );
-  const probePolicy: Policy = {
-    workload: 'probe',
-    environments: ['development', 'production'],
-    identity: { kind: 'worker-binding' },
-    secrets: [],
-    audiences: probeAudiences,
-    scopes: probeScopes,
-    localOnlySecrets: [],
-    sharedFolder: undefined,
-    dynamic: [],
-    environmentGrants: {},
-  };
-  const overrideIndex: PolicyIndex = {
-    get: (_env: string, workload: string) => (workload === 'probe' ? probePolicy : null),
-    forIdentity: () => [],
-    snapshot: () => [],
-    all: () => [probePolicy],
-  } as unknown as PolicyIndex;
-  TokenSignerDO.policyIndexOverride = overrideIndex;
+  TokenSignerDO.scopeRegistryOverride = scopeRegistry;
+  TokenSignerDO.policyIndexOverride = loadPolicyDocuments(
+    {
+      'probe.yaml': {
+        workload: 'probe',
+        environments: ['development', 'production'],
+        identity: { kind: 'worker-binding' },
+        secrets: [],
+        scopes: probeScopes,
+      },
+    },
+    { scopeRegistry }
+  );
   TokenSignerDO.maxUnrelayedRows = 250_000;
 });
 

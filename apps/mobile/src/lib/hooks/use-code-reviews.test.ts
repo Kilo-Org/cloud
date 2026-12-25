@@ -23,6 +23,7 @@ import {
   useRetriggerReview,
   useReviewDetail,
 } from './use-code-reviews';
+import { reconcileReviewListFirstPage } from './use-review-list-first-page-refresh';
 
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
@@ -47,6 +48,7 @@ const invalidateQueriesMock = vi.fn();
 const cancelQueriesMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
+const refetchQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
 
 let lastCapturedOptions: MutationOptions | null = null;
@@ -67,6 +69,7 @@ vi.mock('@tanstack/react-query', () => ({
     getQueryData: getQueryDataMock,
     setQueryData: setQueryDataMock,
     invalidateQueries: invalidateQueriesMock,
+    refetchQueries: refetchQueriesMock,
   }),
 }));
 
@@ -190,6 +193,7 @@ beforeEach(() => {
   cancelQueriesMock.mockReset();
   getQueryDataMock.mockReset();
   setQueryDataMock.mockReset();
+  refetchQueriesMock.mockReset();
   toastErrorMock.mockReset();
 });
 
@@ -930,5 +934,105 @@ describe('selectReviewFirstPageAction', () => {
         asReviewPage({ success: false, reviews: [], error: 'boom' })
       )
     ).toBe('merge');
+  });
+});
+
+describe('reconcileReviewListFirstPage', () => {
+  const LIST_KEY = ['codeReviews', 'listForUser'];
+
+  function queryClientStub(): Parameters<typeof reconcileReviewListFirstPage>[0] {
+    return {
+      getQueryData: getQueryDataMock,
+      setQueryData: setQueryDataMock,
+      refetchQueries: refetchQueriesMock,
+    } as unknown as Parameters<typeof reconcileReviewListFirstPage>[0];
+  }
+
+  it('fetches only offset 0 and merges page one when the boundary is unchanged', async () => {
+    const first = makePageWithIds(['a', 'b'], true);
+    const second = makePageWithIds(['c']);
+    const existing = asListCache([first, second], [0, 2]);
+    const fresh = asReviewPage(makePageWithIds(['a', 'b'], true));
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce(fresh);
+    const captured: { updated: ReviewListCacheParam } = { updated: undefined };
+    setQueryDataMock.mockImplementation(
+      (_key: unknown, updater: (cache: ReviewListCacheParam) => ReviewListCacheParam) => {
+        captured.updated = updater(existing);
+      }
+    );
+
+    await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+
+    expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
+    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: REVIEW_PAGE_SIZE, offset: 0 });
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(captured.updated?.pages).toEqual([fresh, second]);
+    expect(captured.updated?.pageParams).toEqual([0, 2]);
+  });
+
+  it('refetches the exact active list query when the page-one boundary shifted', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce(makePageWithIds(['new', 'a'], true));
+
+    await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+
+    expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('refetches the exact active list query with zero or one retained page', async () => {
+    const cases = [
+      undefined,
+      asListCache([makePageWithIds(['a'])], [0]),
+      asListCache([makePageWithIds(['a', 'b']), makePageWithIds(['c'])], [50, 100]),
+    ];
+    for (const existing of cases) {
+      refetchQueriesMock.mockReset();
+      getQueryDataMock.mockReturnValue(existing);
+
+      // eslint-disable-next-line no-await-in-loop -- each cache shape is checked in sequence
+      await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+
+      expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+      expect(listForUserQueryMock).not.toHaveBeenCalled();
+      expect(setQueryDataMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('resolves cleanly and preserves the cache when the page-one fetch fails', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockRejectedValueOnce(new Error('network down'));
+
+    await expect(
+      reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal')
+    ).resolves.toBeUndefined();
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+  });
+
+  it('resolves cleanly and preserves the cache when the fresh page reports failure', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce({ success: false, reviews: [], error: 'boom' });
+
+    await expect(
+      reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal')
+    ).resolves.toBeUndefined();
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
   });
 });

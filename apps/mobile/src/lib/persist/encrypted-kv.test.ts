@@ -1860,6 +1860,24 @@ describe('kv behavior', () => {
     }
   });
 
+  it('listEntryValues breaks updated_at ties by key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'b', 'second');
+      await setItem('s', 'a', 'first');
+
+      const entries = await listEntryValues('s');
+
+      expect(entries).toEqual([
+        { k: 'a', v: 'first', updatedAt: 1000 },
+        { k: 'b', v: 'second', updatedAt: 1000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('listValues reads only the requested scope oldest-first with one statement', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {

@@ -2640,9 +2640,11 @@ token lists every account token, not only those it created, so its successor ver
 its predecessor's tokens; if a delete is refused anyway (a 403 fails that deletion alone, which STS
 retries up to hourly), delete each by hand (STS's next retry then finds it gone), then delete the
 old minting token. On a leak of the minting token, note the names of its permission groups and
-zones, then delete it at once instead and clear its `sts-<env>-` children by hand the same way. If
-it is already gone, take the groups and zones from the policy files and `src/constants.ts`; on a leak of a minted token, delete it in the
-dashboard; it expires within the hour anyway.
+zones, then delete it at once instead and clear its `sts-<env>-` children by hand the same way. If it is
+already gone, start from the list in step 2 and add the write groups that the `ci-deploy-*` policies
+grant (names and ids: `src/policy/cloudflare-catalog.json`), without the read groups of the
+`ci-infra-*` policies. On a leak of a minted token, delete it in the dashboard; it expires within the
+hour anyway.
 
 **Cost.** Per deploy (one token for both of bouncer's deploy steps, revoked by the job): 2 STS
 requests, 2 `DeployTokenDO` calls, 2 Cloudflare API calls (create and delete; a token the job does

@@ -1844,6 +1844,8 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
 };
 const CLOUDFLARE_CUSTOM_DOMAIN_ZONE = 'kiloapps.io';
 const CLOUDFLARE_STS_ZONE = 'kilo-sts.dev';
+/** Only a pinned read-only infrastructure plan can name this zone. No deploy uses it. */
+const CLOUDFLARE_PLAN_ONLY_ZONE = 'pinchbench.com';
 
 /**
  * The reserved script-tag pins indexed both by tag and by script name, so non-owners are rejected
@@ -2199,7 +2201,13 @@ function cloudflareDeployProblems(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no ${CLOUDFLARE_STS_ZONE} zone; cannot enforce its reservation`
     );
   }
+  const planOnlyZoneId = pins.namedZones[CLOUDFLARE_PLAN_ONLY_ZONE];
   for (const zone of entry.zones) {
+    if (zone === planOnlyZoneId && !infraPlan) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${zone} (${CLOUDFLARE_PLAN_ONLY_ZONE}) is reserved for infrastructure plans`
+      );
+    }
     if (
       stsZoneId !== undefined &&
       zone === stsZoneId &&

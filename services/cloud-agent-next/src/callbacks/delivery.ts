@@ -193,7 +193,16 @@ async function deliverSecurityCallback(
       })
       .info('Security callback binding response received');
     return { ok: status === 202 || status === 409, status };
-  } catch {
+  } catch (err) {
+    logger
+      .withFields({
+        cloudAgentSessionId: payload.cloudAgentSessionId,
+        kiloSessionId: payload.kiloSessionId,
+        messageId: payload.messageId,
+        callbackKind: attempt.data.kind,
+        errorName: err instanceof Error ? err.name : 'unknown',
+      })
+      .error('Security callback binding failed');
     return { ok: false, error: 'Security callback binding failed' };
   }
 }

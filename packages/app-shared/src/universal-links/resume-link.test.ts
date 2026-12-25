@@ -43,6 +43,16 @@ describe('sessionResumeUrl', () => {
       `?${SESSION_RESUME_ANCHOR_PARAM}=`
     );
   });
+
+  it('round-trips through resolveIncomingResume with the canonical origin', () => {
+    const url = sessionResumeUrl({ sessionId: 'ses_1', anchorMessageId: ANCHOR_ID });
+    expect(url.startsWith(universalLinks.KILO_WEB_ORIGIN)).toBe(true);
+    expect(url).toBe(`${universalLinks.KILO_WEB_ORIGIN}/cloud/sessions/ses_1?at=msg_42`);
+    expect(resolveIncomingResume(url)).toEqual({
+      href: '/(app)/agent-chat/ses_1',
+      anchorMessageId: ANCHOR_ID,
+    });
+  });
 });
 
 describe('resolveIncomingResume', () => {
@@ -98,6 +108,8 @@ describe('anchorPosition', () => {
 
 describe('universal-links entry point', () => {
   it('names the resume-link interface from index.ts', () => {
+    expect(universalLinks.KILO_WEB_HOST).toBe('app.kilo.ai');
+    expect(universalLinks.KILO_WEB_ORIGIN).toBe('https://app.kilo.ai');
     expect(universalLinks.SESSION_RESUME_ANCHOR_PARAM).toBe('at');
     expect(universalLinks.sessionResumeUrl).toBe(sessionResumeUrl);
     expect(universalLinks.resolveIncomingResume).toBe(resolveIncomingResume);

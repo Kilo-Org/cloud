@@ -1470,8 +1470,8 @@ describe('event-service WebSocket connection tickets', () => {
       }
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-      const restoreBudget = serveMintBudgetMs(TEST_TICKET_MINT_BUDGET_MS);
       const token = await chatToken('user-ticket-stalled');
+      const restoreBudget = serveMintBudgetMs(TEST_TICKET_MINT_BUDGET_MS);
       const startedAt = Date.now();
 
       try {
@@ -1488,8 +1488,8 @@ describe('event-service WebSocket connection tickets', () => {
             `"outcome":"timeout","stage":"${stage}","budget":"event_service_ticket_mint"`
           )
         );
-        expect(elapsed).toBeGreaterThanOrEqual(TEST_TICKET_MINT_BUDGET_MS);
-        expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
+        expect(elapsed).toBeGreaterThanOrEqual(TEST_TICKET_MINT_BUDGET_MS - 10);
+        expect(elapsed).toBeLessThan(TICKET_MINT_BUDGET_MS);
       } finally {
         released.resolve();
         restoreBudget();

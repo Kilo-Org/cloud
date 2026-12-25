@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SecurityConfigForm } from './SecurityConfigForm';
 import {
   buildSecurityConfigFormState,
+  buildSecurityConfigSaveMutationInput,
   buildSecurityConfigSavePayload,
   type SecurityConfigFormState,
 } from './security-config-types';
@@ -67,6 +68,59 @@ describe('SecurityConfigForm config round-trip', () => {
     const formState = buildSecurityConfigFormState(undefined);
 
     expect(formState.autoRemediationRequireApproval).toBe(true);
+  });
+});
+
+describe('buildSecurityConfigSaveMutationInput', () => {
+  it('maps SLA days and preserves every config field for the mutation payload', () => {
+    const payload = buildSecurityConfigSavePayload({
+      ...baseFormState,
+      slaConfig: { critical: 1, high: 2, medium: 3, low: 4 },
+      autoRemediationRequireApproval: false,
+      slaNotificationWarningDays: 7,
+    });
+
+    const input = buildSecurityConfigSaveMutationInput(payload, 42);
+
+    expect(input).toEqual({
+      expectedRevision: 42,
+      slaCriticalDays: 1,
+      slaHighDays: 2,
+      slaMediumDays: 3,
+      slaLowDays: 4,
+      slaEnabled: true,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      triageModelSlug: 'triage-model',
+      analysisModelSlug: 'analysis-model',
+      modelSlug: 'analysis-model',
+      analysisMode: 'auto',
+      autoDismissEnabled: false,
+      autoDismissConfidenceThreshold: 'high',
+      autoAnalysisEnabled: false,
+      autoAnalysisMinSeverity: 'high',
+      autoAnalysisIncludeExisting: false,
+      autoRemediationEnabled: true,
+      autoRemediationMinSeverity: 'high',
+      autoRemediationIncludeExisting: false,
+      autoRemediationRequireApproval: false,
+      remediationModelSlug: 'remediation-model',
+      slaNotificationsEnabled: false,
+      slaNotificationMinSeverity: 'high',
+      slaNotificationWarningDays: 7,
+      newFindingNotificationsEnabled: false,
+      newFindingNotificationMinSeverity: 'high',
+    });
+    expect(input).not.toHaveProperty('critical');
+    expect(input).not.toHaveProperty('high');
+    expect(input).not.toHaveProperty('medium');
+    expect(input).not.toHaveProperty('low');
+  });
+
+  it('preserves a null expectedRevision for first saves', () => {
+    const payload = buildSecurityConfigSavePayload(baseFormState);
+
+    expect(buildSecurityConfigSaveMutationInput(payload, null).expectedRevision).toBeNull();
   });
 });
 

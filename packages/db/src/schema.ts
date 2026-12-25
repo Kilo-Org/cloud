@@ -1,5 +1,10 @@
 import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 import {
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+} from '@kilocode/app-shared/organizations';
+import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
   type UserDataExportStatus,
@@ -4426,16 +4431,18 @@ export const organization_local_session_sync_policy = pgView(
     organization_id: uuid().notNull(),
     policy: text(),
   }
-).as(sql`
+).as(
+  sql.raw(`
   SELECT id AS organization_id,
          CASE
            WHEN jsonb_typeof(settings) <> 'object' THEN NULL
-           WHEN NOT (settings ? 'localSessionSync') THEN 'allow'
-           WHEN settings->>'localSessionSync' IN ('allow', 'deny') THEN settings->>'localSessionSync'
+           WHEN NOT (settings ? '${ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY}') THEN '${DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY}'
+           WHEN settings->>'${ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY}' IN (${ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES.map(policy => `'${policy}'`).join(', ')}) THEN settings->>'${ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY}'
          END AS policy
   FROM public.organizations
   WHERE deleted_at IS NULL
-`);
+`)
+);
 
 /**
  * The mail domains whose users must authenticate through the owning

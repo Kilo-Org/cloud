@@ -1,5 +1,10 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
+import {
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  isOrganizationLocalSessionSyncPolicy,
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+} from '@kilocode/db/schema-types';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
@@ -140,7 +145,7 @@ const MODERN_CLAIMS: Record<string, true> = {
 };
 
 const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const grantLocalSessionSync = z.enum(['allow', 'deny', 'unavailable']);
+const grantLocalSessionSync = z.enum([...ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES, 'unavailable']);
 export type GrantLocalSessionSync = z.infer<typeof grantLocalSessionSync>;
 
 // The principal is validated separately so grants and exchange share one schema.
@@ -219,7 +224,7 @@ function unsupportedCredential(message: string): Response {
 }
 
 function normalizeLocalSessionSyncPolicy(policy: unknown): GrantLocalSessionSync {
-  return policy === 'allow' || policy === 'deny' ? policy : 'unavailable';
+  return isOrganizationLocalSessionSyncPolicy(policy) ? policy : 'unavailable';
 }
 
 function localWritePolicyDecision(policy: unknown): Response | undefined {
@@ -912,7 +917,11 @@ async function verifySyncToken(
     return credential;
   // Grants minted before this rollout omit the claim and expire within five minutes.
   if (credential.localSessionSync !== 'unavailable') {
-    return localWritePolicyDecision(credential.localSessionSync ?? 'allow') ?? credential;
+    return (
+      localWritePolicyDecision(
+        credential.localSessionSync ?? DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY
+      ) ?? credential
+    );
   }
   // A 503 tells the client to retry the write rather than re-exchange the grant; re-check live so
   // repairing a bad policy recovers on the next retry instead of failing for up to five minutes.

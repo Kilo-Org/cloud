@@ -690,7 +690,9 @@ The application consists of the Next.js app plus several Cloudflare Worker servi
 
 ### AI / model inference
 
-AI inference works locally without any extra services. The Next.js app includes an OpenRouter proxy route (`/api/openrouter/[...path]`) that calls real AI providers using API keys from `.env.local`. There are no mocks or local stubs — all inference hits real APIs (OpenRouter, OpenAI, Anthropic, Mistral, etc.).
+AI inference is served by the separate AI gateway app (`apps/ai-gateway`) under `/api/v1`. It listens on port 3010 plus the port offset, and every `pnpm dev:start` starts it. The web app has no gateway route of its own; it rewrites legacy paths such as `/api/openrouter/*` and `/api/gateway/*` to the gateway. `apps/web/ai-gateway-rewrites.mjs` owns the list, and `AI_GATEWAY_URL` overrides the target origin.
+
+Real-model inference still needs the relevant provider API key in `.env.local`. To use the local fake LLM instead, start it with `pnpm dev:start fake-llm`, set `FAKE_LLM_URL` in `.env.local` to the fake LLM server URL on port 8811 (plus the port offset), then run `pnpm dev:restart ai-gateway`. The fake applies in development only, to the `kilo/fake-deterministic` model. Starting the service alone does not wire it into the gateway.
 
 ### Sign in with ChatGPT usage limits
 
@@ -798,7 +800,7 @@ If `CF_AE_TOKEN` is missing, Grafana will still boot — only dashboard queries 
 
 ### What works without running any workers
 
-The core Next.js app handles profiles, organizations, usage tracking, billing, and the OpenRouter inference proxy without any workers. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
+The web app handles profiles, organizations, usage tracking, and billing without any workers, and the AI gateway app (`apps/ai-gateway`) handles inference. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
 
 ### Multi-worktree support
 

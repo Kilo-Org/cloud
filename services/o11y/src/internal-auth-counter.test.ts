@@ -326,6 +326,24 @@ describe('summarizeInternalAuthCounter', () => {
     ]);
   });
 
+  it('attributes a body read failure to fetch instead of shape', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const body = new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError('terminated'));
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { status: 200 }))
+    );
+
+    await summarizeInternalAuthCounter(env, undefined, SCHEDULED_MS);
+    expect(lines(log)).toEqual([
+      { event: 'o11y_internal_auth_summary_failed', reason: 'fetch', errorClass: 'TypeError' },
+    ]);
+  });
+
   it('reports an invalid envelope shape without an error class', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.stubGlobal(

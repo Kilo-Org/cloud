@@ -146,7 +146,7 @@ export async function summarizeInternalAuthCounter(
     rows = parsed.data.data;
   } catch (error) {
     log('o11y_internal_auth_summary_failed', {
-      reason: 'shape',
+      reason: error instanceof SyntaxError ? 'shape' : 'fetch',
       errorClass: errorClassName(error),
     });
     return;

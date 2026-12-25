@@ -60,21 +60,47 @@ function deleteRegisteredFile(uri: string): void {
 }
 
 /**
- * Register an app-owned temp file for later reaping. Idempotent per URI, but
- * a second registration refreshes `createdAt`: downloads reuse a deterministic
+ * Register app-owned temp files for later reaping. Idempotent per URI, but a
+ * second registration refreshes `createdAt`: downloads reuse a deterministic
  * cache filename, so re-sharing the same file rewrites that URI and the TTL
  * must run from the newest write. Keeping the first timestamp would let the
- * next reap delete a copy the receiving app is still reading.
+ * next reap delete a copy the receiving app is still reading. Empty batches
+ * are a no-op; all non-empty batches persist at most once.
  */
-export function registerTempFile(uri: string): void {
+export function registerTempFiles(uris: readonly string[]): void {
+  if (uris.length === 0) {
+    return;
+  }
   const current = loadEntries();
-  const existing = current.find(entry => entry.uri === uri);
-  if (existing) {
-    existing.createdAt = Date.now();
-  } else {
-    current.push({ uri, createdAt: Date.now() });
+  const now = Date.now();
+  if (uris.length === 1) {
+    const uri = uris[0] as string;
+    const existing = current.find(entry => entry.uri === uri);
+    if (existing) {
+      existing.createdAt = now;
+    } else {
+      current.push({ uri, createdAt: now });
+    }
+    persistEntries();
+    return;
+  }
+  const byUri = new Map(current.map(entry => [entry.uri, entry]));
+  for (const uri of uris) {
+    const existing = byUri.get(uri);
+    if (existing) {
+      existing.createdAt = now;
+    } else {
+      const entry = { uri, createdAt: now };
+      current.push(entry);
+      byUri.set(uri, entry);
+    }
   }
   persistEntries();
+}
+
+/** Register a single app-owned temp file for later reaping. */
+export function registerTempFile(uri: string): void {
+  registerTempFiles([uri]);
 }
 
 /**

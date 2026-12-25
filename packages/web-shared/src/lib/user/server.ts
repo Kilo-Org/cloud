@@ -6,6 +6,7 @@ import {
   isRejectedCredentialReason,
   presentedBearerToken,
   readKiloBearerSecret,
+  warnIfNotBearerScheme,
   readNextAuthSecret,
 } from '@kilocode/web-shared/lib/tokens';
 import {
@@ -2549,6 +2550,7 @@ async function resolveUserFromAuth(
       (bearer === null || bearer === 'anonymous') &&
       presentedBearerToken(rawAuthorization) === null
     ) {
+      warnIfNotBearerScheme(rawAuthorization);
       return authError(401, 'Unauthorized - authentication required', '?', {
         credentialsRejected: false,
       });

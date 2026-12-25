@@ -371,6 +371,22 @@ describe('legacy gateway organization header policy', () => {
     }
   );
 
+  test.each<{ authorization: string; bearer: GatewayBearer | undefined }>([
+    { authorization: 'Bearer  anonymous', bearer: undefined },
+    { authorization: 'Bearer  anonymous', bearer: { kind: 'legacy' } },
+    { authorization: 'Bearer   anonymous', bearer: undefined },
+  ])(
+    'checks a padded anonymous bearer $authorization for an account (bearer $bearer)',
+    async ({ authorization, bearer }) => {
+      legacyAuth.mockResolvedValue(personalAuth);
+
+      await expect(getGatewayCatalogAuth(new Headers({ authorization }), bearer)).resolves.toBe(
+        personalAuth
+      );
+      expect(legacyAuth).toHaveBeenCalledTimes(1);
+    }
+  );
+
   test('admits a browser session cookie on the public catalog', async () => {
     legacyAuth.mockResolvedValue(personalAuth);
 

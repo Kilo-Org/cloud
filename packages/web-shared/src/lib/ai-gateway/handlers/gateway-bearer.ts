@@ -24,7 +24,7 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { presentedBearerToken, readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import {
   KILO_GATEWAY_AUDIENCE,
   isServiceAccountUserId,
@@ -672,12 +672,9 @@ export async function getIsolatedGatewayUserFromAuth(headers: Headers, bearer: G
 export async function getGatewayCatalogAuth(headers: Headers, bearer?: GatewayBearer) {
   const decision = bearer ?? (await resolveGatewayBearer(headers));
   if (decision.kind !== 'legacy') return authorizePresentedBearer(decision, headers);
-  // Without a bearer or a cookie the account check can only refuse: serve the public catalog.
-  const authorization = headers.get('authorization');
-  if (
-    (authorization === null || extractBearerToken(authorization) === 'anonymous') &&
-    !headers.get('cookie')
-  ) {
+  // Without a presented bearer or a cookie the account check can only refuse: serve the public
+  // catalog.
+  if (presentedBearerToken(headers.get('authorization')) === null && !headers.get('cookie')) {
     return null;
   }
   try {

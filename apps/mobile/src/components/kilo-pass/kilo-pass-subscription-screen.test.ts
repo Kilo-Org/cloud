@@ -24,6 +24,10 @@ const mocks = vi.hoisted(() => ({
   /** Every options object the screen hands the scheduled-change read. */
   scheduledOptions: [] as Record<string, unknown>[],
   ledgers: {
+    enabled: {
+      credit: undefined as boolean | undefined,
+      billing: undefined as boolean | undefined,
+    },
     credit: {
       query: {
         isPending: false,
@@ -91,8 +95,14 @@ vi.mock('@/components/kilo-pass/kilo-pass-history-sections', () => ({
   KiloPassBillingHistorySection: 'KiloPassBillingHistorySection',
 }));
 vi.mock('@/lib/hooks/use-kilo-pass-history', () => ({
-  useKiloPassCreditHistory: () => mocks.ledgers.credit,
-  useKiloPassBillingHistory: () => mocks.ledgers.billing,
+  useKiloPassCreditHistory: (enabled: boolean) => {
+    mocks.ledgers.enabled.credit = enabled;
+    return mocks.ledgers.credit;
+  },
+  useKiloPassBillingHistory: (enabled: boolean) => {
+    mocks.ledgers.enabled.billing = enabled;
+    return mocks.ledgers.billing;
+  },
 }));
 vi.mock('@/lib/form-sheet', () => ({
   modalSheetSurfaceClass: () => 'bg-background dark:bg-card',
@@ -179,6 +189,8 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.scheduled.isPending = false;
     mocks.scheduled.data = { scheduledChange: null };
     mocks.scheduledOptions.length = 0;
+    mocks.ledgers.enabled.credit = undefined;
+    mocks.ledgers.enabled.billing = undefined;
     mocks.ledgers.credit.query.isPending = false;
     mocks.ledgers.billing.query.isPending = false;
     mockRouter.replace.mockClear();
@@ -190,12 +202,14 @@ describe('KiloPassSubscriptionScreen', () => {
     const renderer = await renderScreen();
     expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
     expect(nodesOfType(renderer, 'EmptyState')).toHaveLength(0);
+    expect(mocks.ledgers.enabled).toEqual({ credit: false, billing: false });
     renderer.unmount();
   });
 
   it('names the reason an account without a pass cannot buy one here', async () => {
     const renderer = await renderScreen();
     const emptyState = nodesOfType(renderer, 'EmptyState');
+    expect(mocks.ledgers.enabled).toEqual({ credit: false, billing: false });
     expect(emptyState).toHaveLength(1);
     // The title is the reason, not a status: "Not subscribed" beside "isn't
     // available in the app" left the reader with nothing to act on.
@@ -248,7 +262,7 @@ describe('KiloPassSubscriptionScreen', () => {
     renderer.unmount();
   });
 
-  it('holds a lapsed page until its ledgers have their first page', async () => {
+  it('renders a lapsed page immediately while its ledgers are pending', async () => {
     mocks.state.data = {
       subscription: stripeSubscription({
         status: 'canceled',
@@ -257,10 +271,19 @@ describe('KiloPassSubscriptionScreen', () => {
       isEligibleForFirstMonthPromo: false,
     };
     mocks.ledgers.credit.query.isPending = true;
+    mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
 
-    expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
-    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(0);
+    expect(allText(renderer)).toContain('Pro · Monthly');
+    expect(allText(renderer)).toContain('Ended Nov 8, 2026');
+    expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
+    const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
+    const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
+    expect(creditSections).toHaveLength(1);
+    expect(billingSections).toHaveLength(1);
+    expect(creditSections[0]?.props.history).toBe(mocks.ledgers.credit);
+    expect(billingSections[0]?.props.history).toBe(mocks.ledgers.billing);
+    expect(mocks.ledgers.enabled).toEqual({ credit: true, billing: true });
     renderer.unmount();
   });
 
@@ -314,36 +337,43 @@ describe('KiloPassSubscriptionScreen', () => {
     renderer.unmount();
   });
 
-  it('holds the page until a ledger has its first page', async () => {
-    mocks.state.data = { subscription: subscription(), isEligibleForFirstMonthPromo: false };
+  it('renders active details immediately while both ledgers are pending', async () => {
+    mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
     mocks.ledgers.credit.query.isPending = true;
+    mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
-    // Printing the details first would let the ledger grow under the reader
-    // and push everything below it.
-    expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
-    expect(nodesOfType(renderer, 'KvRow')).toHaveLength(0);
+
+    expect(allText(renderer)).toContain('Pro · Monthly');
+    expect(nodesOfType(renderer, 'KvRow')).toHaveLength(3);
+    expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
+    const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
+    const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
+    expect(creditSections[0]?.props.history).toBe(mocks.ledgers.credit);
+    expect(billingSections[0]?.props.history).toBe(mocks.ledgers.billing);
+    expect(mocks.ledgers.enabled).toEqual({ credit: true, billing: true });
     renderer.unmount();
   });
 
-  it('holds the page while the scheduled change is unresolved', async () => {
-    mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
-    mocks.scheduled.isPending = true;
+  it('passes the scheduled change from getState without a separate query', async () => {
+    const scheduledChange = {
+      id: 'change_1',
+      fromTier: 'tier_49',
+      fromCadence: 'monthly',
+      toTier: 'tier_199',
+      toCadence: 'yearly',
+      effectiveAt: '2027-01-05T12:00:00.000Z',
+      status: 'active',
+    };
+    mocks.state.data = {
+      subscription: { ...stripeSubscription(), scheduledChange },
+      isEligibleForFirstMonthPromo: false,
+    };
     const renderer = await renderScreen();
-    expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
-    expect(nodesOfType(renderer, 'KvRow')).toHaveLength(0);
-    renderer.unmount();
-  });
 
-  it('settles the scheduled change even while the device reports offline', async () => {
-    mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
-    const renderer = await renderScreen();
-    // The page waits on this read, so it must not pause in `pending` on the
-    // default online mode: that neither errors nor answers, and the screen
-    // would hold its loading state with no retry.
-    expect(mocks.scheduledOptions.at(-1)).toMatchObject({
-      networkMode: 'always',
-      refetchOnReconnect: true,
-    });
+    const management = nodesOfType(renderer, 'KiloPassManagementSections');
+    expect(management).toHaveLength(1);
+    expect(management[0]?.props.scheduledChange).toBe(scheduledChange);
+    expect(mocks.scheduledOptions).toHaveLength(0);
     renderer.unmount();
   });
 
@@ -366,10 +396,29 @@ describe('KiloPassSubscriptionScreen', () => {
     renderer.unmount();
   });
 
+  it('keeps both ledgers disabled for a pass a store sold', async () => {
+    mocks.state.data = {
+      subscription: {
+        ...subscription(),
+        paymentProvider: 'google_play',
+        scheduledChange: null,
+      },
+      isEligibleForFirstMonthPromo: false,
+    };
+    const renderer = await renderScreen();
+
+    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(1);
+    expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
+    expect(mocks.ledgers.enabled).toEqual({ credit: true, billing: false });
+    expect(mocks.scheduledOptions).toHaveLength(0);
+    renderer.unmount();
+  });
+
   it('keeps a failed pass query retryable', async () => {
     mocks.state.isError = true;
     const renderer = await renderScreen();
     expect(allText(renderer)).toContain("Couldn't load Kilo Pass.");
+    expect(mocks.ledgers.enabled).toEqual({ credit: false, billing: false });
     expect(allText(renderer)).toContain('Kilo Pass could not be loaded. Try again.');
     const retry = renderer.root.findByProps({ accessibilityLabel: 'Retry loading Kilo Pass' });
     act(() => {

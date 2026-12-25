@@ -33,9 +33,8 @@ export type KiloPassScheduledChange = NonNullable<
  * longer sold in either store, so the surface states the pass it has and offers
  * no manage or change-plan destination at all.
  *
- * The scheduled change arrives as a prop, because the screen waits for its
- * answer before it prints the page: a card that appeared later would push the
- * rows under it.
+ * The scheduled change arrives as a prop from the resolved pass state, so the
+ * management sections do not issue a separate read for it.
  */
 export function KiloPassManagementSections({
   subscription,

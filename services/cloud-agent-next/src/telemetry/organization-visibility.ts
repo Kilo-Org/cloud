@@ -10,6 +10,7 @@ import {
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
 import { withTimeout } from '@kilocode/worker-utils';
+import { errorDetails } from './error-diagnostics.js';
 
 /**
  * Closed set of reasons a turn can fail with `organization_unavailable`: the
@@ -40,6 +41,14 @@ export type OrganizationVisibilityFacts = {
 export const ORGANIZATION_UNAVAILABLE_LOG_TAG = 'cloud_agent_organization_unavailable_cause';
 
 const CHECK_TIMEOUT_MS = 2_000;
+
+export type OrganizationCheckFailure = 'timeout' | 'read_error';
+
+export type OrganizationCheckFailureDetails = {
+  checkFailure: OrganizationCheckFailure;
+  errorName: string;
+  sqlState?: string;
+};
 
 /**
  * Names the Cloud-side state that keeps the organization out of the account
@@ -142,6 +151,7 @@ export function organizationUnavailableRecord(input: {
   affectedTurns: number;
   cause: OrganizationUnavailableCause;
   facts?: OrganizationVisibilityFacts;
+  failure?: OrganizationCheckFailureDetails;
   now?: Date;
 }) {
   return {
@@ -159,6 +169,13 @@ export function organizationUnavailableRecord(input: {
           trialExpiredForEnforcement: input.facts.trialExpiredForEnforcement,
           childMembership: input.facts.childMembership,
         }),
+    ...(input.failure === undefined
+      ? {}
+      : {
+          checkFailure: input.failure.checkFailure,
+          errorName: input.failure.errorName,
+          ...(input.failure.sqlState === undefined ? {} : { sqlState: input.failure.sqlState }),
+        }),
   };
 }
 
@@ -172,13 +189,18 @@ export async function logOrganizationUnavailableCause(input: {
   affectedTurns: number;
   readFacts?: () => Promise<OrganizationVisibilityFacts>;
 }): Promise<void> {
-  const emit = (cause: OrganizationUnavailableCause, facts?: OrganizationVisibilityFacts) =>
+  const emit = (
+    cause: OrganizationUnavailableCause,
+    facts?: OrganizationVisibilityFacts,
+    failure?: OrganizationCheckFailureDetails
+  ) =>
     console.log(
       JSON.stringify(
         organizationUnavailableRecord({
           affectedTurns: input.affectedTurns,
           cause,
           ...(facts === undefined ? {} : { facts }),
+          ...(failure === undefined ? {} : { failure }),
         })
       )
     );
@@ -187,14 +209,21 @@ export async function logOrganizationUnavailableCause(input: {
     emit('check_unavailable');
     return;
   }
+  let timedOut = false;
   try {
     const facts = await withTimeout(
       input.readFacts(),
       CHECK_TIMEOUT_MS,
-      'Organization visibility check timed out'
+      'Organization visibility check timed out',
+      () => {
+        timedOut = true;
+      }
     );
     emit(organizationUnavailableCause(facts), facts);
-  } catch {
-    emit('check_unavailable');
+  } catch (error) {
+    emit('check_unavailable', undefined, {
+      checkFailure: timedOut ? 'timeout' : 'read_error',
+      ...errorDetails(error),
+    });
   }
 }

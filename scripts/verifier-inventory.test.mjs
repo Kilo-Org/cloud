@@ -687,7 +687,7 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: [
       "const DOMAIN = 'uts-dpop-nonce-v1';",
-      'if (bucket !== current && bucket !== current - 1) return false;',
+      'if (bucket > current || current - bucket > DPOP_NONCE_ACCEPTED_PAST_BUCKETS) return false;',
     ],
   },
   'services/uts/src/account/bearer.ts': {

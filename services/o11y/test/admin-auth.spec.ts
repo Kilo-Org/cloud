@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS, type BundleResult } from '@kilocode/sts-contracts';
+import type * as InternalAuthObservation from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Worker from '../src/index';
@@ -16,6 +17,15 @@ import {
   type TestSigner,
 } from '@kilocode/sts-contracts/testing';
 
+const { observeInternalAuthMock } = vi.hoisted(() => ({
+  observeInternalAuthMock: vi.fn(),
+}));
+
+vi.mock('@kilocode/worker-utils/internal-auth-observation', async importOriginal => {
+  const actual = await importOriginal<typeof InternalAuthObservation>();
+  return { ...actual, observeInternalAuth: observeInternalAuthMock };
+});
+
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const LEGACY_SECRET = 'legacy-admin-value';
@@ -29,6 +39,7 @@ beforeAll(async () => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  observeInternalAuthMock.mockClear();
 });
 
 /** Serves the stand-in key set at the production STS issuer; counts every outbound fetch. */
@@ -54,6 +65,8 @@ function stubFetch() {
 function makeEnv(vars: Record<string, string | undefined>) {
   const reads: string[] = [];
   const sinkWrites: string[] = [];
+  const analyticsBlobs: unknown[][] = [];
+  const pipelineRecords: Record<string, unknown>[] = [];
   let bundleCalls = 0;
   const bundle: BundleResult = {
     status: 'ok',
@@ -74,13 +87,15 @@ function makeEnv(vars: Record<string, string | undefined>) {
       },
     },
     O11Y_API_METRICS: {
-      writeDataPoint() {
+      writeDataPoint(event: AnalyticsEngineDataPoint) {
         sinkWrites.push('analytics-engine');
+        analyticsBlobs.push(event.blobs ?? []);
       },
     },
     API_METRICS_STREAM: {
-      async send() {
+      async send(records: Record<string, unknown>[]) {
         sinkWrites.push('pipeline');
+        pipelineRecords.push(...records);
       },
     },
     STS: {
@@ -91,7 +106,14 @@ function makeEnv(vars: Record<string, string | undefined>) {
     },
     ...vars,
   } as unknown as Env;
-  return { env, reads, sinkWrites, bundleCalls: () => bundleCalls };
+  return {
+    env,
+    reads,
+    sinkWrites,
+    analyticsBlobs,
+    pipelineRecords,
+    bundleCalls: () => bundleCalls,
+  };
 }
 
 /** Routes behind a fresh guard, so no key set carries over between tests. */
@@ -531,7 +553,7 @@ describe('POST /ingest/api-metrics on the Worker', () => {
 
   /** The deployed route: its own `requireAdmin` guard, validator and sink writes. */
   async function ingest(headers: Record<string, string>) {
-    const { env, reads, sinkWrites, bundleCalls } = makeEnv(vars);
+    const { env, reads, sinkWrites, analyticsBlobs, pipelineRecords, bundleCalls } = makeEnv(vars);
     const response = await new Worker(createExecutionContext(), env).fetch(
       new Request('https://o11y.kiloapps.io/ingest/api-metrics', {
         method: 'POST',
@@ -539,19 +561,30 @@ describe('POST /ingest/api-metrics on the Worker', () => {
         body: JSON.stringify(body),
       })
     );
-    return { response, reads, sinkWrites, bundleCalls };
+    return { response, reads, sinkWrites, analyticsBlobs, pipelineRecords, bundleCalls };
   }
 
-  it('writes the metric for an api-metrics token from the gateway', async () => {
-    stubFetch();
-    const result = await ingest({
-      Authorization: `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`,
-    });
-    expect(result.response.status).toBe(204);
-    expect(result.sinkWrites).toEqual(['analytics-engine', 'pipeline']);
-    expect(result.reads).toEqual([]);
-    expect(result.bundleCalls()).toBe(0);
-  });
+  it.each(['ai-gateway', 'web'])(
+    'writes the metric attributed to the verified %s workload',
+    async workload => {
+      stubFetch();
+      const result = await ingest({
+        Authorization: `Bearer ${await token({}, workload, METRICS_SCOPE)}`,
+      });
+      expect(result.response.status).toBe(204);
+      expect(result.sinkWrites).toEqual(['analytics-engine', 'pipeline']);
+      expect(result.reads).toEqual([]);
+      expect(result.bundleCalls()).toBe(0);
+      expect(result.analyticsBlobs[0][2]).toBe(workload);
+      expect(result.pipelineRecords[0].client_name).toBe(workload);
+      expect(observeInternalAuthMock).toHaveBeenCalledWith(
+        'o11y',
+        'api_metrics_write',
+        'sts',
+        workload
+      );
+    }
+  );
 
   it('verifies a reused api-metrics token only once across repeated requests', async () => {
     stubFetch();

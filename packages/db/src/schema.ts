@@ -5536,6 +5536,14 @@ export const organization_seats_purchases = pgTable(
     index('IDX_organization_seats_org_created_status')
       .on(table.organization_id, table.created_at.desc().nullsFirst(), table.subscription_status)
       .concurrently(),
+    index('IDX_organization_seats_org_ended_expires_at')
+      .on(table.organization_id, table.expires_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.subscription_status} = 'ended'`),
+    index('IDX_organization_seats_org_sub_active_created_at')
+      .on(table.organization_id, table.subscription_stripe_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.subscription_status} <> 'ended'`),
   ]
 );
 

@@ -1,5 +1,16 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import React, { createElement } from 'react';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationDashboard as OrganizationDashboardComponent } from './OrganizationDashboard';
@@ -47,12 +58,55 @@ jest.mock('./KiloPassUsageCard', () => ({
   KiloPassUsageCard: () => createElement('output', { 'data-card': 'kilopass' }),
 }));
 jest.mock('./SSOSignupCard', () => ({ SSOSignupCard: () => null }));
-jest.mock('./OrganizationWelcomeHeader', () => ({ OrganizationWelcomeHeader: () => null }));
+jest.mock('./OrganizationWelcomeHeader', () => ({
+  OrganizationWelcomeHeader: ({
+    organizationName,
+    onDismiss,
+  }: {
+    organizationName: string;
+    onDismiss: () => void;
+  }) =>
+    createElement(
+      'div',
+      { 'data-banner': 'welcome' },
+      organizationName,
+      createElement('button', { 'data-action': 'dismiss', onClick: onDismiss }, 'Dismiss')
+    ),
+}));
 jest.mock('./NewOrganizationWelcomeHeader', () => ({
-  NewOrganizationWelcomeHeader: () => null,
+  NewOrganizationWelcomeHeader: ({
+    organizationId,
+    organizationName,
+    plan,
+    onDismiss,
+  }: {
+    organizationId: string;
+    organizationName: string;
+    plan: string;
+    onDismiss: () => void;
+  }) =>
+    createElement(
+      'div',
+      { 'data-banner': 'new-org', 'data-organization-id': organizationId, 'data-plan': plan },
+      organizationName,
+      createElement('button', { 'data-action': 'dismiss', onClick: onDismiss }, 'Dismiss')
+    ),
 }));
 jest.mock('./OrganizationTopupSuccessHeader', () => ({
-  OrganizationTopupSuccessHeader: () => null,
+  OrganizationTopupSuccessHeader: ({
+    organizationId,
+    amountUsd,
+    onDismiss,
+  }: {
+    organizationId: string;
+    amountUsd: string;
+    onDismiss: () => void;
+  }) =>
+    createElement(
+      'div',
+      { 'data-banner': 'topup', 'data-organization-id': organizationId, 'data-amount': amountUsd },
+      createElement('button', { 'data-action': 'dismiss', onClick: onDismiss }, 'Dismiss')
+    ),
 }));
 jest.mock('./OrganizationChildOrganizationsCard', () => ({
   OrganizationChildOrganizationsCard: () =>
@@ -118,6 +172,77 @@ const mockOrganization = {
   effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
 };
 
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function createLocalStorage() {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (key: string) => store.get(key) ?? null,
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+  };
+}
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL('https://example.test/') }
+  );
+  const localStorage = createLocalStorage();
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    localStorage,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('OrganizationDashboard test root missing');
+  return {
+    container: container as HTMLElement,
+    localStorage,
+    cleanup: () => {
+      previous.forEach((value, name) => {
+        if (value === undefined) Reflect.deleteProperty(globals, name);
+        else globals[name] = value;
+      });
+    },
+  };
+}
+
 const previousReact = Reflect.get(globalThis, 'React');
 let OrganizationDashboard: typeof OrganizationDashboardComponent;
 
@@ -138,20 +263,27 @@ beforeEach(() => {
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
 
-function renderDashboard(
-  role: OrganizationRole = 'member',
-  props: { plan?: 'enterprise' | 'teams'; parentOrganizationId?: string | null } = {}
-) {
-  return renderToStaticMarkup(
-    createElement(OrganizationDashboard, {
-      organizationId: 'org_123',
-      role,
-      topupAmount: 0,
-      isGuardrailsEnabled: true,
-      showLocalSessionSync: true,
-      ...props,
-    })
-  );
+type DashboardRenderProps = {
+  organizationId?: string;
+  topupAmount?: number;
+  plan?: 'enterprise' | 'teams';
+  parentOrganizationId?: string | null;
+};
+
+function dashboardElement(role: OrganizationRole = 'member', props: DashboardRenderProps = {}) {
+  const { organizationId = 'org_123', topupAmount = 0, ...rest } = props;
+  return createElement(OrganizationDashboard, {
+    organizationId,
+    role,
+    topupAmount,
+    isGuardrailsEnabled: true,
+    showLocalSessionSync: true,
+    ...rest,
+  });
+}
+
+function renderDashboard(role: OrganizationRole = 'member', props: DashboardRenderProps = {}) {
+  return renderToStaticMarkup(dashboardElement(role, props));
 }
 
 describe('OrganizationDashboard effective role gates', () => {
@@ -261,5 +393,171 @@ describe('OrganizationDashboard server-provided organization metadata', () => {
     expect(loadedHtml).toContain('data-card="child-organizations"');
     expect(loadedHtml).toContain('data-card="providers" data-readonly="false"');
     expect(loadedHtml).toContain('data-card="kilopass"');
+  });
+});
+
+describe('OrganizationDashboard banner visibility', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let container: HTMLElement;
+  let storage: ReturnType<typeof createLocalStorage>;
+
+  beforeEach(() => {
+    const dom = installDom();
+    container = dom.container;
+    storage = dom.localStorage;
+    cleanup = dom.cleanup;
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  function recentOrganization(
+    overrides: Partial<Omit<typeof mockOrganization, 'settings'>> & {
+      settings?: typeof mockOrganization.settings & { is_sales_demo?: boolean };
+    } = {}
+  ) {
+    return {
+      ...mockOrganization,
+      created_at: new Date().toISOString(),
+      ...overrides,
+    };
+  }
+
+  async function mountDashboard(
+    role: OrganizationRole = 'member',
+    props: DashboardRenderProps = {}
+  ) {
+    if (!root) root = createRoot(container);
+    await act(async () => {
+      root?.render(dashboardElement(role, props));
+    });
+  }
+
+  function findBanner(name: string) {
+    return container.querySelector(`[data-banner="${name}"]`);
+  }
+
+  async function dismissBanner(name: string) {
+    const button = container.querySelector<HTMLButtonElement>(`[data-banner="${name}"] button`);
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button?.click();
+    });
+  }
+
+  it('recomputes the sole welcome header when the effective role changes', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: recentOrganization() });
+
+    await mountDashboard('owner');
+    expect(findBanner('new-org')).not.toBeNull();
+    expect(findBanner('welcome')).toBeNull();
+
+    await mountDashboard('member');
+    expect(findBanner('new-org')).toBeNull();
+    expect(findBanner('welcome')).not.toBeNull();
+    expect(
+      container.querySelectorAll('[data-banner="welcome"], [data-banner="new-org"]').length
+    ).toBe(1);
+  });
+
+  it('recomputes welcome visibility when organization id and metadata change', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: recentOrganization() });
+    await mountDashboard('member', { organizationId: 'org_123' });
+    expect(findBanner('welcome')).not.toBeNull();
+
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: {
+        ...mockOrganization,
+        id: 'org_456',
+        created_at: '2020-01-01T00:00:00.000Z',
+      },
+    });
+    await mountDashboard('owner', { organizationId: 'org_456' });
+    expect(findBanner('welcome')).toBeNull();
+    expect(findBanner('new-org')).toBeNull();
+  });
+
+  it('hides welcome headers for sales-demo organizations', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: recentOrganization({ settings: { localSessionSync: true, is_sales_demo: true } }),
+    });
+
+    await mountDashboard('member');
+    expect(findBanner('welcome')).toBeNull();
+
+    await mountDashboard('owner');
+    expect(findBanner('new-org')).toBeNull();
+  });
+
+  it('persists welcome dismissal per organization across role and data updates', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: recentOrganization() });
+    await mountDashboard('member', { organizationId: 'org_123' });
+    expect(findBanner('welcome')).not.toBeNull();
+
+    await dismissBanner('welcome');
+    expect(findBanner('welcome')).toBeNull();
+    expect(JSON.parse(storage.getItem('org-welcome-banner-dismissed') ?? '[]')).toEqual([
+      'org_123',
+    ]);
+
+    await mountDashboard('owner', { organizationId: 'org_123' });
+    expect(findBanner('new-org')).toBeNull();
+    expect(findBanner('welcome')).toBeNull();
+
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: recentOrganization({ id: 'org_456', name: 'Beta Org' }),
+    });
+    await mountDashboard('member', { organizationId: 'org_456' });
+    expect(findBanner('welcome')).not.toBeNull();
+    expect(JSON.parse(storage.getItem('org-welcome-banner-dismissed') ?? '[]')).toEqual([
+      'org_123',
+    ]);
+  });
+
+  it('respects existing persisted welcome dismissals on mount', async () => {
+    storage.setItem('org-welcome-banner-dismissed', JSON.stringify(['org_123']));
+    mockUseOrganizationWithMembers.mockReturnValue({ data: recentOrganization() });
+
+    await mountDashboard('member', { organizationId: 'org_123' });
+    expect(findBanner('welcome')).toBeNull();
+
+    await mountDashboard('member', { organizationId: 'org_456' });
+    expect(findBanner('welcome')).not.toBeNull();
+  });
+
+  it('recomputes and scopes top-up dismissal to the current organization and amount', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
+
+    await mountDashboard('member', { organizationId: 'org_123', topupAmount: 25 });
+    expect(findBanner('topup')?.getAttribute('data-amount')).toBe('25');
+
+    await mountDashboard('member', { organizationId: 'org_123', topupAmount: 50 });
+    expect(findBanner('topup')?.getAttribute('data-amount')).toBe('50');
+
+    await dismissBanner('topup');
+    expect(findBanner('topup')).toBeNull();
+
+    await mountDashboard('member', { organizationId: 'org_123', topupAmount: 50 });
+    expect(findBanner('topup')).toBeNull();
+
+    await mountDashboard('member', { organizationId: 'org_456', topupAmount: 50 });
+    expect(findBanner('topup')?.getAttribute('data-organization-id')).toBe('org_456');
+
+    await mountDashboard('member', { organizationId: 'org_123', topupAmount: 50 });
+    expect(findBanner('topup')).toBeNull();
+
+    await mountDashboard('member', { organizationId: 'org_123', topupAmount: 75 });
+    expect(findBanner('topup')?.getAttribute('data-amount')).toBe('75');
+
+    await mountDashboard('member', { organizationId: 'org_456', topupAmount: 75 });
+    expect(findBanner('topup')?.getAttribute('data-organization-id')).toBe('org_456');
+
+    await mountDashboard('member', { organizationId: 'org_456', topupAmount: 0 });
+    expect(findBanner('topup')).toBeNull();
   });
 });

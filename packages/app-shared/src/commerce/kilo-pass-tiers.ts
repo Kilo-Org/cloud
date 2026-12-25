@@ -33,6 +33,21 @@ export const KILO_PASS_TIER_CONFIG = {
   },
 } satisfies Record<KiloPassTier, KiloPassTierConfig>;
 
+export enum KiloPassCadence {
+  Monthly = 'monthly',
+  Yearly = 'yearly',
+}
+
+export const KILO_PASS_ORDERED_TIERS: readonly KiloPassTier[] = Object.freeze(
+  (Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[]).sort(
+    (a, b) => KILO_PASS_TIER_CONFIG[a].monthlyPriceUsd - KILO_PASS_TIER_CONFIG[b].monthlyPriceUsd
+  )
+);
+
+export const KILO_PASS_ORDERED_CADENCES: readonly KiloPassCadence[] = Object.freeze(
+  Object.values(KiloPassCadence)
+);
+
 export const computeKiloPassMonthlyRampBonusPercent = (
   tier: KiloPassTier,
   streakMonths: number

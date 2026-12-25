@@ -6,7 +6,7 @@ import {
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import type { JtiUse } from '../bff/client-auth';
-import type { IdentityStore } from '../db/client';
+import type { IdentityStore, WaitUntil } from '../db/client';
 import type { clientKind } from '../db/tables';
 import type { ClientIdTokenAlg } from '../keys/ed25519';
 import type { DpopProof } from '../oauth/dpop';
@@ -34,8 +34,10 @@ import { exchangeCode, issueCode } from './codes';
 import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
 import { resolvePersonalDomainSsoMode } from './personal-domain-sso-mode';
 import {
+  observePersonalDomainSso,
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
+  type PersonalGrantFlow,
   type PersonalGrantSso,
 } from './personal-sso';
 import {
@@ -52,7 +54,11 @@ import { exchangeWidget } from './widget';
 export type { PersonalDomainSsoMode } from './personal-sso';
 
 /** The grant store's switches; an absent mode keeps the personal domain-SSO check observing. */
-export type GrantStoreOptions = { personalDomainSsoMode?: PersonalDomainSsoMode };
+export type GrantStoreOptions = {
+  personalDomainSsoMode?: PersonalDomainSsoMode;
+  /** Where deferred observe-mode domain-SSO probes are scheduled. */
+  waitUntil?: WaitUntil;
+};
 
 /** Where a device sign-in came from, for the user's device list (design 8.2, network fields). */
 export type DeviceContext = {
@@ -368,6 +374,7 @@ export type GrantStoreConnection = Pick<IdentityStore, 'drizzle' | 'transaction'
  */
 function bindingReachesAuthority(
   binding: OrgBinding | null,
+  mode: PersonalDomainSsoMode,
   requestedOrgId: string | null = null
 ): boolean {
   return (
@@ -375,7 +382,7 @@ function bindingReachesAuthority(
     (binding.orgId != null ||
       requestedOrgId !== null ||
       binding.ssoConnectionId != null ||
-      binding.primaryEmail != null)
+      (mode === 'enforce' && binding.primaryEmail != null))
   );
 }
 
@@ -399,8 +406,54 @@ export function identityStoreGrants(
           requireSsoAuthority: binding.requireSsoAuthority === true,
         });
 
-  const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
-    resolvePersonalGrantSso(ports, binding, mode);
+  const personalSsoOf = async (binding: OrgBinding | null): Promise<PersonalGrantSso> => {
+    // Observe-mode domain SSO cannot refuse a personal grant, so keep only the original
+    // connection check on the critical path and defer the primary-email domain probe until
+    // after the statement commits.
+    if (mode === 'observe' && binding !== null && binding.orgId === null) {
+      const sessionSso =
+        binding.ssoConnectionId == null
+          ? null
+          : await ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId);
+      return { mode, sessionSso, domainSso: undefined };
+    }
+    return resolvePersonalGrantSso(ports, binding, mode);
+  };
+
+  const observePersonalDomain = async (
+    binding: OrgBinding | null,
+    personal: PersonalGrantSso,
+    meta: {
+      flow: PersonalGrantFlow;
+      clientKind: 'first_party' | 'third_party';
+      grantId?: string;
+    }
+  ): Promise<void> => {
+    if (
+      mode !== 'observe' ||
+      binding === null ||
+      binding.orgId !== null ||
+      binding.primaryEmail == null ||
+      personal.domainSso !== undefined
+    ) {
+      return;
+    }
+    release?.();
+    const probe = observePersonalDomainSso(ports, {
+      primaryEmail: binding.primaryEmail,
+      sessionSso: personal.sessionSso,
+      proof: {
+        connection: binding.ssoConnectionId ?? null,
+        organization: binding.ssoOrganizationId ?? null,
+      },
+      meta,
+    });
+    if (options.waitUntil !== undefined) {
+      options.waitUntil.waitUntil(probe.catch(() => undefined));
+    } else {
+      await probe;
+    }
+  };
 
   // A personal binding already resolved its original connection inside `personal`; an
   // organization-bound one resolves the stored WorkOS connection authority alongside its
@@ -447,21 +500,29 @@ export function identityStoreGrants(
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
       if (binding === null) return { outcome: 'invalid_grant', feedEntries: [] };
-      if (bindingReachesAuthority(binding)) release?.();
+      if (bindingReachesAuthority(binding, mode)) release?.();
       const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
         sessionSsoOf(binding),
         delegatedServiceAccountMembership(ports.orgs, binding),
       ]);
-      return store.transaction(tx =>
+      const result = await store.transaction(tx =>
         exchangeCode(tx, input, authority, personal, binding, sessionSso, serviceAccount)
       );
+      if (result.outcome === 'issued') {
+        await observePersonalDomain(binding, personal, {
+          flow: 'authorization_code',
+          clientKind: input.binding.kind,
+          grantId: input.grantId,
+        });
+      }
+      return result;
     },
     async refreshFirstParty(input) {
       const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
-      if (bindingReachesAuthority(binding, requestedOrgId)) release?.();
+      if (bindingReachesAuthority(binding, mode, requestedOrgId)) release?.();
       // For a silent org mint from a primary (personal) grant, read the requested organization's
       // live membership and SSO policy before opening the transaction.
       const [authority, personal, sessionSso] = await Promise.all([
@@ -473,38 +534,62 @@ export function identityStoreGrants(
         personalSsoOf(binding),
         sessionSsoOf(binding),
       ]);
-      return store.transaction(
+      const result = await store.transaction(
         tx => refreshFirstParty(tx, { ...input, requestedOrgId }, authority, sessionSso, personal),
         { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
+      if (result.outcome === 'issued') {
+        await observePersonalDomain(binding, personal, {
+          flow: 'first_party_refresh',
+          clientKind: 'first_party',
+          grantId: binding?.grantId ?? undefined,
+        });
+      }
+      return result;
     },
     async refreshThirdParty(input) {
       const binding = await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash));
-      if (bindingReachesAuthority(binding)) release?.();
+      if (bindingReachesAuthority(binding, mode)) release?.();
       const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
         sessionSsoOf(binding),
         delegatedServiceAccountMembership(ports.orgs, binding),
       ]);
-      return store.transaction(tx =>
+      const result = await store.transaction(tx =>
         refreshThirdParty(tx, input, authority, sessionSso, personal, serviceAccount)
       );
+      if (result.outcome === 'issued') {
+        await observePersonalDomain(binding, personal, {
+          flow: 'third_party_refresh',
+          clientKind: 'third_party',
+          grantId: binding?.grantId ?? undefined,
+        });
+      }
+      return result;
     },
     revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
 
     async introspect(input) {
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
-      if (bindingReachesAuthority(binding)) release?.();
+      if (bindingReachesAuthority(binding, mode)) release?.();
       const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
         sessionSsoOf(binding),
       ]);
-      return store.transaction(
+      const result = await store.transaction(
         tx => introspectRefresh(tx, input, authority, sessionSso, personal),
         { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
+      if (result.outcome === 'active') {
+        await observePersonalDomain(binding, personal, {
+          flow: 'introspection',
+          clientKind: 'first_party',
+          grantId: binding?.grantId ?? undefined,
+        });
+      }
+      return result;
     },
 
     async exchangeDelegated(input) {
@@ -515,7 +600,7 @@ export function identityStoreGrants(
           ? thirdPartyFamilyBinding(db, input.grantId)
           : grantBinding(db, input.grantId)
       );
-      if (bindingReachesAuthority(binding)) release?.();
+      if (bindingReachesAuthority(binding, mode)) release?.();
       const personal = await personalSsoOf(binding);
       const [authority, sessionSso] = await Promise.all([
         authorityOf(binding),
@@ -525,7 +610,17 @@ export function identityStoreGrants(
           ? Promise.resolve(personal.sessionSso ?? null)
           : sessionSsoOf(binding),
       ]);
-      return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso, personal));
+      const result = await store.transaction(tx =>
+        exchangeDelegated(tx, input, authority, sessionSso, personal)
+      );
+      if (result.outcome === 'issued') {
+        await observePersonalDomain(binding, personal, {
+          flow: 'delegated_exchange',
+          clientKind: input.clientKind,
+          grantId: input.grantId,
+        });
+      }
+      return result;
     },
 
     async exchangeHomeWidget(input) {
@@ -536,7 +631,7 @@ export function identityStoreGrants(
       const parent = await store.drizzle(db =>
         grantBindingByToken(db, canonicalInput.parentTokenHash)
       );
-      if (bindingReachesAuthority(parent, orgId)) release?.();
+      if (bindingReachesAuthority(parent, mode, orgId)) release?.();
       const [authority, personal, sessionSso] = await Promise.all([
         parent === null
           ? Promise.resolve<OrgAuthorityAnswer | null>(null)
@@ -554,9 +649,17 @@ export function identityStoreGrants(
         personalSsoOf(parent),
         sessionSsoOf(parent),
       ]);
-      return store.transaction(tx =>
+      const result = await store.transaction(tx =>
         exchangeWidget(tx, canonicalInput, authority, sessionSso, personal)
       );
+      if (result.outcome === 'issued') {
+        await observePersonalDomain(parent, personal, {
+          flow: 'home_widget',
+          clientKind: 'first_party',
+          grantId: parent?.grantId ?? input.parentGrantId,
+        });
+      }
+      return result;
     },
 
     consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),

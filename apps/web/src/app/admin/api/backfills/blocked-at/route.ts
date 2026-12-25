@@ -9,6 +9,7 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
+import { BACKFILL_MANIFEST } from '@/lib/backfills/manifest';
 import { backfillBlockedAtBatch, countMissingBlockedAt } from '@/lib/backfills/blocked-at';
 
 export type BlockedAtCountsResponse = {
@@ -26,7 +27,7 @@ export async function GET(): Promise<NextResponse<BlockedAtCountsResponse | { er
 
 // One summary row for the run, plus one row per user a batch changed.
 export const POST = auditedAdminRoute(
-  { kind: 'declarative', action: 'backfill.blocked_at.run' },
+  { kind: 'declarative', action: BACKFILL_MANIFEST['blocked-at'].auditAction },
   async (
     request: Request
   ): Promise<NextResponse<BlockedAtBackfillResponse | { error: string }>> => {

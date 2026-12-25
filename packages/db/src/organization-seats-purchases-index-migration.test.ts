@@ -121,6 +121,8 @@ describe('organization seats purchases latest status index', () => {
       'IDX_organization_seats_updated_at',
       'IDX_organization_seats_starts_at',
       INDEX_NAME,
+      'IDX_organization_seats_org_ended_expires_at',
+      'IDX_organization_seats_org_sub_active_created_at',
     ]);
     expect(indexes.get('IDX_organization_seats_org_id')).toEqual({
       columns: [{ name: 'organization_id', order: 'asc', nulls: 'last' }],

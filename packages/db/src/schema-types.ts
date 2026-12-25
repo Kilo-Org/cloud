@@ -116,12 +116,7 @@ export type WatchPrStatus = 'watching' | 'paused' | 'finished';
 
 // --- KiloPass enums ---
 
-export { KiloPassTier } from '@kilocode/app-shared/commerce';
-
-export enum KiloPassCadence {
-  Monthly = 'monthly',
-  Yearly = 'yearly',
-}
+export { KiloPassCadence, KiloPassTier } from '@kilocode/app-shared/commerce';
 
 export enum KiloPassPaymentProvider {
   Stripe = 'stripe',

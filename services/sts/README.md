@@ -2069,7 +2069,7 @@ accepts a ref other than `refs/heads/main` (in every environment while the accou
 production policy also accepts only `refs/heads/main`, as every GitHub policy does), a second
 `cloudflare-deploy` entry, a `ttlSeconds` above 3600 or below 300, a `maxActive` above 3, a
 `maxPerHour` above 30 or below `maxActive`, a `maxPerRun` above 64, a `maxActive` times
-`maxPerRun` above 100 (the environment's token share), more than 64 `intendedScripts`, a group
+`maxPerRun` above 110 (the environment's token share), more than 64 `intendedScripts`, a group
 listed twice, a `zone` group without zones or
 zones without a `zone` group, a group whose name matches `API Token` or `member`, and any group or
 zone outside the pins in `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`). Those pins hold three
@@ -2162,6 +2162,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
+| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
@@ -2262,7 +2263,7 @@ curl -sS -X POST https://sts.kilo-sts.dev/v1/ci/cloudflare-deploy-token/revoke \
 |---|---|---|
 | `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
 | `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the request omits a required Worker name or names a Worker the grant does not map) |
-| `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
+| `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 110 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 220 of the account's 500, 5 minutes) |
 | `invalid_request` | 400 (413 above 1 KB) | A body other than empty, `{}`, or `{"script":"<worker>"}` |
 | `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |
 
@@ -2339,7 +2340,7 @@ again by id, 30 seconds after the failure, doubling per failure up to a day. Its
 row is written once, and its `deleted` (or `gone`) row once Cloudflare takes it. A 401 or a 429
 on a sweep delete stops the sweep as on any call (the hold or Cloudflare's wait below, then the
 same page again) and adds no wait of the token's own. A 429 without a readable `Retry-After`
-waits 1 minute. Until it is deleted, such a token counts against the environment's 100-token
+waits 1 minute. Until it is deleted, such a token counts against the environment's 110-token
 share (`account_limit`), as it does against the account's cap. When Cloudflare answers 401 or 403
 to the minting credential on a list, or 401 on a delete or a token creation (a 403 there can refuse
 just that request: a group outside the minting token's own policy, or a token an earlier minting
@@ -2668,7 +2669,7 @@ most 10 at the 500-token cap). A token the sweep can never delete (a 403 that ne
 as a predecessor's token after a rotation, or a lasting 5xx) costs, until someone deletes it by
 hand: 1 `delete_failed` row in all, 1 stored row, 1 delete call 30 seconds after the failure and
 then at doubling waits (12 calls in its first 34 hours), then 1 a day, sharing the alarm's 5
-deletes per 30 seconds; it holds one of the environment's 100 places and one of the account's
+deletes per 30 seconds; it holds one of the environment's 110 places and one of the account's
 500 for as long, and the sweep goes on past it. A failed creation adds 1
 `deploy_token.mint_failed` row; a failed window check repeats its list calls on each retry, at most
 3 times per window, and then writes 1 `deploy_token.script_check_failed` row. Cloudflare's

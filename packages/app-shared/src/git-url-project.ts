@@ -19,6 +19,35 @@ function projectPathSegments(path: string): string[] {
 }
 
 /**
+ * The project path segments a git URL names, or `null` when the value is not a
+ * URL at all. Shared by the `owner/repo` formatter and the repository-name
+ * extractor so both read the path the same way.
+ */
+function extractProjectPathSegments(gitUrl: string): string[] | null {
+  const sshMatch = /^git@[^:]+:(.*)$/i.exec(gitUrl);
+  if (sshMatch) {
+    return projectPathSegments(sshMatch[1] ?? '');
+  }
+
+  const protocolIndex = gitUrl.indexOf('://');
+  if (protocolIndex === -1) {
+    return null;
+  }
+
+  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
+  if (pathStart === -1) {
+    return null;
+  }
+
+  // The query and the fragment are not part of the path, so the first `?` or
+  // `#` ends it.
+  const pathText = gitUrl.slice(pathStart + 1);
+  const pathEnd = pathText.search(/[?#]/);
+  const rawPath = pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
+  return projectPathSegments(rawPath);
+}
+
+/**
  * The `owner/repo` path `segments` name: decoded once, one `.git` stripped. Fewer
  * than two parts is not a project path, so it returns `fallback` instead.
  */
@@ -42,26 +71,29 @@ function formatProjectSegments(segments: readonly string[], fallback: string): s
  * two parts, is returned unchanged.
  */
 export function formatGitUrlProject(gitUrl: string): string {
-  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
-  const sshPath = sshMatch?.[1];
-  if (sshPath) {
-    return formatProjectSegments(projectPathSegments(sshPath), gitUrl);
+  const segments = extractProjectPathSegments(gitUrl);
+  return segments === null ? gitUrl : formatProjectSegments(segments, gitUrl);
+}
+
+/**
+ * The repository name a git URL points at, or `null` when the value is not a
+ * URL, has no project path, or names an empty repository.
+ *
+ * A single-segment path (such as `https://example.com/path`) still yields a
+ * name. The segment is percent-decoded once and one trailing `.git` is removed
+ * in any letter case. A decoded segment carrying a control character is kept in
+ * its raw encoded form: the URL comes from an untrusted header, and a decoded
+ * NUL cannot be stored in a text column.
+ */
+export function gitUrlRepoName(gitUrl: string): string | null {
+  const segments = extractProjectPathSegments(gitUrl);
+  const rawSegment = segments?.[segments.length - 1];
+  if (!rawSegment) {
+    return null;
   }
 
-  const protocolIndex = gitUrl.indexOf('://');
-  if (protocolIndex === -1) {
-    return gitUrl;
-  }
-
-  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
-  if (pathStart === -1) {
-    return gitUrl;
-  }
-
-  // The query and the fragment are not part of the path, so the first `?` or
-  // `#` ends it.
-  const pathText = gitUrl.slice(pathStart + 1);
-  const pathEnd = pathText.search(/[?#]/);
-  const rawPath = pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
-  return formatProjectSegments(projectPathSegments(rawPath), gitUrl);
+  const decoded = decodePercentEncodedSegments(rawSegment);
+  const segment = /\p{Cc}/u.test(decoded) ? rawSegment : decoded;
+  const name = segment.replace(/\.git$/i, '');
+  return name || null;
 }

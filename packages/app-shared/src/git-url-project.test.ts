@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatGitUrlProject } from './git-url-project';
+import { formatGitUrlProject, gitUrlRepoName } from './git-url-project';
 
 describe('formatGitUrlProject (percent-decoded segments)', () => {
   it('decodes an encoded CJK repository name in an https URL', () => {
@@ -102,5 +102,50 @@ describe('formatGitUrlProject (one project-path pipeline)', () => {
         formatGitUrlProject(`git@github.com:${path}`)
       );
     }
+  });
+});
+
+describe('gitUrlRepoName', () => {
+  it('extracts the repository name from https and ssh URLs', () => {
+    expect(gitUrlRepoName('https://github.com/org/repo.git')).toBe('repo');
+    expect(gitUrlRepoName('https://github.com/org/repo')).toBe('repo');
+    expect(gitUrlRepoName('git@github.com:org/repo.git')).toBe('repo');
+  });
+
+  it('supports ssh:// URLs with and without a port', () => {
+    expect(gitUrlRepoName('ssh://git@github.com/org/repo.git')).toBe('repo');
+    expect(gitUrlRepoName('ssh://git@github.com:2222/org/repo.git')).toBe('repo');
+  });
+
+  it('uses the last segment of nested paths', () => {
+    expect(gitUrlRepoName('https://gitlab.com/group/subgroup/project.git')).toBe('project');
+    expect(gitUrlRepoName('git@gitlab.com:group/subgroup/project.git')).toBe('project');
+  });
+
+  it('decodes a percent-encoded repository name once', () => {
+    expect(gitUrlRepoName('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe('山田-API');
+    expect(gitUrlRepoName('https://github.com/org/50%2525-off.git')).toBe('50%25-off');
+  });
+
+  it('keeps a raw encoded segment that would decode to a control character', () => {
+    expect(gitUrlRepoName('https://github.com/org/%00')).toBe('%00');
+    expect(gitUrlRepoName('https://github.com/org/%0A')).toBe('%0A');
+    expect(gitUrlRepoName('https://github.com/org/%00.git')).toBe('%00');
+  });
+
+  it('ignores trailing slashes and GitLab /-/ routes', () => {
+    expect(gitUrlRepoName('https://github.com/org/repo/')).toBe('repo');
+    expect(gitUrlRepoName('https://gitlab.com/group/project/-/tree/main')).toBe('project');
+  });
+
+  it('supports single-segment paths and strips .git in any case', () => {
+    expect(gitUrlRepoName('https://example.com/path')).toBe('path');
+    expect(gitUrlRepoName('https://github.com/org/repo.GIT')).toBe('repo');
+  });
+
+  it('returns null for non-URLs and empty names', () => {
+    expect(gitUrlRepoName('owner/repo')).toBeNull();
+    expect(gitUrlRepoName('')).toBeNull();
+    expect(gitUrlRepoName('https://github.com/org/.git')).toBeNull();
   });
 });

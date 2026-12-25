@@ -1,4 +1,12 @@
+import { gitUrlRepoName } from '@kilocode/app-shared/git-url-project';
 import { USAGE_DIMENSION_MAX_LENGTH } from '@kilocode/usage-contracts';
+
+/**
+ * Values that name a git repository URL: scheme URLs (`https`, `http`, `ssh`)
+ * without whitespace, query or fragment in the path, and SCP-style
+ * (`git@host:owner/repo`) addresses.
+ */
+const GIT_URL_PATTERN = /^(?:(?:https?|ssh):\/\/[^/]+\/[^\s?#]+|git@[^:]+:\S+)$/i;
 
 /**
  * Normalizes a project identifier by extracting the repository name from git URLs
@@ -25,30 +33,9 @@ export function normalizeProjectId(projectId: string | null): string | null {
   // Truncate first to prevent processing extremely long strings
   const truncated = projectId.substring(0, USAGE_DIMENSION_MAX_LENGTH);
 
-  // Check if it looks like an HTTPS git URL (with or without .git)
-  // Must not have trailing spaces, query params, or fragments
-  // Accepts any hostname to support on-premise SCM systems
-  const httpsRepoPattern = /^https?:\/\/[^/]+\/([^\s?#]+?)(?:\.git)?$/i;
-  const httpsMatch = truncated.match(httpsRepoPattern);
-  if (httpsMatch) {
-    // Extract the path after the domain and get the last component
-    const repoPath = httpsMatch[1];
-    const parts = repoPath.split('/');
-    return parts[parts.length - 1];
+  if (!GIT_URL_PATTERN.test(truncated)) {
+    return truncated;
   }
 
-  // Check if it looks like an SSH git URL
-  // Must not have trailing spaces
-  // Accepts any hostname to support on-premise SCM systems
-  const sshGitPattern = /^git@[^:]+:([^\s]+?)(?:\.git)?$/i;
-  const sshMatch = truncated.match(sshGitPattern);
-  if (sshMatch) {
-    // Extract the path after the colon and get the last component
-    const repoPath = sshMatch[1];
-    const parts = repoPath.split('/');
-    return parts[parts.length - 1];
-  }
-
-  // If it's not a recognized git URL, return as-is (already truncated)
-  return truncated;
+  return gitUrlRepoName(truncated) ?? truncated;
 }

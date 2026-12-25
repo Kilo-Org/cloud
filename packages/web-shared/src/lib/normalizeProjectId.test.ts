@@ -88,6 +88,37 @@ describe('normalizeProjectId', () => {
     });
   });
 
+  describe('shared repository name parsing', () => {
+    it('should extract repository name from ssh:// URLs with and without a port', () => {
+      expect(normalizeProjectId('ssh://git@github.com/org/repo.git')).toBe('repo');
+      expect(normalizeProjectId('ssh://git@github.com:2222/org/repo.git')).toBe('repo');
+    });
+
+    it('should extract repository name from nested paths', () => {
+      expect(normalizeProjectId('https://gitlab.com/group/subgroup/project.git')).toBe('project');
+    });
+
+    it('should decode a percent-encoded repository name once', () => {
+      expect(normalizeProjectId('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe(
+        '山田-API'
+      );
+    });
+
+    it('should keep a raw encoded segment that would decode to a control character', () => {
+      expect(normalizeProjectId('https://github.com/org/%00')).toBe('%00');
+      expect(normalizeProjectId('https://github.com/org/%0A')).toBe('%0A');
+    });
+
+    it('should ignore a trailing slash and GitLab /-/ routes', () => {
+      expect(normalizeProjectId('https://github.com/org/repo/')).toBe('repo');
+      expect(normalizeProjectId('https://gitlab.com/group/project/-/tree/main')).toBe('project');
+    });
+
+    it('should accept an uppercase GIT@ SCP prefix', () => {
+      expect(normalizeProjectId('GIT@github.com:org/repo.git')).toBe('repo');
+    });
+  });
+
   describe('plain project names', () => {
     it('should return plain project name as-is', () => {
       expect(normalizeProjectId('my-project')).toBe('my-project');

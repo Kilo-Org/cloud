@@ -239,7 +239,10 @@ function canonicalUsageTimestamp(value: string): string {
   const offsetMinutes = zoneMatch
     ? (zoneMatch[1] === '-' ? -1 : 1) * (Number(zoneMatch[2]) * 60 + Number(zoneMatch[3] ?? '0'))
     : 0;
-  let epochMs = Date.UTC(+year, +month - 1, +day, +hour, +minute, +second) - offsetMinutes * 60_000;
+  const utcDate = new Date(0);
+  utcDate.setUTCFullYear(+year, +month - 1, +day);
+  utcDate.setUTCHours(+hour, +minute, +second, 0);
+  let epochMs = utcDate.getTime() - offsetMinutes * 60_000;
   if (Number.isNaN(epochMs)) return value;
   let micros = Number((fraction ?? '').padEnd(6, '0').slice(0, 6));
   if (fraction && fraction.length > 6 && fraction[6] >= '5') {
@@ -249,7 +252,16 @@ function canonicalUsageTimestamp(value: string): string {
       epochMs += 1_000;
     }
   }
-  return `${new Date(epochMs).toISOString().slice(0, 19)}.${String(micros).padStart(6, '0')}Z`;
+  const iso = new Date(epochMs).toISOString();
+  const dotIndex = iso.indexOf('.');
+  const prefix = dotIndex >= 0 ? iso.slice(0, dotIndex) : iso.slice(0, -1);
+  return `${prefix}.${String(micros).padStart(6, '0')}Z`;
+}
+
+function canonicalUsageUtcDay(value: string): string {
+  const canonical = canonicalUsageTimestamp(value);
+  const tIndex = canonical.indexOf('T');
+  return tIndex >= 0 ? canonical.slice(0, tIndex) : canonical.slice(0, 10);
 }
 
 function organizationKey(id: string): string {
@@ -263,7 +275,7 @@ function organizationKey(id: string): string {
  */
 async function recordExaUsageChunk(
   records: ExaUsageRecord[],
-  options: ExaUsageWriteOptions = {}
+  options: ExaUsageWriteOptions & { minDeadlineFloorMs?: number } = {}
 ): Promise<{
   statuses: ExaUsageWriteResponse['status'][];
   rejectionReasons: Map<number, 'user_not_found' | 'organization_membership_missing'>;
@@ -275,7 +287,8 @@ async function recordExaUsageChunk(
 
   await (options.fromDb ?? db).transaction(async tx => {
     if (options.deadlineMs !== undefined) {
-      const budgetMs = Math.max(1_000, Math.floor(options.deadlineMs));
+      const floorMs = options.minDeadlineFloorMs ?? 1_000;
+      const budgetMs = Math.max(floorMs, Math.floor(options.deadlineMs));
       const activeTimeoutMs = Math.min(budgetMs, WRITE_ACTIVE_TIMEOUT_MS);
       const idleTimeoutMs = Math.min(budgetMs, WRITE_IDLE_TIMEOUT_MS);
       await tx.execute(
@@ -675,7 +688,7 @@ function partitionExaUsageBatch(records: ExaUsageRecord[]): number[][] {
     let chunk = chunkById.get(idKey) ?? 0;
     if (record.organizationId !== null && record.chargedToBalance && record.costMicrodollars > 0) {
       const orgKey = organizationKey(record.organizationId);
-      const group = `${record.userId}\u0000${canonicalUsageTimestamp(record.occurredAt).slice(0, 10)}`;
+      const group = `${record.userId}\u0000${canonicalUsageUtcDay(record.occurredAt)}`;
       let claimed = chunkOrgGroup.get(chunk)?.get(orgKey);
       while (claimed !== undefined && claimed !== group) {
         chunk += 1;
@@ -720,14 +733,24 @@ export async function recordExaUsageBatch(
   const organizationUsages = new Map<string, OrganizationUsageMutationResult>();
   const startedAt = Date.now();
   try {
-    for (const chunk of partitionExaUsageBatch(records)) {
-      const deadlineMs =
-        options.deadlineMs !== undefined
-          ? Math.max(1_000, options.deadlineMs - (Date.now() - startedAt))
-          : undefined;
+    const chunks = partitionExaUsageBatch(records);
+    for (let chunkPosition = 0; chunkPosition < chunks.length; chunkPosition += 1) {
+      const chunk = chunks[chunkPosition];
+      let chunkOptions: ExaUsageWriteOptions & { minDeadlineFloorMs?: number } = options;
+      if (options.deadlineMs !== undefined) {
+        const remainingMs = options.deadlineMs - (Date.now() - startedAt);
+        if (chunkPosition > 0 && remainingMs <= 0) {
+          throw new Error('Exa usage batch deadline exceeded');
+        }
+        chunkOptions = {
+          ...options,
+          deadlineMs: remainingMs,
+          minDeadlineFloorMs: chunkPosition === 0 ? 1_000 : 1,
+        };
+      }
       const outcome = await recordExaUsageChunk(
         chunk.map(index => records[index]),
-        deadlineMs === undefined ? options : { ...options, deadlineMs }
+        chunkOptions
       );
       chunk.forEach((inputIndex, chunkIndex) => {
         results[inputIndex] = outcome.statuses[chunkIndex] ?? 'duplicate';

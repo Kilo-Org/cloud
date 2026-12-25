@@ -1799,5 +1799,115 @@ describe('Exa Usage Tracking', () => {
         .where(eq(organizations.id, organization.id));
       expect(orgRow.microdollars_used).toBe(3000);
     });
+
+    test('stops before starting a later chunk once deadlineMs has elapsed', async () => {
+      const owner = await insertTestUser({ id: `a-${crypto.randomUUID()}` });
+      const member = await insertTestUser({ id: `z-${crypto.randomUUID()}` });
+      const organization = await createTestOrganization(
+        `exa-batch-deadline-${crypto.randomUUID()}`,
+        owner.id,
+        10_000,
+        {
+          minimum_balance: 0.008,
+          minimum_balance_alert_email: ['billing@example.com'],
+        }
+      );
+      passFixtureOrganizationIds.push(organization.id);
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+      const scheduleAlert = jest.mocked(
+        organizationUsageScheduling.scheduleOrganizationLowBalanceAlert
+      );
+      scheduleAlert.mockClear();
+      const occurredAt = new Date().toISOString();
+      const records: ExaUsageRecord[] = [
+        {
+          id: crypto.randomUUID(),
+          occurredAt,
+          userId: owner.id,
+          organizationId: organization.id,
+          path: '/search',
+          costMicrodollars: 4000,
+          chargedToBalance: true,
+          freeAllowanceMicrodollars: 10_000_000,
+        },
+        {
+          id: crypto.randomUUID(),
+          occurredAt,
+          userId: member.id,
+          organizationId: organization.id,
+          path: '/search',
+          costMicrodollars: 1000,
+          chargedToBalance: true,
+          freeAllowanceMicrodollars: 10_000_000,
+        },
+      ];
+
+      let now = 1_000_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const realTransaction = db.transaction.bind(db);
+      const transactionSpy = jest
+        .spyOn(db, 'transaction')
+        .mockImplementation(async (run, config) => {
+          const result = await realTransaction(run, config);
+          now += 2_000;
+          return result;
+        });
+
+      try {
+        await expect(recordExaUsageBatch(records, { deadlineMs: 1_500 })).rejects.toThrow(
+          'Exa usage batch deadline exceeded'
+        );
+        expect(transactionSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        transactionSpy.mockRestore();
+        nowSpy.mockRestore();
+      }
+
+      const [orgRow] = await db
+        .select({ microdollars_used: organizations.microdollars_used })
+        .from(organizations)
+        .where(eq(organizations.id, organization.id));
+      expect(orgRow.microdollars_used).toBe(4000);
+      expect(scheduleAlert).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not collapse years 0000-0099 into the 1900s when partitioning UTC days', async () => {
+      const transaction = jest.fn(async () => undefined);
+      const fromDb = { transaction } as unknown as typeof db;
+      const organizationId = crypto.randomUUID();
+      const userId = `a-${crypto.randomUUID()}`;
+
+      await recordExaUsageBatch(
+        [
+          {
+            id: crypto.randomUUID(),
+            occurredAt: '0050-01-01T00:00:00.000Z',
+            userId,
+            organizationId,
+            path: '/search',
+            costMicrodollars: 1000,
+            chargedToBalance: true,
+            freeAllowanceMicrodollars: 10_000_000,
+          },
+          {
+            id: crypto.randomUUID(),
+            occurredAt: '1950-01-01T00:00:00.000Z',
+            userId,
+            organizationId,
+            path: '/search',
+            costMicrodollars: 2000,
+            chargedToBalance: true,
+            freeAllowanceMicrodollars: 10_000_000,
+          },
+        ],
+        { fromDb }
+      );
+
+      expect(transaction).toHaveBeenCalledTimes(2);
+    });
   });
 });

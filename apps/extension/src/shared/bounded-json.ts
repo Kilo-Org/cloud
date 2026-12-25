@@ -183,8 +183,9 @@ const unboxBoxedPrimitive = (value: object): BoxedPrimitive | typeof NO_BOXED_PR
   }
 
   if (isNumberObject) {
-    // Number() performs the spec ToNumber conversion, including user conversion hooks.
-    return Number(value);
+    // Unary plus performs the spec ToNumber conversion, including user conversion hooks, and
+    // throws TypeError when a hook yields a BigInt instead of converting it with ToNumeric.
+    return +value;
   }
 
   let isStringObject = false;

@@ -124,6 +124,10 @@ describe('bounded JSON serialization', () => {
     numberWithValueOf.valueOf = () => 7;
     const numberWithToPrimitive = boxedNumber(3);
     Object.defineProperty(numberWithToPrimitive, Symbol.toPrimitive, { value: () => 9 });
+    const numberWithBigIntValueOf = boxedNumber(1);
+    Object.defineProperty(numberWithBigIntValueOf, 'valueOf', { value: () => 1n });
+    const numberWithBigIntToPrimitive = boxedNumber(1);
+    Object.defineProperty(numberWithBigIntToPrimitive, Symbol.toPrimitive, { value: () => 1n });
     const stringWithToString = boxedString('old');
     stringWithToString.toString = () => 'new';
     const stringWithToPrimitive = boxedString('old');
@@ -151,6 +155,11 @@ describe('bounded JSON serialization', () => {
     expect(stringifyJsonBounded(taggedPlain, 100)).toBe('{"value":1}');
     expect(stringifyJsonBounded(taggedNumber, 100)).toBe('5');
     expect(stringifyJsonBounded(booleanWrapper, 100)).toBe('false');
+
+    for (const value of [numberWithBigIntValueOf, numberWithBigIntToPrimitive]) {
+      expect(() => JSON.stringify(value)).toThrow(TypeError);
+      expect(() => stringifyJsonBounded(value, 100)).toThrow(TypeError);
+    }
   });
 
   it('snapshots array length before iterating elements', () => {
@@ -210,6 +219,7 @@ describe('bounded JSON serialization', () => {
       enumerable: true,
       get() {
         reads += 1;
+        return undefined;
       },
     });
 

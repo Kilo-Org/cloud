@@ -12,14 +12,14 @@ import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { formatPercent } from '@/app/admin/alerting/utils';
-import type { AlertingDraft, AlertingBaseline, BaselineState } from '@/app/admin/alerting/types';
+import { BaselineCell } from '@/app/admin/alerting/BaselineCell';
+import type { AlertingDraft, AlertingBaseline, BaselineEntry } from '@/app/admin/alerting/types';
 import { Info } from 'lucide-react';
 
 type AlertingTableProps = {
   configs: Array<{ model: string }>;
   drafts: Record<string, AlertingDraft>;
-  baselineByModel: Record<string, AlertingBaseline | null>;
-  baselineStatus: Record<string, BaselineState>;
+  baselines: Record<string, BaselineEntry<AlertingBaseline>>;
   savingAll: boolean;
   deletingModelId: string | null;
   onToggleEnabled: (modelId: string, enabled: boolean) => void;
@@ -33,8 +33,7 @@ type AlertingTableProps = {
 export function AlertingTable({
   configs,
   drafts,
-  baselineByModel,
-  baselineStatus,
+  baselines,
   savingAll,
   deletingModelId,
   onToggleEnabled,
@@ -75,8 +74,8 @@ export function AlertingTable({
             configs.map(config => {
               const modelId = config.model;
               const draft = drafts[modelId];
-              const baseline = baselineByModel[modelId];
-              const status = baselineStatus[modelId]?.status ?? 'idle';
+              const entry = baselines[modelId];
+              const status = entry?.status;
               const isDeleting = deletingModelId === modelId;
               const isDisabled = savingAll || isDeleting;
 
@@ -114,30 +113,25 @@ export function AlertingTable({
                     />
                   </TableCell>
                   <TableCell>
-                    {status === 'loading' ? (
-                      <div className="text-muted-foreground text-sm">Loading…</div>
-                    ) : baseline ? (
-                      <div className="text-muted-foreground text-xs">
-                        <div>
-                          1d: {formatPercent(baseline.errorRate1d)} (
-                          {baseline.requests1d.toLocaleString()})
+                    <BaselineCell
+                      entry={entry}
+                      renderBaseline={baseline => (
+                        <div className="text-muted-foreground text-xs">
+                          <div>
+                            1d: {formatPercent(baseline.errorRate1d)} (
+                            {baseline.requests1d.toLocaleString()})
+                          </div>
+                          <div>
+                            3d: {formatPercent(baseline.errorRate3d)} (
+                            {baseline.requests3d.toLocaleString()})
+                          </div>
+                          <div>
+                            7d: {formatPercent(baseline.errorRate7d)} (
+                            {baseline.requests7d.toLocaleString()})
+                          </div>
                         </div>
-                        <div>
-                          3d: {formatPercent(baseline.errorRate3d)} (
-                          {baseline.requests3d.toLocaleString()})
-                        </div>
-                        <div>
-                          7d: {formatPercent(baseline.errorRate7d)} (
-                          {baseline.requests7d.toLocaleString()})
-                        </div>
-                      </div>
-                    ) : baseline === null ? (
-                      <div className="text-muted-foreground text-xs">No data</div>
-                    ) : status === 'error' ? (
-                      <div className="text-destructive text-xs">Failed to load</div>
-                    ) : (
-                      <div className="text-muted-foreground text-xs">Not loaded</div>
-                    )}
+                      )}
+                    />
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">

@@ -422,7 +422,14 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type LockedEnvironmentDraftInput = {
   forEnvironmentId: string | null;
   egressRequiredHosts: string[] | null;
-  copiedSecrets: readonly { key: string; value: string }[];
+  copiedSecrets: readonly {
+    key: string;
+    value: string;
+    isSecret?: boolean;
+    delivery?: 'env' | 'network';
+    allowedHosts?: string[] | null;
+    injectionLocations?: string[] | null;
+  }[];
 };
 
 export type LockedEnvironmentCreateInput = DistributiveOmit<
@@ -451,27 +458,40 @@ async function createEnvironmentInternal(
   const plainVars = validateEnvironmentPlainVars(input.plainVars);
   const secrets = validateEnvironmentSecrets(input.secrets);
   const copiedSecrets = draft?.copiedSecrets ?? [];
+  const copiedEnvironmentSecrets = copiedSecrets.filter(
+    secret => (secret.delivery ?? 'env') === 'env'
+  );
+  const copiedNetworkSecrets = copiedSecrets.filter(secret => secret.delivery === 'network');
   const networkSecrets = networkSecretsInput ?? [];
-  const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
+  const allNetworkKeys = [
+    ...networkSecrets.map(secret => secret.key),
+    ...copiedNetworkSecrets.map(secret => secret.key),
+  ];
+  const networkStore = networkSecretAllocationStore(
+    allNetworkKeys.length,
+    input.sandboxAllocation,
+    copiedNetworkSecrets.map(secret => parseStoredNetworkValue(secret.value))
+  );
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
     [
       ...Object.keys(plainVars),
       ...Object.keys(secrets),
-      ...copiedSecrets.map(secret => secret.key),
+      ...copiedEnvironmentSecrets.map(secret => secret.key),
     ],
-    networkSecrets.map(secret => secret.key)
+    allNetworkKeys
   );
   const commands = validateEnvironmentCommands(input.commands);
   const startCommands = validateEnvironmentCommands(input.startCommands, 'Start');
   assertNoPlainSecretCollision(plainVars, [
     ...Object.keys(secrets),
-    ...copiedSecrets.map(secret => secret.key),
+    ...copiedEnvironmentSecrets.map(secret => secret.key),
   ]);
   validateEnvironmentVarCount(
     Object.keys(plainVars).length +
       Object.keys(secrets).length +
-      copiedSecrets.length +
+      copiedEnvironmentSecrets.length +
+      copiedNetworkSecrets.length +
       networkSecrets.length
   );
   const egress = resolveEnvironmentEgressPolicy(input);
@@ -528,18 +548,32 @@ async function createEnvironmentInternal(
       key,
       value,
       is_secret: false,
+      delivery: 'env' as const,
     })),
     ...Object.keys(secrets).map(key => ({
       environment_id: environment.id,
       key,
       value: sealedValueOf(sealedSecrets, key),
       is_secret: true,
+      delivery: 'env' as const,
     })),
-    ...copiedSecrets.map(secret => ({
+    ...copiedEnvironmentSecrets.map(secret => ({
       environment_id: environment.id,
       key: secret.key,
       value: secret.value,
-      is_secret: true,
+      is_secret: secret.isSecret ?? true,
+      delivery: 'env' as const,
+      allowed_hosts: secret.allowedHosts ?? null,
+      injection_locations: secret.injectionLocations ?? null,
+    })),
+    ...copiedNetworkSecrets.map(secret => ({
+      environment_id: environment.id,
+      key: secret.key,
+      value: secret.value,
+      is_secret: secret.isSecret ?? true,
+      delivery: 'network' as const,
+      allowed_hosts: secret.allowedHosts ?? null,
+      injection_locations: secret.injectionLocations ?? null,
     })),
   ];
   if (variableValues.length > 0) {

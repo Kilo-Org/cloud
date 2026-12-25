@@ -242,7 +242,14 @@ async function lockTargetEnvironment(
   return target;
 }
 
-type StoredVariable = { key: string; value: string; isSecret: boolean };
+type StoredVariable = {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  delivery: 'env' | 'network';
+  allowedHosts: string[] | null;
+  injectionLocations: string[] | null;
+};
 
 async function readStoredVariables(
   tx: EnvironmentTransaction,
@@ -253,6 +260,9 @@ async function readStoredVariables(
       key: variables.key,
       value: variables.value,
       isSecret: variables.is_secret,
+      delivery: variables.delivery,
+      allowedHosts: variables.allowed_hosts,
+      injectionLocations: variables.injection_locations,
     })
     .from(variables)
     .where(eq(variables.environment_id, environmentId))
@@ -367,6 +377,9 @@ async function replaceVariables(
       key: variable.key,
       value: variable.value,
       is_secret: variable.isSecret,
+      delivery: variable.delivery,
+      allowed_hosts: variable.allowedHosts,
+      injection_locations: variable.injectionLocations,
     }))
   );
 }
@@ -426,6 +439,9 @@ function previousConfigurationOf(
       key: variable.key,
       value: variable.value,
       isSecret: variable.isSecret,
+      delivery: variable.delivery,
+      allowedHosts: variable.allowedHosts,
+      injectionLocations: variable.injectionLocations,
     })),
   };
 }
@@ -494,14 +510,17 @@ export async function createSetupRunWithDraft(
   const targetVars = target === null ? [] : await readStoredVariables(tx, target.id);
   const plainVars: Record<string, string> = {};
   for (const variable of targetVars) {
-    if (!variable.isSecret) plainVars[variable.key] = variable.value;
+    if (variable.delivery === 'env' && !variable.isSecret) {
+      plainVars[variable.key] = variable.value;
+    }
   }
 
   const initialSecrets = input.initialSecrets ?? {};
   const egressMode = input.egressMode ?? target?.egress_mode ?? 'unrestricted';
   const initialSecretKeys = new Set(Object.keys(initialSecrets));
   const copiedSecrets = targetVars.filter(
-    variable => variable.isSecret && !initialSecretKeys.has(variable.key)
+    variable =>
+      variable.delivery === 'network' || (variable.isSecret && !initialSecretKeys.has(variable.key))
   );
   const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, sealing, {
     owner: input.owner,
@@ -529,6 +548,10 @@ export async function createSetupRunWithDraft(
       copiedSecrets: copiedSecrets.map(variable => ({
         key: variable.key,
         value: variable.value,
+        isSecret: variable.isSecret,
+        delivery: variable.delivery,
+        allowedHosts: variable.allowedHosts,
+        injectionLocations: variable.injectionLocations,
       })),
     },
   });
@@ -1712,6 +1735,9 @@ async function publishLockedSetupRun(
       key: variable.key,
       value: variable.value,
       isSecret: variable.isSecret,
+      delivery: variable.delivery,
+      allowedHosts: variable.allowedHosts,
+      injectionLocations: variable.injectionLocations,
     }))
   );
   const configurationRevision = await writeEnvironmentConfiguration(tx, target.id, {
@@ -1818,6 +1844,9 @@ export async function revertSetupRun(
       key: variable.key,
       value: variable.value,
       isSecret: variable.isSecret,
+      delivery: variable.delivery ?? 'env',
+      allowedHosts: variable.allowedHosts ?? null,
+      injectionLocations: variable.injectionLocations ?? null,
     }))
   );
   await writeEnvironmentConfiguration(tx, environment.id, {

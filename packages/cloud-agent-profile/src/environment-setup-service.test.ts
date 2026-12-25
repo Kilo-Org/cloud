@@ -20,7 +20,9 @@ import {
   createSetupRunWithDraft,
   failSetupRunByAgent,
   listOpenSetupRunsForOwner,
+  publishSetupRun,
   resolveNetworkRequests,
+  revertSetupRun,
   updateDraftByAgent,
 } from './environment-setup-service';
 
@@ -35,6 +37,35 @@ type RecordedStatement =
   | { kind: 'select'; table: unknown }
   | { kind: 'insert'; table: unknown; rows: unknown }
   | { kind: 'update'; table: unknown; values: Record<string, unknown> };
+
+type FakeStoredVariable = {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  delivery?: 'env' | 'network';
+  allowedHosts?: string[] | null;
+  injectionLocations?: string[] | null;
+};
+
+function normalizeStoredVariable(row: FakeStoredVariable): Required<FakeStoredVariable> {
+  return {
+    key: row.key,
+    value: row.value,
+    isSecret: row.isSecret,
+    delivery: row.delivery ?? 'env',
+    allowedHosts: row.allowedHosts ?? null,
+    injectionLocations: row.injectionLocations ?? null,
+  };
+}
+
+function projectSelectedFields(selection: unknown, row: Record<string, unknown>): unknown {
+  if (selection === undefined || selection === null || typeof selection !== 'object') return row;
+  const projected: Record<string, unknown> = {};
+  for (const key of Object.keys(selection as Record<string, unknown>)) {
+    if (Object.hasOwn(row, key)) projected[key] = row[key];
+  }
+  return projected;
+}
 
 function targetRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAgentEnvironment {
   return {
@@ -66,7 +97,7 @@ function targetRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAgentEn
 
 function createFakeDatabase(
   target: CloudAgentEnvironment | null,
-  storedVariables: Array<{ key: string; value: string; isSecret: boolean }> = []
+  storedVariables: FakeStoredVariable[] = []
 ) {
   const statements: RecordedStatement[] = [];
 
@@ -89,7 +120,11 @@ function createFakeDatabase(
     private async run(): Promise<unknown[]> {
       statements.push({ kind: 'select', table: this.table });
       if (this.table === cloud_agent_environments && target !== null) return [target];
-      if (this.table === cloud_agent_environment_vars) return storedVariables;
+      if (this.table === cloud_agent_environment_vars) {
+        return storedVariables.map(row =>
+          projectSelectedFields(this.selection, normalizeStoredVariable(row))
+        );
+      }
       return [];
     }
     then<TResult1 = unknown[], TResult2 = never>(
@@ -186,7 +221,7 @@ function createFakeDatabase(
 async function createDraftWithTarget(options: {
   target: CloudAgentEnvironment | null;
   egressMode: 'unrestricted' | 'allowlist';
-  storedVariables?: Array<{ key: string; value: string; isSecret: boolean }>;
+  storedVariables?: FakeStoredVariable[];
 }) {
   const fake = createFakeDatabase(options.target, options.storedVariables);
   await createSetupRunWithDraft(fake.db, '', {
@@ -261,9 +296,15 @@ function createLockFakeDatabase(config: LockFakeConfig = {}) {
         table: this.table,
         forStrength: this.forStrength,
       });
-      return config.select
+      const rows = config.select
         ? await config.select({ table: this.table, forStrength: this.forStrength })
         : [];
+      if (this.table === cloud_agent_environment_vars) {
+        return rows.map(row =>
+          projectSelectedFields(this.selection, normalizeStoredVariable(row as FakeStoredVariable))
+        );
+      }
+      return rows;
     }
     then<TResult1 = unknown[], TResult2 = never>(
       onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
@@ -1021,6 +1062,368 @@ describe('createSetupRunWithDraft egress required hosts', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(fake.statements.filter(entry => entry.kind === 'insert')).toEqual([]);
+  });
+});
+
+function networkEnvelopeValue(prefix: string): string {
+  return JSON.stringify({
+    network: {
+      encryptedData: `${prefix}-data`,
+      encryptedDEK: `${prefix}-dek`,
+      algorithm: 'rsa-aes-256-gcm',
+      version: 1,
+    },
+  });
+}
+
+function awsNetworkValue(): string {
+  return JSON.stringify({
+    aws: {
+      installation: '00000000-0000-4000-8000-000000000001',
+      parameter:
+        '/kilo/00000000-0000-4000-8000-000000000001/secrets/00000000-0000-4000-8000-000000000002',
+      version: 1,
+    },
+  });
+}
+
+function insertedVariableRows(statements: LockStatement[]): Array<Record<string, unknown>> {
+  return statements.flatMap(statement =>
+    statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+      ? (statement.rows as Array<Record<string, unknown>>)
+      : []
+  );
+}
+
+function runPatch(statements: LockStatement[]): Record<string, unknown> {
+  const update = statements.find(
+    statement =>
+      statement.kind === 'update' &&
+      statement.table === cloud_agent_environment_setup_runs &&
+      typeof statement.values?.data === 'object'
+  );
+  if (!update || update.kind !== 'update') throw new Error('expected a setup run update');
+  const params = new PgDialect().sqlToQuery(update.values?.data as SQL).params;
+  const json = params.find(param => typeof param === 'string' && param.startsWith('{'));
+  if (typeof json !== 'string') throw new Error('expected a JSON run data patch');
+  return JSON.parse(json) as Record<string, unknown>;
+}
+
+describe('setup run variable metadata lifecycle', () => {
+  test('fork preserves network secret delivery and policy metadata', async () => {
+    const networkValue = networkEnvelopeValue('target');
+    const { statements } = await createDraftWithTarget({
+      target: targetRow(),
+      egressMode: 'unrestricted',
+      storedVariables: [
+        { key: 'PLAIN', value: 'plain-value', isSecret: false },
+        { key: 'TARGET_SECRET', value: 'encrypted-secret', isSecret: true },
+        {
+          key: 'NPM_TOKEN',
+          value: networkValue,
+          isSecret: true,
+          delivery: 'network',
+          allowedHosts: ['registry.npmjs.org'],
+          injectionLocations: ['header'],
+        },
+      ],
+    });
+
+    const rows = insertedVariableRows(statements as LockStatement[]);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'PLAIN',
+          value: 'plain-value',
+          is_secret: false,
+          delivery: 'env',
+        }),
+        expect.objectContaining({
+          key: 'TARGET_SECRET',
+          value: 'encrypted-secret',
+          is_secret: true,
+          delivery: 'env',
+        }),
+        expect.objectContaining({
+          key: 'NPM_TOKEN',
+          value: networkValue,
+          is_secret: true,
+          delivery: 'network',
+          allowed_hosts: ['registry.npmjs.org'],
+          injection_locations: ['header'],
+        }),
+      ])
+    );
+  });
+
+  test('fork refuses a network secret key that collides with an initial secret', async () => {
+    const fake = createFakeDatabase(targetRow(), [
+      {
+        key: 'NPM_TOKEN',
+        value: networkEnvelopeValue('target'),
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['registry.npmjs.org'],
+        injectionLocations: ['header'],
+      },
+    ]);
+
+    await expect(
+      createSetupRunWithDraft(fake.db, '', {
+        owner: OWNER,
+        createdByUserId: OWNER.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        targetEnvironmentId: TARGET_ENV_ID,
+        egressMode: 'unrestricted',
+        initialSecrets: { NPM_TOKEN: 'initial-secret' },
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['standard-2'],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fake.statements.filter(entry => entry.kind === 'insert')).toEqual([]);
+  });
+
+  test('fork refuses retained network secrets stored for another sandbox allocation', async () => {
+    const fake = createFakeDatabase(targetRow({ sandbox_allocation: 'aws-ec2-8g' }), [
+      {
+        key: 'NPM_TOKEN',
+        value: awsNetworkValue(),
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['registry.npmjs.org'],
+        injectionLocations: ['header'],
+      },
+    ]);
+
+    await expect(
+      createSetupRunWithDraft(fake.db, '', {
+        owner: OWNER,
+        createdByUserId: OWNER.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        targetEnvironmentId: TARGET_ENV_ID,
+        initialSandboxAllocation: 'cloudflare-containers-standard-3',
+        egressMode: 'unrestricted',
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['standard-2'],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fake.statements.filter(entry => entry.kind === 'insert')).toEqual([]);
+  });
+
+  test('publish copies network secret metadata and snapshots the previous metadata', async () => {
+    const target = targetRow({ configuration_revision: 4 });
+    const draft = draftRow({ configuration_revision: 1 });
+    const targetNetworkValue = networkEnvelopeValue('old-target');
+    const draftNetworkValue = networkEnvelopeValue('new-draft');
+    const targetVars: FakeStoredVariable[] = [
+      { key: 'PLAIN', value: 'old-plain', isSecret: false },
+      { key: 'OLD_SECRET', value: 'old-env-secret', isSecret: true },
+      {
+        key: 'NPM_TOKEN',
+        value: targetNetworkValue,
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['old.example.com'],
+        injectionLocations: ['header'],
+      },
+    ];
+    const draftVars: FakeStoredVariable[] = [
+      { key: 'PLAIN', value: 'new-plain', isSecret: false },
+      { key: 'NEW_SECRET', value: 'new-env-secret', isSecret: true },
+      {
+        key: 'NPM_TOKEN',
+        value: draftNetworkValue,
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['registry.npmjs.org'],
+        injectionLocations: ['header'],
+      },
+    ];
+    const run = setupRunRow({
+      status: 'publish_conflict',
+      target_environment_id: TARGET_ENV_ID,
+      data: {
+        ...setupRunRow().data,
+        target_revision_at_fork: 4,
+        target_settings_at_fork: {
+          sandboxAllocation: null,
+          egressMode: null,
+          egressAllowlist: null,
+          egressRequiredHosts: null,
+        },
+      },
+    });
+    let environmentReads = 0;
+    let variableReads = 0;
+    const fake = createLockFakeDatabase({
+      select: ({ table, forStrength }) => {
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments && forStrength === 'update') {
+          environmentReads += 1;
+          return environmentReads === 1 ? [draft] : [target];
+        }
+        if (table === cloud_agent_environment_vars) {
+          variableReads += 1;
+          return variableReads === 1 ? targetVars : draftVars;
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 5 }] : undefined,
+    });
+
+    const result = await publishSetupRun(fake.db, {
+      runId: RUN_ID,
+      owner: OWNER,
+      mode: 'force',
+    });
+
+    expect(result).toEqual({
+      status: 'published',
+      environmentId: TARGET_ENV_ID,
+      configurationRevision: 5,
+    });
+    expect(insertedVariableRows(fake.statements)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'NPM_TOKEN',
+          value: draftNetworkValue,
+          is_secret: true,
+          delivery: 'network',
+          allowed_hosts: ['registry.npmjs.org'],
+          injection_locations: ['header'],
+        }),
+      ])
+    );
+    const patch = runPatch(fake.statements);
+    expect(patch.previous_configuration).toMatchObject({
+      vars: expect.arrayContaining([
+        expect.objectContaining({
+          key: 'NPM_TOKEN',
+          value: targetNetworkValue,
+          isSecret: true,
+          delivery: 'network',
+          allowedHosts: ['old.example.com'],
+          injectionLocations: ['header'],
+        }),
+      ]),
+    });
+  });
+
+  test('revert restores network secret delivery and policy metadata', async () => {
+    const restoredValue = networkEnvelopeValue('restored');
+    const target = targetRow({ configuration_revision: 4 });
+    const run = setupRunRow({
+      status: 'published',
+      target_environment_id: TARGET_ENV_ID,
+      published_environment_id: TARGET_ENV_ID,
+      data: {
+        ...setupRunRow().data,
+        published_revision: 4,
+        previous_configuration: {
+          environmentId: TARGET_ENV_ID,
+          revision: 4,
+          commands: [],
+          repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+          sandboxAllocation: null,
+          egressMode: null,
+          egressAllowlist: null,
+          egressRequiredHosts: null,
+          vars: [
+            {
+              key: 'PLAIN',
+              value: 'restored-plain',
+              isSecret: false,
+              delivery: 'env',
+              allowedHosts: null,
+              injectionLocations: null,
+            },
+            {
+              key: 'NPM_TOKEN',
+              value: restoredValue,
+              isSecret: true,
+              delivery: 'network',
+              allowedHosts: ['registry.npmjs.org'],
+              injectionLocations: ['header'],
+            },
+          ],
+        },
+      },
+    });
+    const fake = createLockFakeDatabase({
+      select: ({ table, forStrength }) => {
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments && forStrength === 'update') return [target];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 5 }] : undefined,
+    });
+
+    await revertSetupRun(fake.db, { runId: RUN_ID, owner: OWNER, force: true });
+
+    expect(insertedVariableRows(fake.statements)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: 'NPM_TOKEN',
+          value: restoredValue,
+          is_secret: true,
+          delivery: 'network',
+          allowed_hosts: ['registry.npmjs.org'],
+          injection_locations: ['header'],
+        }),
+      ])
+    );
+  });
+
+  test('revert reads legacy snapshots as environment-delivered variables', async () => {
+    const target = targetRow({ configuration_revision: 4 });
+    const run = setupRunRow({
+      status: 'published',
+      target_environment_id: TARGET_ENV_ID,
+      published_environment_id: TARGET_ENV_ID,
+      data: {
+        ...setupRunRow().data,
+        published_revision: 4,
+        previous_configuration: {
+          environmentId: TARGET_ENV_ID,
+          revision: 4,
+          commands: [],
+          repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+          sandboxAllocation: null,
+          egressMode: null,
+          egressAllowlist: null,
+          egressRequiredHosts: null,
+          vars: [{ key: 'LEGACY_SECRET', value: 'legacy-envelope', isSecret: true }],
+        },
+      },
+    });
+    const fake = createLockFakeDatabase({
+      select: ({ table, forStrength }) => {
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments && forStrength === 'update') return [target];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 5 }] : undefined,
+    });
+
+    await revertSetupRun(fake.db, { runId: RUN_ID, owner: OWNER, force: true });
+
+    expect(insertedVariableRows(fake.statements)).toEqual([
+      expect.objectContaining({
+        key: 'LEGACY_SECRET',
+        value: 'legacy-envelope',
+        is_secret: true,
+        delivery: 'env',
+        allowed_hosts: null,
+        injection_locations: null,
+      }),
+    ]);
   });
 });
 

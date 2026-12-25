@@ -160,7 +160,7 @@
     {
       // Credentialed fetches must refuse redirects. Tests and fixtures build fake
       // credentials and transports, so the rule stays off for those trees.
-      "files": ["packages/**/*.ts"],
+      "files": ["packages/**/*.ts", "services/uts/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

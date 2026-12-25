@@ -67,11 +67,15 @@ jobs:
       - name: Check self-serve resource diff
         if: github.event_name == 'pull_request'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git rev-parse -q --verify "HEAD^2^{commit}" >/dev/null
-          test "$(git rev-parse "HEAD^1^{commit}")" = "$BASE_SHA"
+          # The second parent proves that this is the merge commit of the pull request, so HEAD^1 is
+          # the main commit it was merged into. The recorded base SHA can be older than that commit.
+          if [ "$(git rev-parse --verify "HEAD^2^{commit}")" != "$HEAD_SHA" ]; then
+            echo "::error::The checkout is not the merge commit of this pull request. Rerun the job."
+            exit 1
+          fi
           base_file="$RUNNER_TEMP/self-serve-base.tfvars.json"
           if git cat-file -e "HEAD^1:infra/self-serve/resources.auto.tfvars.json" 2>/dev/null; then
             git show "HEAD^1:infra/self-serve/resources.auto.tfvars.json" > "$base_file"

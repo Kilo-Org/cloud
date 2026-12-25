@@ -22,6 +22,7 @@ import {
   buildModelPickerRows,
   favoriteToggleAction,
   type ModelPickerRow,
+  prepareModelPickerCatalog as prepareCatalog,
 } from '@/lib/model-picker-rows';
 import { resolveModelPickerSelection } from '@/lib/picker-bridge';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
@@ -33,10 +34,14 @@ import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 // the list fills the sheet's body.
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
+// A stable empty catalog keeps the prepared-catalog memo and row derivation on
+// the same `models` reference when no bridge has mounted yet.
+const EMPTY_MODELS: SessionModelOption[] = [];
+
 export function ModelPickerContent() {
   const router = useRouter();
   const colors = useThemeColors();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { bottom } = useSafeAreaInsets();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const { favorites, favoritesError, addFavorite, removeFavorite } = useModelPreferences(undefined);
@@ -47,7 +52,7 @@ export function ModelPickerContent() {
   const [search, setSearch] = useState('');
   // The input stays urgent; the list derivation and its rows trail behind so a
   // typing burst on a large catalog does not filter/reconcile on every key.
-  const deferredSearch = useDeferredValue(search);
+  const query = useDeferredValue(search);
   // The input remains uncontrolled (iOS TextInput rules), so the in-field X
   // clears the native text imperatively and `search` stays the rows' source.
   const searchInputRef = useRef<TextInput>(null);
@@ -107,15 +112,16 @@ export function ModelPickerContent() {
     }, [clearPick, routeKey])
   );
 
+  const models = bridge?.options ?? EMPTY_MODELS;
+  const catalog = useMemo(() => prepareCatalog(models, i18n.language), [models, i18n.language]);
   const rows = useMemo<ModelPickerRow[]>(
-    () =>
-      buildModelPickerRows({ models: bridge?.options ?? [], search: deferredSearch, favoriteIds }),
-    [bridge, deferredSearch, favoriteIds]
+    () => buildModelPickerRows({ models, search: query, favoriteIds, preparedCatalog: catalog }),
+    [models, query, favoriteIds, catalog]
   );
 
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [deferredSearch]);
+  }, [query]);
 
   // Shared by the in-field X and the "No matches" empty state's CTA: drops the
   // query and the input's visible text in one step, so the full list returns
@@ -272,7 +278,7 @@ export function ModelPickerContent() {
   // there is nothing to clear: a caller that can refetch it offers that, and
   // one that cannot keeps the state purely informational.
   const retryCatalog = bridge.retryCatalog;
-  const clearSearchAction = deferredSearch.trim() ? (
+  const clearSearchAction = query.trim() ? (
     <StateAction label={t('common.clearSearch')} icon={X} onPress={handleClearSearch} />
   ) : null;
   const retryAction = retryCatalog ? (
@@ -318,14 +324,10 @@ export function ModelPickerContent() {
     >
       {rows.length === 0 ? (
         <EmptyState
-          icon={deferredSearch.trim() ? SearchX : Info}
-          title={
-            deferredSearch.trim()
-              ? t('agentChat.repoPicker.noMatches')
-              : t('common.noModelsAvailable')
-          }
+          icon={query.trim() ? SearchX : Info}
+          title={query.trim() ? t('agentChat.repoPicker.noMatches') : t('common.noModelsAvailable')}
           description={
-            deferredSearch.trim()
+            query.trim()
               ? t('agents.sessionList.tryDifferentSearch')
               : t('agentChat.modelPicker.noModelsDescription')
           }

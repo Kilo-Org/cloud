@@ -26,6 +26,24 @@ type ModelGroup = {
   models: SessionModelOption[];
 };
 
+type PreparedModelGroup = Pick<ModelGroup, 'key' | 'namesProvider' | 'title'>;
+
+type PreparedModelPickerEntry = {
+  model: SessionModelOption;
+  rowKey: string;
+  searchableText: string;
+  favoriteKeys: readonly string[];
+  group: PreparedModelGroup;
+};
+
+export type ModelPickerCatalog = {
+  models: readonly SessionModelOption[];
+  language: string;
+  favoritesTitle: string;
+  entries: readonly PreparedModelPickerEntry[];
+  groups: ReadonlyMap<string, PreparedModelGroup>;
+};
+
 export type FavoriteToggleAction =
   | { type: 'add'; model: string }
   | { type: 'remove'; models: string[] };
@@ -88,33 +106,86 @@ export function favoriteToggleAction(
   return { type: 'add', model: canonicalFavoriteId(option) };
 }
 
+// Precomputes everything that depends only on the catalog and active locale:
+// each model's folded search text, favorite identity keys and row key, plus each
+// distinct group's localized title. Search keystrokes and favorite toggles then
+// reuse this catalog instead of repeating Unicode normalization and translation
+// for every model.
+export function prepareModelPickerCatalog(
+  models: readonly SessionModelOption[],
+  language: string = i18n.language
+): ModelPickerCatalog {
+  const groups = new Map<string, PreparedModelGroup>();
+  const entries: PreparedModelPickerEntry[] = [];
+
+  for (const model of models) {
+    entries.push({
+      model,
+      rowKey: `model:${model.id}`,
+      searchableText: searchableText(model),
+      favoriteKeys: favoriteKeysForOption(model),
+      group: preparedGroupForModel(model, language, groups),
+    });
+  }
+
+  return {
+    models,
+    language,
+    favoritesTitle: i18n.t('agentChat.modelPicker.favorites'),
+    entries,
+    groups,
+  };
+}
+
 export function buildModelPickerRows({
   models,
   search,
   favoriteIds,
+  preparedCatalog,
 }: {
   models: SessionModelOption[];
   search: string;
   favoriteIds: Set<string>;
+  preparedCatalog?: ModelPickerCatalog;
 }): ModelPickerRow[] {
-  const query = foldForSearch(search).trim();
-  const filtered = models.filter(model => !query || searchableText(model).includes(query));
+  const catalog = matchesCatalog(preparedCatalog, models, i18n.language)
+    ? preparedCatalog
+    : prepareModelPickerCatalog(models, i18n.language);
 
-  const favorites = filtered.filter(model => isFavoriteOption(model, favoriteIds));
-  const rest = filtered.filter(model => !isFavoriteOption(model, favoriteIds));
+  const query = foldForSearch(search).trim();
+  const favorites: PreparedModelPickerEntry[] = [];
+  const groups = new Map<
+    string,
+    { group: PreparedModelGroup; entries: PreparedModelPickerEntry[] }
+  >();
+
+  for (const entry of catalog.entries) {
+    if (!query || entry.searchableText.includes(query)) {
+      if (entry.favoriteKeys.some(key => favoriteIds.has(key))) {
+        favorites.push(entry);
+      } else {
+        const existing = groups.get(entry.group.key);
+        if (existing) {
+          existing.entries.push(entry);
+        } else {
+          groups.set(entry.group.key, { group: entry.group, entries: [entry] });
+        }
+      }
+    }
+  }
 
   const rows: ModelPickerRow[] = [];
 
   if (favorites.length > 0) {
     rows.push({
       key: 'favorites',
-      title: i18n.t('agentChat.modelPicker.favorites'),
+      title: catalog.favoritesTitle,
       type: 'header',
     });
-    for (const model of favorites) {
+    for (const entry of favorites) {
       rows.push({
-        key: `model:${model.id}`,
-        model,
+        key: entry.rowKey,
+        model: entry.model,
         isFavorite: true,
         showsProvider: true,
         type: 'model',
@@ -122,23 +193,12 @@ export function buildModelPickerRows({
     }
   }
 
-  const groups = new Map<string, ModelGroup>();
-  for (const model of rest) {
-    const group = groupForModel(model);
-    const existing = groups.get(group.key);
-    if (existing) {
-      existing.models.push(model);
-    } else {
-      groups.set(group.key, { ...group, models: [model] });
-    }
-  }
-
-  for (const group of groups.values()) {
+  for (const { group, entries } of groups.values()) {
     rows.push({ key: group.key, title: group.title, type: 'header' });
-    for (const model of group.models) {
+    for (const entry of entries) {
       rows.push({
-        key: `model:${model.id}`,
-        model,
+        key: entry.rowKey,
+        model: entry.model,
         isFavorite: false,
         showsProvider: !group.namesProvider,
         type: 'model',
@@ -147,6 +207,14 @@ export function buildModelPickerRows({
   }
 
   return rows;
+}
+
+function matchesCatalog(
+  catalog: ModelPickerCatalog | undefined,
+  models: readonly SessionModelOption[],
+  language: string
+): catalog is ModelPickerCatalog {
+  return catalog?.models === models && catalog.language === language;
 }
 
 function searchableText(model: SessionModelOption): string {
@@ -169,19 +237,36 @@ function searchableText(model: SessionModelOption): string {
   return foldForSearch(joined);
 }
 
-function groupForModel(
-  model: SessionModelOption
-): Pick<ModelGroup, 'key' | 'namesProvider' | 'title'> {
+function preparedGroupForModel(
+  model: SessionModelOption,
+  language: string,
+  groups: Map<string, PreparedModelGroup>
+): PreparedModelGroup {
   if (model.provider) {
-    return {
-      key: `provider:${model.provider.id}`,
+    const key = `provider:${model.provider.id}`;
+    const existing = groups.get(key);
+    if (existing) {
+      return existing;
+    }
+    const group: PreparedModelGroup = {
+      key,
       namesProvider: true,
       // Locale-aware: a Turkish provider name uppercases `i` to `İ`.
-      title: model.provider.name.toLocaleUpperCase(i18n.language),
+      title: model.provider.name.toLocaleUpperCase(language),
     };
+    groups.set(key, group);
+    return group;
   }
-  if (model.isPreferred) {
-    return { key: 'recommended', namesProvider: false, title: i18n.t('common.recommended') };
+  const key = model.isPreferred ? 'recommended' : 'all';
+  const existing = groups.get(key);
+  if (existing) {
+    return existing;
   }
-  return { key: 'all', namesProvider: false, title: i18n.t('common.allModels') };
+  const group: PreparedModelGroup = {
+    key,
+    namesProvider: false,
+    title: i18n.t(model.isPreferred ? 'common.recommended' : 'common.allModels'),
+  };
+  groups.set(key, group);
+  return group;
 }

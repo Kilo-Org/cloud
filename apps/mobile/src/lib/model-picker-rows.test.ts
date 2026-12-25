@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- Favorite-id helpers cover every representation. */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as FoldForSearch from '@/i18n/fold-for-search';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import {
@@ -10,7 +11,21 @@ import {
   favoriteKeysForOption,
   favoriteToggleAction,
   isFavoriteOption,
+  prepareModelPickerCatalog,
 } from './model-picker-rows';
+
+const workCount = vi.hoisted(() => ({ foldForSearch: 0 }));
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<typeof FoldForSearch>();
+  return {
+    ...actual,
+    foldForSearch: (value: string) => {
+      workCount.foldForSearch += 1;
+      return actual.foldForSearch(value);
+    },
+  };
+});
 
 afterEach(async () => {
   await i18n.changeLanguage('en');
@@ -406,6 +421,88 @@ describe('buildModelPickerRows', () => {
         },
       ]
     );
+  });
+});
+
+describe('prepareModelPickerCatalog', () => {
+  it('matches uncached rows across searches, favorites, and providers', () => {
+    const favoriteIds = new Set([
+      'anthropic/claude-sonnet-4',
+      'remote:custom-openai:shared/model.id',
+    ]);
+    const models = [...gatewayModels, ...remoteModels];
+    const preparedCatalog = prepareModelPickerCatalog(models, i18n.language);
+
+    for (const search of ['', 'Sonnet', 'openai/', 'shared/model.id', 'custom-openai']) {
+      expect(buildModelPickerRows({ models, search, favoriteIds, preparedCatalog })).toEqual(
+        buildModelPickerRows({ models, search, favoriteIds })
+      );
+    }
+  });
+
+  it('ignores a catalog prepared for a stale language', async () => {
+    await i18n.changeLanguage('en');
+    const model: SessionModelOption = {
+      ...remoteWorkspaceClaude,
+      provider: { id: 'kilo-instance', name: 'Kilo instance' },
+    };
+    const preparedCatalog = prepareModelPickerCatalog([model], 'en');
+
+    await i18n.changeLanguage('tr');
+    expect(
+      buildModelPickerRows({
+        models: [model],
+        search: '',
+        favoriteIds: noFavorites,
+        preparedCatalog,
+      })
+    ).toEqual(
+      buildModelPickerRows({
+        models: [model],
+        search: '',
+        favoriteIds: noFavorites,
+      })
+    );
+    expect(
+      buildModelPickerRows({
+        models: [model],
+        search: '',
+        favoriteIds: noFavorites,
+        preparedCatalog,
+      })[0]
+    ).toEqual({ key: 'provider:kilo-instance', title: 'KİLO İNSTANCE', type: 'header' });
+  });
+
+  it('does not repeat per-model folding, uppercasing, or translation while searching', () => {
+    const models = [...gatewayModels, ...remoteModels];
+    const preparedCatalog = prepareModelPickerCatalog(models, i18n.language);
+    const favoriteIds = new Set(['anthropic/claude-sonnet-4']);
+    workCount.foldForSearch = 0;
+    const translate = vi.spyOn(i18n, 't');
+    const upperCase = vi.spyOn(String.prototype, 'toLocaleUpperCase');
+
+    try {
+      buildModelPickerRows({
+        models,
+        search: 'sonnet',
+        favoriteIds,
+        preparedCatalog,
+      });
+      buildModelPickerRows({
+        models,
+        search: 'custom',
+        favoriteIds,
+        preparedCatalog,
+      });
+
+      // One fold for each search query; none for the models themselves.
+      expect(workCount.foldForSearch).toBe(2);
+      expect(translate).not.toHaveBeenCalled();
+      expect(upperCase).not.toHaveBeenCalled();
+    } finally {
+      translate.mockRestore();
+      upperCase.mockRestore();
+    }
   });
 });
 

@@ -8,12 +8,11 @@ import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { sessionStateLabel } from '@/lib/ssh/session/phase-copy';
-import { type SshSession } from '@/lib/ssh/session/types';
+import { useSshSessions } from '@/lib/ssh/session/use-sessions';
 import { cn } from '@/lib/utils';
 
 type SshSessionSwitcherProps = Readonly<{
   visible: boolean;
-  sessions: readonly SshSession[];
   activeId: string;
   onSelect: (id: string) => void;
   onNewSession: () => void;
@@ -28,17 +27,35 @@ type SshSessionSwitcherProps = Readonly<{
  */
 export function SshSessionSwitcher({
   visible,
-  sessions,
   activeId,
   onSelect,
   onNewSession,
   onClose,
 }: SshSessionSwitcherProps) {
-  const { t } = useTranslation();
-  const colors = useThemeColors();
-
   return (
     <Sheet visible={visible} onClose={onClose}>
+      <SshSessionSwitcherBody
+        activeId={activeId}
+        onSelect={onSelect}
+        onNewSession={onNewSession}
+        onClose={onClose}
+      />
+    </Sheet>
+  );
+}
+
+function SshSessionSwitcherBody({
+  activeId,
+  onSelect,
+  onNewSession,
+  onClose,
+}: Omit<SshSessionSwitcherProps, 'visible'>) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  const sessions = useSshSessions();
+
+  return (
+    <>
       <SheetHeader
         title={t('ssh.session.switcherTitle')}
         variant="close"
@@ -94,6 +111,6 @@ export function SshSessionSwitcher({
           <Text className="text-sm text-foreground">{t('common.newSession')}</Text>
         </Pressable>
       </View>
-    </Sheet>
+    </>
   );
 }

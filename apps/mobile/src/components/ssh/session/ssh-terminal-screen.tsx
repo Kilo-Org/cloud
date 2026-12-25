@@ -28,11 +28,7 @@ import { closeSession, decideHostKey, endShell, retrySession } from '@/lib/ssh/s
 import { useIdleNotifyArming } from '@/lib/ssh/session/use-idle-notify-arming';
 import { closeReasonMessage } from '@/lib/ssh/session/phase-copy';
 import { needsPrompt, type SshSessionPhase } from '@/lib/ssh/session/types';
-import {
-  useSshSession,
-  useSshSessions,
-  useSshSessionsRehydrated,
-} from '@/lib/ssh/session/use-sessions';
+import { useSshSession, useSshSessionsRehydrated } from '@/lib/ssh/session/use-sessions';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import {
   SSH_HOSTS_ROUTE,
@@ -58,7 +54,6 @@ export function SshTerminalScreen({ sessionId, initialKeyBarEditor }: SshTermina
   const pathname = usePathname();
   const colors = useThemeColors();
   const session = useSshSession(sessionId);
-  const sessions = useSshSessions();
   const rehydrated = useSshSessionsRehydrated();
   const { fontSize, setFontSize } = useTerminalFontSize();
   const { terminalRef, displayedShellId, surface, autoFocus, inputReady, onLayout, onSourceBound } =
@@ -248,7 +243,6 @@ export function SshTerminalScreen({ sessionId, initialKeyBarEditor }: SshTermina
 
       <SshSessionSwitcher
         visible={switcherOpen}
-        sessions={sessions}
         activeId={sessionId}
         onSelect={id => {
           setSwitcherOpen(false);

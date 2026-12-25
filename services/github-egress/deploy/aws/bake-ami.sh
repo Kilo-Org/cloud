@@ -6,6 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/bake-ami.sh"
+TEMPLATE_PATH="${TEMPLATE_PATH:-${SCRIPT_DIR}/template.egress.json}"
 
 AWS_REGION="${AWS_REGION:-us-east-1}"
 BUNDLE_PATH="${BUNDLE_PATH:-services/github-egress/dist/server.mjs}"
@@ -59,6 +60,26 @@ if [[ ! -f "$BUNDLE_PATH" ]]; then
   die "bundle not found at ${BUNDLE_PATH}"
 fi
 
+if [[ ! -f "$TEMPLATE_PATH" ]]; then
+  die "template not found at ${TEMPLATE_PATH}"
+fi
+
+EGRESS_LOG_GROUP_NAME="$(
+  jq -r '
+    if (.Parameters.EgressLogGroupName.Default? | type) == "string"
+      and (.Parameters.EgressLogGroupName.Default | length) > 0
+    then .Parameters.EgressLogGroupName.Default
+    elif (.Resources.EgressLogGroup.Properties.LogGroupName? | type) == "string"
+      and (.Resources.EgressLogGroup.Properties.LogGroupName | length) > 0
+    then .Resources.EgressLogGroup.Properties.LogGroupName
+    else empty
+    end
+  ' "$TEMPLATE_PATH"
+)"
+if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
+  die "failed to resolve EgressLogGroupName from ${TEMPLATE_PATH}"
+fi
+
 ACTUAL_BUNDLE_SHA256="$(sha256_file "$BUNDLE_PATH")"
 if [[ "$ACTUAL_BUNDLE_SHA256" != "$EXPECTED_BUNDLE_SHA256" ]]; then
   die "bundle SHA-256 mismatch: expected ${EXPECTED_BUNDLE_SHA256}, got ${ACTUAL_BUNDLE_SHA256}"
@@ -76,8 +97,8 @@ if [[ ! "$BASE_AMI_ID" =~ ^ami-[0-9a-f]+$ ]]; then
 fi
 
 SCRIPT_SHA256="$(sha256_file "$SCRIPT_PATH")"
-BUILD_KEY="$(sha256_string "${ACTUAL_BUNDLE_SHA256}|${NODE_VERSION}|${NODE_TARBALL_SHA256}|${BASE_AMI_ID}|${SCRIPT_SHA256}")"
-log "computed BuildKey=${BUILD_KEY} (base=${BASE_AMI_ID}, node=${NODE_VERSION}, git=${GIT_SHA})"
+BUILD_KEY="$(sha256_string "${ACTUAL_BUNDLE_SHA256}|${NODE_VERSION}|${NODE_TARBALL_SHA256}|${BASE_AMI_ID}|${SCRIPT_SHA256}|${EGRESS_LOG_GROUP_NAME}")"
+log "computed BuildKey=${BUILD_KEY} (base=${BASE_AMI_ID}, node=${NODE_VERSION}, logGroup=${EGRESS_LOG_GROUP_NAME}, git=${GIT_SHA})"
 
 if [[ "$FORCE_REBAKE" != "true" ]]; then
   EXISTING_AMI="$(
@@ -208,7 +229,7 @@ cat >/opt/aws/amazon-cloudwatch-agent/etc/egress.json <<'CWCFG'
         "collect_list": [
           {
             "units": ["github-egress.service"],
-            "log_group_name": "/kilo/github-egress",
+            "log_group_name": "${EGRESS_LOG_GROUP_NAME}",
             "log_stream_name": "{instance_id}"
           }
         ]

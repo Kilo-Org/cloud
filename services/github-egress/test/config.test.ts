@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   ConfigurationError,
@@ -62,6 +63,14 @@ describe('readConfig', () => {
     expect(config.upstreamTimeoutMs).toBe(3000);
     expect(config.maxRequestBytes).toBe(2048);
     expect(config.maxResponseBytes).toBe(4096);
+  });
+
+  it('keeps the CloudFormation ServicePort default aligned with DEFAULT_PORT', () => {
+    const template = JSON.parse(
+      readFileSync(new URL('../deploy/aws/template.egress.json', import.meta.url), 'utf8')
+    );
+    expect(template.Parameters.ServicePort.Type).toBe('Number');
+    expect(template.Parameters.ServicePort.Default).toBe(DEFAULT_PORT);
   });
 
   it('normalizes a trailing slash on the public URL', () => {

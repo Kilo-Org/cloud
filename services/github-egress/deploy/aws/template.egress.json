@@ -3,7 +3,8 @@
   "Description": "Kilo GitHub egress: two fixed NAT addresses, an HTTPS load balancer and private proxy instances in us-east-1.",
   "Metadata": {
     "KiloService": "github-egress",
-    "KiloTemplateVersion": 1
+    "KiloTemplateVersion": 1,
+    "KiloEventPrefix": "github_egress_"
   },
   "Rules": {
     "Region": {
@@ -85,6 +86,38 @@
       "Default": "false",
       "AllowedValues": ["true", "false"],
       "Description": "Create a GuardDuty detector in this account. Leave false when an organization detector already exists."
+    },
+    "ServicePort": {
+      "Type": "Number",
+      "Default": 8080,
+      "MinValue": 1,
+      "MaxValue": 65535,
+      "Description": "TCP port the egress service listens on inside the private instances."
+    },
+    "EgressLogGroupName": {
+      "Type": "String",
+      "Default": "/kilo/github-egress",
+      "Description": "CloudWatch log group that receives the egress service journald logs."
+    },
+    "FlowLogGroupName": {
+      "Type": "String",
+      "Default": "/kilo/github-egress-flow-logs",
+      "Description": "CloudWatch log group that receives VPC flow logs."
+    },
+    "DenialEventName": {
+      "Type": "String",
+      "Default": "github_egress_denied",
+      "Description": "Structured log event name counted by the denial metric filter."
+    },
+    "DenialMetricNamespace": {
+      "Type": "String",
+      "Default": "Kilo/GitHubEgress",
+      "Description": "CloudWatch metric namespace shared by the denial metric filter and alarm."
+    },
+    "DenialMetricName": {
+      "Type": "String",
+      "Default": "DeniedRequests",
+      "Description": "CloudWatch metric name shared by the denial metric filter and alarm."
     }
   },
   "Conditions": {
@@ -563,8 +596,12 @@
           {
             "Description": "The service port on the private instances only.",
             "IpProtocol": "tcp",
-            "FromPort": 8080,
-            "ToPort": 8080,
+            "FromPort": {
+              "Ref": "ServicePort"
+            },
+            "ToPort": {
+              "Ref": "ServicePort"
+            },
             "DestinationSecurityGroupId": {
               "Ref": "InstanceSecurityGroup"
             }
@@ -612,8 +649,12 @@
           "Ref": "InstanceSecurityGroup"
         },
         "IpProtocol": "tcp",
-        "FromPort": 8080,
-        "ToPort": 8080,
+        "FromPort": {
+          "Ref": "ServicePort"
+        },
+        "ToPort": {
+          "Ref": "ServicePort"
+        },
         "SourceSecurityGroupId": {
           "Ref": "AlbSecurityGroup"
         }
@@ -663,7 +704,9 @@
         },
         "TargetType": "instance",
         "Protocol": "HTTP",
-        "Port": 8080,
+        "Port": {
+          "Ref": "ServicePort"
+        },
         "HealthCheckProtocol": "HTTP",
         "HealthCheckPath": "/healthz",
         "HealthCheckIntervalSeconds": 10,
@@ -712,7 +755,9 @@
     "EgressLogGroup": {
       "Type": "AWS::Logs::LogGroup",
       "Properties": {
-        "LogGroupName": "/kilo/github-egress",
+        "LogGroupName": {
+          "Ref": "EgressLogGroupName"
+        },
         "RetentionInDays": 30
       }
     },
@@ -805,7 +850,7 @@
           ],
           "UserData": {
             "Fn::Base64": {
-              "Fn::Sub": "#!/bin/sh\nset -eu\ntoken=$(curl -fsS --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)\naz=$(curl -fsS --max-time 5 -H \"X-aws-ec2-metadata-token: $token\" http://169.254.169.254/latest/meta-data/placement/availability-zone)\ncase \"$az\" in\n  \"${AvailabilityZoneA}\") resource=EgressGroupA ;;\n  \"${AvailabilityZoneB}\") resource=EgressGroupB ;;\n  *) echo \"unexpected AZ: $az\" >&2; exit 1 ;;\nesac\nsignaled=0\nsignal() {\n  rc=$?\n  if [ \"$signaled\" -eq 0 ]; then\n    signaled=1\n    /opt/aws/bin/cfn-signal -e \"$rc\" --stack \"${AWS::StackName}\" --resource \"$resource\" --region \"${AWS::Region}\" || true\n  fi\n}\ntrap signal EXIT\ninstall -d -m 0750 -o root -g kilo-egress /etc/kilo\ncat >/etc/kilo/github-egress.env <<'EOF'\nGITHUB_EGRESS_PUBLIC_URL=${PublicUrl}\nGITHUB_EGRESS_PORT=8080\nEOF\nchown root:kilo-egress /etc/kilo/github-egress.env\nchmod 0640 /etc/kilo/github-egress.env\nsystemctl start amazon-cloudwatch-agent.service\nsleep 3\nsystemctl enable --now github-egress.service\nok=0\nfor i in $(seq 1 30); do\n  if systemctl is-active --quiet github-egress.service && [ \"$(curl -fsS --max-time 2 http://127.0.0.1:8080/healthz 2>/dev/null || true)\" = \"ok\" ]; then\n    ok=1\n    break\n  fi\n  sleep 1\ndone\ntest \"$ok\" -eq 1\n"
+              "Fn::Sub": "#!/bin/sh\nset -eu\ntoken=$(curl -fsS --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)\naz=$(curl -fsS --max-time 5 -H \"X-aws-ec2-metadata-token: $token\" http://169.254.169.254/latest/meta-data/placement/availability-zone)\ncase \"$az\" in\n  \"${AvailabilityZoneA}\") resource=EgressGroupA ;;\n  \"${AvailabilityZoneB}\") resource=EgressGroupB ;;\n  *) echo \"unexpected AZ: $az\" >&2; exit 1 ;;\nesac\nsignaled=0\nsignal() {\n  rc=$?\n  if [ \"$signaled\" -eq 0 ]; then\n    signaled=1\n    /opt/aws/bin/cfn-signal -e \"$rc\" --stack \"${AWS::StackName}\" --resource \"$resource\" --region \"${AWS::Region}\" || true\n  fi\n}\ntrap signal EXIT\ninstall -d -m 0750 -o root -g kilo-egress /etc/kilo\ncat >/etc/kilo/github-egress.env <<'EOF'\nGITHUB_EGRESS_PUBLIC_URL=${PublicUrl}\nGITHUB_EGRESS_PORT=${ServicePort}\nEOF\nchown root:kilo-egress /etc/kilo/github-egress.env\nchmod 0640 /etc/kilo/github-egress.env\nsystemctl start amazon-cloudwatch-agent.service\nsleep 3\nsystemctl enable --now github-egress.service\nok=0\nfor i in $(seq 1 30); do\n  if systemctl is-active --quiet github-egress.service && [ \"$(curl -fsS --max-time 2 http://127.0.0.1:${ServicePort}/healthz 2>/dev/null || true)\" = \"ok\" ]; then\n    ok=1\n    break\n  fi\n  sleep 1\ndone\ntest \"$ok\" -eq 1\n"
             }
           }
         }
@@ -938,11 +983,17 @@
         "LogGroupName": {
           "Ref": "EgressLogGroup"
         },
-        "FilterPattern": "{ $.body.MESSAGE = \"*github_egress_denied*\" }",
+        "FilterPattern": {
+          "Fn::Sub": "{ $.body.MESSAGE = \"*${DenialEventName}*\" }"
+        },
         "MetricTransformations": [
           {
-            "MetricNamespace": "Kilo/GitHubEgress",
-            "MetricName": "DeniedRequests",
+            "MetricNamespace": {
+              "Ref": "DenialMetricNamespace"
+            },
+            "MetricName": {
+              "Ref": "DenialMetricName"
+            },
             "MetricValue": "1",
             "DefaultValue": 0
           }
@@ -953,8 +1004,12 @@
       "Type": "AWS::CloudWatch::Alarm",
       "Properties": {
         "AlarmDescription": "The GitHub egress refused at least one request in five minutes.",
-        "Namespace": "Kilo/GitHubEgress",
-        "MetricName": "DeniedRequests",
+        "Namespace": {
+          "Ref": "DenialMetricNamespace"
+        },
+        "MetricName": {
+          "Ref": "DenialMetricName"
+        },
         "Statistic": "Sum",
         "Period": 300,
         "EvaluationPeriods": 1,
@@ -979,7 +1034,9 @@
     "FlowLogGroup": {
       "Type": "AWS::Logs::LogGroup",
       "Properties": {
-        "LogGroupName": "/kilo/github-egress-flow-logs",
+        "LogGroupName": {
+          "Ref": "FlowLogGroupName"
+        },
         "RetentionInDays": 14
       }
     },

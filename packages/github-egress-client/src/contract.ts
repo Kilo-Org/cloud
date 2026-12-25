@@ -8,6 +8,19 @@ import {
   STS_GITHUB_EGRESS_GIT_AUDIENCE,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
 } from '@kilocode/service-token-client';
+import {
+  GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+  GITHUB_EGRESS_REQUEST_EVENT,
+} from './events';
+
+export {
+  GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+  GITHUB_EGRESS_REQUEST_EVENT,
+};
 
 /** Authorizes REST and GraphQL calls to `api.github.com`. */
 export const GITHUB_EGRESS_REST_AUDIENCE = STS_GITHUB_EGRESS_REST_AUDIENCE;
@@ -77,10 +90,6 @@ export type GitHubEgressReason = (typeof GITHUB_EGRESS_REASONS)[number];
 export function isGitHubEgressReason(value: string): value is GitHubEgressReason {
   return (GITHUB_EGRESS_REASONS as readonly string[]).includes(value);
 }
-
-export const GITHUB_EGRESS_REQUEST_EVENT = 'github_egress_request';
-export const GITHUB_EGRESS_DENIED_EVENT = 'github_egress_denied';
-export const GITHUB_EGRESS_CLIENT_FAILED_EVENT = 'github_egress_client_failed';
 
 /**
  * A local failure before an egress response exists. The code is stable, and the line carries no

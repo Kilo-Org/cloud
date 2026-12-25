@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CLOUDFLARE_IPV4_RANGES } from '../../../../packages/web-shared/src/lib/cloudflare-ip.ts';
+import {
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+  GITHUB_EGRESS_REQUEST_EVENT,
+} from '../../../../packages/github-egress-client/src/events.ts';
 
 const template = JSON.parse(readFileSync(new URL('template.egress.json', import.meta.url), 'utf8'));
 // journald-events.fixture.json holds hand-written synthetic records. They follow the documented
@@ -14,6 +19,14 @@ const resources = template.Resources;
 const ofType = type => Object.entries(resources).filter(([, resource]) => resource.Type === type);
 const ref = name => ({ Ref: name });
 const getAtt = (name, attribute) => ({ 'Fn::GetAtt': [name, attribute] });
+
+test('the service port parameter is bounded and referenced by every network and startup path', () => {
+  const port = template.Parameters.ServicePort;
+  assert.equal(port.Type, 'Number');
+  assert.equal(port.Default, 8080);
+  assert.equal(port.MinValue, 1);
+  assert.equal(port.MaxValue, 65535);
+});
 
 test('the stack is fixed to us-east-1 and spreads two zones over public and private subnets', () => {
   assert.deepEqual(template.Rules.Region.Assertions[0].Assert, {
@@ -228,11 +241,11 @@ test('the launch template takes the approved AMI, has no public address and requ
   const userData = data.UserData['Fn::Base64']['Fn::Sub'];
   assert.match(userData, /^#!\/bin\/sh\n/);
   assert.match(userData, /GITHUB_EGRESS_PUBLIC_URL=\$\{PublicUrl\}/);
-  assert.match(userData, /GITHUB_EGRESS_PORT=8080/);
+  assert.match(userData, /GITHUB_EGRESS_PORT=\$\{ServicePort\}/);
   assert.match(userData, /systemctl enable --now github-egress\.service/);
   assert.match(userData, /169\.254\.169\.254\/latest\/api\/token/);
   assert.match(userData, /placement\/availability-zone/);
-  assert.match(userData, /127\.0\.0\.1:8080\/healthz/);
+  assert.match(userData, /127\.0\.0\.1:\$\{ServicePort\}\/healthz/);
   assert.match(
     userData,
     /\/opt\/aws\/bin\/cfn-signal -e "\$rc" --stack "\$\{AWS::StackName\}" --resource "\$resource" --region "\$\{AWS::Region\}"/
@@ -245,6 +258,7 @@ test('the launch template takes the approved AMI, has no public address and requ
     'AvailabilityZoneA',
     'AvailabilityZoneB',
     'PublicUrl',
+    'ServicePort',
   ]);
   assert.doesNotMatch(userData, /s3:\/\/|aws s3|ssm:/);
 });
@@ -262,8 +276,8 @@ test('no SSH, and the load balancer is the only ingress source for the instances
     Description: 'The load balancer is the only ingress source.',
     GroupId: ref('InstanceSecurityGroup'),
     IpProtocol: 'tcp',
-    FromPort: 8080,
-    ToPort: 8080,
+    FromPort: ref('ServicePort'),
+    ToPort: ref('ServicePort'),
     SourceSecurityGroupId: ref('AlbSecurityGroup'),
   });
   assert.deepEqual(ofType('AWS::EC2::SecurityGroupEgress'), []);
@@ -312,8 +326,8 @@ test('no SSH, and the load balancer is the only ingress source for the instances
     {
       Description: 'The service port on the private instances only.',
       IpProtocol: 'tcp',
-      FromPort: 8080,
-      ToPort: 8080,
+      FromPort: ref('ServicePort'),
+      ToPort: ref('ServicePort'),
       DestinationSecurityGroupId: ref('InstanceSecurityGroup'),
     },
   ]);
@@ -354,7 +368,7 @@ test('the internet-facing load balancer terminates TLS on 443 and probes the hea
   const target = resources.TargetGroup.Properties;
   assert.equal(target.TargetType, 'instance');
   assert.equal(target.Protocol, 'HTTP');
-  assert.equal(target.Port, 8080);
+  assert.deepEqual(target.Port, ref('ServicePort'));
   assert.equal(target.VpcId.Ref, 'Vpc');
   assert.equal(target.HealthCheckPath, '/healthz');
   assert.equal(target.HealthCheckIntervalSeconds, 10);
@@ -384,7 +398,8 @@ test('the instance role writes only the egress log group and has no S3 access', 
     assert.doesNotMatch(action, /^s3:/);
   }
   // The service log group is created here, so the agent needs no CreateLogGroup.
-  assert.equal(resources.EgressLogGroup.Properties.LogGroupName, '/kilo/github-egress');
+  assert.deepEqual(resources.EgressLogGroup.Properties.LogGroupName, ref('EgressLogGroupName'));
+  assert.equal(template.Parameters.EgressLogGroupName.Default, '/kilo/github-egress');
   assert.equal(resources.EgressLogGroup.Properties.RetentionInDays, 30);
 });
 
@@ -401,12 +416,21 @@ test('the denial filter selects a collector denial and not a normal request', ()
     return record;
   };
   const serviceLine = record => JSON.parse(record.body.MESSAGE);
-  assert.equal(serviceLine(collected('denied')).event, 'github_egress_denied');
-  assert.equal(serviceLine(collected('request')).event, 'github_egress_request');
+  assert.equal(serviceLine(collected('denied')).event, GITHUB_EGRESS_DENIED_EVENT);
+  assert.equal(serviceLine(collected('request')).event, GITHUB_EGRESS_REQUEST_EVENT);
+  assert.equal(template.Metadata.KiloEventPrefix, GITHUB_EGRESS_EVENT_PREFIX);
+  assert.equal(template.Parameters.DenialEventName.Default, GITHUB_EGRESS_DENIED_EVENT);
+  assert.ok(template.Parameters.DenialEventName.Default.startsWith(GITHUB_EGRESS_EVENT_PREFIX));
 
   // The template uses a JSON field equality with an asterisk wildcard on each side. The helper
   // below is a local simulation of that JSON filter, not the CloudWatch evaluator.
-  assert.equal(filter.FilterPattern, '{ $.body.MESSAGE = "*github_egress_denied*" }');
+  assert.deepEqual(filter.FilterPattern, {
+    'Fn::Sub': '{ $.body.MESSAGE = "*${DenialEventName}*" }',
+  });
+  const resolvedFilter = filter.FilterPattern['Fn::Sub'].replace(
+    '${DenialEventName}',
+    template.Parameters.DenialEventName.Default
+  );
   const matches = (pattern, record) => {
     const parsed = /^\{ \$\.([\w.]+) = "(.*)" \}$/.exec(pattern);
     assert.ok(parsed, `the test supports the documented JSON filter shape: ${pattern}`);
@@ -417,23 +441,25 @@ test('the denial filter selects a collector denial and not a normal request', ()
     return new RegExp(`^${expression}$`).test(value);
   };
   // A denied request increments the metric; a normal request does not.
-  assert.equal(matches(filter.FilterPattern, collected('denied')), true);
-  assert.equal(matches(filter.FilterPattern, collected('request')), false);
+  assert.equal(matches(resolvedFilter, collected('denied')), true);
+  assert.equal(matches(resolvedFilter, collected('request')), false);
   // The raw stdout line has no collector envelope, so the filter does not select it.
-  assert.equal(matches(filter.FilterPattern, serviceLine(collected('denied'))), false);
+  assert.equal(matches(resolvedFilter, serviceLine(collected('denied'))), false);
 
   assert.deepEqual(filter.MetricTransformations, [
     {
-      MetricNamespace: 'Kilo/GitHubEgress',
-      MetricName: 'DeniedRequests',
+      MetricNamespace: ref('DenialMetricNamespace'),
+      MetricName: ref('DenialMetricName'),
       MetricValue: '1',
       DefaultValue: 0,
     },
   ]);
+  assert.equal(template.Parameters.DenialMetricNamespace.Default, 'Kilo/GitHubEgress');
+  assert.equal(template.Parameters.DenialMetricName.Default, 'DeniedRequests');
 
   const alarm = resources.DenialAlarm.Properties;
-  assert.equal(alarm.Namespace, 'Kilo/GitHubEgress');
-  assert.equal(alarm.MetricName, 'DeniedRequests');
+  assert.deepEqual(alarm.Namespace, ref('DenialMetricNamespace'));
+  assert.deepEqual(alarm.MetricName, ref('DenialMetricName'));
   assert.equal(alarm.Statistic, 'Sum');
   assert.equal(alarm.ComparisonOperator, 'GreaterThanOrEqualToThreshold');
   assert.equal(alarm.Threshold, 1);
@@ -458,7 +484,8 @@ test('VPC flow logs publish to their own log group', () => {
   assert.deepEqual(flow.LogGroupName, ref('FlowLogGroup'));
   assert.equal(flow.LogDestination, undefined);
   assert.deepEqual(flow.DeliverLogsPermissionArn, getAtt('FlowLogRole', 'Arn'));
-  assert.equal(resources.FlowLogGroup.Properties.LogGroupName, '/kilo/github-egress-flow-logs');
+  assert.deepEqual(resources.FlowLogGroup.Properties.LogGroupName, ref('FlowLogGroupName'));
+  assert.equal(template.Parameters.FlowLogGroupName.Default, '/kilo/github-egress-flow-logs');
   assert.equal(resources.FlowLogGroup.Properties.RetentionInDays, 14);
   assert.deepEqual(resources.FlowLogRole.Properties.AssumeRolePolicyDocument.Statement, [
     {

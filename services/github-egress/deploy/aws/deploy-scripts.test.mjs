@@ -281,6 +281,7 @@ process.exit(1);
     assert.equal(commands.includes('ec2 create-image'), true);
     assert.equal(commands.includes('ec2 wait'), true);
     const renderedUserData = readFileSync(join(dir, 'captured-userdata.sh'), 'utf8');
+    assert.match(renderedUserData, /"log_group_name": "\/kilo\/github-egress"/);
     const syntax = spawnSync('bash', ['-n', join(dir, 'captured-userdata.sh')], {
       encoding: 'utf8',
     });
@@ -511,6 +512,12 @@ test('deploy.sh executes approved change set, verifies live stack, and prunes on
     });
     assert.equal(result.status, 0, result.stderr);
     const calls = readCalls();
+    const logCall = calls.find(c => c[0] === 'logs' && c[1] === 'filter-log-events');
+    assert.ok(logCall);
+    assert.equal(
+      logCall[logCall.indexOf('--filter-pattern') + 1],
+      '{ $.body.MESSAGE = "*github_egress_*" }'
+    );
     const deregistered = calls
       .filter(c => c[0] === 'ec2' && c[1] === 'deregister-image')
       .map(c => c[c.indexOf('--image-id') + 1]);

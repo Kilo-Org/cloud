@@ -190,6 +190,11 @@ describe('PrReviewDiscussionTab full-body states', () => {
     const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
     expect(list.props.laterPageError).toBe(true);
     expect(renderer.root.findAll(node => String(node.type) === 'QueryError')).toHaveLength(0);
+    act(() => {
+      (list.props.onRetryLoadMore as () => void)();
+    });
+    expect(discussionState.query.refetch).toHaveBeenCalledOnce();
+    expect(discussionState.query.fetchNextPage).not.toHaveBeenCalled();
   });
 
   it.each(['load-more', 'loading', 'retry'] as const)(
@@ -209,9 +214,8 @@ describe('PrReviewDiscussionTab full-body states', () => {
         act(() => {
           (list.props[state === 'retry' ? 'onRetryLoadMore' : 'onLoadMore'] as () => void)();
         });
-        expect(
-          state === 'retry' ? discussionState.query.refetch : discussionState.query.fetchNextPage
-        ).toHaveBeenCalledOnce();
+        expect(discussionState.query.fetchNextPage).toHaveBeenCalledOnce();
+        expect(discussionState.query.refetch).not.toHaveBeenCalled();
       }
       renderer.unmount();
     }

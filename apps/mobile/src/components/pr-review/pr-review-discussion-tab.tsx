@@ -639,7 +639,11 @@ export function PrReviewDiscussionTab({
             void query.fetchNextPage();
           }}
           onRetryLoadMore={() => {
-            void query.refetch();
+            if (retainedContentError) {
+              void query.refetch();
+            } else {
+              void query.fetchNextPage();
+            }
           }}
           onReplyInputFocus={handleReplyInputFocus}
           onViewportLayout={handleViewportLayout}

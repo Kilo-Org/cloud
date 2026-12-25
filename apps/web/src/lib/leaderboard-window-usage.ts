@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { z } from 'zod';
 
 import {
   LEADERBOARD_MODEL_SQL,
@@ -7,6 +8,9 @@ import {
 } from '@/lib/leaderboard-model';
 import { createCachedFetch, type CachedFetchGetter } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
+import { LEADERBOARD_WINDOW_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const WINDOW_START_DAY = sql`((now() at time zone 'UTC')::date - 30)`;
 const TODAY = sql`(now() at time zone 'UTC')::date`;
@@ -158,35 +162,185 @@ union all
 ${LEADERBOARD_MODEL_USAGE_SLICE_SQL}
 `;
 
-type CombinedWindowUsageRow = {
-  report: 'model_provider' | 'model_usage';
-  model: string | null;
-  provider: string | null;
-  usage_date: string | null;
-  mode: LeaderboardModelUsageMode;
-  sum_cost: number | null;
-  sum_tokens: number | null;
-  sum_input_tokens: number | null;
-  sum_cache_hit_tokens: number | null;
-  sum_request_count: number | null;
-  sum_error_count: number | null;
-  served_model: string | null;
-};
+type CombinedWindowUsageRow =
+  | {
+      report: 'model_provider';
+      model: string | null;
+      provider: string | null;
+      served_model: string | null;
+      sum_cost: number;
+      sum_tokens: number;
+      sum_input_tokens: number;
+      sum_cache_hit_tokens: number;
+      sum_request_count: number;
+      sum_error_count: number;
+    }
+  | {
+      report: 'model_usage';
+      usage_date: string;
+      model: string | null;
+      mode: LeaderboardModelUsageMode;
+      sum_tokens: number;
+      served_model: string | null;
+    };
 
 export const LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS = 5 * 60_000;
+const LEADERBOARD_WINDOW_USAGE_CACHE_TTL_SECONDS = LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS / 1000;
 // `createCachedFetch` keeps one entry, matching the single window key.
 export const LEADERBOARD_WINDOW_USAGE_CACHE_MAX_ENTRIES = 1;
+// The projected window aggregate stays well below this; larger payloads are not cached in Redis.
+export const LEADERBOARD_WINDOW_USAGE_CACHE_MAX_BYTES = 1024 * 1024;
+
+const modelProviderUsageRowSchema = z.object({
+  model: z.string().nullable(),
+  provider: z.string().nullable(),
+  sum_cost: z.number(),
+  sum_tokens: z.number(),
+  sum_input_tokens: z.number(),
+  sum_cache_hit_tokens: z.number(),
+  sum_request_count: z.number(),
+  sum_error_count: z.number(),
+  served_model: z.string().nullable(),
+});
+
+const modelUsageRowSchema = z.object({
+  usage_date: z.string(),
+  model: z.string().nullable(),
+  mode: z.enum(LEADERBOARD_MODEL_USAGE_MODES).nullable(),
+  sum_tokens: z.number(),
+  served_model: z.string().nullable(),
+});
+
+const cachedWindowUsageSchema = z.object({
+  expiresAt: z.number(),
+  modelProviderRows: z.array(modelProviderUsageRowSchema),
+  modelUsageRows: z.array(modelUsageRowSchema),
+});
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : 'UnknownError';
+}
+
+function warnSharedWindowUsageCacheFailure(
+  action: 'read' | 'write' | 'delete',
+  error: unknown
+): void {
+  warnExceptInTest(
+    JSON.stringify({
+      type: 'leaderboard_window_usage_cache_unavailable',
+      action,
+      error: errorName(error),
+    })
+  );
+}
+
+async function deleteSharedWindowUsageCache(redis?: RedisClient): Promise<void> {
+  try {
+    const client = redis ?? (await getRedisClient());
+    await client.del(LEADERBOARD_WINDOW_USAGE_REDIS_KEY);
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('delete', error);
+  }
+}
+
+async function readSharedWindowUsageCache(now: number): Promise<LeaderboardWindowUsage | null> {
+  let redis: RedisClient;
+  let raw: unknown;
+  try {
+    redis = await getRedisClient();
+    raw = await redis.get<unknown>(LEADERBOARD_WINDOW_USAGE_REDIS_KEY);
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('read', error);
+    return null;
+  }
+
+  if (raw === null || raw === undefined) return null;
+
+  let payload: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      await deleteSharedWindowUsageCache(redis);
+      return null;
+    }
+  }
+
+  const parsed = cachedWindowUsageSchema.safeParse(payload);
+  if (
+    !parsed.success ||
+    parsed.data.expiresAt <= now ||
+    (parsed.data.modelProviderRows.length === 0 && parsed.data.modelUsageRows.length === 0)
+  ) {
+    await deleteSharedWindowUsageCache(redis);
+    return null;
+  }
+
+  return {
+    modelProviderRows: parsed.data.modelProviderRows,
+    modelUsageRows: parsed.data.modelUsageRows,
+  };
+}
+
+async function writeSharedWindowUsageCache(usage: LeaderboardWindowUsage): Promise<void> {
+  const now = Date.now();
+  const serialized = JSON.stringify({
+    expiresAt: now + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
+    modelProviderRows: usage.modelProviderRows,
+    modelUsageRows: usage.modelUsageRows,
+  });
+
+  let redis: RedisClient;
+  try {
+    redis = await getRedisClient();
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('write', error);
+    return;
+  }
+
+  if (Buffer.byteLength(serialized, 'utf8') > LEADERBOARD_WINDOW_USAGE_CACHE_MAX_BYTES) {
+    await deleteSharedWindowUsageCache(redis);
+    return;
+  }
+
+  try {
+    await redis.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, serialized, {
+      ex: LEADERBOARD_WINDOW_USAGE_CACHE_TTL_SECONDS,
+    });
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('write', error);
+  }
+}
 
 async function fetchLeaderboardWindowUsage(): Promise<LeaderboardWindowUsage | null> {
+  const shared = await readSharedWindowUsageCache(Date.now());
+  if (shared !== null) return shared;
+
   const { rows } = await readDb.execute<CombinedWindowUsageRow>(LEADERBOARD_WINDOW_USAGE_QUERY);
   const modelProviderRows: LeaderboardModelProviderUsageRow[] = [];
   const modelUsageRows: LeaderboardModelUsageRow[] = [];
 
   for (const row of rows) {
     if (row.report === 'model_provider') {
-      modelProviderRows.push(row as unknown as LeaderboardModelProviderUsageRow);
+      modelProviderRows.push({
+        model: row.model,
+        provider: row.provider,
+        sum_cost: row.sum_cost,
+        sum_tokens: row.sum_tokens,
+        sum_input_tokens: row.sum_input_tokens,
+        sum_cache_hit_tokens: row.sum_cache_hit_tokens,
+        sum_request_count: row.sum_request_count,
+        sum_error_count: row.sum_error_count,
+        served_model: row.served_model,
+      });
     } else {
-      modelUsageRows.push(row as unknown as LeaderboardModelUsageRow);
+      modelUsageRows.push({
+        usage_date: row.usage_date,
+        model: row.model,
+        mode: row.mode,
+        sum_tokens: row.sum_tokens,
+        served_model: row.served_model,
+      });
     }
   }
 
@@ -194,7 +348,9 @@ async function fetchLeaderboardWindowUsage(): Promise<LeaderboardWindowUsage | n
     throw new Error('usage_daily has no built days in the leaderboard window');
   }
 
-  return { modelProviderRows, modelUsageRows };
+  const usage = { modelProviderRows, modelUsageRows };
+  await writeSharedWindowUsageCache(usage);
+  return usage;
 }
 
 let lastRefreshError: unknown = null;
@@ -216,9 +372,10 @@ function createWindowUsageCache(): CachedFetchGetter<LeaderboardWindowUsage | nu
 let cachedWindowUsage = createWindowUsageCache();
 
 /** Drops the shared window aggregate so the next read rescans `usage_daily`. */
-export function invalidateLeaderboardWindowUsageCache(): void {
+export async function invalidateLeaderboardWindowUsageCache(): Promise<void> {
   cachedWindowUsage = createWindowUsageCache();
   lastRefreshError = null;
+  await deleteSharedWindowUsageCache();
 }
 
 /**

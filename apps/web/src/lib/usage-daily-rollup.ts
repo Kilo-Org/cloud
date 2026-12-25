@@ -10,6 +10,7 @@ import {
 } from '@kilocode/db';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { invalidateLeaderboardWindowUsageCache } from '@/lib/leaderboard-window-usage';
 
 // A busy day is ~360k `usage_hourly` rows that fold into ~120k daily rows. Reading
 // them took about 2.3s cold on production, and the whole build is one statement.
@@ -144,6 +145,10 @@ export async function buildUsageDailyDays({
       // Already logged with the day.
       failed.push(day);
     }
+  }
+
+  if (built.length > 0) {
+    await invalidateLeaderboardWindowUsageCache();
   }
 
   return {

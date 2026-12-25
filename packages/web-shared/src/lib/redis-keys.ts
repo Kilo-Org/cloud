@@ -170,6 +170,9 @@ export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
   'leaderboard:provider-race:weeks:v1'
 );
 
+/** Shared 30-day leaderboard window aggregate; see `leaderboard-window-usage.ts`. */
+export const LEADERBOARD_WINDOW_USAGE_REDIS_KEY = redisKey('leaderboard:window-usage:v1');
+
 /**
  * Single-use consumption of a `turnstile_jwt` guid in one scope (`discovery` or `auth`);
  * an `auth` consumption also marks `discovery` spent. See `verify-turnstile-jwt.ts`.

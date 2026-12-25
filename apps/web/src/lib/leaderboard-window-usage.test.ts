@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cleanupDbForTest, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { LEADERBOARD_WINDOW_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import {
   invalidateLeaderboardWindowUsageCache,
   LEADERBOARD_MODEL_USAGE_MODES,
+  LEADERBOARD_WINDOW_USAGE_CACHE_MAX_BYTES,
   LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
   loadLeaderboardWindowUsage,
 } from '@/lib/leaderboard-window-usage';
@@ -14,6 +17,72 @@ import {
 } from '@/lib/public-reports/leaderboard-model-usage';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+
+type MockRedisState = {
+  store: Map<string, string>;
+  expirations: Map<string, number>;
+  failures: { get?: Error; set?: Error; del?: Error };
+  client: {
+    get: (key: string) => Promise<string | null>;
+    set: (key: string, value: string, options?: { ex?: number }) => Promise<string>;
+    del: (key: string) => Promise<number>;
+  };
+  getRedisClient: () => Promise<MockRedisState['client']>;
+};
+
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const globalState = globalThis as typeof globalThis & {
+    __leaderboardWindowUsageRedisMock?: MockRedisState;
+  };
+  const existing = globalState.__leaderboardWindowUsageRedisMock;
+  if (existing) {
+    return { getRedisClient: existing.getRedisClient };
+  }
+  const store = new Map<string, string>();
+  const expirations = new Map<string, number>();
+  const failures: MockRedisState['failures'] = {};
+  const client = {
+    get: jest.fn(async (key: string) => {
+      if (failures.get) throw failures.get;
+      return store.get(key) ?? null;
+    }),
+    set: jest.fn(async (key: string, value: string, options?: { ex?: number }) => {
+      if (failures.set) throw failures.set;
+      store.set(key, value);
+      if (options?.ex !== undefined) expirations.set(key, options.ex);
+      return 'OK';
+    }),
+    del: jest.fn(async (key: string) => {
+      if (failures.del) throw failures.del;
+      expirations.delete(key);
+      return store.delete(key) ? 1 : 0;
+    }),
+  };
+  const state: MockRedisState = {
+    store,
+    expirations,
+    failures,
+    client,
+    getRedisClient: jest.fn(async () => client),
+  };
+  globalState.__leaderboardWindowUsageRedisMock = state;
+  return { getRedisClient: state.getRedisClient };
+});
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  warnExceptInTest: jest.fn(),
+}));
+
+function getMockRedisState(): MockRedisState {
+  const state = (
+    globalThis as typeof globalThis & {
+      __leaderboardWindowUsageRedisMock?: MockRedisState;
+    }
+  ).__leaderboardWindowUsageRedisMock;
+  if (!state) throw new Error('Redis test double was not initialized');
+  return state;
+}
 
 function collectSqlStrings(value: unknown, seen = new WeakSet<object>()): string[] {
   if (typeof value === 'string') return [value];
@@ -35,15 +104,30 @@ function usageScanSql(spy: { mock: { calls: readonly unknown[][] } }): string[] 
 }
 
 const yesterday = utcDaysAgo(1);
+const redis = getMockRedisState();
+
+function warningMessages(): string[] {
+  return jest.mocked(warnExceptInTest).mock.calls.map(([message]) => String(message));
+}
 
 describe('leaderboard window usage', () => {
   beforeEach(async () => {
-    invalidateLeaderboardWindowUsageCache();
+    delete redis.failures.get;
+    delete redis.failures.set;
+    delete redis.failures.del;
+    jest.clearAllMocks();
+    await invalidateLeaderboardWindowUsageCache();
+    redis.store.clear();
+    redis.expirations.clear();
+    jest.clearAllMocks();
     await cleanupDbForTest();
   });
 
-  afterEach(() => {
-    invalidateLeaderboardWindowUsageCache();
+  afterEach(async () => {
+    delete redis.failures.get;
+    delete redis.failures.set;
+    delete redis.failures.del;
+    await invalidateLeaderboardWindowUsageCache();
     jest.restoreAllMocks();
   });
 
@@ -75,9 +159,139 @@ describe('leaderboard window usage', () => {
     await expect(loadLeaderboardWindowUsage()).resolves.toEqual(first);
     expect(usageScanSql(executeSpy)).toHaveLength(2);
 
-    invalidateLeaderboardWindowUsageCache();
+    await invalidateLeaderboardWindowUsageCache();
     await expect(loadLeaderboardWindowUsage()).resolves.toEqual(first);
     expect(usageScanSql(executeSpy)).toHaveLength(3);
+  });
+
+  test('shares cached window usage across cold instances through Redis', async () => {
+    await insertLeaderboardUsage([{}]);
+    const first = await loadLeaderboardWindowUsage();
+    expect(first.modelProviderRows).toHaveLength(1);
+    expect(redis.expirations.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(
+      LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS / 1000
+    );
+    const raw = redis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY);
+    expect(raw).toBeDefined();
+    const stored = JSON.parse(raw!) as { expiresAt: number };
+    expect(stored.expiresAt).toBeGreaterThan(Date.now());
+
+    await jest.isolateModulesAsync(async () => {
+      const freshDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+      const freshLeaderboard = await import('@/lib/leaderboard-window-usage');
+      const freshExecuteSpy = jest.spyOn(freshDrizzle.readDb, 'execute');
+      try {
+        await expect(freshLeaderboard.loadLeaderboardWindowUsage()).resolves.toEqual(first);
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(0);
+      } finally {
+        freshExecuteSpy.mockRestore();
+        await freshDrizzle.closeAllDrizzleConnections();
+      }
+    });
+  });
+
+  test.each([
+    ['malformed JSON', '{not json'],
+    [
+      'schema-invalid payload',
+      JSON.stringify({
+        expiresAt: Date.now() + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
+        modelProviderRows: [{ model: 1 }],
+        modelUsageRows: [],
+      }),
+    ],
+  ])('recovers from a %s payload stored in Redis', async (_label, payload) => {
+    redis.store.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, payload);
+    await insertLeaderboardUsage([{}]);
+    const executeSpy = jest.spyOn(readDb, 'execute');
+
+    const usage = await loadLeaderboardWindowUsage();
+
+    expect(usage.modelProviderRows).toHaveLength(1);
+    expect(usageScanSql(executeSpy)).toHaveLength(1);
+    expect(redis.client.del).toHaveBeenCalledWith(LEADERBOARD_WINDOW_USAGE_REDIS_KEY);
+    expect(redis.store.has(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(true);
+
+    await invalidateLeaderboardWindowUsageCache();
+    redis.store.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, payload);
+    executeSpy.mockClear();
+    await expect(loadLeaderboardWindowUsage()).resolves.toEqual(usage);
+    expect(usageScanSql(executeSpy)).toHaveLength(1);
+  });
+
+  test('skips writing an oversized payload and clears a stale shared entry', async () => {
+    redis.store.set(
+      LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+      JSON.stringify({ expiresAt: Date.now() - 1, modelProviderRows: [], modelUsageRows: [] })
+    );
+    const hugeModel = 'm'.repeat(LEADERBOARD_WINDOW_USAGE_CACHE_MAX_BYTES);
+    const executeSpy = jest.spyOn(readDb, 'execute').mockImplementation((async () => ({
+      rows: [
+        {
+          report: 'model_provider',
+          model: hugeModel,
+          provider: 'particle',
+          usage_date: null,
+          mode: null,
+          sum_cost: 0,
+          sum_tokens: 1,
+          sum_input_tokens: 1,
+          sum_cache_hit_tokens: 0,
+          sum_request_count: 1,
+          sum_error_count: 0,
+          served_model: null,
+        },
+      ],
+    })) as unknown as typeof readDb.execute);
+
+    const usage = await loadLeaderboardWindowUsage();
+
+    expect(usage.modelProviderRows).toHaveLength(1);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(redis.client.set).not.toHaveBeenCalled();
+    expect(redis.store.has(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(false);
+  });
+
+  test('fails open on Redis read errors and logs only the structured error name', async () => {
+    await insertLeaderboardUsage([{}]);
+    redis.failures.get = new Error('redis secret read message');
+
+    const usage = await loadLeaderboardWindowUsage();
+
+    expect(usage.modelProviderRows).toHaveLength(1);
+    const messages = warningMessages().join('\n');
+    expect(messages).toContain('leaderboard_window_usage_cache_unavailable');
+    expect(messages).toContain('"action":"read"');
+    expect(messages).toContain('"error":"Error"');
+    expect(messages).not.toContain('redis secret read message');
+  });
+
+  test('fails open on Redis write errors and logs only the structured error name', async () => {
+    await insertLeaderboardUsage([{}]);
+    redis.failures.set = new Error('redis secret write message');
+
+    const usage = await loadLeaderboardWindowUsage();
+
+    expect(usage.modelProviderRows).toHaveLength(1);
+    const messages = warningMessages().join('\n');
+    expect(messages).toContain('leaderboard_window_usage_cache_unavailable');
+    expect(messages).toContain('"action":"write"');
+    expect(messages).toContain('"error":"Error"');
+    expect(messages).not.toContain('redis secret write message');
+  });
+
+  test('fails open on Redis delete errors and logs only the structured error name', async () => {
+    await insertLeaderboardUsage([{}]);
+    await loadLeaderboardWindowUsage();
+    redis.failures.del = new Error('redis secret delete message');
+
+    await expect(invalidateLeaderboardWindowUsageCache()).resolves.toBeUndefined();
+
+    const messages = warningMessages().join('\n');
+    expect(messages).toContain('leaderboard_window_usage_cache_unavailable');
+    expect(messages).toContain('"action":"delete"');
+    expect(messages).toContain('"error":"Error"');
+    expect(messages).not.toContain('redis secret delete message');
   });
 
   test('coalesces concurrent window usage loads into one scan', async () => {
@@ -88,6 +302,7 @@ describe('leaderboard window usage', () => {
 
     const first = loadLeaderboardWindowUsage();
     const second = loadLeaderboardWindowUsage();
+    await new Promise(resolve => setImmediate(resolve));
     expect(executeSpy).toHaveBeenCalledTimes(1);
 
     pending.resolve({

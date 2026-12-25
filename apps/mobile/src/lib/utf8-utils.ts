@@ -1,6 +1,11 @@
+/* eslint-disable unicorn/prefer-code-point -- UTF-8 byte counting inspects raw UTF-16 code units without allocating substrings */
 const ONE_BYTE_CODE_POINT_MAX = 127;
 const TWO_BYTE_CODE_POINT_MAX = 2047;
 const THREE_BYTE_CODE_POINT_MAX = 65_535;
+const HIGH_SURROGATE_MIN = 55_296;
+const HIGH_SURROGATE_MAX = 56_319;
+const LOW_SURROGATE_MIN = 56_320;
+const LOW_SURROGATE_MAX = 57_343;
 
 /**
  * UTF-8 byte count of a single JavaScript code point (BMP character
@@ -24,10 +29,65 @@ function utf8CodePointByteLength(character: string): number {
 /** Sum of UTF-8 byte counts for every code point in `value`. */
 export function utf8ByteLength(value: string): number {
   let bytes = 0;
-  for (const character of value) {
-    bytes += utf8CodePointByteLength(character);
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit <= ONE_BYTE_CODE_POINT_MAX) {
+      bytes += 1;
+    } else if (codeUnit <= TWO_BYTE_CODE_POINT_MAX) {
+      bytes += 2;
+    } else if (
+      codeUnit >= HIGH_SURROGATE_MIN &&
+      codeUnit <= HIGH_SURROGATE_MAX &&
+      index + 1 < value.length &&
+      value.charCodeAt(index + 1) >= LOW_SURROGATE_MIN &&
+      value.charCodeAt(index + 1) <= LOW_SURROGATE_MAX
+    ) {
+      bytes += 4;
+      index += 1;
+    } else {
+      bytes += 3;
+    }
   }
   return bytes;
+}
+
+/**
+ * True when `value` would exceed `maxBytes` UTF-8 bytes. Uses UTF-16 length
+ * bounds to avoid scanning strings whose byte count is already known, and
+ * exits as soon as the scan passes the limit.
+ */
+export function exceedsUtf8ByteLimit(value: string, maxBytes: number): boolean {
+  if (value.length > maxBytes) {
+    return true;
+  }
+  if (value.length * 3 <= maxBytes) {
+    return false;
+  }
+
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit <= ONE_BYTE_CODE_POINT_MAX) {
+      bytes += 1;
+    } else if (codeUnit <= TWO_BYTE_CODE_POINT_MAX) {
+      bytes += 2;
+    } else if (
+      codeUnit >= HIGH_SURROGATE_MIN &&
+      codeUnit <= HIGH_SURROGATE_MAX &&
+      index + 1 < value.length &&
+      value.charCodeAt(index + 1) >= LOW_SURROGATE_MIN &&
+      value.charCodeAt(index + 1) <= LOW_SURROGATE_MAX
+    ) {
+      bytes += 4;
+      index += 1;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

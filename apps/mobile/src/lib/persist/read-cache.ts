@@ -17,7 +17,7 @@ import { isForceStateHoldingReadCache } from '@/lib/force-state-fixture';
 import { READ_CACHE_SCOPE_PREFIX, readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
-import { utf8ByteLength } from '@/lib/utf8-utils';
+import { exceedsUtf8ByteLimit } from '@/lib/utf8-utils';
 
 /**
  * Encrypted read cache over the SQLCipher KV store (DEC-01).
@@ -368,7 +368,7 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       // The budget is enforced here, on the string the library already
       // serialized for this throttled save, so the un-throttled per-change
       // path never serializes the blob or scans it for its byte length.
-      if (utf8ByteLength(v) > READ_CACHE_MAX_BYTES) {
+      if (exceedsUtf8ByteLimit(v, READ_CACHE_MAX_BYTES)) {
         // Oversized blobs are never written partially: the previous blob for
         // this scope is removed so a stale snapshot cannot survive the write
         // that replaced it.

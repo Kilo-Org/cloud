@@ -3255,10 +3255,13 @@ jobs:
     uses: ./.github/workflows/uts-production-migrations.yml
 
   # The UTS identity-store suite needs a Postgres server; the `test (cloudflare-uts)`
-  # row of workspace-tests runs only the suites that need none. The image is
-  # the release services/uts/scripts/local-db.sh pins, and the server keeps
-  # password authentication, as the local container does, so the UTS logins
-  # authenticate with the random password the suite gives them on each run.
+  # row of workspace-tests runs only the suites that need none. On warm GCE Spot
+  # hosts the pre-started tmpfs Postgres 17 sidecar on `127.0.0.1:5432` serves
+  # every row except migration-gate, which starts its own Docker TLS fixture and
+  # keeps the Blacksmith fallback. There the service uses the release
+  # services/uts/scripts/local-db.sh pins and keeps password authentication, as
+  # the local container does, so the UTS logins authenticate with the random
+  # password the suite gives them on each run.
   uts-postgres:
     needs: changes
     if: needs.changes.outputs.uts == 'true'
@@ -3273,12 +3276,12 @@ jobs:
           - identity-store-4
           - migration-gate
           - issuance-receipts
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.suite != 'migration-gate' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.suite != 'migration-gate' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
 
     services:
       postgres:
-        image: postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9 # postgres:17.12
+        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && matrix.suite != 'migration-gate') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && matrix.suite != 'migration-gate')) && 'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }} # postgres:17.12
         env:
           POSTGRES_PASSWORD: uts-local-superuser
           # The suite clones a database per test file and runs the files in
@@ -3302,7 +3305,7 @@ jobs:
       UTS_PG_PORT: 5432
       # The suite refuses an admin URL whose host is not a loopback address.
       UTS_TEST_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
-      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && matrix.suite != 'migration-gate' && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - name: Fast warm checkout
@@ -3384,12 +3387,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'cloudflare-uts...'
 
-      # The local bootstrap finds the running service container by its id
-      # and creates the admin login and the `uts` database in it.
+      # The bootstrap creates the admin login and the `uts` database on the
+      # loopback server: the warm host's tmpfs sidecar or the service container.
       - name: Create the identity-store admin login
         env:
-          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: pnpm --filter cloudflare-uts db:up
+          UTS_PG_BOOTSTRAP_URL: postgres://postgres:uts-local-superuser@127.0.0.1:5432/postgres
+        run: pnpm --filter cloudflare-uts db:bootstrap
 
       - name: Run UTS identity-store tests
         if: startsWith(matrix.suite, 'identity-store-')
@@ -3412,7 +3415,6 @@ jobs:
       - name: Exercise UTS issuance receipts over local HTTP
         if: matrix.suite == 'issuance-receipts'
         env:
-          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
           UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
           UTS_E2E_BASE_URL: http://127.0.0.1:9291/
           UTS_E2E_INSPECTOR_PORT: '9292'
@@ -3422,12 +3424,27 @@ jobs:
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: postgres://uts_import:uts-fixture-import@127.0.0.1:5432/uts
         run: |
           pnpm --filter cloudflare-uts db:migrate:local --apply
-          docker exec -i "$UTS_PG_CONTAINER" psql -qX -v ON_ERROR_STOP=1 -U postgres -d uts <<'SQL'
-          ALTER ROLE uts_app_a PASSWORD 'uts-fixture-app';
-          ALTER ROLE uts_pat_a PASSWORD 'uts-fixture-pat';
-          ALTER ROLE uts_reader_a PASSWORD 'uts-fixture-reader';
-          ALTER ROLE uts_import PASSWORD 'uts-fixture-import';
-          SQL
+          pnpm --filter cloudflare-uts exec node --input-type=module <<'NODE'
+          import pg from 'pg';
+          const client = new pg.Client({
+            connectionString: 'postgres://postgres:uts-local-superuser@127.0.0.1:5432/uts',
+          });
+          await client.connect();
+          try {
+            for (const [role, password] of [
+              ['uts_app_a', 'uts-fixture-app'],
+              ['uts_pat_a', 'uts-fixture-pat'],
+              ['uts_reader_a', 'uts-fixture-reader'],
+              ['uts_import', 'uts-fixture-import'],
+            ]) {
+              await client.query(
+                `ALTER ROLE ${pg.escapeIdentifier(role)} PASSWORD ${pg.escapeLiteral(password)}`
+              );
+            }
+          } finally {
+            await client.end();
+          }
+          NODE
           pnpm --filter cloudflare-uts test:issuance-receipts
 
   sts-db-lease-postgres:

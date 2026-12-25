@@ -15,6 +15,7 @@
     "test:issuance-receipts": "tsx scripts/issuance-receipts-e2e.ts",
     "typecheck": "tsgo --noEmit",
     "db:up": "bash scripts/local-db.sh up",
+    "db:bootstrap": "tsx scripts/bootstrap-local-db.ts",
     "db:down": "bash scripts/local-db.sh down",
     "db:migrate:local": "tsx scripts/migrate-local.ts",
     "db:check-access": "tsx scripts/check-platform-access.ts",

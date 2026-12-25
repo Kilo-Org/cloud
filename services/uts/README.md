@@ -3148,10 +3148,10 @@ changes cluster-wide roles and drops databases, so it refuses any host other tha
 localhost and ::1.
 
 In CI, the `test (cloudflare-uts)` job runs `pnpm test`, and the `uts-postgres` job runs
-`pnpm test:postgres` against a `postgres:17.12` service container. That job runs `pnpm db:up`
-with `UTS_PG_CONTAINER` set to the service container, so the container gets the same admin login
-and `uts` database as the local one, and it sets `UTS_TEST_ADMIN_URL` to the container's loopback
-port.
+`pnpm test:postgres` against PostgreSQL 17. On warm GCE Spot hosts it uses the pre-started tmpfs
+sidecar on `127.0.0.1:5432`; elsewhere it launches a `postgres:17.12` service container. That job
+runs `pnpm db:bootstrap` to create the same admin login and `uts` database as the local one, and
+it sets `UTS_TEST_ADMIN_URL` to the server's loopback port.
 
 ### Migrations
 

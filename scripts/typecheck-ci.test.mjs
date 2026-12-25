@@ -2519,10 +2519,10 @@ test('the session-sync Postgres job installs the closure its steps read', () => 
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
 // and the service's one workspace import, @kilocode/sts-contracts, is declared,
-// so its closure is the whole install. The job bootstraps the service container
-// with the local script and points the suite at a loopback admin URL, which the
-// suite requires before it changes roles or drops databases.
-test('the UTS Postgres job installs the UTS closure and tests against its service', () => {
+// so its closure is the whole install. The job bootstraps the admin login and
+// `uts` database on the loopback server and points the suite at a loopback admin
+// URL, which the suite requires before it changes roles or drops databases.
+test('the UTS Postgres job installs the UTS closure and tests against its Postgres server', () => {
   const job = ciJobs['uts-postgres'];
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
@@ -2546,7 +2546,31 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   );
   const utsPgImage =
     'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
-  assert.equal(job.services.postgres.image, utsPgImage, 'the pinned local container release');
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.suite != 'migration-gate' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.suite != 'migration-gate' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}",
+    'the warm rows use the warm Postgres sidecar; migration-gate keeps the Blacksmith fallback'
+  );
+  assert.equal(
+    job.services.postgres.image,
+    "${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && matrix.suite != 'migration-gate') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && matrix.suite != 'migration-gate')) && 'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }}",
+    'the pinned local container release launches off the warm branch'
+  );
+  assert.equal(
+    job.env.BLACKSMITH_TEST_SELECTION,
+    "${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && matrix.suite != 'migration-gate' && '0' || vars.BLACKSMITH_TEST_SELECTION }}",
+    'warm rows disable Blacksmith test selection'
+  );
+  assert.equal(
+    job.steps.find(step => step.name === 'Fast warm checkout')?.if,
+    "${{ startsWith(runner.name, 'kwf-spot-') }}",
+    'the warm branch checks out from the host mirror'
+  );
+  assert.equal(
+    job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
+    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+    'the Blacksmith fallback checks out only off warm hosts'
+  );
   const localDbScript = readFileSync(
     new URL('../services/uts/scripts/local-db.sh', import.meta.url),
     'utf8'
@@ -2561,9 +2585,23 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     'the connection limit services/uts/scripts/local-db.sh starts its container with'
   );
   const bootstrap = job.steps.find(step => step.name === 'Create the identity-store admin login');
-  assert.equal(bootstrap.run, 'pnpm --filter cloudflare-uts db:up');
-  assert.equal(bootstrap.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
-  assert.equal(bootstrap.if, undefined, 'both matrix rows bootstrap the service container');
+  assert.equal(bootstrap.run, 'pnpm --filter cloudflare-uts db:bootstrap');
+  assert.equal(
+    bootstrap.env.UTS_PG_BOOTSTRAP_URL,
+    'postgres://postgres:uts-local-superuser@127.0.0.1:5432/postgres',
+    'the bootstrap connects to the loopback server on the warm sidecar or service container'
+  );
+  assert.equal(bootstrap.if, undefined, 'both matrix rows bootstrap the loopback server');
+  const bootstrapScript = readFileSync(
+    new URL('../services/uts/scripts/bootstrap-local-db.ts', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    bootstrapScript.includes("current_setting('hba_file')") &&
+      bootstrapScript.includes('scram-sha-256') &&
+      bootstrapScript.includes('pg_reload_conf()'),
+    'the bootstrap switches the warm sidecar to password authentication'
+  );
   const adminUrl = new URL(job.env.UTS_TEST_ADMIN_URL);
   assert.equal(adminUrl.hostname, '127.0.0.1', 'the suite accepts only a loopback host');
   assert.deepEqual(
@@ -2586,6 +2624,13 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     step => step.name === 'Exercise UTS issuance receipts over local HTTP'
   );
   assert.equal(issuance.if, "matrix.suite == 'issuance-receipts'");
+  assert.equal(
+    issuance.env.UTS_PG_CONTAINER,
+    undefined,
+    'issuance receipts set fixture passwords through pg, not a container'
+  );
+  assert.doesNotMatch(issuance.run, /\bdocker\b/, 'issuance receipts run without Docker');
+  assert.match(issuance.run, /ALTER ROLE \$\{pg\.escapeIdentifier\(role\)\}/);
   assert.equal(
     migrationGate.env.UTS_PG_CONTAINER,
     '${{ job.services.postgres.id }}',

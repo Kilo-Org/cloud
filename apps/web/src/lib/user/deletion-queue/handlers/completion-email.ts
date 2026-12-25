@@ -11,9 +11,11 @@ import {
   USER_DELETION_PROVIDER_TIMEOUT_MS,
   USER_DELETION_STOP_STARTING_RESERVE_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-import type {
-  DeletionHandlerContext,
-  DeletionHandlerOutcome,
+import {
+  deletionNotifyChannelForTicket,
+  deletionNotifyStepSkipped,
+  type DeletionHandlerContext,
+  type DeletionHandlerOutcome,
 } from '@/lib/user/deletion-queue/deletion-types';
 import {
   continueIfLowTime,
@@ -85,9 +87,8 @@ async function sendWithProviderTimeout(
 }
 
 export const handleCompletionEmail: DeletionHandler = async ({ request, step, context }) => {
-  if (request.pylon_ticket_ref) {
-    return { kind: 'not_applicable' };
-  }
+  const channel = deletionNotifyChannelForTicket(request.pylon_ticket_ref);
+  if (deletionNotifyStepSkipped(context.stepKey, channel)) return { kind: 'not_applicable' };
 
   const emailOrOutcome = requireTargetEmail(request);
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;

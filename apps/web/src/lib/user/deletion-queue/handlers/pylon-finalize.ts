@@ -6,6 +6,10 @@ import {
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import {
+  deletionNotifyChannelForTicket,
+  deletionNotifyStepSkipped,
+} from '@/lib/user/deletion-queue/deletion-types';
+import {
   addPylonIssueTag,
   normalizePylonTicket,
   pylonConfig,
@@ -16,9 +20,8 @@ import {
 import { USER_DELETION_PYLON_DELETE_COMPLETE_TAG } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
 export const handlePylonFinalize: DeletionHandler = async ({ request, context }) => {
-  if (!request.pylon_ticket_ref) {
-    return { kind: 'not_applicable' };
-  }
+  const channel = deletionNotifyChannelForTicket(request.pylon_ticket_ref);
+  if (deletionNotifyStepSkipped(context.stepKey, channel)) return { kind: 'not_applicable' };
 
   const stop = continueIfLowTime(context);
   if (stop) return stop;
@@ -26,7 +29,7 @@ export const handlePylonFinalize: DeletionHandler = async ({ request, context })
   const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
-  const issueId = normalizePylonTicket(request.pylon_ticket_ref);
+  const issueId = normalizePylonTicket(request.pylon_ticket_ref ?? '');
   if (!issueId) {
     return { kind: 'needs_attention', errorCode: 'pylon_ticket_invalid' };
   }

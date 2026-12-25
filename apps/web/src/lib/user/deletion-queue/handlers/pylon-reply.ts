@@ -13,9 +13,11 @@ import {
   isInternalOrRelayEmail,
   normalizeDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-intake';
-import type {
-  DeletionHandlerContext,
-  DeletionHandlerOutcome,
+import {
+  deletionNotifyChannelForTicket,
+  deletionNotifyStepSkipped,
+  type DeletionHandlerContext,
+  type DeletionHandlerOutcome,
 } from '@/lib/user/deletion-queue/deletion-types';
 import {
   asNonEmptyString,
@@ -244,9 +246,8 @@ function requestNotBefore(createdAt: string): Date {
 }
 
 export const handlePylonReply: DeletionHandler = async ({ request, step, context }) => {
-  if (!request.pylon_ticket_ref) {
-    return { kind: 'not_applicable' };
-  }
+  const channel = deletionNotifyChannelForTicket(request.pylon_ticket_ref);
+  if (deletionNotifyStepSkipped(context.stepKey, channel)) return { kind: 'not_applicable' };
 
   const stop = continueIfLowTime(context);
   if (stop) return stop;
@@ -257,7 +258,7 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
   const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
-  const issueId = normalizePylonTicket(request.pylon_ticket_ref);
+  const issueId = normalizePylonTicket(request.pylon_ticket_ref ?? '');
   if (!issueId) {
     return { kind: 'needs_attention', errorCode: 'pylon_ticket_invalid' };
   }

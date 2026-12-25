@@ -41,9 +41,9 @@ report_memory_peak() {
   kills=$(awk '$1 == "oom_kill" { print $2 }' /sys/fs/cgroup/memory.events 2> /dev/null) || kills=""
   awk -v peak="$peak" -v max="$max" -v kills="${kills:-0}" 'BEGIN {
     percent = 100 * peak / max
-    printf "job memory peak: %.1f of %.1f GiB (%.0f%%), processes killed at the cap: %d\n", peak / 1073741824, max / 1073741824, percent, kills
+    printf "job memory peak: %.1f of %.1f GiB (%.0f%%), processes killed for memory: %d\n", peak / 1073741824, max / 1073741824, percent, kills
     if (kills > 0) {
-      printf "::warning::the kernel killed %d process(es) in this job at its memory cap\n", kills
+      printf "::warning::the kernel killed %d process(es) in this job for memory\n", kills
     } else if (percent >= 90) {
       printf "::warning::job memory peaked at %.0f%% of its cap; the kernel kills a process that reaches it\n", percent
     }

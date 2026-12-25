@@ -103,12 +103,18 @@ export type StoredSessionStatusFields = {
 };
 
 export function resolveStoredSessionStatus(session: StoredSessionStatusFields): string | null {
+  const status = session.sessionStatus ?? null;
   const failureAt = Date.parse(session.latestRunTerminalAt ?? '');
   const statusAt = Date.parse(session.sessionStatusUpdatedAt ?? '');
-  if (session.latestRunFailureKind && (!Number.isFinite(statusAt) || failureAt >= statusAt)) {
-    return session.latestRunFailureKind;
+  if (session.latestRunFailureKind) {
+    // Without a status timestamp, active statuses (such as live foreground overlays)
+    // must win over a stored failure; idle/absent statuses still surface the failure.
+    if (!Number.isFinite(statusAt)) {
+      return isWorkspaceActiveStatus(status) ? status : session.latestRunFailureKind;
+    }
+    if (failureAt >= statusAt) return session.latestRunFailureKind;
   }
-  return session.sessionStatus ?? null;
+  return status;
 }
 
 export function workspaceSessionStatus(

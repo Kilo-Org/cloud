@@ -108,6 +108,22 @@ it('resolves stored failure precedence from one canonical helper', () => {
   expect(resolveStoredSessionStatus({ ...olderFailure, sessionStatusUpdatedAt: 'invalid' })).toBe(
     'failed'
   );
+  for (const sessionStatus of ['busy', 'retry', 'question', 'permission']) {
+    expect(
+      resolveStoredSessionStatus({
+        ...olderFailure,
+        sessionStatus,
+        sessionStatusUpdatedAt: null,
+      })
+    ).toBe(sessionStatus);
+    expect(
+      resolveStoredSessionStatus({
+        ...olderFailure,
+        sessionStatus,
+        sessionStatusUpdatedAt: 'invalid',
+      })
+    ).toBe(sessionStatus);
+  }
   expect(
     resolveStoredSessionStatus({
       ...olderFailure,

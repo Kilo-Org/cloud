@@ -837,6 +837,31 @@ describe('ChatSidebar row rendering', () => {
     }
   );
 
+  it.each(['busy', 'retry', 'question', 'permission'])(
+    'keeps live %s activity over a stored failure when the status timestamp is missing',
+    sessionStatus => {
+      const session = makeSession(0, {
+        sessionStatus,
+        sessionStatusUpdatedAt: null,
+        latestRunFailureKind: 'failed',
+        latestRunTerminalAt: '2026-11-16T10:30:00.000Z',
+      });
+      renderSidebar({ sessions: [session] });
+
+      const row = rowElement(session.sessionId);
+      expect(row.querySelector('[aria-label="Last run failed"]')).toBeNull();
+      if (sessionStatus === 'busy' || sessionStatus === 'retry') {
+        expect(row.innerHTML).toContain(
+          sessionStatus === 'busy' ? '<title>Busy</title>' : '<title>Retrying</title>'
+        );
+      } else {
+        const label =
+          sessionStatus === 'question' ? 'Waiting for answer' : 'Waiting for permission';
+        expect(row.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+      }
+    }
+  );
+
   it('clears the standalone warning on a new run and restores the timestamp after success', () => {
     const session = makeSession(0, { sessionStatus: 'idle', latestRunFailureKind: 'failed' });
     renderSidebar({ sessions: [session] });

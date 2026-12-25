@@ -418,6 +418,47 @@ async function selectOpenItemsWithList(
   });
 }
 
+const CANDIDATES_LIMIT = 100;
+
+async function selectOpenItemCandidates(
+  userId: string,
+  organizationId: string | null,
+  listIds: string[],
+  limit: number
+): Promise<Array<{ id: string; listId: string; title: string; listName: string }>> {
+  if (listIds.length === 0 || limit <= 0) return [];
+  return db
+    .select({
+      id: todo_items.id,
+      listId: todo_items.list_id,
+      title: todo_items.title,
+      listName: todo_lists.name,
+    })
+    .from(todo_items)
+    .innerJoin(
+      todo_lists,
+      and(
+        eq(todo_lists.id, todo_items.list_id),
+        eq(todo_lists.kilo_user_id, todo_items.kilo_user_id)
+      )
+    )
+    .where(
+      and(
+        listScopeCondition(userId, organizationId),
+        isNull(todo_lists.archived_at),
+        isNull(todo_items.done_at),
+        inArray(todo_lists.id, listIds)
+      )
+    )
+    .orderBy(
+      asc(todo_lists.position),
+      asc(todo_lists.id),
+      asc(todo_items.position),
+      asc(todo_items.id)
+    )
+    .limit(limit);
+}
+
 const listsRouter = createTRPCRouter({
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
@@ -1003,18 +1044,36 @@ const itemsRouter = createTRPCRouter({
         }
       }
       const organizationId = session.organizationId;
-      const rows = await selectOpenItemsWithList(ctx.user.id, organizationId);
-      const candidates = rows.map(({ item, list }) => ({
-        ...item,
-        listName: list.name,
-        sameRepo:
+      const lists = await db
+        .select({ id: todo_lists.id, gitUrl: todo_lists.git_url })
+        .from(todo_lists)
+        .where(and(listScopeCondition(ctx.user.id, organizationId), isNull(todo_lists.archived_at)))
+        .orderBy(asc(todo_lists.position), asc(todo_lists.id));
+      const sameRepoListIds: string[] = [];
+      const otherListIds: string[] = [];
+      for (const list of lists) {
+        const sameRepo =
           session.gitUrl !== null &&
-          list.git_url !== null &&
-          sameGitProject(session.gitUrl, list.git_url),
-      }));
+          list.gitUrl !== null &&
+          sameGitProject(session.gitUrl, list.gitUrl);
+        if (sameRepo) sameRepoListIds.push(list.id);
+        else otherListIds.push(list.id);
+      }
+      const sameRepoRows = await selectOpenItemCandidates(
+        ctx.user.id,
+        organizationId,
+        sameRepoListIds,
+        CANDIDATES_LIMIT
+      );
+      const otherRows = await selectOpenItemCandidates(
+        ctx.user.id,
+        organizationId,
+        otherListIds,
+        CANDIDATES_LIMIT - sameRepoRows.length
+      );
       return [
-        ...candidates.filter(candidate => candidate.sameRepo),
-        ...candidates.filter(candidate => !candidate.sameRepo),
+        ...sameRepoRows.map(row => ({ ...row, sameRepo: true })),
+        ...otherRows.map(row => ({ ...row, sameRepo: false })),
       ];
     }),
 });

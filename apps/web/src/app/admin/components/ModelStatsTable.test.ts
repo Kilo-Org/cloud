@@ -4,6 +4,7 @@ import type { Root } from 'react-dom/client';
 import type { ModelStatsTable as ModelStatsTableComponent } from './ModelStatsTable';
 
 const mockPush = jest.fn<void, [string]>();
+const mockUpdateMutateAsync = jest.fn();
 let mockSearchParams = new URLSearchParams();
 const mockUseModelStatsList = jest.fn();
 
@@ -14,7 +15,7 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@/app/admin/api/model-stats/hooks', () => ({
   useModelStatsList: (params: unknown) => mockUseModelStatsList(params),
-  useUpdateModel: () => ({ mutateAsync: jest.fn() }),
+  useUpdateModel: () => ({ mutateAsync: mockUpdateMutateAsync }),
   useCreateModel: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useTriggerStatsUpdate: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useBustModelStatsCache: () => ({ mutateAsync: jest.fn(), isPending: false }),
@@ -85,6 +86,7 @@ beforeEach(async () => {
   jest.useFakeTimers();
   mockSearchParams = new URLSearchParams();
   mounted = true;
+  mockUpdateMutateAsync.mockResolvedValue(undefined);
   mockUseModelStatsList.mockReturnValue(emptyModelsResponse);
 
   const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -178,6 +180,219 @@ function parsedPushUrl(index = 0): URL {
   if (!call) throw new Error(`Missing router.push call at index ${index}`);
   return new URL(call[0], 'https://example.com');
 }
+
+type TestModel = {
+  id: string;
+  name: string;
+  openrouterId: string;
+  slug: string | null;
+  aaSlug: string | null;
+  codingIndex: string | null;
+  isActive: boolean | null;
+  isFeatured: boolean | null;
+  isStealth: boolean | null;
+  createdAt: string;
+  updatedAt: string | null;
+};
+
+const baseModel: TestModel = {
+  id: '00000000-0000-4000-8000-000000000001',
+  name: 'Test Model',
+  openrouterId: 'openrouter/test-model',
+  slug: 'test-model',
+  aaSlug: 'aa-model',
+  codingIndex: '50',
+  isActive: false,
+  isFeatured: false,
+  isStealth: false,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: null,
+};
+
+async function renderWithModels(models: TestModel[]) {
+  mockUseModelStatsList.mockReturnValue({
+    data: {
+      models,
+      pagination: { page: 1, totalPages: 1, total: models.length },
+      lastUpdated: null,
+    },
+    isLoading: false,
+  });
+  await act(async () => {
+    root.render(createElement(ModelStatsTable));
+  });
+}
+
+function activeBadge(): HTMLElement {
+  const badge = container.querySelector<HTMLElement>('span[data-slot="badge"]');
+  if (!badge) throw new Error('Active badge missing');
+  return badge;
+}
+
+function labelByText(text: string): HTMLElement {
+  const label = Array.from(container.querySelectorAll<HTMLElement>('label')).find(element =>
+    element.textContent?.includes(text)
+  );
+  if (!label) throw new Error(`Label with text "${text}" missing`);
+  return label;
+}
+
+function aaSlugInput(): HTMLInputElement {
+  const input = Array.from(container.querySelectorAll<HTMLInputElement>('input')).find(element =>
+    element.className.includes('h-8')
+  );
+  if (!input) throw new Error('AA Slug input missing');
+  return input;
+}
+
+function checkButtonFor(input: HTMLInputElement): HTMLButtonElement {
+  const button = input.parentElement?.querySelector<HTMLButtonElement>('button');
+  if (!button) throw new Error('AA Slug save button missing');
+  return button;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+it('sends each first-click boolean toggle immediately', async () => {
+  await renderWithModels([baseModel]);
+
+  await act(async () => {
+    activeBadge().click();
+  });
+  expect(mockUpdateMutateAsync).toHaveBeenLastCalledWith({
+    id: baseModel.id,
+    isActive: true,
+  });
+
+  await act(async () => {
+    labelByText('Featured').click();
+  });
+  expect(mockUpdateMutateAsync).toHaveBeenLastCalledWith({
+    id: baseModel.id,
+    isFeatured: true,
+  });
+
+  await act(async () => {
+    labelByText('Stealth').click();
+  });
+  expect(mockUpdateMutateAsync).toHaveBeenLastCalledWith({
+    id: baseModel.id,
+    isStealth: true,
+  });
+});
+
+it('toggles a boolean while aaSlug is being edited without overwriting it', async () => {
+  await renderWithModels([baseModel]);
+  await act(async () => {
+    const editButton = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      button => button.textContent === 'aa-model'
+    );
+    editButton?.click();
+  });
+
+  const input = aaSlugInput();
+  await act(async () => {
+    input.value = 'in-progress-slug';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  await act(async () => {
+    activeBadge().click();
+  });
+
+  expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+  expect(mockUpdateMutateAsync).toHaveBeenCalledWith({
+    id: baseModel.id,
+    isActive: true,
+  });
+  expect(aaSlugInput().value).toBe('in-progress-slug');
+});
+
+it('saves an inline aaSlug edit and keeps the draft open on error', async () => {
+  await renderWithModels([baseModel]);
+  await act(async () => {
+    const editButton = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      button => button.textContent === 'aa-model'
+    );
+    editButton?.click();
+  });
+
+  const input = aaSlugInput();
+  await act(async () => {
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    checkButtonFor(input).click();
+  });
+
+  expect(mockUpdateMutateAsync).toHaveBeenCalledWith({ id: baseModel.id, aaSlug: null });
+  expect(container.querySelector('input.h-8')).toBeNull();
+
+  mockUpdateMutateAsync.mockRejectedValueOnce(new Error('save failed'));
+  await act(async () => {
+    const editButton = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      button => button.textContent === 'aa-model'
+    );
+    editButton?.click();
+  });
+  const retryInput = aaSlugInput();
+  await act(async () => {
+    retryInput.value = 'new-slug';
+    retryInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    checkButtonFor(retryInput).click();
+  });
+
+  expect(mockUpdateMutateAsync).toHaveBeenLastCalledWith({
+    id: baseModel.id,
+    aaSlug: 'new-slug',
+  });
+  expect(aaSlugInput().value).toBe('new-slug');
+});
+
+it('tracks one in-flight field, ignores concurrent clicks, and clears on failure', async () => {
+  const secondModel = { ...baseModel, id: '00000000-0000-4000-8000-000000000002', name: 'Two' };
+  await renderWithModels([baseModel, secondModel]);
+  const pending = deferred<void>();
+  mockUpdateMutateAsync.mockReturnValueOnce(pending.promise);
+
+  await act(async () => {
+    activeBadge().click();
+  });
+  expect(activeBadge().textContent).toBe('Updating...');
+  expect(labelByText('Featured').textContent).toBe('Featured');
+
+  await act(async () => {
+    labelByText('Featured').click();
+  });
+  expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pending.reject(new Error('toggle failed'));
+    await pending.promise.catch(() => {});
+  });
+  expect(activeBadge().textContent).toBe('Inactive');
+
+  mockUpdateMutateAsync.mockRejectedValueOnce(new Error('second failure'));
+  await act(async () => {
+    labelByText('Stealth').click();
+  });
+  expect(mockUpdateMutateAsync).toHaveBeenLastCalledWith({
+    id: baseModel.id,
+    isStealth: true,
+  });
+  expect(labelByText('Stealth').textContent).toBe('Stealth');
+});
 
 it('debounces rapid typing into one navigation and one settled list query', async () => {
   await rerenderWithSearchParams(new URLSearchParams('limit=50&page=3&isActive=true'));

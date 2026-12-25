@@ -1112,7 +1112,7 @@ describe('createMobileAgentSessionManager cold open', () => {
     extra: {
       initialCatalogSession?: {
         sessionId: KiloSessionId;
-        row: ReturnType<typeof catalogRow>;
+        row: ReturnType<typeof catalogRow> | ReturnType<typeof runtimeRow>;
         updatedAt: number;
       };
     } = {}
@@ -1221,6 +1221,74 @@ describe('createMobileAgentSessionManager cold open', () => {
     expect(getSessionQuery).not.toHaveBeenCalled();
     expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
   });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a workspace session', { cloud_agent_session_id: 'workspace_0001' }],
+    ['a worktree session', { cloud_agent_worktree_id: '00000000-0000-4000-8000-000000000001' }],
+    [
+      'a PR-linked session',
+      {
+        pr_url: 'https://github.com/example/repo/pull/7',
+        pr_link_verified_at: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+  ])(
+    'returns seeded runtime-state metadata directly for %s without a second read',
+    async (_label, overrides: Record<string, unknown>) => {
+      const associatedPr = { number: 7, url: 'https://github.com/example/repo/pull/7' };
+      const runtimeAgents = [{ id: 'agent-1' }];
+      const row = runtimeRow({
+        ...overrides,
+        runtimeState: {
+          upstreamBranch: 'runtime-branch',
+          mode: 'code',
+          model: 'model-x',
+          variant: 'high',
+          githubRepo: 'example/repo',
+          initiatedAt: '2026-01-01T00:00:00.000Z',
+          preparedAt: '2026-01-01T00:01:00.000Z',
+          prompt: 'Fix the issue',
+          initialMessageId: 'msg_1',
+          runtimeAgents,
+        },
+        associatedPr,
+      });
+      getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+      getWithRuntimeStateQuery.mockRejectedValue(new Error('runtime state should not be queried'));
+      const { config } = setup({
+        initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt: Date.now() },
+      });
+
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'cloud-agent',
+        kiloSessionId: SESSION_ID,
+        cloudAgentSessionId: row.cloud_agent_session_id,
+      });
+      const fetched = await config.fetchSession(SESSION_ID);
+
+      expect(getSessionQuery).not.toHaveBeenCalled();
+      expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+      expect(fetched).toMatchObject({
+        kiloSessionId: SESSION_ID,
+        cloudAgentSessionId: row.cloud_agent_session_id,
+        title: 'Runtime title',
+        organizationId: ORGANIZATION_ID,
+        gitBranch: 'runtime-branch',
+        mode: 'code',
+        model: 'model-x',
+        variant: 'high',
+        repository: 'example/repo',
+        isInitiated: true,
+        isPreparingAsync: false,
+        prompt: 'Fix the issue',
+        initialMessageId: 'msg_1',
+        associatedPr,
+        runtimeAgents,
+        totalCostMicrodollars: 99,
+        createdOnPlatform: 'mobile',
+      });
+    }
+  );
 
   it.each([
     [

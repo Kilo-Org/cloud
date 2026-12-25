@@ -60,6 +60,41 @@ function assertInteractionPending(result: { success: boolean } | undefined): voi
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
 type CatalogSession = inferRouterOutputs<MobileRouter>['cliSessionsV2']['get'];
+type CatalogRow = SessionWithRuntimeState | CatalogSession;
+
+/** A route-seeded or cached row that already carries the runtime-state payload. */
+function isRuntimeStateRow(row: CatalogRow): row is SessionWithRuntimeState {
+  return 'runtimeState' in row && 'associatedPr' in row;
+}
+
+function toFetchedSessionData(
+  kiloSessionId: KiloSessionId,
+  sessionResult: SessionWithRuntimeState
+): FetchedSessionData {
+  const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
+  const rs = sessionResult.runtimeState;
+  return {
+    kiloSessionId,
+    cloudAgentSessionId,
+    title: sessionResult.title,
+    organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
+    profileId: sessionResult.profile_id,
+    gitUrl: sessionResult.git_url,
+    gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
+    mode: rs?.mode ?? null,
+    model: rs?.model ?? null,
+    variant: rs?.variant ?? null,
+    repository: rs?.githubRepo ?? null,
+    isInitiated: Boolean(rs?.initiatedAt),
+    isPreparingAsync: Boolean(rs && !rs.preparedAt),
+    prompt: rs?.prompt ?? null,
+    initialMessageId: rs?.initialMessageId ?? null,
+    associatedPr: sessionResult.associatedPr,
+    runtimeAgents: rs?.runtimeAgents,
+    totalCostMicrodollars: sessionResult.total_cost_microdollars,
+    createdOnPlatform: sessionResult.created_on_platform,
+  };
+}
 
 const SESSION_METADATA_TTL_MS = 30_000;
 
@@ -272,7 +307,7 @@ async function readFallbackParentSessionID(
 
 export type InitialCatalogSession = {
   sessionId: KiloSessionId;
-  row: CatalogSession;
+  row: CatalogRow;
   updatedAt: number;
 };
 
@@ -350,7 +385,7 @@ export function createMobileAgentSessionManager({
   // once by `fetchSession`.
   let catalogCache: {
     sessionId: KiloSessionId;
-    row: CatalogSession;
+    row: CatalogRow;
     expiresAt: number;
   } | null = null;
   // Set once the manager has consumed metadata for this open (via a seed,
@@ -382,7 +417,7 @@ export function createMobileAgentSessionManager({
   // The row feeds a following `fetchSession` fast path after a cached resolve.
   let resolvedReadOnly: {
     sessionId: KiloSessionId;
-    row: CatalogSession | null;
+    row: CatalogRow | null;
     expiresAt: number;
   } | null = null;
   // In-flight `cliSessionsV2.get` queries per session id, so concurrent
@@ -421,7 +456,7 @@ export function createMobileAgentSessionManager({
   };
   const takeCatalogEntry = (
     sessionId: KiloSessionId
-  ): { row: CatalogSession; expiresAt: number } | null => {
+  ): { row: CatalogRow; expiresAt: number } | null => {
     if (catalogCache?.sessionId !== sessionId) {
       return null;
     }
@@ -432,7 +467,7 @@ export function createMobileAgentSessionManager({
   };
   const peekCatalogEntry = (
     sessionId: KiloSessionId
-  ): { row: CatalogSession; expiresAt: number } | null => {
+  ): { row: CatalogRow; expiresAt: number } | null => {
     if (catalogCache?.sessionId !== sessionId) {
       return null;
     }
@@ -444,7 +479,7 @@ export function createMobileAgentSessionManager({
   };
   const rememberResolvedReadOnly = (
     sessionId: KiloSessionId,
-    row: CatalogSession | null,
+    row: CatalogRow | null,
     deadline?: number
   ): void => {
     if (readScope.signal.aborted) {
@@ -884,35 +919,47 @@ export function createMobileAgentSessionManager({
           }
         }
       }
-      if (catalogRow?.session_id === kiloSessionId && isReusableCatalogRow(catalogRow)) {
-        const cloudAgentSessionId = parseCloudAgentSessionId(catalogRow.cloud_agent_session_id);
-        const organizationScope = parseOrganizationScope(catalogRow.organization_id);
-        organizationId ??= organizationScope;
-        if (cloudAgentSessionId === null) {
-          rememberResolvedReadOnly(kiloSessionId, catalogRow, catalogDeadline);
-        } else {
-          clearResolvedReadOnly(kiloSessionId);
+      if (catalogRow?.session_id === kiloSessionId) {
+        if (isRuntimeStateRow(catalogRow)) {
+          const cloudAgentSessionId = parseCloudAgentSessionId(catalogRow.cloud_agent_session_id);
+          organizationId ??= parseOrganizationScope(catalogRow.organization_id);
+          if (cloudAgentSessionId === null) {
+            rememberResolvedReadOnly(kiloSessionId, catalogRow, catalogDeadline);
+          } else {
+            clearResolvedReadOnly(kiloSessionId);
+          }
+          return toFetchedSessionData(kiloSessionId, catalogRow);
         }
-        return {
-          kiloSessionId,
-          cloudAgentSessionId,
-          title: catalogRow.title,
-          organizationId: organizationScope ?? null,
-          profileId: catalogRow.profile_id,
-          gitUrl: catalogRow.git_url,
-          gitBranch: catalogRow.git_branch,
-          mode: null,
-          model: null,
-          variant: null,
-          repository: null,
-          isInitiated: false,
-          isPreparingAsync: false,
-          prompt: null,
-          initialMessageId: null,
-          associatedPr: null,
-          totalCostMicrodollars: catalogRow.total_cost_microdollars,
-          createdOnPlatform: catalogRow.created_on_platform,
-        };
+        if (isReusableCatalogRow(catalogRow)) {
+          const cloudAgentSessionId = parseCloudAgentSessionId(catalogRow.cloud_agent_session_id);
+          const organizationScope = parseOrganizationScope(catalogRow.organization_id);
+          organizationId ??= organizationScope;
+          if (cloudAgentSessionId === null) {
+            rememberResolvedReadOnly(kiloSessionId, catalogRow, catalogDeadline);
+          } else {
+            clearResolvedReadOnly(kiloSessionId);
+          }
+          return {
+            kiloSessionId,
+            cloudAgentSessionId,
+            title: catalogRow.title,
+            organizationId: organizationScope ?? null,
+            profileId: catalogRow.profile_id,
+            gitUrl: catalogRow.git_url,
+            gitBranch: catalogRow.git_branch,
+            mode: null,
+            model: null,
+            variant: null,
+            repository: null,
+            isInitiated: false,
+            isPreparingAsync: false,
+            prompt: null,
+            initialMessageId: null,
+            associatedPr: null,
+            totalCostMicrodollars: catalogRow.total_cost_microdollars,
+            createdOnPlatform: catalogRow.created_on_platform,
+          };
+        }
       }
       const sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId);
       // The route mounted before its metadata read could settle (offline or
@@ -922,28 +969,7 @@ export function createMobileAgentSessionManager({
       const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
       // Memoize the metadata `resolveSession` needs so it never re-reads the row.
       rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId);
-      const rs = sessionResult.runtimeState;
-      return {
-        kiloSessionId,
-        cloudAgentSessionId,
-        title: sessionResult.title,
-        organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
-        profileId: sessionResult.profile_id,
-        gitUrl: sessionResult.git_url,
-        gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
-        mode: rs?.mode ?? null,
-        model: rs?.model ?? null,
-        variant: rs?.variant ?? null,
-        repository: rs?.githubRepo ?? null,
-        isInitiated: Boolean(rs?.initiatedAt),
-        isPreparingAsync: Boolean(rs && !rs.preparedAt),
-        prompt: rs?.prompt ?? null,
-        initialMessageId: rs?.initialMessageId ?? null,
-        associatedPr: sessionResult.associatedPr,
-        runtimeAgents: rs?.runtimeAgents,
-        totalCostMicrodollars: sessionResult.total_cost_microdollars,
-        createdOnPlatform: sessionResult.created_on_platform,
-      };
+      return toFetchedSessionData(kiloSessionId, sessionResult);
     },
   });
   // The provider destroys this manager when the route unmounts, the owner

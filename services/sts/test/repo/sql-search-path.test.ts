@@ -66,6 +66,8 @@ describe('operator SQL pgsodium SECURITY DEFINER allowlist', () => {
 });
 
 describe('operator SQL search_path pins', () => {
+  const ALLOWED_PINS = new Set(['pg_catalog', 'pg_catalog, pg_temp']);
+
   it.each(OPERATOR_SCRIPTS)('%s pins search_path right after every BEGIN', name => {
     const lines = linesOf(name);
     const unpinned: number[] = [];
@@ -76,17 +78,63 @@ describe('operator SQL search_path pins', () => {
       const next = lines
         .slice(index + 1)
         .find(candidate => candidate.trim() !== '' && !candidate.trim().startsWith('--'));
-      if (next?.trim() !== 'SET LOCAL search_path = pg_catalog;') unpinned.push(index + 1);
+      const pin = next
+        ?.trim()
+        .replace(/^SET LOCAL search_path = /, '')
+        .replace(/;$/, '');
+      if (pin === undefined || !ALLOWED_PINS.has(pin)) unpinned.push(index + 1);
     });
     expect(unpinned).toEqual([]);
   });
 
-  it.each(ALL_SQL)('%s pins every function and local search_path to pg_catalog only', name => {
-    const offenders = linesOf(name).filter(line => {
-      if (line.trim().startsWith('--') || line.includes('ALTER ROLE')) return false;
-      const pinned = /SET (?:LOCAL )?search_path = ([^;]+?)(?:;| AS )/.exec(line);
-      return pinned !== null && pinned[1].trim() !== 'pg_catalog';
-    });
+  it.each(ALL_SQL)(
+    '%s pins every function and local search_path to pg_catalog or pg_catalog, pg_temp',
+    name => {
+      const offenders = linesOf(name).filter(line => {
+        if (line.trim().startsWith('--') || line.includes('ALTER ROLE')) return false;
+        const pinned = /SET (?:LOCAL )?search_path = ([^;]+?)(?:;| AS )/.exec(line);
+        return pinned !== null && !ALLOWED_PINS.has(pinned[1].trim());
+      });
+      expect(offenders).toEqual([]);
+    }
+  );
+
+  it('setup-lease-issuer-app.sql pins pg_catalog, pg_temp on the transaction and every helper', () => {
+    const lines = linesOf('setup-lease-issuer-app.sql');
+    const beginIndex = lines.findIndex(line => line.trim() === 'BEGIN;');
+    expect(beginIndex).toBeGreaterThanOrEqual(0);
+    const beginPin = lines
+      .slice(beginIndex + 1)
+      .find(candidate => candidate.trim() !== '' && !candidate.trim().startsWith('--'));
+    expect(beginPin?.trim()).toBe('SET LOCAL search_path = pg_catalog, pg_temp;');
+
+    const helperPins = lines.filter(
+      line => line.includes('LANGUAGE plpgsql') && line.includes('SET search_path = ')
+    );
+    expect(helperPins.length).toBeGreaterThanOrEqual(8);
+    for (const line of helperPins) {
+      expect(line).toContain('SET search_path = pg_catalog, pg_temp AS $$');
+    }
+  });
+
+  it('setup-lease-issuer-app.sql casts regrole operands in pg_auth_members lookups', () => {
+    const sql = linesOf('setup-lease-issuer-app.sql').join('\n');
+    const blocks = [...sql.matchAll(/FROM pg_catalog\.pg_auth_members([\s\S]*?)(?:;|\))/g)].map(
+      match => match[1] ?? ''
+    );
+    expect(blocks.length).toBeGreaterThan(0);
+    const offenders: string[] = [];
+    for (const block of blocks) {
+      for (const comparison of block.matchAll(
+        /\b(?:roleid|member|grantor)\s*=\s*([^\n;)]*?)(?=\s+AND\b|\s*$)/gm
+      )) {
+        const operand = comparison[1]?.trim() ?? '';
+        if (/::pg_catalog\.oid$/.test(operand) || /^(?:tracked\.role|mig_oid)$/.test(operand)) {
+          continue;
+        }
+        offenders.push(operand);
+      }
+    }
     expect(offenders).toEqual([]);
   });
 

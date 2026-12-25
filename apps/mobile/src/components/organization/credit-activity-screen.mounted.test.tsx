@@ -6,7 +6,7 @@
 // loading), and the later-page failure footer (rows kept + Retry). The query layer
 // is mocked so each state is driven directly through the screen JSX.
 
-import { QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,6 +61,14 @@ const navigation = vi.hoisted(() => ({
   addListener: vi.fn(() => () => undefined),
 }));
 const roleState = vi.hoisted(() => ({ role: 'owner' as string }));
+const useRouteForegroundRefreshMock = vi.hoisted(() =>
+  vi.fn<
+    (
+      queryKeys: readonly (readonly unknown[])[],
+      options?: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> }
+    ) => void
+  >()
+);
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
@@ -97,7 +105,7 @@ vi.mock('@/components/tab-screen', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: vi.fn(),
+  useRouteForegroundRefresh: useRouteForegroundRefreshMock,
 }));
 
 // The account provider as the screen sees it: the selection, and a writer whose
@@ -286,6 +294,7 @@ beforeEach(() => {
   route.dismissTo.mockClear();
   route.back.mockClear();
   route.push.mockClear();
+  useRouteForegroundRefreshMock.mockClear();
 });
 
 describe('OrganizationCreditActivityScreen loading', () => {
@@ -715,4 +724,232 @@ describe('credit activity route scope', () => {
       ui.unmount();
     }
   );
+});
+
+const CREDIT_TRANSACTIONS_PATH = ['organizations', 'creditTransactionsPage'];
+
+type CreditPage = {
+  entries: (typeof TRANSACTION)[];
+  nextCursor: number | null;
+  hasMore: boolean;
+};
+
+function creditPage(pageParam: number): CreditPage {
+  return {
+    entries: [{ ...TRANSACTION, id: `t${pageParam}` }],
+    nextCursor: pageParam + 1,
+    hasMore: true,
+  };
+}
+
+function creditTransactionsKey(organizationId: string) {
+  return [CREDIT_TRANSACTIONS_PATH, { input: { organizationId }, type: 'query' }] as const;
+}
+
+function trpcQueryKey(path: string[]) {
+  return [path, { input: {}, type: 'query' }] as const;
+}
+
+function registeredForegroundRefresh() {
+  const call = useRouteForegroundRefreshMock.mock.calls.at(-1);
+  if (!call) {
+    throw new Error('foreground refresh not registered');
+  }
+  const onRefresh = call[1]?.onRefresh;
+  if (!onRefresh) {
+    throw new Error('foreground refresh onRefresh callback not registered');
+  }
+  return { queryKeys: call[0], onRefresh };
+}
+
+function observeCreditPages(
+  queryClient: QueryClient,
+  organizationId: string,
+  {
+    respond,
+    enabled = true,
+    subscribe = true,
+  }: {
+    respond: (pageParam: number) => Promise<CreditPage>;
+    enabled?: boolean;
+    subscribe?: boolean;
+  }
+) {
+  const requests: number[] = [];
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey: creditTransactionsKey(organizationId),
+    queryFn: ({ pageParam }: { pageParam: number }) => {
+      requests.push(pageParam);
+      return respond(pageParam);
+    },
+    initialPageParam: 0,
+    getNextPageParam: (_lastPage: CreditPage, _pages: CreditPage[], lastPageParam: number) =>
+      lastPageParam + 1,
+    enabled,
+  });
+  const unsubscribe = subscribe ? observer.subscribe(() => undefined) : () => undefined;
+  return { observer, requests, unsubscribe };
+}
+
+describe('OrganizationCreditActivityScreen foreground refresh', () => {
+  it('registers only the credit transactions page key with a page-one reconcile callback', async () => {
+    const { unmount } = await renderWithProviders(createElement(OrganizationCreditActivityScreen));
+
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledTimes(1);
+    const { queryKeys, onRefresh } = registeredForegroundRefresh();
+    expect(queryKeys).toEqual([[['organizations', 'creditTransactionsPage']]]);
+    expect(typeof onRefresh).toBe('function');
+    unmount();
+  });
+
+  it('reconciles only page one of retained pages and leaves sibling organization queries untouched', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const gate: { release?: () => void } = {};
+    let hold = false;
+    const { observer, requests, unsubscribe } = observeCreditPages(queryClient, 'org-1', {
+      respond: async pageParam => {
+        if (hold) {
+          await new Promise<void>(resolve => {
+            gate.release = resolve;
+          });
+        }
+        return creditPage(pageParam);
+      },
+    });
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    requests.length = 0;
+
+    const siblingKeys = [
+      trpcQueryKey(['organizations', 'list']),
+      trpcQueryKey(['organizations', 'withMembers']),
+      trpcQueryKey(['organizations', 'usageStats']),
+      trpcQueryKey(['organizations', 'kiloPass', 'summary']),
+      trpcQueryKey(['organizations', 'invoicesPage']),
+      trpcQueryKey(['organizations', 'seats']),
+      trpcQueryKey(['organizations', 'seatSubscription']),
+      trpcQueryKey(['organizations', 'autoTopUpConfig']),
+    ];
+    for (const key of siblingKeys) {
+      queryClient.setQueryData(key, { marker: 'sibling' });
+    }
+
+    const { unmount } = await renderWithProviders(createElement(OrganizationCreditActivityScreen), {
+      queryClient,
+    });
+    const { onRefresh } = registeredForegroundRefresh();
+
+    hold = true;
+    const refresh = onRefresh();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+
+    expect(requests).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    for (const key of siblingKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, key[0].join('.')).not.toBe(true);
+    }
+
+    gate.release?.();
+    await refresh;
+
+    expect(requests).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    unsubscribe();
+    unmount();
+  });
+
+  it('keeps retained pages when the page-one refresh fails', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    let fail = false;
+    const { observer, requests, unsubscribe } = observeCreditPages(queryClient, 'org-1', {
+      respond: pageParam =>
+        fail ? Promise.reject(new Error('offline')) : Promise.resolve(creditPage(pageParam)),
+    });
+    await observer.refetch();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    requests.length = 0;
+
+    const { unmount } = await renderWithProviders(createElement(OrganizationCreditActivityScreen), {
+      queryClient,
+    });
+    const { onRefresh } = registeredForegroundRefresh();
+
+    fail = true;
+    await onRefresh();
+
+    expect(requests).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(queryClient.getQueryState(creditTransactionsKey('org-1'))?.isInvalidated).toBe(true);
+    unsubscribe();
+    unmount();
+  });
+
+  it('does not fetch a disabled observer and keeps its pages', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const { observer, requests, unsubscribe } = observeCreditPages(queryClient, 'org-1', {
+      respond: pageParam => Promise.resolve(creditPage(pageParam)),
+      enabled: false,
+    });
+    queryClient.setQueryData(creditTransactionsKey('org-1'), {
+      pages: [creditPage(0)],
+      pageParams: [0],
+    });
+
+    const { unmount } = await renderWithProviders(createElement(OrganizationCreditActivityScreen), {
+      queryClient,
+    });
+    const { onRefresh } = registeredForegroundRefresh();
+
+    await onRefresh();
+
+    expect(requests).toEqual([]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    unsubscribe();
+    unmount();
+  });
+
+  it('removes inactive cached pages without fetching them', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const requests: number[] = [];
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: creditTransactionsKey('org-2'),
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        requests.push(pageParam);
+        return Promise.resolve(creditPage(pageParam));
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: CreditPage, _pages: CreditPage[], lastPageParam: number) =>
+        lastPageParam + 1,
+    });
+    queryClient.setQueryData(creditTransactionsKey('org-2'), {
+      pages: [creditPage(0)],
+      pageParams: [0],
+    });
+
+    const { unmount } = await renderWithProviders(createElement(OrganizationCreditActivityScreen), {
+      queryClient,
+    });
+    const { onRefresh } = registeredForegroundRefresh();
+
+    await onRefresh();
+
+    expect(requests).toEqual([]);
+    expect(queryClient.getQueryState(creditTransactionsKey('org-2'))).toBeUndefined();
+    expect(queryClient.getQueryData(creditTransactionsKey('org-2'))).toBeUndefined();
+    observer.destroy();
+    unmount();
+  });
 });

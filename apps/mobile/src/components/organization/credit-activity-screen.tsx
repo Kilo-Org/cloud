@@ -1,5 +1,6 @@
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
+import { useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
 import { Receipt } from '@/components/ui/icons';
 import { memo, type ReactNode, useCallback } from 'react';
@@ -33,6 +34,7 @@ import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refr
 import { useOrganization } from '@/lib/organization-context';
 import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcErrorVariant } from '@/lib/trpc-error';
 import { cn, firstNonEmpty, parseTimestamp } from '@/lib/utils';
 
@@ -161,7 +163,12 @@ export function OrganizationCreditActivityScreen() {
     isRetentionLimited,
   } = useOrgCreditTransactionsPage(reconcile.queryOrganizationId, hasBillingRole);
   const paddingBottom = useTabBarBottomPadding();
-  useRouteForegroundRefresh([[['organizations']]]);
+  const queryClient = useQueryClient();
+  // Refresh only page one of the retained credit pages and leave the sibling
+  // organization queries untouched.
+  useRouteForegroundRefresh([[['organizations', 'creditTransactionsPage']]], {
+    onRefresh: () => reconcileFirstPage(queryClient, [['organizations', 'creditTransactionsPage']]),
+  });
 
   // `CreditRow` is memoized at module scope, so the renderer keeps one identity
   // across data updates and only the changed rows re-render.

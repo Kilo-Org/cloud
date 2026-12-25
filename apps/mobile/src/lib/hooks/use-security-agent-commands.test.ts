@@ -11,6 +11,7 @@ import {
 } from './use-security-agent-commands';
 import {
   BATCH_COMMAND_LIMIT,
+  chunkCommandIds,
   isMissingBatchProcedureError,
   reconcileCommandStatuses,
   type SecurityCommand,
@@ -54,33 +55,25 @@ function trpcError(code: string, message: string): unknown {
   return { message, data: { code } };
 }
 
+type QueryKeyStub = { queryKey: () => string[] };
+type SecurityAgentQueryKeyStub = Record<'getCommandStatuses' | 'listActiveCommands', QueryKeyStub>;
 type InvalidationTrpcStub = {
-  securityAgent: {
-    getCommandStatuses: { queryKey: () => string[] };
-    listActiveCommands: { queryKey: () => string[] };
-  };
-  organizations: {
-    securityAgent: {
-      getCommandStatuses: { queryKey: () => string[] };
-      listActiveCommands: { queryKey: () => string[] };
-    };
-  };
+  securityAgent: SecurityAgentQueryKeyStub;
+  organizations: { securityAgent: SecurityAgentQueryKeyStub };
 };
+
+const makeStub = (key: string[]): QueryKeyStub => ({ queryKey: () => key });
 
 function makeTrpcStub(): InvalidationTrpcStub {
   return {
     securityAgent: {
-      getCommandStatuses: { queryKey: () => ['securityAgent', 'getCommandStatuses'] },
-      listActiveCommands: { queryKey: () => ['securityAgent', 'listActiveCommands'] },
+      getCommandStatuses: makeStub(['securityAgent', 'getCommandStatuses']),
+      listActiveCommands: makeStub(['securityAgent', 'listActiveCommands']),
     },
     organizations: {
       securityAgent: {
-        getCommandStatuses: {
-          queryKey: () => ['organizations', 'securityAgent', 'getCommandStatuses'],
-        },
-        listActiveCommands: {
-          queryKey: () => ['organizations', 'securityAgent', 'listActiveCommands'],
-        },
+        getCommandStatuses: makeStub(['organizations', 'securityAgent', 'getCommandStatuses']),
+        listActiveCommands: makeStub(['organizations', 'securityAgent', 'listActiveCommands']),
       },
     },
   };
@@ -104,6 +97,17 @@ describe('splitTrackedCommandIds (100-id slice)', () => {
     const { batchIds, overflowIds } = splitTrackedCommandIds(['a', 'b']);
     expect(batchIds).toEqual(['a', 'b']);
     expect(overflowIds).toEqual([]);
+  });
+
+  it('chunks overflow ids into bounded batches', () => {
+    const chunks = chunkCommandIds(makeIds(150).slice(BATCH_COMMAND_LIMIT));
+
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toHaveLength(50);
+    expect(
+      chunkCommandIds(makeIds(250).slice(BATCH_COMMAND_LIMIT)).map(chunk => chunk.length)
+    ).toEqual([100, 50]);
+    expect(chunkCommandIds([])).toEqual([]);
   });
 });
 
@@ -277,6 +281,38 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
 
     expect(result.terminalCommands).toEqual([terminal]);
     expect(result.unavailableIds).toEqual([]);
+  });
+
+  it('only purges an omitted id after its own batch chunk settles', () => {
+    const result = reconcileCommandStatuses({
+      trackedIds: ['cmd-1', 'cmd-2'],
+      batchChunks: [
+        { ids: ['cmd-1'], commands: [], settled: true },
+        { ids: ['cmd-2'], commands: undefined, settled: false },
+      ],
+      perCommandResults: [],
+      processedTerminalIds: processed,
+    });
+    expect(result.unavailableIds).toEqual(['cmd-1']);
+  });
+
+  it('collects terminal commands from every chunk once and skips processed ids', () => {
+    const terminal = makeCommand({ id: 'cmd-2', status: 'succeeded' });
+    const result = reconcileCommandStatuses({
+      trackedIds: ['cmd-1', 'cmd-2', 'cmd-3', 'cmd-4'],
+      batchChunks: [
+        { ids: ['cmd-1'], commands: [makeCommand({ status: 'accepted' })], settled: true },
+        {
+          ids: ['cmd-2', 'cmd-3', 'cmd-4'],
+          commands: [terminal, makeCommand({ id: 'cmd-3', status: 'failed' })],
+          settled: true,
+        },
+      ],
+      perCommandResults: [],
+      processedTerminalIds: new Set(['cmd-3']),
+    });
+    expect(result.terminalCommands).toEqual([terminal]);
+    expect(result.unavailableIds).toEqual(['cmd-4']);
   });
 });
 

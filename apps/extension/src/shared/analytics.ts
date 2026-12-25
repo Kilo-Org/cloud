@@ -10,7 +10,7 @@ import {
 import type { PostHog } from 'posthog-js/dist/module.no-external';
 import { z } from 'zod';
 
-import { createPostHogClient, readApiKey } from './analytics-client';
+import { initPostHogClient, loadPostHogClientFactory, readApiKey } from './analytics-client';
 import { emailMarker, toLocalDay } from './analytics-day-marker';
 import {
   getFirefoxUsageDataGranted,
@@ -161,7 +161,12 @@ export const initAnalytics = async (
     return false;
   }
 
-  const client = createPostHogClient(apiKey);
+  const PostHogClient = await loadPostHogClientFactory();
+  if (lifecycleEpoch !== epochAtStart) {
+    return false;
+  }
+
+  const client = initPostHogClient(PostHogClient, apiKey);
   publishIdentity(client, email, {
     browser: isFirefoxBuild() ? 'firefox' : 'chrome',
     extensionVersion,
@@ -261,26 +266,31 @@ export const captureDailyActive = async (
   }
 };
 
-export const resetAnalyticsUser = ({ reason }: ResetAnalyticsUserOptions): Promise<void> => {
+export const resetAnalyticsUser = async ({ reason }: ResetAnalyticsUserOptions): Promise<void> => {
   lifecycleEpoch += 1;
+  const epochAtStart = lifecycleEpoch;
   const current = activeIdentity;
   activeIdentity = undefined;
 
   if (current !== undefined) {
     current.client.capture(EXTENSION_SIGNED_OUT_EVENT, { reason }, { send_instantly: true });
     current.client.reset();
-    return Promise.resolve();
+    return;
   }
 
   const apiKey = readApiKey();
   if (apiKey === undefined) {
-    return Promise.resolve();
+    return;
+  }
+
+  const PostHogClient = await loadPostHogClientFactory();
+  if (lifecycleEpoch !== epochAtStart || activeIdentity !== undefined) {
+    return;
   }
 
   // Scrub stale ph_<token>_* localStorage identity from a prior session.
-  const ephemeral = createPostHogClient(apiKey);
+  const ephemeral = initPostHogClient(PostHogClient, apiKey);
   ephemeral.reset();
-  return Promise.resolve();
 };
 
 export const setAnalyticsOptOut = async (

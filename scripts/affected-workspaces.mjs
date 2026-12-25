@@ -793,6 +793,15 @@ function stripJsonc(raw) {
   return clean;
 }
 
+// Non-relative `extends` targets verified to carry no `compilerOptions.paths`,
+// `compilerOptions.baseUrl`, or further `extends`. When `node_modules/` is not
+// installed (the CI `changes` job), these are skipped instead of failing
+// closed to a workspace-wide closure. When installed, they are still parsed
+// so any future aliases are honored; the CI-enforced contract test in
+// `apps/mobile/src/lib/expo-tsconfig-contract.test.ts` fails loudly if this
+// stops holding.
+const ALIAS_FREE_EXTERNAL_TSCONFIGS = new Set(['expo/tsconfig.base.json']);
+
 // Collect path aliases and their targets from a workspace's tsconfig.json and
 // any extended configs by parsing JSONC. Returns null (fail closed) if any
 // config cannot be read or parsed, so inherited/commented aliases are never
@@ -860,7 +869,10 @@ function workspaceAliases(dir, statCache) {
           if (found || cur === '.' || cur === '') break;
           cur = posix.dirname(cur);
         }
-        if (!found) return null;
+        if (!found) {
+          if (ALIAS_FREE_EXTERNAL_TSCONFIGS.has(ref)) continue;
+          return null;
+        }
         queue.push(found);
         continue;
       }

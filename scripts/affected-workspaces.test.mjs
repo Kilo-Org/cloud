@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -1396,6 +1396,121 @@ test('a vitest alias closure resolves tsconfig path aliases across web files', t
   const helper = select(pageBase);
   assert.deepEqual(helper.dirs, ['apps/web', 'services/svc']);
   assert.deepEqual(helper.deploy_dirs, ['apps/web']);
+});
+
+test('expo/tsconfig.base.json stays alias-free for the no-node_modules skip', t => {
+  const basePath = fileURLToPath(
+    new URL('../apps/mobile/node_modules/expo/tsconfig.base.json', import.meta.url)
+  );
+  if (!existsSync(basePath)) {
+    t.skip(
+      'apps/mobile node_modules not installed; enforced in apps/mobile/src/lib/expo-tsconfig-contract.test.ts'
+    );
+    return;
+  }
+  const parsed = JSON.parse(readFileSync(basePath, 'utf8'));
+  assert.equal(parsed.extends, undefined);
+  assert.equal(parsed.compilerOptions?.baseUrl, undefined);
+  assert.equal(parsed.compilerOptions?.paths, undefined);
+});
+
+test('a mobile-only edit does not trigger latency-ingest without node_modules', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-mobile-latency-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "services/*"\n');
+  write(
+    'apps/mobile/package.json',
+    '{"name":"kilo-app","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'apps/mobile/tsconfig.json',
+    '{"extends":"expo/tsconfig.base.json","compilerOptions":{"paths":{"@/*":["./src/*"]}}}\n'
+  );
+  write(
+    'apps/mobile/app.config.ts',
+    "import type { ExpoConfig } from 'expo/config';\n" +
+      "import { ENV_KEYS } from './src/lib/env-keys';\n" +
+      "export const config: ExpoConfig = { name: 'fixture', slug: 'fixture', version: '1', extra: ENV_KEYS };\n"
+  );
+  write('apps/mobile/src/lib/env-keys.js', 'export const ENV_KEYS = {};\n');
+  write('apps/mobile/src/screens/foo.ts', 'export const foo = 1;\n');
+  write(
+    'services/latency-ingest/package.json',
+    '{"name":"latency-ingest","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'services/latency-ingest/src/ingest.test.ts',
+    "import { readFileSync } from 'node:fs';\n" +
+      "import { fileURLToPath } from 'node:url';\n" +
+      "const APP_CONFIG_TS = fileURLToPath(new URL('../../../apps/mobile/app.config.ts', import.meta.url));\n" +
+      "export const readAppConfig = () => readFileSync(APP_CONFIG_TS, 'utf8');\n"
+  );
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = from =>
+    JSON.parse(execFileSync(process.execPath, [detector, from], { cwd: dir, encoding: 'utf8' }));
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('apps/mobile/src/screens/foo.ts', 'export const foo = 2;\n');
+  commit('unrelated mobile edit');
+  const unrelated = select(base);
+  assert.deepEqual(unrelated.test_only_dirs, [], 'unrelated mobile file');
+  assert.ok(!unrelated.test_only_files.includes('services/latency-ingest/src/ingest.test.ts'));
+
+  base = git('rev-parse', 'HEAD').trim();
+  write(
+    'apps/mobile/app.config.ts',
+    "import type { ExpoConfig } from 'expo/config';\n" +
+      "import { ENV_KEYS } from './src/lib/env-keys';\n" +
+      "export const config: ExpoConfig = { name: 'fixture', slug: 'fixture', version: '2', extra: ENV_KEYS };\n"
+  );
+  commit('app config edit');
+  const config = select(base);
+  assert.deepEqual(config.test_only_dirs, ['services/latency-ingest'], 'app.config.ts');
+  assert.deepEqual(
+    config.test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'app.config.ts files'
+  );
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/mobile/src/lib/env-keys.js', 'export const ENV_KEYS = { changed: true };\n');
+  commit('env keys edit');
+  const envKeys = select(base);
+  assert.deepEqual(envKeys.test_only_dirs, ['services/latency-ingest'], 'env-keys.js');
+  assert.deepEqual(
+    envKeys.test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'env-keys.js files'
+  );
+
+  // An unallowlisted non-relative `extends` with no node_modules still fails
+  // closed to the whole mobile workspace.
+  write(
+    'apps/mobile/tsconfig.json',
+    '{"extends":"unknown-pkg/tsconfig.json","compilerOptions":{"paths":{"@/*":["./src/*"]}}}\n'
+  );
+  commit('unknown extends');
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/mobile/src/screens/foo.ts', 'export const foo = 3;\n');
+  commit('unrelated mobile edit under unknown extends');
+  const failedClosed = select(base);
+  assert.deepEqual(
+    failedClosed.test_only_dirs,
+    ['services/latency-ingest'],
+    'unknown extends fails closed'
+  );
 });
 
 test('an unrelated cloud-agent-next file does not reach its shared readers', () => {

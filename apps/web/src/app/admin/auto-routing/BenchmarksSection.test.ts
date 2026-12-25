@@ -539,6 +539,19 @@ describe('per-model totals from route rows', () => {
     expect(totals.map(t => t.model)).toEqual(['vendor/high', 'vendor/low']);
   });
 
+  it('breaks equal-accuracy ties by lowest known cost with unknown costs last', () => {
+    const totals = modelTotalsFromSummaries([
+      summary('vendor/unknown', 'debugging/bug_fixing', 0.9, null, 10),
+      summary('vendor/expensive', 'debugging/bug_fixing', 0.9, 0.02, 10),
+      summary('vendor/cheap', 'debugging/bug_fixing', 0.9, 0.01, 10),
+    ]);
+    expect(totals.map(t => t.model)).toEqual([
+      'vendor/cheap',
+      'vendor/expensive',
+      'vendor/unknown',
+    ]);
+  });
+
   it('treats an empty worker aggregate as absent instead of hiding the route rows', () => {
     const rows = [summary('vendor/alpha', 'debugging/bug_fixing', 0.8, 0.01, 5)];
     const fromWorker: BenchmarkModelTotals[] = [

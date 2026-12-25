@@ -19,6 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
+import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 import {
   OrganizationRoleUpdateLimitError,
   updateUserRoleInOrganization,
@@ -120,10 +121,8 @@ const RemoveMemberSchema = OrganizationIdInputSchema.extend({
   memberId: z.string(),
 });
 
-// 254 is the address maximum a mail system delivers (RFC 5321 path limit), so a
-// longer address can never receive the invitation this procedure creates.
 const InviteMemberSchema = OrganizationIdInputSchema.extend({
-  email: z.email('Invalid email address').max(254, 'Email address must be 254 characters or fewer'),
+  email: InviteEmailSchema,
   role: OrganizationRoleSchema,
 });
 

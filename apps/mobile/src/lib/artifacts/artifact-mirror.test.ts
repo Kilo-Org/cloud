@@ -8,6 +8,7 @@ import {
   ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL,
   ARTIFACT_MIRROR_SESSIONS_DIR_NAME,
   clearArtifactMirror,
+  MAX_CACHED_MIRROR_ROOTS,
   mirrorSessionDir,
   readArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror';
@@ -254,6 +255,7 @@ const fakeFs = vi.hoisted(() => {
       directIndexWrites.length = 0;
       indexReplacements.length = 0;
       refusedDeletes.clear();
+      paths.document = 'file:///documents';
       // The guard outlives a reset: a case that resets mid-case keeps the
       // protection, so no apply can write the index in place unnoticed.
     },
@@ -510,6 +512,43 @@ describe('applyArtifactSnapshot', () => {
     fakeFs.listCalls.length = 0;
     expect(applyArtifactSnapshot(current)).toBe(true);
     expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+  });
+
+  it('skips unchanged snapshots across several sync intervals within the repair window', () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const snapshot = snapshotOf([{ id: 's1' }]);
+    applyArtifactSnapshot(snapshot);
+
+    // The sync cadence is five minutes; an unchanged snapshot must skip walks
+    // on the intervening syncs instead of repairing every time.
+    for (let run = 0; run < 3; run += 1) {
+      now += 5 * 60 * 1000;
+      fakeFs.listCalls.length = 0;
+      expect(applyArtifactSnapshot(snapshot)).toBe(false);
+      expect(fakeFs.listCalls).toEqual([]);
+    }
+  });
+
+  it('bounds the verification cache to the most recent mirror roots', () => {
+    reactNativeMock.Platform.OS = 'android';
+    const snapshot = snapshotOf([{ id: 's1' }]);
+    for (let index = 0; index <= MAX_CACHED_MIRROR_ROOTS; index += 1) {
+      fakeFs.Paths.document = `file:///documents-${index}`;
+      expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    }
+
+    // The oldest root fell out of the bounded cache, so it walks the tree again.
+    fakeFs.Paths.document = 'file:///documents-0';
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(snapshot)).toBe(false);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+
+    // The newest root is still remembered and keeps skipping the walk.
+    fakeFs.Paths.document = `file:///documents-${MAX_CACHED_MIRROR_ROOTS}`;
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(snapshot)).toBe(false);
+    expect(fakeFs.listCalls).toEqual([]);
   });
 
   it('repairs after the time window, the run-count threshold, or a backwards clock jump', () => {

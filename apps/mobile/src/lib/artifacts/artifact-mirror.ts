@@ -38,8 +38,11 @@ const MANIFEST_PART_FILE_NAME = `${ARTIFACT_MIRROR_MANIFEST_FILE_NAME}.part`;
 /** Most mirror roots whose last verified snapshot is remembered. */
 export const MAX_CACHED_MIRROR_ROOTS = 8;
 
-/** How long an unchanged snapshot may skip the full repair walk. */
-export const ARTIFACT_MIRROR_REPAIR_INTERVAL_MS = 5 * 60 * 1000;
+/**
+ * How long an unchanged snapshot may skip the full repair walk. Well above the
+ * sync interval so intervening unchanged runs actually skip the walk.
+ */
+export const ARTIFACT_MIRROR_REPAIR_INTERVAL_MS = 60 * 60 * 1000;
 
 /** How many unchanged runs may skip the full repair walk before repairing. */
 export const ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL = 100;

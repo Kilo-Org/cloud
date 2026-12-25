@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cleanupDbForTest, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { LEADERBOARD_WINDOW_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+  LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY,
+} from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import {
@@ -162,6 +165,190 @@ describe('leaderboard window usage', () => {
     await invalidateLeaderboardWindowUsageCache();
     await expect(loadLeaderboardWindowUsage()).resolves.toEqual(first);
     expect(usageScanSql(executeSpy)).toHaveLength(3);
+  });
+
+  test('serves a shared Redis entry only for its remaining TTL', async () => {
+    await insertLeaderboardUsage([{}]);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const first = await loadLeaderboardWindowUsage();
+
+    now.mockReturnValue(1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS - 10_000);
+    await jest.isolateModulesAsync(async () => {
+      const freshDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+      const freshLeaderboard = await import('@/lib/leaderboard-window-usage');
+      const freshExecuteSpy = jest.spyOn(freshDrizzle.readDb, 'execute');
+      try {
+        await expect(freshLeaderboard.loadLeaderboardWindowUsage()).resolves.toEqual(first);
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(0);
+
+        now.mockReturnValue(1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS - 1);
+        await expect(freshLeaderboard.loadLeaderboardWindowUsage()).resolves.toEqual(first);
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(0);
+
+        now.mockReturnValue(1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS);
+        await expect(freshLeaderboard.loadLeaderboardWindowUsage()).resolves.toEqual(first);
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(1);
+      } finally {
+        freshExecuteSpy.mockRestore();
+        await freshDrizzle.closeAllDrizzleConnections();
+      }
+    });
+  });
+
+  test('drops a shared Redis entry whose watermark was rotated by invalidation', async () => {
+    await insertLeaderboardUsage([{}]);
+    const first = await loadLeaderboardWindowUsage();
+    const stored = JSON.parse(redis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)!);
+
+    await invalidateLeaderboardWindowUsageCache();
+    redis.store.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, JSON.stringify(stored));
+    const executeSpy = jest.spyOn(readDb, 'execute');
+
+    await expect(loadLeaderboardWindowUsage()).resolves.toEqual(first);
+    expect(usageScanSql(executeSpy)).toHaveLength(1);
+  });
+
+  test('does not let a scan started before invalidation repopulate the shared cache', async () => {
+    const pending = Promise.withResolvers<{ rows: unknown[] }>();
+    const executeSpy = jest
+      .spyOn(readDb, 'execute')
+      .mockImplementation((() => pending.promise) as unknown as typeof readDb.execute);
+
+    const load = loadLeaderboardWindowUsage();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+
+    await invalidateLeaderboardWindowUsageCache();
+    pending.resolve({
+      rows: [
+        {
+          report: 'model_provider',
+          model: 'acme/stale',
+          provider: 'particle',
+          usage_date: null,
+          mode: null,
+          sum_cost: 0,
+          sum_tokens: 12_000_000,
+          sum_input_tokens: 10_000_000,
+          sum_cache_hit_tokens: 0,
+          sum_request_count: 100,
+          sum_error_count: 0,
+          served_model: null,
+        },
+      ],
+    });
+
+    await expect(load).resolves.toMatchObject({ modelProviderRows: [{ model: 'acme/stale' }] });
+    expect(redis.store.has(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(false);
+  });
+
+  test('waits for the shared delete before swapping the local cache on invalidation', async () => {
+    await insertLeaderboardUsage([{ requested_model: 'acme/fresh-model' }]);
+
+    const gate = Promise.withResolvers<void>();
+    const originalDel = redis.client.del;
+    const delStarted = Promise.withResolvers<void>();
+    redis.client.del = async key => {
+      delStarted.resolve();
+      await gate.promise;
+      return originalDel(key);
+    };
+    try {
+      const invalidation = invalidateLeaderboardWindowUsageCache();
+      await delStarted.promise;
+      const watermark = redis.store.get(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY)!;
+      redis.store.set(
+        LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+        JSON.stringify({
+          expiresAt: Date.now() + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
+          watermark,
+          modelProviderRows: [
+            {
+              model: 'stale-model',
+              provider: 'particle',
+              sum_cost: 0,
+              sum_tokens: 12_000_000,
+              sum_input_tokens: 10_000_000,
+              sum_cache_hit_tokens: 0,
+              sum_request_count: 100,
+              sum_error_count: 0,
+              served_model: null,
+            },
+          ],
+          modelUsageRows: [],
+        })
+      );
+
+      const concurrent = await loadLeaderboardWindowUsage();
+      expect(concurrent.modelProviderRows[0]?.model).toBe('stale-model');
+
+      gate.resolve();
+      await invalidation;
+      const after = await loadLeaderboardWindowUsage();
+      expect(after.modelProviderRows[0]?.model).toBe('acme/fresh-model');
+    } finally {
+      redis.client.del = originalDel;
+    }
+  });
+
+  test('public report caches a shared entry only until its expiresAt', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const sharedRow = {
+      usage_date: yesterday,
+      model: 'acme/shared-model',
+      mode: 'code',
+      sum_tokens: 12_000_000,
+      served_model: null,
+    };
+    redis.store.set(
+      LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+      JSON.stringify({
+        expiresAt: 1_000_000 + 10_000,
+        watermark: null,
+        modelProviderRows: [],
+        modelUsageRows: [sharedRow],
+      })
+    );
+    await insertLeaderboardUsage([{ requested_model: 'acme/db-model' }]);
+
+    await jest.isolateModulesAsync(async () => {
+      const freshDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+      const freshReport = await import('@/lib/public-reports/leaderboard-model-usage');
+      const freshExecuteSpy = jest.spyOn(freshDrizzle.readDb, 'execute');
+      try {
+        const first = await freshReport.leaderboardModelUsageReport.loader.loadCached();
+        expect(first).toEqual([
+          {
+            usageDate: yesterday,
+            model: 'shared-model',
+            mode: 'code',
+            tokens: 12_000_000,
+          },
+        ]);
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(0);
+
+        now.mockReturnValue(1_009_999);
+        await expect(freshReport.leaderboardModelUsageReport.loader.loadCached()).resolves.toEqual(
+          first
+        );
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(0);
+
+        now.mockReturnValue(1_010_000);
+        const refreshed = await freshReport.leaderboardModelUsageReport.loader.loadCached();
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(1);
+        expect(refreshed).toEqual([
+          {
+            usageDate: yesterday,
+            model: 'db-model',
+            mode: 'code',
+            tokens: 12_000_000,
+          },
+        ]);
+      } finally {
+        freshExecuteSpy.mockRestore();
+        await freshDrizzle.closeAllDrizzleConnections();
+      }
+    });
   });
 
   test('shares cached window usage across cold instances through Redis', async () => {

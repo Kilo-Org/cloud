@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { resolveLeaderboardModel } from '@/lib/leaderboard-model';
 import {
-  loadLeaderboardWindowUsage,
+  loadLeaderboardWindowUsageEntry,
   type LeaderboardModelProviderUsageRow,
 } from '@/lib/leaderboard-window-usage';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
@@ -138,8 +138,12 @@ function aggregateUsage(rows: LeaderboardModelProviderUsageRow[]): ModelProvider
 export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsage[]> = {
   errorMessage: 'Failed to fetch leaderboard model provider usage',
   loader: createPublicReportLoader({
-    load: async () => {
-      const { modelProviderRows } = await loadLeaderboardWindowUsage();
+    load: async ({ setFreshUntil }) => {
+      const {
+        usage: { modelProviderRows },
+        expiresAt,
+      } = await loadLeaderboardWindowUsageEntry();
+      setFreshUntil(expiresAt);
       // An empty provider slice means no reportable provider rows passed the
       // provider filters; failing keeps the last good report in the in-process
       // cache instead of caching nothing.

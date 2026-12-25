@@ -55,6 +55,30 @@ describe('createCachedFetch', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  test('uses ttlMsFor when a value has less freshness left than the default TTL', async () => {
+    const fetcher = jest
+      .fn<() => Promise<{ value: number; ttlMs: number }>>()
+      .mockResolvedValueOnce({ value: 1, ttlMs: 100 })
+      .mockResolvedValueOnce({ value: 2, ttlMs: 1_000 });
+    const clock = createClock(0);
+    const get = createCachedFetch(
+      fetcher,
+      1_000,
+      { value: 0, ttlMs: 1_000 },
+      { name: 'test-cache', now: clock.now, ttlMsFor: value => value.ttlMs }
+    );
+
+    expect(await get()).toEqual({ value: 1, ttlMs: 100 });
+
+    clock.set(99);
+    expect(await get()).toEqual({ value: 1, ttlMs: 100 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    clock.set(100);
+    expect(await get()).toEqual({ value: 2, ttlMs: 1_000 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   test('measures the TTL from when the value arrived, not from when the call started', async () => {
     const clock = createClock(0);
     const fetcher = jest.fn(async () => {

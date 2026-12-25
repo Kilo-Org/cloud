@@ -174,6 +174,15 @@ export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
 export const LEADERBOARD_WINDOW_USAGE_REDIS_KEY = redisKey('leaderboard:window-usage:v1');
 
 /**
+ * Invalidation watermark for the shared leaderboard window aggregate. Rotating
+ * it fences scans that started before an invalidation from writing stale data
+ * and marks already-stored entries stale; see `leaderboard-window-usage.ts`.
+ */
+export const LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY = redisKey(
+  'leaderboard:window-usage:watermark:v1'
+);
+
+/**
  * Single-use consumption of a `turnstile_jwt` guid in one scope (`discovery` or `auth`);
  * an `auth` consumption also marks `discovery` spent. See `verify-turnstile-jwt.ts`.
  */

@@ -59,6 +59,8 @@ type CacheWrite<T> = { value: T } & (
       state: 'fresh';
       /** When the successful fetch stored the value. */
       at: number;
+      /** How long this entry stays fresh, measured from `at`. */
+      ttlMs: number;
     }
   | {
       state: 'failed';
@@ -81,9 +83,16 @@ export type RefreshFailureInfo = {
   failureBackoffMs: number;
 };
 
-export type CreateCachedFetchOptions = {
+export type CreateCachedFetchOptions<T = unknown> = {
   /** Identifies this cache in the warning a failed refresh reports. */
   name: string;
+  /**
+   * How long a successful fetch's value stays fresh, measured from when it
+   * arrived. Defaults to the `ttlMs` argument; return a shorter duration when
+   * a result read from a shared cache has less freshness left than a fresh
+   * fetch would.
+   */
+  ttlMsFor?: (value: T) => number;
   /**
    * How long a failed refresh suppresses further attempts. `0` retries on the
    * next call, which restores the pre-backoff behaviour.
@@ -105,9 +114,9 @@ export function createCachedFetch<T>(
   fetcher: () => Promise<T>,
   ttlMs: number,
   defaultValue: T,
-  options: CreateCachedFetchOptions
+  options: CreateCachedFetchOptions<T>
 ) {
-  const { name, onRefreshFailure } = options;
+  const { name, onRefreshFailure, ttlMsFor } = options;
   const failureBackoffMs = options.failureBackoffMs ?? FAILURE_BACKOFF_MS;
   // Read the ambient clock per call, so a cache created at module scope keeps
   // observing a `Date.now` that is replaced after it was created.
@@ -117,7 +126,7 @@ export function createCachedFetch<T>(
 
   async function getWithSource(): Promise<CachedFetchResult<T>> {
     const nowMs = now();
-    if (cached?.state === 'fresh' && nowMs - cached.at < ttlMs) {
+    if (cached?.state === 'fresh' && nowMs - cached.at < cached.ttlMs) {
       return { value: cached.value, coldDefault: false };
     }
     if (cached?.state === 'failed' && nowMs < cached.retryAfterMs) {
@@ -130,7 +139,12 @@ export function createCachedFetch<T>(
     const refresh = (async (): Promise<CachedFetchResult<T>> => {
       try {
         const value = await fetcher();
-        cached = { value, state: 'fresh', at: now() };
+        cached = {
+          value,
+          state: 'fresh',
+          at: now(),
+          ttlMs: ttlMsFor?.(value) ?? ttlMs,
+        };
         return { value, coldDefault: false };
       } catch (error) {
         // A failure keeps serving what the entry already served: a value a

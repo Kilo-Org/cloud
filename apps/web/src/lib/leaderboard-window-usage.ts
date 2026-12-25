@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -9,7 +11,10 @@ import {
 import { createCachedFetch, type CachedFetchGetter } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
-import { LEADERBOARD_WINDOW_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+  LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY,
+} from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const WINDOW_START_DAY = sql`((now() at time zone 'UTC')::date - 30)`;
@@ -213,9 +218,17 @@ const modelUsageRowSchema = z.object({
 
 const cachedWindowUsageSchema = z.object({
   expiresAt: z.number(),
+  watermark: z.string().nullable(),
   modelProviderRows: z.array(modelProviderUsageRowSchema),
   modelUsageRows: z.array(modelUsageRowSchema),
 });
+
+type SharedWatermark = { ok: true; token: string | null } | { ok: false };
+
+export type LeaderboardWindowUsageSnapshot = {
+  usage: LeaderboardWindowUsage;
+  expiresAt: number;
+};
 
 function errorName(error: unknown): string {
   return error instanceof Error ? error.name : 'UnknownError';
@@ -243,7 +256,51 @@ async function deleteSharedWindowUsageCache(redis?: RedisClient): Promise<void> 
   }
 }
 
-async function readSharedWindowUsageCache(now: number): Promise<LeaderboardWindowUsage | null> {
+async function readSharedWatermark(redis: RedisClient): Promise<SharedWatermark> {
+  try {
+    const raw = await redis.get<unknown>(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY);
+    if (raw === null || raw === undefined) return { ok: true, token: null };
+    if (typeof raw !== 'string') return { ok: false };
+    return { ok: true, token: raw };
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('read', error);
+    return { ok: false };
+  }
+}
+
+async function captureSharedWatermark(): Promise<SharedWatermark> {
+  let redis: RedisClient;
+  try {
+    redis = await getRedisClient();
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('read', error);
+    return { ok: false };
+  }
+  return readSharedWatermark(redis);
+}
+
+async function rotateSharedWatermarkAndDelete(redis?: RedisClient): Promise<void> {
+  let client: RedisClient;
+  try {
+    client = redis ?? (await getRedisClient());
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('delete', error);
+    return;
+  }
+
+  try {
+    await client.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, randomUUID());
+  } catch (error) {
+    warnSharedWindowUsageCacheFailure('write', error);
+  }
+  // Delete after rotating the watermark: a scan that started before this
+  // invalidation sees the new watermark and cannot repopulate stale rows.
+  await deleteSharedWindowUsageCache(client);
+}
+
+async function readSharedWindowUsageCache(
+  now: number
+): Promise<LeaderboardWindowUsageSnapshot | null> {
   let redis: RedisClient;
   let raw: unknown;
   try {
@@ -276,16 +333,30 @@ async function readSharedWindowUsageCache(now: number): Promise<LeaderboardWindo
     return null;
   }
 
+  const watermark = await readSharedWatermark(redis);
+  if (!watermark.ok) return null;
+  if (watermark.token !== parsed.data.watermark) {
+    await deleteSharedWindowUsageCache(redis);
+    return null;
+  }
+
   return {
-    modelProviderRows: parsed.data.modelProviderRows,
-    modelUsageRows: parsed.data.modelUsageRows,
+    usage: {
+      modelProviderRows: parsed.data.modelProviderRows,
+      modelUsageRows: parsed.data.modelUsageRows,
+    },
+    expiresAt: parsed.data.expiresAt,
   };
 }
 
-async function writeSharedWindowUsageCache(usage: LeaderboardWindowUsage): Promise<void> {
-  const now = Date.now();
+async function writeSharedWindowUsageCache(
+  usage: LeaderboardWindowUsage,
+  expiresAt: number,
+  watermark: string | null
+): Promise<void> {
   const serialized = JSON.stringify({
-    expiresAt: now + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
+    expiresAt,
+    watermark,
     modelProviderRows: usage.modelProviderRows,
     modelUsageRows: usage.modelUsageRows,
   });
@@ -298,6 +369,9 @@ async function writeSharedWindowUsageCache(usage: LeaderboardWindowUsage): Promi
     return;
   }
 
+  const before = await readSharedWatermark(redis);
+  if (!before.ok || before.token !== watermark) return;
+
   if (Buffer.byteLength(serialized, 'utf8') > LEADERBOARD_WINDOW_USAGE_CACHE_MAX_BYTES) {
     await deleteSharedWindowUsageCache(redis);
     return;
@@ -309,13 +383,22 @@ async function writeSharedWindowUsageCache(usage: LeaderboardWindowUsage): Promi
     });
   } catch (error) {
     warnSharedWindowUsageCacheFailure('write', error);
+    return;
+  }
+
+  // An invalidation could have rotated the watermark after the pre-write check;
+  // remove the entry this scan wrote so it cannot be served as fresh.
+  const after = await readSharedWatermark(redis);
+  if (!after.ok || after.token !== watermark) {
+    await deleteSharedWindowUsageCache(redis);
   }
 }
 
-async function fetchLeaderboardWindowUsage(): Promise<LeaderboardWindowUsage | null> {
+async function fetchLeaderboardWindowUsage(): Promise<LeaderboardWindowUsageSnapshot | null> {
   const shared = await readSharedWindowUsageCache(Date.now());
   if (shared !== null) return shared;
 
+  const watermark = await captureSharedWatermark();
   const { rows } = await readDb.execute<CombinedWindowUsageRow>(LEADERBOARD_WINDOW_USAGE_QUERY);
   const modelProviderRows: LeaderboardModelProviderUsageRow[] = [];
   const modelUsageRows: LeaderboardModelUsageRow[] = [];
@@ -349,19 +432,23 @@ async function fetchLeaderboardWindowUsage(): Promise<LeaderboardWindowUsage | n
   }
 
   const usage = { modelProviderRows, modelUsageRows };
-  await writeSharedWindowUsageCache(usage);
-  return usage;
+  const expiresAt = Date.now() + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS;
+  if (watermark.ok) {
+    await writeSharedWindowUsageCache(usage, expiresAt, watermark.token);
+  }
+  return { usage, expiresAt };
 }
 
 let lastRefreshError: unknown = null;
 
-function createWindowUsageCache(): CachedFetchGetter<LeaderboardWindowUsage | null> {
+function createWindowUsageCache(): CachedFetchGetter<LeaderboardWindowUsageSnapshot | null> {
   return createCachedFetch(
     fetchLeaderboardWindowUsage,
     LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
     null,
     {
       name: 'leaderboardWindowUsage',
+      ttlMsFor: entry => (entry === null ? 0 : Math.max(0, entry.expiresAt - Date.now())),
       onRefreshFailure: ({ error }) => {
         lastRefreshError = error;
       },
@@ -373,20 +460,29 @@ let cachedWindowUsage = createWindowUsageCache();
 
 /** Drops the shared window aggregate so the next read rescans `usage_daily`. */
 export async function invalidateLeaderboardWindowUsageCache(): Promise<void> {
+  await rotateSharedWatermarkAndDelete();
   cachedWindowUsage = createWindowUsageCache();
   lastRefreshError = null;
-  await deleteSharedWindowUsageCache();
+}
+
+/**
+ * The complete UTC days in the leaderboard window plus the deadline of the
+ * cached value, so report caches can stop serving it at the same time.
+ */
+export async function loadLeaderboardWindowUsageEntry(): Promise<LeaderboardWindowUsageSnapshot> {
+  const entry = await cachedWindowUsage();
+  if (entry === null) {
+    throw lastRefreshError ?? new Error('usage_daily has no built days in the leaderboard window');
+  }
+  return entry;
 }
 
 /**
  * The complete UTC days in the leaderboard window, aggregated once for both
  * leaderboard reports. The single-entry cache keeps the window scan shared
- * between those reports for the same five-minute TTL as their public caches.
+ * between those reports for the same five-minute TTL as their public caches,
+ * never extending a shared Redis entry past its `expiresAt`.
  */
 export async function loadLeaderboardWindowUsage(): Promise<LeaderboardWindowUsage> {
-  const usage = await cachedWindowUsage();
-  if (usage === null) {
-    throw lastRefreshError ?? new Error('usage_daily has no built days in the leaderboard window');
-  }
-  return usage;
+  return (await loadLeaderboardWindowUsageEntry()).usage;
 }

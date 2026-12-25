@@ -15,9 +15,18 @@ export const CORS_HEADERS = {
 const CACHE_TTL_SECONDS = 300;
 const IN_MEMORY_CACHE_TTL_MS = CACHE_TTL_SECONDS * 1000;
 
+export type PublicReportLoadContext = {
+  /**
+   * Shortens this report's in-memory cache to expire at `expiresAt` (epoch ms),
+   * e.g. when the report was built from a shared cache entry with less than
+   * the default TTL remaining.
+   */
+  setFreshUntil: (expiresAt: number) => void;
+};
+
 export type PublicReportOptions<Usage> = {
   /** Loads the report from its source. Throws when the source fails. */
-  load: () => Promise<Usage>;
+  load: (context: PublicReportLoadContext) => Promise<Usage>;
   schema: ZodType<Usage>;
   source: string;
 };
@@ -45,9 +54,12 @@ function successResponse<Usage>(usage: Usage): NextResponse {
  * Load the report. Throws on source failure so the in-process cache keeps
  * serving the last-known-good value (or `null` when nothing has been cached).
  */
-async function fetchReport<Usage>(options: PublicReportOptions<Usage>): Promise<Usage> {
+async function fetchReport<Usage>(
+  options: PublicReportOptions<Usage>,
+  context: PublicReportLoadContext
+): Promise<Usage> {
   try {
-    return options.schema.parse(await options.load());
+    return options.schema.parse(await options.load(context));
   } catch (error) {
     captureException(error, {
       tags: { source: options.source },
@@ -61,18 +73,34 @@ async function fetchReport<Usage>(options: PublicReportOptions<Usage>): Promise<
  * tRPC procedure.
  *
  * Caching cascades through two layers: the Vercel edge cache (`s-maxage`) and
- * an in-process `createCachedFetch`, both expiring after five minutes.
+ * an in-process `createCachedFetch`, both expiring after five minutes. A report
+ * built from shared data with less freshness left can shorten its in-memory
+ * entry to that deadline instead of starting another full TTL.
  * The in-process cache is created once per report (module scope) and stores
  * pure data, so it is safe to share across requests.
  */
 export function createPublicReportLoader<Usage>(
   options: PublicReportOptions<Usage>
 ): PublicReportLoader<Usage> {
+  let freshUntil: number | null = null;
   const getCachedReport = createCachedFetch<Usage | null>(
-    () => fetchReport(options),
+    () => {
+      freshUntil = null;
+      return fetchReport(options, {
+        setFreshUntil: expiresAt => {
+          freshUntil = expiresAt;
+        },
+      });
+    },
     IN_MEMORY_CACHE_TTL_MS,
     null,
-    { name: `publicReport[${options.source}]` }
+    {
+      name: `publicReport[${options.source}]`,
+      ttlMsFor: () => {
+        if (freshUntil === null) return IN_MEMORY_CACHE_TTL_MS;
+        return Math.min(IN_MEMORY_CACHE_TTL_MS, Math.max(0, freshUntil - Date.now()));
+      },
+    }
   );
 
   return {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { resolveLeaderboardModel } from '@/lib/leaderboard-model';
 import {
   LEADERBOARD_MODEL_USAGE_MODES,
-  loadLeaderboardWindowUsage,
+  loadLeaderboardWindowUsageEntry,
   type LeaderboardModelUsageRow,
 } from '@/lib/leaderboard-window-usage';
 import { createPublicReportLoader, type PublicReport } from '@/lib/public-report';
@@ -57,9 +57,13 @@ function aggregateModelUsage(rows: LeaderboardModelUsageRow[]): ModelUsage[] {
 export const leaderboardModelUsageReport: PublicReport<ModelUsage[]> = {
   errorMessage: 'Failed to fetch leaderboard model usage',
   loader: createPublicReportLoader({
-    load: async () => {
-      const { modelUsageRows } = await loadLeaderboardWindowUsage();
-      // `loadLeaderboardWindowUsage` already throws when the window has no built
+    load: async ({ setFreshUntil }) => {
+      const {
+        usage: { modelUsageRows },
+        expiresAt,
+      } = await loadLeaderboardWindowUsageEntry();
+      setFreshUntil(expiresAt);
+      // The window usage load already throws when the window has no built
       // days at all, so an empty modelUsageRows slice means built days exist but
       // no public-model rows in them have input tokens. Failing keeps the last
       // good report in the in-process cache instead of caching an empty one.

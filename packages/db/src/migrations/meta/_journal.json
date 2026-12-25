@@ -3963,6 +3963,13 @@
       "when": 1798141000000,
       "tag": "0565_org_mcp_connect_events_connection_list_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 566,
+      "version": "7",
+      "when": 1798141000001,
+      "tag": "0566_user_deletion_factory_api_log_steps",
+      "breakpoints": true
     }
   ]
 }

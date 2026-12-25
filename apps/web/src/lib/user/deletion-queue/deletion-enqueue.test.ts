@@ -15,7 +15,10 @@ import {
   type UserDeletionManualEvidence,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  USER_DELETION_CATALOG_VERSION,
+  USER_DELETION_ID_ONLY_CATALOG_VERSION,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   cancelPendingDeletionRequest,
@@ -50,7 +53,7 @@ describe('enqueueUserDeletionTargets', () => {
     expect(request?.target_email).toBe('queue-target@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
     expect(request?.catalog_version).toBe(USER_DELETION_CATALOG_VERSION);
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
 
     const steps = await db
       .select()
@@ -62,6 +65,8 @@ describe('enqueueUserDeletionTargets', () => {
         .sort()
     );
     expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.Iterable);
+    expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.FactoryData);
+    expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.ApiRequestLog);
   });
 
   it('inserts the v1 catalog when catalogVersion is 1', async () => {
@@ -116,6 +121,32 @@ describe('enqueueUserDeletionTargets', () => {
       status: 'already_active',
       requestId: first.requestId,
     });
+  });
+
+  it('includes Factory data and API request log teardown for ID-only requests', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ google_user_email: 'id-only-target@example.com' });
+
+    const [result] = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id },
+      targets: [{ email: user.google_user_email, trustedUserId: user.id }],
+      catalogVersion: USER_DELETION_ID_ONLY_CATALOG_VERSION,
+    });
+
+    expect(result.status).toBe('enqueued');
+    if (result.status !== 'enqueued') return;
+    const steps = await db
+      .select()
+      .from(user_deletion_steps)
+      .where(eq(user_deletion_steps.request_id, result.requestId));
+    expect(steps.map(step => step.step_key).sort()).toEqual(
+      catalogForVersion(USER_DELETION_ID_ONLY_CATALOG_VERSION)
+        .map(entry => entry.stepKey)
+        .sort()
+    );
+    expect(steps.map(step => step.step_key)).toEqual(
+      expect.arrayContaining([UserDeletionStepKey.FactoryData, UserDeletionStepKey.ApiRequestLog])
+    );
   });
 
   it('enqueues an email with no Cloud user as authoritative_absence', async () => {

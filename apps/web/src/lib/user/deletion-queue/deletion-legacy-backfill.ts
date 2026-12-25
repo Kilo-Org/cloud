@@ -17,7 +17,10 @@ import {
 } from '@/lib/user';
 import { writeDeletionAudit } from '@/lib/user/deletion-queue/deletion-audit';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
-import { USER_DELETION_ID_ONLY_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  USER_DELETION_ID_ONLY_CATALOG_VERSION,
+  USER_DELETION_LEGACY_ID_ONLY_CATALOG_VERSION,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   deletionAdvisoryLockKey,
   hmacDeletionEmail,
@@ -117,7 +120,13 @@ export async function enqueueHistoricalUserDeletion(params: {
         and(
           eq(user_deletion_requests.target_email_hmac, targetEmailHmac),
           eq(user_deletion_requests.cloud_subject_proof_ref, proofRef),
-          eq(user_deletion_requests.catalog_version, USER_DELETION_ID_ONLY_CATALOG_VERSION)
+          or(
+            eq(
+              user_deletion_requests.catalog_version,
+              USER_DELETION_LEGACY_ID_ONLY_CATALOG_VERSION
+            ),
+            eq(user_deletion_requests.catalog_version, USER_DELETION_ID_ONLY_CATALOG_VERSION)
+          )
         )
       )
       .limit(1);
@@ -277,7 +286,13 @@ export async function previewHistoricalUserDeletions(params: {
       .from(user_deletion_requests)
       .where(
         and(
-          eq(user_deletion_requests.catalog_version, USER_DELETION_ID_ONLY_CATALOG_VERSION),
+          or(
+            eq(
+              user_deletion_requests.catalog_version,
+              USER_DELETION_LEGACY_ID_ONLY_CATALOG_VERSION
+            ),
+            eq(user_deletion_requests.catalog_version, USER_DELETION_ID_ONLY_CATALOG_VERSION)
+          ),
           or(
             ...pendingExisting.map(({ item }) =>
               and(

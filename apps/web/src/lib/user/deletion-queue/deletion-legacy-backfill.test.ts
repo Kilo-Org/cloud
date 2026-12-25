@@ -81,6 +81,8 @@ const userIdSteps = [
   Step.CliV2Sessions,
   Step.UsagePromptPrefixes,
   Step.Posthog,
+  Step.FactoryData,
+  Step.ApiRequestLog,
   Step.Anonymize,
 ];
 const historicalUser = (id = 'oauth/GitHub/CaseSensitive+42') =>
@@ -258,7 +260,7 @@ describe('historical GDPR user-ID backfill', () => {
       requested_by_kilo_user_id: admin.id,
       pylon_ticket_ref: null,
     });
-    expect(state.steps).toHaveLength(6);
+    expect(state.steps).toHaveLength(8);
     const pending = state.steps.filter(step => step.status === StepStatus.Pending);
     expect(pending.map(step => step.step_key).sort()).toEqual([...userIdSteps].sort());
     expect(state.audits).toEqual([
@@ -278,10 +280,12 @@ describe('historical GDPR user-ID backfill', () => {
   });
 
   it.each(['matched', 'absent'] as const)(
-    'runs all six real tasks with %s PostHog identity without notifications and retains an exact, case-sensitive completion receipt',
+    'runs all eight real tasks with %s PostHog identity without notifications and retains an exact, case-sensitive completion receipt',
     async posthogMatch => {
       const isNotApplicable = (stepKey: Step) =>
         stepKey === Step.UsagePromptPrefixes ||
+        stepKey === Step.FactoryData ||
+        stepKey === Step.ApiRequestLog ||
         (stepKey === Step.Posthog && posthogMatch === 'absent');
       await db.insert(user_deletion_requests).values({
         status: RequestStatus.Completed,
@@ -429,9 +433,12 @@ describe('historical GDPR user-ID backfill', () => {
               .filter(step => step.status === StepStatus.Pending)
               .map(step => step.step_key)
               .sort()
-          ).toEqual([Step.Posthog, Step.Anonymize].sort());
+          ).toEqual([Step.Posthog, Step.FactoryData, Step.ApiRequestLog, Step.Anonymize].sort());
           expect(
-            await claimNextTaskForRequest({ ...claimOptions, excludeStepKeys: [Step.Posthog] })
+            await claimNextTaskForRequest({
+              ...claimOptions,
+              excludeStepKeys: [Step.Posthog, Step.FactoryData, Step.ApiRequestLog],
+            })
           ).toBeNull();
         }
         const claim = await claimNextTaskForRequest(claimOptions);

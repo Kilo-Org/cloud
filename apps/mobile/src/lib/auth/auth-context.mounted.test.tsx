@@ -18,6 +18,7 @@ import { discardPostHog } from '@/lib/analytics/posthog';
 import { clearPendingConsentOutcome } from '@/lib/consent';
 import { resetAppsFlyerState } from '@/lib/appsflyer';
 import { clearCacheScopeForSignOut } from '@/lib/persist/read-cache';
+import { clearChatsForSignOut } from '@/lib/chat/sign-out';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
 import { deferEventUntilConsentDecision } from '@/lib/telemetry/deferred-event';
@@ -64,6 +65,8 @@ const hoisted = vi.hoisted(() => {
     claimLegacySshRowsForAccount: vi.fn(() => Promise.resolve(undefined)),
     purgeLegacySshRowsForAccount: vi.fn(() => Promise.resolve(undefined)),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
+    clearQueryCache: vi.fn<() => void>(),
+    readCachedUserId: vi.fn<() => string | null>(() => null),
     takeLaunchUrl: vi.fn<() => string | null>(),
     protectedData: {
       available: true,
@@ -128,7 +131,7 @@ vi.mock('@/lib/glanceable/cleanup', () => ({
 vi.mock('@/lib/auth/legacy-upgrade-retire', () => ({
   tombstoneLegacyUpgradePushRegistration: vi.fn(() => Promise.resolve(undefined)),
 }));
-vi.mock('@/lib/query-client', () => ({ queryClient: { clear: vi.fn() } }));
+vi.mock('@/lib/query-client', () => ({ queryClient: { clear: hoisted.clearQueryCache } }));
 vi.mock('@/lib/auth/secure-store-value', () => ({
   deleteStoredValueWithRetry: vi.fn(() => Promise.resolve(undefined)),
 }));
@@ -189,7 +192,7 @@ vi.mock('@/lib/auth/blocked-account-state', () => ({
 }));
 vi.mock('@/lib/persist/read-cache', () => ({
   clearCacheScopeForSignOut: vi.fn(() => Promise.resolve(undefined)),
-  readCachedUserId: () => null,
+  readCachedUserId: hoisted.readCachedUserId,
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(undefined)),
@@ -283,6 +286,7 @@ beforeEach(() => {
   });
   hoisted.clearSessionScopedState.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
+  hoisted.readCachedUserId.mockReturnValue(null);
   hoisted.takeLaunchUrl.mockReturnValue(null);
 });
 
@@ -518,6 +522,95 @@ describe('AuthProvider organization-selection cleanup', () => {
       flushGate.resolve(undefined);
       await signingOut;
     });
+  });
+
+  it('clears in-memory auth state and starts durable cleanup while flush and durable clears are pending', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    const auth = await mount();
+    expect(auth.hasSession).toBe(true);
+    expect(auth.utsUserId).toBe(session.subject.userId);
+    vi.clearAllMocks();
+    hoisted.readCachedUserId.mockReturnValue('user-leaving');
+
+    const flushGate = Promise.withResolvers<undefined>();
+    const flushStarted = Promise.withResolvers<undefined>();
+    hoisted.flushLastPostHogEvent.mockImplementationOnce(() => {
+      flushStarted.resolve(undefined);
+      return flushGate.promise;
+    });
+    const durableGate = Promise.withResolvers<undefined>();
+    vi.mocked(clearCacheScopeForSignOut).mockImplementationOnce(() => durableGate.promise);
+    let settled = false;
+
+    const signingOut = (async () => {
+      await auth.signOut(true);
+      settled = true;
+    })();
+    await flushStarted.promise;
+    await waitFor(() => {
+      const current = captured;
+      return (
+        current !== undefined &&
+        hoisted.clearQueryCache.mock.calls.length > 0 &&
+        hoisted.clearSshSessions.mock.calls.length > 0 &&
+        vi.mocked(clearCacheScopeForSignOut).mock.calls.length > 0 &&
+        current.utsUserId === undefined &&
+        !current.hasSession &&
+        current.sessionEnded
+      );
+    });
+
+    expect(hoisted.clearQueryCache).toHaveBeenCalledTimes(1);
+    expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
+    expect(clearCacheScopeForSignOut).toHaveBeenCalledWith('user-leaving');
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      flushGate.resolve(undefined);
+      durableGate.resolve(undefined);
+      await signingOut;
+    });
+    expect(settled).toBe(true);
+  });
+
+  it('captures the leaving user id before clearing the query cache', async () => {
+    const auth = await mount();
+    vi.clearAllMocks();
+    let cacheCleared = false;
+    hoisted.readCachedUserId.mockImplementation(() => (cacheCleared ? null : 'user-leaving'));
+    hoisted.clearQueryCache.mockImplementationOnce(() => {
+      cacheCleared = true;
+    });
+
+    await act(async () => {
+      await auth.signOut();
+    });
+
+    expect(clearCacheScopeForSignOut).toHaveBeenCalledWith('user-leaving');
+    expect(clearChatsForSignOut).toHaveBeenCalledWith('user-leaving');
+  });
+
+  it('releases sign-out when the analytics flush never answers', async () => {
+    const auth = await mount();
+    vi.clearAllMocks();
+    const flushStarted = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    hoisted.flushLastPostHogEvent.mockImplementationOnce(() => {
+      flushStarted.resolve(undefined);
+      return unanswered.promise;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingOut = auth.signOut();
+        await flushStarted.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await signingOut;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(hoisted.clearQueryCache).toHaveBeenCalledTimes(1);
   });
 
   it('fences an old-account selection save during a direct account switch', async () => {

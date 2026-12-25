@@ -183,6 +183,19 @@ async function clearSessionScopedStateBounded(): Promise<void> {
   }
 }
 
+/** Runs an optional account-boundary teardown step within the clear budget. */
+async function boundAccountBoundary<T>(action: () => Promise<T>): Promise<T | undefined> {
+  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    resolve(undefined);
+  }, BOUNDARY_CLEAR_TIMEOUT_MS);
+  try {
+    return await Promise.race([action(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Drops the translated tool summaries, which hold the leaving account's tool
  * text. The memory goes first, so no pending write lands after the stored scope
@@ -566,23 +579,52 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setRestoreFailed(true);
           return;
         }
-        let sshTeardown: Promise<void> = Promise.resolve();
-        let sshRowsTeardown: Promise<unknown> = Promise.resolve();
+        const leavingUserId = readCachedUserId(queryClient);
+        const leavingSshAccountId = getActiveSshAccountUserId();
         try {
-          const leavingSshAccountId = getActiveSshAccountUserId();
-          setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
-          sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(() => undefined);
           reportAuthBranch({ cause });
+        } catch {
+          // Optional sign-out telemetry is best effort.
+        }
+        try {
           captureEvent(LOGOUT_EVENT);
-          await flushLastPostHogEvent();
-          await clearAccountTelemetry();
-        } finally {
-          bumpAuthEpoch();
-          beginAuthenticatedOwner();
-          setAuthEpoch(currentAuthEpoch());
-          setCurrentDeepLinkUserId(null);
+        } catch {
+          // Optional sign-out telemetry is best effort.
+        }
+        // Clear every in-memory trace of the account immediately after its
+        // credential retires; durable cleanup and analytics flush run below.
+        bumpAuthEpoch();
+        beginAuthenticatedOwner();
+        setAuthEpoch(currentAuthEpoch());
+        setCurrentDeepLinkUserId(null);
+        setActiveSshAccountUserId(null);
+        queryClient.clear();
+        setSessionEnded(ended);
+        setToken(undefined);
+        setUtsUserId(undefined);
+        clearAccountPreferences();
+        forgetRemoteMcp();
+        clearRemoteMcpServers();
+
+        const analyticsTeardown = (async () => {
           try {
+            await boundAccountBoundary(flushLastPostHogEvent);
+          } catch {
+            // Optional analytics flush is best effort.
+          }
+          try {
+            await boundAccountBoundary(clearAccountTelemetry);
+          } catch {
+            // Optional analytics teardown is best effort.
+          }
+        })();
+
+        const durableTeardown = (async () => {
+          try {
+            const sshTeardown = clearSshSessions();
+            const sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(
+              () => undefined
+            );
             await Promise.allSettled([
               // The next sign-in can belong to a different account.
               cause === 'user' && Platform.OS === 'ios'
@@ -591,24 +633,19 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               deleteAccountMetadata(ACTIVE_USER_ID_KEY),
               deleteAccountBoundMetadata(),
               deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-              clearCacheScopeForSignOut(readCachedUserId(queryClient)),
-              clearChatsForSignOut(readCachedUserId(queryClient)),
+              clearCacheScopeForSignOut(leavingUserId),
+              clearChatsForSignOut(leavingUserId),
               sshTeardown,
               sshRowsTeardown,
               clearSessionAttentionForSignOut(),
               clearToolSummaryTranslations(),
             ]);
-            clearAccountPreferences();
-            forgetRemoteMcp();
-            clearRemoteMcpServers();
-            await clearSessionScopedStateBounded();
           } finally {
-            queryClient.clear();
-            setSessionEnded(ended);
-            setToken(undefined);
-            setUtsUserId(undefined);
+            await clearSessionScopedStateBounded();
           }
-        }
+        })();
+
+        await Promise.allSettled([analyticsTeardown, durableTeardown]);
       });
     },
     []

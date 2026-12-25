@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
 
-import { ToolDiffPreview } from './tool-diff-preview';
+import {
+  DIFF_FIRST_PAINT_LINES,
+  DIFF_LINE_MOUNT_BATCH,
+  ToolDiffPreview,
+} from './tool-diff-preview';
 import { type ToolDiffModel } from './tool-diff-model';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { type DiffLine as DiffLineComponent } from '@/components/pr-review/diff/diff-line';
@@ -52,126 +56,208 @@ function makeModel(overrides: Partial<ToolDiffModel> = {}): ToolDiffModel {
   };
 }
 
-function render(m: ToolDiffModel, partId = 'part-1'): React.ReactElement {
-  // eslint-disable-next-line new-cap
-  return ToolDiffPreview({ model: m, partId }) as React.ReactElement;
+function makeLines(count: number): ParsedDiffLine[] {
+  return Array.from({ length: count }, (_, index) => ({
+    type: 'add' as const,
+    newLine: index + 1,
+    text: `line ${index}`,
+    noNewlineAtEndOfFile: false,
+  }));
 }
 
-function findAll(
-  node: unknown,
-  predicate: (el: React.ReactElement) => boolean
-): React.ReactElement[] {
-  const matches: React.ReactElement[] = [];
+function elementFor(m: ToolDiffModel, partId: string): React.ReactElement {
+  return React.createElement(ToolDiffPreview, { model: m, partId });
+}
 
-  function walk(value: unknown): void {
-    if (value == null || typeof value === 'string' || typeof value === 'number') {
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const child of value) {
-        walk(child);
-      }
-      return;
-    }
-    if (React.isValidElement(value)) {
-      if (predicate(value)) {
-        matches.push(value);
-      }
-      const props = value.props as { children?: unknown };
-      walk(props.children);
-    }
+function createRenderer(m: ToolDiffModel, partId = 'part-1'): TestRenderer.ReactTestRenderer {
+  const holder: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
+  act(() => {
+    holder.current = TestRenderer.create(elementFor(m, partId));
+  });
+  const renderer = holder.current;
+  if (renderer === null) {
+    throw new Error('the preview did not render');
   }
-
-  walk(node);
-  return matches;
+  return renderer;
 }
 
-function findByType(root: React.ReactElement, type: string): React.ReactElement[] {
-  return findAll(root, el => el.type === type);
+function updateRenderer(
+  renderer: TestRenderer.ReactTestRenderer,
+  m: ToolDiffModel,
+  partId: string
+): void {
+  act(() => {
+    renderer.update(elementFor(m, partId));
+  });
 }
 
-function rootElement(node: React.ReactElement | null): React.ReactElement {
-  if (!node) {
-    throw new Error('expected a root element');
-  }
-  return node;
+function diffLines(renderer: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance[] {
+  return renderer.root.findAllByType('DiffLine');
 }
+
+function truncatedLabel(
+  renderer: TestRenderer.ReactTestRenderer
+): TestRenderer.ReactTestInstance | undefined {
+  return renderer.root
+    .findAllByType('Text')
+    .find(
+      el =>
+        (el.props as { accessibilityLabel?: string }).accessibilityLabel ===
+        'common.contentTruncated'
+    );
+}
+
+async function advanceOneTick(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('ToolDiffPreview', () => {
   it('renders a DiffLine for every model line', () => {
-    const root = rootElement(render(makeModel({ language: null })));
-    const diffLines = findByType(root, 'DiffLine');
-    expect(diffLines).toHaveLength(2);
+    const renderer = createRenderer(makeModel({ language: null }));
+    expect(diffLines(renderer)).toHaveLength(2);
   });
 
   it('passes the language prop to every DiffLine', () => {
-    const root = rootElement(render(makeModel({ language: 'python' })));
-    const diffLines = findByType(root, 'DiffLine');
-    for (const el of diffLines) {
+    const renderer = createRenderer(makeModel({ language: 'python' }));
+    const lines = diffLines(renderer);
+    expect(lines).toHaveLength(2);
+    for (const el of lines) {
       expect((el.props as { language: unknown }).language).toBe('python');
     }
   });
 
   it('passes keyId with partId and index', () => {
-    const root = rootElement(render(makeModel({ language: null }), 'xyz'));
-    const diffLines = findByType(root, 'DiffLine');
-    expect(diffLines[0]).not.toBeUndefined();
-    expect(diffLines[1]).not.toBeUndefined();
-    const line0 = diffLines[0];
-    const line1 = diffLines[1];
-    if (!line0 || !line1) {
-      throw new Error('diffLines entries missing');
-    }
+    const renderer = createRenderer(makeModel({ language: null }), 'xyz');
+    const lines = diffLines(renderer);
+    expect(lines).toHaveLength(2);
+    const [line0, line1] = lines as [
+      TestRenderer.ReactTestInstance,
+      TestRenderer.ReactTestInstance,
+    ];
     expect((line0.props as { keyId: unknown }).keyId).toBe('xyz:0');
     expect((line1.props as { keyId: unknown }).keyId).toBe('xyz:1');
   });
 
   it('omits onTap from every DiffLine (read-only preview)', () => {
-    const root = rootElement(render(makeModel({ language: null })));
-    const diffLines = findByType(root, 'DiffLine');
-    for (const el of diffLines) {
+    const renderer = createRenderer(makeModel({ language: null }));
+    for (const el of diffLines(renderer)) {
       expect((el.props as { onTap?: unknown }).onTap).toBeUndefined();
     }
   });
 
   it('omits isSelected from every DiffLine', () => {
-    const root = rootElement(render(makeModel({ language: null })));
-    const diffLines = findByType(root, 'DiffLine');
-    for (const el of diffLines) {
+    const renderer = createRenderer(makeModel({ language: null }));
+    for (const el of diffLines(renderer)) {
       expect((el.props as { isSelected?: unknown }).isSelected).toBeUndefined();
     }
   });
 
   it('shows the Truncated label when the model is truncated', () => {
-    const root = rootElement(render(makeModel({ truncated: true, language: null })));
-    const texts = findByType(root, 'Text');
-    const truncatedLabel = texts.find(
-      el =>
-        (el.props as { accessibilityLabel?: string }).accessibilityLabel ===
-        'common.contentTruncated'
-    );
-    expect(truncatedLabel).toBeDefined();
-    if (!truncatedLabel) {
+    const renderer = createRenderer(makeModel({ truncated: true, language: null }));
+    const label = truncatedLabel(renderer);
+    expect(label).toBeDefined();
+    if (!label) {
       throw new Error('truncatedLabel not found');
     }
-    expect((truncatedLabel.props as { children?: string }).children).toBe('common.truncated');
+    expect((label.props as { children?: string }).children).toBe('common.truncated');
   });
 
   it('does not show the Truncated label when the model is not truncated', () => {
-    const root = rootElement(render(makeModel({ truncated: false, language: null })));
-    const texts = findByType(root, 'Text');
-    const truncatedLabel = texts.find(
-      el =>
-        (el.props as { accessibilityLabel?: string }).accessibilityLabel ===
-        'common.contentTruncated'
-    );
-    expect(truncatedLabel).toBeUndefined();
+    const renderer = createRenderer(makeModel({ truncated: false, language: null }));
+    expect(truncatedLabel(renderer)).toBeUndefined();
   });
 
   it('renders an empty container when the model has no lines', () => {
-    const root = rootElement(render(makeModel({ lines: [], language: null, truncated: false })));
-    const diffLines = findByType(root, 'DiffLine');
-    expect(diffLines).toHaveLength(0);
+    const renderer = createRenderer(makeModel({ lines: [], language: null, truncated: false }));
+    expect(diffLines(renderer)).toHaveLength(0);
+  });
+
+  it('mounts at most the bounded first-paint slice on the initial commit', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = createRenderer(makeModel({ lines: makeLines(250), language: null }));
+    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
+    expect(vi.getTimerCount()).toBe(1);
+    renderer.unmount();
+  });
+
+  it('mounts remaining rows in bounded batches per timer tick', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const total = DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH + 5;
+    const lines = makeLines(total);
+    const renderer = createRenderer(makeModel({ lines, language: null }));
+
+    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
+
+    await advanceOneTick();
+    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await advanceOneTick();
+    expect(diffLines(renderer)).toHaveLength(total);
+    expect(vi.getTimerCount()).toBe(0);
+    renderer.unmount();
+  });
+
+  it('resets mounted rows to the first-paint slice when the diff changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const lines = makeLines(250);
+    const renderer = createRenderer(makeModel({ lines, language: null }), 'part-1');
+
+    await advanceOneTick();
+    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH);
+
+    updateRenderer(renderer, makeModel({ lines, language: null }), 'part-2');
+    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
+
+    await advanceOneTick();
+    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES + DIFF_LINE_MOUNT_BATCH);
+
+    const replacement = makeLines(250);
+    updateRenderer(renderer, makeModel({ lines: replacement, language: null }), 'part-2');
+    expect(diffLines(renderer)).toHaveLength(DIFF_FIRST_PAINT_LINES);
+    renderer.unmount();
+  });
+
+  it('clears the pending batch timer on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderer = createRenderer(makeModel({ lines: makeLines(250), language: null }));
+    expect(vi.getTimerCount()).toBe(1);
+
+    renderer.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await advanceOneTick();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([0, DIFF_FIRST_PAINT_LINES])(
+    'mounts %i small diff rows synchronously with no pending timers',
+    count => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const renderer = createRenderer(makeModel({ lines: makeLines(count), language: null }));
+      expect(diffLines(renderer)).toHaveLength(count);
+      expect(vi.getTimerCount()).toBe(0);
+      renderer.unmount();
+    }
+  );
+
+  it('shows the Truncated label only after all rows are mounted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const lines = makeLines(DIFF_FIRST_PAINT_LINES + 1);
+    const renderer = createRenderer(makeModel({ lines, language: null, truncated: true }));
+
+    expect(truncatedLabel(renderer)).toBeUndefined();
+
+    await advanceOneTick();
+    expect(diffLines(renderer)).toHaveLength(lines.length);
+    expect(truncatedLabel(renderer)).toBeDefined();
+    renderer.unmount();
   });
 });
 

@@ -5112,7 +5112,10 @@
       "csvCost": "עלות (USD)",
       "rowSummary": "{{requests}} בקשות · {{tokens}}",
       "emptyTitle": "אין נתוני שימוש"
-    }
+    },
+    "topProjects": "פרויקטים מובילים",
+    "topUsers": "משתמשים מובילים",
+    "unattributedProject": "לא משויך"
   },
   "integrations": {
     "title": "אינטגרציות",

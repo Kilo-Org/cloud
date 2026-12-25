@@ -5018,7 +5018,10 @@
       "csvCost": "Kulu (USD)",
       "rowSummary": "{{requests}} päringut · {{tokens}}",
       "emptyTitle": "Kasutusandmeid pole"
-    }
+    },
+    "topProjects": "Enimkasutatud projektid",
+    "topUsers": "Enimkasutatud kasutajad",
+    "unattributedProject": "Määramata"
   },
   "integrations": {
     "title": "Integratsioonid",

@@ -5300,7 +5300,10 @@
       "csvCost": "Spiża (USD)",
       "rowSummary": "{{requests}} talbiet · {{tokens}}",
       "emptyTitle": "L-ebda data tal-użu"
-    }
+    },
+    "topProjects": "Il-proġetti l-aktar użati",
+    "topUsers": "L-utenti l-aktar użati",
+    "unattributedProject": "Mhux attribwit"
   },
   "integrations": {
     "title": "Integrazzjonijiet",

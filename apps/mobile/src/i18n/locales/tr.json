@@ -5018,7 +5018,10 @@
       "csvCost": "Maliyet (USD)",
       "rowSummary": "{{requests}} istek · {{tokens}}",
       "emptyTitle": "Kullanım verisi yok"
-    }
+    },
+    "topProjects": "En çok kullanılan projeler",
+    "topUsers": "En çok kullanan kullanıcılar",
+    "unattributedProject": "Atfedilmemiş"
   },
   "integrations": {
     "title": "Entegrasyonlar",

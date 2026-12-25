@@ -353,6 +353,13 @@ export function redirectSystemPath({
     if (usageBreakdownFixture) {
       return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
     }
+    // Dev-only usage ranking states (`kiloapp:///dev/usage-rankings-fixture/<state>`):
+    // each link opens fixed project and user breakdown states without a backend.
+    const usageRankingsFixture =
+      /(?:^|\/)dev\/usage-rankings-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
+    if (usageRankingsFixture) {
+      return `/(auth)/usage-rankings-fixture?state=${usageRankingsFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

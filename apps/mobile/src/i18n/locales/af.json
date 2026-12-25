@@ -5018,7 +5018,10 @@
       "csvCost": "Koste (USD)",
       "rowSummary": "{{requests}} versoeke · {{tokens}}",
       "emptyTitle": "Geen gebruiksdata nie"
-    }
+    },
+    "topProjects": "Topprojekte",
+    "topUsers": "Topgebruikers",
+    "unattributedProject": "Nie toegeskryf nie"
   },
   "integrations": {
     "title": "Integrasies",

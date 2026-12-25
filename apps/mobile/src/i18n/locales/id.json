@@ -4934,7 +4934,10 @@
       "csvCost": "Biaya (USD)",
       "rowSummary": "{{requests}} permintaan · {{tokens}}",
       "emptyTitle": "Tidak ada data penggunaan"
-    }
+    },
+    "topProjects": "Proyek teratas",
+    "topUsers": "Pengguna teratas",
+    "unattributedProject": "Tidak teratribusi"
   },
   "integrations": {
     "title": "Integrasi",

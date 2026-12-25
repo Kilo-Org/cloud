@@ -5018,7 +5018,10 @@
       "csvCost": "செலவு (USD)",
       "rowSummary": "{{requests}} கோரிக்கைகள் · {{tokens}}",
       "emptyTitle": "பயன்பாட்டுத் தரவு இல்லை"
-    }
+    },
+    "topProjects": "முன்னணி திட்டங்கள்",
+    "topUsers": "முன்னணி பயனர்கள்",
+    "unattributedProject": "ஒதுக்கப்படாதது"
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

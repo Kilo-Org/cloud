@@ -5018,7 +5018,10 @@
       "csvCost": "Κόστος (USD)",
       "rowSummary": "{{requests}} αιτήματα · {{tokens}}",
       "emptyTitle": "Δεν υπάρχουν δεδομένα χρήσης"
-    }
+    },
+    "topProjects": "Κορυφαία έργα",
+    "topUsers": "Κορυφαίοι χρήστες",
+    "unattributedProject": "Χωρίς απόδοση"
   },
   "integrations": {
     "title": "Ενσωματώσεις",

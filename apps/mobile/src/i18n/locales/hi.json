@@ -5019,7 +5019,10 @@
       "csvCost": "लागत (USD)",
       "rowSummary": "{{requests}} अनुरोध · {{tokens}}",
       "emptyTitle": "कोई उपयोग डेटा नहीं"
-    }
+    },
+    "topProjects": "शीर्ष प्रोजेक्ट",
+    "topUsers": "शीर्ष उपयोगकर्ता",
+    "unattributedProject": "अनअट्रिब्यूटेड"
   },
   "integrations": {
     "title": "इंटीग्रेशन",

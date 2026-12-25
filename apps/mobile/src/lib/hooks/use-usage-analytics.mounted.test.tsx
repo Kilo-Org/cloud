@@ -38,7 +38,15 @@ const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
-    requests: { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 },
+    requests: {
+      summary: 0,
+      timeseries: 0,
+      models: 0,
+      features: 0,
+      projects: 0,
+      users: 0,
+      table: 0,
+    },
     coverage: {
       mode: 'answer' as 'answer' | 'fail',
       value: noCoverage(),
@@ -49,9 +57,12 @@ const state = vi.hoisted(() => {
       timeseries: [] as Record<string, unknown>[],
       models: [] as BreakdownInput[],
       features: [] as BreakdownInput[],
+      projects: [] as BreakdownInput[],
+      users: [] as BreakdownInput[],
       table: [] as Record<string, unknown>[],
     },
     tableRows: [] as unknown[],
+    failBreakdown: [] as string[],
   };
 });
 
@@ -115,12 +126,22 @@ vi.mock('@/lib/trpc', () => {
         getTable: procedure('table', 'getTable'),
         getBreakdown: {
           queryOptions: (input: BreakdownInput) => {
-            const name = input.dimension === 'feature' ? 'features' : 'models';
+            let name: 'features' | 'projects' | 'users' | 'models' = 'models';
+            if (input.dimension === 'feature') {
+              name = 'features';
+            } else if (input.dimension === 'project') {
+              name = 'projects';
+            } else if (input.dimension === 'user') {
+              name = 'users';
+            }
             return {
               queryKey: ['usageAnalytics', 'getBreakdown', input],
               queryFn: () => {
                 state.requests[name] += 1;
                 state.inputs[name].push(input);
+                if (state.failBreakdown.includes(input.dimension ?? '')) {
+                  return Promise.reject(new Error(`${input.dimension} breakdown unavailable`));
+                }
                 return Promise.resolve(answer.breakdown());
               },
             };
@@ -137,6 +158,7 @@ type ProbeState = {
   days: string[] | undefined;
   historyPartial: boolean;
   coverageStart: string | null;
+  breakdowns: ReturnType<typeof useUsageAnalytics>['breakdowns'];
 };
 
 const probeScope = vi.hoisted((): { current: ProbeScope } => ({
@@ -184,6 +206,7 @@ function Probe({ holder }: { holder: { current: ProbeState | undefined } }) {
     days: usage.points?.map(point => point.datetime),
     historyPartial: usage.historyPartial,
     coverageStart: usage.coverageStart,
+    breakdowns: usage.breakdowns,
   };
   return null;
 }
@@ -228,7 +251,15 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
-  state.requests = { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 };
+  state.requests = {
+    summary: 0,
+    timeseries: 0,
+    models: 0,
+    features: 0,
+    projects: 0,
+    users: 0,
+    table: 0,
+  };
   onlineManager.setOnline(true);
   state.coverage.mode = 'answer';
   state.coverage.value = noCoverage();
@@ -238,8 +269,11 @@ beforeEach(() => {
   state.inputs.timeseries = [];
   state.inputs.models = [];
   state.inputs.features = [];
+  state.inputs.projects = [];
+  state.inputs.users = [];
   state.inputs.table = [];
   state.tableRows = [];
+  state.failBreakdown = [];
 });
 
 afterEach(() => {
@@ -332,11 +366,40 @@ describe('useUsageAnalytics active dimension filters', () => {
       state.inputs.timeseries,
       state.inputs.models,
       state.inputs.features,
+      state.inputs.projects,
     ]) {
       expect(inputs).toHaveLength(1);
       const input = inputs[0];
       expect(input?.models).toEqual(['acme/model']);
       expect(input?.excludedFeatures).toEqual(['code-review']);
+    }
+    // Personal usage never queries the org-wide user breakdown.
+    expect(state.inputs.users).toHaveLength(0);
+  });
+
+  it('forwards include and exclude filters to the org-wide user breakdown too', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    const filters = addUsageFilter(
+      addUsageFilter(clearUsageFilters(), 'project', 'include', 'handbook'),
+      'user',
+      'exclude',
+      'user-2'
+    );
+    const { unmount } = await renderWithProviders(createElement(FilterProbe, { filters }));
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    for (const inputs of [
+      state.inputs.summary,
+      state.inputs.timeseries,
+      state.inputs.models,
+      state.inputs.features,
+      state.inputs.projects,
+      state.inputs.users,
+    ]) {
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]?.projects).toEqual(['handbook']);
+      expect(inputs[0]?.excludedUserIds).toEqual(['user-2']);
     }
   });
 
@@ -344,6 +407,87 @@ describe('useUsageAnalytics active dimension filters', () => {
     await mountProbe();
     expect(state.inputs.summary[0]?.models).toBeUndefined();
     expect(state.inputs.summary[0]?.excludedFeatures).toBeUndefined();
+  });
+});
+
+describe('useUsageAnalytics breakdown queries', () => {
+  it('queries top projects for a personal scope and leaves top users disabled', async () => {
+    const { holder } = await mountProbe();
+
+    expect(state.inputs.projects).toHaveLength(1);
+    expect(state.inputs.projects[0]).toMatchObject({
+      dimension: 'project',
+      metric: 'cost',
+      limit: 10,
+    });
+    expect(state.inputs.projects[0]?.organizationId).toBeUndefined();
+    expect(state.inputs.users).toHaveLength(0);
+    expect(state.requests.users).toBe(0);
+    expect(holder.current?.breakdowns.users).toMatchObject({
+      rows: undefined,
+      error: null,
+      isPending: false,
+    });
+  });
+
+  it('queries top projects but not top users for an organization self scope', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: false };
+    const { holder } = await mountProbe();
+
+    expect(state.inputs.projects).toHaveLength(1);
+    expect(state.inputs.projects[0]).toMatchObject({
+      dimension: 'project',
+      metric: 'cost',
+      limit: 10,
+      organizationId: 'org-1',
+      viewAs: 'self',
+    });
+    expect(state.inputs.users).toHaveLength(0);
+    expect(state.requests.users).toBe(0);
+    expect(holder.current?.breakdowns.users.isPending).toBe(false);
+  });
+
+  it('queries top projects and top users for an organization-wide scope', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    await mountProbe();
+
+    expect(state.inputs.projects).toHaveLength(1);
+    expect(state.inputs.projects[0]).toMatchObject({
+      dimension: 'project',
+      metric: 'cost',
+      limit: 10,
+      organizationId: 'org-1',
+      viewAs: 'org-wide',
+    });
+    expect(state.inputs.users).toHaveLength(1);
+    expect(state.inputs.users[0]).toMatchObject({
+      dimension: 'user',
+      metric: 'cost',
+      limit: 10,
+      organizationId: 'org-1',
+      viewAs: 'org-wide',
+    });
+  });
+
+  it('keeps each breakdown section error and retry independent', async () => {
+    state.failBreakdown = ['model'];
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.breakdowns.models.error).toBeTruthy();
+    expect(holder.current?.breakdowns.features.error).toBeNull();
+    expect(holder.current?.breakdowns.projects.error).toBeNull();
+    expect(holder.current?.breakdowns.projects.rows).toBeDefined();
+
+    const before = { ...state.requests };
+    act(() => {
+      holder.current?.breakdowns.projects.refetch();
+    });
+    await settle();
+
+    expect(state.requests.projects).toBe(before.projects + 1);
+    expect(state.requests.models).toBe(before.models);
+    expect(state.requests.features).toBe(before.features);
+    expect(state.requests.summary).toBe(before.summary);
   });
 });
 

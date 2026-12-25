@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the shared window queries, breakdown sections and filter suggestions form one hook module */
 import { useQuery } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -24,6 +25,19 @@ import {
 /** The table rows the detailed breakdown reads for one scope and window. */
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
+
+/** One ranked row from a usage breakdown query. */
+type UsageBreakdownRow =
+  inferRouterOutputs<MobileRouter>['usageAnalytics']['getBreakdown']['breakdown'][number];
+
+/** The independent loading, error and retry state for one breakdown section. */
+export type UsageBreakdownSection = {
+  rows: UsageBreakdownRow[] | undefined;
+  error: unknown;
+  isPending: boolean;
+  isFetching: boolean;
+  refetch: () => void;
+};
 
 /** The three metrics the screen charts; the summary covers the rest. */
 export type UsageMetric = 'cost' | 'requests' | 'tokens';
@@ -187,6 +201,26 @@ export function useUsageAnalytics(
     }),
     ...SETTLE_WHILE_OFFLINE,
   });
+  const projects = useQuery({
+    ...trpc.usageAnalytics.getBreakdown.queryOptions({
+      ...filters,
+      dimension: 'project',
+      metric: 'cost',
+      limit: 10,
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+  });
+  const orgWide = scope.kind === 'organization' && scope.orgWide;
+  const users = useQuery({
+    ...trpc.usageAnalytics.getBreakdown.queryOptions({
+      ...filters,
+      dimension: 'user',
+      metric: 'cost',
+      limit: 10,
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled: orgWide,
+  });
 
   // The built history is shorter than the longest range. Without it the
   // screen cannot tell a day with no usage from a day that was never built.
@@ -198,7 +232,15 @@ export function useUsageAnalytics(
     staleTime: COVERAGE_STALE_MS,
   });
 
-  const queries = [summary, timeseries, models, features, coverage];
+  const queries = [
+    summary,
+    timeseries,
+    models,
+    features,
+    projects,
+    ...(orgWide ? [users] : []),
+    coverage,
+  ];
 
   // A coverage read that has not answered, or failed, is unknown: the series
   // keeps the whole window and no notice shows, as before coverage existed.
@@ -207,20 +249,43 @@ export function useUsageAnalytics(
     coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
   const historyPartial = coverageHistoryPartial(window, coverage.data);
 
+  const section = (query: typeof models): UsageBreakdownSection => ({
+    rows: query.data?.breakdown,
+    error: query.error ?? null,
+    isPending: query.isPending,
+    isFetching: query.isFetching,
+    refetch: () => {
+      void query.refetch();
+    },
+  });
+
   return {
     summary: summary.data,
-    // The chart, and the sum of the two lists' failures, each report on their
-    // own: a screen whose totals loaded can still say which section failed.
+    // The chart reports on its own, and each breakdown section keeps its own
+    // loading, error and retry so one failure never hides a sibling list.
     points:
       timeseries.data &&
       (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.data.timeseries)),
     coverageStart,
     historyPartial,
-    models: models.data?.breakdown,
-    features: features.data?.breakdown,
+    breakdowns: {
+      models: section(models),
+      features: section(features),
+      projects: section(projects),
+      users: {
+        rows: users.data?.breakdown,
+        error: users.error ?? null,
+        isPending: orgWide && users.isPending,
+        isFetching: users.isFetching,
+        refetch: () => {
+          if (orgWide) {
+            void users.refetch();
+          }
+        },
+      },
+    },
     summaryError: summary.error,
     seriesError: timeseries.error,
-    breakdownError: models.error ?? features.error,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {

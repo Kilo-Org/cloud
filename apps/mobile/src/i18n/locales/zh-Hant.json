@@ -4931,7 +4931,10 @@
       "csvCost": "費用 (USD)",
       "rowSummary": "{{requests}} 次請求 · {{tokens}}",
       "emptyTitle": "沒有用量資料"
-    }
+    },
+    "topProjects": "最常用專案",
+    "topUsers": "最常用使用者",
+    "unattributedProject": "未歸屬"
   },
   "integrations": {
     "title": "整合",

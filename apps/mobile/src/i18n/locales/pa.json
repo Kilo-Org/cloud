@@ -5018,7 +5018,10 @@
       "csvCost": "ਖਰਚਾ (USD)",
       "rowSummary": "{{requests}} ਬੇਨਤੀਆਂ · {{tokens}}",
       "emptyTitle": "ਕੋਈ ਵਰਤੋਂ ਡਾਟਾ ਨਹੀਂ"
-    }
+    },
+    "topProjects": "ਪ੍ਰਮੁੱਖ ਪ੍ਰੋਜੈਕਟ",
+    "topUsers": "ਪ੍ਰਮੁੱਖ ਵਰਤੋਂਕਾਰ",
+    "unattributedProject": "ਅਣ-ਨਿਰਧਾਰਿਤ"
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

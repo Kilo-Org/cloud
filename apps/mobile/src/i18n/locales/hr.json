@@ -5112,7 +5112,10 @@
       "csvCost": "Trošak (USD)",
       "rowSummary": "{{requests}} zahtjeva · {{tokens}}",
       "emptyTitle": "Nema podataka o potrošnji"
-    }
+    },
+    "topProjects": "Najkorišteniji projekti",
+    "topUsers": "Najkorišteniji korisnici",
+    "unattributedProject": "Nedodijeljeno"
   },
   "integrations": {
     "title": "Integracije",

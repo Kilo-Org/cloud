@@ -14,26 +14,52 @@ import { i18n } from '@/i18n';
 
 import { UsageContent } from './usage-content';
 
-const usage = vi.hoisted(() => ({
-  summary: {
-    costMicrodollars: 5_000_000,
-    requestCount: 12,
-    totalTokens: 2400,
-    inputTokens: 2000,
-    outputTokens: 400,
-    costPerRequest: 2500,
-  },
-  points: [],
-  models: [],
-  features: [],
-  summaryError: null,
-  seriesError: null,
-  breakdownError: null,
-  coverageStart: null as string | null,
-  historyPartial: false,
-  isFetching: false,
-  refetch: () => undefined,
-  calls: [] as unknown[][],
+type FixtureBreakdownRow = {
+  key: string;
+  label: string;
+  value: number;
+  percentage: number;
+};
+
+const usage = vi.hoisted(() => {
+  const emptySection = () => ({
+    rows: [] as FixtureBreakdownRow[] | undefined,
+    error: null as unknown,
+    isPending: false,
+    isFetching: false,
+    refetch: (): void => undefined,
+  });
+  return {
+    summary: {
+      costMicrodollars: 5_000_000,
+      requestCount: 12,
+      totalTokens: 2400,
+      inputTokens: 2000,
+      outputTokens: 400,
+      costPerRequest: 2500,
+    },
+    points: [],
+    breakdowns: {
+      models: emptySection(),
+      features: emptySection(),
+      projects: emptySection(),
+      users: emptySection(),
+    },
+    summaryError: null,
+    seriesError: null,
+    coverageStart: null as string | null,
+    historyPartial: false,
+    isFetching: false,
+    refetch: () => undefined,
+    calls: [] as unknown[][],
+  };
+});
+
+const orgState = vi.hoisted(() => ({
+  calls: [] as (string | null)[],
+  data: undefined as
+    | { members: { id: string; status: string; email?: string; name?: string }[] }
+    | undefined,
 }));
 
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
@@ -53,10 +79,21 @@ vi.mock('@/lib/format', () => ({
   formatCalendarDate: (value: string) => `date:${value}`,
   formatNumber: (value: number, _locale: string, options?: Intl.NumberFormatOptions) =>
     options?.notation === 'compact' ? `compact:${value}` : String(value),
+  formatPercent: (value: number) => `${value}%`,
   formatPrefixedMoney: (value: number) => `$${value}`,
+}));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgWithMembers: (organizationId: string | null) => {
+    orgState.calls.push(organizationId);
+    return { data: orgState.data, isPending: false };
+  },
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
+vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
+vi.mock('@/components/ui/kv-row', () => ({ KvRow: 'KvRow' }));
+vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
+vi.mock('@/components/ui/icons', () => ({ LineChart: 'LineChart', Rows3: 'Rows3', X: 'X' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
@@ -67,9 +104,6 @@ vi.mock('@/components/usage/compute-charges-section', () => ({
   ComputeChargesSection: 'ComputeChargesSection',
 }));
 vi.mock('@/components/usage/usage-bar-chart', () => ({ UsageBarChart: 'UsageBarChart' }));
-vi.mock('@/components/usage/usage-breakdown-list', () => ({
-  UsageBreakdownList: 'UsageBreakdownList',
-}));
 vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'UsageFiltersBar' }));
 vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
@@ -84,6 +118,15 @@ const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
 afterEach(() => {
   usage.historyPartial = false;
   usage.coverageStart = null;
+  for (const section of Object.values(usage.breakdowns)) {
+    section.rows = [];
+    section.error = null;
+    section.isPending = false;
+    section.isFetching = false;
+    section.refetch = () => undefined;
+  }
+  orgState.calls = [];
+  orgState.data = undefined;
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -381,3 +424,157 @@ describe('UsageContent view switcher', () => {
     unmount();
   });
 });
+
+const BENCHMARK_POOL_A =
+  'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000001';
+const BENCHMARK_POOL_B =
+  'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000002';
+
+function rowsFor(entries: readonly [string, number][]): FixtureBreakdownRow[] {
+  return entries.map(([key, value]) => ({ key, label: key, value, percentage: 50 }));
+}
+
+describe('UsageContent rankings breakdowns', () => {
+  it('shows top projects with unattributed and benchmark pool labels for a personal scope', async () => {
+    usage.breakdowns.projects.rows = rowsFor([
+      ['handbook', 4_000_000],
+      [BENCHMARK_POOL_A, 3_000_000],
+      [BENCHMARK_POOL_B, 2_000_000],
+      ['', 1_000_000],
+    ]);
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const sections = renderer.root.findAllByType('Section');
+    expect(sections.map(section => section.props.label)).toEqual([
+      i18n.t('usage.topModels'),
+      i18n.t('usage.topFeatures'),
+      i18n.t('usage.topProjects'),
+    ]);
+    const projectSection = sections[2];
+    if (projectSection === undefined) {
+      throw new Error('expected a projects section');
+    }
+    const rows = projectSection.findAllByType('KvRow');
+    expect(rows.map(row => row.props.label)).toEqual([
+      'handbook',
+      'shared (benchmark pool, 00000000)',
+      'shared (benchmark pool, 00000000)',
+      i18n.t('usage.unattributedProject'),
+    ]);
+    // The full stored key remains the row identity.
+    const rowElements = projectSection.findByType('RowGroup').props.children as {
+      key: string | null;
+    }[];
+    expect(rowElements.map(row => row.key)).toEqual([
+      'handbook',
+      BENCHMARK_POOL_A,
+      BENCHMARK_POOL_B,
+      '',
+    ]);
+    expect(orgState.calls).toEqual([]);
+    unmount();
+  });
+
+  it('adds top users only for org-wide scopes and resolves members with a raw fallback', async () => {
+    usage.breakdowns.users.rows = rowsFor([
+      ['user-1', 3_000_000],
+      ['user-2', 2_000_000],
+      ['user-3', 1_000_000],
+    ]);
+    orgState.data = {
+      members: [
+        { id: 'user-1', status: 'active', email: 'ada@example.com', name: 'Ada' },
+        { id: 'user-2', status: 'active', email: '', name: 'Grace' },
+      ],
+    };
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+
+    const userSection = renderer.root
+      .findAllByType('Section')
+      .find(section => section.props.label === i18n.t('usage.topUsers'));
+    expect(userSection).toBeDefined();
+    expect(userSection?.findAllByType('KvRow').map(row => row.props.label)).toEqual([
+      'ada@example.com',
+      'Grace',
+      'user-3',
+    ]);
+    expect(orgState.calls.at(-1)).toBe('org-1');
+    unmount();
+
+    orgState.calls = [];
+    const selfScope = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: false,
+    };
+    const selfRender = await renderWithProviders(createElement(UsageContent, { scope: selfScope }));
+    expect(
+      selfRender.renderer.root
+        .findAllByType('Section')
+        .some(section => section.props.label === i18n.t('usage.topUsers'))
+    ).toBe(false);
+    expect(orgState.calls).toEqual([]);
+    selfRender.unmount();
+  });
+
+  it('renders loading, empty, error and happy states per section independently', async () => {
+    const projectsRefetch = vi.fn((): void => undefined);
+    usage.breakdowns.models.rows = undefined;
+    usage.breakdowns.models.isFetching = true;
+    usage.breakdowns.features.rows = [];
+    usage.breakdowns.projects.rows = undefined;
+    usage.breakdowns.projects.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    usage.breakdowns.projects.refetch = projectsRefetch;
+
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const sections = renderer.root.findAllByType('Section');
+    const byLabel = (label: string) =>
+      sections.find(section => section.props.label === label) ?? assertDefined(label);
+    expect(byLabel(i18n.t('usage.topModels')).findAllByType('RowSkeleton')).toHaveLength(5);
+    const features = byLabel(i18n.t('usage.topFeatures'));
+    expect(features.findAllByType('EmptyState')).toHaveLength(1);
+    expect(features.findAllByType('QueryError')).toHaveLength(0);
+    const projects = byLabel(i18n.t('usage.topProjects'));
+    const error = projects.findByType('QueryError');
+    expect(error.props.variant).toBe('server');
+    expect(error.props.onRetry).toBe(projectsRefetch);
+    expect(projects.findAllByType('RowSkeleton')).toHaveLength(0);
+    unmount();
+
+    usage.breakdowns.models.rows = rowsFor([['anthropic/claude-sonnet-4', 1_000_000]]);
+    usage.breakdowns.projects.rows = rowsFor([['handbook', 2_000_000]]);
+    usage.breakdowns.projects.error = null;
+    const happy = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const happySections = happy.renderer.root.findAllByType('Section');
+    expect(happySections.map(section => section.props.label)).toEqual([
+      i18n.t('usage.topModels'),
+      i18n.t('usage.topFeatures'),
+      i18n.t('usage.topProjects'),
+    ]);
+    expect(happySections[0]?.findAllByType('KvRow').map(row => row.props.label)).toEqual([
+      'anthropic/claude-sonnet-4',
+    ]);
+    expect(happySections[2]?.findAllByType('KvRow').map(row => row.props.label)).toEqual([
+      'handbook',
+    ]);
+    happy.unmount();
+  });
+});
+
+function assertDefined(label: string): never {
+  throw new Error(`expected section ${label}`);
+}

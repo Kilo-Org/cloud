@@ -5206,7 +5206,10 @@
       "csvCost": "Кошт (USD)",
       "rowSummary": "{{requests}} запытаў · {{tokens}}",
       "emptyTitle": "Няма даных пра выкарыстанне"
-    }
+    },
+    "topProjects": "Топ праектаў",
+    "topUsers": "Топ карыстальнікаў",
+    "unattributedProject": "Без прызначэння"
   },
   "integrations": {
     "title": "Інтэграцыі",

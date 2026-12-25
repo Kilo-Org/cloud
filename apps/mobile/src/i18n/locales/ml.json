@@ -5018,7 +5018,10 @@
       "csvCost": "ചെലവ് (USD)",
       "rowSummary": "{{requests}} അഭ്യർത്ഥനകൾ · {{tokens}}",
       "emptyTitle": "ഉപയോഗ ഡാറ്റയില്ല"
-    }
+    },
+    "topProjects": "മുൻനിര പ്രോജക്റ്റുകൾ",
+    "topUsers": "മുൻനിര ഉപയോക്താക്കൾ",
+    "unattributedProject": "ആട്രിബ്യൂട്ട് ചെയ്യാത്തത്"
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

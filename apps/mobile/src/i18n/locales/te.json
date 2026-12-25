@@ -5020,7 +5020,10 @@
       "csvCost": "ఖర్చు (USD)",
       "rowSummary": "{{requests}} అభ్యర్థనలు · {{tokens}}",
       "emptyTitle": "వినియోగ డేటా లేదు"
-    }
+    },
+    "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
+    "topUsers": "అగ్ర వినియోగదారులు",
+    "unattributedProject": "ఆపాదించబడని"
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the usage dashboard owns its totals, chart, breakdown and dimension filters */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -15,7 +15,9 @@ import { RowGroup } from '@/components/ui/row-group';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
+import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import {
+  type UsageBreakdownSection,
   type UsageMetric,
   type UsageScope,
   useUsageAnalytics,
@@ -31,6 +33,7 @@ import { UsageFilterSheet } from './usage-filter-sheet';
 import {
   type ActiveUsageFilter,
   addUsageFilter,
+  buildUsageUserLabelMap,
   clearUsageFilters,
   clearUsageUserFilters,
   EMPTY_USAGE_FILTERS,
@@ -43,6 +46,7 @@ import {
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
+import { projectDisplayLabels } from './usage-project-labels';
 
 const RANGE_OPTIONS = [
   { value: '7d', labelKey: 'spendAlerts.window7d' },
@@ -127,10 +131,45 @@ function StatTile({
   );
 }
 
+function TopUsersBreakdown({
+  organizationId,
+  section,
+}: Readonly<{
+  organizationId: string;
+  section: UsageBreakdownSection;
+}>) {
+  const { t } = useTranslation();
+  const orgWithMembers = useOrgWithMembers(organizationId);
+  const userLabels = useMemo(
+    () => buildUsageUserLabelMap(orgWithMembers.data?.members),
+    [orgWithMembers.data]
+  );
+  const entries = useMemo(
+    () =>
+      section.rows?.map(row => ({
+        key: row.key,
+        label: userLabels.get(row.key) ?? row.key,
+        value: row.value,
+        percentage: row.percentage,
+      })),
+    [section.rows, userLabels]
+  );
+  const handleRetry = section.refetch;
+  return (
+    <UsageBreakdownList
+      title={t('usage.topUsers')}
+      entries={entries}
+      error={section.error}
+      isFetching={section.isFetching}
+      onRetry={handleRetry}
+    />
+  );
+}
+
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
- * leaders per model and per feature — the three questions web's usage page
- * answers, without its tables or CSV export.
+ * leaders per model, feature, project and (for org-wide readers) user — the
+ * questions web's usage page answers, without its tables or CSV export.
  */
 export function UsageContent({
   scope,
@@ -160,6 +199,25 @@ export function UsageContent({
       ? clearUsageUserFilters(filters)
       : filters;
   const usage = useUsageAnalytics(scope, range, metric, activeFilters);
+  const projectRows = usage.breakdowns.projects.rows;
+  const projectLabels = useMemo(
+    () =>
+      projectDisplayLabels(projectRows?.map(row => row.key) ?? [], t('usage.unattributedProject')),
+    [projectRows, t]
+  );
+  const projectEntries = useMemo(
+    () =>
+      projectRows?.map(row => ({
+        key: row.key,
+        label: projectLabels.get(row.key) ?? row.key,
+        value: row.value,
+        percentage: row.percentage,
+      })),
+    [projectRows, projectLabels]
+  );
+  const handleModelsRetry = usage.breakdowns.models.refetch;
+  const handleFeaturesRetry = usage.breakdowns.features.refetch;
+  const handleProjectsRetry = usage.breakdowns.projects.refetch;
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
@@ -198,8 +256,6 @@ export function UsageContent({
   const summaryErrorView = failed || staleTotals ? selectUsageErrorView(usage.summaryError) : null;
   const seriesErrorView =
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
-  const breakdownErrorView =
-    usage.breakdownError === null ? null : selectUsageErrorView(usage.breakdownError);
   const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
@@ -389,21 +445,33 @@ export function UsageContent({
                 )}
               </View>
 
-              {breakdownErrorView !== null ? (
-                <QueryError
-                  variant={breakdownErrorView.variant}
-                  onRetry={breakdownErrorView.showRetry ? retryAll : undefined}
-                  isRetrying={usage.isFetching}
+              <UsageBreakdownList
+                title={t('usage.topModels')}
+                entries={usage.breakdowns.models.rows}
+                error={usage.breakdowns.models.error}
+                isFetching={usage.breakdowns.models.isFetching}
+                onRetry={handleModelsRetry}
+              />
+              <UsageBreakdownList
+                title={t('usage.topFeatures')}
+                entries={usage.breakdowns.features.rows}
+                error={usage.breakdowns.features.error}
+                isFetching={usage.breakdowns.features.isFetching}
+                onRetry={handleFeaturesRetry}
+                humanize
+              />
+              <UsageBreakdownList
+                title={t('usage.topProjects')}
+                entries={projectEntries}
+                error={usage.breakdowns.projects.error}
+                isFetching={usage.breakdowns.projects.isFetching}
+                onRetry={handleProjectsRetry}
+              />
+              {scope.kind === 'organization' && scope.orgWide && (
+                <TopUsersBreakdown
+                  organizationId={scope.organizationId}
+                  section={usage.breakdowns.users}
                 />
-              ) : (
-                <>
-                  <UsageBreakdownList title={t('usage.topModels')} entries={usage.models ?? []} />
-                  <UsageBreakdownList
-                    title={t('usage.topFeatures')}
-                    entries={usage.features ?? []}
-                    humanize
-                  />
-                </>
               )}
             </>
           )}

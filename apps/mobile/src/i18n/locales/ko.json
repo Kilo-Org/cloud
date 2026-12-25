@@ -4929,7 +4929,10 @@
       "csvCost": "비용(USD)",
       "rowSummary": "요청 {{requests}}건 · {{tokens}}",
       "emptyTitle": "사용량 데이터가 없습니다"
-    }
+    },
+    "topProjects": "상위 프로젝트",
+    "topUsers": "상위 사용자",
+    "unattributedProject": "귀속되지 않음"
   },
   "integrations": {
     "title": "연동",

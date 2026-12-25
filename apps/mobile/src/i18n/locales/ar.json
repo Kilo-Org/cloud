@@ -5394,7 +5394,10 @@
       "csvCost": "التكلفة (USD)",
       "rowSummary": "{{requests}} طلب · {{tokens}}",
       "emptyTitle": "لا توجد بيانات استخدام"
-    }
+    },
+    "topProjects": "أكثر المشاريع استخدامًا",
+    "topUsers": "أكثر المستخدمين استخدامًا",
+    "unattributedProject": "غير منسوب"
   },
   "integrations": {
     "title": "التكاملات",

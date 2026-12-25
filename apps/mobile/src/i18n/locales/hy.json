@@ -5018,7 +5018,10 @@
       "csvCost": "Արժեք (USD)",
       "rowSummary": "{{requests}} հարցում · {{tokens}}",
       "emptyTitle": "Օգտագործման տվյալներ չկան"
-    }
+    },
+    "topProjects": "Առաջատար նախագծեր",
+    "topUsers": "Առաջատար օգտատերեր",
+    "unattributedProject": "Չվերագրված"
   },
   "integrations": {
     "title": "Ինտեգրումներ",

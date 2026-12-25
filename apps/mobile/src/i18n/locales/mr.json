@@ -5018,7 +5018,10 @@
       "csvCost": "खर्च (USD)",
       "rowSummary": "{{requests}} विनंत्या · {{tokens}}",
       "emptyTitle": "वापर डेटा नाही"
-    }
+    },
+    "topProjects": "आघाडीचे प्रकल्प",
+    "topUsers": "आघाडीचे वापरकर्ते",
+    "unattributedProject": "न श्रेयित"
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

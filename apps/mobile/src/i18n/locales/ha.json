@@ -5018,7 +5018,10 @@
       "csvCost": "Kuɗi (USD)",
       "rowSummary": "{{requests}} buƙatu · {{tokens}}",
       "emptyTitle": "Babu bayanan amfani"
-    }
+    },
+    "topProjects": "Manyan ayyuka",
+    "topUsers": "Manyan masu amfani",
+    "unattributedProject": "Ba a danganta ba"
   },
   "integrations": {
     "title": "Haɗe-haɗe",

@@ -5018,7 +5018,10 @@
       "csvCost": "Izindleko (USD)",
       "rowSummary": "{{requests}} izicelo · {{tokens}}",
       "emptyTitle": "Ayikho idatha yokusetshenziswa"
-    }
+    },
+    "topProjects": "Amaphrojekthi aphezulu",
+    "topUsers": "Abasebenzisi abaphezulu",
+    "unattributedProject": "Okungabelwe"
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

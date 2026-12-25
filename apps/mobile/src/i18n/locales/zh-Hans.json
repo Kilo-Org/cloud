@@ -4930,7 +4930,10 @@
       "csvCost": "费用（USD）",
       "rowSummary": "{{requests}} 次请求 · {{tokens}}",
       "emptyTitle": "无用量数据"
-    }
+    },
+    "topProjects": "常用项目",
+    "topUsers": "常用用户",
+    "unattributedProject": "未归属"
   },
   "integrations": {
     "title": "集成",

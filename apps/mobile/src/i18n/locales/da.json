@@ -5018,7 +5018,10 @@
       "csvCost": "Pris (USD)",
       "rowSummary": "{{requests}} anmodninger · {{tokens}}",
       "emptyTitle": "Ingen forbrugsdata"
-    }
+    },
+    "topProjects": "Mest brugte projekter",
+    "topUsers": "Mest aktive brugere",
+    "unattributedProject": "Ikke tilskrevet"
   },
   "integrations": {
     "title": "Integrationer",

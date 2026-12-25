@@ -5018,7 +5018,10 @@
       "csvCost": "Kustannus (USD)",
       "rowSummary": "{{requests}} pyyntöä · {{tokens}}",
       "emptyTitle": "Ei käyttötietoja"
-    }
+    },
+    "topProjects": "Käytetyimmät projektit",
+    "topUsers": "Käytetyimmät käyttäjät",
+    "unattributedProject": "Kohdistamaton"
   },
   "integrations": {
     "title": "Integraatiot",

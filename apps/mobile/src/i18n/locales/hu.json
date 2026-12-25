@@ -5018,7 +5018,10 @@
       "csvCost": "Költség (USD)",
       "rowSummary": "{{requests}} kérés · {{tokens}}",
       "emptyTitle": "Nincs használati adat"
-    }
+    },
+    "topProjects": "Leggyakoribb projektek",
+    "topUsers": "Leggyakoribb felhasználók",
+    "unattributedProject": "Nincs hozzárendelve"
   },
   "integrations": {
     "title": "Integrációk",

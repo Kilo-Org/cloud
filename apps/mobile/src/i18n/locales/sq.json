@@ -5018,7 +5018,10 @@
       "csvCost": "Kosto (USD)",
       "rowSummary": "{{requests}} kërkesa · {{tokens}}",
       "emptyTitle": "Nuk ka të dhëna përdorimi"
-    }
+    },
+    "topProjects": "Projektet kryesore",
+    "topUsers": "Përdoruesit kryesorë",
+    "unattributedProject": "Projekti pa atribuim"
   },
   "integrations": {
     "title": "Integrimet",

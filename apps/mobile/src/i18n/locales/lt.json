@@ -5206,7 +5206,10 @@
       "csvCost": "Kaina (USD)",
       "rowSummary": "{{requests}} užklausos · {{tokens}}",
       "emptyTitle": "Naudojimo duomenų nėra"
-    }
+    },
+    "topProjects": "Populiariausi projektai",
+    "topUsers": "Populiariausi naudotojai",
+    "unattributedProject": "Nepriskirtas"
   },
   "integrations": {
     "title": "Integracijos",

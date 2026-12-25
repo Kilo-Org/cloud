@@ -4938,7 +4938,10 @@
       "csvCost": "Iye owó (USD)",
       "rowSummary": "{{requests}} àwọn ìbéèrè · {{tokens}}",
       "emptyTitle": "Kò sí dátà ìlò"
-    }
+    },
+    "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
+    "topUsers": "Àwọn olùlò tó ga jù",
+    "unattributedProject": "A kò yàán mọ́ ẹnikẹ́ni"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

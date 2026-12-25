@@ -4931,7 +4931,10 @@
       "csvCost": "ចំណាយ (USD)",
       "rowSummary": "{{requests}} សំណើ · {{tokens}}",
       "emptyTitle": "គ្មានទិន្នន័យការប្រើប្រាស់ទេ"
-    }
+    },
+    "topProjects": "គម្រោងកំពូល",
+    "topUsers": "អ្នកប្រើប្រាស់កំពូល",
+    "unattributedProject": "មិនបានចាត់តាំង"
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

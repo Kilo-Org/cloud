@@ -5300,7 +5300,10 @@
       "csvCost": "Costas (USD)",
       "rowSummary": "{{requests}} iarratas · {{tokens}}",
       "emptyTitle": "Níl aon sonraí úsáide"
-    }
+    },
+    "topProjects": "Tionscadail is mó úsáid",
+    "topUsers": "Úsáideoirí is mó úsáid",
+    "unattributedProject": "Neamhshannta"
   },
   "integrations": {
     "title": "Comhtháthuithe",

@@ -5018,7 +5018,10 @@
       "csvCost": "Depans (USD)",
       "rowSummary": "{{requests}} demann · {{tokens}}",
       "emptyTitle": "Pa gen done itilizasyon"
-    }
+    },
+    "topProjects": "Pwojè ki pi itilize",
+    "topUsers": "Itilizatè ki pi aktif",
+    "unattributedProject": "Pa asiyen"
   },
   "integrations": {
     "title": "Entegrasyon",

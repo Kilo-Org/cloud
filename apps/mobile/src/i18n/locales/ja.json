@@ -4931,7 +4931,10 @@
       "csvCost": "コスト (USD)",
       "rowSummary": "{{requests}}件のリクエスト · {{tokens}}",
       "emptyTitle": "使用状況データがありません"
-    }
+    },
+    "topProjects": "上位のプロジェクト",
+    "topUsers": "上位のユーザー",
+    "unattributedProject": "未帰属"
   },
   "integrations": {
     "title": "連携",

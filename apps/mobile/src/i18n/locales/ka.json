@@ -5018,7 +5018,10 @@
       "csvCost": "ღირებულება (USD)",
       "rowSummary": "{{requests}} მოთხოვნა · {{tokens}}",
       "emptyTitle": "გამოყენების მონაცემები არ არის"
-    }
+    },
+    "topProjects": "ტოპ პროექტები",
+    "topUsers": "ტოპ მომხმარებლები",
+    "unattributedProject": "მიუკუთვნებელი"
   },
   "integrations": {
     "title": "ინტეგრაციები",

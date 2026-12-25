@@ -5018,7 +5018,10 @@
       "csvCost": "Xərc (USD)",
       "rowSummary": "{{requests}} sorğu · {{tokens}}",
       "emptyTitle": "İstifadə məlumatı yoxdur"
-    }
+    },
+    "topProjects": "Əsas layihələr",
+    "topUsers": "Əsas istifadəçilər",
+    "unattributedProject": "Təyin edilməyib"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

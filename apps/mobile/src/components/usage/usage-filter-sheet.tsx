@@ -41,6 +41,7 @@ import {
   type UsageFilters,
   usageFilterValueLabel,
 } from './usage-filters';
+import { projectDisplayLabels } from './usage-project-labels';
 import { selectUsageErrorView } from './usage-error-view';
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4] as const;
@@ -146,11 +147,24 @@ export function UsageFilterSheetView({
   );
   const activeValues = filterValuesFor(filters, dimension, direction);
   const normalizedSearch = foldForSearch(search.trim());
+  const unattributedLabel = t('usage.unattributedProject');
+  // A project suggestion list can hold several benchmark pools with one slug;
+  // label the whole list together so each pool keeps its router suffix.
+  const projectLabels = useMemo(
+    () =>
+      dimension === 'project'
+        ? projectDisplayLabels(suggestions.keys, unattributedLabel)
+        : undefined,
+    [dimension, suggestions.keys, unattributedLabel]
+  );
   const rows = suggestions.keys
     .filter(key => key.length > 0)
     .map(key => ({
       key,
-      label: usageFilterValueLabel(dimension, key, userId => memberLabels.get(userId) ?? userId),
+      label:
+        dimension === 'project'
+          ? (projectLabels?.get(key) ?? key)
+          : usageFilterValueLabel(dimension, key, userId => memberLabels.get(userId) ?? userId),
     }))
     .filter(row => {
       if (normalizedSearch === '') {

@@ -5112,7 +5112,10 @@
       "csvCost": "Cost (USD)",
       "rowSummary": "{{requests}} sol·licituds · {{tokens}}",
       "emptyTitle": "Cap dada d'ús"
-    }
+    },
+    "topProjects": "Projectes principals",
+    "topUsers": "Usuaris principals",
+    "unattributedProject": "No atribuït"
   },
   "integrations": {
     "title": "Integracions",

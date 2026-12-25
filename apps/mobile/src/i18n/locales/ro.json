@@ -5112,7 +5112,10 @@
       "csvCost": "Cost (USD)",
       "rowSummary": "{{requests}} cereri · {{tokens}}",
       "emptyTitle": "Nicio dată de utilizare"
-    }
+    },
+    "topProjects": "Proiecte principale",
+    "topUsers": "Utilizatori principali",
+    "unattributedProject": "Neatribuit"
   },
   "integrations": {
     "title": "Integrări",

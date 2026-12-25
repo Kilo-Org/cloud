@@ -5018,7 +5018,10 @@
       "csvCost": "පිරිවැය (USD)",
       "rowSummary": "{{requests}} ඉල්ලීම් · {{tokens}}",
       "emptyTitle": "භාවිත දත්ත නැත"
-    }
+    },
+    "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
+    "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
+    "unattributedProject": "ආරෝපණය නොකළ"
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

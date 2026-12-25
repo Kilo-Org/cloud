@@ -5018,7 +5018,10 @@
       "csvCost": "Chi phí (USD)",
       "rowSummary": "{{requests}} yêu cầu · {{tokens}}",
       "emptyTitle": "Không có dữ liệu mức sử dụng"
-    }
+    },
+    "topProjects": "Dự án hàng đầu",
+    "topUsers": "Người dùng hàng đầu",
+    "unattributedProject": "Chưa được gán"
   },
   "integrations": {
     "title": "Tích hợp",

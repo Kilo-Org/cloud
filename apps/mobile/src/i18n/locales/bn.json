@@ -5018,7 +5018,10 @@
       "csvCost": "খরচ (USD)",
       "rowSummary": "{{requests}}টি অনুরোধ · {{tokens}}",
       "emptyTitle": "কোনো ব্যবহারের ডেটা নেই"
-    }
+    },
+    "topProjects": "শীর্ষ প্রকল্প",
+    "topUsers": "শীর্ষ ব্যবহারকারী",
+    "unattributedProject": "অনির্ধারিত"
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

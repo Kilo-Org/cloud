@@ -5018,7 +5018,10 @@
       "csvCost": "Kostua (USD)",
       "rowSummary": "{{requests}} eskaera · {{tokens}}",
       "emptyTitle": "Ez dago erabilera-daturik"
-    }
+    },
+    "topProjects": "Proiektu erabilienak",
+    "topUsers": "Erabiltzaile erabilienak",
+    "unattributedProject": "Esleitu gabea"
   },
   "integrations": {
     "title": "Integrazioak",

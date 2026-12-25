@@ -17,6 +17,7 @@ import {
   type UsageFilters,
   usageFilterValueLabel,
 } from './usage-filters';
+import { projectDisplayLabels } from './usage-project-labels';
 
 type UsageFiltersBarProps = {
   scope: UsageScope;
@@ -44,6 +45,19 @@ export function UsageActiveFilters({
 }: Readonly<UsageActiveFiltersProps>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
+  const unattributedLabel = t('usage.unattributedProject');
+  const projectValues = useMemo(
+    () => [
+      ...new Set(
+        active.filter(filter => filter.dimension === 'project').map(filter => filter.value)
+      ),
+    ],
+    [active]
+  );
+  const projectLabels = useMemo(
+    () => projectDisplayLabels(projectValues, unattributedLabel),
+    [projectValues, unattributedLabel]
+  );
   return (
     <View className="gap-2">
       <View className="flex-row flex-wrap items-center gap-2">
@@ -61,7 +75,10 @@ export function UsageActiveFilters({
         >
           {active.map(filter => {
             const dimension = t(usageDimensionLabelKey(filter.dimension));
-            const value = usageFilterValueLabel(filter.dimension, filter.value, labelForValue);
+            const value =
+              filter.dimension === 'project'
+                ? (projectLabels.get(filter.value) ?? filter.value)
+                : usageFilterValueLabel(filter.dimension, filter.value, labelForValue);
             const label =
               filter.direction === 'include'
                 ? t('usage.filters.chipInclude', { dimension, value })

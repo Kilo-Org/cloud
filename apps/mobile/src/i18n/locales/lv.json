@@ -5112,7 +5112,10 @@
       "csvCost": "Izmaksas (USD)",
       "rowSummary": "{{requests}} pieprasījumi · {{tokens}}",
       "emptyTitle": "Nav lietojuma datu"
-    }
+    },
+    "topProjects": "Populārākie projekti",
+    "topUsers": "Populārākie lietotāji",
+    "unattributedProject": "Nepiešķirts"
   },
   "integrations": {
     "title": "Integrācijas",

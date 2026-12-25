@@ -5206,7 +5206,10 @@
       "csvCost": "Náklady (USD)",
       "rowSummary": "{{requests}} požadavků · {{tokens}}",
       "emptyTitle": "Žádná data o využití"
-    }
+    },
+    "topProjects": "Nejpoužívanější projekty",
+    "topUsers": "Nejpoužívanější uživatelé",
+    "unattributedProject": "Nepřiřazeno"
   },
   "integrations": {
     "title": "Integrace",

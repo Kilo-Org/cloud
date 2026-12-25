@@ -9,6 +9,7 @@ import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { UsageFilterSheet, UsageFilterSheetView } from './usage-filter-sheet';
+import { UsageFiltersBar } from './usage-filters-bar';
 import {
   addUsageFilter,
   clearUsageFilters,
@@ -41,10 +42,18 @@ vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/ui/icons', () => ({ SearchX: 'SearchX' }));
+vi.mock('@/components/ui/icons', () => ({ Plus: 'Plus', SearchX: 'SearchX', X: 'X' }));
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: () => ({
+    foreground: '#111111',
+    destructive: '#cc0000',
+    secondaryForeground: '#222222',
+  }),
+}));
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({ useUsageFilterSuggestions: vi.fn() }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgWithMembers: (...args: unknown[]) => {
@@ -399,6 +408,69 @@ describe('UsageFilterSheetView states', () => {
     expect(wideDimensions).toContain('user');
     expect(wideDimensions).toHaveLength(6);
     wide.unmount();
+  });
+});
+
+describe('UsageFilterSheetView project labels', () => {
+  const poolA = 'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000001';
+  const poolB = 'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000002';
+
+  it('formats project suggestions with benchmark disambiguation and plain values', async () => {
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'project',
+          suggestions: suggestions({ keys: [poolA, poolB, 'handbook'] }),
+        })
+      )
+    );
+    const rows = ui.renderer.root.findAll(type('ChoiceRow'));
+    expect(rows.map(row => row.props.label)).toEqual([
+      'shared (benchmark pool, 00000000)',
+      'shared (benchmark pool, 00000000)',
+      'handbook',
+    ]);
+    ui.unmount();
+  });
+
+  it('formats project values in active filter chips', async () => {
+    let filters = clearUsageFilters();
+    filters = addUsageFilter(filters, 'project', 'include', poolA);
+    filters = addUsageFilter(filters, 'project', 'exclude', '');
+    const ui = await renderWithProviders(
+      createElement(UsageFiltersBar, {
+        scope: PERSONAL,
+        filters,
+        onOpenSheet: () => undefined,
+        onRemoveFilter: () => undefined,
+        onClearAll: () => undefined,
+      })
+    );
+    const chips = ui.renderer.root
+      .findAll(type('Button'))
+      .filter(
+        node =>
+          typeof node.props.testID === 'string' &&
+          node.props.testID.startsWith('usage-filter-chip-')
+      );
+    const labels = chips.map(node => node.props.accessibilityLabel);
+    const dimension = i18n.t('agentChat.sessionFilter.project');
+    expect(labels).toEqual([
+      i18n.t('usage.filters.removeFilter', {
+        filter: i18n.t('usage.filters.chipInclude', {
+          dimension,
+          value: 'shared (benchmark pool)',
+        }),
+      }),
+      i18n.t('usage.filters.removeFilter', {
+        filter: i18n.t('usage.filters.chipExclude', {
+          dimension,
+          value: 'Unattributed',
+        }),
+      }),
+    ]);
+    ui.unmount();
   });
 });
 

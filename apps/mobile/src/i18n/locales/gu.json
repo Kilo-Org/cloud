@@ -5018,7 +5018,10 @@
       "csvCost": "ખર્ચ (USD)",
       "rowSummary": "{{requests}} વિનંતીઓ · {{tokens}}",
       "emptyTitle": "કોઈ વપરાશ ડેટા નથી"
-    }
+    },
+    "topProjects": "ટોચના પ્રોજેક્ટ",
+    "topUsers": "ટોચના વપરાશકર્તાઓ",
+    "unattributedProject": "શ્રેય ન આપેલ"
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

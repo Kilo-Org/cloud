@@ -5018,7 +5018,10 @@
       "csvCost": "Трошок (USD)",
       "rowSummary": "{{requests}} барања · {{tokens}}",
       "emptyTitle": "Нема податоци за користење"
-    }
+    },
+    "topProjects": "Најкористени проекти",
+    "topUsers": "Најкористени корисници",
+    "unattributedProject": "Недоделено"
   },
   "integrations": {
     "title": "Интеграции",

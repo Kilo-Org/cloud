@@ -5018,7 +5018,10 @@
       "csvCost": "تێچوو (USD)",
       "rowSummary": "{{requests}} داواکاری · {{tokens}}",
       "emptyTitle": "هیچ داتای بەکارهێنان نییە"
-    }
+    },
+    "topProjects": "پرۆژە سەرەکییەکان",
+    "topUsers": "بەکارهێنەرە سەرەکییەکان",
+    "unattributedProject": "دیاری نەکراو"
   },
   "integrations": {
     "title": "یەکخستنەکان",

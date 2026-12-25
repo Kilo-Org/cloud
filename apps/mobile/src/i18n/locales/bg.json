@@ -5018,7 +5018,10 @@
       "csvCost": "Разход (USD)",
       "rowSummary": "{{requests}} заявки · {{tokens}}",
       "emptyTitle": "Няма данни за потреблението"
-    }
+    },
+    "topProjects": "Най-използвани проекти",
+    "topUsers": "Най-активни потребители",
+    "unattributedProject": "Невъзложен"
   },
   "integrations": {
     "title": "Интеграции",

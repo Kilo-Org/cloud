@@ -4935,7 +4935,10 @@
       "csvCost": "ຄ່າໃຊ້ຈ່າຍ (USD)",
       "rowSummary": "{{requests}} ຄຳຂໍ · {{tokens}}",
       "emptyTitle": "ບໍ່ມີຂໍ້ມູນການນຳໃຊ້"
-    }
+    },
+    "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
+    "topUsers": "ຜູ້ໃຊ້ທີ່ໃຊ້ຫຼາຍສຸດ",
+    "unattributedProject": "ບໍ່ໄດ້ລະບຸ"
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

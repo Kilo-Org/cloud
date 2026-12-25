@@ -5018,7 +5018,10 @@
       "csvCost": "لګښت (USD)",
       "rowSummary": "{{requests}} غوښتنې · {{tokens}}",
       "emptyTitle": "د کارونې ډاټا نشته"
-    }
+    },
+    "topProjects": "مخکښې پروژې",
+    "topUsers": "مخکښ کاروونکي",
+    "unattributedProject": "نه منسوب شوی"
   },
   "integrations": {
     "title": "ادغامونه",

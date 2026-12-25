@@ -1,6 +1,7 @@
 import type { GcpFederatedBinding } from '@kilocode/encryption';
 import {
   workerBrokerProofFromEnv,
+  workerSecretBindings,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -29,15 +30,9 @@ export function stsBrokerProof(env: StsBrokerEnv) {
  * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID`, the
  * public `BITBUCKET_CLIENT_ID` and the active key ids and public keys name no credential.
  */
-const BINDINGS = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-  BITBUCKET_CLIENT_SECRET: 'BITBUCKET_CLIENT_SECRET',
-  GITHUB_APP_PRIVATE_KEY: 'GITHUB_APP_PRIVATE_KEY',
-  GITHUB_LITE_APP_PRIVATE_KEY: 'GITHUB_LITE_APP_PRIVATE_KEY',
-  GITHUB_APP_CLIENT_SECRET: 'GITHUB_APP_CLIENT_SECRET',
-  GITLAB_CLIENT_SECRET: 'GITLAB_CLIENT_SECRET',
-} as const;
+const BINDINGS = workerSecretBindings('git-token-service', {
+  localOnly: { NEXTAUTH_SECRET: 'NEXTAUTH_SECRET' },
+});
 
 export type GitTokenServiceSecretName = keyof typeof BINDINGS;
 

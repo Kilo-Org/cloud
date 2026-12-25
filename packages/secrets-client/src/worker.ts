@@ -8,10 +8,13 @@ import {
   parseRpcResult,
   validateBrokerProofOptions,
   WORKER_ENV_ERROR_MESSAGE,
+  WORKER_POLICY_SECRETS,
   type BrokerProofEnv,
   type BrokerProofOptions,
   type BundleRequest,
   type BundleResult,
+  type WorkerPolicySecretName,
+  type WorkerPolicyWorkload,
 } from '@kilocode/sts-contracts';
 import { createSecrets } from './client';
 import { SecretUnavailableError, type SecretUnavailableReason } from './errors';
@@ -54,6 +57,59 @@ export function createWorkerBrokerProof<TEnv extends BrokerProofEnv>(
  * construction.
  */
 export type WorkerSecretsOptions = { brokerProof: BrokerProofOptions };
+
+/** Binding overrides for a workload's policy secrets; an omitted secret maps to its own name. */
+export type WorkerSecretBindingsOverrides<W extends WorkerPolicyWorkload> = Partial<
+  Record<WorkerPolicySecretName<W>, string>
+>;
+
+/** Options for building a Worker's canonical secret name -> deployment binding map. */
+export type WorkerSecretBindingsOptions<
+  W extends WorkerPolicyWorkload,
+  TOverrides extends WorkerSecretBindingsOverrides<W> = WorkerSecretBindingsOverrides<W>,
+  TLocal extends Record<string, string> = Record<never, string>,
+> = {
+  /** Binding overrides for policy-granted secrets. */
+  bindings?: TOverrides;
+  /** Non-production-only secrets the policy does not grant, with their deployment bindings. */
+  localOnly?: TLocal;
+};
+
+/** The frozen binding map: policy secrets (identity or overridden) plus local-only entries. */
+export type WorkerSecretBindings<
+  W extends WorkerPolicyWorkload,
+  TOverrides extends WorkerSecretBindingsOverrides<W>,
+  TLocal extends Record<string, string>,
+> = Readonly<
+  { [K in WorkerPolicySecretName<W>]: K extends keyof TOverrides ? TOverrides[K] : K } & TLocal
+>;
+
+/**
+ * Builds a frozen secret name -> deployment binding map from the compiled policy manifest for
+ * `workload`. Every policy secret maps to its own name unless `options.bindings` overrides it;
+ * `options.localOnly` merges in secrets read only by local profiles. The policy YAML files remain
+ * the single source of truth.
+ */
+export function workerSecretBindings<
+  W extends WorkerPolicyWorkload,
+  const TOverrides extends WorkerSecretBindingsOverrides<W> = Record<never, string>,
+  const TLocal extends Record<string, string> = Record<never, string>,
+>(
+  workload: W,
+  options: WorkerSecretBindingsOptions<W, TOverrides, TLocal> = {}
+): WorkerSecretBindings<W, TOverrides, TLocal> {
+  const overrides = (options.bindings ?? {}) as Record<string, string>;
+  const bindings: Record<string, string> = {};
+  for (const name of WORKER_POLICY_SECRETS[workload]) {
+    bindings[name] = overrides[name] ?? name;
+  }
+  for (const [name, binding] of Object.entries(
+    (options.localOnly ?? {}) as Record<string, string>
+  )) {
+    bindings[name] = binding;
+  }
+  return Object.freeze(bindings) as WorkerSecretBindings<W, TOverrides, TLocal>;
+}
 
 /**
  * The STS entrypoint as a consumer's service binding exposes it. A Worker binds the class as

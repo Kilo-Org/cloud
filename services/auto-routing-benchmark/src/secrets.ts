@@ -2,6 +2,7 @@ import {
   SecretUnavailableError,
   createWorkerBrokerProof,
   createWorkerSecretReader,
+  workerSecretBindings,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-sender';
@@ -27,11 +28,9 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.
  */
-export const BINDINGS = {
-  BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
-  OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
-} as const;
+export const BINDINGS = workerSecretBindings('auto-routing-benchmark', {
+  localOnly: { INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' },
+});
 
 export type AutoRoutingBenchmarkSecretName = keyof typeof BINDINGS;
 

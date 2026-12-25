@@ -3,6 +3,7 @@ import {
   createWorkerBrokerProof,
   createWorkerSecretReader,
   secretsSource as sharedSecretsSource,
+  workerSecretBindings,
   workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
@@ -47,19 +48,9 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
  * grants only what a workload reads, and the four should be deleted from the deployment rather
  * than copied into Infisical.
  */
-const BINDINGS = {
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  CLOUD_AGENT_STREAM_TICKET_SECRET: 'CLOUD_AGENT_STREAM_TICKET_SECRET',
-  CLOUD_AGENT_PREVIEW_SESSION_SECRET: 'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
-  AGENT_ENV_VARS_PRIVATE_KEY: 'AGENT_ENV_VARS_PRIVATE_KEY',
-  R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
-  R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
-  AWS_BYOC_CREDENTIALS: 'AWS_BYOC_CREDENTIALS',
-  AWS_BYOC_KILO_ROLE_ARN: 'AWS_BYOC_KILO_ROLE_ARN',
-  AWS_EC2_BYOC_RELEASE: 'AWS_EC2_BYOC_RELEASE',
-  AWS_EC2_HOST_AMI_IDS: 'AWS_EC2_HOST_AMI_IDS',
-} as const;
+const BINDINGS = workerSecretBindings('cloud-agent-next', {
+  localOnly: { INTERNAL_API_SECRET: 'INTERNAL_API_SECRET' },
+});
 
 /** The Secrets Store copies of canonical names whose legacy value is a store binding. */
 const STORE_BINDINGS = {

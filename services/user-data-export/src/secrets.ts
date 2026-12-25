@@ -1,5 +1,6 @@
 import {
   brokerProofFromEnv,
+  workerSecretBindings,
   workerSecretsFor,
   type BrokerProofEnv,
   type BundleBinding,
@@ -16,14 +17,9 @@ import {
  * to STS, so no production path reads it, and a rollback that re-admits the shared key must
  * restore that grant first, because every read goes over STS.
  */
-export const BINDINGS = {
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  USER_DATA_EXPORT_DISPATCH_SECRET: 'USER_DATA_EXPORT_DISPATCH_SECRET',
-  CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
-  R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
-  R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
-} as const;
+export const BINDINGS = workerSecretBindings('user-data-export', {
+  localOnly: { INTERNAL_API_SECRET: 'INTERNAL_API_SECRET' },
+});
 
 export type UserDataExportSecretName = keyof typeof BINDINGS;
 

@@ -1,5 +1,6 @@
 import {
   verifyBrokerCallerProof,
+  WORKER_POLICY_SECRETS,
   type BundleRequest,
   type BundleResult,
 } from '@kilocode/sts-contracts';
@@ -15,6 +16,7 @@ import {
   secretsSource,
   WORKER_ENV_ERROR_MESSAGE,
   workerBrokerProofFromEnv,
+  workerSecretBindings,
   workerSecretsFor,
 } from '../src/worker';
 
@@ -261,5 +263,34 @@ describe('createStsSourceReadMarker', () => {
     marker.resetForTest();
     marker.record('again');
     expect(log).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('workerSecretBindings', () => {
+  it('derives policy secrets identity-mapped, applies overrides, and merges local-only entries', () => {
+    const bindings = workerSecretBindings('auto-routing', {
+      bindings: { OPENROUTER_API_KEY: 'OVERRIDDEN_OPENROUTER_KEY' },
+      localOnly: { INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' },
+    });
+
+    expect(Object.isFrozen(bindings)).toBe(true);
+    for (const name of WORKER_POLICY_SECRETS['auto-routing']) {
+      expect(bindings[name]).toBe(
+        name === 'OPENROUTER_API_KEY' ? 'OVERRIDDEN_OPENROUTER_KEY' : name
+      );
+    }
+    expect(bindings.INTERNAL_API_SECRET).toBe('INTERNAL_API_SECRET_PROD');
+    expect(Object.keys(bindings).sort()).toEqual(
+      [...WORKER_POLICY_SECRETS['auto-routing'], 'INTERNAL_API_SECRET'].sort()
+    );
+  });
+
+  it('maps a workload with no local-only entries to its policy secrets alone', () => {
+    const bindings = workerSecretBindings('kilo-chat');
+
+    expect(Object.keys(bindings).sort()).toEqual([...WORKER_POLICY_SECRETS['kilo-chat']].sort());
+    for (const name of WORKER_POLICY_SECRETS['kilo-chat']) {
+      expect(bindings[name]).toBe(name);
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
+import { STS_DENIED_PROBE_APL_EXCLUSION, WORKER_POLICY_SECRETS } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
@@ -94,6 +94,17 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('matches the generated worker policy secrets manifest to the shipped YAML sources', () => {
+    const expected = Object.fromEntries(
+      shippedPolicyDocuments()
+        .map(({ document }) => PolicySchema.parse(document))
+        .filter(policy => policy.identity.kind === 'worker-binding')
+        .map(policy => [policy.workload, [...new Set(policy.secrets)].sort()] as const)
+        .sort(([left], [right]) => left.localeCompare(right))
+    );
+    expect(WORKER_POLICY_SECRETS).toEqual(expected);
   });
 
   it('keeps the identity digest of a policy that requires a protected ref', async () => {

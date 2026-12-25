@@ -1,5 +1,6 @@
 import {
   brokerProofFromEnv,
+  workerSecretBindings,
   workerSecretsFor,
   type BrokerProofEnv,
   type BundleBinding,
@@ -13,11 +14,7 @@ import {
  * The erasure route stopped reading `INTERNAL_API_SECRET` (#13653), so the policy grants no shared
  * internal secret and nothing here asks STS for it.
  */
-const BINDINGS = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  SESSION_SYNC_SECRET: 'SESSION_SYNC_SECRET',
-  CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
-} as const;
+const BINDINGS = workerSecretBindings('session-sync');
 
 export type SessionSyncSecretName = keyof typeof BINDINGS;
 type LegacyBindingName = (typeof BINDINGS)[SessionSyncSecretName];

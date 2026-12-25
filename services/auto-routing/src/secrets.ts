@@ -1,4 +1,8 @@
-import { createWorkerBrokerProof, createWorkerSecretReader } from '@kilocode/secrets-client';
+import {
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
+  workerSecretBindings,
+} from '@kilocode/secrets-client';
 import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
@@ -15,14 +19,9 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
  * `INTERNAL_API_SECRET` serves only the non-production shared-key arms: production pins every sender
  * to STS and no longer grants the shared key.
  */
-export const BINDINGS = {
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
-  OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
-  O11Y_CF_AE_API_TOKEN: 'O11Y_CF_AE_API_TOKEN',
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  AUTO_ROUTING_DECISION_SECRET: 'AUTO_ROUTING_DECISION_SECRET',
-  AI_GATEWAY_PROVIDER_API_KEY: 'AI_GATEWAY_PROVIDER_API_KEY',
-} as const;
+export const BINDINGS = workerSecretBindings('auto-routing', {
+  localOnly: { INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' },
+});
 
 export type AutoRoutingSecretName = keyof typeof BINDINGS;
 

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { WORKER_POLICY_SECRETS, type WorkerPolicyWorkload } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
@@ -38,6 +39,76 @@ const BINDINGS_MAPS = [
   /^(?:export )?const BINDINGS = \{/m,
   /^(?:export )?const SECRETS_STORE_BINDINGS = \{/m,
 ];
+
+/** A reader that derives its map from the compiled policy manifest with `workerSecretBindings`. */
+const WORKER_SECRET_BINDINGS_CALL =
+  /^(?:export )?const [A-Z][A-Z0-9_]* = workerSecretBindings\(\s*'([^']+)'/m;
+
+const LITERAL_ENTRY = /([A-Z][A-Z0-9_]*)\s*:\s*'([A-Z][A-Z0-9_]*)'/g;
+
+/** The entries of an object literal named `key` inside a call body, or empty when absent. */
+function objectLiteralEntries(body: string, key: string): Array<[string, string]> {
+  const start = new RegExp(`\\b${key}\\s*:\\s*\\{`).exec(body);
+  if (start === null) return [];
+  const open = body.indexOf('{', start.index);
+  let depth = 0;
+  let end = -1;
+  for (let index = open; index < body.length; index++) {
+    if (body[index] === '{') depth++;
+    else if (body[index] === '}') {
+      depth--;
+      if (depth === 0) {
+        end = index;
+        break;
+      }
+    }
+  }
+  if (end === -1) throw new Error(`unclosed ${key} object literal`);
+  return [...body.slice(open, end + 1).matchAll(LITERAL_ENTRY)].map(match => [match[1], match[2]]);
+}
+
+type ReaderBindings = {
+  entries: Array<[stsName: string, binding: string]>;
+  /** Present for a reader built with `workerSecretBindings`: its declared workload argument. */
+  callWorkload?: string;
+  overrideNames?: string[];
+  localOnlyNames?: string[];
+};
+
+/** The bindings a `workerSecretBindings(workload, options)` call derives, or null when absent. */
+function workerSecretBindingsReader(source: string): ReaderBindings | null {
+  const found = WORKER_SECRET_BINDINGS_CALL.exec(source);
+  if (found === null) return null;
+  const callWorkload = found[1];
+  const open = source.indexOf('(', found.index);
+  let depth = 0;
+  let end = -1;
+  for (let index = open; index < source.length; index++) {
+    if (source[index] === '(') depth++;
+    else if (source[index] === ')') {
+      depth--;
+      if (depth === 0) {
+        end = index;
+        break;
+      }
+    }
+  }
+  if (end === -1) throw new Error('unclosed workerSecretBindings call');
+  const body = source.slice(open + 1, end);
+  const overrides = objectLiteralEntries(body, 'bindings');
+  const localOnly = objectLiteralEntries(body, 'localOnly');
+  const policyNames = WORKER_POLICY_SECRETS[callWorkload as WorkerPolicyWorkload] ?? ([] as const);
+  const map = new Map<string, string>(
+    policyNames.map(name => [name, overrides.find(([key]) => key === name)?.[1] ?? name])
+  );
+  for (const [name, binding] of localOnly) map.set(name, binding);
+  return {
+    entries: [...map],
+    callWorkload,
+    overrideNames: overrides.map(([name]) => name),
+    localOnlyNames: localOnly.map(([name]) => name),
+  };
+}
 
 /** The optional map from a reader's lookup name to the canonical STS name it prefers. */
 const CANONICAL_STS_MAP = /^(?:export )?const CANONICAL_STS_NAMES(?::[^=]+)? = \{/m;
@@ -126,14 +197,18 @@ function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, strin
 
 describe('policy secrets match the reader that serves them', () => {
   const { byDir, dirOf } = configs();
-  const readerOf = new Map<string, Array<[string, string]>>();
+  const readerOf = new Map<string, ReaderBindings>();
   const canonicalOf = new Map<string, Array<[string, string]>>();
   for (const [workload, dir] of dirOf) {
     const file = join(dir, 'src/secrets.ts');
     if (!existsSync(join(repoRoot, file))) continue;
     const source = readFileSync(join(repoRoot, file), 'utf8');
-    const entries = bindingEntries(source);
-    if (entries !== null) readerOf.set(workload, entries);
+    const derived = workerSecretBindingsReader(source);
+    if (derived !== null) readerOf.set(workload, derived);
+    else {
+      const entries = bindingEntries(source);
+      if (entries !== null) readerOf.set(workload, { entries });
+    }
     const canonical = canonicalEntries(source);
     if (canonical !== null) canonicalOf.set(workload, canonical);
   }
@@ -166,8 +241,22 @@ describe('policy secrets match the reader that serves them', () => {
       });
       continue;
     }
+    if (reader.callWorkload !== undefined) {
+      it(`${file} derives its binding map from the ${policy.workload} policy`, () => {
+        expect(reader.callWorkload).toBe(policy.workload);
+        const unknownOverrides = (reader.overrideNames ?? []).filter(
+          name => !policy.secrets.includes(name)
+        );
+        expect(unknownOverrides).toEqual([]);
+        const allowedLocalOnly = LOCAL_ONLY_READER_NAMES[policy.workload] ?? [];
+        const unexpectedLocalOnly = (reader.localOnlyNames ?? []).filter(
+          name => !allowedLocalOnly.includes(name) || policy.secrets.includes(name)
+        );
+        expect(unexpectedLocalOnly).toEqual([]);
+      });
+    }
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
-      const names = reader
+      const names = reader.entries
         .map(([stsName]) => stsName)
         .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name));
       const canonicalNames = (canonical ?? []).map(([, canonicalName]) => canonicalName);
@@ -179,7 +268,7 @@ describe('policy secrets match the reader that serves them', () => {
     it(`${policy.workload} maps canonical names only for declared lookups`, () => {
       const unknown = canonical
         .map(([name]) => name)
-        .filter(name => !reader.some(([declared]) => declared === name));
+        .filter(name => !reader.entries.some(([declared]) => declared === name));
       expect(unknown).toEqual([]);
     });
   }
@@ -187,7 +276,9 @@ describe('policy secrets match the reader that serves them', () => {
   it('keeps every local-only reader name while its reader still declares it', () => {
     const unknown = Object.entries(LOCAL_ONLY_READER_NAMES).flatMap(([workload, names]) =>
       names
-        .filter(name => !(readerOf.get(workload) ?? []).some(([declared]) => declared === name))
+        .filter(
+          name => !(readerOf.get(workload)?.entries ?? []).some(([declared]) => declared === name)
+        )
         .map(name => `${workload}:${name}`)
     );
     expect(unknown).toEqual([]);
@@ -205,13 +296,14 @@ describe('policy secrets match the reader that serves them', () => {
 
   for (const [workload, reader] of readerOf) {
     it(`${workload} maps each lookup name to a secret of its own manifest`, () => {
+      const entries = reader.entries;
       const dir = dirOf.get(workload);
       const worker = dir === undefined ? undefined : byDir.get(dir);
       if (worker === undefined) throw new Error(`${workload} has no config`);
       const vars = new Set(Object.keys(worker.config.vars ?? {}));
       const storeEntries = worker.config.secrets_store_secrets ?? [];
-      expect(new Set(reader.map(([stsName]) => stsName)).size).toBe(reader.length);
-      for (const [stsName, binding] of reader) {
+      expect(new Set(entries.map(([stsName]) => stsName)).size).toBe(entries.length);
+      for (const [stsName, binding] of entries) {
         expect(vars.has(binding), `${workload}: ${binding} is a var, not a secret`).toBe(false);
         // A Secrets Store binding is in the manifest, and the entry behind it must hold the secret
         // the lookup name denotes: its own name, or that name behind a manager prefix

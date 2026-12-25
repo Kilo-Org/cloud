@@ -14,6 +14,7 @@ export {
   secretsSource,
   WORKER_ENV_ERROR_MESSAGE,
   workerBrokerProofFromEnv,
+  workerSecretBindings,
   workerSecretsFor,
 } from './worker';
 export type {
@@ -24,6 +25,9 @@ export type {
   SecretRefusalLabel,
   SecretsSource,
   StsSourceReadMarker,
+  WorkerSecretBindings,
+  WorkerSecretBindingsOptions,
+  WorkerSecretBindingsOverrides,
   WorkerSecretReaderOptions,
   WorkerSecretsOptions,
 } from './worker';

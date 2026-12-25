@@ -733,6 +733,8 @@ describe('review memory proposal interaction', () => {
         return { proposals: h.rows.filter(row => statuses.includes(row.status)), nextCursor: null };
       }
     );
+    const summaryCallsBefore = h.summary.mock.calls.length;
+    const listCallsBefore = h.list.mock.calls.length;
     change(ui.renderer.root, 'codeReviewer.reviewMemory.proposalTitle', 'Updated title');
     press(button(ui.renderer.root, 'common.save'));
     await waitFor(
@@ -740,11 +742,23 @@ describe('review memory proposal interaction', () => {
         button(ui.renderer.root, 'securityAgent.analysis.action.dismiss').props.disabled === false
     );
     expect(h.rows[0]?.title).toBe('Updated title');
+    // The invalidated refetches have not settled yet, so the list still shows
+    // the pre-save row and neither query has delivered fresh data.
+    expect(firstRow(ui.renderer.root).props.accessibilityLabel).toContain(
+      i18n.t('codeReviewer.reviewMemory.status.open')
+    );
     await act(async () => {
       gate.resolve(undefined);
       await gate.promise;
     });
-    await waitFor(() => h.rows[0]?.title === 'Updated title');
+    await waitFor(() =>
+      String(firstRow(ui.renderer.root).props.accessibilityLabel).includes(
+        i18n.t('codeReviewer.reviewMemory.status.edited')
+      )
+    );
+    expect(firstRow(ui.renderer.root).props.accessibilityLabel).toContain('Updated title');
+    expect(h.list.mock.calls.length).toBeGreaterThan(listCallsBefore);
+    expect(h.summary.mock.calls.length).toBeGreaterThan(summaryCallsBefore);
     ui.unmount();
   });
 

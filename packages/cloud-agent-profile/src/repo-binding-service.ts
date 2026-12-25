@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { lockProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
 import { MAX_OWNER_REPO_BINDINGS } from './contracts/profiles';
+import { canonicalRepoFullName } from './profile-resolution';
 import {
   upsertBinding,
   countBindings,
@@ -10,7 +11,6 @@ import {
   findBinding,
   deleteBindingForRepo,
   selectBindingsWithProfiles,
-  canonicalRepoFullName,
 } from './repo-binding-db';
 
 type RepoBinding = {

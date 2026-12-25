@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "decompositionStrategy": "parallel_branches",
+  "consumerChangePolicy": "revalidate",
+  "documentRoles": ["contract", "validation-note"],
+  "contextSelectors": [
+    { "selector": "document_role", "role": "contract" },
+    { "selector": "handoff_kind", "kind": "final" },
+    { "selector": "prerequisite_handoff_summary" },
+    { "selector": "unread_messages" }
+  ],
+  "taskMachine": {
+    "name": "parallel-task",
+    "version": 1,
+    "states": ["open", "active", "done"],
+    "initial": "open",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "contract-accepted",
+        "implementation": "builtin:artifact_accepted",
+        "bindings": { "role": "contract" }
+      },
+      {
+        "id": "units-done",
+        "implementation": "builtin:work_item_state",
+        "bindings": { "state": "done" }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "activate",
+        "from": "open",
+        "to": "active",
+        "conditions": ["contract-accepted"],
+        "priority": 1
+      },
+      {
+        "id": "complete",
+        "from": "active",
+        "to": "done",
+        "conditions": ["units-done"],
+        "priority": 1
+      }
+    ]
+  },
+  "unitMachine": {
+    "name": "parallel-unit",
+    "version": 1,
+    "states": ["planned", "implementing", "validating", "done"],
+    "initial": "planned",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "contract-accepted",
+        "implementation": "builtin:artifact_accepted",
+        "bindings": { "role": "contract" }
+      },
+      {
+        "id": "producer-complete",
+        "implementation": "builtin:work_item_state",
+        "bindings": { "state": "done" }
+      },
+      {
+        "id": "deployment-asserted",
+        "implementation": "manual:assertion",
+        "bindings": {}
+      },
+      {
+        "id": "validation-note-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "validation-note" }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "start-consumer",
+        "from": "planned",
+        "to": "implementing",
+        "conditions": ["contract-accepted"],
+        "priority": 1
+      },
+      {
+        "id": "start-validation",
+        "from": "implementing",
+        "to": "validating",
+        "conditions": ["deployment-asserted", "producer-complete"],
+        "priority": 1
+      },
+      {
+        "id": "complete",
+        "from": "validating",
+        "to": "done",
+        "conditions": ["validation-note-present"],
+        "priority": 1
+      }
+    ]
+  }
+}

@@ -35,6 +35,42 @@ export const ARTIFACT_MIRROR_SESSIONS_DIR_NAME = 'sessions';
 /** Index name while it is being written, before the atomic rename. */
 const MANIFEST_PART_FILE_NAME = `${ARTIFACT_MIRROR_MANIFEST_FILE_NAME}.part`;
 
+/** Most mirror roots whose last verified snapshot is remembered. */
+export const MAX_CACHED_MIRROR_ROOTS = 8;
+
+/**
+ * How long an unchanged snapshot may skip the full repair walk. Well above the
+ * sync interval so intervening unchanged runs actually skip the walk.
+ */
+export const ARTIFACT_MIRROR_REPAIR_INTERVAL_MS = 60 * 60 * 1000;
+
+/** How many unchanged runs may skip the full repair walk before repairing. */
+export const ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL = 100;
+
+type MirrorVerification = {
+  bytes: string;
+  verifiedAt: number;
+  skippedRuns: number;
+};
+
+/**
+ * Last snapshot that completed a full walk for each mirror root. The cache is
+ * bounded by root count; time and run-count limits force a periodic repair.
+ */
+const mirrorVerifications = new Map<string, MirrorVerification>();
+
+function rememberVerification(rootUri: string, bytes: string, verifiedAt: number): void {
+  mirrorVerifications.delete(rootUri);
+  mirrorVerifications.set(rootUri, { bytes, verifiedAt, skippedRuns: 0 });
+  while (mirrorVerifications.size > MAX_CACHED_MIRROR_ROOTS) {
+    const oldest = mirrorVerifications.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    mirrorVerifications.delete(oldest);
+  }
+}
+
 /**
  * One path segment the mirror may create: no separator, no dot segment, and
  * short enough to leave room for a staging suffix.
@@ -125,12 +161,17 @@ export function mirrorSessionDir(sessionId: string): Directory | null {
  * called it; a snapshot that stopped partway still moved the tree, and reports
  * `true` for it.
  */
-export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean {
+export function applyArtifactSnapshot(
+  manifest: ArtifactMirrorManifest,
+  options: { forceRepair?: boolean } = {}
+): boolean {
   const root = artifactMirrorRoot();
   if (root === null) {
     return false;
   }
+  let rootUri: string | null = null;
   try {
+    rootUri = root.uri;
     const safeSessions: ArtifactMirrorSession[] = [];
     for (const session of manifest.sessions) {
       if (isSafeMirrorPathSegment(session.id) && isMirrorEntryName(session.id)) {
@@ -145,9 +186,28 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
       }
     }
     const safeManifest: ArtifactMirrorManifest = { ...manifest, sessions: safeSessions };
-    let repaired = ensureDirectory(root);
+    const bytes = serializeArtifactMirrorManifest(safeManifest);
     const sessionsDirectory = new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
+    const manifestFile = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
+    const now = Date.now();
+    const cached = mirrorVerifications.get(rootUri);
+    if (
+      options.forceRepair !== true &&
+      cached?.bytes === bytes &&
+      now >= cached.verifiedAt &&
+      now - cached.verifiedAt < ARTIFACT_MIRROR_REPAIR_INTERVAL_MS &&
+      cached.skippedRuns < ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL &&
+      root.exists &&
+      sessionsDirectory.exists &&
+      manifestFile.exists
+    ) {
+      cached.skippedRuns += 1;
+      return false;
+    }
+
+    let repaired = ensureDirectory(root);
     repaired = ensureDirectory(sessionsDirectory) || repaired;
+    let complete = true;
 
     // The index lists exactly the folders below, so a reader never finds a session
     // whose id could not name one.
@@ -160,13 +220,24 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
         sessionDirectory,
         new Set(session.files.map(file => file.id))
       );
-      repaired = pruned || repaired;
+      repaired = pruned.pruned || repaired;
+      complete = complete && pruned.complete;
     }
 
-    repaired = pruneStaleEntries(sessionsDirectory, liveSessionIds) || repaired;
-    writeManifest(root, safeManifest);
+    const prunedSessions = pruneStaleEntries(sessionsDirectory, liveSessionIds);
+    repaired = prunedSessions.pruned || repaired;
+    complete = complete && prunedSessions.complete;
+    writeManifest(root, bytes);
+    if (complete) {
+      rememberVerification(rootUri, bytes, now);
+    } else {
+      mirrorVerifications.delete(rootUri);
+    }
     return repaired;
   } catch {
+    if (rootUri !== null) {
+      mirrorVerifications.delete(rootUri);
+    }
     // Derived data: the next sync rebuilds it. Never throw into the caller, and
     // a partially applied snapshot is still a tree change to announce.
     return true;
@@ -178,6 +249,7 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
  * throws, because sign-out must not block on cache hygiene.
  */
 export function clearArtifactMirror(): void {
+  mirrorVerifications.clear();
   try {
     const root = artifactMirrorRoot();
     if (root?.exists) {
@@ -197,8 +269,7 @@ export function clearArtifactMirror(): void {
  * reader holding `manifest.json` never sees a half-written document. An
  * unchanged index is left alone, keeping the bytes (and the mtime) identical.
  */
-function writeManifest(root: Directory, manifest: ArtifactMirrorManifest): void {
-  const bytes = serializeArtifactMirrorManifest(manifest);
+function writeManifest(root: Directory, bytes: string): void {
   const target = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
   if (target.exists && target.textSync() === bytes) {
     return;
@@ -209,11 +280,17 @@ function writeManifest(root: Directory, manifest: ArtifactMirrorManifest): void 
   part.moveSync(target, { overwrite: true });
 }
 
-function pruneStaleEntries(directory: Directory, liveNames: ReadonlySet<string>): boolean {
+type PruneOutcome = {
+  complete: boolean;
+  pruned: boolean;
+};
+
+function pruneStaleEntries(directory: Directory, liveNames: ReadonlySet<string>): PruneOutcome {
+  let complete = true;
   let pruned = false;
   try {
     if (!directory.exists) {
-      return false;
+      return { complete: false, pruned };
     }
     for (const entry of directory.list()) {
       if (!liveNames.has(entry.name)) {
@@ -223,6 +300,7 @@ function pruneStaleEntries(directory: Directory, liveNames: ReadonlySet<string>)
         } catch {
           // One entry the filesystem refuses to delete must not stop the index
           // write, so it stays for the next run.
+          complete = false;
         }
       }
     }
@@ -230,8 +308,9 @@ function pruneStaleEntries(directory: Directory, liveNames: ReadonlySet<string>)
     // A folder the filesystem will not even list, or a path that is not one,
     // must not hold the index back either: whatever sits there stays for the
     // next run.
+    complete = false;
   }
-  return pruned;
+  return { complete, pruned };
 }
 
 /**

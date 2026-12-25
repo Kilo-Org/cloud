@@ -196,6 +196,27 @@ export function loadFilters() {
   return JSON.parse(readFileSync(new URL('./ci-path-filters.json', import.meta.url), 'utf8'));
 }
 
+// Jest test files apps/web/jest.config.ts can run: `**/src/**/*.test.ts(x)` under
+// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog and
+// script-outcome tests excepted). Playwright specs under apps/web/tests never
+// run in Jest.
+const WEB_JEST_TEST_RE =
+  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|lib\/script-outcome\.test\.ts$)).+\.test\.tsx?$/;
+
+// Whether a Jest `web-test` file is among the test-only files the affected
+// detector attributed to the web workspace. A change outside apps/web (for
+// example a mobile change) that a Playwright spec under apps/web/tests reads as
+// data selects `web` in test_only_packages with no Jest file, so the package
+// name alone must not fan out all 36 web-test shards. When the detector names
+// web with no apps/web test file at all, fail closed so a new attribution rule
+// cannot silently skip web-test.
+export function webTestFromTestOnly(affected) {
+  if (!(affected.test_only_packages ?? []).includes('web')) return 'false';
+  const webFiles = (affected.test_only_files ?? []).filter(file => file.startsWith('apps/web/'));
+  if (webFiles.length === 0) return 'true';
+  return webFiles.some(file => WEB_JEST_TEST_RE.test(file)) ? 'true' : 'false';
+}
+
 export function evaluateFilters({
   changedFiles,
   baseValid,
@@ -311,7 +332,9 @@ export function evaluateFilters({
   return outputs;
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
+  process.stdout.write(webTestFromTestOnly(JSON.parse(readFileSync(0, 'utf8'))));
+} else if (import.meta.main) {
   const baseSha = process.env.BASE_SHA ?? '';
   const mainReused = process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true';
   const eventName = process.env.GITHUB_EVENT_NAME ?? '';

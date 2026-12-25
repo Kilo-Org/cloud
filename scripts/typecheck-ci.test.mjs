@@ -1871,6 +1871,28 @@ test('the extension changes job carries the dependency-input install gate', () =
 const webTestInstall =
   "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
 
+test('web-test starts from a Jest test-only file, not any web test-only package', () => {
+  assert.equal(
+    ciJobs.changes.outputs.web_test_from_test_only,
+    '${{ steps.affected.outputs.web_test_from_test_only }}'
+  );
+  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
+  assert.match(
+    affected.run,
+    /web_test_from_test_only=\$\(node scripts\/ci\/match-path-filters\.mjs --web-test-from-test-only <<< "\$affected"\)/,
+    'the affected step asks the filter helper whether test_only files hold a web Jest test'
+  );
+  assert.match(affected.run, /echo "web_test_from_test_only=false"/, 'reuse skips web-test');
+  assert.match(affected.run, /echo "web_test_from_test_only=\$web_test_from_test_only"/);
+  const condition = ciJobs['web-test'].if;
+  assert.match(condition, /needs\.changes\.outputs\.web_test_from_test_only == 'true'/);
+  assert.doesNotMatch(
+    condition,
+    /test_only_packages/,
+    'a non-Jest apps/web file must not fan out all 36 web-test shards'
+  );
+});
+
 test('the web-test shards install the closure their Jest suite reads', () => {
   const job = ciJobs['web-test'];
   const install = job.steps.find(step => step.name === 'Install dependencies');

@@ -7,6 +7,7 @@ import {
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import {
+  admitsInteractiveOrganizationCredential,
   buildSsoAuthoritiesByDomain,
   collectOrganizationSsoDomains,
   liveSsoDomainClaimPredicate,
@@ -34,7 +35,6 @@ import {
   type SsoDomainAuthority,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { isDelegatedWorkloadTokenSource } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
@@ -561,13 +561,17 @@ export type InteractiveOrganizationSsoContext = {
 export function resolveOrganizationSsoProof(
   ctx: InteractiveOrganizationSsoContext
 ): SsoProof | null {
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
-    return interactiveSsoProof({
-      amr: sso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: sso.ssoOrganizationId,
-    });
+  if (ctx.userBearerFamily === 'uts') {
+    const sso = ctx.utsInteractiveSso;
+    if (sso !== undefined) {
+      return interactiveSsoProof({
+        amr: sso.amr,
+        tokenOrganizationId: ctx.signedOrganizationId,
+        workosOrganizationId: sso.ssoOrganizationId,
+      });
+    }
+    if (isGrantBasedNonInteractiveCredential(ctx)) return null;
+    return NO_SSO_PROOF;
   }
   if (ctx.browserSso !== undefined) {
     return browserSsoProof({
@@ -581,25 +585,28 @@ export function resolveOrganizationSsoProof(
 
 function isGrantBasedNonInteractiveCredential(ctx: InteractiveOrganizationSsoContext): boolean {
   if (ctx.userBearerFamily === 'uts') {
+    // A verified UTS workload grant bound to an organization keeps its grant-based
+    // admission. A legacy Kilo credential never sets userBearerFamily.
     return ctx.utsInteractiveSso === undefined && typeof ctx.signedOrganizationId === 'string';
   }
+  // Only verified credential provenance exempts a non-interactive credential. A legacy
+  // Kilo token's derived credential kind and token source come from its own claims, so
+  // neither is trusted here.
   return (
     ctx.user?.is_bot === true ||
     ctx.botId !== undefined ||
     ctx.cloudAgentAuthority !== undefined ||
     ctx.delegatedWorkload === true ||
     ctx.internalApiUse === true ||
-    ctx.credential === 'delegated_workload' ||
-    ctx.credential === 'service_assertion' ||
-    (ctx.authViaToken === true && isDelegatedWorkloadTokenSource(ctx.tokenSource))
+    ctx.credential === 'service_assertion'
   );
 }
 
 /**
- * The SSO context of a personal UTS user bearer (no signed organization) that names an
+ * The SSO context of a personal UTS credential (no signed organization) that names an
  * organization in its input. It answers to that organization's live SSO policy with the
  * interactive sign-in it carries; one without interactive provenance proves no SSO sign-in, so it
- * never takes the grant-based admission a workload or delegated bearer keeps.
+ * never takes the grant-based admission a workload or delegated credential keeps.
  */
 export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSsoContext>(
   ctx: T
@@ -615,22 +622,49 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
 }
 
 /**
- * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
- * the procedure or route names it: a personal bearer carries no route organization, so the bearer
- * gate could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso`
- * and keeps its grant-based admission; a non-SSO organization admits every interactive credential.
- * A failed policy read refuses with a retryable 503 rather than failing open.
+ * A verified interactive UTS credential answers to the target organization's live SSO policy
+ * once the procedure or route names it: a personal credential carries no route organization, so
+ * the request gate could not apply the policy. A verified workload or delegated credential keeps
+ * its grant-based admission; a non-SSO organization admits every interactive credential. A failed
+ * policy read refuses with a retryable 503 rather than failing open.
  */
 export async function assertOrganizationSso(
   ctx: InteractiveOrganizationSsoContext,
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<void> {
+  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
+    let admitted: boolean;
+    try {
+      admitted = await admitsInteractiveOrganizationCredential(fromDb, {
+        organizationId,
+        amr: ctx.utsInteractiveSso.amr,
+        ...(ctx.signedOrganizationId !== undefined && {
+          tokenOrganizationId: ctx.signedOrganizationId,
+        }),
+        ...(ctx.utsInteractiveSso.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+        }),
+      });
+    } catch {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      });
+    }
+    if (!admitted) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
+    return;
+  }
   const proof = resolveOrganizationSsoProof(ctx);
   if (proof === null) return;
   let policy: EffectiveOrganizationSsoPolicy;
   try {
-    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
+    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase(), fromDb);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',

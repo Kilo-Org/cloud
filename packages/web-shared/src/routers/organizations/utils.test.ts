@@ -2608,9 +2608,24 @@ describe('organization credential binding', () => {
       utsCtx(user, { signedOrganizationId: organization.id }),
       { ...utsCtx(user), userBearerFamily: undefined, delegatedWorkload: true },
       { ...utsCtx(user), userBearerFamily: undefined, credential: 'service_assertion' as const },
-      { ...utsCtx(user), userBearerFamily: undefined, tokenSource: 'cloud-agent' },
+      {
+        ...utsCtx(user),
+        userBearerFamily: undefined,
+        cloudAgentAuthority: { ownerId: user.id } as unknown as TRPCContext['cloudAgentAuthority'],
+      },
     ]) {
       await expect(ensureOrganizationsAccess(ctx, [organization.id])).resolves.toBeUndefined();
+    }
+
+    for (const ctx of [
+      { ...utsCtx(user), credential: 'delegated_workload' as const },
+      { ...utsCtx(user), userBearerFamily: undefined, credential: 'delegated_workload' as const },
+      { ...utsCtx(user), userBearerFamily: undefined, tokenSource: 'cloud-agent' },
+      { ...utsCtx(user), userBearerFamily: undefined, tokenSource: 'kilo-chat' },
+    ]) {
+      await expect(ensureOrganizationsAccess(ctx, [organization.id])).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
     }
   });
 });

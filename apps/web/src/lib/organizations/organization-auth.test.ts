@@ -952,7 +952,11 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', internalApiUse: true }),
         bearerAuth(user, { credential: 'human_bearer', botId: 'bot-123' }),
         bearerAuth({ ...user, is_bot: true }, { credential: 'human_bearer' }),
-        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
+        bearerAuth(user, {
+          credential: 'delegated_workload',
+          userBearerFamily: 'uts',
+          signedOrganizationId: testOrganizationId,
+        }),
         bearerAuth(user, {
           credential: 'service_assertion',
           userBearerFamily: 'uts',
@@ -984,6 +988,7 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', signedOrganizationId: testOrganizationId }),
         bearerAuth(user, { credential: 'delegated_workload' }),
         bearerAuth(user, { credential: 'delegated_workload', tokenSource: 'kilo-chat' }),
+        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
       ];
 
       for (const getUserFromAuthOverride of refusedAuths) {

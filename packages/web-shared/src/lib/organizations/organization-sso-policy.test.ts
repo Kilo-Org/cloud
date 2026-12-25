@@ -213,6 +213,15 @@ describe('organization SSO policy', () => {
       {},
       { authViaToken: true, tokenSource: null },
       { userBearerFamily: 'uts' },
+      { userBearerFamily: 'uts', credential: 'delegated_workload' },
+      { credential: 'delegated_workload' },
+      { authViaToken: true, tokenSource: 'kilo-chat' },
+      { authViaToken: true, tokenSource: 'cloud-agent' },
+      {
+        authViaToken: true,
+        credential: 'delegated_workload',
+        tokenSource: 'kilo-chat',
+      },
     ]) {
       await expect(assertOrganizationSso(ctx, ssoOrganization.id)).rejects.toMatchObject({
         code: 'FORBIDDEN',
@@ -233,9 +242,13 @@ describe('organization SSO policy', () => {
       { cloudAgentAuthority: {} },
       { delegatedWorkload: true },
       { internalApiUse: true },
-      { credential: 'delegated_workload' },
       { credential: 'service_assertion' },
-      { authViaToken: true, tokenSource: 'cloud-agent' },
+      {
+        authViaToken: true,
+        credential: 'delegated_workload',
+        tokenSource: 'kilo-chat',
+        cloudAgentAuthority: {},
+      },
     ]) {
       await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
     }

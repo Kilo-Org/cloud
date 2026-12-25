@@ -37,7 +37,6 @@ import {
 
 describe('ai-gateway route facades', () => {
   test.each([
-    ['embeddings', embeddings.POST, handleEmbeddingsRequest],
     ['embedding-models', embeddingModels.GET, handleEmbeddingModelsRequest],
     ['embedding-models HEAD', embeddingModels.HEAD, handleEmbeddingModelsRequest],
     ['models/[provider]/[model]/endpoints', modelEndpoints.GET, handleModelEndpointsRequest],
@@ -63,6 +62,7 @@ describe('ai-gateway route facades', () => {
     ['v1beta/[...path]', llmProxyV1beta.POST, handleLlmProxyRequest],
     ['isolated/[...path]', isolatedInference.POST, handleLlmProxyRequest],
     ['audio/transcriptions', audioTranscriptions.POST, handleAudioTranscriptionsRequest],
+    ['embeddings', embeddings.POST, handleEmbeddingsRequest],
     ['models', models.GET, handleModelsRequest],
     ['models HEAD', models.HEAD, handleModelsRequest],
     ['models-by-provider', modelsByProvider.GET, handleModelsByProviderRequest],

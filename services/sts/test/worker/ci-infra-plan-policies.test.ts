@@ -4,8 +4,10 @@ import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import {
   INFRA_PLAN_POLICIES,
+  cloudflareDeployGrant,
   isPinnedInfraPlanPolicy,
   policyFileProblems,
+  type Policy,
 } from '../../src/policy/schema';
 import ciInfraBouncerApply from '../../policy/ci-infra-bouncer-apply.yaml';
 import ciInfraCloudApply from '../../policy/ci-infra-cloud-apply.yaml';
@@ -145,6 +147,58 @@ describe('shipped infra plan policies', () => {
     expect(() => loadPolicies({ [`${workload.workload}.yaml`]: raised })).toThrow(
       /infra plan policy must match/
     );
+  });
+
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload loader refuses extra grant fields and non-empty script or route lists',
+    workload => {
+      const source = SOURCES[workload.workload];
+      if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
+      const cases: [string, string, RegExp][] = [
+        [
+          'scriptTags',
+          source.replace(/ {4}intendedRoutes: \[\]/, '    intendedRoutes: []\n    scriptTags: {}'),
+          /infra plan policy must match/,
+        ],
+        [
+          'maxPerRun',
+          source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 6\n    maxPerRun: 2'),
+          /infra plan policy must match/,
+        ],
+        [
+          'a route',
+          source.replace(
+            / {4}intendedRoutes: \[\]/,
+            '    intendedRoutes:\n      - "example.com/*"'
+          ),
+          /infra plan policy must match/,
+        ],
+        [
+          'a script',
+          source.replace(/ {4}intendedScripts: \[\]/, '    intendedScripts:\n      - "fixture"'),
+          /infra plan policy must match/,
+        ],
+        [
+          'an unknown key',
+          source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 6\n    futureField: true'),
+          /infra plan policy must match|Unrecognized key/,
+        ],
+      ];
+      for (const [name, mutated, error] of cases) {
+        expect(mutated, name).not.toBe(source);
+        expect(() => loadPolicies({ [`${workload.workload}.yaml`]: mutated }), name).toThrow(error);
+      }
+    }
+  );
+
+  it.each(INFRA_PLAN_POLICIES)('$workload pin refuses a future grant field', workload => {
+    const policy = policyIndex.get(PRODUCTION, workload.workload);
+    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing github identity');
+    const grant = cloudflareDeployGrant(policy);
+    if (grant === undefined) throw new Error('missing deploy grant');
+    const futureField = { futureField: true };
+    const mutated: Policy = { ...policy, dynamic: [{ ...grant, ...futureField }] };
+    expect(isPinnedInfraPlanPolicy(mutated, policy.identity)).toBe(false);
   });
 
   it('grants no infra plan policy a Write or Edit permission group', () => {

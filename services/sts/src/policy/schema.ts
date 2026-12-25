@@ -568,6 +568,18 @@ export const INFRA_PLAN_POLICIES = [
   },
 ] as const;
 
+const PINNED_INFRA_PLAN_GRANT_KEYS: Readonly<Record<string, true>> = {
+  grant: true,
+  permissionSet: true,
+  permissionGroups: true,
+  zones: true,
+  intendedScripts: true,
+  intendedRoutes: true,
+  ttlSeconds: true,
+  maxActive: true,
+  maxPerHour: true,
+};
+
 /** True when a policy is exactly its pinned infra plan identity and carries no other grants. */
 export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity): boolean {
   const pin = INFRA_PLAN_POLICIES.find(candidate => candidate.workload === policy.workload);
@@ -590,6 +602,11 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     sameList(policy.environments, ['production']) &&
     policy.dynamic.length === 1 &&
     grant !== undefined &&
+    Object.entries(grant).every(
+      ([key, value]) => value === undefined || PINNED_INFRA_PLAN_GRANT_KEYS[key] === true
+    ) &&
+    grant.intendedScripts.length === 0 &&
+    grant.intendedRoutes.length === 0 &&
     grant.permissionGroups.every(group => group.name.endsWith(' Read')) &&
     grant.ttlSeconds === pin.ttlSeconds &&
     grant.maxActive === pin.maxActive &&

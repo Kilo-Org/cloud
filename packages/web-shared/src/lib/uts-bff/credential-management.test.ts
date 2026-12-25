@@ -1071,6 +1071,23 @@ describe('listSignedInDevicesForRender', () => {
     expect(mockListDevices).not.toHaveBeenCalled();
   });
 
+  it('returns null without reading authority when the user is null or webSessionId is missing', async () => {
+    expect(
+      await listDevicesForRender({
+        ...params(),
+        auth: { ...fixtureAuth, user: null },
+      })
+    ).toBeNull();
+    expect(
+      await listDevicesForRender({
+        ...params(),
+        auth: { ...fixtureAuth, webSessionId: undefined },
+      })
+    ).toBeNull();
+    expect(mockBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockListDevices).not.toHaveBeenCalled();
+  });
+
   it('returns null when authority is not current before or after listing', async () => {
     mockBrowserAuthority.mockReset();
     mockBrowserAuthority.mockResolvedValueOnce({ kind: 'ended' });

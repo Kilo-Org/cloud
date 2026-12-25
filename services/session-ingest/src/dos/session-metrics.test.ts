@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type * as ZodModule from 'zod';
 import {
+  KNOWN_SESSION_PLATFORMS,
   MAX_SESSION_MODEL_ID_LENGTH,
   SessionMetricsParamsSchema,
   type SessionMetricsParams,
@@ -280,6 +281,120 @@ describe('computeSessionMetrics', () => {
     const result = computeSessionMetrics(items, 'completed');
     expect(result.platform).toBe('vscode');
     expect('organizationId' in result).toBe(false);
+  });
+
+  it('normalizes whitespace and case for known platforms', () => {
+    const result = computeSessionMetrics(
+      [makeItem('kilo_meta', { platform: '  VSCODE  ' })],
+      'completed'
+    );
+    expect(result.platform).toBe('vscode');
+  });
+
+  it('collapses arbitrary, empty, whitespace-only, oversized, and prototype-key platforms', () => {
+    const platforms = [
+      '',
+      '   ',
+      'not-a-real-platform',
+      '__proto__',
+      'constructor',
+      'x'.repeat(256),
+    ];
+    for (const platform of platforms) {
+      const result = computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed');
+      expect(result.platform).toBe('unknown');
+    }
+  });
+
+  it('bounds emitted platform cardinality to known platforms plus unknown', () => {
+    const seen = new Set<string>();
+    for (const platform of KNOWN_SESSION_PLATFORMS) {
+      seen.add(computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed').platform);
+    }
+    for (let i = 0; i < 25; i++) {
+      seen.add(
+        computeSessionMetrics(
+          [makeItem('kilo_meta', { platform: `client-${i}-${'y'.repeat(64)}` })],
+          'completed'
+        ).platform
+      );
+    }
+    for (const platform of seen) {
+      expect(
+        (KNOWN_SESSION_PLATFORMS as readonly string[]).includes(platform) || platform === 'unknown'
+      ).toBe(true);
+    }
+    expect(seen.size).toBeLessThanOrEqual(KNOWN_SESSION_PLATFORMS.length + 1);
+  });
+
+  it('emits normalized, bounded platform to the telemetry sink and Analytics Engine label', async () => {
+    // Computed at runtime so this package's typecheck does not pull the sibling service's Env types.
+    const analyticsModulePath = '../../../o11y/src/session-metrics-analytics';
+    const { writeSessionMetricsDataPoint } = await vi.importActual<{
+      writeSessionMetricsDataPoint: (
+        params: SessionMetricsParams,
+        env: unknown,
+        waitUntil: (promise: Promise<unknown>) => void
+      ) => void;
+    }>(analyticsModulePath);
+
+    function emitCaptured(platform: string) {
+      const metrics = computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed');
+      const params = SessionMetricsParamsSchema.parse({
+        kiloUserId: 'user-1',
+        sessionId: 'session-1',
+        ingestVersion: 1,
+        ...metrics,
+      });
+      const aePoints: Array<{ indexes?: string[]; blobs?: string[] }> = [];
+      const streamRecords: Array<{ platform?: string }> = [];
+      const pending: Promise<unknown>[] = [];
+      const env = {
+        O11Y_SESSION_METRICS: {
+          writeDataPoint: (point: { indexes?: string[]; blobs?: string[] }) => {
+            aePoints.push(point);
+          },
+        },
+        SESSION_METRICS_STREAM: {
+          send: (records: Array<{ platform?: string }>) => {
+            streamRecords.push(...records);
+            return Promise.resolve();
+          },
+        },
+      };
+      writeSessionMetricsDataPoint(params, env, promise => pending.push(promise));
+      return { aePoints, streamRecords, pending };
+    }
+
+    const cases: Array<{ platform: string; expected: string }> = [
+      { platform: 'cli', expected: 'cli' },
+      { platform: '  VSCODE  ', expected: 'vscode' },
+      ...['not-a-real-platform', '__proto__', 'constructor', 'x'.repeat(256), '', '   '].map(
+        platform => ({ platform, expected: 'unknown' })
+      ),
+      ...Array.from({ length: 25 }, (_, i) => ({
+        platform: `client-${i}-${'y'.repeat(64)}`,
+        expected: 'unknown',
+      })),
+    ];
+    const aeIndexes = new Set<string>();
+    const streamPlatforms = new Set<string>();
+    for (const { platform, expected } of cases) {
+      const { aePoints, streamRecords, pending } = emitCaptured(platform);
+      await Promise.all(pending);
+      expect(aePoints).toHaveLength(1);
+      expect(streamRecords).toHaveLength(1);
+      const [point] = aePoints;
+      const [record] = streamRecords;
+      expect(point?.indexes).toEqual([expected]);
+      expect(point?.blobs?.[1]).toBe(expected);
+      expect(record?.platform).toBe(expected);
+      aeIndexes.add(point?.indexes?.[0] ?? '');
+      streamPlatforms.add(record?.platform ?? '');
+    }
+    expect(aeIndexes).toEqual(new Set(['cli', 'vscode', 'unknown']));
+    expect(streamPlatforms).toEqual(new Set(['cli', 'vscode', 'unknown']));
+    expect(aeIndexes.size).toBeLessThanOrEqual(KNOWN_SESSION_PLATFORMS.length + 1);
   });
 
   it('tracks errors by type from assistant messages', () => {

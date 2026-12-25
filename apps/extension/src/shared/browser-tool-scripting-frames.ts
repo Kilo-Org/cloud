@@ -162,13 +162,29 @@ export const spliceScriptingFrames = async (
   );
   const readable = (origin: string): boolean =>
     scope.readableOrigins.some(pattern => originPatternMatches(pattern, origin));
-  // Only a frame with a readable owned child can start another frame read while its document is rendered.
-  const hasReadableChild = (childFrameId: string): boolean =>
-    (tree?.owners.get(childFrameId) ?? []).some(owner => {
+  // Upper bound on the reads a frame's subtree can start: its readable descendants, recursively.
+  const descendantCounts = new Map<string, number>();
+  const readableDescendants = (childFrameId: string): number => {
+    const cached = descendantCounts.get(childFrameId);
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let count = 0;
+
+    for (const owner of tree?.owners.get(childFrameId) ?? []) {
       const child = owner === undefined ? undefined : frames.get(owner);
 
-      return child !== undefined && readable(child.origin);
-    });
+      if (child !== undefined && readable(child.origin)) {
+        count += 1 + readableDescendants(child.id);
+      }
+    }
+
+    descendantCounts.set(childFrameId, count);
+
+    return count;
+  };
   const { allocateRef } = scope;
   const deadline = Date.now() + SCRIPTING_FRAME_READS_DEADLINE_MS;
   const readableFrameRefs: string[] = [];
@@ -264,52 +280,43 @@ export const spliceScriptingFrames = async (
       return { bare, child, kind: 'read', remaining } as const;
     };
 
-    // Returns whether prefetching must stop before visiting later lines.
-    const launchAt = (index: number, start: number): boolean => {
-      if (launched.has(index)) {
-        return false;
-      }
-
-      if (produced + (index - start) >= MAX_BROWSER_TOOL_SNAPSHOT_LINES) {
-        return true;
-      }
-
-      const placeholder = placeholders.get(index);
-
-      if (placeholder === undefined) {
-        return false;
-      }
-
-      if (
-        activeReads >= MAX_SCRIPTING_FRAME_CONCURRENCY ||
-        reads >= MAX_SCRIPTING_FRAME_READS ||
-        deadline - Date.now() <= 0
-      ) {
-        return true;
-      }
-
-      const line = part.lines[index];
-
-      if (line === undefined) {
-        return false;
-      }
-
-      const target = resolveTarget(line, placeholder);
-
-      if (target.kind !== 'read') {
-        return false;
-      }
-
-      launched.set(index, startRead(Number(target.child.id), target.remaining));
-
-      // A non-leaf frame can start descendant reads that must precede its later siblings.
-      return hasReadableChild(String(target.child.id));
-    };
-
     const launchFrom = (start: number): void => {
+      let claimed = 0;
+
       for (let index = start; index < part.lines.length; index += 1) {
-        if (launchAt(index, start)) {
-          return;
+        const placeholder = placeholders.get(index);
+        const line = part.lines[index];
+
+        if (launched.has(index)) {
+          if (placeholder !== undefined && line !== undefined) {
+            const target = resolveTarget(line, placeholder);
+
+            if (target.kind === 'read') {
+              claimed += readableDescendants(String(target.child.id));
+            }
+          }
+        } else {
+          if (
+            reads + claimed >= MAX_SCRIPTING_FRAME_READS ||
+            produced + (index - start) >= MAX_BROWSER_TOOL_SNAPSHOT_LINES
+          ) {
+            return;
+          }
+
+          if (placeholder !== undefined) {
+            if (activeReads >= MAX_SCRIPTING_FRAME_CONCURRENCY || deadline - Date.now() <= 0) {
+              return;
+            }
+
+            if (line !== undefined) {
+              const target = resolveTarget(line, placeholder);
+
+              if (target.kind === 'read') {
+                launched.set(index, startRead(Number(target.child.id), target.remaining));
+                claimed += 1 + readableDescendants(String(target.child.id));
+              }
+            }
+          }
         }
       }
     };

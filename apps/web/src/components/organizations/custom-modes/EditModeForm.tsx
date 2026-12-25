@@ -17,7 +17,6 @@ import {
   getOrganizationAutoRoute,
   hasActiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
-import type { ModeToolGroup } from '@kilocode/app-shared/organizations';
 
 type EditModeFormProps = {
   organizationId: string;
@@ -123,7 +122,7 @@ export function EditModeForm({
           roleDefinition: formData.roleDefinition,
           description: formData.description,
           whenToUse: formData.whenToUse,
-          groups: formData.groups as ModeToolGroup[],
+          groups: formData.groups,
           customInstructions: formData.customInstructions,
         },
         ...(nextRouteModel === currentRouteModel ? {} : { route_model: nextRouteModel ?? null }),

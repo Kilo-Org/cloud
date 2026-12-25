@@ -3,6 +3,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_OIDC_DEFAULT_TTL_SECONDS,
+  UTS_OIDC_MAX_TTL_SECONDS,
+  UTS_OIDC_MIN_TTL_SECONDS,
+} from '@kilocode/uts-contracts';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -188,7 +196,7 @@ export function ServiceAccountCredentialsPanel({
   const [keysLoading, setKeysLoading] = useState(false);
   const [keysError, setKeysError] = useState<string | null>(null);
   const [keyName, setKeyName] = useState('');
-  const [keyDays, setKeyDays] = useState('90');
+  const [keyDays, setKeyDays] = useState(String(UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS));
   const [mintedToken, setMintedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [submittingKey, setSubmittingKey] = useState(false);
@@ -205,7 +213,7 @@ export function ServiceAccountCredentialsPanel({
     { key: 'repository_id', value: '' },
     { key: 'repository_owner_id', value: '' },
   ]);
-  const [maxTtl, setMaxTtl] = useState('600');
+  const [maxTtl, setMaxTtl] = useState(String(UTS_OIDC_DEFAULT_TTL_SECONDS));
   const [submittingPolicy, setSubmittingPolicy] = useState(false);
   const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? DEFAULT_OIDC_PRESET;
 
@@ -304,8 +312,10 @@ export function ServiceAccountCredentialsPanel({
       return;
     }
     const days = Number(keyDays);
-    if (!Number.isInteger(days) || days < 1 || days > 365) {
-      setKeysError('Expiry must be an integer between 1 and 365 days.');
+    if (!Number.isInteger(days) || days < 1 || days > UTS_CREDENTIAL_MAX_LIFETIME_DAYS) {
+      setKeysError(
+        `Expiry must be an integer between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`
+      );
       return;
     }
     setSubmittingKey(true);
@@ -318,7 +328,7 @@ export function ServiceAccountCredentialsPanel({
         body: JSON.stringify({
           name: keyName.trim(),
           expires_in_days: days,
-          scope: 'kilo-gateway:inference',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
           bot_user_id: botUserId,
         }),
       });
@@ -371,8 +381,14 @@ export function ServiceAccountCredentialsPanel({
       return;
     }
     const ttl = Number(maxTtl);
-    if (!Number.isInteger(ttl) || ttl < 60 || ttl > 600) {
-      setPoliciesError('Max TTL must be between 60 and 600 seconds.');
+    if (
+      !Number.isInteger(ttl) ||
+      ttl < UTS_OIDC_MIN_TTL_SECONDS ||
+      ttl > UTS_OIDC_MAX_TTL_SECONDS
+    ) {
+      setPoliciesError(
+        `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_MAX_TTL_SECONDS} seconds.`
+      );
       return;
     }
     const extraClaims: Record<string, string> = {};
@@ -525,7 +541,7 @@ export function ServiceAccountCredentialsPanel({
                 id={`sa-key-days-${botUserId}`}
                 type="number"
                 min={1}
-                max={365}
+                max={UTS_CREDENTIAL_MAX_LIFETIME_DAYS}
                 value={keyDays}
                 onChange={e => setKeyDays(e.target.value)}
               />
@@ -619,13 +635,13 @@ export function ServiceAccountCredentialsPanel({
               </div>
               <div>
                 <Label htmlFor={`sa-oidc-ttl-${botUserId}`} className="text-xs">
-                  Max Token TTL (60–600s)
+                  Max Token TTL ({UTS_OIDC_MIN_TTL_SECONDS}–{UTS_OIDC_MAX_TTL_SECONDS}s)
                 </Label>
                 <Input
                   id={`sa-oidc-ttl-${botUserId}`}
                   type="number"
-                  min={60}
-                  max={600}
+                  min={UTS_OIDC_MIN_TTL_SECONDS}
+                  max={UTS_OIDC_MAX_TTL_SECONDS}
                   value={maxTtl}
                   onChange={e => setMaxTtl(e.target.value)}
                 />

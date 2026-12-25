@@ -29,6 +29,8 @@ export type SecurityFinding = RouterOutputs['securityAgent']['getFinding'];
 export type SecurityAnalysis = RouterOutputs['securityAgent']['getAnalysis'];
 export type SecurityCommand = NonNullable<RouterOutputs['securityAgent']['getCommandStatus']>;
 export type SecurityCommandBatch = RouterOutputs['securityAgent']['getCommandStatuses'];
+export type OrganizationSecurityCommandStatusesInput =
+  RouterInputs['organizations']['securityAgent']['getCommandStatuses'];
 
 export function getSecurityAgentPath(scope: string, suffix = ''): Href {
   const path = `/(app)/security-agent/${scope}`;

@@ -17,6 +17,7 @@ import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance
 import {
   chunkCommandIds,
   isMissingBatchProcedureError,
+  type OrganizationSecurityCommandStatusesInput,
   reconcileCommandStatuses,
   type SecurityCommand,
   type SecurityCommandBatch,
@@ -53,12 +54,6 @@ export function trackSecurityAgentCommand(
   );
 }
 
-type OrganizationCommandStatusesInput = NonNullable<
-  Parameters<
-    ReturnType<typeof useTRPC>['organizations']['securityAgent']['getCommandStatuses']['queryKey']
-  >[0]
->;
-
 // Invalidation target for `security_lifecycle` pushes: refetch batch status and active commands
 // immediately for the affected scope.
 export function invalidateSecurityAgentCommandObserver(
@@ -80,7 +75,7 @@ export function invalidateSecurityAgentCommandObserver(
   const scopeInput = { organizationId: scope };
   // SAFETY: the assertion only widens the filter object consumed by `queryKey`;
   // `commandIds` is never sent because no request uses this key.
-  const commandStatusFilter = scopeInput as OrganizationCommandStatusesInput;
+  const commandStatusFilter = scopeInput as OrganizationSecurityCommandStatusesInput;
   void queryClient.invalidateQueries({
     queryKey: agent.getCommandStatuses.queryKey(commandStatusFilter),
   });

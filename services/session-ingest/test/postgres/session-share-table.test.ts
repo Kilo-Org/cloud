@@ -128,6 +128,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
+  if (client) await client.pool.end();
   vi.clearAllMocks();
 });
 

@@ -19,7 +19,7 @@ import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useKilospeedShortcut } from './useKilospeedShortcut';
 import { createActionRegistry, filterRegistry } from './action-registry';
 import type { OmniboxContext, OmniboxActionGroup } from './types';
-import { Shield, User, MapPin, ExternalLink, Info, Zap, Building2 } from 'lucide-react';
+import { Shield, User, MapPin, Info, Zap } from 'lucide-react';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 // Build version - using a constant for now, could be injected at build time
@@ -173,26 +173,24 @@ function AdminOmniboxInner({ open, setOpen }: AdminOmniboxInnerProps) {
             )}
 
             {/* Admin Links */}
-            <div className="mt-1 flex flex-wrap gap-2">
-              <Link
-                href="/admin/organizations"
-                className="inline-flex items-center gap-1 rounded bg-zinc-700 px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-zinc-600 hover:text-white"
-                onClick={() => setOpen(false)}
-              >
-                <Building2 className="h-3 w-3" />
-                Admin Panel
-              </Link>
-              {organizationId && (
-                <Link
-                  href={`/admin/organizations/${organizationId}`}
-                  className="inline-flex items-center gap-1 rounded bg-zinc-700 px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-zinc-600 hover:text-white"
-                  onClick={() => setOpen(false)}
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  Org Admin
-                </Link>
-              )}
-            </div>
+            {filteredRegistry.adminLinks.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-2">
+                {filteredRegistry.adminLinks.map(link => {
+                  const Icon = link.icon;
+                  return (
+                    <Link
+                      key={`${link.label}-${link.href}`}
+                      href={link.href}
+                      className="inline-flex items-center gap-1 rounded bg-zinc-700 px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-zinc-600 hover:text-white"
+                      onClick={() => setOpen(false)}
+                    >
+                      {Icon && <Icon className="h-3 w-3" />}
+                      {link.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

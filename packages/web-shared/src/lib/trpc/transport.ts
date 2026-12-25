@@ -1,9 +1,10 @@
 import type { TRPCDefaultErrorShape, TRPCErrorFormatter } from '@trpc/server';
 import type { NextResponse } from 'next/server';
+import { type AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
-  ACCOUNT_BLOCKED_REFUSAL_REASONS,
-  type AccountBlockedRefusalReason,
-} from '@kilocode/app-shared/auth';
+  TrpcErrorWireBaseSchema,
+  TrpcZodFlattenedErrorSchema,
+} from '@kilocode/app-shared/control-plane';
 import {
   customerBillingFailureSchema,
   parseCustomerBillingFailure,
@@ -122,50 +123,35 @@ export class AccountBlockedError extends Error {
   }
 }
 
-export const TrpcZodFlattenedErrorSchema = z.object({
-  formErrors: z.array(z.string()),
-  fieldErrors: z.record(z.string(), z.array(z.string())),
-});
+export { TrpcZodFlattenedErrorSchema };
 
-export const TrpcErrorDataSchema = z
-  .object({
-    code: z.string(),
-    httpStatus: z.number(),
-    stack: z.string().optional(),
-    path: z.string().optional(),
-    zodError: TrpcZodFlattenedErrorSchema.nullable(),
-    upstreamCode: z.string().optional(),
-    retryAfterSeconds: z.number().int().positive().optional(),
-    authRequired: z.boolean().optional(),
-    accountBlocked: z.boolean().optional(),
-    accountBlockedReason: z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional(),
-    stepUp: z
-      .object({
-        code: z.string(),
-        actionClass: z.string(),
-        purpose: z.string(),
-        maxAgeSeconds: z.number(),
-        binding: z
-          .object({
-            actionClass: z.string(),
-            surface: z.string(),
-            route: z.string(),
-            method: z.string(),
-            targetKind: z.string(),
-            targetId: z.string().nullable(),
-          })
-          .nullable()
-          .optional(),
-      })
-      .optional(),
-    billingFailure: customerBillingFailureSchema.optional(),
-    bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
-    supportAccessReason: z.string().optional(),
-    error: PublicErrorCodeSchema.optional(),
-    retryable: z.boolean().optional(),
-    clientError: ClientErrorSchema.optional(),
-  })
-  .passthrough();
+export const TrpcErrorDataSchema = TrpcErrorWireBaseSchema.extend({
+  retryAfterSeconds: z.number().int().positive().optional(),
+  stepUp: z
+    .object({
+      code: z.string(),
+      actionClass: z.string(),
+      purpose: z.string(),
+      maxAgeSeconds: z.number(),
+      binding: z
+        .object({
+          actionClass: z.string(),
+          surface: z.string(),
+          route: z.string(),
+          method: z.string(),
+          targetKind: z.string(),
+          targetId: z.string().nullable(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .optional(),
+  billingFailure: customerBillingFailureSchema.optional(),
+  bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
+  error: PublicErrorCodeSchema.optional(),
+  retryable: z.boolean().optional(),
+  clientError: ClientErrorSchema.optional(),
+}).passthrough();
 
 export const TrpcErrorResponseSchema = z.object({
   error: z.object({

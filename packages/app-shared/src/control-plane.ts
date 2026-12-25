@@ -9,6 +9,24 @@
 export const CONTROL_PLANE_TIMEOUT_MESSAGE = 'Control-plane request timed out';
 
 /**
+ * The tRPC error wire contract and client envelope readers shared by web and
+ * mobile, re-exported through this existing package entrypoint.
+ */
+export {
+  hasTrpcErrorEnvelope,
+  parseTrpcErrorEnvelope,
+  readTrpcErrorEnvelopeData,
+  readTrpcErrorEnvelopeField,
+  readTrpcErrorTopLevelCode,
+  readTrpcZodFlattenedError,
+  TrpcErrorClientDataSchema,
+  TrpcErrorWireBaseSchema,
+  TrpcZodFlattenedErrorSchema,
+  type TrpcErrorClientData,
+  type TrpcErrorEnvelope,
+} from './trpc-error-wire';
+
+/**
  * Canonical user-data-export lifecycle contract, re-exported through this
  * existing package entrypoint so the database schema, UTS contracts, Worker,
  * and web app share one definition without a separate package export.

@@ -39,6 +39,11 @@
 
 import { z } from 'zod';
 
+import {
+  parseTrpcErrorEnvelope,
+  readTrpcErrorTopLevelCode,
+  TrpcErrorClientDataSchema,
+} from '@kilocode/app-shared/control-plane';
 import { securitySyncPreconditionForCode } from '@kilocode/app-shared/security-agent';
 import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-response-class';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
@@ -175,41 +180,9 @@ function isTrpcErrorCode(code: string): code is TrpcErrorCode {
 }
 
 // tRPC server error shape (packages @trpc/server `getErrorShape`) exposes
-// `data.httpStatus` / `data.path`; v11 client errors expose flat `data.*`. A
-// code stays a plain string here: a name this module does not know must not
-// discard the status and path the same body carries (a batch item's status is
-// what names its defect), so membership is checked when the code is read.
-const TrpcErrorDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-  path: z.string().optional(),
-  // Present only on a `BAD_REQUEST` the server's own schema produced
-  // (`trpcErrorFormatter` fills it from the `ZodError` cause), and `null` for
-  // every other failure. Read through {@link readValidationContext}.
-  zodError: z.unknown().optional(),
-  // The account-blocked refusal marker (`data.accountBlocked`, see
-  // `packages/web-shared/src/lib/trpc/transport.ts`): the app answers it with
-  // the blocked-account explanation, so it is a handled state, not a defect.
-  accountBlocked: z.boolean().optional(),
-  // The support-access refusal reason (`data.supportAccessReason`, same
-  // formatter): only its lookup-failure value is read, to keep that outage
-  // reported (see {@link TrpcErrorContext.supportAccessReason}).
-  supportAccessReason: z.string().optional(),
-  // The upstream cause's stable code (`data.upstreamCode`, same formatter):
-  // read only to keep a security-service outage reported (see
-  // {@link TrpcErrorContext.upstreamCode}).
-  upstreamCode: z.string().optional(),
-});
-
-const DirectTrpcErrorSchema = z.looseObject({
-  data: TrpcErrorDataSchema.optional(),
-});
-
-const ShapedTrpcErrorSchema = z.looseObject({
-  shape: z.looseObject({ data: TrpcErrorDataSchema.optional() }),
-});
-
-const TopLevelCodeSchema = z.looseObject({ code: z.string() });
+// `data.httpStatus` / `data.path`; v11 client errors expose flat `data.*`. The
+// neutral wire contract and tolerant direct/shaped envelope readers live in
+// `@kilocode/app-shared/control-plane`.
 
 /**
  * The flattened form the server sends for a schema failure
@@ -440,15 +413,12 @@ export function trpcProcedureFromUrl(url: string): string | undefined {
  */
 export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
   try {
-    const direct = DirectTrpcErrorSchema.safeParse(error);
-    const shaped = ShapedTrpcErrorSchema.safeParse(error);
-    const directData = direct.success ? direct.data.data : undefined;
-    const shapedData = shaped.success ? shaped.data.shape.data : undefined;
-    const topLevelCode = TopLevelCodeSchema.safeParse(error);
-    const code =
-      directData?.code ??
-      shapedData?.code ??
-      (topLevelCode.success ? topLevelCode.data.code : undefined);
+    const envelope = parseTrpcErrorEnvelope(error);
+    const direct = envelope ? TrpcErrorClientDataSchema.safeParse(envelope.data) : undefined;
+    const shaped = envelope ? TrpcErrorClientDataSchema.safeParse(envelope.shape?.data) : undefined;
+    const directData = direct?.success ? direct.data : undefined;
+    const shapedData = shaped?.success ? shaped.data : undefined;
+    const code = directData?.code ?? shapedData?.code ?? readTrpcErrorTopLevelCode(error);
     return {
       code: code !== undefined && isTrpcErrorCode(code) ? code : undefined,
       httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,

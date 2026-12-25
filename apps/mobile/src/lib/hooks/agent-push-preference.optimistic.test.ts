@@ -172,6 +172,26 @@ describe('applyAgentPushOptimistic + rollbackAgentPushOptimistic (per-category)'
     expect(qc.getQueryData(key)).toEqual(legacy);
   });
 
+  it('rolls back only the flipped category when another field changed concurrently', async () => {
+    const qc = makeQueryClient();
+    const original = fullRow({ agentUpdates: true, sessionStatus: true });
+    qc.setQueryData(key, original);
+
+    const context = await applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'sessionStatus',
+    });
+
+    // A concurrent preview save lands while this category mutation is in
+    // flight; it must survive the category rollback.
+    qc.setQueryData(key, { ...readRow(qc), notificationPreviews: 'full' as const });
+
+    rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual({ ...original, notificationPreviews: 'full' });
+  });
+
   it('treats an undefined context as a no-op rollback (defensive against missing context)', () => {
     const qc = makeQueryClient();
     qc.setQueryData(key, fullRow({ agentAttention: true }));

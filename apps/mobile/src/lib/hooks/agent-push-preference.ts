@@ -53,16 +53,19 @@ type NotificationPreferencesSnapshot =
 
 type EditableArgs = Readonly<{ hasData: boolean; isPending: boolean }>;
 
+/** A snapshot has the full per-category shape once any category key is present. */
+function isFullSnapshot(
+  snapshot: NotificationPreferencesSnapshot
+): snapshot is NotificationPreferences {
+  return snapshot != null && NOTIFICATION_CATEGORY_KEYS.some(key => key in snapshot);
+}
+
 /** A snapshot is the legacy 1-key shape only when it carries `agentPushEnabled`
  *  without any of the new per-category keys. */
 function isLegacySnapshot(
   snapshot: NotificationPreferencesSnapshot
 ): snapshot is Readonly<{ agentPushEnabled: boolean }> {
-  return (
-    snapshot != null &&
-    'agentPushEnabled' in snapshot &&
-    !NOTIFICATION_CATEGORY_KEYS.some(key => key in snapshot)
-  );
+  return snapshot != null && 'agentPushEnabled' in snapshot && !isFullSnapshot(snapshot);
 }
 
 /** Can the user flip the switch from the rendered row right now? */
@@ -203,6 +206,11 @@ type OptimisticContext = Readonly<{
   // whether we materialized it into the full per-category shape so the
   // rollback can restore the original shape.
   previousWasLegacy: boolean;
+  // The category this write flipped and the exact snapshot it wrote. Rollback
+  // uses both to keep a concurrent change to another field (for example a
+  // saved `notificationPreviews`) instead of restoring a stale snapshot.
+  category: NotificationCategoryKey;
+  optimistic: NotificationPreferences;
 }>;
 
 /** Apply the optimistic flip for a single category. */
@@ -218,32 +226,73 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
   if (rawPrevious === undefined) {
     // Empty cache: seed the full row with the flipped value so the optimistic
     // read is consistent across categories. The next refetch will replace it.
-    args.queryClient.setQueryData(args.queryKey, {
+    const optimistic: NotificationPreferences = {
       ...defaultPreferences(),
       [args.category]: args.next,
-    });
-    return { previous: undefined, previousWasLegacy: false, generation };
+    };
+    args.queryClient.setQueryData(args.queryKey, optimistic);
+    return {
+      previous: undefined,
+      previousWasLegacy: false,
+      generation,
+      category: args.category,
+      optimistic,
+    };
   }
   if (isLegacySnapshot(rawPrevious)) {
     // Promote the legacy snapshot into the new per-category shape (sharing the
     // `agentPushEnabled` value) before flipping the requested category.
     const promoted = readFromSnapshot(rawPrevious);
-    args.queryClient.setQueryData(args.queryKey, {
+    const optimistic: NotificationPreferences = {
       ...promoted,
       [args.category]: args.next,
-    });
-    return { previous: rawPrevious, previousWasLegacy: true, generation };
+    };
+    args.queryClient.setQueryData(args.queryKey, optimistic);
+    return {
+      previous: rawPrevious,
+      previousWasLegacy: true,
+      generation,
+      category: args.category,
+      optimistic,
+    };
   }
   const previous = rawPrevious as NotificationPreferences;
-  args.queryClient.setQueryData(args.queryKey, {
+  const optimistic: NotificationPreferences = {
     ...previous,
     [args.category]: args.next,
-  });
-  return { previous: rawPrevious, previousWasLegacy: false, generation };
+  };
+  args.queryClient.setQueryData(args.queryKey, optimistic);
+  return {
+    previous: rawPrevious,
+    previousWasLegacy: false,
+    generation,
+    category: args.category,
+    optimistic,
+  };
+}
+
+function snapshotsAreEqual(
+  a: NotificationPreferencesSnapshot,
+  b: NotificationPreferencesSnapshot
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  const aRecord = a as Readonly<Record<string, unknown>>;
+  const bRecord = b as Readonly<Record<string, unknown>>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  return (
+    aKeys.length === bKeys.length &&
+    aKeys.every(key => Object.hasOwn(bRecord, key) && aRecord[key] === bRecord[key])
+  );
 }
 
 type RollbackArgs = Readonly<{
-  queryClient: Pick<QueryClient, 'setQueryData' | 'removeQueries'>;
+  queryClient: Pick<QueryClient, 'getQueryData' | 'setQueryData' | 'removeQueries'>;
   queryKey: readonly unknown[];
   context: OptimisticContext | undefined;
 }>;
@@ -254,6 +303,9 @@ type RollbackArgs = Readonly<{
  * semantics (no row ⇒ enabled) instead of leaving the optimistic value in
  * place. When the previous cache held the legacy `agentPushEnabled`-only
  * shape, restore that exact shape (drop the promoted per-category fields).
+ * If another field changed concurrently (for example a server-confirmed
+ * `notificationPreviews` save), revert only the mutated category so that
+ * change is kept.
  *
  * If `context` itself is undefined (e.g. the caller never set a pending
  * category, so onMutate short-circuited), this is a defensive no-op rather
@@ -261,16 +313,32 @@ type RollbackArgs = Readonly<{
  * valid cache entry just because rollback was invoked without a context.
  */
 export function rollbackAgentPushOptimistic(args: RollbackArgs): void {
-  if (!args.context) {
+  const context = args.context;
+  if (!context) {
     return;
   }
-  if (args.context.previous) {
-    if (args.context.previousWasLegacy) {
-      args.queryClient.setQueryData(args.queryKey, args.context.previous);
+  const current = args.queryClient.getQueryData(args.queryKey) as
+    | NotificationPreferencesSnapshot
+    | undefined;
+  // When the cache still holds this write unchanged, restore the exact
+  // previous snapshot so absent and legacy shapes round-trip identically.
+  if (snapshotsAreEqual(current, context.optimistic)) {
+    if (context.previous) {
+      args.queryClient.setQueryData(args.queryKey, context.previous);
       return;
     }
-    args.queryClient.setQueryData(args.queryKey, args.context.previous);
+    args.queryClient.removeQueries({ queryKey: args.queryKey });
     return;
   }
-  args.queryClient.removeQueries({ queryKey: args.queryKey });
+  // A concurrent write replaced the cache (for example a saved preview
+  // change). Revert only the category this mutation flipped so the
+  // server-confirmed change to another field is kept.
+  if (!isFullSnapshot(current)) {
+    return;
+  }
+  const previousValue = readFromSnapshot(context.previous)[context.category];
+  args.queryClient.setQueryData(args.queryKey, {
+    ...current,
+    [context.category]: previousValue,
+  });
 }

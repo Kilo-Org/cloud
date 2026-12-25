@@ -611,6 +611,43 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     expect(cached?.notificationPreviews).toBe('full');
   });
 
+  it('a failing category mutation keeps a concurrent successful preview change', async () => {
+    prefsQueryFn.mockResolvedValue(
+      fullPrefs({ agentUpdates: true, notificationPreviews: 'generic' })
+    );
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+
+    const opts = setPreferenceOptions.mock.calls[0]?.[0] as
+      | {
+          onMutate?: (vars: Record<string, unknown>) => Promise<unknown>;
+          onSuccess?: (
+            data: Record<string, unknown>,
+            vars: Record<string, unknown>,
+            context: unknown
+          ) => void;
+          onError?: (error: Error, vars: Record<string, unknown>, context: unknown) => void;
+        }
+      | undefined;
+    if (!opts?.onMutate || !opts.onSuccess || !opts.onError) {
+      throw new Error('setNotificationPreferences options not captured');
+    }
+
+    const categoryContext = await opts.onMutate({ agentUpdates: false });
+    opts.onSuccess(
+      prefPayload({ agentUpdates: false, notificationPreviews: 'full' }),
+      { notificationPreviews: 'full' },
+      undefined
+    );
+    opts.onError(new Error('boom'), { agentUpdates: false }, categoryContext);
+
+    const cached = queryClient.getQueryData<Record<string, unknown>>([
+      'getNotificationPreferences',
+    ]);
+    expect(cached?.agentUpdates).toBe(true);
+    expect(cached?.notificationPreviews).toBe('full');
+  });
+
   it('falls back to invalidating preferences when the cached entry is missing', async () => {
     prefsQueryFn.mockResolvedValue(fullPrefs());
     const { renderer, queryClient } = await renderScreen();

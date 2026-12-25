@@ -24,7 +24,7 @@ function projectPathSegments(path: string): string[] {
  * the first `?` or `#`; scp paths keep the whole value after the colon.
  */
 function splitGitUrlProjectPath(gitUrl: string): string[] | null {
-  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
+  const sshMatch = /^git@[^:]+:(.+)$/i.exec(gitUrl);
   const sshPath = sshMatch?.[1];
   if (sshPath) {
     return projectPathSegments(sshPath);

@@ -132,6 +132,11 @@ describe('gitUrlRepositoryName', () => {
     expect(gitUrlRepositoryName('https://gitlab.com/org/repo/-/tree/main')).toBe('repo');
   });
 
+  it('matches a case-insensitive git@ scp prefix', () => {
+    expect(gitUrlRepositoryName('GIT@github.com:org/repo.git')).toBe('repo');
+    expect(formatGitUrlProject('Git@github.com:org/repo.git')).toBe('org/repo');
+  });
+
   it('returns null when there is no URL, path or repository name', () => {
     expect(gitUrlRepositoryName('')).toBeNull();
     expect(gitUrlRepositoryName('repo')).toBeNull();

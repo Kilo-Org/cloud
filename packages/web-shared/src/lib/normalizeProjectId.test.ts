@@ -63,6 +63,10 @@ describe('normalizeProjectId', () => {
       expect(normalizeProjectId('git@github.com:Kilo-Org/handbook.git')).toBe('handbook');
     });
 
+    it('should handle a case-insensitive git@ scp prefix', () => {
+      expect(normalizeProjectId('GIT@github.com:Kilo-Org/handbook.git')).toBe('handbook');
+    });
+
     it('should extract repository name from SSH git URL with uppercase .GIT', () => {
       expect(normalizeProjectId('git@github.com:Kilo-Org/handbook.GIT')).toBe('handbook');
     });

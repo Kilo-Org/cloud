@@ -125,9 +125,9 @@ import {
   readProvenPersonalDiff,
   readSessionDiff,
   type KiloSdkSessionSnapshotRead,
+  type StoredSessionDiffRead,
 } from './kilo-sdk-materialization';
 import { mayReleaseStagedObject } from './staged-object-release';
-import type { SessionDiffRead } from '@kilocode/session-ingest-contracts';
 import { precedesStatusTransition, resetAttentionStatusOnCliDisconnect } from '../ingest/metadata';
 import {
   BRIEFING_MAX_INLINE_BYTES,
@@ -2331,7 +2331,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     return readLatestAssistantResult(this.db, this.env.SESSION_INGEST_R2);
   }
 
-  async readSessionDiff(): Promise<SessionDiffRead> {
+  async readSessionDiff(): Promise<StoredSessionDiffRead> {
     if (!this.hasStoredSchema()) return { kind: 'value', files: [] };
     return readSessionDiff(this.db, this.env.SESSION_INGEST_R2);
   }
@@ -2371,11 +2371,11 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
   }
 
-  async readPersonalSessionDiff(): Promise<SessionDiffRead | null> {
+  async readPersonalSessionDiff(): Promise<StoredSessionDiffRead | null> {
     if (!this.hasStoredSchema()) return null;
     if (!this.isPersonalDiffSession()) return null;
     const version = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
-    const pendingResult = (): SessionDiffRead | null =>
+    const pendingResult = (): StoredSessionDiffRead | null =>
       pendingDiffProof(readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt'))
         ? { kind: 'retryable_failure' }
         : null;

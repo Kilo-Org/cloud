@@ -1,6 +1,8 @@
 import { createElement, forwardRef, useImperativeHandle } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type TestRenderer } from '@/test/renderer';
+
 import {
   containerHeight,
   countOf,
@@ -15,6 +17,7 @@ import {
   navigationAllowed,
   otherPalette,
   rerender,
+  rerenderProps,
   unmount,
   webViewInstance,
   WebViewType,
@@ -68,11 +71,12 @@ const hostMock = vi.hoisted(() => {
 
 // The imperative surface the component draws a diagram through. Every call is
 // recorded so a case can see how many times the page was asked to render.
-const webViewMock = vi.hoisted(() => ({ injectJavaScript: vi.fn() }));
+const webViewMock = vi.hoisted(() => ({ injectJavaScript: vi.fn(), renders: 0 }));
 
 vi.mock('react-native', () => rnStub);
 vi.mock('react-native-webview', () => {
   const WebView = forwardRef(function WebViewMock(props: Record<string, unknown>, ref: unknown) {
+    webViewMock.renders += 1;
     useImperativeHandle(
       ref as never,
       () => ({ injectJavaScript: webViewMock.injectJavaScript }),
@@ -107,6 +111,7 @@ beforeEach(() => {
     await Promise.resolve();
   });
   webViewMock.injectJavaScript.mockReset();
+  webViewMock.renders = 0;
   rnStub.scheme.current = 'light';
   rnStub.Platform.OS = 'android';
   hostMock.roots.cache = 'file:///cache';
@@ -309,6 +314,65 @@ describe('MarkdownMermaid page rendering', () => {
 
     await deliver(renderer, { kind: 'height', height: 220, source: FLOW_B });
     expect(containerHeight(renderer.root)).toBe(220);
+    unmount(renderer);
+  });
+
+  it('bails out an unchanged diagram and keeps its WebView handlers stable', async () => {
+    type WebViewHostProps = {
+      onLoadStart?: unknown;
+      onLoadEnd?: unknown;
+      onMessage?: unknown;
+      onError?: unknown;
+      onShouldStartLoadWithRequest?: unknown;
+      originWhitelist?: unknown;
+      source?: unknown;
+      style?: unknown;
+    };
+    const containerStyle = (renderer: TestRenderer.ReactTestRenderer): unknown => {
+      const view = renderer.root.findAll(node => node.type === ('View' as never))[0];
+      if (view === undefined) {
+        throw new Error('MarkdownMermaid rendered no container view');
+      }
+      return (view.props as { style?: unknown }).style;
+    };
+
+    const renderer = await mount(FLOW_A);
+    await loadPage(renderer);
+    const firstProps = webViewInstance(renderer.root).props as WebViewHostProps;
+    const firstContainerStyle = containerStyle(renderer);
+
+    webViewMock.renders = 0;
+    await rerender(renderer, FLOW_A);
+    // The memoized component bails out, so its WebView child never renders.
+    expect(webViewMock.renders).toBe(0);
+
+    // Changing a prop that is not part of the native page still re-renders the
+    // diagram; every native handler and shared style keeps its identity.
+    webViewMock.injectJavaScript.mockReset();
+    await rerenderProps(renderer, { source: FLOW_A, selectable: false });
+    expect(webViewMock.renders).toBe(1);
+    expect(webViewMock.injectJavaScript).not.toHaveBeenCalled();
+    const secondProps = webViewInstance(renderer.root).props as WebViewHostProps;
+    expect(secondProps.onLoadStart).toBe(firstProps.onLoadStart);
+    expect(secondProps.onLoadEnd).toBe(firstProps.onLoadEnd);
+    expect(secondProps.onMessage).toBe(firstProps.onMessage);
+    expect(secondProps.onError).toBe(firstProps.onError);
+    expect(secondProps.onShouldStartLoadWithRequest).toBe(firstProps.onShouldStartLoadWithRequest);
+    expect(secondProps.originWhitelist).toBe(firstProps.originWhitelist);
+    expect(secondProps.source).toBe(firstProps.source);
+    expect(secondProps.style).toBe(firstProps.style);
+    expect(containerStyle(renderer)).toBe(firstContainerStyle);
+
+    // A palette change repaints the page in place while callbacks stay stable.
+    await rerenderProps(renderer, { source: FLOW_A, palette: otherPalette });
+    const thirdProps = webViewInstance(renderer.root).props as WebViewHostProps;
+    expect(thirdProps.onLoadStart).toBe(firstProps.onLoadStart);
+    expect(thirdProps.onLoadEnd).toBe(firstProps.onLoadEnd);
+    expect(thirdProps.onMessage).toBe(firstProps.onMessage);
+    expect(thirdProps.onError).toBe(firstProps.onError);
+    expect(thirdProps.onShouldStartLoadWithRequest).toBe(firstProps.onShouldStartLoadWithRequest);
+    expect(thirdProps.originWhitelist).toBe(firstProps.originWhitelist);
+    expect(thirdProps.style).not.toBe(firstProps.style);
     unmount(renderer);
   });
 });

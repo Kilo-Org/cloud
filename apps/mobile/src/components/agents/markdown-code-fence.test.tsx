@@ -14,12 +14,15 @@ import {
 
 import { MarkdownCodeFence } from './markdown-code-fence';
 
-const mocks = vi.hoisted(() => ({ performCopy: vi.fn() }));
+const mocks = vi.hoisted(() => ({ performCopy: vi.fn(), translationCalls: 0 }));
 
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => {
+    mocks.translationCalls += 1;
+    return { t: (key: string) => key };
+  },
 }));
 vi.mock('@/i18n', () => ({ i18n: { language: 'en', t: (key: string) => key } }));
 vi.mock('@/components/ui/icons', () => ({ Clipboard: 'Clipboard' }));
@@ -154,5 +157,68 @@ describe('MarkdownCodeFence', () => {
   it('passes a multi-line fence through unchanged', async () => {
     const renderer = await mount(fence({ code: LONG_FENCE }));
     expect(hostProps(renderer, 'CodeBlock')).toMatchObject({ code: LONG_FENCE });
+  });
+
+  it('bails out an unchanged fence when its parent republishes', async () => {
+    mocks.translationCalls = 0;
+    const renderer = await mount(fence());
+    // A dropped memo wrapper would run the body (and the hook) twice below.
+    expect(mocks.translationCalls).toBe(1);
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(fence());
+    });
+    expect(mocks.translationCalls).toBe(1);
+  });
+
+  it('keeps the copy handler stable across re-renders and follows the code source', async () => {
+    const renderer = await mount(fence());
+    const firstPress = hostProps(renderer, 'Pressable').onPress;
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(fence({ selectable: true }));
+    });
+    const secondPress = hostProps(renderer, 'Pressable').onPress;
+    expect(secondPress).toBe(firstPress);
+
+    mocks.performCopy.mockClear();
+    act(() => {
+      (secondPress as () => void)();
+    });
+    expect(mocks.performCopy).toHaveBeenCalledWith(LONG_LINE);
+
+    const nextCode = 'const next = 2;';
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(fence({ code: nextCode, selectable: true }));
+    });
+    const thirdPress = hostProps(renderer, 'Pressable').onPress;
+    expect(thirdPress).not.toBe(secondPress);
+    act(() => {
+      (thirdPress as () => void)();
+    });
+    expect(mocks.performCopy).toHaveBeenCalledWith(nextCode);
+  });
+
+  it('dispatches to the latest host copy handler after it changes', async () => {
+    const first = vi.fn((_code: string) => undefined);
+    const renderer = await mount(fence({ onCopyCode: first }));
+    const firstPress = hostProps(renderer, 'Pressable').onPress;
+
+    const second = vi.fn((_code: string) => undefined);
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(fence({ onCopyCode: second }));
+    });
+    const secondPress = hostProps(renderer, 'Pressable').onPress;
+    expect(secondPress).not.toBe(firstPress);
+
+    act(() => {
+      (secondPress as () => void)();
+    });
+    expect(second).toHaveBeenCalledWith(LONG_LINE);
+    expect(first).not.toHaveBeenCalled();
   });
 });

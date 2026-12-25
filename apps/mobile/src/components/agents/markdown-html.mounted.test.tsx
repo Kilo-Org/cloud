@@ -71,7 +71,11 @@ const rnStub = vi.hoisted(() => {
       hasViewManagerConfig: () => false,
     },
     useColorScheme: () => 'light',
-    useWindowDimensions: () => dim,
+    windowDimensionCalls: 0,
+    useWindowDimensions: () => {
+      stub.windowDimensionCalls += 1;
+      return dim;
+    },
     processColor: (c: unknown) => c,
   };
   // Install the CJS require hook before any import in this file is evaluated
@@ -416,5 +420,54 @@ describe('MarkdownHtml inline keys, subscripts, and superscripts', () => {
     const two = styledTexts(renderer).filter(entry => entry.text === '2');
     expect(two).toHaveLength(2);
     expect(two.every(entry => entry.style.some(style => style.fontSize === 11))).toBe(true);
+  });
+});
+
+describe('MarkdownHtml memoization', () => {
+  function engineDefaultTextProps(
+    renderer: TestRenderer.ReactTestRenderer
+  ): Record<string, unknown> | undefined {
+    const engine = renderer.root.findAllByType(RenderHTML).at(-1);
+    if (engine === undefined) {
+      throw new Error('MarkdownHtml rendered no HTML engine');
+    }
+    return engine.props.defaultTextProps as Record<string, unknown> | undefined;
+  }
+
+  it('bails out an unchanged HTML segment when its parent republishes', async () => {
+    rnStub.windowDimensionCalls = 0;
+    const renderer = await mountHtml('<p>inset body</p>');
+    // A dropped memo wrapper would run the body (and its layout hook) again
+    // when the same props arrive below.
+    expect(rnStub.windowDimensionCalls).toBe(1);
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        createElement(MarkdownHtml, { html: '<p>inset body</p>', palette, selectable: true })
+      );
+    });
+    expect(rnStub.windowDimensionCalls).toBe(1);
+  });
+
+  it('reuses defaultTextProps across renders that do not change selectable', async () => {
+    const renderer = await mountHtml('<p>inset body</p>');
+    const first = engineDefaultTextProps(renderer);
+    expect(first).toEqual({ selectable: true });
+
+    const onPressLink = vi.fn(() => false);
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        createElement(MarkdownHtml, {
+          html: '<p>inset body</p>',
+          palette,
+          selectable: true,
+          onPressLink,
+        })
+      );
+    });
+    const second = engineDefaultTextProps(renderer);
+    expect(second).toBe(first);
   });
 });

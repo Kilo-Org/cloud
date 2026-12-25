@@ -96,16 +96,35 @@ export async function mount(source: string, theme = palette) {
   return renderer;
 }
 
+type RerenderProps = {
+  source: string;
+  palette?: typeof palette;
+  selectable?: boolean;
+};
+
+export async function rerenderProps(
+  renderer: TestRenderer.ReactTestRenderer,
+  props: RerenderProps
+) {
+  const { MarkdownMermaid } = await import('./markdown-mermaid');
+  await act(async () => {
+    renderer.update(
+      createElement(MarkdownMermaid, {
+        source: props.source,
+        palette: props.palette ?? palette,
+        selectable: props.selectable ?? true,
+      })
+    );
+    await flush();
+  });
+}
+
 export async function rerender(
   renderer: TestRenderer.ReactTestRenderer,
   source: string,
   theme = palette
 ) {
-  const { MarkdownMermaid } = await import('./markdown-mermaid');
-  await act(async () => {
-    renderer.update(createElement(MarkdownMermaid, { source, palette: theme, selectable: true }));
-    await flush();
-  });
+  await rerenderProps(renderer, { source, palette: theme });
 }
 
 export function countOf(root: TestRenderer.ReactTestInstance, type: never) {

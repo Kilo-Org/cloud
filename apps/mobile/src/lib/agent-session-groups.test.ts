@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { groupAgentSessionsByDate } from './agent-session-groups';
 
@@ -18,6 +18,9 @@ function iso(daysAgo: number, hour = 12): string {
 }
 
 describe('groupAgentSessionsByDate', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('does not mutate the input array', () => {
     const input: FakeSession[] = [
       { session_id: 'b', created_at: iso(5), updated_at: iso(0) },
@@ -135,6 +138,63 @@ describe('groupAgentSessionsByDate', () => {
     groupAgentSessionsByDate(input, 'updated_at', { now: NOW, timeZone: 'UTC' });
 
     expect(reads).toBe(rowCount);
+  });
+
+  it('does not format calendar days for rows older than the weekday window', () => {
+    const recent: FakeSession = {
+      session_id: 'recent',
+      created_at: iso(3, 8),
+      updated_at: iso(3, 8),
+    };
+    const oldRows = (count: number): FakeSession[] =>
+      Array.from({ length: count }, (_, index) => ({
+        session_id: `old-${index}`,
+        created_at: iso(30 + index, 8),
+        updated_at: iso(30 + index, 8),
+      }));
+
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    groupAgentSessionsByDate([recent, ...oldRows(5)], 'updated_at', {
+      now: NOW,
+      timeZone: 'UTC',
+    });
+    const fewer = formatToParts.mock.calls.length;
+
+    formatToParts.mockClear();
+    groupAgentSessionsByDate([recent, ...oldRows(50)], 'updated_at', {
+      now: NOW,
+      timeZone: 'UTC',
+    });
+    const more = formatToParts.mock.calls.length;
+
+    expect(more).toBe(fewer);
+  });
+
+  it('formats each distinct weekday label once per grouping call', () => {
+    const sameDay: FakeSession[] = [8, 12, 16, 20].map((hour, index) => ({
+      session_id: `same-day-${index}`,
+      created_at: iso(4, hour),
+      updated_at: iso(4, hour),
+    }));
+    const otherDay: FakeSession = {
+      session_id: 'other-day',
+      created_at: iso(5, 8),
+      updated_at: iso(5, 8),
+    };
+
+    // `format` is an accessor at runtime, but the TypeScript lib declares it as
+    // a method, which Vitest's getter-spy overload rejects without a cast.
+    const formatGetter = vi.spyOn(
+      Intl.DateTimeFormat.prototype as unknown as { readonly format: unknown },
+      'format',
+      'get'
+    );
+    groupAgentSessionsByDate([...sameDay, otherDay], 'updated_at', {
+      now: NOW,
+      timeZone: 'UTC',
+    });
+
+    expect(formatGetter).toHaveBeenCalledTimes(2);
   });
 });
 

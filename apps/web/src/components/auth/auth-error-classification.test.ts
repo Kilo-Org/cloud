@@ -1,5 +1,9 @@
 import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
-import { canonicalAuthErrorCode, classifyAuthError } from './auth-error-classification';
+import {
+  SHARED_AUTH_ERRORS,
+  canonicalAuthErrorCode,
+  classifyAuthError,
+} from './auth-error-classification';
 
 describe('classifyAuthError', () => {
   test.each(['DIFFERENT-OAUTH', 'different-oauth', 'Different-OAuth'])(
@@ -13,6 +17,18 @@ describe('classifyAuthError', () => {
       });
     }
   );
+
+  test.each([
+    ['INVALID_VERIFICATION', true],
+    ['IP_MISMATCH', true],
+    ['SIGNUP-RATE-LIMITED', false],
+  ])('classifies %s as retryable: %s', (code, retryable) => {
+    expect(classifyAuthError(code)).toEqual({
+      kind: 'failed',
+      specificGuidance: true,
+      retryable,
+    });
+  });
 
   test('a lower-case retryable app error keeps its retry', () => {
     expect(classifyAuthError('linking-failed')).toEqual({
@@ -78,7 +94,12 @@ describe('classifyAuthError', () => {
   test.each(AUTH_ERROR_CODES.filter(code => code !== 'BLOCKED'))(
     'gives shared auth error %s specific guidance',
     code => {
-      expect(classifyAuthError(code)).toMatchObject({ kind: 'failed', specificGuidance: true });
+      expect(Object.hasOwn(SHARED_AUTH_ERRORS, code)).toBe(true);
+      expect(classifyAuthError(code)).toMatchObject({
+        kind: 'failed',
+        specificGuidance: true,
+        retryable: SHARED_AUTH_ERRORS[code as keyof typeof SHARED_AUTH_ERRORS].retryable,
+      });
     }
   );
 

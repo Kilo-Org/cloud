@@ -81,7 +81,7 @@ import {
   parseSandboxLaunchBearer,
   verifySandboxLaunchCredential,
 } from '../../sandbox-control/credential.js';
-import { type ProviderAdapter } from '../../sandbox-control/provider.js';
+import type { ProviderAdapter, RetainedWorkspaceTarget } from '../../sandbox-control/provider.js';
 import {
   type StartupFailureCode,
   type StartupFailureDiagnostic,
@@ -277,7 +277,6 @@ import {
 } from './preview-target.js';
 import { type SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
 import {
-  clearWorkspaceArtifactsForDeletion,
   commitArtifact,
   createWorkspaceArtifactIndex,
   deleteArtifact,
@@ -327,11 +326,18 @@ import {
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
+  canScheduleRetainedWorkspaceDeletion,
+  commitRetainedWorkspaceRelease,
   createWorkspaceTeardownState,
   deleteWorkspace,
   deleteWorktree,
-  scheduleRetainedWorkspaceDeletion,
-  scheduleRetainedWorkspaceRelease,
+  markRetainedWorkspaceReleaseScheduleRetry,
+  readRetainedWorkspaceReleaseTarget,
+  readRetainedWorkspaceTarget,
+  recordRetainedWorkspaceDeletion,
+  retainedWorkspaceReleaseScheduleReady,
+  sameRetainedAllocation,
+  scheduleRetainedWorkspaceDeletionCleanup,
 } from './workspace-teardown.js';
 import {
   createSharedWorktreeChanges,
@@ -1125,19 +1131,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
     this.authorizeCall('release', capability);
     await this.initialized;
     const parsed = controlPlaneReleasePayloadSchema.parse(payload);
-    await this.enqueue(async () => {
-      const retired = await retireRoute(
-        this.platform,
-        this.ctx.storage,
-        this.db,
-        this.allOwners,
-        parsed.sessionId
-      );
-      if (parsed.reason !== 'standalone_session_deleted') {
+    if (parsed.reason !== 'standalone_session_deleted') {
+      const prepared = await this.enqueue(async () => {
+        const retired = await retireRoute(
+          this.platform,
+          this.ctx.storage,
+          this.db,
+          this.allOwners,
+          parsed.sessionId
+        );
         // A release that retires no route is not a session detachment: credential
         // recovery and access revocation also call this, and a stopped workspace
         // with no route must not start the cleanup timer.
-        if (!retired) return;
+        if (!retired) return null;
         // The deleted session may have been the last interactive route of a
         // workspace whose disk is already retained. Scheduling is cleanup: a
         // read, provider read or rearm failure must not fail a release whose
@@ -1148,9 +1154,105 @@ export class SandboxControlV2 extends DurableObject<Env> {
           rememberInteractiveOrigin(await listRoutes(this.db), () =>
             this.owners.teardown.markInteractive()
           );
-          const state = await this.owners.allocation.read();
-          await scheduleRetainedWorkspaceRelease(this.platform, this.db, this.allOwners, state);
-          await this.platform.reschedule(state);
+          const current = await this.owners.allocation.read();
+          if (!(await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current))) {
+            await this.platform.reschedule(current);
+            return null;
+          }
+          return {
+            allocation: { kind: current.kind, allocationId: current.allocationId },
+            diskAllocationId: readWorkspaceSnapshotAllocation(this.db)?.allocationId ?? null,
+          };
+        } catch (error) {
+          logControlDiagnostic(
+            'retained_workspace_release_schedule_failed',
+            {
+              sandboxId: this.sandboxId,
+              errorName: error instanceof Error ? error.name : 'unknown',
+            },
+            'warn'
+          );
+          return null;
+        }
+      });
+      if (prepared === null) return;
+      let disk: RetainedWorkspaceTarget | undefined;
+      try {
+        // Read the provider target off the serial queue, bounded by the stop timer.
+        disk = await readRetainedWorkspaceReleaseTarget(this.platform, this.allOwners);
+      } catch (error) {
+        logControlDiagnostic(
+          'retained_workspace_release_schedule_failed',
+          {
+            sandboxId: this.sandboxId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          },
+          'warn'
+        );
+        // The route is already retired, so persist a durable retry marker and
+        // rearm from the current state. A rearm failure must not fail a release
+        // whose route is gone.
+        try {
+          await this.enqueue(async () => {
+            const current = await this.owners.allocation.read();
+            if (await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current)) {
+              await markRetainedWorkspaceReleaseScheduleRetry(
+                this.platform,
+                this.allOwners,
+                (this.owners.teardown.releaseScheduleRetry()?.attempts ?? 0) + 1
+              );
+            }
+            await this.platform.reschedule(current);
+          });
+        } catch (rearmError) {
+          logControlDiagnostic(
+            'retained_workspace_release_schedule_failed',
+            {
+              sandboxId: this.sandboxId,
+              errorName: rearmError instanceof Error ? rearmError.name : 'unknown',
+              phase: 'rearm',
+            },
+            'warn'
+          );
+        }
+        return;
+      }
+      await this.enqueue(async () => {
+        try {
+          const current = await this.owners.allocation.read();
+          const allocationUnchanged = sameRetainedAllocation(prepared.allocation, current);
+          // A wake or replacement allocation may have moved the state while the
+          // provider read ran. Only commit the release against the state that
+          // passed the readiness check, and only for a disk that belongs to the
+          // recorded allocation when that allocation is known.
+          const diskBelongsToAllocation =
+            prepared.allocation.allocationId === null ||
+            disk?.allocationId === prepared.allocation.allocationId;
+          const committed =
+            disk !== undefined && allocationUnchanged && diskBelongsToAllocation
+              ? await commitRetainedWorkspaceRelease(
+                  this.platform,
+                  this.db,
+                  this.allOwners,
+                  current,
+                  disk,
+                  prepared.diskAllocationId
+                )
+              : false;
+          if (
+            !committed &&
+            disk !== undefined &&
+            (await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current))
+          ) {
+            // A state change raced the target read; keep a durable retry so the
+            // release is scheduled from a fresh provider read.
+            await markRetainedWorkspaceReleaseScheduleRetry(
+              this.platform,
+              this.allOwners,
+              (this.owners.teardown.releaseScheduleRetry()?.attempts ?? 0) + 1
+            );
+          }
+          await this.platform.reschedule(current);
         } catch (error) {
           logControlDiagnostic(
             'retained_workspace_release_schedule_failed',
@@ -1161,25 +1263,31 @@ export class SandboxControlV2 extends DurableObject<Env> {
             'warn'
           );
         }
-        return;
-      }
+      });
+      return;
+    }
+
+    const prepared = await this.enqueue(async () => {
+      await retireRoute(this.platform, this.ctx.storage, this.db, this.allOwners, parsed.sessionId);
       deleteNetworkSecretSnapshot(this.db, parsed.sessionId);
       const sandboxClass = classifySandboxId(this.sandboxId);
-      if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;
-      if ((await listRoutes(this.db)).length !== 0) return;
-      await scheduleRetainedWorkspaceDeletion(this.allOwners, await this.owners.allocation.read());
-      await this.platform.dispatch({
-        type: 'stop-requested',
-        at: Date.now(),
-        reason: 'sandbox_stopped',
-      });
-      await clearWorkspaceArtifactsForDeletion(
-        this.platform,
-        this.ctx.storage,
-        this.db,
-        this.owners
-      );
+      if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return null;
+      if ((await listRoutes(this.db)).length !== 0) return null;
+      const allocation = await this.owners.allocation.read();
+      return {
+        allocation: { kind: allocation.kind, allocationId: allocation.allocationId },
+        diskAllocationId: readWorkspaceSnapshotAllocation(this.db)?.allocationId ?? null,
+        readTarget: canScheduleRetainedWorkspaceDeletion(this.allOwners),
+      };
     });
+    if (prepared === null) return;
+    await scheduleRetainedWorkspaceDeletionCleanup(
+      this.platform,
+      this.ctx.storage,
+      this.db,
+      this.allOwners,
+      prepared
+    );
   }
 
   /**
@@ -1203,12 +1311,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<{ success: true }> {
     await this.initialized;
     const parsed = controlPlaneSessionRefPayloadSchema.parse(payload);
-    return this.enqueue(async () => {
+    const prepared = await this.enqueue(async () => {
       const owner = this.routeWorkspaceSnapshotIdentity(await readRoute(this.db, parsed.sessionId));
-      if (owner === null) return { success: true };
+      if (owner === null) return null;
       const recovery = readWorkspaceSnapshotAllocation(this.db);
       if (recovery?.owner.workspaceId !== owner.workspaceId || recovery.recovery === undefined)
-        return { success: true };
+        return null;
+      const allocation = await this.owners.allocation.read();
       deleteWorkspaceSnapshot(this.db, owner.workspaceId, 'user_removed', parsed.sessionId);
       // The explicit action is also the recovery acknowledgement: a later start
       // must not keep offering "Start fresh" for the discarded snapshot.
@@ -1216,21 +1325,99 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const disk = readWorkspaceSnapshotAllocation(this.db);
       if (disk !== undefined)
         writeWorkspaceSnapshotAllocation(this.db, discardedWorkspaceDisk(disk));
+      return {
+        owner,
+        recoveryAllocationId: recovery.recovery.allocationId,
+        expectedAllocation: { kind: allocation.kind, allocationId: allocation.allocationId },
+        expectedDiskAllocationId: disk?.allocationId,
+        readTarget: canScheduleRetainedWorkspaceDeletion(this.allOwners),
+      };
+    });
+    if (prepared === null) return { success: true };
+    let target: RetainedWorkspaceTarget | undefined;
+    let targetReadFailed = false;
+    if (prepared.readTarget) {
+      try {
+        // Read the provider target off the serial queue, bounded by the stop timer.
+        target = await readRetainedWorkspaceTarget(this.platform, this.allOwners);
+      } catch (error) {
+        targetReadFailed = true;
+        logControlDiagnostic(
+          'retained_workspace_deletion_schedule_failed',
+          {
+            sandboxId: this.sandboxId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          },
+          'warn'
+        );
+      }
+    }
+    await this.enqueue(async () => {
       const state = await this.owners.allocation.read();
-      await scheduleRetainedWorkspaceDeletion(this.allOwners, state);
+      if (targetReadFailed) {
+        // Preserve the pre-split behavior: without the disk identity, do not
+        // stop the failed allocation as though its disk were queued.
+        await this.platform.reschedule(state);
+        return;
+      }
+      const route = await readRoute(this.db, parsed.sessionId);
+      const owner = this.routeWorkspaceSnapshotIdentity(route);
+      const stateUnchanged =
+        sameRetainedAllocation(prepared.expectedAllocation, state) ||
+        (state.kind === 'stopped' &&
+          state.allocationId === null &&
+          prepared.expectedAllocation.allocationId === prepared.recoveryAllocationId);
+      const routeUnchanged =
+        route !== null &&
+        route.state !== 'preparing' &&
+        route.state !== 'ready' &&
+        owner !== null &&
+        sameWorkspaceSnapshotIdentity(prepared.owner, owner);
+      const currentDisk = readWorkspaceSnapshotAllocation(this.db);
+      const diskRecordUnchanged =
+        prepared.expectedDiskAllocationId === undefined
+          ? currentDisk === undefined
+          : currentDisk !== undefined &&
+            currentDisk.allocationId === prepared.expectedDiskAllocationId &&
+            currentDisk.recovery === undefined &&
+            currentDisk.restore === undefined &&
+            currentDisk.prepared !== true &&
+            currentDisk.retainedAllocationId === undefined;
+      const allocationIsRecoveryOrStopped =
+        state.allocationId === null || state.allocationId === prepared.recoveryAllocationId;
+      if (
+        !stateUnchanged ||
+        !routeUnchanged ||
+        !diskRecordUnchanged ||
+        !allocationIsRecoveryOrStopped
+      ) {
+        // A new allocation, route or snapshot changed the workspace while the
+        // provider read ran; do not stop it or queue another disk for deletion.
+        await this.platform.reschedule(state);
+        return;
+      }
+      if (target !== undefined) {
+        // The disk target must name the failed allocation: a newer allocation
+        // may have taken the generation while the provider read ran.
+        if (target.allocationId !== prepared.recoveryAllocationId) {
+          await this.platform.reschedule(state);
+          return;
+        }
+        recordRetainedWorkspaceDeletion(this.allOwners, target);
+      }
       // The sandbox that failed the restore must not be adopted by the next
       // start; Start fresh promises a new sandbox.
-      if (recovery.recovery.allocationId === state.allocationId) {
+      if (prepared.recoveryAllocationId === state.allocationId) {
         await this.platform.dispatch({
           type: 'stop-requested',
           at: Date.now(),
           reason: 'workspace_setup_failed',
         });
-        return { success: true };
+        return;
       }
       await this.platform.reschedule(state);
-      return { success: true };
     });
+    return { success: true };
   }
 
   /**

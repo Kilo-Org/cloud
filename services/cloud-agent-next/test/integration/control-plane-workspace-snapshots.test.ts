@@ -148,6 +148,7 @@ describe('idle workspace disk checkpoint', () => {
 
   it('offers Start fresh for a rejected retained workspace and starts the next allocation cold', async () => {
     let retained = true;
+    let retainedAllocationId = '00000000-0000-4000-8000-000000000001';
     const destroyed: string[] = [];
     const test = await setup({
       retainedWorkspace: {
@@ -156,7 +157,7 @@ describe('idle workspace disk checkpoint', () => {
           retained
             ? {
                 generation: 'synthetic-generation',
-                allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+                allocationId: retainedAllocationId,
                 retained: true,
               }
             : undefined,
@@ -183,6 +184,9 @@ describe('idle workspace disk checkpoint', () => {
     // The wrapper rejects the retained disk: its stamp does not prove the source.
     await test.session.send(prompt('m2'));
     const second = await test.connect(1);
+    const secondAllocationId = test.launchEnvs[1]?.CONTROL_PLANE_ALLOCATION_ID;
+    if (secondAllocationId === undefined) throw new Error('Missing second allocation id');
+    retainedAllocationId = secondAllocationId;
     expect(
       second.frame && 'spec' in second.frame && second.frame.spec.workspaceSnapshot
     ).toMatchObject({ sourceAllocationId: prepared });

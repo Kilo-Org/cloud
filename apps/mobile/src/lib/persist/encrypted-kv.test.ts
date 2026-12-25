@@ -330,6 +330,7 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
+  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -2076,6 +2077,31 @@ describe('kv behavior', () => {
     await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
   });
+
+  it('listEntryValues returns keys, values, and write times for one scope oldest-first in one statement', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(3000);
+      await setItem('s', 'b', 'second');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'a', 'first');
+      clock.mockReturnValue(2000);
+      await setItem('s', 'c', 'third');
+      await setItem('other', 'a', 'other');
+      sqlLog.length = 0;
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'a', v: 'first', updatedAt: 1000 },
+        { k: 'c', v: 'third', updatedAt: 2000 },
+        { k: 'b', v: 'second', updatedAt: 3000 },
+      ]);
+      expect(sqlLog).toHaveLength(1);
+      await expect(listEntryValues('missing')).resolves.toEqual([]);
+      await expect(listEntryValues('')).rejects.toThrow(TypeError);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 const ENCRYPTED_KV_SOURCE = readFileSync(
@@ -2096,7 +2122,7 @@ function declarationOffsets(source: string, name: string): number[] {
 }
 
 describe('encrypted-kv module structure', () => {
-  it('declares listEntryValues at most once and only after listBlankStringCandidates', () => {
+  it('declares listEntryValues once and only after listBlankStringCandidates', () => {
     const candidates = declarationOffsets(ENCRYPTED_KV_SOURCE, 'listBlankStringCandidates');
     const readers = declarationOffsets(ENCRYPTED_KV_SOURCE, 'listEntryValues');
 
@@ -2106,9 +2132,7 @@ describe('encrypted-kv module structure', () => {
     // `listEntries` is the eviction-section duplicate that fails the module
     // when branches merge, so reject any declaration before the blank-draft
     // reader instead of relying on the first one winning.
-    expect(readers.length).toBeLessThanOrEqual(1);
-    for (const reader of readers) {
-      expect(reader).toBeGreaterThan(candidates[0] ?? Number.POSITIVE_INFINITY);
-    }
+    expect(readers).toHaveLength(1);
+    expect(readers[0]).toBeGreaterThan(candidates[0] ?? Number.POSITIVE_INFINITY);
   });
 });

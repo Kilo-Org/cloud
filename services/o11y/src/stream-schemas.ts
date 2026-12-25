@@ -65,6 +65,7 @@ export const SESSION_METRICS_STREAM_SCHEMA = {
     { name: 'compaction_count', type: 'int32', required: true },
     { name: 'stuck_tool_call_count', type: 'int32', required: true },
     { name: 'auto_compaction_count', type: 'int32', required: true },
+    { name: 'metrics_bounded', type: 'bool', required: false },
     { name: 'ingest_version', type: 'int32', required: true },
     { name: 'created_at', type: 'int64', required: true },
   ],

@@ -25,7 +25,9 @@ function captureStreamRecord(write: (env: Env, waitUntil: (p: Promise<unknown>) 
     O11Y_API_METRICS: {
       writeDataPoint: (point: AnalyticsEngineDataPoint) => aeDataPoints.push(point),
     },
-    O11Y_SESSION_METRICS: { writeDataPoint: () => {} },
+    O11Y_SESSION_METRICS: {
+      writeDataPoint: (point: AnalyticsEngineDataPoint) => aeDataPoints.push(point),
+    },
     API_METRICS_STREAM: {
       send: (batch: unknown[]) => {
         records.push(batch);
@@ -247,7 +249,7 @@ describe('metrics stream schema contracts', () => {
       autoCompactionCount: 0,
       terminationReason: 'completed',
     });
-    const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
+    const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
       writeSessionMetricsDataPoint(params, env, waitUntil)
     );
     await Promise.all(waitUntilPromises);
@@ -258,8 +260,44 @@ describe('metrics stream schema contracts', () => {
     expect(record.total_tokens).toBe(30);
     expect(record.time_to_first_response_ms).toBe(-1);
     expect(record.kilo_user_id).toBe('');
+    expect(record.metrics_bounded).toBe(false);
+    expect(aeDataPoints).toHaveLength(1);
+    expect(aeDataPoints[0].doubles?.[11]).toBe(0);
     const serialized = JSON.stringify(record);
     expect(serialized).not.toContain('user-1');
     expect(serialized).not.toContain('session-1');
+  });
+
+  it('emits metrics_bounded on the session metrics stream and AE double', async () => {
+    const params = SessionMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      sessionId: 'session-1',
+      platform: 'cli',
+      sessionDurationMs: 1000,
+      totalTurns: 2,
+      totalSteps: 5,
+      toolCallsByType: {},
+      toolErrorsByType: {},
+      totalErrors: 1,
+      errorsByType: {},
+      stuckToolCallCount: 0,
+      totalTokens: { input: 10, output: 20, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      totalCost: 0.5,
+      compactionCount: 0,
+      autoCompactionCount: 0,
+      terminationReason: 'completed',
+      metricsBounded: true,
+    });
+    const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
+      writeSessionMetricsDataPoint(params, env, waitUntil)
+    );
+    await Promise.all(waitUntilPromises);
+
+    expect(records).toHaveLength(1);
+    const [record] = records[0] as [Record<string, unknown>];
+    assertConformsToSchema(record, SESSION_METRICS_STREAM_SCHEMA);
+    expect(record.metrics_bounded).toBe(true);
+    expect(aeDataPoints).toHaveLength(1);
+    expect(aeDataPoints[0].doubles?.[11]).toBe(1);
   });
 });

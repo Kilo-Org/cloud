@@ -2169,6 +2169,8 @@ const scriptSuiteInputs = [
   'apps/web/src/lib/load-env.ts',
   'apps/web/.env.development.local.example',
   'apps/mobile/src/lib/design-gate/sampler.ts',
+  'apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/SessionNotifications.kt',
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt',
   'services/auto-routing/.dev.vars.example',
   'services/container-usage-meter/.dev.vars.example',
   'services/container-usage-meter/package.json',

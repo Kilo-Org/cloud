@@ -137,6 +137,7 @@
     "apps/web/.env.development.local.example",
     "apps/mobile/src/lib/design-gate/**",
     "apps/mobile/src/app/**",
+    "apps/mobile/modules/**",
     "services/*/package.json",
     "services/*/wrangler.jsonc",
     "services/notifications/src/secrets.ts",

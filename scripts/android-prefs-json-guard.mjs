@@ -5,9 +5,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // One entry per legacy occurrence. Delete the matching entry in the same PR as the remediation.
 export const baseline = [
+  'apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/SessionNotifications.kt:63',
   'apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/SessionNotifications.kt:124',
   'apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/SessionNotifications.kt:478',
   'apps/mobile/modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate/SessionNotifications.kt:491',
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:58',
   'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:132',
   'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:163',
   'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt:205',
@@ -28,73 +30,163 @@ function maskKotlin(source) {
     out[from] = quote;
     if (to - 1 > from && source[to - 1] === quote) out[to - 1] = quote;
   };
+  const maskLineComment = index => {
+    let end = index + 2;
+    while (end < source.length && source[end] !== '\n') end++;
+    blank(index, end);
+    return end;
+  };
+  const maskBlockComment = index => {
+    let depth = 1;
+    let end = index + 2;
+    while (end < source.length && depth > 0) {
+      if (source[end] === '/' && source[end + 1] === '*') {
+        depth++;
+        end += 2;
+      } else if (source[end] === '*' && source[end + 1] === '/') {
+        depth--;
+        end += 2;
+      } else {
+        end++;
+      }
+    }
+    blank(index, end);
+    return end;
+  };
+  const maskBacktick = index => {
+    let end = index + 1;
+    while (end < source.length && source[end] !== '`' && source[end] !== '\n') end++;
+    if (end < source.length && source[end] === '`') end++;
+    keepDelimiters(index, end, '`');
+    return end;
+  };
+  const maskChar = index => {
+    let end = index + 1;
+    while (end < source.length) {
+      if (source[end] === '\\') {
+        end += 2;
+        continue;
+      }
+      if (source[end] === "'" || source[end] === '\n') {
+        end++;
+        break;
+      }
+      end++;
+    }
+    keepDelimiters(index, end, "'");
+    return end;
+  };
+  const maskString = start => {
+    if (source.startsWith('"""', start)) {
+      out[start] = '"';
+      out[start + 1] = '"';
+      out[start + 2] = '"';
+      let index = start + 3;
+      while (index < source.length) {
+        if (source.startsWith('"""', index)) {
+          out[index] = '"';
+          out[index + 1] = '"';
+          out[index + 2] = '"';
+          return index + 3;
+        }
+        if (source[index] === '$' && source[index + 1] === '{') {
+          blank(index, index + 2);
+          index = maskInterpolation(index + 2);
+          continue;
+        }
+        if (source[index] !== '\n' && source[index] !== '\r') out[index] = ' ';
+        index++;
+      }
+      return index;
+    }
+    out[start] = '"';
+    let index = start + 1;
+    while (index < source.length) {
+      const char = source[index];
+      if (char === '"') {
+        out[index] = '"';
+        return index + 1;
+      }
+      if (char === '\n') return index;
+      if (char === '\\') {
+        blank(index, Math.min(source.length, index + 2));
+        index += 2;
+        continue;
+      }
+      if (char === '$' && source[index + 1] === '{') {
+        blank(index, index + 2);
+        index = maskInterpolation(index + 2);
+        continue;
+      }
+      out[index] = ' ';
+      index++;
+    }
+    return index;
+  };
+  const maskInterpolation = start => {
+    let depth = 1;
+    let index = start;
+    while (index < source.length) {
+      const char = source[index];
+      if (char === '/' && source[index + 1] === '/') {
+        index = maskLineComment(index);
+        continue;
+      }
+      if (char === '/' && source[index + 1] === '*') {
+        index = maskBlockComment(index);
+        continue;
+      }
+      if (char === '`') {
+        index = maskBacktick(index);
+        continue;
+      }
+      if (char === '"') {
+        index = maskString(index);
+        continue;
+      }
+      if (char === "'") {
+        index = maskChar(index);
+        continue;
+      }
+      if (char === '{') {
+        depth++;
+        index++;
+        continue;
+      }
+      if (char === '}') {
+        depth--;
+        if (depth === 0) {
+          out[index] = ' ';
+          return index + 1;
+        }
+        index++;
+        continue;
+      }
+      index++;
+    }
+    return index;
+  };
   let index = 0;
   while (index < source.length) {
     const char = source[index];
     if (char === '/' && source[index + 1] === '/') {
-      let end = index + 2;
-      while (end < source.length && source[end] !== '\n') end++;
-      blank(index, end);
-      index = end;
+      index = maskLineComment(index);
       continue;
     }
     if (char === '/' && source[index + 1] === '*') {
-      let depth = 1;
-      let end = index + 2;
-      while (end < source.length && depth > 0) {
-        if (source[end] === '/' && source[end + 1] === '*') {
-          depth++;
-          end += 2;
-        } else if (source[end] === '*' && source[end + 1] === '/') {
-          depth--;
-          end += 2;
-        } else {
-          end++;
-        }
-      }
-      blank(index, end);
-      index = end;
+      index = maskBlockComment(index);
+      continue;
+    }
+    if (char === '`') {
+      index = maskBacktick(index);
       continue;
     }
     if (char === '"') {
-      let end;
-      if (source.startsWith('"""', index)) {
-        end = index + 3;
-        while (end < source.length && !source.startsWith('"""', end)) end++;
-        end = Math.min(source.length, end + 3);
-      } else {
-        end = index + 1;
-        while (end < source.length) {
-          if (source[end] === '\\') {
-            end += 2;
-            continue;
-          }
-          if (source[end] === '"' || source[end] === '\n') {
-            end++;
-            break;
-          }
-          end++;
-        }
-      }
-      keepDelimiters(index, end, '"');
-      index = end;
+      index = maskString(index);
       continue;
     }
     if (char === "'") {
-      let end = index + 1;
-      while (end < source.length) {
-        if (source[end] === '\\') {
-          end += 2;
-          continue;
-        }
-        if (source[end] === "'" || source[end] === '\n') {
-          end++;
-          break;
-        }
-        end++;
-      }
-      keepDelimiters(index, end, "'");
-      index = end;
+      index = maskChar(index);
       continue;
     }
     index++;
@@ -139,6 +231,18 @@ function findMatchingClose(text, openIndex, openChar, closeChar) {
   return -1;
 }
 
+function findMatchingGenericOpen(text, closeIndex) {
+  let depth = 0;
+  for (let index = closeIndex; index >= 0; index--) {
+    if (text[index] === '>' && text[index - 1] !== '-') depth++;
+    else if (text[index] === '<') {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
 function enclosingBraces(pairs, index) {
   const result = [];
   for (let cursor = pairs.length - 1; cursor >= 0; cursor--) {
@@ -175,17 +279,184 @@ function callArguments(text, openParen, closeParen) {
 
 // SharedPreferences.getString(key, defValue) always has two arguments; one-argument getString calls
 // belong to other APIs (Map-like readers, Resources, JS bridges) and are not SharedPreferences reads.
-function hasPrefsGetString(masked) {
+const prefsFactoryNames = /^(?:prefs|preferences|sharedPrefs|sharedPreferences|state|.*Prefs)$/;
+
+function receiverBeforeDot(masked, dotIndex) {
+  let cursor = dotIndex - 1;
+  while (cursor >= 0 && /\s/.test(masked[cursor])) cursor--;
+  if (masked[cursor] === '?') cursor--;
+  while (cursor >= 0 && /\s/.test(masked[cursor])) cursor--;
+  const end = cursor + 1;
+  const start = scanReceiverStart(masked, end);
+  return start < end ? { start, end } : null;
+}
+
+function memberAccessReceiver(masked, nameStart) {
+  let index = nameStart - 1;
+  while (index >= 0 && /\s/.test(masked[index])) index--;
+  if (masked[index] !== '.') return null;
+  return receiverBeforeDot(masked, index);
+}
+
+function declaredTypeOf(masked, name, beforeIndex) {
+  const pattern = new RegExp(
+    `(?:\\b(?:val|var)\\s+${name}\\s*:|[(,]\\s*${name}\\s*:)\\s*([A-Za-z0-9_.?]+)`,
+    'g'
+  );
+  const prefix = masked.slice(0, beforeIndex);
+  let result = null;
+  let match;
+  while ((match = pattern.exec(prefix)) !== null) result = match[1];
+  return result;
+}
+
+function findPrefsSourceDefinition(masked, pairs, name, depth, seen) {
+  let found = false;
+  const functionPattern = new RegExp(`\\bfun\\s+${name}\\s*\\(`, 'g');
+  let match;
+  while ((match = functionPattern.exec(masked)) !== null) {
+    found = true;
+    const open = match.index + match[0].length - 1;
+    const close = findMatchingClose(masked, open, '(', ')');
+    if (close < 0) continue;
+    let cursor = close + 1;
+    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+    if (masked[cursor] === ':') {
+      cursor++;
+      while (
+        cursor < masked.length &&
+        masked[cursor] !== '=' &&
+        masked[cursor] !== '{' &&
+        masked[cursor] !== '\n' &&
+        masked[cursor] !== ';'
+      ) {
+        cursor++;
+      }
+      while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+    }
+    let start = -1;
+    let end = -1;
+    if (masked[cursor] === '=') {
+      start = cursor + 1;
+      end = statementEnd(masked, start);
+    } else if (masked[cursor] === '{') {
+      const bodyClose = findMatchingClose(masked, cursor, '{', '}');
+      if (bodyClose > cursor) {
+        start = cursor + 1;
+        end = bodyClose;
+      }
+    }
+    if (start < 0) continue;
+    const key = `fun:${match.index}:${name}`;
+    if (seen.has(key) || depth <= 0) continue;
+    const nextSeen = new Set(seen);
+    nextSeen.add(key);
+    const text = masked.slice(start, end);
+    if (/\bgetSharedPreferences\s*\(/.test(text)) return true;
+    if (rangeIsPrefsSource(masked, pairs, start, end, depth - 1, nextSeen, false)) return true;
+  }
+  const propertyPattern = new RegExp(
+    `\\b(?:val|var)\\s+${name}\\b(?:\\s*:\\s*[^=\\n]+)?(?:\\s*\\n\\s*)?(?:get\\s*\\(\\s*\\)\\s*)?=`,
+    'g'
+  );
+  while ((match = propertyPattern.exec(masked)) !== null) {
+    found = true;
+    const start = match.index + match[0].length;
+    const end = statementEnd(masked, start);
+    const key = `val:${match.index}:${name}`;
+    if (seen.has(key) || depth <= 0) continue;
+    const nextSeen = new Set(seen);
+    nextSeen.add(key);
+    const text = masked.slice(start, end);
+    if (/\bgetSharedPreferences\s*\(/.test(text)) return true;
+    if (rangeIsPrefsSource(masked, pairs, start, end, depth - 1, nextSeen, false)) return true;
+  }
+  return found ? false : null;
+}
+
+function identifierIsPrefsFactory(masked, pairs, name, beforeIndex, depth, seen, allowFallback) {
+  if (kotlinKeywords.has(name)) return false;
+  const declaration = resolveDeclaration(masked, pairs, name, beforeIndex);
+  if (declaration) {
+    const key = `decl:${declaration.index}:${name}`;
+    if (!seen.has(key) && depth > 0) {
+      const nextSeen = new Set(seen);
+      nextSeen.add(key);
+      if (
+        rangeIsPrefsSource(
+          masked,
+          pairs,
+          declaration.rhsStart,
+          declaration.rhsEnd,
+          depth - 1,
+          nextSeen,
+          allowFallback
+        )
+      ) {
+        return true;
+      }
+    }
+    const type = declaredTypeOf(masked, name, declaration.rhsStart);
+    if (type !== null) return /SharedPreferences/.test(type);
+    return false;
+  }
+  const definition = findPrefsSourceDefinition(masked, pairs, name, depth, seen);
+  if (definition !== null) return definition;
+  const type = declaredTypeOf(masked, name, beforeIndex);
+  if (type !== null) return /SharedPreferences/.test(type);
+  return allowFallback && prefsFactoryNames.test(name);
+}
+
+function rangeIsPrefsSource(masked, pairs, start, end, depth, seen, allowFallback = true) {
+  if (start >= end) return false;
+  const text = masked.slice(start, end);
+  if (/\bgetSharedPreferences\s*\(/.test(text)) return true;
+  if (depth <= 0) return false;
+  for (const name of expressionIdentifiers(text)) {
+    if (identifierIsPrefsFactory(masked, pairs, name, start, depth - 1, seen, allowFallback))
+      return true;
+  }
+  return false;
+}
+
+function hasPrefsGetString(masked, pairs, start, end, depth, seen) {
   const pattern = /\bgetString\s*\(/g;
+  pattern.lastIndex = start;
   let match;
   while ((match = pattern.exec(masked)) !== null) {
+    if (match.index >= end) break;
     const open = match.index + match[0].length - 1;
     const close = findMatchingClose(masked, open, '(', ')');
     if (close < 0) continue;
     const args = callArguments(masked, open, close);
     if (args.length !== 2) continue;
     if (/^R\s*\./.test(args[0].trim()) || /^\d+$/.test(args[0].trim())) continue;
-    return true;
+    const receiver = memberAccessReceiver(masked, match.index);
+    if (!receiver) continue;
+    if (rangeIsPrefsSource(masked, pairs, receiver.start, receiver.end, depth, seen)) return true;
+  }
+  return false;
+}
+
+function hasPrefsDataSource(masked, pairs, start, end, depth, seen) {
+  if (hasPrefsGetString(masked, pairs, start, end, depth, seen)) return true;
+  const allPattern = /(?:\?\.|\.)\s*all\b(?!\s*[({])/g;
+  allPattern.lastIndex = start;
+  let match;
+  while ((match = allPattern.exec(masked)) !== null) {
+    if (match.index >= end) break;
+    const dotIndex = masked.indexOf('.', match.index);
+    const receiver = receiverBeforeDot(masked, dotIndex);
+    if (receiver && rangeIsPrefsSource(masked, pairs, receiver.start, receiver.end, depth, seen))
+      return true;
+  }
+  const getAllPattern = /\bgetAll\s*\(\s*\)/g;
+  getAllPattern.lastIndex = start;
+  while ((match = getAllPattern.exec(masked)) !== null) {
+    if (match.index >= end) break;
+    const receiver = memberAccessReceiver(masked, match.index);
+    if (receiver && rangeIsPrefsSource(masked, pairs, receiver.start, receiver.end, depth, seen))
+      return true;
   }
   return false;
 }
@@ -201,12 +472,20 @@ function scanReceiverStart(text, end) {
       if (previous >= 0) {
         const prev = text[previous];
         const acrossLines = text.slice(previous + 1, index + 1).includes('\n');
+        if (acrossLines) {
+          const continues = text[index + 1] === '.' || text.startsWith('?.', index + 1);
+          if (continues) {
+            index = previous;
+            continue;
+          }
+          break;
+        }
         if (
           prev === '.' ||
           prev === ')' ||
           prev === ']' ||
           prev === '}' ||
-          (!acrossLines && /[A-Za-z0-9_]/.test(prev))
+          /[A-Za-z0-9_]/.test(prev)
         ) {
           index = previous;
           continue;
@@ -221,6 +500,14 @@ function scanReceiverStart(text, end) {
       boundary = open;
       index = open - 1;
       continue;
+    }
+    if (char === '>' && text[index - 1] !== '-') {
+      const open = findMatchingGenericOpen(text, index);
+      if (open >= 0) {
+        boundary = open;
+        index = open - 1;
+        continue;
+      }
     }
     if (char === '!' && text[index - 1] === '!') {
       index -= 2;
@@ -278,7 +565,7 @@ function lambdaReceiver(masked, braceOpen) {
   if (masked[cursor] === '?') cursor--;
   const receiverEnd = cursor + 1;
   const receiverStart = scanReceiverStart(masked, receiverEnd);
-  return { method, receiver: masked.slice(receiverStart, receiverEnd) };
+  return { method, receiverStart, receiverEnd };
 }
 
 function lambdaParam(masked, braceOpen, method) {
@@ -312,7 +599,22 @@ function statementEnd(text, start) {
         if (`=.,?:+-*/|&`.includes(before)) continue;
         let next = index + 1;
         while (next < text.length && /[ \t\r]/.test(text[next])) next++;
-        if (text[next] === '.' || (text[next] === '?' && text[next + 1] === '.')) continue;
+        const nextChar = text[next] ?? '';
+        const nextPair = text.slice(next, next + 2);
+        const continues =
+          nextChar === '.' ||
+          nextPair === '?.' ||
+          nextPair === '?:' ||
+          nextPair === '&&' ||
+          nextPair === '||' ||
+          nextPair === '..' ||
+          nextPair === '==' ||
+          nextPair === '!=' ||
+          nextPair === '<=' ||
+          nextPair === '>=' ||
+          ['+', '-', '*', '/', '%', '<', '>'].includes(nextChar) ||
+          /^(?:as|is|in)\b/.test(text.slice(next, next + 3));
+        if (continues) continue;
         return index;
       }
     }
@@ -380,43 +682,116 @@ function resolveDeclaration(masked, pairs, name, beforeIndex) {
     if (beforeIndex < rhsEnd) continue;
     if (beforeIndex >= scopeClose(pairs, match.index)) continue;
     if (!best || match.index > best.index) {
-      best = { index: match.index, rhs: masked.slice(rhsStart, rhsEnd) };
+      best = { index: match.index, rhsStart, rhsEnd };
     }
   }
   return best;
 }
 
-function expressionIsPrefsDerived(masked, pairs, expression, beforeIndex, depth) {
-  if (hasPrefsGetString(expression)) return true;
+function forLoopBinding(masked, braceOpen, name) {
+  let index = braceOpen - 1;
+  while (index >= 0 && /\s/.test(masked[index])) index--;
+  if (masked[index] !== ')') return null;
+  const open = findMatchingOpen(masked, index, '(', ')');
+  if (open < 0) return null;
+  const header = masked.slice(open + 1, index);
+  const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+in\s+/.exec(header);
+  if (!match || match[1] !== name) return null;
+  const exprStart = open + 1 + match[0].length;
+  return { exprStart, exprEnd: index };
+}
+
+function nearestBinding(masked, pairs, name, beforeIndex) {
+  let best = null;
+  const consider = candidate => {
+    if (candidate && (!best || candidate.index > best.index)) best = candidate;
+  };
+  const declaration = resolveDeclaration(masked, pairs, name, beforeIndex);
+  if (declaration) {
+    consider({
+      kind: 'decl',
+      index: declaration.index,
+      rhsStart: declaration.rhsStart,
+      rhsEnd: declaration.rhsEnd,
+    });
+  }
+  for (const pair of enclosingBraces(pairs, beforeIndex)) {
+    const receiver = lambdaReceiver(masked, pair.open);
+    if (receiver && lambdaParam(masked, pair.open, receiver.method) === name) {
+      consider({
+        kind: 'lambda',
+        index: pair.open,
+        receiverStart: receiver.receiverStart,
+        receiverEnd: receiver.receiverEnd,
+      });
+    }
+    const loop = forLoopBinding(masked, pair.open, name);
+    if (loop) {
+      consider({ kind: 'for', index: pair.open, exprStart: loop.exprStart, exprEnd: loop.exprEnd });
+    }
+  }
+  return best;
+}
+
+function rangeIsPrefsData(masked, pairs, start, end, beforeIndex, depth, seen) {
+  if (hasPrefsDataSource(masked, pairs, start, end, depth, seen)) return true;
   if (depth <= 0) return false;
-  for (const name of expressionIdentifiers(expression)) {
-    if (identifierIsPrefsDerived(masked, pairs, name, beforeIndex, depth - 1)) return true;
+  const text = masked.slice(start, end);
+  for (const name of expressionIdentifiers(text)) {
+    if (identifierIsPrefsData(masked, pairs, name, beforeIndex, depth - 1, seen)) return true;
   }
   return false;
 }
 
-function identifierIsPrefsDerived(masked, pairs, name, beforeIndex, depth) {
-  for (const pair of enclosingBraces(pairs, beforeIndex)) {
-    const receiver = lambdaReceiver(masked, pair.open);
-    if (!receiver) continue;
-    if (lambdaParam(masked, pair.open, receiver.method) !== name) continue;
-    if (hasPrefsGetString(receiver.receiver)) return true;
-    if (depth <= 0) return false;
-    return expressionIsPrefsDerived(masked, pairs, receiver.receiver, pair.open, depth - 1);
+function identifierIsPrefsData(masked, pairs, name, beforeIndex, depth, seen) {
+  if (kotlinKeywords.has(name)) return false;
+  const binding = nearestBinding(masked, pairs, name, beforeIndex);
+  if (!binding || depth <= 0) return false;
+  const key =
+    binding.kind === 'decl'
+      ? `decl:${binding.index}:${name}`
+      : binding.kind === 'lambda'
+        ? `lambda:${binding.index}:${name}`
+        : `for:${binding.index}:${name}`;
+  if (seen.has(key)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(key);
+  if (binding.kind === 'lambda') {
+    return rangeIsPrefsData(
+      masked,
+      pairs,
+      binding.receiverStart,
+      binding.receiverEnd,
+      binding.index,
+      depth - 1,
+      nextSeen
+    );
   }
-  const declaration = resolveDeclaration(masked, pairs, name, beforeIndex);
-  if (!declaration) return false;
-  return hasPrefsGetString(declaration.rhs);
+  if (binding.kind === 'for') {
+    return rangeIsPrefsData(
+      masked,
+      pairs,
+      binding.exprStart,
+      binding.exprEnd,
+      binding.exprStart,
+      depth - 1,
+      nextSeen
+    );
+  }
+  return rangeIsPrefsData(
+    masked,
+    pairs,
+    binding.rhsStart,
+    binding.rhsEnd,
+    binding.rhsStart,
+    depth - 1,
+    nextSeen
+  );
 }
 
 function isPrefsDerived(masked, parseIndex, parseEnd, pairs) {
-  const args = masked.slice(parseIndex, parseEnd).trim();
-  if (args === '') return false;
-  if (hasPrefsGetString(args)) return true;
-  for (const name of expressionIdentifiers(args)) {
-    if (identifierIsPrefsDerived(masked, pairs, name, parseIndex, 4)) return true;
-  }
-  return false;
+  if (masked.slice(parseIndex, parseEnd).trim() === '') return false;
+  return rangeIsPrefsData(masked, pairs, parseIndex, parseEnd, parseIndex, 8, new Set());
 }
 
 function isCaughtJsonType(header) {
@@ -464,19 +839,46 @@ function tryCatchesJsonException(masked, braceClose, close) {
 
 function guardedRanges(masked, braceClose) {
   const ranges = [];
-  const collect = (pattern, requireJsonCatch) => {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(masked)) !== null) {
-      const open = match.index + match[0].lastIndexOf('{');
-      const close = braceClose.get(open);
-      if (close === undefined) continue;
-      if (requireJsonCatch && !tryCatchesJsonException(masked, braceClose, close)) continue;
-      ranges.push([open, close]);
+  const tryPattern = /\btry\s*\{/g;
+  let match;
+  while ((match = tryPattern.exec(masked)) !== null) {
+    const open = match.index + match[0].lastIndexOf('{');
+    const close = braceClose.get(open);
+    if (close === undefined) continue;
+    if (!tryCatchesJsonException(masked, braceClose, close)) continue;
+    ranges.push([open, close]);
+  }
+  const runCatchingPattern = /\brunCatching\b/g;
+  while ((match = runCatchingPattern.exec(masked)) !== null) {
+    let cursor = match.index + match[0].length;
+    let probe = cursor;
+    while (probe < masked.length && /\s/.test(masked[probe])) probe++;
+    if (masked[probe] === '<') {
+      let depth = 0;
+      let index = probe;
+      let complete = false;
+      while (index < masked.length) {
+        const char = masked[index];
+        if (char === '<') depth++;
+        else if (char === '>' && masked[index - 1] !== '-') {
+          depth--;
+          if (depth === 0) {
+            probe = index + 1;
+            complete = true;
+            break;
+          }
+        }
+        index++;
+      }
+      if (!complete) continue;
+      cursor = probe;
     }
-  };
-  collect(/\btry\s*\{/g, true);
-  collect(/\brunCatching(?:\s*<[^>{}\n]*>)?\s*\{/g, false);
+    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+    if (masked[cursor] !== '{') continue;
+    const close = braceClose.get(cursor);
+    if (close === undefined) continue;
+    ranges.push([cursor, close]);
+  }
   return ranges;
 }
 

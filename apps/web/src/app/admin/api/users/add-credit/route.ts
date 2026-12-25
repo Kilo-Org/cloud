@@ -241,7 +241,12 @@ export const POST = auditedAdminRoute(
       )
     );
 
-    if (!result.success) return warnAndCreateErrorResponse(result.message);
+    if (!result.success) {
+      // The grant transaction may have reconciled overdue credit lots into
+      // credits_expired before an idempotent insert conflict refused the grant.
+      invalidateCreditCategoryStatsCache('credits_expired');
+      return warnAndCreateErrorResponse(result.message);
+    }
 
     invalidateCreditCategoryStatsCache(credit_category);
     await recordAdminAction(auditContext, {

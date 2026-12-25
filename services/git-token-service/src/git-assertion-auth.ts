@@ -13,7 +13,16 @@ import {
 } from '@kilocode/worker-uts-auth';
 import { getWorkerDb } from '@kilocode/db/client';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
-import { GITLAB_CREDENTIALS_READ_SCOPE, isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_REPOSITORIES_READ_SCOPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  GITHUB_USER_DISCONNECT_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
+  UTS_GIT_FORGE_WORKLOAD,
+  isInteractiveUserUtsGrant,
+} from '@kilocode/uts-contracts';
 import {
   GIT_TOKEN_REQUEST_MAX_BYTES,
   readGitAssertionVerifyingKeys,
@@ -70,7 +79,7 @@ export const gitServiceReceiver = createInternalServiceReceiver({
 });
 
 /** The web app is the one workload that mints from `git-forge` workflow grants. */
-const FORGE_WORKLOADS = ['web'] as const;
+const FORGE_WORKLOADS = [UTS_GIT_FORGE_WORKLOAD] as const;
 
 type UtsGateRoute =
   | 'disconnect'
@@ -84,12 +93,12 @@ type UtsGateRoute =
 
 const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
   disconnect: {
-    scope: 'git-token-service:github-user-authorizations.disconnect',
+    scope: GITHUB_USER_DISCONNECT_SCOPE,
     requiresSession: true,
     org: 'forbidden',
   },
   githubUserToken: {
-    scope: 'git-token-service:github-user-authorizations.read',
+    scope: GITHUB_USER_TOKEN_SCOPE,
     requiresSession: true,
     org: 'forbidden',
     // Refetch the feed so an issuer-side revocation of the workflow grant this bearer was
@@ -99,7 +108,7 @@ const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
     actorWorkloads: FORGE_WORKLOADS,
   },
   bitbucketWorkspaceToken: {
-    scope: 'git-token-service:bitbucket.workspace-access-token',
+    scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
     requiresSession: true,
     org: 'required',
     // The workspace credential is released for as long as the connection stays live, so a
@@ -125,21 +134,21 @@ const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
   // revocation stops the release within the 30 s revoke bound, not on the verifier's next
   // liveness refresh.
   bitbucketCodeReviewPullRequest: {
-    scope: 'git-token-service:bitbucket.code-review.pull-request',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requiresSession: true,
     org: 'required',
     feed: 'refresh',
     actorWorkloads: FORGE_WORKLOADS,
   },
   bitbucketCodeReviewWebhookEnsure: {
-    scope: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure,
     requiresSession: true,
     org: 'required',
     feed: 'refresh',
     actorWorkloads: FORGE_WORKLOADS,
   },
   bitbucketCodeReviewWebhookDelete: {
-    scope: 'git-token-service:bitbucket.code-review.webhooks.delete',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete,
     requiresSession: true,
     org: 'required',
     feed: 'refresh',
@@ -147,7 +156,7 @@ const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
   },
   // The interactive Bitbucket repository listing: one organization-bound browser proof.
   bitbucketRepositories: {
-    scope: 'git-token-service:bitbucket.repositories.read',
+    scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
     requiresSession: true,
     org: 'required',
   },

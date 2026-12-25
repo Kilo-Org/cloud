@@ -71,6 +71,11 @@ let mirrorWrite: Promise<void> | null = null;
 // snapshot has to check this first.
 let restoreUnavailable = false;
 
+// The restore currently running, shared by every concurrent caller so a cold
+// start that asks from several paths still issues one set of SecureStore reads.
+let inFlightRestore: Promise<void> | null = null;
+let inFlightRestoreToken: symbol | null = null;
+
 // How many restores have a read in flight right now. While this is non-zero a
 // null snapshot is "not read yet", not "nothing persisted": the mirror may still
 // name a card owner, so a caller that retires cards on a null snapshot must wait
@@ -259,12 +264,42 @@ export async function getAuthenticatedGlanceableScopeKey(): Promise<string | nul
  * already-set in-memory state (a remount) is never overwritten: only a real
  * JS restart starts null and must restore from the persisted record.
  */
-export async function restorePersistedGlanceable(): Promise<void> {
+export function restorePersistedGlanceable(): Promise<void> {
   // A snapshot this process already published is authoritative — including a
-  // terminal blank — so a stale persisted mirror must never replace it.
+  // terminal blank — so a stale persisted mirror must never replace it, and a
+  // caller that just published must not wait on an older read either.
   if (snapshotWrittenInProcess) {
-    return;
+    return Promise.resolve();
   }
+  // A running restore owns the state until it lands, even when a prior read
+  // left a settled snapshot marked unavailable: the first caller clears that
+  // flag synchronously, so checking settled state first would let a concurrent
+  // caller skip the in-flight retry.
+  if (inFlightRestore !== null) {
+    return inFlightRestore;
+  }
+  // A restore that already settled with a record and a resolved identity needs
+  // no keychain round trip. An empty mirror, an unreadable mirror, or an
+  // unresolved identity stays retryable: none of those is a settled answer.
+  if (
+    lastSnapshot !== null &&
+    !restoreUnavailable &&
+    (restoredScope === 'match' || restoredScope === 'mismatch')
+  ) {
+    return Promise.resolve();
+  }
+  const token = Symbol('inFlightRestore');
+  inFlightRestoreToken = token;
+  const pending = runPersistedRestore(token);
+  // A body that settles synchronously has already cleared the token in its
+  // `finally`, so never retain its promise as in-flight.
+  if (inFlightRestoreToken === token) {
+    inFlightRestore = pending;
+  }
+  return pending;
+}
+
+async function runPersistedRestore(token: symbol): Promise<void> {
   const startEpoch = persistEpoch;
   restoreUnavailable = false;
   // Re-open the read window on every restore, not just the first: a later read
@@ -349,6 +384,13 @@ export async function restorePersistedGlanceable(): Promise<void> {
     restoreUnavailable = true;
     reportSecureStoreFailure('read', error);
   } finally {
+    // Clear before waking waiters or resolving the caller-visible promise so a
+    // waiter that retries immediately starts a fresh restore instead of
+    // receiving the already-settled promise.
+    if (inFlightRestoreToken === token) {
+      inFlightRestore = null;
+      inFlightRestoreToken = null;
+    }
     // Settled on every path, including the live-write early return and a failed
     // read, so a null snapshot stops meaning "the read has not finished" once
     // every in-flight read has consulted the record.
@@ -396,6 +438,8 @@ export function _setLastGlanceableSnapshotForTests(
   // Seeding the mirror models a completed restore: callers act on this state as
   // the read's result, the same way `restorePersistedGlanceable` would.
   restoresInFlight = 0;
+  inFlightRestore = null;
+  inFlightRestoreToken = null;
 }
 
 export function _setGlanceableRestoreUnavailableForTests(unavailable: boolean): void {
@@ -416,6 +460,8 @@ export function _resetGlanceablePersistForTests(): void {
   localScopeKey = null;
   restoreUnavailable = false;
   restoresInFlight = 0;
+  inFlightRestore = null;
+  inFlightRestoreToken = null;
   settleWaiters = [];
   secureStoreForTests = null;
   _resetHomeWidgetDataForTests();

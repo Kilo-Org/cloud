@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- option memoization, stable callbacks, and both repository layouts stay together so row identity reads in one place */
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
   OUTCOME_FILTERS,
@@ -12,14 +13,17 @@ import {
   SORT_OPTIONS,
   STATUS_FILTERS,
 } from '@kilocode/app-shared/security-agent';
+import { FlashList } from '@shopify/flash-list';
+import { memo, useCallback, useMemo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
+import { useLatestRef } from '@/components/agents/use-latest-ref';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { RotateCcw } from '@/components/ui/icons';
 import { RadioGroup } from '@/components/ui/radio-group';
-import { RowGroup } from '@/components/ui/row-group';
+import { RowGroup, RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 
@@ -81,9 +85,23 @@ const SLA_STATUS_OPTIONS = [
   { value: true, labelKey: 'securityAgent.filter.overdueOnly' },
 ] as const satisfies readonly { value: boolean; labelKey: string }[];
 
+/** Repository lists up to this length stay in a natural-height group. */
+const INLINE_REPOSITORY_LIMIT = 12;
+const REPOSITORY_ROW_HEIGHT = 44;
+const REPOSITORY_VISIBLE_ROWS = 8;
+const ALL_REPOSITORIES_OPTION_KEY = 'all-repositories';
+const REPOSITORY_OPTION_KEY_PREFIX = 'repository:';
+
 type FindingRepositoryOption = {
   fullName: string;
 };
+
+type FilterOption<T> = {
+  value: T;
+  label: string;
+};
+
+type RepositoryFilterOption = FilterOption<string | null>;
 
 type FindingFilterModalProps = {
   filters: SecurityFindingFilters;
@@ -91,7 +109,48 @@ type FindingFilterModalProps = {
   onChange: (filters: SecurityFindingFilters) => void;
 };
 
-function FilterSection<T>({
+/** Keys stay disjoint for `null` (All repositories), string names and misses. */
+function repositoryOptionKey(option: RepositoryFilterOption | undefined, index = -1): string {
+  if (option === undefined) {
+    return `missing-repository:${String(index)}`;
+  }
+  return option.value === null
+    ? ALL_REPOSITORIES_OPTION_KEY
+    : `${REPOSITORY_OPTION_KEY_PREFIX}${option.value}`;
+}
+
+function FilterOptionRowComponent<T>({
+  value,
+  label,
+  selected,
+  onSelect,
+}: Readonly<{
+  value: T;
+  label: string;
+  selected: boolean;
+  onSelect: (value: T) => void;
+}>) {
+  return (
+    <ChoiceRow
+      // The name is passed explicitly because the one-line label is the
+      // row's own content: a repository full name is a long unbreakable
+      // token that would otherwise wrap and change the row's height.
+      accessibleName={label}
+      selected={selected}
+      onPress={() => {
+        onSelect(value);
+      }}
+    >
+      <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+        {label}
+      </Text>
+    </ChoiceRow>
+  );
+}
+
+const FilterOptionRow = memo(FilterOptionRowComponent) as typeof FilterOptionRowComponent;
+
+function FilterSectionComponent<T>({
   title,
   description,
   options,
@@ -101,7 +160,7 @@ function FilterSection<T>({
   title: string;
   /** Explains a section whose option list is shorter than the reader expects. */
   description?: string;
-  options: { value: T; label: string }[];
+  options: readonly FilterOption<T>[];
   selected: T;
   onSelect: (value: T) => void;
 }>) {
@@ -115,21 +174,13 @@ function FilterSection<T>({
       <RadioGroup label={title}>
         <RowGroup>
           {options.map(option => (
-            <ChoiceRow
+            <FilterOptionRow
               key={String(option.value)}
-              // The name is passed explicitly because the one-line label is the
-              // row's own content: a repository full name is a long unbreakable
-              // token that would otherwise wrap and change the row's height.
-              accessibleName={option.label}
+              value={option.value}
+              label={option.label}
               selected={option.value === selected}
-              onPress={() => {
-                onSelect(option.value);
-              }}
-            >
-              <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-                {option.label}
-              </Text>
-            </ChoiceRow>
+              onSelect={onSelect}
+            />
           ))}
         </RowGroup>
       </RadioGroup>
@@ -137,36 +188,165 @@ function FilterSection<T>({
   );
 }
 
+const FilterSection = memo(FilterSectionComponent) as typeof FilterSectionComponent;
+
+const RepositoryFilterSection = memo(function RepositoryFilterSection({
+  title,
+  description,
+  options,
+  selected,
+  onSelect,
+}: Readonly<{
+  title: string;
+  description?: string;
+  options: readonly RepositoryFilterOption[];
+  selected: string | null;
+  onSelect: (value: string | null) => void;
+}>) {
+  const descriptionNode =
+    description === undefined ? null : (
+      <Text variant="muted" className="text-xs">
+        {description}
+      </Text>
+    );
+
+  const listHeight = REPOSITORY_ROW_HEIGHT * Math.min(options.length, REPOSITORY_VISIBLE_ROWS);
+  const listStyle = useMemo(() => ({ flex: 0, height: listHeight }), [listHeight]);
+
+  if (options.length <= INLINE_REPOSITORY_LIMIT) {
+    return (
+      <Section label={title}>
+        {descriptionNode}
+        <RadioGroup label={title}>
+          <RowGroup>
+            {options.map(option => (
+              <FilterOptionRow
+                key={repositoryOptionKey(option)}
+                value={option.value}
+                label={option.label}
+                selected={option.value === selected}
+                onSelect={onSelect}
+              />
+            ))}
+          </RowGroup>
+        </RadioGroup>
+      </Section>
+    );
+  }
+
+  return (
+    <Section label={title}>
+      {descriptionNode}
+      <RadioGroup label={title}>
+        <FlashList
+          nestedScrollEnabled
+          style={listStyle}
+          data={options}
+          extraData={selected}
+          keyExtractor={repositoryOptionKey}
+          renderItem={({ item, index }) => (
+            <RowGroupItem
+              position={rowGroupPosition({
+                first: index === 0,
+                last: index === options.length - 1,
+              })}
+            >
+              <FilterOptionRow
+                value={item.value}
+                label={item.label}
+                selected={item.value === selected}
+                onSelect={onSelect}
+              />
+            </RowGroupItem>
+          )}
+        />
+      </RadioGroup>
+    </Section>
+  );
+});
+
 export function FindingFilterModal({
   filters,
   repositories,
   onChange,
 }: Readonly<FindingFilterModalProps>) {
   const { t } = useTranslation();
-  const statusOptions = STATUS_OPTIONS.map(({ value, labelKey }) => ({
-    value,
-    label: t(labelKey),
-  }));
-  const severityOptions = SEVERITY_OPTIONS.map(({ value, labelKey }) => ({
-    value,
-    label: t(labelKey),
-  }));
-  const outcomeOptions = OUTCOME_OPTIONS.map(({ value, labelKey }) => ({
-    value,
-    label: t(labelKey),
-  }));
-  const sortOptions = SORT_OPTIONS_MAPPED.map(({ value, labelKey }) => ({
-    value,
-    label: t(labelKey),
-  }));
-  const slaStatusOptions = SLA_STATUS_OPTIONS.map(({ value, labelKey }) => ({
-    value,
-    label: t(labelKey),
-  }));
-  const repoOptions: { value: string | null; label: string }[] = [
-    { value: null, label: t('common.allRepositories') },
-    ...repositories.map(repo => ({ value: repo.fullName, label: repo.fullName })),
-  ];
+  const filtersRef = useLatestRef(filters);
+  const onChangeRef = useLatestRef(onChange);
+
+  const statusOptions = useMemo(
+    () => STATUS_OPTIONS.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
+    [t]
+  );
+  const severityOptions = useMemo(
+    () => SEVERITY_OPTIONS.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
+    [t]
+  );
+  const outcomeOptions = useMemo(
+    () => OUTCOME_OPTIONS.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
+    [t]
+  );
+  const sortOptions = useMemo(
+    () => SORT_OPTIONS_MAPPED.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
+    [t]
+  );
+  const slaStatusOptions = useMemo(
+    () => SLA_STATUS_OPTIONS.map(({ value, labelKey }) => ({ value, label: t(labelKey) })),
+    [t]
+  );
+  const repoOptions = useMemo<RepositoryFilterOption[]>(
+    () => [
+      { value: null, label: t('common.allRepositories') },
+      ...repositories.map(repo => ({ value: repo.fullName, label: repo.fullName })),
+    ],
+    [repositories, t]
+  );
+
+  const resetFilters = useCallback(() => {
+    onChangeRef.current(DEFAULT_SECURITY_FINDING_FILTERS);
+  }, [onChangeRef]);
+
+  const selectRepository = useCallback(
+    (repoFullName: string | null) => {
+      onChangeRef.current({ ...filtersRef.current, repoFullName });
+    },
+    [filtersRef, onChangeRef]
+  );
+
+  const selectStatus = useCallback(
+    (status: SecurityFindingStatusFilter) => {
+      onChangeRef.current(selectSecurityFindingStatus(filtersRef.current, status));
+    },
+    [filtersRef, onChangeRef]
+  );
+
+  const selectSeverity = useCallback(
+    (severity: SecuritySeverityFilter) => {
+      onChangeRef.current({ ...filtersRef.current, severity });
+    },
+    [filtersRef, onChangeRef]
+  );
+
+  const selectOutcome = useCallback(
+    (outcome: SecurityOutcomeFilter) => {
+      onChangeRef.current(selectSecurityFindingOutcome(filtersRef.current, outcome));
+    },
+    [filtersRef, onChangeRef]
+  );
+
+  const selectOverdue = useCallback(
+    (overdue: boolean) => {
+      onChangeRef.current({ ...filtersRef.current, overdue: overdue ? true : undefined });
+    },
+    [filtersRef, onChangeRef]
+  );
+
+  const selectSortBy = useCallback(
+    (sortBy: SecurityFindingSortBy) => {
+      onChangeRef.current({ ...filtersRef.current, sortBy });
+    },
+    [filtersRef, onChangeRef]
+  );
 
   return (
     <View className="gap-6 bg-background px-4 pb-8 pt-3">
@@ -180,13 +360,11 @@ export function FindingFilterModal({
           // Reset applies the default filters in place: no destination, so
           // no chevron.
           variant="action"
-          onPress={() => {
-            onChange(DEFAULT_SECURITY_FINDING_FILTERS);
-          }}
+          onPress={resetFilters}
         />
       </RowGroup>
       <View className="gap-6">
-        <FilterSection
+        <RepositoryFilterSection
           title={t('common.repository')}
           // A successful read with nothing in scope leaves only the "All
           // repositories" row, which reads the same as a list that silently
@@ -196,49 +374,37 @@ export function FindingFilterModal({
           }
           options={repoOptions}
           selected={filters.repoFullName}
-          onSelect={repoFullName => {
-            onChange({ ...filters, repoFullName });
-          }}
+          onSelect={selectRepository}
         />
         <FilterSection
           title={t('common.status')}
           options={statusOptions}
           selected={filters.status}
-          onSelect={status => {
-            onChange(selectSecurityFindingStatus(filters, status));
-          }}
+          onSelect={selectStatus}
         />
         <FilterSection
           title={t('securityAgent.filter.severity')}
           options={severityOptions}
           selected={filters.severity}
-          onSelect={severity => {
-            onChange({ ...filters, severity });
-          }}
+          onSelect={selectSeverity}
         />
         <FilterSection
           title={t('securityAgent.filter.outcome')}
           options={outcomeOptions}
           selected={filters.outcome}
-          onSelect={outcome => {
-            onChange(selectSecurityFindingOutcome(filters, outcome));
-          }}
+          onSelect={selectOutcome}
         />
         <FilterSection
           title={t('securityAgent.filter.slaStatus')}
           options={slaStatusOptions}
           selected={Boolean(filters.overdue)}
-          onSelect={overdue => {
-            onChange({ ...filters, overdue: overdue ? true : undefined });
-          }}
+          onSelect={selectOverdue}
         />
         <FilterSection
           title={t('securityAgent.filter.sortBy')}
           options={sortOptions}
           selected={filters.sortBy}
-          onSelect={sortBy => {
-            onChange({ ...filters, sortBy });
-          }}
+          onSelect={selectSortBy}
         />
       </View>
     </View>

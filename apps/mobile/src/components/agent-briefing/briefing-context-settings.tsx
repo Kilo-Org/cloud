@@ -20,12 +20,17 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type BriefingPreferences } from '@/lib/agent-briefing';
+import { BRIEFING_PREFERENCES_GENERATION_KEY } from '@/lib/agent-briefing-mutation-keys';
 import {
   type BriefingSafeguardField,
   parseBriefingSafeguardInput,
   safeguardsEqual,
 } from '@/lib/agent-briefing-state';
 import { formatNumber } from '@/lib/format';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
@@ -63,19 +68,14 @@ export function BriefingContextSettings({
   const offline = useOfflineBannerState();
   const enableFlow = useBriefingEnableFlow();
   const locale = useBriefingLocale();
+  const { maxDurationSeconds, maxSpendMicrodollars } = preference;
+  const formatLimit = (value: number) => formatNumber(value, locale, SAFEGUARD_INPUT_FORMAT);
   const organizationId = preference.context.organizationId ?? undefined;
   const catalog = useAvailableModels(organizationId);
   const [model, setModel] = useState(preference.model);
-  const duration = useRef(
-    formatNumber(preference.maxDurationSeconds / 60, locale, SAFEGUARD_INPUT_FORMAT)
-  );
-  const spend = useRef(
-    formatNumber(preference.maxSpendMicrodollars / 1_000_000, locale, SAFEGUARD_INPUT_FORMAT)
-  );
-  const [limits, setLimits] = useState({
-    maxDurationSeconds: preference.maxDurationSeconds,
-    maxSpendMicrodollars: preference.maxSpendMicrodollars,
-  });
+  const duration = useRef(formatLimit(maxDurationSeconds / 60));
+  const spend = useRef(formatLimit(maxSpendMicrodollars / 1_000_000));
+  const [limits, setLimits] = useState({ maxDurationSeconds, maxSpendMicrodollars });
   const [quotedLimits, setQuotedLimits] = useState(limits);
   useEffect(() => {
     if (limits === quotedLimits) {
@@ -91,12 +91,7 @@ export function BriefingContextSettings({
   const contextName =
     preference.context.organizationId === null ? t('common.personal') : preference.context.name;
   const estimate = useQuery({
-    ...trpc.agentBriefing.estimateSummary.queryOptions({
-      organizationId,
-      model,
-      maxDurationSeconds: quotedLimits.maxDurationSeconds,
-      maxSpendMicrodollars: quotedLimits.maxSpendMicrodollars,
-    }),
+    ...trpc.agentBriefing.estimateSummary.queryOptions({ organizationId, model, ...quotedLimits }),
     enabled: !offline && valid && limits === quotedLimits,
     staleTime: ESTIMATE_STALE_TIME_MS,
     // The key carries the model and both limits, committed after the typing
@@ -112,16 +107,16 @@ export function BriefingContextSettings({
   // A cached or previous quote renders whatever the read is doing; only with
   // nothing to show does the line name the read itself (offline, failed), and
   // the Retry below belongs to the failed phase alone.
-  const quote = estimate.data;
   const limitQuote: BriefingEstimateLineQuote = parseBriefingEstimateLineQuote(
     valid,
     { offline, isError: estimate.isError },
-    quote
+    estimate.data
   );
   const update = useMutation(
     trpc.agentBriefing.updateContextPreferences.mutationOptions({
       onMutate: async input => {
         await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+        const generation = nextMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY);
         const previous = client.getQueriesData<BriefingPreferences>({
           queryKey: trpc.agentBriefing.preferences.pathKey(),
         });
@@ -146,14 +141,19 @@ export function BriefingContextSettings({
                 }
               : data
         );
-        return { previous };
+        return { previous, generation };
       },
       onSuccess: () => {
         announcingToast.success(t('agentBriefing.saved'));
       },
       onError: (_error, _input, context) => {
-        for (const [key, value] of context?.previous ?? []) {
-          client.setQueryData(key, value);
+        if (
+          context?.previous &&
+          isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
+        ) {
+          for (const [key, value] of context.previous) {
+            client.setQueryData(key, value);
+          }
         }
         toast.error(t('common.couldNotSaveSetting'));
       },
@@ -179,8 +179,7 @@ export function BriefingContextSettings({
               ...trpc.agentBriefing.estimateSummary.queryOptions({
                 organizationId,
                 model,
-                maxDurationSeconds: limits.maxDurationSeconds,
-                maxSpendMicrodollars: limits.maxSpendMicrodollars,
+                ...limits,
               }),
               staleTime: 0,
             });

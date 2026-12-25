@@ -29,6 +29,10 @@ import { Alert } from 'react-native';
 import { i18n } from '@/i18n';
 import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
@@ -112,7 +116,11 @@ export function commentCrudFailure(
 }
 
 // Every comment mutation snapshots the same procedure-wide `listReviewThreads`
-// cache through its path filter, exactly like the resolve / reaction hooks.
+// cache through its path filter, exactly like the resolve / reaction hooks. It
+// shares their generation key so a comment failure cannot roll back a newer
+// resolve or reaction write to the same cache.
+const COMMENT_CRUD_GENERATION_KEY = 'githubPrReview.listReviewThreads';
+
 function useCommentCrudKeys() {
   const trpc = useTRPC();
   return trpc.githubPrReview.listReviewThreads.pathFilter();
@@ -133,6 +141,7 @@ export function useUpdatePrCommentMutation() {
       trpcClient.githubPrReview.updateComment.mutate(input),
     onMutate: async (input: UpdatePrCommentInput) => {
       await queryClient.cancelQueries(threadsPath);
+      const generation = nextMutationGeneration(COMMENT_CRUD_GENERATION_KEY);
       const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsPath);
       queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsPath, old =>
         applyCommentBodyUpdate(old, {
@@ -141,14 +150,19 @@ export function useUpdatePrCommentMutation() {
           body: input.body,
         })
       );
-      return { previous };
+      return { previous, generation };
     },
     onSuccess: () => {
       announceForA11y(i18n.t('prReview.announce.commentUpdated'));
     },
     onError: (error, _input, context) => {
-      for (const [key, data] of context?.previous ?? []) {
-        queryClient.setQueryData(key, data);
+      if (
+        context?.previous &&
+        isLatestMutationGeneration(COMMENT_CRUD_GENERATION_KEY, context.generation)
+      ) {
+        for (const [key, data] of context.previous) {
+          queryClient.setQueryData(key, data);
+        }
       }
       announcingToast.error(commentCrudFailure(error, 'edit').message);
     },
@@ -181,18 +195,24 @@ export function useDeletePrCommentMutation() {
       trpcClient.githubPrReview.deleteComment.mutate(input),
     onMutate: async (input: DeletePrCommentInput) => {
       await queryClient.cancelQueries(threadsPath);
+      const generation = nextMutationGeneration(COMMENT_CRUD_GENERATION_KEY);
       const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsPath);
       queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsPath, old =>
         applyCommentRemoval(old, { kind: input.kind, commentId: input.commentId })
       );
-      return { previous };
+      return { previous, generation };
     },
     onSuccess: () => {
       announceForA11y(i18n.t('prReview.announce.commentDeleted'));
     },
     onError: (error, input, context) => {
-      for (const [key, data] of context?.previous ?? []) {
-        queryClient.setQueryData(key, data);
+      if (
+        context?.previous &&
+        isLatestMutationGeneration(COMMENT_CRUD_GENERATION_KEY, context.generation)
+      ) {
+        for (const [key, data] of context.previous) {
+          queryClient.setQueryData(key, data);
+        }
       }
       const failure = commentCrudFailure(error, 'delete');
       if (failure.kind === 'terminal') {

@@ -48,6 +48,9 @@ const getQueriesDataMock = vi.fn();
 const setQueriesDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
 
+const failure = (code: string, message = 'boom', detail?: string) =>
+  Object.assign(new Error(message), { data: detail ? { code, message: detail } : { code } });
+
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MutationOptions) => {
     lastCapturedOptions = opts;
@@ -96,59 +99,38 @@ const DELETE_INPUT = {
   kind: 'review' as const,
 };
 
+type CachedComment = { commentId: number; nodeId: string; bodyMarkdown: string };
 type Cache = {
   pages: {
-    threads: {
-      threadId: string;
-      comments: { commentId: number; nodeId: string; bodyMarkdown: string }[];
-    }[];
-    conversation: { commentId: number; nodeId: string; bodyMarkdown: string }[];
-    nextCursor: string | null;
+    threads: { threadId: string; comments: CachedComment[] }[];
+    conversation: CachedComment[];
   }[];
-  pageParams: (string | null)[];
 };
+
+function makeComment(commentId: number, bodyMarkdown: string): CachedComment {
+  return { commentId, nodeId: `C${commentId}`, bodyMarkdown };
+}
 
 function makeCache(): Cache {
   return {
     pages: [
       {
-        threads: [
-          {
-            threadId: 'T1',
-            comments: [
-              { commentId: 1, nodeId: 'C1', bodyMarkdown: 'hello' },
-              { commentId: 2, nodeId: 'C2', bodyMarkdown: 'reply' },
-            ],
-          },
-        ],
+        threads: [{ threadId: 'T1', comments: [makeComment(1, 'hello'), makeComment(2, 'reply')] }],
         conversation: [{ commentId: 900, nodeId: 'IC900', bodyMarkdown: 'issue' }],
-        nextCursor: null,
       },
     ],
-    pageParams: [null],
   };
 }
 
 function resetMocks() {
+  vi.resetAllMocks();
   lastCapturedOptions = null;
   lastMutationResult = null;
-  updateCommentMutateMock.mockReset();
-  deleteCommentMutateMock.mockReset();
-  invalidateQueriesMock.mockReset();
-  cancelQueriesMock.mockReset();
-  getQueriesDataMock.mockReset();
-  setQueriesDataMock.mockReset();
-  setQueryDataMock.mockReset();
-  hoistedToast.error.mockReset();
-  hoistedAnnounce.announceForA11y.mockReset();
-  hoistedAlert.alert.mockReset();
 }
 
-describe('useUpdatePrCommentMutation', () => {
-  beforeEach(() => {
-    resetMocks();
-  });
+beforeEach(resetMocks);
 
+describe('useUpdatePrCommentMutation', () => {
   it('delegates the exact input to updateComment.mutate', async () => {
     const result = { commentId: 2, nodeId: 'C2', body: 'edited body' };
     updateCommentMutateMock.mockResolvedValueOnce(result);
@@ -187,10 +169,33 @@ describe('useUpdatePrCommentMutation', () => {
     );
   });
 
+  it('does not roll back when a newer comment mutation owns the threads cache', async () => {
+    useUpdatePrCommentMutation();
+    const olderCache = makeCache();
+    const newerCache = makeCache();
+    getQueriesDataMock.mockReturnValueOnce([['k1', olderCache]]);
+    getQueriesDataMock.mockReturnValueOnce([['k1', newerCache]]);
+
+    const olderOptions = lastCapturedOptions;
+    const older = await olderOptions?.onMutate?.(UPDATE_INPUT);
+    useUpdatePrCommentMutation();
+    const newerOptions = lastCapturedOptions;
+    const newer = await newerOptions?.onMutate?.(UPDATE_INPUT);
+
+    setQueryDataMock.mockClear();
+    olderOptions?.onError?.(new Error('boom'), UPDATE_INPUT, older);
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(hoistedToast.error).toHaveBeenCalledWith(
+      "Couldn't save your comment. Check your connection and try again."
+    );
+
+    newerOptions?.onError?.(new Error('boom'), UPDATE_INPUT, newer);
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', newerCache);
+  });
+
   it('toasts the terminal edit copy for a bad-request failure', () => {
     useUpdatePrCommentMutation();
-    const badRequest = new Error('Comment is too long');
-    Object.assign(badRequest, { data: { code: 'BAD_REQUEST' } });
+    const badRequest = failure('BAD_REQUEST', 'Comment is too long');
 
     lastCapturedOptions?.onError?.(badRequest, UPDATE_INPUT, undefined);
 
@@ -214,10 +219,6 @@ describe('useUpdatePrCommentMutation', () => {
 });
 
 describe('useDeletePrCommentMutation', () => {
-  beforeEach(() => {
-    resetMocks();
-  });
-
   it('delegates the exact input to deleteComment.mutate', async () => {
     const result = { commentId: 2, deleted: true };
     deleteCommentMutateMock.mockResolvedValueOnce(result);
@@ -269,10 +270,36 @@ describe('useDeletePrCommentMutation', () => {
     expect(deleteMutation.mutate).toHaveBeenCalledWith(DELETE_INPUT);
   });
 
+  it('does not roll back when a newer comment mutation owns the threads cache', async () => {
+    useDeletePrCommentMutation();
+    const olderCache = makeCache();
+    const newerCache = makeCache();
+    getQueriesDataMock.mockReturnValueOnce([['k1', olderCache]]);
+    getQueriesDataMock.mockReturnValueOnce([['k1', newerCache]]);
+
+    const olderOptions = lastCapturedOptions;
+    const older = await olderOptions?.onMutate?.(DELETE_INPUT);
+    useDeletePrCommentMutation();
+    const newerOptions = lastCapturedOptions;
+    const newer = await newerOptions?.onMutate?.(DELETE_INPUT);
+
+    setQueryDataMock.mockClear();
+    olderOptions?.onError?.(new Error('boom'), DELETE_INPUT, older);
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(hoistedAlert.alert).toHaveBeenCalledWith(
+      'Something went wrong',
+      "Couldn't delete your comment. Check your connection and try again.",
+      expect.any(Array),
+      { cancelable: true }
+    );
+
+    newerOptions?.onError?.(new Error('boom'), DELETE_INPUT, newer);
+    expect(setQueryDataMock).toHaveBeenCalledWith('k1', newerCache);
+  });
+
   it('toasts the terminal delete copy for a forbidden failure', () => {
     useDeletePrCommentMutation();
-    const forbidden = new Error('nope');
-    Object.assign(forbidden, { data: { code: 'FORBIDDEN' } });
+    const forbidden = failure('FORBIDDEN', 'nope');
 
     lastCapturedOptions?.onError?.(forbidden, DELETE_INPUT, undefined);
 
@@ -303,8 +330,7 @@ describe('commentCrudFailure', () => {
   });
 
   it('classifies a bad request as terminal on the edit surface', () => {
-    const badRequest = new Error('bad');
-    Object.assign(badRequest, { data: { code: 'BAD_REQUEST' } });
+    const badRequest = failure('BAD_REQUEST', 'bad');
     expect(commentCrudFailure(badRequest, 'edit')).toEqual({
       kind: 'terminal',
       message: "This comment can't be edited. It may have been deleted.",
@@ -312,8 +338,7 @@ describe('commentCrudFailure', () => {
   });
 
   it('classifies a reconnect failure as retryable on the delete surface', () => {
-    const expired = new Error('expired');
-    Object.assign(expired, { data: { code: 'UNAUTHORIZED' } });
+    const expired = failure('UNAUTHORIZED', 'expired');
     expect(commentCrudFailure(expired, 'delete')).toEqual({
       kind: 'retryable',
       message: "Couldn't delete your comment. Check your connection and try again.",
@@ -321,8 +346,7 @@ describe('commentCrudFailure', () => {
   });
 
   it('classifies a terms-required failure as retryable on the delete surface', () => {
-    const terms = new Error('terms');
-    Object.assign(terms, { data: { code: 'PRECONDITION_FAILED', message: 'terms_required' } });
+    const terms = failure('PRECONDITION_FAILED', 'terms', 'terms_required');
     expect(commentCrudFailure(terms, 'delete')).toEqual({
       kind: 'retryable',
       message: "Couldn't delete your comment. Check your connection and try again.",
@@ -330,8 +354,7 @@ describe('commentCrudFailure', () => {
   });
 
   it('classifies a forbidden failure as terminal on the delete surface', () => {
-    const forbidden = new Error('forbidden');
-    Object.assign(forbidden, { data: { code: 'FORBIDDEN' } });
+    const forbidden = failure('FORBIDDEN', 'forbidden');
     expect(commentCrudFailure(forbidden, 'delete')).toEqual({
       kind: 'terminal',
       message: "This comment can't be deleted.",
@@ -343,8 +366,7 @@ describe('commentCrudFailure', () => {
     ['delete', "This comment can't be deleted."],
   ] as const)('classifies a provider 404 as terminal on the %s surface', (surface, message) => {
     // GitHub 404s a comment that no longer exists; nothing to retry.
-    const gone = new Error('PR not found, you do not have access');
-    Object.assign(gone, { data: { code: 'NOT_FOUND' } });
+    const gone = failure('NOT_FOUND', 'PR not found, you do not have access');
     expect(commentCrudFailure(gone, surface)).toEqual({ kind: 'terminal', message });
   });
 });

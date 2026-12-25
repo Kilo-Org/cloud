@@ -13,12 +13,17 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type BriefingPreferences } from '@/lib/agent-briefing';
+import { BRIEFING_PREFERENCES_GENERATION_KEY } from '@/lib/agent-briefing-mutation-keys';
 import {
   briefingPickerDate,
   briefingPickerTime,
   briefingScheduleProblems,
   type BriefingTimeRefusal,
 } from '@/lib/agent-briefing-schedule';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { formatClockTime } from '@/lib/format';
@@ -102,6 +107,7 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
     trpc.agentBriefing.updatePreferences.mutationOptions({
       onMutate: async input => {
         await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
+        const generation = nextMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY);
         const previous = client.getQueriesData<BriefingPreferences>({
           queryKey: trpc.agentBriefing.preferences.pathKey(),
         });
@@ -109,7 +115,7 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
           { queryKey: trpc.agentBriefing.preferences.pathKey() },
           data => (data ? { ...data, ...input } : data)
         );
-        return { previous };
+        return { previous, generation };
       },
       onSuccess: () => {
         announcingToast.success(t('agentBriefing.saved'));
@@ -117,8 +123,13 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
       onError: (_error, _input, context) => {
         // The cache returns to the stored plan; the card, not a toast, says the
         // save failed, so the message stays where the values are.
-        for (const [key, value] of context?.previous ?? []) {
-          client.setQueryData(key, value);
+        if (
+          context?.previous &&
+          isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
+        ) {
+          for (const [key, value] of context.previous) {
+            client.setQueryData(key, value);
+          }
         }
       },
       onSettled: () => {

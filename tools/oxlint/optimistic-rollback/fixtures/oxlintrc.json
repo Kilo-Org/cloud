@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "optimistic-rollback", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "optimistic-rollback/require-generation-guard": "error" }
+}

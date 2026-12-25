@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { briefingDismissalsGenerationKey } from '@/lib/agent-briefing-mutation-keys';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
 import {
   briefingAccessDenied,
@@ -19,6 +20,10 @@ import {
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { dateTimeFormat } from '@/lib/intl-cache';
@@ -83,6 +88,7 @@ export function useBriefingDismissals() {
   const { userId } = useCurrentUserId();
   const { authEpoch } = useAuth();
   const queryKey = [BRIEFING_DISMISSALS_KEY, userId] as const;
+  const generationKey = briefingDismissalsGenerationKey(userId);
   const query = useQuery({
     queryKey,
     enabled: Boolean(userId) && !isSignOutActive(),
@@ -113,12 +119,15 @@ export function useBriefingDismissals() {
     },
     onMutate: async items => {
       await client.cancelQueries({ queryKey });
+      const generation = nextMutationGeneration(generationKey);
       const previous = client.getQueryData<BriefingDismissal[]>(queryKey);
       client.setQueryData(queryKey, items);
-      return { previous };
+      return { previous, generation };
     },
     onError: (_error, _items, context) => {
-      client.setQueryData(queryKey, context?.previous);
+      if (context && isLatestMutationGeneration(generationKey, context.generation)) {
+        client.setQueryData(queryKey, context.previous);
+      }
       toast.error(i18n.t('common.couldNotSaveSetting'));
     },
   });

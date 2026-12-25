@@ -30,6 +30,10 @@
     {
       "name": "validated-route-params",
       "specifier": "../../tools/oxlint/validated-route-params/index.ts"
+    },
+    {
+      "name": "optimistic-rollback",
+      "specifier": "../../tools/oxlint/optimistic-rollback/index.ts"
     }
   ],
   "options": {
@@ -368,6 +372,7 @@
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
     "validated-route-params/require-parsed-param": "error",
+    "optimistic-rollback/require-generation-guard": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 

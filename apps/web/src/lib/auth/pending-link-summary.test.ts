@@ -94,6 +94,21 @@ describe('loadPendingLinkClientSummary', () => {
     expect(mockSummarize).not.toHaveBeenCalled();
   });
 
+  it('returns null for a missing row even when the overlapped session read rejects', async () => {
+    mockGetPending.mockResolvedValue(null);
+    mockSession.mockRejectedValue(new Error('session read failed'));
+
+    await expect(loadPendingLinkClientSummary()).resolves.toBeNull();
+    expect(mockSummarize).not.toHaveBeenCalled();
+  });
+
+  it('propagates the session rejection for a live row', async () => {
+    mockSession.mockRejectedValue(new Error('session read failed'));
+
+    await expect(loadPendingLinkClientSummary()).rejects.toThrow('session read failed');
+    expect(mockSummarize).not.toHaveBeenCalled();
+  });
+
   it('overlaps the pending-link and session reads before either resolves', async () => {
     let resolveRow!: (value: unknown) => void;
     let resolveSession!: (value: unknown) => void;

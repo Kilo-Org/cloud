@@ -197,11 +197,26 @@ describe('PrReviewDiscussionTab full-body states', () => {
     expect(discussionState.query.fetchNextPage).not.toHaveBeenCalled();
   });
 
+  it('refetches instead of appending a page when a cached-page refetch fails', () => {
+    discussionState.conversation = [{ nodeId: 'c1', createdAt: null }];
+    discussionState.laterPageError = true;
+    discussionState.query.hasNextPage = true;
+    const renderer = mountTab();
+    const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    expect(list.props.laterPageError).toBe(true);
+    act(() => {
+      (list.props.onRetryLoadMore as () => void)();
+    });
+    expect(discussionState.query.refetch).toHaveBeenCalledOnce();
+    expect(discussionState.query.fetchNextPage).not.toHaveBeenCalled();
+  });
+
   it.each(['load-more', 'loading', 'retry'] as const)(
     'keeps the %s footer reachable when normalization leaves no discussion rows',
     state => {
       discussionState.query.hasNextPage = state !== 'retry';
       discussionState.query.isFetchingNextPage = state === 'loading';
+      discussionState.query.isFetchNextPageError = state === 'retry';
       discussionState.laterPageError = state === 'retry';
       const renderer = mountTab();
       const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');

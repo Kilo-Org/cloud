@@ -2,7 +2,7 @@ import { expect } from 'vitest';
 
 type Preference = { favorites: string[]; lastSelected: unknown };
 type CacheKey = readonly unknown[];
-type CacheEntry = { key: CacheKey; data: Preference };
+type CacheEntry = { key: CacheKey; data: Preference | undefined };
 
 export const cache = new Map<string, CacheEntry>();
 
@@ -21,6 +21,8 @@ export const resetCache = () => {
 };
 export const seed = (input: { organizationId?: string } | undefined, data: Preference) =>
   cache.set(keyId(scopeKey(input)), { key: scopeKey(input), data });
+export const seedUnseeded = (input?: { organizationId?: string }) =>
+  cache.set(keyId(scopeKey(input)), { key: scopeKey(input), data: undefined });
 export const cached = (input: { organizationId?: string } | undefined) =>
   cache.get(keyId(scopeKey(input)))?.data;
 export const seedBoth = (favorites: string[], lastSelected: unknown) => {

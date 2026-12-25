@@ -10,9 +10,11 @@ import { useCallback, useMemo, useState } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   isLatestMutationGeneration,
+  isLatestMutationGenerationForAccount,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
@@ -47,7 +49,7 @@ type FavoritesContext = {
   generation: number;
   epoch: number;
   previous: FavoritesScopeSnapshot[];
-  unseededScopeKey?: QueryKey;
+  unseededScopeKeys: QueryKey[];
 };
 
 function sameFavorites(left: string[], right: string[]): boolean {
@@ -101,14 +103,23 @@ export function useModelPreferences(
       const currentKeyHash = hashKey(currentKey);
       const cached = queryClient.getQueriesData<ModelPreferences>({ queryKey: queryKeyPrefix });
       const previous: FavoritesScopeSnapshot[] = [];
+      const unseededScopeKeys: QueryKey[] = [];
+      const seenKeyHashes = new Set<string>();
       let currentSeeded = false;
       for (const [key, data] of cached) {
+        const keyHash = hashKey(key);
+        seenKeyHashes.add(keyHash);
         if (data) {
-          if (hashKey(key) === currentKeyHash) {
+          if (keyHash === currentKeyHash) {
             currentSeeded = true;
           }
           previous.push({ queryKey: key, favorites: data.favorites });
+        } else {
+          unseededScopeKeys.push(key);
         }
+      }
+      if (!currentSeeded && !seenKeyHashes.has(currentKeyHash)) {
+        unseededScopeKeys.push(currentKey);
       }
       queryClient.setQueriesData<ModelPreferences>({ queryKey: queryKeyPrefix }, data => {
         if (!data) {
@@ -124,7 +135,7 @@ export function useModelPreferences(
         generation,
         epoch,
         previous,
-        unseededScopeKey: currentSeeded ? undefined : currentKey,
+        unseededScopeKeys,
       };
     },
     [queryClient, trpc.modelPreferences.get, input]
@@ -136,7 +147,12 @@ export function useModelPreferences(
         // The person who tapped has left, and the next account asked for nothing.
         return;
       }
-      if (context && isLatestMutationGeneration(FAVORITES_GENERATION_KEY, context.generation)) {
+      if (!context || !isCurrentAuthEpoch(context.epoch)) {
+        // A failure from a previous account must not touch the current
+        // account's cache or its dirty marker.
+        return;
+      }
+      if (isLatestMutationGeneration(FAVORITES_GENERATION_KEY, context.generation)) {
         // Restore only the favorites each scope held before this mutation, so a
         // concurrent last-selected write in the same scope is preserved.
         for (const snapshot of context.previous) {
@@ -150,9 +166,10 @@ export function useModelPreferences(
             return { ...current, favorites: snapshot.favorites };
           });
         }
-      } else if (context) {
+      } else {
         // An earlier mutation in the burst failed while a newer one owns the
-        // cache. Record it so the latest settlement reconciles once.
+        // cache, or the failure landed during sign-out. Record it so the latest
+        // settlement reconciles once.
         favoritesDirtyEpoch = context.epoch;
       }
     },
@@ -187,7 +204,26 @@ export function useModelPreferences(
         });
         return;
       }
-      if (!context || !isLatestMutationGeneration(FAVORITES_GENERATION_KEY, context.generation)) {
+      if (!context || !isCurrentAuthEpoch(context.epoch)) {
+        // A settlement from a previous account must not touch the current
+        // account's cache or its dirty marker.
+        return;
+      }
+      if (isSignOutActive()) {
+        // Sign-out may still fail and keep this cache. Mark it stale without
+        // fetching for whoever signs in next; the next read picks up truth.
+        if (isLatestMutationGenerationForAccount(FAVORITES_GENERATION_KEY, context.generation)) {
+          if (favoritesDirtyEpoch === context.epoch) {
+            favoritesDirtyEpoch = null;
+          }
+          await queryClient.invalidateQueries({
+            queryKey: queryKeyPrefix,
+            refetchType: 'none',
+          });
+        }
+        return;
+      }
+      if (!isLatestMutationGeneration(FAVORITES_GENERATION_KEY, context.generation)) {
         return;
       }
       const dirtyEpoch = favoritesDirtyEpoch;
@@ -204,14 +240,13 @@ export function useModelPreferences(
         queryKey: queryKeyPrefix,
         refetchType: 'none',
       });
-      if (context.unseededScopeKey) {
-        // The caller's scope had no cached data to update, so fetch that exact
-        // scope while leaving every other cached scope stale without fetching.
-        await queryClient.invalidateQueries({
-          queryKey: context.unseededScopeKey,
-          exact: true,
-        });
-      }
+      // A canceled unseeded scope had no optimistic snapshot to show, so fetch
+      // each exact scope while leaving cached scopes stale without fetching.
+      await Promise.all(
+        context.unseededScopeKeys.map(queryKey =>
+          queryClient.invalidateQueries({ queryKey, exact: true })
+        )
+      );
     },
     [queryClient, trpc.modelPreferences.get]
   );
@@ -323,7 +358,10 @@ export function useModelPreferences(
           { cancelInFlight: false }
         );
       },
-      onSuccess: async (_data, { models }: { models: string[] }) => {
+      onSuccess: async (_data, { models }: { models: string[] }, context) => {
+        if (!isLatestMutationGeneration(FAVORITES_GENERATION_KEY, context.generation)) {
+          return;
+        }
         const queryKey = trpc.modelPreferences.get.queryKey();
         await queryClient.cancelQueries({ queryKey });
         const favorites = [...new Set(models)];
@@ -333,23 +371,16 @@ export function useModelPreferences(
           }
           return { ...data, favorites };
         });
-        await queryClient.invalidateQueries({
-          queryKey,
-          refetchType: 'none',
-        });
       },
-      onError: async (error, { models }: { models: string[] }, context) => {
+      onError: (error, { models }: { models: string[] }, context) => {
         if (error instanceof AccountChangedError) {
-          await queryClient.invalidateQueries({
-            queryKey: trpc.modelPreferences.get.queryKey(),
-            refetchType: 'none',
-          });
           return;
         }
         const favorites = [...new Set(models)];
         revertFavorites(error, context, favorites);
         onError(error);
       },
+      onSettled: settleFavorites,
     })
   );
 

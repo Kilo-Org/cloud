@@ -278,6 +278,9 @@ type PatternTier =
   | { guard: (text: string) => boolean; redact: (text: string) => string };
 const SECRET_HINT_RE =
   /token|secret|pass|key|auth|cookie|credential|session|jwt|connection|database|dsn|bearer|(?<![A-Za-z0-9])pat(?![A-Za-z0-9])/i;
+export function hasSecretHint(text: string): boolean {
+  return SECRET_HINT_RE.test(text);
+}
 // Canonical credential-prefix matcher shared by query guards and audit scrubbers.
 export function hasCredentialPrefix(text: string): boolean {
   return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
@@ -286,7 +289,16 @@ export function hasCredentialPrefix(text: string): boolean {
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
 const SENSITIVE_FIELD_KEY_RE =
   /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
-export function isSensitiveFieldKey(key: string): boolean {
+function isSessionFieldKey(key: string): boolean {
+  return (
+    /(?:^|[_.-])session(?:$|[_.-])/i.test(key) ||
+    /(?:^|[_.-])(?:session|Session)(?=[A-Z0-9])/.test(key) ||
+    /(?:^|[_.-])SESSION(?=[A-Z][a-z]|[0-9])/.test(key) ||
+    /[a-z0-9](?:Session|SESSION)(?:$|[A-Z0-9_.-])/.test(key)
+  );
+}
+export function isSensitiveFieldKey(key: string, options?: { includeSession?: boolean }): boolean {
+  if (options?.includeSession && isSessionFieldKey(key)) return true;
   if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
   // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
   // a trailing count segment with no harder secret segment is a measurement, not a credential.
@@ -522,13 +534,7 @@ export function isClosingDelimiterQuote(
   // (`key`, `signature`, `code`), and Sentry's `session` key, while rejecting base64 values that
   // happen to contain a short substring (`jwt`, `dsn`, `pat`) without a segment/camelCase boundary.
   const isFollowupSensitiveKey = (key: string): boolean => {
-    if (
-      EQUALS_EXTRA_KEY_RE.test(key) ||
-      /(?:^|[_.-])session(?:$|[_.-])/i.test(key) ||
-      /(?:^|[_.-])(?:session|Session)(?=[A-Z0-9])/.test(key) ||
-      /(?:^|[_.-])SESSION(?=[A-Z][a-z]|[0-9])/.test(key) ||
-      /[a-z0-9](?:Session|SESSION)(?:$|[A-Z0-9_.-])/.test(key)
-    ) {
+    if (EQUALS_EXTRA_KEY_RE.test(key) || isSessionFieldKey(key)) {
       return true;
     }
     if (!isSensitiveFieldKey(key)) return false;
@@ -1058,6 +1064,13 @@ function redactKeyValueEquals(text: string): string {
   return cursor === 0 ? text : out + text.slice(cursor);
 }
 
+const COOKIE_HEADER_RE = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
+
+/** Scrubs whole-line Cookie/Set-Cookie headers, including every cookie in the header. */
+export function redactCookieHeaders(text: string): string {
+  return text.replace(COOKIE_HEADER_RE, SECRET);
+}
+
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
@@ -1090,14 +1103,14 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     guard: text =>
       text.indexOf(':') !== -1 &&
       (text.indexOf('"') !== -1 || text.indexOf("'") !== -1) &&
-      SECRET_HINT_RE.test(text),
+      hasSecretHint(text),
     redact: redactQuotedJsonSecretFields,
   },
   {
     // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
     // would leave every subsequent cookie in the header readable.
     guard: text => /cookie/i.test(text),
-    pattern: /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi,
+    pattern: COOKIE_HEADER_RE,
     replacement: SECRET,
   },
   {
@@ -1114,7 +1127,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     // Bare `key: …` credential fields, unified with `SENSITIVE_FIELD_KEY_RE`, consuming multi-word
     // unquoted scalars through structural delimiters or line boundaries while guarding closing quotes.
-    guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
+    guard: text => text.indexOf(':') !== -1 && hasSecretHint(text),
     redact: redactBareSecretFields,
   },
   {

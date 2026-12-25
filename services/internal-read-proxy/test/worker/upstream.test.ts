@@ -7,11 +7,13 @@ import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
   hasCredentialPrefix,
+  hasSecretHint,
   isSensitiveFieldKey,
   mapUpstreamStatus,
   readBoundedBody,
   readBoundedResponse,
   readRequiredProxySecret,
+  redactCookieHeaders,
   redactEmailAddresses,
   redactLiteralPreview,
   redactSensitive,
@@ -129,6 +131,40 @@ describe('hasCredentialPrefix', () => {
   );
 });
 
+describe('hasSecretHint', () => {
+  it.each([
+    'credential',
+    'passphrase',
+    'access_key',
+    'connection_string',
+    'dsn',
+    'pat=value',
+    'auth_header',
+    'Bearer abc',
+  ])('recognizes secret hint in %s', value => {
+    expect(hasSecretHint(value)).toBe(true);
+  });
+
+  it.each(['plain text', 'path=/api/users', 'pattern=x', 'status=ok'])(
+    'does not report a secret hint for %s',
+    value => {
+      expect(hasSecretHint(value)).toBe(false);
+    }
+  );
+});
+
+describe('redactCookieHeaders', () => {
+  it('scrubs every cookie in Cookie and Set-Cookie headers', () => {
+    const input = 'Cookie: a=1; session=opaque-fixture\nSet-Cookie: sid=2; Path=/\nkeep me';
+    expect(redactCookieHeaders(input)).toBe('[secret]\n[secret]\nkeep me');
+  });
+
+  it('leaves non-header cookie text intact', () => {
+    const text = 'cookie_count=2; path=/cookies';
+    expect(redactCookieHeaders(text)).toBe(text);
+  });
+});
+
 describe('isSensitiveFieldKey', () => {
   it.each([
     'session_key',
@@ -143,6 +179,33 @@ describe('isSensitiveFieldKey', () => {
     'auth_pat',
   ])('treats %s as sensitive', key => {
     expect(isSensitiveFieldKey(key)).toBe(true);
+  });
+
+  it.each([
+    'credential',
+    'credentials',
+    'passphrase',
+    'access_key',
+    'encryption_key',
+    'master_key',
+    'service_key',
+    'signing_key',
+    'hmac_key',
+    'auth_header',
+    'connection_string',
+    'database_url',
+    'dsn',
+    'bearer',
+    'pat',
+  ])('treats shared credential field %s as sensitive', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
+
+  it('includes bare session keys only when requested', () => {
+    expect(isSensitiveFieldKey('session')).toBe(false);
+    expect(isSensitiveFieldKey('userSession')).toBe(false);
+    expect(isSensitiveFieldKey('session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('userSession', { includeSession: true })).toBe(true);
   });
 
   it.each(['path', 'pattern', 'token_count', 'prompt_tokens', 'authorization_mode'])(
@@ -218,6 +281,12 @@ describe('redactSensitive', () => {
   it('leaves ordinary text, times, and code paths intact', () => {
     const text = 'status=500 at 12:30:45 in std::vector for user-1 (sk-short)';
     expect(redactSensitive(text)).toBe(text);
+  });
+
+  it('leaves bare session keys unredacted by default', () => {
+    expect(redactSensitive('{"userSession":"opaque-fixture"}')).toBe(
+      '{"userSession":"opaque-fixture"}'
+    );
   });
 
   it.each([

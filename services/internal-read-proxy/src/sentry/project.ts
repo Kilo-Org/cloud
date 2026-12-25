@@ -2,7 +2,10 @@ import { isAllowedSentryProjectSlug, SentryTagKeySchema } from '@kilocode/sts-co
 import { z } from 'zod';
 import {
   createQuoteParityTracker,
+  hasSecretHint,
   isClosingDelimiterQuote,
+  isSensitiveFieldKey,
+  redactCookieHeaders,
   redactCredentials,
   redactEmailAddresses,
   redactSensitive,
@@ -12,14 +15,9 @@ import {
 // For free text, the primary boundary is Sentry's `sendDefaultPii: false` and server-side data
 // scrubbers. This projection drops structured request/user/contexts and source context, and
 // scrubs known credentials, IPs, emails, and cookies as defense in depth.
-const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
 const AuthorizationHeader =
   /\b(?:proxy-)?authorization[ \t]*:(?:[ \t]*(?:bearer|basic)[ \t]*\r?\n[^\r\n]+|[^\r\n]+)/gi;
-// Every pattern below (`CookieHeader`, `CredentialHeader`, `AuthorizationHeader`, and every
-// `SECRET_KEY_NAMES` alternative) contains one of these substrings, so a text without a hint
-// cannot match any of them.
-const SECRET_HINT = /key|token|secret|passw|cookie|authori|session|jwt/i;
 // The enum contains no redaction placeholder (`[secret]`, `[email]`, `[ip]`, `[redacted-header]`),
 // so a raw key: projectText(enum value) is the identity on every member, and no non-enum raw key
 // can be redacted INTO an enum member (redaction only inserts bracketed placeholders).
@@ -154,33 +152,18 @@ function secretValueEnd(text: string, start: number): number {
   return cursor;
 }
 
-const SECRET_KEY_NAMES =
-  '[a-z0-9_-]{0,32}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token|session[_-]?id|session|jwt)[a-z0-9_-]{0,32}';
-
+// Candidate keys are matched generically and filtered through the shared canonical
+// `isSensitiveFieldKey` classifier (including Sentry's session-key rule).
 // Separate outer-to-inner passes so outer JSON keys redact BEFORE inner escaped/single-quoted keys
 // and bare keys; an inner key ending an innocent string (`{"error":"invalid \"token\":","password":
 // "hunter2"}`) cannot treat the outer closing quote as an opening quote.
-const QUOTED_DOUBLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)"(${SECRET_KEY_NAMES})"\\s*([:,=])\\s*`,
-  'gi'
-);
-const ESCAPED_DOUBLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)\\\\"(${SECRET_KEY_NAMES})\\\\"\\s*([:,=])\\s*`,
-  'gi'
-);
-const DOUBLE_ESCAPED_DOUBLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)\\\\{3}"(${SECRET_KEY_NAMES})\\\\{3}"\\s*([:,=])\\s*`,
-  'gi'
-);
-const QUOTED_SINGLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)'(${SECRET_KEY_NAMES})'\\s*([:,=])\\s*`,
-  'gi'
-);
-const ESCAPED_SINGLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)\\\\'(${SECRET_KEY_NAMES})\\\\'\\s*([:,=])\\s*`,
-  'gi'
-);
-const BARE_SECRET_KEY_RE = new RegExp(`\\b(${SECRET_KEY_NAMES})\\b\\s*([:=])\\s*`, 'gi');
+const QUOTED_DOUBLE_SECRET_KEY_RE = /([[(]\s*)?(?<!\\)"([A-Za-z0-9_.-]+)"\s*([:,=])\s*/gi;
+const ESCAPED_DOUBLE_SECRET_KEY_RE = /([[(]\s*)?(?<!\\)\\"([A-Za-z0-9_.-]+)\\"\s*([:,=])\s*/gi;
+const DOUBLE_ESCAPED_DOUBLE_SECRET_KEY_RE =
+  /([[(]\s*)?(?<!\\)\\{3}"([A-Za-z0-9_.-]+)\\{3}"\s*([:,=])\s*/gi;
+const QUOTED_SINGLE_SECRET_KEY_RE = /([[(]\s*)?(?<!\\)'([A-Za-z0-9_.-]+)'\s*([:,=])\s*/gi;
+const ESCAPED_SINGLE_SECRET_KEY_RE = /([[(]\s*)?(?<!\\)\\'([A-Za-z0-9_.-]+)\\'[^\S]*([:,=])\s*/gi;
+const BARE_SECRET_KEY_RE = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\s*([:=])\s*/gi;
 
 function startsQuotedSecretValue(text: string, start: number): boolean {
   const first = text[start];
@@ -201,7 +184,11 @@ function redactStructuredKeyPass(text: string, key: RegExp, quoteReplacement: st
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
     const listPrefix = match[1];
+    const fieldKey = match[2];
     const sep = match[3];
+    if (fieldKey === undefined || !isSensitiveFieldKey(fieldKey, { includeSession: true })) {
+      continue;
+    }
     const pair = sep === ',';
     if (pair && listPrefix === undefined) continue;
     const valueStart = key.lastIndex;
@@ -260,6 +247,10 @@ function redactBareSecrets(text: string): string {
   let chunks: string[] | undefined;
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
+    const fieldKey = match[1];
+    if (fieldKey === undefined || !isSensitiveFieldKey(fieldKey, { includeSession: true })) {
+      continue;
+    }
     const valueStart = key.lastIndex;
     if (
       valueStart < text.length &&
@@ -287,9 +278,9 @@ function redactBareSecrets(text: string): string {
 
 function redactQuotedSecrets(text: string): string {
   if (
-    text.length < 6 ||
+    text.length < 5 ||
     (text.indexOf(':') === -1 && text.indexOf('=') === -1 && text.indexOf(',') === -1) ||
-    !SECRET_HINT.test(text)
+    !hasSecretHint(text)
   ) {
     return text;
   }
@@ -300,12 +291,11 @@ function scrubSentryHeaders(value: string): string {
   if (
     value.length < 7 ||
     (value.indexOf(':') === -1 && value.indexOf('=') === -1) ||
-    !SECRET_HINT.test(value)
+    !hasSecretHint(value)
   ) {
     return value;
   }
-  return value
-    .replace(CookieHeader, '[secret]')
+  return redactCookieHeaders(value)
     .replace(CredentialHeader, '[secret]')
     .replace(AuthorizationHeader, 'Authorization: [secret]');
 }

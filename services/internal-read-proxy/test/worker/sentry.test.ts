@@ -1401,6 +1401,58 @@ describe('Sentry internal read proxy', () => {
     expect(eventMessage).toBe(scrubbed);
   });
 
+  it('scrubs shared-redactor credential keys across structured, quoted, escaped, and bare forms', () => {
+    const marker = 'opaque-fixture-credential';
+    const fields = [
+      'credential',
+      'credentials',
+      'passphrase',
+      'access_key',
+      'encryption_key',
+      'master_key',
+      'service_key',
+      'signing_key',
+      'hmac_key',
+      'auth_header',
+      'connection_string',
+      'database_url',
+      'dsn',
+      'bearer',
+      'pat',
+    ];
+    for (const field of fields) {
+      expect(projectText(JSON.stringify({ [field]: marker, status: 'ok' })), field).toBe(
+        '{"[redacted-header]":"[secret]","status":"ok"}'
+      );
+      const scrubbed = projectText(`${field}: ${marker} status=ok`);
+      expect(scrubbed, field).not.toContain(marker);
+    }
+    expect(projectText(JSON.stringify(['credential', marker]))).toBe(
+      '["[redacted-header]","[secret]"]'
+    );
+    expect(projectText(`('passphrase', '${marker}')`)).toBe('("[redacted-header]","[secret]")');
+    expect(projectText(`"credential"="${marker}"`)).toBe('"[redacted-header]":"[secret]"');
+    expect(projectText(`\\"credential\\":\\"${marker}\\"`)).toBe(
+      '\\"[redacted-header]\\":\\"[secret]\\"'
+    );
+    for (const raw of [`\\'credential\\':\\'${marker}\\'`, `(\\'passphrase\\', \\'${marker}\\')`]) {
+      const scrubbed = projectText(raw);
+      expect(scrubbed, raw).not.toContain(marker);
+      expect(scrubbed, raw).toContain('[redacted-header]');
+      expect(scrubbed, raw).toContain('[secret]');
+    }
+    for (const raw of [`pat=${marker}`, `dsn=${marker}`, `jwt=${marker}`, 'pat=x', 'dsn=x']) {
+      expect(projectText(raw), raw).not.toContain(marker);
+      expect(projectText(raw), raw).toContain('[redacted-header]');
+    }
+    expect(projectText('pat=x')).toBe('[redacted-header]=[secret]');
+  });
+
+  it('keeps benign telemetry keys unredacted in Sentry project text', () => {
+    const text = 'token_count=42 prompt_tokens=7 authorization_mode=strict path=/v1 pattern=abc';
+    expect(projectText(text)).toBe(text);
+  });
+
   it('does not let a bare key ending an innocent string leak a following credential field', () => {
     const cases = [
       ['{"error":"invalid token:","password":"hunter2"}', 'hunter2'],

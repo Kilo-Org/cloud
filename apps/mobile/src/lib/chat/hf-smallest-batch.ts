@@ -1,41 +1,71 @@
-import { hfTreeUrl, smallestDownloadBytes } from './hf-catalog';
+import {
+  type HfFile,
+  type HfModelDetail,
+  type HfRepoInfo,
+  hfRepoInfo,
+  hfRepoUrl,
+  hfTreeUrl,
+  readGgufFiles,
+  readModelDetailFromFiles,
+  smallestDownloadBytesFromFiles,
+} from './hf-catalog';
 import { hfGet, retryHfQuery } from './hf-request';
 
 /** The most repository tree requests in flight at once for a catalog batch. */
 export const SMALLEST_CONCURRENCY = 4;
-/** How long a resolved smallest-file answer stays reusable. */
+/** How long a resolved repository tree stays reusable. */
 export const SMALLEST_CACHE_TTL_MS = 30 * 60 * 1000;
-/** The most resolved answers kept before the least recently used is evicted. */
+/** The most repository trees kept before the least recently used is evicted. */
 export const SMALLEST_CACHE_MAX_ENTRIES = 256;
+
+const REVISION = /^[0-9a-f]{40}$/;
 
 export type SmallestDownloadRequest = {
   readonly id: string;
   readonly parameters: number | undefined;
+  /** The commit the list row was read at; omitted or malformed values use main. */
+  readonly sha?: string;
 };
 
-type CacheEntry = {
-  readonly value: number | undefined;
+type TreeCacheEntry = {
+  readonly files: readonly HfFile[];
   readonly storedAt: number;
 };
 
-type PendingFetch = {
+type PendingTreeFetch = {
   readonly controller: AbortController;
-  readonly promise: Promise<number | undefined>;
+  readonly promise: Promise<readonly HfFile[]>;
   subscribers: number;
   settled: boolean;
 };
 
-const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, PendingFetch>();
+type TreeRow = {
+  readonly key: string;
+  readonly parameters: number | undefined;
+};
+
+type TreeJob = {
+  readonly id: string;
+  readonly revision: string;
+  readonly rows: TreeRow[];
+};
+
+const cache = new Map<string, TreeCacheEntry>();
+const inFlight = new Map<string, PendingTreeFetch>();
+
+const treeKey = (id: string, revision: string): string => `${id}\u0000${revision}`;
+
+const revisionOf = (sha: string | undefined): string =>
+  sha !== undefined && REVISION.test(sha) ? sha : 'main';
 
 export const smallestDownloadKey = (id: string, parameters: number | undefined): string =>
   `${id}\u0000${parameters ?? ''}`;
 
-type CacheLookup =
-  | { readonly hit: true; readonly value: number | undefined }
+type TreeCacheLookup =
+  | { readonly hit: true; readonly files: readonly HfFile[] }
   | { readonly hit: false };
 
-function readCache(key: string): CacheLookup {
+function readTreeCache(key: string): TreeCacheLookup {
   const entry = cache.get(key);
   if (entry === undefined) {
     return { hit: false };
@@ -44,15 +74,15 @@ function readCache(key: string): CacheLookup {
     cache.delete(key);
     return { hit: false };
   }
-  // A hit refreshes recency, so eviction drops the least recently used answer.
+  // A hit refreshes recency, so eviction drops the least recently used tree.
   cache.delete(key);
   cache.set(key, entry);
-  return { hit: true, value: entry.value };
+  return { hit: true, files: entry.files };
 }
 
-function writeCache(key: string, value: number | undefined): void {
+function writeTreeCache(key: string, files: readonly HfFile[]): void {
   cache.delete(key);
-  cache.set(key, { value, storedAt: Date.now() });
+  cache.set(key, { files, storedAt: Date.now() });
   while (cache.size > SMALLEST_CACHE_MAX_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) {
@@ -62,7 +92,7 @@ function writeCache(key: string, value: number | undefined): void {
   }
 }
 
-/** Drops every cached answer for one repository, whatever its parameter count. */
+/** Drops every cached tree for one repository, whatever its revision. */
 export function invalidateSmallestDownload(id: string): void {
   const prefix = `${id}\u0000`;
   for (const key of cache.keys()) {
@@ -72,73 +102,26 @@ export function invalidateSmallestDownload(id: string): void {
   }
 }
 
-/** Drops every cached answer. */
+/** Drops every cached tree. */
 export function clearSmallestDownloadCache(): void {
   cache.clear();
 }
 
-/** Reuses a tree a detail query already fetched without another network request. */
-export function seedSmallestDownloadCache(
-  id: string,
-  tree: unknown,
-  parameters: number | undefined
-): void {
-  writeCache(smallestDownloadKey(id, parameters), smallestDownloadBytes(tree, parameters));
-}
+const abortReason = (signal: AbortSignal): Error =>
+  signal.reason instanceof Error
+    ? signal.reason
+    : Object.assign(new Error('Aborted'), { name: 'AbortError' });
 
-async function fetchSmallest(
-  id: string,
-  parameters: number | undefined,
-  signal: AbortSignal
-): Promise<number | undefined> {
-  let failures = 0;
-  for (;;) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- a retry waits for the previous attempt to fail
-      const tree = await hfGet(hfTreeUrl(id, 'main'), signal);
-      return smallestDownloadBytes(tree.body, parameters);
-    } catch (error) {
-      if (signal.aborted || !(error instanceof Error) || !retryHfQuery(failures, error)) {
-        throw error;
-      }
-      failures += 1;
-    }
-  }
-}
-
-function startFetch(request: SmallestDownloadRequest, key: string): PendingFetch {
-  const controller = new AbortController();
-  const { promise, resolve } = Promise.withResolvers<number | undefined>();
-  const entry: PendingFetch = { controller, promise, subscribers: 0, settled: false };
-  inFlight.set(key, entry);
-  void (async () => {
-    try {
-      const value = await fetchSmallest(request.id, request.parameters, controller.signal);
-      writeCache(key, value);
-      resolve(value);
-    } catch {
-      // A failed fetch is not cached: the next batch can try again.
-      resolve(undefined);
-    } finally {
-      entry.settled = true;
-      if (inFlight.get(key) === entry) {
-        inFlight.delete(key);
-      }
-    }
-  })();
-  return entry;
-}
-
-async function waitForFetch(
-  entry: PendingFetch,
+async function waitForTree(
+  entry: PendingTreeFetch,
   key: string,
   signal: AbortSignal
-): Promise<number | undefined> {
+): Promise<readonly HfFile[]> {
   if (signal.aborted) {
-    return undefined;
+    throw abortReason(signal);
   }
   entry.subscribers += 1;
-  const cancellation = Promise.withResolvers<undefined>();
+  const cancellation = Promise.withResolvers<'aborted'>();
   let released = false;
   const release = (aborted: boolean): void => {
     if (released) {
@@ -155,45 +138,129 @@ async function waitForFetch(
     }
   };
   const onAbort = (): void => {
-    // Detach synchronously so an immediate replacement batch starts a new fetch.
+    // Detach synchronously so an immediate replacement request starts a new fetch.
     release(true);
-    cancellation.resolve(undefined);
+    cancellation.resolve('aborted');
   };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
-    return await Promise.race([entry.promise, cancellation.promise]);
+    const result = await Promise.race([entry.promise, cancellation.promise]);
+    if (result === 'aborted') {
+      throw abortReason(signal);
+    }
+    return result;
   } finally {
-    release(isAborted(signal));
+    release(signal.aborted);
   }
 }
 
-const isAborted = (signal: AbortSignal): boolean => signal.aborted;
+function startTreeFetch(id: string, revision: string, key: string): PendingTreeFetch {
+  const controller = new AbortController();
+  const { promise, resolve, reject } = Promise.withResolvers<readonly HfFile[]>();
+  const entry: PendingTreeFetch = { controller, promise, subscribers: 0, settled: false };
+  inFlight.set(key, entry);
+  const awaitWithoutUnhandledRejection = async (): Promise<void> => {
+    try {
+      await promise;
+    } catch {
+      // Callers observe the rejection through waitForTree; this only prevents an
+      // unhandled rejection when every waiter has already detached.
+    }
+  };
+  void awaitWithoutUnhandledRejection();
+  void (async () => {
+    try {
+      const tree = await hfGet(hfTreeUrl(id, revision), controller.signal);
+      if (controller.signal.aborted) {
+        throw abortReason(controller.signal);
+      }
+      const files = readGgufFiles(tree.body);
+      writeTreeCache(key, files);
+      resolve(files);
+    } catch (error) {
+      reject(error);
+    } finally {
+      entry.settled = true;
+      if (inFlight.get(key) === entry) {
+        inFlight.delete(key);
+      }
+    }
+  })();
+  return entry;
+}
 
-function loadOne(
-  request: SmallestDownloadRequest,
-  signal: AbortSignal
-): Promise<number | undefined> {
-  const key = smallestDownloadKey(request.id, request.parameters);
-  const cached = readCache(key);
-  if (cached.hit) {
-    return Promise.resolve(cached.value);
-  }
+/**
+ * Loads the parsed runnable GGUF files for one repository revision. Successful
+ * trees are cached by (id, revision), and concurrent callers share one request.
+ */
+export function loadRepoGgufFiles(
+  id: string,
+  revision: string,
+  signal: AbortSignal = new AbortController().signal
+): Promise<readonly HfFile[]> {
   if (signal.aborted) {
-    return Promise.resolve(undefined);
+    return Promise.reject(abortReason(signal));
+  }
+  const key = treeKey(id, revision);
+  const cached = readTreeCache(key);
+  if (cached.hit) {
+    return Promise.resolve(cached.files);
   }
   const existing = inFlight.get(key);
-  const entry = existing ?? startFetch(request, key);
-  return waitForFetch(entry, key, signal);
+  const entry = existing ?? startTreeFetch(id, revision, key);
+  return waitForTree(entry, key, signal);
+}
+
+async function loadRepoGgufFilesWithRetry(
+  id: string,
+  revision: string,
+  signal: AbortSignal
+): Promise<readonly HfFile[]> {
+  let failures = 0;
+  for (;;) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- a retry waits for the previous attempt to fail
+      return await loadRepoGgufFiles(id, revision, signal);
+    } catch (error) {
+      if (signal.aborted || !(error instanceof Error) || !retryHfQuery(failures, error)) {
+        throw error;
+      }
+      failures += 1;
+    }
+  }
+}
+
+async function resolveRepoInfo(
+  target: string | HfRepoInfo,
+  signal: AbortSignal
+): Promise<HfRepoInfo> {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- callers pass either a repository id to fetch or an already parsed repository info
+  if (typeof target !== 'string') {
+    return target;
+  }
+  const repo = await hfGet(hfRepoUrl(target), signal);
+  return hfRepoInfo.parse(repo.body);
+}
+
+/** Loads one repository's detail, sharing the list's parsed tree cache. */
+export async function loadHfModelDetail(
+  target: string | HfRepoInfo,
+  signal: AbortSignal = new AbortController().signal
+): Promise<HfModelDetail> {
+  const info = await resolveRepoInfo(target, signal);
+  const files = await loadRepoGgufFiles(info.id, info.sha, signal);
+  return readModelDetailFromFiles(info, files);
 }
 
 /**
  * Loads the smallest download size for a batch of catalog rows with bounded
- * concurrency, coalescing duplicate keys and sharing in-flight requests.
- * Each row's answer is passed to `onResult` as soon as it settles, including
- * cached answers before any request starts, so one slow repository does not
- * hold back the rest of the catalog. A failed or aborted row settles with
- * `undefined` so callers can stop waiting. Aborting a batch only detaches its
- * own waiters; the shared fetch is cancelled once no batch is waiting on it.
+ * concurrency, coalescing repeated repository revisions and sharing in-flight
+ * tree requests. Each row's answer is passed to `onResult` as soon as it
+ * settles, including cached answers before any request starts, so one slow
+ * repository does not hold back the rest of the catalog. A failed or aborted
+ * row settles with `undefined` so callers can stop waiting. Aborting a batch
+ * only detaches its own waiters; the shared tree fetch is cancelled once no
+ * batch is waiting on it.
  */
 export async function loadSmallestDownloads(
   requests: readonly SmallestDownloadRequest[],
@@ -206,8 +273,8 @@ export async function loadSmallestDownloads(
   const signal = options.signal ?? new AbortController().signal;
   const concurrency = Math.max(1, Math.floor(options.concurrency ?? SMALLEST_CONCURRENCY));
   const results = new Map<string, number | undefined>();
-  const queue: SmallestDownloadRequest[] = [];
-  const shared: Promise<void>[] = [];
+  const queue: TreeJob[] = [];
+  const trees = new Map<string, TreeJob>();
   const seen = new Set<string>();
 
   const publish = (key: string, value: number | undefined): void => {
@@ -222,21 +289,19 @@ export async function loadSmallestDownloads(
     const key = smallestDownloadKey(request.id, request.parameters);
     if (!seen.has(key)) {
       seen.add(key);
-      const cached = readCache(key);
+      const revision = revisionOf(request.sha);
+      const tree = treeKey(request.id, revision);
+      const cached = readTreeCache(tree);
       if (cached.hit) {
-        publish(key, cached.value);
+        publish(key, smallestDownloadBytesFromFiles(cached.files, request.parameters));
       } else {
-        const existing = inFlight.get(key);
-        if (existing !== undefined) {
-          shared.push(
-            (async () => {
-              const value = await waitForFetch(existing, key, signal);
-              publish(key, value);
-            })()
-          );
-        } else {
-          queue.push(request);
+        let job = trees.get(tree);
+        if (job === undefined) {
+          job = { id: request.id, revision, rows: [] };
+          trees.set(tree, job);
+          queue.push(job);
         }
+        job.rows.push({ key, parameters: request.parameters });
       }
     }
   }
@@ -247,19 +312,26 @@ export async function loadSmallestDownloads(
       if (signal.aborted) {
         return;
       }
-      const request = queue[next];
+      const job = queue[next];
       next += 1;
-      if (request === undefined) {
+      if (job === undefined) {
         return;
       }
-      const key = smallestDownloadKey(request.id, request.parameters);
-      // eslint-disable-next-line no-await-in-loop -- each worker runs one bounded queue item at a time
-      const value = await loadOne(request, signal);
-      publish(key, value);
+      try {
+        // eslint-disable-next-line no-await-in-loop -- each worker runs one bounded tree item at a time
+        const files = await loadRepoGgufFilesWithRetry(job.id, job.revision, signal);
+        for (const row of job.rows) {
+          publish(row.key, smallestDownloadBytesFromFiles(files, row.parameters));
+        }
+      } catch {
+        for (const row of job.rows) {
+          publish(row.key, undefined);
+        }
+      }
     }
   };
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, () => run());
-  await Promise.all([...workers, ...shared]);
+  await Promise.all(workers);
 
   for (const request of requests) {
     const key = smallestDownloadKey(request.id, request.parameters);

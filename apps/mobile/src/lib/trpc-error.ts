@@ -286,13 +286,13 @@ export function isPermissionDeniedError(error: unknown): boolean {
 
 /**
  * True when the server refused the call because this account is blocked. A
- * blocked account's context-level refusal is a `FORBIDDEN` that is not a
- * permission loss: it stays a refusal while the person is signed in, so the
- * surface that explains it must be told apart from both an ordinary permission
- * denial and the unauthorized handler's sign-out (which keeps
- * `authRequired`). The formatter publishes `accountBlocked: true` and keeps
- * `authRequired` unset; the wire carries no `cause`, so this flag is the one
- * client-readable signal.
+ * blocked account's context-level refusal is a `FORBIDDEN`, so
+ * `isPermissionDeniedError` still classifies it as a permission denial (and
+ * query cache cleanup runs on it), but the surface that explains it must be
+ * told apart from both an ordinary permission denial and the unauthorized
+ * handler's sign-out (which keeps `authRequired`). The formatter publishes
+ * `accountBlocked: true` and keeps `authRequired` unset; the wire carries no
+ * `cause`, so this flag is the one client-readable signal.
  */
 export function isAccountBlockedTrpcError(error: unknown): boolean {
   return readTrpcErrorData(error)?.accountBlocked === true;

@@ -101,12 +101,33 @@ describe('authorization redirect parsing', () => {
 });
 
 describe('client metadata URL validation', () => {
-  it('accepts and normalizes a valid CIMD URL', () => {
+  it('accepts a canonical CIMD URL', () => {
     expect(validateClientMetadataUrl('https://client.example.com/oauth/client.json')).toBe(
       'https://client.example.com/oauth/client.json'
     );
-    expect(validateClientMetadataUrl('https://client.example.com/metadata?version=1')).toBe(
-      'https://client.example.com/metadata?version=1'
+  });
+
+  it('rejects query strings', () => {
+    expect(() =>
+      validateClientMetadataUrl('https://client.example.com/metadata?version=1')
+    ).toThrow(/query/iu);
+    expect(() => validateClientMetadataUrl('https://client.example.com/metadata?')).toThrow(
+      /query/iu
+    );
+  });
+
+  it('rejects explicit ports and non-canonical URL forms', () => {
+    expect(() => validateClientMetadataUrl('https://client.example.com:8443/client.json')).toThrow(
+      /port/iu
+    );
+    expect(() => validateClientMetadataUrl('https://client.example.com:443/client.json')).toThrow(
+      /canonical/iu
+    );
+    expect(() => validateClientMetadataUrl('https://CLIENT.example.com/client.json')).toThrow(
+      /canonical/iu
+    );
+    expect(() => validateClientMetadataUrl('https:///client.example.com/client.json')).toThrow(
+      /canonical/iu
     );
   });
 
@@ -141,28 +162,40 @@ describe('client metadata URL validation', () => {
     );
   });
 
+  it('rejects userinfo hidden behind extra slashes or backslashes', () => {
+    expect(() => validateClientMetadataUrl('https:///user@client.example.com/client.json')).toThrow(
+      /userinfo/iu
+    );
+    expect(() =>
+      validateClientMetadataUrl(String.raw`https://\user@client.example.com/client.json`)
+    ).toThrow(/userinfo/iu);
+  });
+
   it('rejects single-slash URL forms', () => {
     expect(() => validateClientMetadataUrl('https:/client.example.com/client.json')).toThrow(
       /absolute/iu
     );
   });
 
-  it('rejects dot-segment traversal and malformed URLs', () => {
+  it('rejects dot-segment traversal', () => {
     expect(() => validateClientMetadataUrl('https://client.example.com/a/../client.json')).toThrow(
       /dot-segment/iu
     );
     expect(() =>
       validateClientMetadataUrl('https://client.example.com/%2e%2e/client.json')
     ).toThrow(/dot-segment/iu);
-    expect(() => validateClientMetadataUrl('https://client.example.com\\..\\client.json')).toThrow(
+    expect(() =>
+      validateClientMetadataUrl(String.raw`https://client.example.com\..\client.json`)
+    ).toThrow(/dot-segment/iu);
+    expect(() => validateClientMetadataUrl(String.raw`https://client.example.com\a\.`)).toThrow(
       /dot-segment/iu
     );
-    expect(() => validateClientMetadataUrl('https://client.example.com\\a\\.')).toThrow(
+    expect(() => validateClientMetadataUrl(String.raw`https://client.example.com\..\b/c`)).toThrow(
       /dot-segment/iu
     );
-    expect(() => validateClientMetadataUrl('https://client.example.com\\..\\b/c')).toThrow(
-      /dot-segment/iu
-    );
+  });
+
+  it('rejects malformed URLs', () => {
     expect(() => validateClientMetadataUrl('not a url')).toThrow(/valid URL/iu);
   });
 });

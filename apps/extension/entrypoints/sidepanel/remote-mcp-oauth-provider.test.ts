@@ -125,9 +125,9 @@ describe('oauth provider creation', () => {
   it('exposes a valid clientMetadataUrl alongside DCR client metadata', () => {
     setupMocks();
     const provider = createRemoteMcpOAuthProvider({
+      clientMetadataUrl: 'https://client.example.com/oauth/client.json',
       server: baseServer(),
       storageArea: createStorage(baseServer()),
-      clientMetadataUrl: 'https://client.example.com/oauth/client.json',
     });
 
     expect(provider.clientMetadataUrl).toBe('https://client.example.com/oauth/client.json');
@@ -141,16 +141,16 @@ describe('oauth provider creation', () => {
     setupMocks();
     expect(() =>
       createRemoteMcpOAuthProvider({
+        clientMetadataUrl: 'http://client.example.com/client.json',
         server: baseServer(),
         storageArea: createStorage(baseServer()),
-        clientMetadataUrl: 'http://client.example.com/client.json',
       })
     ).toThrow(/https/iu);
     expect(() =>
       createRemoteMcpOAuthProvider({
+        clientMetadataUrl: 'https://client.example.com/',
         server: baseServer(),
         storageArea: createStorage(baseServer()),
-        clientMetadataUrl: 'https://client.example.com/',
       })
     ).toThrow(/path/iu);
   });

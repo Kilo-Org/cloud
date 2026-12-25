@@ -511,13 +511,15 @@ function validate(workflow) {
   assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
   assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(merge.permissions['id-token'], 'write');
-  assert.deepEqual(merge.concurrency, {
-    group: '${{ github.workflow }}-merge-${{ github.ref }}',
-    'cancel-in-progress': false,
-  });
+  assert.equal(
+    merge.concurrency,
+    undefined,
+    `${mergeJobName}: no job concurrency, so unrelated main pushes never cancel or drop it`
+  );
   assert.deepEqual(index.concurrency, {
     group: '${{ github.workflow }}-index-${{ github.ref }}',
     'cancel-in-progress': false,
+    queue: 'max',
   });
   assert.ok(
     !workflow.on.pull_request?.paths,
@@ -805,6 +807,40 @@ function validate(workflow) {
     indexJob,
     step => step.run === embedCommand,
     `${stsIndexJobName} upserts Vectorize`
+  );
+  const staleGuard = findStep(
+    indexJob,
+    step => step.id === 'stale_catalog',
+    `${stsIndexJobName} refuses a stale catalog`
+  );
+  assert.ok(
+    indexJob.steps.indexOf(staleGuard) < indexJob.steps.indexOf(upsert),
+    `${stsIndexJobName}: stale guard runs before the Vectorize upsert`
+  );
+  assert.match(
+    staleGuard.run ?? '',
+    /git fetch --no-tags --depth=1 origin main/,
+    `${stsIndexJobName}: stale guard fetches latest main`
+  );
+  assert.match(
+    staleGuard.run ?? '',
+    /git rev-parse FETCH_HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale guard reads the latest catalog blob`
+  );
+  assert.match(
+    staleGuard.run ?? '',
+    /git rev-parse HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale guard reads this run's catalog blob`
+  );
+  assert.match(
+    staleGuard.run ?? '',
+    /stale=true/,
+    `${stsIndexJobName}: stale guard marks a superseded catalog`
+  );
+  assert.equal(
+    upsert.if,
+    "steps.stale_catalog.outputs.stale != 'true'",
+    `${stsIndexJobName}: a stale catalog never overwrites a newer main catalog in Vectorize`
   );
   assert.equal(
     upsert.env?.CLOUDFLARE_API_TOKEN,

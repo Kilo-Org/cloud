@@ -475,9 +475,6 @@ jobs:
     # The required check must report a preparation failure instead of skipping.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
-    concurrency:
-      group: ${{ github.workflow }}-merge-${{ github.ref }}
-      cancel-in-progress: false
     timeout-minutes: 20
     environment:
       name: production-catalog-merge
@@ -580,6 +577,7 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-index-${{ github.ref }}
       cancel-in-progress: false
+      queue: max
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
     environment: production
@@ -715,7 +713,25 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
         run: bash scripts/ci/check-catalog-workers-ai.sh
 
+      # Parallel main pushes can reach the index out of order. If main has
+      # moved past this run's catalog.json, the newer push owns the latest
+      # catalog, so this stale run must not overwrite its index.
+      - name: Check catalog is still latest on main
+        id: stale_catalog
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin main
+          latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
+          current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
+          if [ "$latest" != "$current" ]; then
+            echo "::notice::main moved past this run's services/kilo-mcp/catalog.json; skipping stale Vectorize upsert because the newer push owns the latest catalog."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upsert Vectorize index and prune removed procedures
+        if: steps.stale_catalog.outputs.stale != 'true'
         run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}

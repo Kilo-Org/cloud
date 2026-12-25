@@ -16,7 +16,12 @@
  * The notification names the raise it presents (`raiseId`, the waiting row's
  * own status time). An action answers that raise, and the answer is sent only
  * while the session waits on it. A payload posted before the field existed
- * carries no identity and keeps the earlier path.
+ * carries no identity and keeps the earlier path, including the initial session
+ * read that supplies its organization scope and ack identity. With a raise id
+ * that initial read is skipped: the manager resolves its own organization
+ * scope, and the raise is checked just before answering (or when no request
+ * reaches the session), so a stale notification opens the session before it is
+ * reported unavailable and nothing is sent.
  *
  * Outcomes:
  * - `ok` — the matching raise was answered and acked; or an approve found the
@@ -78,7 +83,7 @@ import {
 import {
   presentedRaiseGate,
   readPresentedRaiseState,
-  rowWaitsOnPresentedRaise,
+  unavailableWhenRaiseStale,
 } from '@/lib/notification-raise';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
@@ -259,10 +264,9 @@ export async function runNeedsInputInteraction({
   const pollIntervalMs = deps?.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const missingRaiseSettleMs = deps?.missingRaiseSettleMs ?? DEFAULT_MISSING_RAISE_SETTLE_MS;
   const fencedAck = (sessionId: string, status: string, statusUpdatedAt?: string | null): void => {
-    if (!isFenceCurrent()) {
-      return;
+    if (isFenceCurrent()) {
+      ack(sessionId, status, statusUpdatedAt);
     }
-    ack(sessionId, status, statusUpdatedAt);
   };
 
   // The raise the notification offered. A card's Approve answers a permission
@@ -275,36 +279,32 @@ export async function runNeedsInputInteraction({
   const answeredStatus = action === 'approve' ? 'permission' : 'question';
   let organizationId: string | undefined = undefined;
   let ackRaiseId: string | null = raiseId ?? null;
-  try {
-    const session = await getSession(kiloSessionId);
-    if (!isFenceCurrent()) {
-      return 'retryable';
-    }
-    organizationId = session.organization_id ?? undefined;
-    // A row already reporting a different status has moved on from this raise:
-    // its time names the next one, so the ack keeps the status alone.
-    const stored = session.status === answeredStatus ? (session.status_updated_at ?? null) : null;
-    ackRaiseId = raiseId ?? stored;
-    // The answer is sent only while the row waits on the raise the
-    // notification presents; the ack names that raise.
-    if (!rowWaitsOnPresentedRaise(session, raiseId)) {
+  // A payload that names its raise skips this read: the manager resolves its
+  // organization scope and the gate checks the raise before anything is sent.
+  // Only the legacy payload without a raise id needs the row for its ack here.
+  if (raiseId === undefined) {
+    try {
+      const session = await getSession(kiloSessionId);
       if (!isFenceCurrent()) {
         return 'retryable';
       }
-      fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
-      return 'unavailable';
-    }
-  } catch (error) {
-    if (!isFenceCurrent()) {
+      organizationId = session.organization_id ?? undefined;
+      // A row already reporting a different status has moved on from this raise:
+      // its time names the next one, so the ack keeps the status alone.
+      const stored = session.status === answeredStatus ? (session.status_updated_at ?? null) : null;
+      ackRaiseId = stored;
+    } catch (error) {
+      if (!isFenceCurrent()) {
+        return 'retryable';
+      }
+      // A session the user can no longer see is stale, not retryable; every
+      // other read failure (deadline, 5xx, offline) may succeed on a later tap.
+      if (readTrpcErrorField(error, 'code') === 'NOT_FOUND') {
+        fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
+        return 'unavailable';
+      }
       return 'retryable';
     }
-    // A session the user can no longer see is stale, not retryable; every
-    // other read failure (deadline, 5xx, offline) may succeed on a later tap.
-    if (readTrpcErrorField(error, 'code') === 'NOT_FOUND') {
-      fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
-      return 'unavailable';
-    }
-    return 'retryable';
   }
 
   try {
@@ -323,9 +323,10 @@ export async function runNeedsInputInteraction({
       if (!isFenceCurrent()) {
         return 'retryable';
       }
-      // The id arrives from the notification payload as a plain string; the
-      // session read above proved it is a real session, which is the invariant
-      // the branded type stands for.
+      // The id arrives from the notification payload as a plain string. A
+      // payload without a raise id proved it is a real session above; one with
+      // a raise id is validated by the answer-time gate before anything is
+      // sent, so a stale notification may open the session before rejection.
       await manager.switchSession(kiloSessionId as KiloSessionId);
       if (!isFenceCurrent()) {
         return 'retryable';
@@ -373,7 +374,14 @@ export async function runNeedsInputInteraction({
         } else if (resolution.kind === 'ended') {
           return resolution.outcome;
         } else {
-          return 'retryable';
+          return await unavailableWhenRaiseStale({
+            getSession,
+            kiloSessionId,
+            action,
+            raiseId,
+            ack: fencedAck,
+            isCurrent: isFenceCurrent,
+          });
         }
       }
       const gate = await presentedRaiseGate({

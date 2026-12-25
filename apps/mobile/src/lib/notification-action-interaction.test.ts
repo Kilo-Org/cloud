@@ -1071,13 +1071,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockRejectedValue(trpcError('NOT_FOUND'));
+      getSessionQuery.mockRejectedValue(trpcError('NOT_FOUND'));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1099,13 +1093,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockRejectedValue(new Error('deadline exceeded'));
+      getSessionQuery.mockRejectedValue(new Error('deadline exceeded'));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1148,24 +1136,18 @@ describe('runNeedsInputInteraction', () => {
 
     it('sends nothing when another raise arrives while the wait runs', async () => {
       // The live atoms carry a request id but not the raise it belongs to, so
-      // the row is read again right before the answer: the request is sent only
+      // the row is read right before the answer: the request is sent only
       // while the session waits on the raise the notification presents.
       const fake = createFakeManager({
         onSwitch: seeds => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-late' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockResolvedValue({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: '2026-09-18 21:05:00+00',
-        });
+      getSessionQuery.mockResolvedValue({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: '2026-09-18 21:05:00+00',
+      });
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1209,17 +1191,11 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockResolvedValue({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: '2026-09-18 21:05:00+00',
-        });
+      getSessionQuery.mockResolvedValue({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: '2026-09-18 21:05:00+00',
+      });
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1259,6 +1235,99 @@ describe('runNeedsInputInteraction', () => {
       });
 
       expect(outcome).toBe('ok');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+    });
+
+    it('answers a presented raise with a single session read after switchSession', async () => {
+      const order: string[] = [];
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          order.push('switch');
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      const getSession = vi.fn(async () => {
+        order.push('read');
+        return {
+          organization_id: 'org-1',
+          status: 'permission',
+          status_updated_at: PRESENTED,
+        };
+      });
+      let managerOrganizationId: string | undefined = 'unset';
+      const createManager = vi.fn((options: { organizationId: string | undefined }) => {
+        managerOrganizationId = options.organizationId;
+        return fake.manager;
+      });
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: { ...fakeManagerDeps(fake, { ack }), getSession, createManager },
+      });
+
+      expect(outcome).toBe('ok');
+      expect(fake.respondToPermission).toHaveBeenCalledWith('perm-1', 'once');
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['switch', 'read']);
+      expect(managerOrganizationId).toBeUndefined();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+    });
+
+    it('reports a stale raise on a read-only session as unavailable without sending', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+          seeds.store.set(seeds.sessionType, 'read-only');
+          seeds.store.set(seeds.isReadOnly, true);
+        },
+      });
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'idle',
+        status_updated_at: '2026-09-18T21:05:00.000Z',
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: { ...fakeManagerDeps(fake, { ack }), getSession },
+      });
+
+      expect(outcome).toBe('unavailable');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+    });
+
+    it('reports a vanished session on a read-only session as unavailable at the fallback gate', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+          seeds.store.set(seeds.sessionType, 'read-only');
+          seeds.store.set(seeds.isReadOnly, true);
+        },
+      });
+      const getSession = vi.fn(async () => {
+        throw trpcError('NOT_FOUND');
+      });
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: { ...fakeManagerDeps(fake, { ack }), getSession },
+      });
+
+      expect(outcome).toBe('unavailable');
       expect(fake.respondToPermission).not.toHaveBeenCalled();
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
     });
@@ -1305,7 +1374,6 @@ describe('runNeedsInputInteraction', () => {
       const outcome = await runNeedsInputInteraction({
         kiloSessionId: SESSION_ID,
         action: 'approve',
-        raiseId: PRESENTED,
         deps: { getSession, getUserId, createManager, ack },
       });
 
@@ -1417,16 +1485,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      let reads = 0;
       const getSession = vi.fn(async () => {
-        reads += 1;
-        if (reads === 1) {
-          return {
-            organization_id: 'org-1',
-            status: 'permission',
-            status_updated_at: PRESENTED,
-          };
-        }
         setSignOutActive(true);
         return {
           organization_id: 'org-1',
@@ -1469,7 +1528,7 @@ describe('runNeedsInputInteraction', () => {
       let reads = 0;
       const getSession = vi.fn(async () => {
         reads += 1;
-        if (reads === 2) {
+        if (reads === 1) {
           setSignOutActive(true);
           setSignOutActive(false);
           await expect(captured.connection?.getAuthToken()).rejects.toThrow(
@@ -1528,7 +1587,7 @@ describe('runNeedsInputInteraction', () => {
       let reads = 0;
       const getSession = vi.fn(async () => {
         reads += 1;
-        if (reads === 2) {
+        if (reads === 1) {
           await expect(captured.connection?.getAuthToken()).rejects.toThrow(
             'Authenticated owner changed'
           );
@@ -1572,7 +1631,7 @@ describe('runNeedsInputInteraction', () => {
       let reads = 0;
       const getSession = vi.fn(async () => {
         reads += 1;
-        if (reads > 1) {
+        if (reads > 0) {
           setSignOutActive(true);
           setSignOutActive(false);
         }

@@ -125,3 +125,32 @@ export async function presentedRaiseGate(args: {
   args.ack(args.kiloSessionId, raiseStatusFor(args.action), args.raiseId);
   return 'unavailable';
 }
+
+/**
+ * No matching request reached the atoms. For a notification that names its
+ * raise, still check the row so a stale or vanished raise ends as unavailable
+ * instead of staying retryable. This never sends an answer.
+ */
+export async function unavailableWhenRaiseStale(args: {
+  getSession: (kiloSessionId: string) => Promise<SessionRaiseRow>;
+  kiloSessionId: string;
+  action: 'approve' | 'reply';
+  raiseId: string | undefined;
+  ack: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
+  isCurrent: () => boolean;
+}): Promise<'unavailable' | 'retryable'> {
+  if (args.raiseId === undefined) {
+    return 'retryable';
+  }
+  const gate = await presentedRaiseGate({
+    getSession: args.getSession,
+    kiloSessionId: args.kiloSessionId,
+    action: args.action,
+    raiseId: args.raiseId,
+    ack: args.ack,
+  });
+  if (!args.isCurrent()) {
+    return 'retryable';
+  }
+  return gate === 'unavailable' ? 'unavailable' : 'retryable';
+}

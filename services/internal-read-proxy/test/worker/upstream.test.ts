@@ -193,6 +193,7 @@ describe('redactSensitive', () => {
     ['sntrys_eyJpYXQiOjE3MDB9_ab+c/def==', '[secret]'],
     ['sntryu_0123456789abcdef', '[secret]'],
     ['sntryu_0123456789ab+c/def', '[secret]'],
+    ['phx_0123456789abcdef', '[secret]'],
     ['sk-proj-0123456789abcdefABCD', '[secret]'],
     [`ghp_${'a'.repeat(36)}`, '[secret]'],
     [`github_pat_${'a'.repeat(40)}`, '[secret]'],

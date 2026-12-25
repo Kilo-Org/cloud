@@ -12,6 +12,21 @@ import type { HonoContext } from '../hono-context.js';
 const issuer = 'https://token.actions.githubusercontent.com';
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'));
 
+function logJwtVerificationFailed(error: unknown): void {
+  const errorClass = error instanceof Error ? error.name : typeof error;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  console.warn(
+    JSON.stringify({
+      event: 'aws_stack_proxy_release_health_jwt_verification_failed',
+      errorClass,
+      ...(typeof code === 'string' ? { errorCode: code } : {}),
+    })
+  );
+}
+
 export async function releaseHealth(c: Context<HonoContext>) {
   const token = c.req.header('Authorization')?.match(/^Bearer (\S+)$/)?.[1];
   if (!token || c.env.ENVIRONMENT !== 'production') return c.notFound();
@@ -20,7 +35,10 @@ export async function releaseHealth(c: Context<HonoContext>) {
     audience: 'byoc-proxy-health',
     algorithms: ['RS256'],
     requiredClaims: ['exp'],
-  }).catch(() => null);
+  }).catch(error => {
+    logJwtVerificationFailed(error);
+    return null;
+  });
   const claims = verified?.payload;
   if (
     claims?.repository !== 'Kilo-Org/cloud' ||

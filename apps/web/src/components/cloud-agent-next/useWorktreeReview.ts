@@ -16,6 +16,7 @@ import type { StoredSession } from './types';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
 import type { WorktreeFileReviewBindings, WorktreeReviewEditor } from './worktree-review-bindings';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { WorktreeReviewSendApi } from './worktree-review-send';
 import type {
   GetWorktreeChangesOutput,
@@ -46,7 +47,7 @@ import {
   type WorktreeReviewScope,
 } from './worktree-review-state';
 import { createWorktreeReviewPersistence } from './worktree-review-persistence';
-import { getWorktreeChangesQueryKey, isControlPlaneSessionId } from './worktree-changes';
+import { getWorktreeChangesQueryKey } from './worktree-changes';
 
 export type WorktreeReviewDestination = {
   sessionId: string;
@@ -286,7 +287,7 @@ export function useWorktreeReview({
                 session.session_id === chat.sessionId &&
                 session.organization_id === (organizationId ?? null) &&
                 session.cloud_agent_worktree_id === worktreeId &&
-                session.cloud_agent_session_id?.startsWith('workspace_') &&
+                isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
                 session.created_on_platform === 'cloud-agent-web' &&
                 !session.parent_session_id
             );
@@ -852,7 +853,7 @@ export function useWorktreeReview({
               session.session_id === frozenDraft.destinationKiloSessionId &&
               session.organization_id === (organizationId ?? null) &&
               session.cloud_agent_worktree_id === worktreeId &&
-              session.cloud_agent_session_id?.startsWith('workspace_') &&
+              isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
               session.created_on_platform === 'cloud-agent-web' &&
               !session.parent_session_id
           );

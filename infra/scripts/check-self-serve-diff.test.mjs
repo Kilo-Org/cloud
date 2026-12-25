@@ -111,7 +111,7 @@ test('rejects entries without exactly the expected fields', () => {
   ]) {
     const result = check({}, head);
     assert.equal(result.ok, false);
-    assert.match(result.error, /must have exactly fields/);
+    assert.match(result.error, /must have exactly the fields/);
   }
 });
 

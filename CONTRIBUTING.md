@@ -179,7 +179,7 @@ http://localhost:<port>/users/sign_in?fakeUser=<email>@admin.example.com&callbac
 ## Git Workflow
 
 - Direct commits to `main` are blocked. Always work on a feature branch.
-- The pre-push hook runs `pnpm format:check`, `pnpm lint`, and `pnpm typecheck --changes-only`.
+- No Git hook runs formatting, lint, or type checks before a push. Run `pnpm format:check`, `pnpm lint`, and `pnpm typecheck --changes-only` yourself; CI also checks formatting, lint, and types.
 
 ## Pull Requests
 

@@ -32,6 +32,11 @@ import { toast } from 'sonner';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
 import {
+  OSS_SPONSORSHIP_TIERS,
+  OSS_SPONSORSHIP_TIER_CONFIG,
+  type OssSponsorshipTier,
+} from '@kilocode/web-shared/lib/organizations/oss-sponsorship';
+import {
   Upload,
   FileSpreadsheet,
   CheckCircle2,
@@ -324,7 +329,7 @@ function AddExistingOrgSection() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrg, setSelectedOrg] = useState<SelectedOrg>(null);
-  const [tier, setTier] = useState<1 | 2 | 3>(1);
+  const [tier, setTier] = useState<OssSponsorshipTier>(1);
   const [monthlyTopUpDollars, setMonthlyTopUpDollars] = useState<number>(100);
   const [addInitialGrant, setAddInitialGrant] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -486,12 +491,14 @@ function AddExistingOrgSection() {
               <select
                 id="tier"
                 value={tier}
-                onChange={e => setTier(Number(e.target.value) as 1 | 2 | 3)}
+                onChange={e => setTier(Number(e.target.value) as OssSponsorshipTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Tier 1</option>
-                <option value={2}>Tier 2</option>
-                <option value={3}>Tier 3</option>
+                {OSS_SPONSORSHIP_TIERS.map(t => (
+                  <option key={t} value={t}>
+                    Tier {t}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -572,7 +579,7 @@ type Filters = {
   hasGitHubIntegration: 'all' | 'yes' | 'no';
   hasCodeReviewsEnabled: 'all' | 'yes' | 'no';
   isOnboardingComplete: 'all' | 'yes' | 'no';
-  tier: 'all' | 1 | 2 | 3;
+  tier: 'all' | OssSponsorshipTier;
 };
 
 const PAGE_SIZE = 50;
@@ -821,15 +828,18 @@ function SponsorshipsTable() {
             onChange={e =>
               setFilters(prev => ({
                 ...prev,
-                tier: e.target.value === 'all' ? 'all' : (Number(e.target.value) as 1 | 2 | 3),
+                tier:
+                  e.target.value === 'all' ? 'all' : (Number(e.target.value) as OssSponsorshipTier),
               }))
             }
             className="bg-background border-input rounded-md border px-3 py-2 text-sm"
           >
             <option value="all">Tier: All</option>
-            <option value="1">Premier</option>
-            <option value="2">Growth</option>
-            <option value="3">Seed</option>
+            {OSS_SPONSORSHIP_TIERS.map(t => (
+              <option key={t} value={t}>
+                {OSS_SPONSORSHIP_TIER_CONFIG[t].name}
+              </option>
+            ))}
           </select>
           {hasActiveFilters && (
             <Button variant="ghost" size="sm" onClick={clearFilters}>
@@ -1099,7 +1109,7 @@ function ManualEntrySection() {
   const [githubUrl, setGithubUrl] = useState('');
   const [email, setEmail] = useState('');
   const [creditsDollars, setCreditsDollars] = useState<number>(0);
-  const [tier, setTier] = useState<1 | 2 | 3>(1);
+  const [tier, setTier] = useState<OssSponsorshipTier>(1);
 
   const repoName = useMemo(() => extractRepoName(githubUrl), [githubUrl]);
   const isGithubUrlValid = githubUrl === '' || repoName !== null;
@@ -1207,12 +1217,14 @@ function ManualEntrySection() {
               <select
                 id="manual-tier"
                 value={tier}
-                onChange={e => setTier(Number(e.target.value) as 1 | 2 | 3)}
+                onChange={e => setTier(Number(e.target.value) as OssSponsorshipTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Tier 1 — Premier</option>
-                <option value={2}>Tier 2 — Growth</option>
-                <option value={3}>Tier 3 — Seed</option>
+                {OSS_SPONSORSHIP_TIERS.map(t => (
+                  <option key={t} value={t}>
+                    Tier {t} — {OSS_SPONSORSHIP_TIER_CONFIG[t].name}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

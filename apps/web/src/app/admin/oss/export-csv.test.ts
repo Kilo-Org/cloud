@@ -1,8 +1,20 @@
 import { describe, expect, it } from '@jest/globals';
 import { parseCsvRecords } from '@/lib/admin-csv';
-import { skippedRowsCsv, sponsorshipsCsv } from './export-csv';
+import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
+import {
+  OSS_SPONSORSHIP_TIER_CONFIG,
+  OSS_SPONSORSHIP_TIERS,
+} from '@kilocode/web-shared/lib/organizations/oss-sponsorship';
 
 describe('OSS sponsorship CSV exports', () => {
+  it('reads tier names from the canonical sponsorship tier config', () => {
+    for (const tier of OSS_SPONSORSHIP_TIERS) {
+      expect(getTierName(tier)).toBe(OSS_SPONSORSHIP_TIER_CONFIG[tier].name);
+    }
+    expect(getTierName(null)).toBe('Unknown');
+    expect(getTierName(4)).toBe('Unknown');
+  });
+
   it('writes formula-leading text cells as literal text and keeps numbers numeric', () => {
     const csv = sponsorshipsCsv([
       {

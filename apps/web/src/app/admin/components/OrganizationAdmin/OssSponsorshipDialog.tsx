@@ -15,15 +15,12 @@ import {
 } from '@/components/ui/dialog';
 import { useEnableOssSponsorship } from '@/app/api/organizations/hooks';
 import { toast } from 'sonner';
-
-type OssTier = 1 | 2 | 3;
-
-// Tier names: 1 = Premier, 2 = Growth, 3 = Seed
-const TIER_NAMES: Record<OssTier, string> = {
-  1: 'Premier',
-  2: 'Growth',
-  3: 'Seed',
-};
+import {
+  OSS_SPONSORSHIP_TIERS,
+  OSS_SPONSORSHIP_TIER_CONFIG,
+  getOssSponsorshipTierName,
+  type OssSponsorshipTier,
+} from '@kilocode/web-shared/lib/organizations/oss-sponsorship';
 
 type Props = {
   organizationId: string;
@@ -38,7 +35,7 @@ export function OssSponsorshipDialog({
   open,
   onOpenChange,
 }: Props) {
-  const [tier, setTier] = useState<OssTier>(1);
+  const [tier, setTier] = useState<OssSponsorshipTier>(1);
   const [monthlyCredits, setMonthlyCredits] = useState<number>(100);
   const [addInitialGrant, setAddInitialGrant] = useState(false);
   const [sendEmail, setSendEmail] = useState(false);
@@ -69,7 +66,7 @@ export function OssSponsorshipDialog({
       },
       {
         onSuccess: () => {
-          const tierName = TIER_NAMES[tier];
+          const tierName = getOssSponsorshipTierName(tier) ?? `Tier ${tier}`;
           const creditsMsg =
             effectiveMonthlyCredits > 0 ? `, $${effectiveMonthlyCredits}/mo top-up` : '';
           const initialMsg =
@@ -121,12 +118,15 @@ export function OssSponsorshipDialog({
               <select
                 id="tier"
                 value={tier}
-                onChange={e => setTier(Number(e.target.value) as OssTier)}
+                onChange={e => setTier(Number(e.target.value) as OssSponsorshipTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Premier (Tier 1)</option>
-                <option value={2}>Growth (Tier 2)</option>
-                <option value={3}>Seed (Tier 3 - no credits)</option>
+                {OSS_SPONSORSHIP_TIERS.map(t => (
+                  <option key={t} value={t}>
+                    {OSS_SPONSORSHIP_TIER_CONFIG[t].name} (Tier {t}
+                    {t === 3 ? ' - no credits' : ''})
+                  </option>
+                ))}
               </select>
             </div>
 

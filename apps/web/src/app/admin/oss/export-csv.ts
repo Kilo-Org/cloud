@@ -1,4 +1,5 @@
 import { csvField } from '@/lib/admin-csv';
+import { getOssSponsorshipTierName } from '@kilocode/web-shared/lib/organizations/oss-sponsorship';
 import type { SkippedRow } from './csv';
 
 type SponsorshipExportRow = {
@@ -38,10 +39,7 @@ const SPONSORSHIP_HEADERS = [
 ];
 
 export function getTierName(tier: number | null): string {
-  if (tier === 1) return 'Premier';
-  if (tier === 2) return 'Growth';
-  if (tier === 3) return 'Seed';
-  return 'Unknown';
+  return getOssSponsorshipTierName(tier) ?? 'Unknown';
 }
 
 function yesNo(value: boolean): string {

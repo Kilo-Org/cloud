@@ -12,6 +12,10 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
+import {
+  OSS_SPONSORSHIP_TIER_CONFIG,
+  type OssSponsorshipTier,
+} from '@kilocode/web-shared/lib/organizations/oss-sponsorship';
 import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { SERVICE_FEE_DESCRIPTION } from '@kilocode/web-shared/lib/service-fees/constants';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -1097,27 +1101,19 @@ export async function sendSpendAlertEmail(
   return outcome;
 }
 
-const ossTierConfig = {
-  1: { name: 'Premier', seats: 25, seatValue: 48000 },
-  2: { name: 'Growth', seats: 15, seatValue: 27000 },
-  3: { name: 'Seed', seats: 5, seatValue: 9000 },
-} as const;
-
-type OssTier = 1 | 2 | 3;
-
 type OssInviteEmailData = {
   to: string;
   organizationName: string;
   organizationId: string;
   acceptInviteUrl: string;
-  tier: OssTier;
+  tier: OssSponsorshipTier;
   monthlyCreditsUsd: number;
 };
 
 export async function sendOssInviteNewUserEmail(data: OssInviteEmailData): Promise<SendResult> {
   const integrations_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}/integrations`;
   const code_reviews_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}/code-reviews`;
-  const tierConfig = ossTierConfig[data.tier];
+  const tierConfig = OSS_SPONSORSHIP_TIER_CONFIG[data.tier];
   return send({
     to: data.to,
     templateName: 'ossInviteNewUser',
@@ -1140,7 +1136,7 @@ export async function sendOssInviteExistingUserEmail(
   const organization_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}`;
   const integrations_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}/integrations`;
   const code_reviews_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}/code-reviews`;
-  const tierConfig = ossTierConfig[data.tier];
+  const tierConfig = OSS_SPONSORSHIP_TIER_CONFIG[data.tier];
   return send({
     to: data.to,
     templateName: 'ossInviteExistingUser',
@@ -1161,7 +1157,7 @@ type OssProvisionEmailData = {
   to: string[];
   organizationName: string;
   organizationId: string;
-  tier: OssTier;
+  tier: OssSponsorshipTier;
   monthlyCreditsUsd: number;
 };
 
@@ -1171,7 +1167,7 @@ export async function sendOssExistingOrgProvisionedEmail(
   const organization_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}`;
   const integrations_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}/integrations`;
   const code_reviews_url = `${NEXTAUTH_URL}/organizations/${data.organizationId}/code-reviews`;
-  const tierConfig = ossTierConfig[data.tier];
+  const tierConfig = OSS_SPONSORSHIP_TIER_CONFIG[data.tier];
   const templateVars = {
     organization_name: data.organizationName,
     organization_url,

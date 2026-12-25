@@ -29,7 +29,7 @@ const {
   getSessionQuery: vi.fn(),
   createWebTicketMutate: vi.fn(),
   readStoredValueMock: vi.fn(async () => 'user-1'),
-  readAppUnlockPreferenceMock: vi.fn(async () => 'disabled'),
+  readAppUnlockPreferenceMock: vi.fn<AppUnlockRead>(async () => 'disabled'),
   createMobileAgentSessionManagerMock: vi.fn(
     (_options: ManagerFactoryArgs): NeedsInputSessionManager => {
       throw new Error('createMobileAgentSessionManager not stubbed for this test');
@@ -72,6 +72,9 @@ vi.mock('@/lib/trpc', () => ({
 const SESSION_ID = 'ses_notification_action_0001';
 
 type PendingRequest = { requestId: string };
+
+/** The App Lock preference each case returns when the headless action reads it. */
+type AppUnlockRead = () => Promise<'enabled' | 'disabled' | 'unreadable'>;
 
 /** The connection options the entry point hands the SDK's web connection. */
 type UserWebConnectionOptions = {
@@ -1659,17 +1662,19 @@ describe('runNeedsInputInteraction', () => {
   });
 
   describe('biometric App Lock', () => {
+    const preferenceReads: [label: string, readPreference: AppUnlockRead][] = [
+      ['enabled', async (): Promise<'enabled'> => 'enabled'],
+      ['unreadable', async (): Promise<'unreadable'> => 'unreadable'],
+      [
+        'rejected',
+        async (): Promise<'disabled'> => {
+          throw new Error('keychain unavailable');
+        },
+      ],
+    ];
     for (const action of ['approve', 'reply'] as const) {
-      it.each([
-        ['enabled', async () => 'enabled' as const],
-        ['unreadable', async () => 'unreadable' as const],
-        [
-          'rejected',
-          async (): Promise<'disabled'> => {
-            throw new Error('keychain unavailable');
-          },
-        ],
-      ])(`refuses ${action} when App Lock is %s`, async (label, readPreference) => {
+      const testName = `refuses ${action} when App Lock is %s`;
+      it.each(preferenceReads)(testName, async (label, readPreference) => {
         const readAppUnlockPreference = vi.fn(readPreference);
         const fake = createFakeManager({
           onSwitch: seeds => {
@@ -1728,7 +1733,7 @@ describe('runNeedsInputInteraction', () => {
       const preferenceRead = new Promise<'disabled'>(resolve => {
         resolvePreference = resolve;
       });
-      const readAppUnlockPreference = vi.fn(() => preferenceRead);
+      const readAppUnlockPreference = vi.fn<AppUnlockRead>(() => preferenceRead);
       const clock = createFakeClock();
 
       const run = runNeedsInputInteraction({

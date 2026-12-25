@@ -228,6 +228,82 @@ describe('adoptPushStartedActivity', () => {
     expect(mocks.restoreFollowedSessionCards).toHaveBeenCalledTimes(2);
   });
 
+  it('reuses the restored signed-in scope without reading identity keys again', async () => {
+    mocks.restorePersistedGlanceable.mockResolvedValue({
+      status: 'known',
+      userId: 'user-1',
+      organizationId: 'org-9',
+    });
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, {
+      userId: 'user-1',
+      organizationId: 'org-9',
+    });
+    expect(await restoredScope()).toEqual({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: 'org-9' },
+    });
+  });
+
+  it('resolves the lazy scope reader from the restored scope without SecureStore reads', async () => {
+    mocks.restorePersistedGlanceable.mockResolvedValue({
+      status: 'known',
+      userId: 'user-1',
+      organizationId: null,
+    });
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.hasStoredMobileGrant).not.toHaveBeenCalled();
+
+    expect(await restoredScope()).toEqual({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: null },
+    });
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps an unavailable restored scope to unreadable without a grant read', async () => {
+    mocks.restorePersistedGlanceable.mockResolvedValue({ status: 'unavailable' });
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.hasStoredMobileGrant).not.toHaveBeenCalled();
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+    expect(await restoredScope()).toEqual({ kind: 'unreadable' });
+  });
+
+  it('maps an absent restored scope to signed out only when no grant remains', async () => {
+    mocks.restorePersistedGlanceable.mockResolvedValue({ status: 'absent' });
+    mocks.hasStoredMobileGrant.mockResolvedValue(false);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(await restoredScope()).toEqual({ kind: 'signedOut' });
+  });
+
+  it('keeps cards for an absent restored scope that still holds a grant', async () => {
+    mocks.restorePersistedGlanceable.mockResolvedValue({ status: 'absent' });
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(await restoredScope()).toEqual({ kind: 'unreadable' });
+  });
+
   it('reads the stored account once for a launch that can adopt', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
     mocks.hasStoredMobileGrant.mockResolvedValue(true);

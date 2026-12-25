@@ -258,12 +258,18 @@ export async function getAuthenticatedGlanceableScopeKey(): Promise<string | nul
  * the read owns the state, so the stale persisted record is skipped. An
  * already-set in-memory state (a remount) is never overwritten: only a real
  * JS restart starts null and must restore from the persisted record.
+ *
+ * Returns the signed-in scope this restore read when it completed cleanly, so
+ * a caller that also needs the stored account does not repeat the keychain
+ * reads. Returns `undefined` when the restore skipped its reads, was
+ * invalidated by a concurrent publish, could not read the persisted records,
+ * or caught an unexpected error.
  */
-export async function restorePersistedGlanceable(): Promise<void> {
+export async function restorePersistedGlanceable(): Promise<SignedInScope | undefined> {
   // A snapshot this process already published is authoritative — including a
   // terminal blank — so a stale persisted mirror must never replace it.
   if (snapshotWrittenInProcess) {
-    return;
+    return undefined;
   }
   const startEpoch = persistEpoch;
   restoreUnavailable = false;
@@ -284,11 +290,11 @@ export async function restorePersistedGlanceable(): Promise<void> {
     // instead of the null snapshot reading as an empty mirror.
     if (snapshot.status === 'unreadable') {
       restoreUnavailable = true;
-      return;
+      return undefined;
     }
     // A live write landed during the read: it owns the state; skip the fill.
     if (persistEpoch !== startEpoch) {
-      return;
+      return undefined;
     }
     const stored = snapshot.value === null ? null : parseStoredSnapshot(snapshot.value);
     const authenticatedScope = await signedInScopeRead;
@@ -296,7 +302,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
     // same as one that landed during the record read: skip the fill rather than
     // clobber it with what was read before it.
     if (persistEpoch !== startEpoch) {
-      return;
+      return undefined;
     }
     const authenticatedScopeKey =
       authenticatedScope.status === 'known' ? scopeKeyOf(authenticatedScope) : null;
@@ -310,12 +316,12 @@ export async function restorePersistedGlanceable(): Promise<void> {
       // unreadable mirror above: it may name this account's scope.
       if (legacy.status === 'unreadable') {
         restoreUnavailable = true;
-        return;
+        return undefined;
       }
       // A live publish that landed during this read owns the scope, the same as
       // one that landed during either read above.
       if (persistEpoch !== startEpoch) {
-        return;
+        return undefined;
       }
       if (legacy.value !== null && legacy.value === authenticatedScopeKey) {
         localScopeKey ??= legacy.value;
@@ -341,6 +347,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
         }
       }
     }
+    return authenticatedScope;
   } catch (error) {
     // The reads above no longer reject on a keychain failure — the gate reads
     // it as unreadable. This stays for the unexpected, so a throw still records
@@ -348,6 +355,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
     // escaping a restore that callers run fire-and-forget.
     restoreUnavailable = true;
     reportSecureStoreFailure('read', error);
+    return undefined;
   } finally {
     // Settled on every path, including the live-write early return and a failed
     // read, so a null snapshot stops meaning "the read has not finished" once

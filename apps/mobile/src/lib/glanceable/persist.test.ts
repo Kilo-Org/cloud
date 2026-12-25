@@ -650,6 +650,74 @@ describe('restorePersistedGlanceable', () => {
 
     expect(getLastHomeWidgetData()).toBeNull();
   });
+
+  it('returns the signed-in scope it read when the restore completes', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    const scope = await restorePersistedGlanceable();
+
+    expect(scope).toEqual({ status: 'known', userId: 'u1', organizationId: null });
+  });
+
+  it('returns the absent scope it read when no account is signed in', async () => {
+    store.set(SNAPSHOT_KEY, JSON.stringify(snapshotFor([{ status: 'busy' }])));
+
+    const scope = await restorePersistedGlanceable();
+
+    expect(scope).toEqual({ status: 'absent' });
+  });
+
+  it('returns no scope when the restore skips a snapshot written in process', async () => {
+    _setLastGlanceableSnapshotForTests(snapshotFor([{ status: 'busy' }]));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    const scope = await restorePersistedGlanceable();
+
+    expect(scope).toBeUndefined();
+  });
+
+  it('returns no scope when a publish lands during the restore', async () => {
+    const staleRaw = JSON.stringify(snapshotFor([]));
+    store.set(SNAPSHOT_KEY, staleRaw);
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const gate = deferred();
+    secureStoreMock.getItemAsync.mockImplementationOnce(async () => {
+      await gate.promise;
+      return staleRaw;
+    });
+
+    const restorePromise = restorePersistedGlanceable();
+    persistGlanceableSink.publish(snapshotFor([{ status: 'busy' }]));
+    gate.resolve();
+
+    await expect(restorePromise).resolves.toBeUndefined();
+  });
+
+  it('returns no scope when the mirror could not be read', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockRejectedValueOnce(new Error('keychain locked'));
+
+    const scope = await restorePersistedGlanceable();
+
+    expect(scope).toBeUndefined();
+    expect(isGlanceableRestoreUnavailable()).toBe(true);
+  });
+
+  it('returns no scope when the legacy scope key could not be read', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockImplementation((key: string) =>
+      key === SCOPE_KEY
+        ? Promise.reject(new Error('keychain locked'))
+        : Promise.resolve(store.get(key) ?? null)
+    );
+
+    const scope = await restorePersistedGlanceable();
+
+    expect(scope).toBeUndefined();
+    expect(isGlanceableRestoreUnavailable()).toBe(true);
+  });
 });
 
 describe('the Home-widget record while the device is locked', () => {

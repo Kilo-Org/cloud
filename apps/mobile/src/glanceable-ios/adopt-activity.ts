@@ -13,6 +13,7 @@ import {
   getGlanceableSnapshotForSignedInScope,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
+import { type SignedInScope } from '@/lib/glanceable/scope';
 
 import { adoptNativeActivity, sweepStrayActivities } from './ios-sink';
 import { restoreFollowedSessionCards, type SessionRestoreScope } from './session-follow-restore';
@@ -35,6 +36,73 @@ async function readKey(key: string): Promise<string | null | undefined> {
   }
 }
 
+/** Map a read signed-in scope and its stored grant onto a session restore. */
+function sessionScopeFromSignedIn(
+  signedInScope: SignedInScope,
+  grant: boolean | undefined
+): SessionRestoreScope {
+  if (signedInScope.status === 'unavailable') {
+    return { kind: 'unreadable' };
+  }
+  if (signedInScope.status === 'absent') {
+    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
+  }
+  // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
+  // card belongs to a session this device no longer holds, so it is never adopted.
+  if (grant === false) {
+    return { kind: 'signedOut' };
+  }
+  if (grant === undefined && isProtectedDataAvailable()) {
+    return { kind: 'unreadable' };
+  }
+  // A locked device cannot read the WHEN_UNLOCKED grant record, so the grant
+  // read answers nothing while the lock-readable identity hints above did.
+  // A push-started card is adopted under those hints; registration itself
+  // still waits for a credential the unlock can supply.
+  return {
+    kind: 'account',
+    ctx: { userId: signedInScope.userId, organizationId: signedInScope.organizationId },
+  };
+}
+
+/**
+ * Map a scope already read during restore onto the session-restore result.
+ * An unavailable scope is unreadable without spending a grant read; every
+ * other outcome checks the grant the same way `readStoredContext` does.
+ */
+async function resolveSessionRestoreScope(
+  signedInScope: SignedInScope
+): Promise<SessionRestoreScope> {
+  if (signedInScope.status === 'unavailable') {
+    return { kind: 'unreadable' };
+  }
+  const grant = await hasStoredMobileGrant();
+  return sessionScopeFromSignedIn(signedInScope, grant);
+}
+
+/** Map the raw stored identity hints onto the signed-in scope they describe. */
+function storedIdentityScope(
+  userId: string | null | undefined,
+  storedOrganization: string | null | undefined
+): SignedInScope {
+  if (userId === undefined) {
+    return { status: 'unavailable' };
+  }
+  if (userId === null) {
+    return { status: 'absent' };
+  }
+  if (storedOrganization === undefined) {
+    // A read that failed proves nothing about the selection, so no card is out
+    // of scope until the next read answers.
+    return { status: 'unavailable' };
+  }
+  return {
+    status: 'known',
+    userId,
+    organizationId: organizationIdFromStoredSelection(storedOrganization),
+  };
+}
+
 /**
  * The stored account and scope, as the launch and foreground restore reads it.
  * The identity hint is written only after an authoritative `user.getMe`, and it
@@ -51,31 +119,7 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
     readKey(ORGANIZATION_STORAGE_KEY),
     hasStoredMobileGrant(),
   ]);
-  if (userId === undefined) {
-    return { kind: 'unreadable' };
-  }
-  if (userId === null) {
-    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
-  }
-  if (storedOrganization === undefined) {
-    // A read that failed proves nothing about the selection, so no card is out
-    // of scope until the next read answers.
-    return { kind: 'unreadable' };
-  }
-  const organizationId = organizationIdFromStoredSelection(storedOrganization);
-  // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
-  // card belongs to a session this device no longer holds, so it is never adopted.
-  if (grant === false) {
-    return { kind: 'signedOut' };
-  }
-  if (grant === undefined && isProtectedDataAvailable()) {
-    return { kind: 'unreadable' };
-  }
-  // A locked device cannot read the WHEN_UNLOCKED grant record, so the grant
-  // read answers nothing while the lock-readable identity hints above did.
-  // A push-started card is adopted under those hints; registration itself
-  // still waits for a credential the unlock can supply.
-  return { kind: 'account', ctx: { userId, organizationId } };
+  return sessionScopeFromSignedIn(storedIdentityScope(userId, storedOrganization), grant);
 }
 
 /**
@@ -103,22 +147,26 @@ export async function restoreStoredSessionCards(): Promise<void> {
  * too; the sweep never reads them.
  */
 export async function adoptPushStartedActivity(): Promise<void> {
-  await restorePersistedGlanceable();
+  const restoredScope = await restorePersistedGlanceable();
   // Retire what this launch cannot own before anything else reads the surface.
   // It must run even when no snapshot or user is available: that is exactly the
   // state a stray from a killed or replaced process is left in, and the early
   // return below would otherwise leave it on the Lock Screen forever.
   sweepStrayActivities();
   const snapshot = getGlanceableSnapshotForSignedInScope();
+  const readScope: () => Promise<SessionRestoreScope> =
+    restoredScope === undefined
+      ? readStoredContext
+      : () => resolveSessionRestoreScope(restoredScope);
   if (snapshot === null) {
     // Nothing can be adopted, so this launch has no use for the stored account
     // until a live card needs one: the restore reads it then.
-    await restoreFollowedSessionCards(readStoredContext);
+    await restoreFollowedSessionCards(readScope);
     return;
   }
   // The adoption names the stored account itself, so the read is shared with
   // the restore instead of repeated.
-  const scope = await readStoredContext();
+  const scope = await readScope();
   await restoreFollowedSessionCards(() => Promise.resolve(scope));
   if (scope.kind !== 'account') {
     return;

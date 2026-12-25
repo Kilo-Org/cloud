@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   baselineAbove,
@@ -10,7 +10,13 @@ import {
   insideBand,
   lineBox,
 } from './active-agents-widget-parts';
-import { ascent } from './script-metrics';
+import {
+  ascent,
+  clearScriptMetricsCache,
+  lineMetrics,
+  SCRIPT_METRICS_CACHE_LIMIT,
+  SCRIPT_METRICS_CACHE_TTL_MS,
+} from './script-metrics';
 
 vi.mock('react-native-android-widget', () => ({
   FlexWidget: () => null,
@@ -209,6 +215,7 @@ describe('Centring on an arbitrary line', () => {
   it('centres a shared row on its tallest part', () => {
     const size = 12;
     const cy = 30;
+    expect(centredRowBaseline(['Ա'], 1, cy)).toBe(centredLineBaseline('Ա', 1, cy));
     const parts = ['Checked 8:00 PM', '·', 'အလုပ်လုပ်နေသည်'];
     const baseline = centredRowBaseline(parts, size, cy);
     expect(baseline).toBe(centredLineBaseline('အလုပ်လုပ်နေသည်', size, cy));
@@ -304,5 +311,66 @@ describe('Advance width', () => {
     expect(estimateWidth(' ', 10)).toBeCloseTo(2.8);
     expect(estimateWidth('A', 10)).toBeCloseTo(6.6);
     expect(estimateWidth('ab', 10)).toBeCloseTo(11.2);
+  });
+});
+
+describe('Single-pass line metrics and codepoint cache', () => {
+  beforeEach(clearScriptMetricsCache);
+
+  afterEach(vi.useRealTimers);
+  afterEach(vi.restoreAllMocks);
+
+  it('matches separate lineBox and ascent results in one pass', () => {
+    const values = ['', 'Working', 'Aก', 'กำลังทำงาน', 'အလုပ်လုပ်နေသည်', '𝒜\u{1F600}'];
+    for (const value of [...values, 'جارٍ العمل', 'A\u{20000}ก']) {
+      for (const size of [11, 13, 100]) {
+        const metrics = lineMetrics(value, size);
+        expect(metrics).toEqual({ ascent: ascent(value, size), box: lineBox(value, size) });
+      }
+    }
+  });
+
+  it('reuses cached codepoint metrics and skips Roboto-range scans', () => {
+    const testSpy = vi.spyOn(RegExp.prototype, 'test');
+    lineMetrics('Only Latin, Greek and Cyrillic: Ω Кириллица', 12);
+    expect(testSpy).not.toHaveBeenCalled();
+    const value = 'Working \u{1F600} \u{20000} အလုပ်လုပ်နေသည်';
+    lineMetrics(value, 12);
+    const scans = testSpy.mock.calls.length;
+    expect(scans).toBeGreaterThan(0);
+    lineMetrics(value, 13);
+    lineBox(value, 13);
+    ascent(value, 13);
+    expect(testSpy.mock.calls.length).toBe(scans);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    lineMetrics('Aก\u{20000}အ', 12);
+    expect(nowSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts the oldest codepoint once the cache reaches its bound', () => {
+    const testSpy = vi.spyOn(RegExp.prototype, 'test');
+    for (let index = 0; index <= SCRIPT_METRICS_CACHE_LIMIT; index += 1) {
+      lineMetrics(String.fromCodePoint(19_968 + index), 12);
+    }
+    testSpy.mockClear();
+    lineMetrics(String.fromCodePoint(19_968), 12);
+    expect(testSpy).toHaveBeenCalled();
+    testSpy.mockClear();
+    lineMetrics(String.fromCodePoint(19_968 + SCRIPT_METRICS_CACHE_LIMIT), 12);
+    expect(testSpy).not.toHaveBeenCalled();
+  });
+
+  it('expires and clears cached codepoint metrics', () => {
+    vi.useFakeTimers();
+    const testSpy = vi.spyOn(RegExp.prototype, 'test');
+    lineMetrics('အလုပ်', 12);
+    testSpy.mockClear();
+    vi.advanceTimersByTime(SCRIPT_METRICS_CACHE_TTL_MS + 1);
+    lineMetrics('အလုပ်', 13);
+    expect(testSpy).toHaveBeenCalled();
+    testSpy.mockClear();
+    clearScriptMetricsCache();
+    lineMetrics('အလုပ်', 12);
+    expect(testSpy).toHaveBeenCalled();
   });
 });

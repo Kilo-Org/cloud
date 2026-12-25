@@ -8,12 +8,7 @@ import {
   assertOrganizationSso,
   resolveOrganizationAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  MODE_NAME_MAX_LENGTH,
-  MODE_SLUG_MAX_LENGTH,
-  MODE_SLUG_PATTERN,
-  ORGANIZATION_MANAGE_ROLES,
-} from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -27,6 +22,8 @@ import {
 } from '@/lib/organizations/organization-modes';
 import {
   OrganizationModeConfigSchema,
+  OrganizationModeNameSchema,
+  OrganizationModeSlugSchema,
   type OrganizationModeConfig,
   type OrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -69,35 +66,16 @@ const RouteModelInputSchema = z
   .optional();
 
 const CreateModeInputSchema = OrganizationIdInputSchema.extend({
-  name: z
-    .string()
-    .min(1, 'Mode name is required')
-    .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`),
-  slug: z
-    .string()
-    .min(1, 'Mode slug is required')
-    .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(
-      MODE_SLUG_PATTERN,
-      'Mode slug must contain only lowercase letters, numbers, and hyphens'
-    ),
+  name: OrganizationModeNameSchema,
+  slug: OrganizationModeSlugSchema,
   config: ModeConfigInputSchema.optional(),
   route_model: RouteModelInputSchema,
 });
 
 const UpdateModeInputSchema = OrganizationIdInputSchema.extend({
   modeId: z.uuid(),
-  name: z
-    .string()
-    .min(1, 'Mode name is required')
-    .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`)
-    .optional(),
-  slug: z
-    .string()
-    .min(1, 'Mode slug is required')
-    .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(MODE_SLUG_PATTERN, 'Mode slug must contain only lowercase letters, numbers, and hyphens')
-    .optional(),
+  name: OrganizationModeNameSchema.optional(),
+  slug: OrganizationModeSlugSchema.optional(),
   config: ModeConfigInputSchema.optional(),
   route_model: RouteModelInputSchema,
 });

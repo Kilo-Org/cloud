@@ -1,5 +1,8 @@
 import * as z from 'zod';
 import {
+  MODE_NAME_MAX_LENGTH,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
   ORGANIZATION_NAME_MAX_LENGTH,
   ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
@@ -29,6 +32,17 @@ import type { OrganizationRole, OrganizationPlan } from './organization-base-typ
 import { OrganizationPlanSchema, OrganizationSettingsSchema } from './organization-base-types';
 
 export const OrganizationRoleSchema = z.enum(ORGANIZATION_ROLES);
+
+export const OrganizationModeNameSchema = z
+  .string()
+  .min(1, 'Mode name is required')
+  .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`);
+
+export const OrganizationModeSlugSchema = z
+  .string()
+  .min(1, 'Mode slug is required')
+  .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
+  .regex(MODE_SLUG_PATTERN, 'Mode slug must contain only lowercase letters, numbers, and hyphens');
 
 // The DB stores 'yearly' instead of 'annual'; Stripe uses 'year'/'month'.
 export const BillingCycleSchema = z.enum(['monthly', 'annual']);

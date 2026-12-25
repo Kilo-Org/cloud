@@ -7,7 +7,7 @@ import {
   StreamOutcomeSchema,
 } from '@kilocode/app-shared/observability';
 import { writeApiMetricsDataPoint } from './o11y-analytics';
-import { requireAdmin } from './admin-middleware';
+import { getVerifiedStsWorkload, requireAdmin } from './admin-middleware';
 
 export { ApiMetricsParamsSchema, ProviderNameSchema, StreamOutcomeSchema };
 
@@ -18,7 +18,9 @@ export function registerApiMetricsRoutes(app: Hono<{ Bindings: Env }>): void {
     zodJsonValidator(ApiMetricsParamsSchema),
     async c => {
       const params = c.req.valid('json');
-      writeApiMetricsDataPoint(params, 'kilo-gateway', c.env, p => c.executionCtx.waitUntil(p));
+      const clientName = getVerifiedStsWorkload(c.req.raw);
+      if (clientName === undefined) return c.body(null, 500);
+      writeApiMetricsDataPoint(params, clientName, c.env, p => c.executionCtx.waitUntil(p));
       return c.body(null, 204);
     }
   );

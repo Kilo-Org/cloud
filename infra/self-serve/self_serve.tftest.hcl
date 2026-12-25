@@ -153,6 +153,16 @@ run "rejects_r2_invalid_name" {
   expect_failures = [var.r2_buckets]
 }
 
+run "rejects_r2_name_with_underscore" {
+  command = plan
+
+  variables {
+    r2_buckets = { "my_bucket" = { jurisdiction = null, location = null } }
+  }
+
+  expect_failures = [var.r2_buckets]
+}
+
 run "rejects_kv_invalid_name" {
   command = plan
 
@@ -228,6 +238,16 @@ run "rejects_queue_invalid_name" {
 
   variables {
     queues = { "My-Jobs" = { jurisdiction = null, message_retention_seconds = 345600 } }
+  }
+
+  expect_failures = [var.queues]
+}
+
+run "rejects_queue_name_with_underscore" {
+  command = plan
+
+  variables {
+    queues = { "my_jobs" = { jurisdiction = null, message_retention_seconds = 345600 } }
   }
 
   expect_failures = [var.queues]

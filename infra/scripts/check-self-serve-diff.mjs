@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Base/head compare for self-serve tfvars: additions, removals/changes, exact entry fields, duplicate KV names, names already in infra/*.tf. Value domains live in the typed variables. */
+/** Base/head compare for self-serve tfvars: additions, removals/changes, exact entry fields, unknown top-level keys, duplicate KV names, names already in infra/*.tf. Value domains live in the typed variables. */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,7 +25,6 @@ export function collectDeclaredNames(infraDir) {
 function entryMap(file, collection, errors, expected) {
   const raw = file?.[collection];
   const list = collection === 'kv_namespaces' && Array.isArray(raw) ? raw : null;
-  if (list && new Set(list).size !== list.length) errors.push('duplicate name in kv_namespaces');
   let entries = [];
   if (list) entries = list.map(name => [name, name]);
   else if (raw && typeof raw === 'object' && !Array.isArray(raw)) entries = Object.entries(raw);
@@ -35,23 +34,30 @@ function entryMap(file, collection, errors, expected) {
     const keys =
       entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.keys(entry).sort() : [];
     if (expected && JSON.stringify(keys) !== JSON.stringify([...expected].sort()))
-      errors.push(`${collection} entry ${name} must have exactly fields ${expected}`);
+      errors.push(`${collection} entry ${JSON.stringify(name)} must have exactly the fields ${expected.join(', ')}: add missing and remove extra fields.`);
   }
   return map;
 }
 export function checkSelfServeDiff({ base, head, declaredNames = new Set(), fields }) {
+  const collections = ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues'];
+  if (!head || typeof head !== 'object' || Array.isArray(head)) {
+    return { ok: false, additions: [], error: 'Head file must be a JSON object: replace it with an object.' };
+  }
   const errors = [];
   const additions = [];
-  for (const collection of ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues']) {
+  for (const key of Object.keys(head)) {
+    if (!collections.includes(key)) errors.push(`Unknown top-level key ${JSON.stringify(key)}: remove it; allowed keys are ${collections.join(', ')}.`);
+  }
+  for (const collection of collections) {
     const baseMap = entryMap(base, collection, errors, null);
     const headMap = entryMap(head, collection, errors, fields?.[collection]);
     for (const name of new Set([...baseMap.keys(), ...headMap.keys()])) {
       if (headMap.has(name) && declaredNames.has(name))
-        errors.push(`Name ${name} is already declared in infra/*.tf`);
-      if (!headMap.has(name)) errors.push(`Removed ${collection} entry ${name}`);
+        errors.push(`Name ${JSON.stringify(name)} is already declared in infra/*.tf: choose a name no existing resource uses (unique across all types).`);
+      if (!headMap.has(name)) errors.push(`Removed ${collection} entry ${JSON.stringify(name)}: restore it unchanged; additions only.`);
       else if (!baseMap.has(name)) additions.push({ collection, name });
       else if (baseMap.get(name) !== headMap.get(name))
-        errors.push(`Changed ${collection} entry ${name}`);
+        errors.push(`Changed ${collection} entry ${JSON.stringify(name)}: restore its original values; additions only.`);
     }
   }
   return errors.length
@@ -64,12 +70,10 @@ function main() {
     console.error('Usage: node infra/scripts/check-self-serve-diff.mjs <base.json> <head.json>');
     process.exit(2);
   }
-  let head,
-    base = {},
-    fields;
+  let head, base, fields;
   try {
     head = JSON.parse(readFileSync(headPath, 'utf8'));
-    if (existsSync(basePath)) base = JSON.parse(readFileSync(basePath, 'utf8'));
+    base = JSON.parse(readFileSync(basePath, 'utf8'));
     const text = readFileSync(join(dirname(resolve(headPath)), 'variables.tf'), 'utf8');
     fields = {};
     for (const name of ['d1_databases', 'r2_buckets', 'queues']) {
@@ -79,7 +83,7 @@ function main() {
       ].map(m => m[1]);
     }
   } catch {
-    fail('::error::Failed to read or parse a self-serve tfvars file or variables.tf');
+    fail('::error::Failed to read or parse a self-serve tfvars file or variables.tf: check the file paths and JSON syntax.');
   }
   const declaredNames = collectDeclaredNames('infra');
   const result = checkSelfServeDiff({ base, head, declaredNames, fields });

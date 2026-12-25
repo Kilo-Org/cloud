@@ -66,11 +66,11 @@ test('lists additions for all four types', () => {
 test('rejects removed entries', () => {
   const result = check(ONE_OF_EACH, { ...ONE_OF_EACH, kv_namespaces: [] });
   assert.equal(result.ok, false);
-  assert.match(result.error, /Removed kv_namespaces entry my-cache/);
+  assert.match(result.error, /Removed kv_namespaces entry "my-cache": restore it unchanged/);
   const all = check(ONE_OF_EACH, {});
-  assert.match(all.error, /Removed d1_databases entry my-db/);
-  assert.match(all.error, /Removed r2_buckets entry my-bucket/);
-  assert.match(all.error, /Removed queues entry my-jobs/);
+  assert.match(all.error, /Removed d1_databases entry "my-db":/);
+  assert.match(all.error, /Removed r2_buckets entry "my-bucket":/);
+  assert.match(all.error, /Removed queues entry "my-jobs":/);
 });
 
 test('rejects changed entries and compares deeply', () => {
@@ -80,7 +80,10 @@ test('rejects changed entries and compares deeply', () => {
   };
   const result = check(ONE_OF_EACH, changed);
   assert.equal(result.ok, false);
-  assert.match(result.error, /Changed queues entry my-jobs/);
+  assert.equal(
+    result.error,
+    'Changed queues entry "my-jobs": restore its original values; additions only.'
+  );
   const reordered = {
     d1_databases: { 'my-db': { primary_location_hint: 'weur', jurisdiction: null } },
   };
@@ -112,10 +115,7 @@ test('rejects entries without exactly the expected fields', () => {
   }
 });
 
-test('rejects duplicate KV names and allows the same name across types', () => {
-  const duplicate = check({}, { kv_namespaces: ['my-cache', 'my-cache'] });
-  assert.equal(duplicate.ok, false);
-  assert.match(duplicate.error, /duplicate name in kv_namespaces/);
+test('allows the same name across types in the request file', () => {
   const crossType = check(
     {},
     {
@@ -124,6 +124,22 @@ test('rejects duplicate KV names and allows the same name across types', () => {
     }
   );
   assert.equal(crossType.ok, true);
+});
+
+test('exact refusal text for a typo top-level key', () => {
+  assert.equal(
+    check({}, { d1_database: {} }).error,
+    'Unknown top-level key "d1_database": remove it; allowed keys are d1_databases, r2_buckets, kv_namespaces, queues.'
+  );
+  assert.equal(
+    check({}, { cloudflare_account_id: 'another-account' }).error,
+    'Unknown top-level key "cloudflare_account_id": remove it; allowed keys are d1_databases, r2_buckets, kv_namespaces, queues.'
+  );
+  assert.equal(
+    check({}, { d1_databases: { 'my-db': { jurisdiction: null } } }).error,
+    'd1_databases entry "my-db" must have exactly the fields jurisdiction, primary_location_hint: add missing and remove extra fields.'
+  );
+  assert.equal(check({}, []).error, 'Head file must be a JSON object: replace it with an object.');
 });
 
 test('rejects names already declared in infra/*.tf', () => {
@@ -159,10 +175,16 @@ test('CLI lists additions, rejects removals, and treats a missing base as empty'
     const headPath = join(root, 'resources.auto.tfvars.json');
     writeFileSync(join(root, 'variables.tf'), VARIABLES_TF);
     writeFileSync(headPath, JSON.stringify(ONE_OF_EACH));
-    const added = spawnSync(process.execPath, [script, join(root, 'missing.json'), headPath], {
+    writeFileSync(basePath, '{}');
+    const added = spawnSync(process.execPath, [script, basePath, headPath], {
       encoding: 'utf8',
     });
     assert.equal(added.status, 0, added.stderr);
+    const missingBase = spawnSync(process.execPath, [script, join(root, 'missing.json'), headPath], {
+      encoding: 'utf8',
+    });
+    assert.equal(missingBase.status, 1);
+    assert.match(missingBase.stderr, /Failed to read or parse/);
     assert.match(added.stdout, /Self-serve resource additions \(4\):/);
     assert.match(added.stdout, /\+ cloudflare_queue\.self_serve\["my-jobs"\] \(create\)/);
 

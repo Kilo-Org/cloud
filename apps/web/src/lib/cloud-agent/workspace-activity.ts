@@ -1,3 +1,4 @@
+import { ATTENTION_STATUS_KINDS, isAttentionStatusKind } from '@kilocode/app-shared/cloud-agent';
 import {
   isLatestRunFailureStatus,
   type LatestRunFailureKind,
@@ -8,7 +9,7 @@ export const WORKSPACE_STALE_STATUS_MS = 3 * 60 * 60_000;
 export const WORKSPACE_FOLDER_LIMIT = 500;
 export const UNGROUPED_WORKSPACE_LIMIT = 50;
 
-export const WORKSPACE_ATTENTION_STATUSES = ['question', 'permission'] as const;
+export const WORKSPACE_ATTENTION_STATUSES = ATTENTION_STATUS_KINDS;
 export const WORKSPACE_RUNNING_STATUSES = ['busy', 'retry'] as const;
 export const WORKSPACE_ACTIVE_STATUSES = [
   ...WORKSPACE_ATTENTION_STATUSES,
@@ -18,13 +19,11 @@ export const WORKSPACE_OPEN_RUN_STATUSES = ['queued', 'accepted'] as const;
 
 export type WorkspaceStatusKind = 'attention' | 'running' | 'failed' | 'idle';
 
-const attentionStatuses: ReadonlySet<string> = new Set(WORKSPACE_ATTENTION_STATUSES);
 const runningStatuses: ReadonlySet<string> = new Set(WORKSPACE_RUNNING_STATUSES);
-const activeStatuses: ReadonlySet<string> = new Set(WORKSPACE_ACTIVE_STATUSES);
 const openRunStatuses: ReadonlySet<string> = new Set(WORKSPACE_OPEN_RUN_STATUSES);
 
 export function isWorkspaceAttentionStatus(status: string | null | undefined): boolean {
-  return status != null && attentionStatuses.has(status);
+  return isAttentionStatusKind(status);
 }
 
 export function isWorkspaceRunningStatus(status: string | null | undefined): boolean {
@@ -32,7 +31,8 @@ export function isWorkspaceRunningStatus(status: string | null | undefined): boo
 }
 
 export function isWorkspaceActiveStatus(status: string | null | undefined): boolean {
-  return status != null && activeStatuses.has(status);
+  const kind = workspaceStatusKind(status);
+  return kind === 'attention' || kind === 'running';
 }
 
 export function isWorkspaceOpenRunStatus(status: string | null | undefined): boolean {

@@ -1,3 +1,4 @@
+import { ATTENTION_STATUS_KINDS } from '@kilocode/app-shared/cloud-agent';
 import {
   classifyLatestRunFailureKind,
   isLatestRunFailureStatus,
@@ -168,6 +169,7 @@ it('uses the root folder and gives Needs you precedence', () => {
 });
 
 it('classifies statuses and expiry from one canonical source', () => {
+  expect(WORKSPACE_ATTENTION_STATUSES).toBe(ATTENTION_STATUS_KINDS);
   expect(WORKSPACE_ATTENTION_STATUSES).toEqual(['question', 'permission']);
   expect(WORKSPACE_RUNNING_STATUSES).toEqual(['busy', 'retry']);
   expect(WORKSPACE_ACTIVE_STATUSES).toEqual(['question', 'permission', 'busy', 'retry']);

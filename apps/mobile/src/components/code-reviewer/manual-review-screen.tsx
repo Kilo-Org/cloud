@@ -214,7 +214,11 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const urlSectionY = useRef(0);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const config = useReviewConfig(scope, platform);
+  // A disabled config query can still expose cached placeholder data, so the
+  // screen reads the config only while the query is enabled.
+  const configEnabled = !statusesLoading && isConnected(platform);
+  const config = useReviewConfig(scope, platform, { enabled: configEnabled });
+  const configData = configEnabled ? config.data : undefined;
   // The screen renders the create's failure inline (stall or settled error),
   // so the hook's toast stays off for it. The watchdog fires at the
   // control-plane deadline while the request is still pending, releases the
@@ -249,7 +253,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
         return false;
       }
       setUrlError(null);
-      if (!config.data) {
+      if (!configData) {
         return false;
       }
       const instructions = instructionsRef.current.trim() || undefined;
@@ -325,11 +329,13 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
       return true;
     }
   );
-  const reviewerModels = useReviewerModels(scope);
+  const reviewerModels = useReviewerModels(scope, {
+    enabled: !statusesLoading && firstConnected !== undefined,
+  });
   const [modelChoice, setModelChoice] = useState<ModelChoice | null>(null);
   const effectiveModel = modelChoice ?? {
-    modelSlug: config.data?.modelSlug ?? '',
-    thinkingEffort: config.data?.thinkingEffort ?? null,
+    modelSlug: configData?.modelSlug ?? '',
+    thinkingEffort: configData?.thinkingEffort ?? null,
   };
 
   const onSubmit = () => {
@@ -534,7 +540,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
           />
           <Button
             loading={start.isPending}
-            disabled={!config.data || !isConnected(platform)}
+            disabled={!configData || !isConnected(platform)}
             onPress={onSubmit}
           >
             <Text>

@@ -12,6 +12,7 @@ import { TabBarLabelContext } from '@/lib/tab-bar-clearance';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { MANUAL_REVIEW_START_DEADLINE_MS } from './deadline-watched-start';
 import { ManualReviewScreen } from './manual-review-screen';
+import { ManualReviewPlatformPicker } from './manual-review-platform-picker';
 
 // The explorer finding (manual-review, 2026-09-19) was the primary action
 // clipped mid-label at the scroll fold, under the tab bar, at 560 density. The
@@ -33,7 +34,11 @@ const permissionState = vi.hoisted(() => ({
   canEdit: true,
   canManage: true,
 }));
-const hookCalls = vi.hoisted(() => ({ screenRenders: 0 }));
+const hookCalls = vi.hoisted(() => ({
+  screenRenders: 0,
+  reviewerModelsCalls: [] as { scope: string; enabled?: boolean }[],
+  reviewConfigCalls: [] as { scope: string; platform: string; enabled?: boolean }[],
+}));
 const status = vi.hoisted(() => ({
   connected: true,
   gitlabConnected: false,
@@ -205,8 +210,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
-  useReviewerModels: () => {
+  useReviewerModels: (scope: string, options?: { enabled?: boolean }) => {
     hookCalls.screenRenders += 1;
+    hookCalls.reviewerModelsCalls.push({ scope, enabled: options?.enabled });
     return { models: [] };
   },
 }));
@@ -243,7 +249,10 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     isFetching: false,
     refetch: status.refetch,
   }),
-  useReviewConfig: () => ({ data: { modelSlug: 'model-x', thinkingEffort: null } }),
+  useReviewConfig: (scope: string, platform: string, options?: { enabled?: boolean }) => {
+    hookCalls.reviewConfigCalls.push({ scope, platform, enabled: options?.enabled });
+    return { data: { modelSlug: 'model-x', thinkingEffort: null } };
+  },
   useReviewerPermission: reviewerPermission,
 }));
 vi.mock('@/lib/hooks/use-code-reviews', () => ({
@@ -392,6 +401,8 @@ beforeEach(() => {
   operationKey.rotateKey.mockClear();
   scrollToSpy.mockClear();
   hookCalls.screenRenders = 0;
+  hookCalls.reviewerModelsCalls = [];
+  hookCalls.reviewConfigCalls = [];
 });
 
 describe.each(['android', 'ios'] as const)(
@@ -558,6 +569,120 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
     });
     expect(status.push).toHaveBeenCalledWith('/(app)/code-reviewer/personal/github');
     expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
+    unmount();
+  });
+});
+
+describe('ManualReviewScreen query gating', () => {
+  it('keeps review config and model queries disabled while provider statuses load', async () => {
+    status.loading = true;
+    status.connected = false;
+    const { unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.length).toBeGreaterThan(0);
+    expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
+    expect(hookCalls.reviewerModelsCalls.length).toBeGreaterThan(0);
+    expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+
+    unmount();
+  });
+
+  it('keeps both queries disabled when no provider is connected', async () => {
+    status.connected = false;
+    status.gitlabConnected = false;
+    const { unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
+    expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+
+    unmount();
+  });
+
+  it('keeps both queries disabled when provider status checks fail', async () => {
+    status.connected = false;
+    status.gitlabConnected = false;
+    status.errorCode = 'INTERNAL_SERVER_ERROR';
+    const { unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.every(call => call.enabled === false)).toBe(true);
+    expect(hookCalls.reviewerModelsCalls.every(call => call.enabled === false)).toBe(true);
+
+    unmount();
+  });
+
+  it('enables only the connected GitLab config for a GitLab-only scope', async () => {
+    status.connected = false;
+    status.gitlabConnected = true;
+    const { unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'gitlab', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+
+    unmount();
+  });
+
+  it('enables both queries when GitHub is connected', async () => {
+    const { unmount } = await renderScreen();
+
+    expect(hookCalls.reviewConfigCalls.filter(call => call.enabled === true)).toEqual([
+      { scope: 'personal', platform: 'github', enabled: true },
+    ]);
+    expect(hookCalls.reviewerModelsCalls.some(call => call.enabled === true)).toBe(true);
+
+    unmount();
+  });
+
+  it('settles a GitLab-only scope onto GitLab without enabling GitHub', async () => {
+    status.loading = true;
+    status.connected = false;
+    status.gitlabConnected = true;
+    const element = () =>
+      createElement(
+        TabBarLabelContext,
+        { value: null },
+        createElement(ManualReviewScreen, { scope: 'personal' })
+      );
+    const { renderer, unmount } = await renderWithProviders(element());
+    expect(hookCalls.reviewConfigCalls.some(call => call.enabled === true)).toBe(false);
+
+    act(() => {
+      status.loading = false;
+      renderer.update(element());
+    });
+
+    expect(
+      hookCalls.reviewConfigCalls.some(call => call.platform === 'github' && call.enabled === true)
+    ).toBe(false);
+    expect(hookCalls.reviewConfigCalls.at(-1)).toMatchObject({
+      platform: 'gitlab',
+      enabled: true,
+    });
+
+    unmount();
+  });
+
+  it('ignores cached config data when the selected platform is disconnected', async () => {
+    status.connected = true;
+    status.gitlabConnected = false;
+    const { renderer, unmount } = await renderScreen();
+
+    const pickerProps = renderer.root.findByType(ManualReviewPlatformPicker).props as {
+      onSelect: (option: 'gitlab') => void;
+    };
+    act(() => {
+      pickerProps.onSelect('gitlab');
+    });
+
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(1);
+    const modelSelector = only(findAllOfType(renderer.root, 'ModelSelector'), 'model selector');
+    expect(propOf(modelSelector, 'value')).toBe('');
+    expect(hookCalls.reviewConfigCalls.at(-1)).toMatchObject({
+      platform: 'gitlab',
+      enabled: false,
+    });
+
     unmount();
   });
 });

@@ -15,7 +15,8 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import {
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
-  restoreHomeWidgetData,
+  applyHomeWidgetDataRestore,
+  readHomeWidgetDataForRestore,
 } from './home-widget-data';
 import { readSignedInScope, type SignedInScope } from './scope';
 
@@ -271,7 +272,13 @@ export async function restorePersistedGlanceable(): Promise<void> {
   // "not read yet" until this read lands too.
   restoresInFlight += 1;
   try {
-    const snapshot = await readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
+    // Snapshot, signed-in scope, and Home-widget records are independent
+    // SecureStore items: start all three reads before awaiting any of them so a
+    // cold restore is one keychain round trip instead of serial awaits.
+    const snapshotRead = readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
+    const signedInScopeRead = readSignedInScope(getSecureStore());
+    const homeWidgetRestore = readHomeWidgetDataForRestore();
+    const snapshot = await snapshotRead;
     // A mirror the keychain would not hand over — a locked device, or a read
     // that failed — may still name an owner, so the uncertainty is recorded
     // instead of the null snapshot reading as an empty mirror.
@@ -284,7 +291,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       return;
     }
     const stored = snapshot.value === null ? null : parseStoredSnapshot(snapshot.value);
-    const authenticatedScope = await readSignedInScope(getSecureStore());
+    const authenticatedScope = await signedInScopeRead;
     // A live write that landed during the identity read owns the state, the
     // same as one that landed during the record read: skip the fill rather than
     // clobber it with what was read before it.
@@ -315,7 +322,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       }
       restoredScope = 'none';
       if (localScopeKey === null || localScopeKey === authenticatedScopeKey) {
-        await restoreHomeWidgetData(authenticatedScopeKey);
+        await applyHomeWidgetDataRestore(authenticatedScopeKey, homeWidgetRestore);
       }
     } else {
       lastSnapshot ??= stored;
@@ -330,7 +337,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       if (restoredScope === 'match' && !terminalRecord) {
         localScopeKey ??= stored.scopeKey;
         if (localScopeKey === stored.scopeKey) {
-          await restoreHomeWidgetData(authenticatedScopeKey);
+          await applyHomeWidgetDataRestore(authenticatedScopeKey, homeWidgetRestore);
         }
       }
     }

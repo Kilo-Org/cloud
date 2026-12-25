@@ -172,22 +172,45 @@ function parseStoredHomeWidgetData(raw: string): HomeWidgetData | null {
   }
 }
 
-/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
-export async function restoreHomeWidgetData(scopeKey: string | null): Promise<void> {
-  if (
+function canRestoreHomeWidgetData(scopeKey: string | null): boolean {
+  return !(
     writtenInProcess ||
     scopeKey === null ||
     scopeKey.startsWith('terminal:') ||
     lastData !== null
-  ) {
+  );
+}
+
+export type HomeWidgetDataRestore = {
+  readonly startedAtEpoch: number;
+  readonly read: ReturnType<typeof readGatedValueForUpdate>;
+};
+
+/**
+ * Start the persisted Home-widget read, capturing the live-write epoch first.
+ * Callers that run other reads at the same time pass the result to
+ * `applyHomeWidgetDataRestore` once the scope and snapshot fences are known.
+ */
+export function readHomeWidgetDataForRestore(): HomeWidgetDataRestore {
+  return {
+    startedAtEpoch: epoch,
+    // A device that has not been unlocked since boot, and a read that failed,
+    // both read as unreadable rather than as no record: the Home surface draws
+    // from memory until a confirmed fetch mirrors a new one.
+    read: readGatedValueForUpdate(store, HOME_WIDGET_DATA_KEY),
+  };
+}
+
+/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
+export async function applyHomeWidgetDataRestore(
+  scopeKey: string | null,
+  restore: HomeWidgetDataRestore
+): Promise<void> {
+  if (!canRestoreHomeWidgetData(scopeKey)) {
     return;
   }
-  const startedAtEpoch = epoch;
-  // A device that has not been unlocked since boot, and a read that failed, both
-  // read as unreadable rather than as no record: the Home surface draws from
-  // memory until a confirmed fetch mirrors a new one.
-  const read = await readGatedValueForUpdate(store, HOME_WIDGET_DATA_KEY);
-  if (read.status === 'unreadable' || read.value === null || epoch !== startedAtEpoch) {
+  const read = await restore.read;
+  if (read.status === 'unreadable' || read.value === null || epoch !== restore.startedAtEpoch) {
     return;
   }
   const stored = parseStoredHomeWidgetData(read.value);
@@ -203,6 +226,14 @@ export async function restoreHomeWidgetData(scopeKey: string | null): Promise<vo
   lastData = stored;
   details = stored.details;
   changed();
+}
+
+/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
+export async function restoreHomeWidgetData(scopeKey: string | null): Promise<void> {
+  if (!canRestoreHomeWidgetData(scopeKey)) {
+    return;
+  }
+  await applyHomeWidgetDataRestore(scopeKey, readHomeWidgetDataForRestore());
 }
 
 export function hasSameHomeWidgetDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {

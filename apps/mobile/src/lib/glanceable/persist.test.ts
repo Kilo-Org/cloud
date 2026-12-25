@@ -123,6 +123,41 @@ afterEach(async () => {
 });
 
 describe('restorePersistedGlanceable', () => {
+  it('starts the snapshot, signed-in scope, and Home-widget reads concurrently', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: stored, details }));
+
+    const tracked = new Set([
+      SNAPSHOT_KEY,
+      ACTIVE_USER_ID_KEY,
+      ORGANIZATION_STORAGE_KEY,
+      HOME_WIDGET_DATA_KEY,
+    ]);
+    const started = new Set<string>();
+    let releaseReads: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseReads = resolve;
+    });
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (tracked.has(key)) {
+        started.add(key);
+        await gate;
+      }
+      return store.get(key) ?? null;
+    });
+
+    const restore = restorePersistedGlanceable();
+    // Every independent read is issued before any of them can resolve.
+    const startedBeforeRelease = [...started].sort();
+    releaseReads();
+    await restore;
+
+    expect(startedBeforeRelease).toEqual([...tracked].sort());
+    expect(getLastHomeWidgetData()).toMatchObject({ snapshot: { scopeKey: stored.scopeKey } });
+  });
+
   it('does not clobber a snapshot written after the restore read started', async () => {
     const stale = snapshotFor([]);
     const staleRaw = JSON.stringify(stale);

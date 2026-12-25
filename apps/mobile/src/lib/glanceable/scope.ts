@@ -99,14 +99,16 @@ export type SignedInScope =
  * otherwise derive a personal scope for an organization account.
  */
 export async function readSignedInScope(keychain: ScopeKeychain): Promise<SignedInScope> {
-  const userId = await readGatedValueForUpdate(() => keychain, ACTIVE_USER_ID_KEY);
+  const [userId, organizationId] = await Promise.all([
+    readGatedValueForUpdate(() => keychain, ACTIVE_USER_ID_KEY),
+    readGatedValueForUpdate(() => keychain, ORGANIZATION_STORAGE_KEY),
+  ]);
   if (userId.status === 'unreadable') {
     return { status: 'unavailable' };
   }
   if (userId.value === null) {
     return { status: 'absent' };
   }
-  const organizationId = await readGatedValueForUpdate(() => keychain, ORGANIZATION_STORAGE_KEY);
   if (organizationId.status === 'unreadable') {
     return { status: 'unavailable' };
   }

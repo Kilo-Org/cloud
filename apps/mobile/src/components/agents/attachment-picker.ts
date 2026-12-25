@@ -13,8 +13,7 @@ import { IMAGE_PICKER_OPTIONS, launchImagePicker } from '@/lib/agent-attachments
 import {
   type AttachmentSurface,
   clearPickerRestoreRecord,
-  writePickerLaunchContext,
-  writePickerRestoreRecord,
+  writePickerLaunchRecords,
 } from '@/lib/agent-attachments/picker-launch-context';
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import { waitForActionSheetDismissal } from '@/lib/action-sheet-dismissal';
@@ -279,8 +278,7 @@ function showAttachmentSourceSheet(
           launchedAt: Date.now(),
         };
         try {
-          await writePickerLaunchContext(launchContext);
-          await writePickerRestoreRecord(launchContext);
+          await writePickerLaunchRecords(launchContext);
         } catch (error) {
           // A store write failure must not block the picker launch; the
           // recovery hook simply finds no context and nothing is attached.

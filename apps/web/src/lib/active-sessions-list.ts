@@ -36,9 +36,14 @@ import {
   sessionIngestWebRequest,
 } from '@/lib/session-ingest-web-request';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { cli_sessions_v2, cloud_agent_session_runs } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  cloud_agent_session_runs,
+  cloudAgentLiveRecencyAt,
+} from '@kilocode/db/schema';
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { associatedPrSchema, formatAssociatedPr } from '@/lib/session-associated-pr';
 import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
@@ -139,12 +144,15 @@ const CLOUD_AGENT_LIVE_CUTOFF = sql`now() - interval '15 minutes'`;
  * render. It is a backstop against an unbounded query, NOT a bound that
  * guarantees every live row survives — see the accepted tradeoff below.
  *
- * A ceiling is needed because not every branch of `livePredicate` is
- * time-bounded: the warm-idle and recorded-activity branches are bounded by
- * `CLOUD_AGENT_LIVE_CUTOFF`, but the open-run branch
- * (`cloud_agent_session_runs.terminal_at IS NULL`) by nothing — an orphaned run
- * keeps its session a candidate until the 90-day session cascade, so the
- * candidate set can exceed this ceiling.
+ * `livePredicate` is not time-bounded as a whole: the warm-idle and
+ * recorded-activity branches are bounded by `CLOUD_AGENT_LIVE_CUTOFF`, but the
+ * open-run branch (`cloud_agent_session_runs.terminal_at IS NULL`) by nothing —
+ * an orphaned run keeps its session a candidate until the 90-day session
+ * cascade, so the candidate set can exceed this ceiling. The query's bounded
+ * `IN` filter keeps the scan to exactly those two live branches: the open-run
+ * branch is bounded by the open-run set, and the recency branch is served by
+ * `IDX_cli_sessions_v2_user_cloud_agent_live_recency`, so stale cloud-session
+ * history is never walked.
  *
  * Accepted tradeoff: past the ceiling the dropped tail is the oldest
  * *candidates*, which the newest-first order makes the orphaned-run
@@ -593,6 +601,132 @@ type CandidateReads = {
 };
 
 /**
+ * Cloud-agent candidate rows for one user and organization scope.
+ *
+ * The bounded `IN` filter narrows the scan to rows `livePredicate` admits, so a
+ * user's stale cloud-session history stays out of the query: branch A matches
+ * the open-run proof through `cloud_agent_session_id`, and branch B walks
+ * `IDX_cli_sessions_v2_user_cloud_agent_live_recency` for the recency proof.
+ */
+export function cloudCandidateQuery({
+  userId,
+  organizationId,
+}: {
+  userId: string;
+  organizationId: string | null | undefined;
+}) {
+  const orgPredicate =
+    organizationId === null
+      ? isNull(cli_sessions_v2.organization_id)
+      : typeof organizationId === 'string'
+        ? eq(cli_sessions_v2.organization_id, organizationId)
+        : undefined;
+
+  // Three proofs of life, because no single one covers a cloud session's
+  // whole working life:
+  // 1. An open run. `cloud_agent_session_runs` is written per message turn,
+  //    so this is the strongest proof, and it is unbounded in time.
+  // 2. A warm `idle` status. The status syncs asynchronously and reads
+  //    `idle` while the agent works, so it is only a proof once the session
+  //    has settled and within the recency window.
+  // 3. Recorded session activity. A session between turns — or one whose
+  //    current turn never got a run row — keeps a non-idle status (`busy`,
+  //    `question`, `permission`) with no open run, so proofs 1 and 2 both
+  //    fail while the agent is demonstrably working: `last_activity_at` is
+  //    seconds old. Without this branch Active now drops such a session
+  //    until it flips to idle and reappears in the warm-idle window, i.e.
+  //    it shows up only "temporarily when finished".
+  const livePredicate = or(
+    sql`EXISTS (
+      SELECT 1 FROM ${cloud_agent_session_runs}
+      WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
+        AND ${cloud_agent_session_runs.terminal_at} IS NULL
+    )`,
+    and(
+      eq(cli_sessions_v2.status, 'idle'),
+      gt(cli_sessions_v2.status_updated_at, CLOUD_AGENT_LIVE_CUTOFF)
+    ),
+    gt(cli_sessions_v2.last_activity_at, CLOUD_AGENT_LIVE_CUTOFF)
+  );
+
+  const live_s = alias(cli_sessions_v2, 'live_s');
+  const liveRoot = sql`${live_s.kilo_user_id} = ${userId} AND ${live_s.parent_session_id} IS NULL AND ${live_s.cloud_agent_session_id} IS NOT NULL`;
+  const boundedLivePredicate = sql`${cli_sessions_v2.session_id} IN (
+    SELECT ${live_s.session_id}
+    FROM ${cli_sessions_v2} AS ${live_s}
+    WHERE ${liveRoot}
+      AND ${live_s.cloud_agent_session_id} = ANY(ARRAY(
+        SELECT ${cloud_agent_session_runs.cloud_agent_session_id}
+        FROM ${cloud_agent_session_runs}
+        WHERE ${cloud_agent_session_runs.terminal_at} IS NULL
+      ))
+    UNION
+    SELECT ${live_s.session_id}
+    FROM ${cli_sessions_v2} AS ${live_s}
+    WHERE ${liveRoot}
+      AND ${cloudAgentLiveRecencyAt(live_s)} > ${CLOUD_AGENT_LIVE_CUTOFF}
+  )`;
+
+  return db
+    .select({
+      session_id: cli_sessions_v2.session_id,
+      cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+      created_on_platform: cli_sessions_v2.created_on_platform,
+      created_at: cli_sessions_v2.created_at,
+      updated_at: cli_sessions_v2.updated_at,
+      status: cli_sessions_v2.status,
+      title: cli_sessions_v2.title,
+      organization_id: cli_sessions_v2.organization_id,
+      git_url: cli_sessions_v2.git_url,
+      git_branch: cli_sessions_v2.git_branch,
+      last_activity_at: cli_sessions_v2.last_activity_at,
+      status_updated_at: cli_sessions_v2.status_updated_at,
+      total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
+      cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+      // The open-run proof alone, carried into the mapping: it is what
+      // upgrades a non-attention stored status to `busy`
+      // (`resolveCloudCandidateStatus`). The recency branches of
+      // `livePredicate` admit rows whose stored status already reads busy.
+      run_open: sql<boolean>`EXISTS (
+        SELECT 1 FROM ${cloud_agent_session_runs}
+        WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
+          AND ${cloud_agent_session_runs.terminal_at} IS NULL
+      )`,
+      session_pr_platform: cli_sessions_v2.platform,
+      session_pr_url: cli_sessions_v2.pr_url,
+      session_pr_number: cli_sessions_v2.pr_number,
+      session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
+      pr_url: sessionAssociatedPr.pr_url,
+      pr_number: sessionAssociatedPr.pr_number,
+      pr_state: sessionAssociatedPr.pr_state,
+      pr_title: sessionAssociatedPr.pr_title,
+      pr_head_sha: sessionAssociatedPr.pr_head_sha,
+      pr_observations: sessionAssociatedPr.pr_observations,
+      pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
+      pr_review_decision: sessionAssociatedPr.pr_review_decision,
+      review_decision_pending: sessionAssociatedPr.review_decision_pending,
+      pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
+    })
+    .from(cli_sessions_v2)
+    .leftJoinLateral(sessionAssociatedPr, sql`true`)
+    .where(
+      and(
+        eq(cli_sessions_v2.kilo_user_id, userId),
+        isNull(cli_sessions_v2.parent_session_id),
+        isNotNull(cli_sessions_v2.cloud_agent_session_id),
+        orgPredicate,
+        organizationId === undefined
+          ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, userId)
+          : undefined,
+        livePredicate,
+        boundedLivePredicate
+      )
+    )
+    .orderBy(desc(cli_sessions_v2.created_at))
+    .limit(CLOUD_AGENT_CANDIDATE_LIMIT);
+}
+
+/**
  * Start the two candidate reads that do not depend on the heartbeat rows.
  * Both settle into {@link PhaseOutcome} values through {@link startPhase}, so
  * a failure or a speculative read abandoned by an ingest failure never becomes
@@ -642,98 +776,8 @@ function startCandidateReads({
       'cloud_candidates'
     );
   }
-  const orgPredicate =
-    organizationId === null
-      ? isNull(cli_sessions_v2.organization_id)
-      : typeof organizationId === 'string'
-        ? eq(cli_sessions_v2.organization_id, organizationId)
-        : undefined;
-
-  // Three proofs of life, because no single one covers a cloud session's
-  // whole working life:
-  // 1. An open run. `cloud_agent_session_runs` is written per message turn,
-  //    so this is the strongest proof, and it is unbounded in time.
-  // 2. A warm `idle` status. The status syncs asynchronously and reads
-  //    `idle` while the agent works, so it is only a proof once the session
-  //    has settled and within the recency window.
-  // 3. Recorded session activity. A session between turns — or one whose
-  //    current turn never got a run row — keeps a non-idle status (`busy`,
-  //    `question`, `permission`) with no open run, so proofs 1 and 2 both
-  //    fail while the agent is demonstrably working: `last_activity_at` is
-  //    seconds old. Without this branch Active now drops such a session
-  //    until it flips to idle and reappears in the warm-idle window, i.e.
-  //    it shows up only "temporarily when finished".
-  const livePredicate = or(
-    sql`EXISTS (
-      SELECT 1 FROM ${cloud_agent_session_runs}
-      WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-        AND ${cloud_agent_session_runs.terminal_at} IS NULL
-    )`,
-    and(
-      eq(cli_sessions_v2.status, 'idle'),
-      gt(cli_sessions_v2.status_updated_at, CLOUD_AGENT_LIVE_CUTOFF)
-    ),
-    gt(cli_sessions_v2.last_activity_at, CLOUD_AGENT_LIVE_CUTOFF)
-  );
-
   const cloudRead = startPhase(
-    () =>
-      db
-        .select({
-          session_id: cli_sessions_v2.session_id,
-          cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
-          created_on_platform: cli_sessions_v2.created_on_platform,
-          created_at: cli_sessions_v2.created_at,
-          updated_at: cli_sessions_v2.updated_at,
-          status: cli_sessions_v2.status,
-          title: cli_sessions_v2.title,
-          organization_id: cli_sessions_v2.organization_id,
-          git_url: cli_sessions_v2.git_url,
-          git_branch: cli_sessions_v2.git_branch,
-          last_activity_at: cli_sessions_v2.last_activity_at,
-          status_updated_at: cli_sessions_v2.status_updated_at,
-          total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
-          cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
-          // The open-run proof alone, carried into the mapping: it is what
-          // upgrades a non-attention stored status to `busy`
-          // (`resolveCloudCandidateStatus`). The recency branches of
-          // `livePredicate` admit rows whose stored status already reads busy.
-          run_open: sql<boolean>`EXISTS (
-          SELECT 1 FROM ${cloud_agent_session_runs}
-          WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-            AND ${cloud_agent_session_runs.terminal_at} IS NULL
-        )`,
-          session_pr_platform: cli_sessions_v2.platform,
-          session_pr_url: cli_sessions_v2.pr_url,
-          session_pr_number: cli_sessions_v2.pr_number,
-          session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
-          pr_url: sessionAssociatedPr.pr_url,
-          pr_number: sessionAssociatedPr.pr_number,
-          pr_state: sessionAssociatedPr.pr_state,
-          pr_title: sessionAssociatedPr.pr_title,
-          pr_head_sha: sessionAssociatedPr.pr_head_sha,
-          pr_observations: sessionAssociatedPr.pr_observations,
-          pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-          pr_review_decision: sessionAssociatedPr.pr_review_decision,
-          review_decision_pending: sessionAssociatedPr.review_decision_pending,
-          pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
-        })
-        .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPr, sql`true`)
-        .where(
-          and(
-            eq(cli_sessions_v2.kilo_user_id, userId),
-            isNull(cli_sessions_v2.parent_session_id),
-            isNotNull(cli_sessions_v2.cloud_agent_session_id),
-            orgPredicate,
-            organizationId === undefined
-              ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, userId)
-              : undefined,
-            livePredicate
-          )
-        )
-        .orderBy(desc(cli_sessions_v2.created_at))
-        .limit(CLOUD_AGENT_CANDIDATE_LIMIT),
+    () => cloudCandidateQuery({ userId, organizationId }),
     deadlineAt,
     'live cloud-agent candidates',
     'cloud_candidates'

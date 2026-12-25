@@ -8,10 +8,17 @@ import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 
 type Props = {
   children: ReactNode;
+  /**
+   * Resets the error state when this value changes. Recycled list cells can
+   * reuse the boundary instance for a different item, so a recovered cell must
+   * clear a previous item's failure instead of staying on the fallback tile.
+   */
+  resetKey?: unknown;
 };
 
 type State = {
   hasError: boolean;
+  resetKey: unknown;
 };
 
 /**
@@ -30,10 +37,20 @@ function truncateComponentStack(componentStack: string): string {
 export class MessageErrorBoundary extends Component<Props, State> {
   constructor(props: Props) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, resetKey: props.resetKey };
   }
 
-  static getDerivedStateFromError(): State {
+  static getDerivedStateFromProps(
+    nextProps: Readonly<{ resetKey?: unknown }>,
+    state: State
+  ): Partial<State> | null {
+    if (nextProps.resetKey === state.resetKey) {
+      return null;
+    }
+    return { hasError: false, resetKey: nextProps.resetKey };
+  }
+
+  static getDerivedStateFromError(): Partial<State> {
     return { hasError: true };
   }
 

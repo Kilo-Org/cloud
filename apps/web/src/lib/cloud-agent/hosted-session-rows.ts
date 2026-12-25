@@ -9,7 +9,6 @@ import { isNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
-  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isDefaultSessionTitle,
   sessionIdSchema,
   type LatestRunFailureKind,
@@ -334,6 +333,7 @@ export async function readHostedSessionRow(
   // created before generated titles were mirrored to Session Sync keep their legacy title here.
   const [legacy] = await database
     .select({
+      version: cli_sessions_v2.version,
       totalCostMicrodollars: cli_sessions_v2.total_cost_microdollars,
       title: cli_sessions_v2.title,
     })
@@ -360,7 +360,10 @@ export async function readHostedSessionRow(
     row: {
       session_id: summary.sessionID,
       kilo_user_id: userId,
-      version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+      // A hosted summary has no runtime version of its own. Report the persisted
+      // row's version, or `0` (unknown) when the legacy row is gone, so a v1
+      // hosted session is not reported as v2.
+      version: legacy?.version ?? 0,
       title: resolvedTitle,
       public_id: shared?.publicId ?? null,
       parent_session_id: null,

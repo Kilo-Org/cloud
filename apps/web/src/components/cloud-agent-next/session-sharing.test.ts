@@ -19,10 +19,8 @@ describe('session sharing availability', () => {
     }
   });
 
-  it('keeps v1 sharing available, including legacy sessions with an unknown version', () => {
-    for (const sessionVersion of [1, 0]) {
-      expect(getSessionSharingDisabledReason({ ...cloudSession, sessionVersion })).toBeUndefined();
-    }
+  it('keeps v1 sharing available', () => {
+    expect(getSessionSharingDisabledReason({ ...cloudSession, sessionVersion: 1 })).toBeUndefined();
   });
 
   it('waits for the session version before allowing sharing', () => {
@@ -40,6 +38,38 @@ describe('session sharing availability', () => {
         getSessionSharingDisabledReason({ ...cloudSession, sessionVersion, isError: true })
       ).toContain('could not be checked');
     }
+  });
+
+  it('checks the conversation source when the persisted version is unknown', () => {
+    expect(
+      getSessionSharingDisabledReason({
+        ...cloudSession,
+        sessionVersion: 0,
+        history: { source: { version: 'v2' } },
+      })
+    ).toBe('Sharing is not available for Kilo v2 sessions.');
+    expect(
+      getSessionSharingDisabledReason({
+        ...cloudSession,
+        sessionVersion: 0,
+        history: { source: { version: 'v1' } },
+      })
+    ).toBeUndefined();
+    for (const history of [{}, null]) {
+      expect(
+        getSessionSharingDisabledReason({ ...cloudSession, sessionVersion: 0, history })
+      ).toBeUndefined();
+    }
+    expect(getSessionSharingDisabledReason({ ...cloudSession, sessionVersion: 0 })).toBe(
+      'Checking session sharing availability…'
+    );
+    expect(
+      getSessionSharingDisabledReason({
+        ...cloudSession,
+        sessionVersion: 0,
+        historyIsError: true,
+      })
+    ).toContain('could not be checked');
   });
 
   it('preserves sharing for CLI and retired Cloud Agent sessions', () => {

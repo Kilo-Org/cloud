@@ -4,29 +4,35 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { skipToken } from '@tanstack/react-query';
 import { useSessionSharing } from './useSessionSharing';
 
-type SharingQueryState = { data?: { version?: number }; isError: boolean };
+type MetadataQueryState = { data?: { version?: number }; isError: boolean };
+type HistoryQueryState = {
+  data?: { source?: { version?: 'v1' | 'v2' } } | null;
+  isError: boolean;
+};
 type QueryProbe = {
-  state: SharingQueryState;
-  inputs: unknown[];
+  metadataState: MetadataQueryState;
+  historyState: HistoryQueryState;
   keys: string[];
 };
 type TrpcProbe = {
   getQueryOptions: jest.Mock;
   getSessionMessagesPage: jest.Mock;
+  getOrganizationSessionMessagesPage: jest.Mock;
 };
 
 jest.mock('@tanstack/react-query', () => {
   const probe: QueryProbe = {
-    state: { isError: false },
-    inputs: [],
+    metadataState: { isError: false },
+    historyState: { isError: false },
     keys: [],
   };
   return {
     __probe: probe,
     skipToken: Symbol('skipToken'),
     useQuery: (options: { queryKey: string[] }) => {
-      probe.keys.push(options.queryKey.join(':'));
-      return probe.state;
+      const key = options.queryKey.join(':');
+      probe.keys.push(key);
+      return options.queryKey[0] === 'cliSessionsV2' ? probe.metadataState : probe.historyState;
     },
   };
 });
@@ -40,10 +46,15 @@ jest.mock('@/lib/trpc/utils', () => {
           : ['cliSessionsV2', 'get', JSON.stringify(input)];
       return { queryKey };
     }),
-    getSessionMessagesPage: jest.fn(() => {
-      throw new Error('shared session history must not be fetched for the sharing gate');
-    }),
+    getSessionMessagesPage: jest.fn(),
+    getOrganizationSessionMessagesPage: jest.fn(),
   };
+  probe.getSessionMessagesPage.mockImplementation((input: unknown) => ({
+    queryKey: ['cloudAgentNext', 'getSessionMessagesPage', JSON.stringify(input)],
+  }));
+  probe.getOrganizationSessionMessagesPage.mockImplementation((input: unknown) => ({
+    queryKey: ['organizations', 'getSessionMessagesPage', JSON.stringify(input)],
+  }));
   return {
     __probe: probe,
     useTRPC: () => ({
@@ -55,7 +66,7 @@ jest.mock('@/lib/trpc/utils', () => {
       },
       organizations: {
         cloudAgentNext: {
-          getSessionMessagesPage: { queryOptions: probe.getSessionMessagesPage },
+          getSessionMessagesPage: { queryOptions: probe.getOrganizationSessionMessagesPage },
         },
       },
     }),
@@ -83,33 +94,72 @@ const workspaceProps = {
 
 describe('useSessionSharing', () => {
   beforeEach(() => {
-    queryProbe.state = { isError: false };
-    queryProbe.inputs = [];
+    queryProbe.metadataState = { isError: false };
+    queryProbe.historyState = { isError: false };
     queryProbe.keys = [];
     trpcProbe.getQueryOptions.mockClear();
     trpcProbe.getSessionMessagesPage.mockClear();
+    trpcProbe.getOrganizationSessionMessagesPage.mockClear();
   });
 
   it('reads session metadata with cliSessionsV2.get instead of session history', () => {
-    queryProbe.state = { data: { version: 2 }, isError: false };
+    queryProbe.metadataState = { data: { version: 2 }, isError: false };
 
     expect(renderSharing({ ...workspaceProps, organizationId: 'org_synthetic' })).toBe(
       'Sharing is not available for Kilo v2 sessions.'
     );
     expect(trpcProbe.getQueryOptions).toHaveBeenCalledWith({ session_id: 'ses_synthetic' });
-    expect(queryProbe.keys).toEqual(['cliSessionsV2:get:{"session_id":"ses_synthetic"}']);
+    expect(queryProbe.keys).toEqual([
+      'cliSessionsV2:get:{"session_id":"ses_synthetic"}',
+      'session-sharing-history-skip',
+    ]);
+    expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
+    expect(trpcProbe.getOrganizationSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('keeps sharing enabled for v1 workspace sessions without fetching history', () => {
+    queryProbe.metadataState = { data: { version: 1 }, isError: false };
+    expect(renderSharing(workspaceProps)).toBeUndefined();
     expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
   });
 
-  it('keeps sharing enabled for v1 and legacy workspace sessions', () => {
-    for (const version of [1, 0]) {
-      queryProbe.state = { data: { version }, isError: false };
-      expect(renderSharing(workspaceProps)).toBeUndefined();
-    }
+  it('checks the conversation source when the persisted version is unknown', () => {
+    queryProbe.metadataState = { data: { version: 0 }, isError: false };
+    const expectedInput = {
+      sessionId: 'workspace_synthetic',
+      kiloSessionId: 'ses_synthetic',
+      limit: 1,
+    };
+
+    queryProbe.historyState = { data: { source: { version: 'v2' } }, isError: false };
+    expect(renderSharing(workspaceProps)).toBe('Sharing is not available for Kilo v2 sessions.');
+    expect(trpcProbe.getSessionMessagesPage).toHaveBeenCalledWith(expectedInput);
+
+    queryProbe.historyState = { data: { source: { version: 'v1' } }, isError: false };
+    expect(renderSharing(workspaceProps)).toBeUndefined();
+
+    queryProbe.historyState = { data: null, isError: false };
+    expect(renderSharing(workspaceProps)).toBeUndefined();
+
+    queryProbe.historyState = { isError: false };
+    expect(renderSharing(workspaceProps)).toBe('Checking session sharing availability…');
+
+    queryProbe.historyState = { isError: true };
+    expect(renderSharing(workspaceProps)).toContain('could not be checked');
+
+    queryProbe.historyState = { data: { source: { version: 'v2' } }, isError: false };
+    expect(renderSharing({ ...workspaceProps, organizationId: 'org_synthetic' })).toBe(
+      'Sharing is not available for Kilo v2 sessions.'
+    );
+    expect(trpcProbe.getOrganizationSessionMessagesPage).toHaveBeenCalledWith({
+      ...expectedInput,
+      organizationId: 'org_synthetic',
+    });
   });
 
   it('reports loading until the session version arrives', () => {
     expect(renderSharing(workspaceProps)).toBe('Checking session sharing availability…');
+    expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
   });
 
   it('reports a check failure unless the session is already known to be v2', () => {
@@ -118,15 +168,15 @@ describe('useSessionSharing', () => {
       { data: { version: 0 }, isError: true },
       { data: { version: 1 }, isError: true },
     ]) {
-      queryProbe.state = state;
+      queryProbe.metadataState = state;
       expect(renderSharing(workspaceProps)).toContain('could not be checked');
     }
 
-    queryProbe.state = { data: { version: 2 }, isError: true };
+    queryProbe.metadataState = { data: { version: 2 }, isError: true };
     expect(renderSharing(workspaceProps)).toBe('Sharing is not available for Kilo v2 sessions.');
   });
 
-  it('skips the query for disabled, missing, or non-workspace sessions', () => {
+  it('skips the queries for disabled, missing, or non-workspace sessions', () => {
     expect(renderSharing({ ...workspaceProps, enabled: false })).toBe(
       'Checking session sharing availability…'
     );
@@ -146,9 +196,14 @@ describe('useSessionSharing', () => {
     ]);
     expect(queryProbe.keys).toEqual([
       'cliSessionsV2:get:skip',
+      'session-sharing-history-skip',
       'cliSessionsV2:get:skip',
+      'session-sharing-history-skip',
       'cliSessionsV2:get:skip',
+      'session-sharing-history-skip',
       'cliSessionsV2:get:skip',
+      'session-sharing-history-skip',
     ]);
+    expect(trpcProbe.getSessionMessagesPage).not.toHaveBeenCalled();
   });
 });

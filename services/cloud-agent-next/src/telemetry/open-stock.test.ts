@@ -273,6 +273,7 @@ describe('runCloudAgentOpenStockCollection emission', () => {
       collector: AGENT_OPEN_METRIC,
       observedAt,
       status: 'failed',
+      errorName: 'Error',
     });
   });
 
@@ -290,5 +291,67 @@ describe('runCloudAgentOpenStockCollection emission', () => {
     const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(record.metric).toBe(COLLECTION_METRIC);
     expect(record.collector).toBe(AGENT_OPEN_METRIC);
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'Error',
+    });
+  });
+
+  it('attributes bounded error class and DatabaseError cause-chain SQLSTATE without raw details', async () => {
+    class DatabaseError extends Error {
+      code = '23505';
+      detail = 'sensitive detail';
+    }
+    class QueryError extends Error {}
+    const queryError = new QueryError('stock query failed for user@example.com');
+    Object.defineProperty(queryError, 'cause', { value: new DatabaseError('duplicate key') });
+    getPgDbMock.mockReturnValue(makeDb(queryError).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.info).not.toHaveBeenCalled();
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'QueryError',
+      sqlState: '23505',
+    });
+    expect(record).not.toHaveProperty('message');
+    expect(record).not.toHaveProperty('detail');
+    expect(record).not.toHaveProperty('cause');
+  });
+
+  it('omits sqlState for non-database errors with raw error codes', async () => {
+    const rawError = Object.assign(new Error('network down'), {
+      code: 'EAI_AGAIN',
+      secret: 'token-value',
+    });
+    getPgDbMock.mockReturnValue(makeDb(rawError).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'Error',
+    });
+    expect(record).not.toHaveProperty('sqlState');
+    expect(record).not.toHaveProperty('code');
+    expect(record).not.toHaveProperty('secret');
   });
 });

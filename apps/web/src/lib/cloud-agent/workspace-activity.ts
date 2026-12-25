@@ -95,25 +95,36 @@ export type WorkspaceSessionActivity = {
   updatedAt: string;
 };
 
+export type StoredSessionStatusFields = {
+  sessionStatus?: string | null;
+  sessionStatusUpdatedAt?: string | null;
+  latestRunFailureKind?: LatestRunFailureKind | null;
+  latestRunTerminalAt?: string | null;
+};
+
+export function resolveStoredSessionStatus(session: StoredSessionStatusFields): string | null {
+  const status = session.sessionStatus ?? null;
+  const failureAt = Date.parse(session.latestRunTerminalAt ?? '');
+  const statusAt = Date.parse(session.sessionStatusUpdatedAt ?? '');
+  if (session.latestRunFailureKind) {
+    // Without a status timestamp, active statuses (such as live foreground overlays)
+    // must win over a stored failure; idle/absent statuses still surface the failure.
+    if (!Number.isFinite(statusAt)) {
+      return isWorkspaceActiveStatus(status) ? status : session.latestRunFailureKind;
+    }
+    if (failureAt >= statusAt) return session.latestRunFailureKind;
+  }
+  return status;
+}
+
 export function workspaceSessionStatus(
   session: WorkspaceSessionActivity,
   now: number
 ): string | null {
-  const failureAt = Date.parse(session.latestRunTerminalAt ?? '');
-  const statusAt = Date.parse(session.sessionStatusUpdatedAt ?? '');
-  if (session.latestRunFailureKind && (!Number.isFinite(statusAt) || failureAt >= statusAt)) {
-    return session.latestRunFailureKind;
-  }
-  if (
-    isWorkspaceStatusStale(
-      session.sessionStatus,
-      session.sessionStatusUpdatedAt,
-      session.updatedAt,
-      now
-    )
-  )
+  const status = resolveStoredSessionStatus(session);
+  if (isWorkspaceStatusStale(status, session.sessionStatusUpdatedAt, session.updatedAt, now))
     return null;
-  return session.sessionStatus;
+  return status;
 }
 
 export function workspaceStatusPriority(status: string | null): number {

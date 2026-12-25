@@ -714,6 +714,42 @@ describe('client eval (real SQLite)', () => {
     expect(regraded?.id).not.toBe(unrecorded?.id);
   });
 
+  it('logs the failure cause when grader usage cannot be recorded', async () => {
+    const logs: string[] = [];
+    const error = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+    try {
+      writeUsage.mockRejectedValueOnce(new Error('upstream network failure'));
+      await expect(
+        gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+      ).rejects.toMatchObject({ code: 'internal_error' });
+      writeUsage.mockResolvedValueOnce({
+        kind: 'unavailable',
+        reason: 'http_error',
+        status: 503,
+      } as never);
+      await expect(
+        gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+      ).rejects.toMatchObject({ code: 'internal_error' });
+
+      expect(logs).toHaveLength(2);
+      expect(JSON.parse(logs[0]!)).toMatchObject({
+        event: 'client_eval_grader_usage_write_failed',
+        error: 'upstream network failure',
+      });
+      expect(JSON.parse(logs[1]!)).toMatchObject({
+        event: 'client_eval_grader_usage_write_failed',
+        reason: 'http_error',
+        status: 503,
+      });
+      expect(logs.join('\n')).not.toContain('user-1');
+      expect(logs.join('\n')).not.toContain(ORG_ID);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('rejects uploads for an older engine, unknown variants, and out-of-range repetitions', async () => {
     await expect(
       gradeClientEvalResult(db, CONFIG, upload({ engineIdentity: 'efficient:v0:old' }), deps)

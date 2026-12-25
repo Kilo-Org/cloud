@@ -42,16 +42,22 @@ export function formEdits({
 
 /**
  * The screen-level notice the form shows above the tab control, by its copy key,
- * or null when both lists have the data they need. One notice covers both
- * missing-data states: the catalog failed to load, or it loaded without naming
- * any provider.
+ * or null when both lists have the data they need. A still-loading catalog is
+ * not missing data: the notice stays hidden until the query settles. One notice
+ * covers both missing-data states: the catalog failed to load, or it loaded
+ * without naming any provider.
  */
 export function providerDataNotice(params: {
   catalogUnavailable: boolean;
+  /** Whether the gateway catalog is still loading, so nothing is missing yet. */
+  catalogIsPending: boolean;
   /** Whether the gateway catalog named no provider, so the rows hold only saved slugs. */
   catalogProvidersEmpty: boolean;
   providersEmpty: boolean;
 }): string | null {
+  if (params.catalogIsPending) {
+    return null;
+  }
   if (params.catalogUnavailable) {
     return 'organizationModelAccess.catalogUnavailable';
   }

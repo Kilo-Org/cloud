@@ -114,10 +114,13 @@ export function OrganizationProvidersAndModelsScreen() {
     );
   }
 
-  // The names query is part of the guard so the Providers tab never paints slug
-  // titles and then swaps them for display names. An error is not: the form
-  // renders the slugs it already holds.
-  if (models.isPending || catalog.isPending || providerNameRows.isPending) {
+  // The saved lists and organization models come from the membership and
+  // available-models payloads, so the form can paint before the heavy catalog
+  // query settles: it receives `catalogIsPending` and keeps provider switches
+  // read-only until the catalog arrives. The names query stays in the guard so
+  // the Providers tab never paints slug titles and then swaps them for display
+  // names. An error is not: the form renders the slugs it already holds.
+  if (models.isPending || providerNameRows.isPending) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t(TITLE_KEY)} />
@@ -162,6 +165,7 @@ export function OrganizationProvidersAndModelsScreen() {
         canManageBilling={isMoneyRole(role)}
         models={models.data.data}
         catalog={catalog.data ?? []}
+        catalogIsPending={catalog.isPending}
         catalogUnavailable={catalog.data == null && catalog.isError}
         catalogIsFetching={catalog.isFetching}
         onRetryCatalog={() => void catalog.refetch()}

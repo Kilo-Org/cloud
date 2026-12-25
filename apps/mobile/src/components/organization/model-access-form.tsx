@@ -64,6 +64,7 @@ export function ModelAccessForm({
   canManageBilling = false,
   models,
   catalog,
+  catalogIsPending,
   catalogUnavailable,
   catalogIsFetching,
   onRetryCatalog,
@@ -82,8 +83,13 @@ export function ModelAccessForm({
   /** Whether the reader may change the plan; it picks the refusal's sentence. */
   canManageBilling?: boolean;
   models: readonly AvailableModel[];
-  /** The gateway's whole catalog; empty while it is unavailable. */
+  /** The gateway's whole catalog; empty while it is pending or unavailable. */
   catalog: readonly CatalogModel[];
+  /**
+   * The catalog query has not settled yet, so an empty catalog is a pending
+   * load rather than missing provider data.
+   */
+  catalogIsPending: boolean;
   /**
    * The catalog's own query failed, so the form shows the saved lists and the
    * organization's models and offers a retry instead of a full-screen error.
@@ -180,7 +186,7 @@ export function ModelAccessForm({
   // dropped. So the draft's provider list stays provisional and rebases on
   // arrival, and no save writes the rows as the organization's whole list.
   const catalogProvidersEmpty = useMemo(() => !hasCatalogProviders(catalog), [catalog]);
-  const providerRowsIncomplete = catalogUnavailable || catalogProvidersEmpty;
+  const providerRowsIncomplete = catalogIsPending || catalogUnavailable || catalogProvidersEmpty;
   const [form, setForm] = useState<FormState>(() => ({
     syncedKey: serverKey,
     baseline: serverDraft,
@@ -283,7 +289,12 @@ export function ModelAccessForm({
   // disabled for the same reason the two lists are; the rest of the reading —
   // a clean draft, a save in flight, a refused payload — holds either way.
   const cannotSave = !canEdit || !dirty || saving || savePayload.kind !== 'ready';
-  const noticeFacts = { catalogUnavailable, catalogProvidersEmpty, providersEmpty };
+  const noticeFacts = {
+    catalogUnavailable,
+    catalogIsPending,
+    catalogProvidersEmpty,
+    providersEmpty,
+  };
   const noticeKey = providerDataNotice(noticeFacts);
   const notice = noticeKey === null ? null : t(noticeKey);
   const onDraftChange = (next: ModelAccessDraft) => {
@@ -442,6 +453,7 @@ export function ModelAccessForm({
               failure owns that line: a failed save shows its own message, so the
               caption stays to keep the read-only explanation on screen. */}
           {providerRowsIncomplete &&
+          !catalogIsPending &&
           !(savePayload.kind === 'provider-catalog-unavailable' && feedback.status !== 'failed') ? (
             // The inset rides on this wrapper: an inline padding on the text
             // would replace the page gutter its class draws.

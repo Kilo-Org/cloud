@@ -10,11 +10,24 @@ import { providerDataNotice } from '@/lib/organization/model-access-form-state';
 /** The full set of facts the notice reads, with every missing-data flag off. */
 const COMPLETE = {
   catalogUnavailable: false,
+  catalogIsPending: false,
   catalogProvidersEmpty: false,
   providersEmpty: false,
 } as const;
 
 describe('providerDataNotice', () => {
+  it('says nothing while the catalog is still loading', () => {
+    expect(providerDataNotice({ ...COMPLETE, catalogIsPending: true })).toBeNull();
+    expect(
+      providerDataNotice({
+        ...COMPLETE,
+        catalogIsPending: true,
+        catalogProvidersEmpty: true,
+        providersEmpty: true,
+      })
+    ).toBeNull();
+  });
+
   it('names the failed catalog first, whatever the provider rows hold', () => {
     expect(providerDataNotice({ ...COMPLETE, catalogUnavailable: true })).toBe(
       'organizationModelAccess.catalogUnavailable'

@@ -98,6 +98,9 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   connectionRefusesWrites: () => connectivity.value === 'offline',
   getCommittedConnectivityStatus: () => connectivity.value,
 }));
+vi.mock('@/lib/hooks/use-current-user-id', () => ({
+  useCurrentUserId: () => ({ userId: '00000000-0000-4000-8000-000000000001', isLoading: false }),
+}));
 
 const baseProps = {
   owner: 'octocat',
@@ -253,6 +256,9 @@ describe('PrCommentEditSheet', () => {
     expect(saveDisabled(renderer)).toBe(false);
     await pressSave(renderer);
 
+    expect(gate.ensureTermsAcceptedOutcome).toHaveBeenCalledWith({
+      userId: '00000000-0000-4000-8000-000000000001',
+    });
     expect(updateComment.mutateAsync).toHaveBeenCalledWith({
       owner: 'octocat',
       repo: 'hello',

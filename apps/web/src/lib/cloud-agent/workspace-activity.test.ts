@@ -14,8 +14,10 @@ import {
   selectVisibleWorkspaceGroups,
   workspaceDestination,
   workspaceStaleStatusCutoffIso,
+  workspaceSessionStatus,
   workspaceStatusInSql,
   workspaceStatusKind,
+  resolveStoredSessionStatus,
   workspaceStatusPriority,
   WORKSPACE_ACTIVE_STATUSES,
   WORKSPACE_ATTENTION_STATUSES,
@@ -88,6 +90,30 @@ it('hides failure after a newer status, including idle', () => {
       now
     ).kind
   ).toBe('idle');
+});
+
+it('resolves stored failure precedence from one canonical helper', () => {
+  const olderFailure = {
+    sessionStatus: 'idle',
+    sessionStatusUpdatedAt: '2026-11-16 11:00:00+00',
+    latestRunFailureKind: 'failed' as const,
+    latestRunTerminalAt: '2026-11-16T10:30:00Z',
+  };
+  expect(resolveStoredSessionStatus(olderFailure)).toBe('idle');
+  expect(workspaceSessionStatus(chat('chat', olderFailure), now)).toBe('idle');
+  expect(resolveStoredSessionStatus({ ...olderFailure, latestRunTerminalAt: null })).toBe('idle');
+  expect(resolveStoredSessionStatus({ ...olderFailure, sessionStatusUpdatedAt: null })).toBe(
+    'failed'
+  );
+  expect(resolveStoredSessionStatus({ ...olderFailure, sessionStatusUpdatedAt: 'invalid' })).toBe(
+    'failed'
+  );
+  expect(
+    resolveStoredSessionStatus({
+      ...olderFailure,
+      latestRunTerminalAt: '2026-11-16 11:00:00+00',
+    })
+  ).toBe('failed');
 });
 
 it.each(['busy', 'retry'])('expires %s at three hours, not twenty minutes', sessionStatus => {

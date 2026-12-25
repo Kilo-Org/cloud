@@ -8,6 +8,7 @@ import type {
 } from '@kilocode/cloud-agent-sdk';
 import type { DbSession, DbSessionV2 } from '../store/db-session-atoms';
 import type { StoredSession } from '../types';
+import { resolveStoredSessionStatus } from '@/lib/cloud-agent/workspace-activity';
 import { extractRepoFromGitUrl } from '../utils/git-utils';
 import { getChatDisplayTitle } from '../utils/session-title';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
@@ -140,15 +141,7 @@ export function getSidebarSessionStatus(
     'sessionStatus' | 'sessionStatusUpdatedAt' | 'latestRunFailureKind' | 'latestRunTerminalAt'
   >
 ): string | null {
-  if (
-    session.latestRunFailureKind &&
-    session.latestRunTerminalAt &&
-    new Date(session.latestRunTerminalAt).getTime() >=
-      new Date(session.sessionStatusUpdatedAt ?? 0).getTime()
-  )
-    return session.latestRunFailureKind;
-  const status = session.sessionStatus;
-  return !status || status === 'idle' ? (session.latestRunFailureKind ?? status ?? null) : status;
+  return resolveStoredSessionStatus(session);
 }
 
 export function getRunningSessionSortTime(session: StoredSession, isRunning: boolean): number {

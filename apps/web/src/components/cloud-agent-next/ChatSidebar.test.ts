@@ -777,10 +777,49 @@ describe('ChatSidebar row rendering', () => {
     }
   );
 
+  it.each([
+    ['older terminal timestamp', { latestRunTerminalAt: '2026-11-16T10:30:00.000Z' }],
+    ['missing terminal timestamp', { latestRunTerminalAt: null }],
+  ] as const)(
+    'hides an older stored failure when a newer idle status supersedes it (%s)',
+    (_label, overrides) => {
+      const session = makeSession(0, {
+        sessionStatus: 'idle',
+        sessionStatusUpdatedAt: '2026-11-16T11:00:00.000Z',
+        latestRunFailureKind: 'failed',
+        ...overrides,
+      });
+      renderSidebar({ sessions: [session] });
+
+      const row = rowElement(session.sessionId);
+      expect(row.querySelector('[aria-label="Last run failed"]')).toBeNull();
+      expect(row.querySelector('[data-time-ago]')).not.toBeNull();
+    }
+  );
+
+  it('keeps a stored failure warning when the session has no status timestamp', () => {
+    const session = makeSession(0, {
+      sessionStatus: 'idle',
+      sessionStatusUpdatedAt: null,
+      latestRunFailureKind: 'failed',
+      latestRunTerminalAt: '2026-11-16T10:30:00.000Z',
+    });
+    renderSidebar({ sessions: [session] });
+
+    expect(
+      rowElement(session.sessionId).querySelector('[aria-label="Last run failed"]')
+    ).not.toBeNull();
+  });
+
   it.each(['busy', 'retry', 'question', 'permission'])(
     'renders standalone %s activity instead of the previous failure',
     sessionStatus => {
-      const session = makeSession(0, { sessionStatus, latestRunFailureKind: 'failed' });
+      const session = makeSession(0, {
+        sessionStatus,
+        sessionStatusUpdatedAt: '2026-11-16T11:00:00.000Z',
+        latestRunFailureKind: 'failed',
+        latestRunTerminalAt: null,
+      });
       renderSidebar({ sessions: [session] });
 
       const row = rowElement(session.sessionId);

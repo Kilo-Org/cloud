@@ -95,25 +95,30 @@ export type WorkspaceSessionActivity = {
   updatedAt: string;
 };
 
-export function workspaceSessionStatus(
-  session: WorkspaceSessionActivity,
-  now: number
-): string | null {
+export type StoredSessionStatusFields = {
+  sessionStatus?: string | null;
+  sessionStatusUpdatedAt?: string | null;
+  latestRunFailureKind?: LatestRunFailureKind | null;
+  latestRunTerminalAt?: string | null;
+};
+
+export function resolveStoredSessionStatus(session: StoredSessionStatusFields): string | null {
   const failureAt = Date.parse(session.latestRunTerminalAt ?? '');
   const statusAt = Date.parse(session.sessionStatusUpdatedAt ?? '');
   if (session.latestRunFailureKind && (!Number.isFinite(statusAt) || failureAt >= statusAt)) {
     return session.latestRunFailureKind;
   }
-  if (
-    isWorkspaceStatusStale(
-      session.sessionStatus,
-      session.sessionStatusUpdatedAt,
-      session.updatedAt,
-      now
-    )
-  )
+  return session.sessionStatus ?? null;
+}
+
+export function workspaceSessionStatus(
+  session: WorkspaceSessionActivity,
+  now: number
+): string | null {
+  const status = resolveStoredSessionStatus(session);
+  if (isWorkspaceStatusStale(status, session.sessionStatusUpdatedAt, session.updatedAt, now))
     return null;
-  return session.sessionStatus;
+  return status;
 }
 
 export function workspaceStatusPriority(status: string | null): number {

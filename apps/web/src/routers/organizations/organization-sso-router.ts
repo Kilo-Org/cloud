@@ -194,40 +194,42 @@ export const organizationSsoRouter = createTRPCRouter({
       }
       const createProvider = async () => {
         const workos = await getWorkOsClient();
-        const created = await workos.organizations.createOrganization({
-          name: org.name,
-          metadata: {
-            createdById: opts.ctx.user.id,
-            createdByEmail: opts.ctx.user.google_user_email,
-          },
-          externalId: org.id,
-        });
         try {
-          await linkWorkOsOrganization(organizationId, created.id);
-        } catch (error) {
-          // The local link is what lets directory sync adopt this organization,
-          // and an unlinked WorkOS organization would make every retry report
-          // that SSO is already configured. Remove it before failing.
-          await workos.organizations.deleteOrganization(created.id).catch(() => undefined);
-          if (error instanceof WorkOsOrganizationLinkError) {
-            throw new TRPCError({ code: 'CONFLICT', message: error.message });
+          const created = await workos.organizations.createOrganization({
+            name: org.name,
+            metadata: {
+              createdById: opts.ctx.user.id,
+              createdByEmail: opts.ctx.user.google_user_email,
+            },
+            externalId: org.id,
+          });
+          try {
+            await linkWorkOsOrganization(organizationId, created.id);
+          } catch (error) {
+            // The local link is what lets directory sync adopt this organization,
+            // and an unlinked WorkOS organization would make every retry report
+            // that SSO is already configured. Remove it before failing.
+            await workos.organizations.deleteOrganization(created.id).catch(() => undefined);
+            if (error instanceof WorkOsOrganizationLinkError) {
+              throw new TRPCError({ code: 'CONFLICT', message: error.message });
+            }
+            throw error;
           }
-          throw error;
+          return created;
         } finally {
-          // Invalidate even when the cleanup delete fails: the provider or local
-          // binding may already have changed.
+          // Invalidate even when the provider call rejects locally or the cleanup
+          // delete fails: the provider or local binding may already have changed.
           invalidateOrganizationSsoStatus(organizationId);
           invalidateAllSsoDiscoveryWorkosFallback();
         }
-        await recordAdminAction(opts.ctx, {
-          action: 'organization.sso.config.create',
-          target: organizationActionTarget(organizationId),
-          message: 'Created WorkOS SSO organization',
-          metadata: { workosOrganizationId: created.id },
-        });
-        return created;
       };
       const createdOrg = await createProvider();
+      await recordAdminAction(opts.ctx, {
+        action: 'organization.sso.config.create',
+        target: organizationActionTarget(organizationId),
+        message: 'Created WorkOS SSO organization',
+        metadata: { workosOrganizationId: createdOrg.id },
+      });
       // Only the identifier, never the WorkOS object. Its timestamps are `Date`
       // instances, which plain tRPC JSON carries as ISO strings, so returning it
       // would hand the client a type the wire does not match. The caller

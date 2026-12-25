@@ -511,6 +511,34 @@ describe('organization SSO router', () => {
       expect(createWorkOSOrganization).not.toHaveBeenCalled();
     });
 
+    test('invalidates cached SSO status when creating the provider rejects locally', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Created Provider Failure Organization', null);
+      getOrganizationByExternalId.mockResolvedValueOnce(null);
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
+
+      deleteOrganization.mockReset();
+      createWorkOSOrganization.mockRejectedValue(new Error('provider request timed out'));
+
+      await expect(
+        caller.organizations.sso.createConfig({ organizationId: target.id })
+      ).rejects.toThrow('provider request timed out');
+      expect(deleteOrganization).not.toHaveBeenCalled();
+
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_after_local_failure',
+        externalId: target.id,
+        name: 'WorkOS Organization After Local Failure',
+        domains: [],
+      });
+      listConnections.mockResolvedValue({ data: [] });
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: target.id })
+      ).resolves.toMatchObject({ hasConnection: false });
+    });
+
     test('invalidates cached SSO status when link cleanup fails after creating the provider', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Created Cleanup Failure Organization', null);

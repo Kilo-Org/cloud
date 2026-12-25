@@ -36,8 +36,26 @@ function bodyOf(source: string, declaration: string): string {
   throw new Error(`unterminated declaration: ${declaration}`);
 }
 
-function awaitedReleaseCalls(body: string): string[] {
-  return [...body.matchAll(/await\s+release\.(\w+)/g)].map(match => match[1] ?? '');
+function topLevelAwaitReleaseCalls(body: string): string[] {
+  const calls: string[] = [];
+  let depth = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    const character = body[index];
+    if (character === '{') {
+      depth += 1;
+    }
+    if (character === '}') {
+      depth -= 1;
+    }
+    if (depth === 0 && character === 'a') {
+      const match = /^await\s+release\.(\w+)\(\)/.exec(body.slice(index));
+      if (match !== null) {
+        calls.push(match[1] ?? '');
+        index += match[0].length - 1;
+      }
+    }
+  }
+  return calls;
 }
 
 it('disconnectSession starts remote teardown without awaiting it before disconnecting', () => {
@@ -46,18 +64,21 @@ it('disconnectSession starts remote teardown without awaiting it before disconne
   expect(disconnectAt).toBeGreaterThan(-1);
   const beforeDisconnect = body.slice(0, disconnectAt);
 
-  expect(awaitedReleaseCalls(beforeDisconnect)).toEqual(['stopLocalForwards']);
+  expect(topLevelAwaitReleaseCalls(beforeDisconnect)).toEqual(['stopLocalForwards']);
   expect(beforeDisconnect).toContain('release.shutDownRemoteResources()');
   expect(beforeDisconnect.indexOf('release.shutDownRemoteResources()')).toBeLessThan(
     beforeDisconnect.indexOf('await release.stopLocalForwards()')
   );
+  expect(beforeDisconnect).not.toMatch(/Task\s*\{[^}]*await\s+release\.stopLocalForwards/);
 });
 
 it('releaseDisconnectedSession does not let remote teardown block local listener cleanup', () => {
   const body = bodyOf(moduleSource, 'private func releaseDisconnectedSession(');
 
-  expect(awaitedReleaseCalls(body)).toEqual(['stopLocalForwards']);
-  expect(body).toMatch(/Task\s*\{\s*await\s+release\.stopLocalForwards\(\)\s*\}/);
+  expect(topLevelAwaitReleaseCalls(body)).toEqual([]);
+  expect(body).toMatch(
+    /release\.shutDownRemoteResources\(\)\s*\n\s*Task\s*\{\s*await\s+release\.stopLocalForwards\(\)\s*\}/
+  );
   expect(body).not.toMatch(/await\s+release\.shutDown/);
 });
 
@@ -73,8 +94,10 @@ it('ReleasedSession stops remote resources in independent tasks and local forwar
   const localBody = bodyOf(stateSource, 'func stopLocalForwards()');
   expect(localBody).toContain('$0.direction == "local"');
   expect(localBody).toContain('withTaskGroup');
+  expect(localBody).toMatch(/for\s+entry\s+in\s+local\s*\{/);
+  expect(localBody).not.toMatch(/for\s+entry\s+in\s+forwards\b/);
   expect(localBody).toMatch(
-    /group\.addTask\s*\{\s*_ = try\?\s+await\s+entry\.handle\.stop\(\)\s*\}/
+    /for\s+entry\s+in\s+local\s*\{\s*group\.addTask\s*\{\s*_ = try\?\s+await\s+entry\.handle\.stop\(\)\s*\}\s*\}/
   );
   expect(stateSource).not.toMatch(/func shutDown\(\)/);
 });

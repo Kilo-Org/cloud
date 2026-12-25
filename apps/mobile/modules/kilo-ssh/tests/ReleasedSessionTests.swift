@@ -96,6 +96,28 @@ final class EventLog: @unchecked Sendable {
   }
 }
 
+actor AsyncGate {
+  private var isOpen = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func wait() async {
+    if isOpen {
+      return
+    }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+
+  func open() {
+    isOpen = true
+    for waiter in waiters {
+      waiter.resume()
+    }
+    waiters.removeAll()
+  }
+}
+
 @main struct ReleasedSessionTests {
   static func main() async throws {
     let log = EventLog()
@@ -151,8 +173,10 @@ final class EventLog: @unchecked Sendable {
     precondition(events.contains("local-forward"), "local forward stop completes")
 
     // A stalled local forward must not prevent the other local forward from
-    // starting: both stops are launched together.
+    // starting, and teardown must not finish until both stops have returned.
     let localStart = EventLog()
+    let firstGate = AsyncGate()
+    let secondGate = AsyncGate()
     let first = ForwardEntry(
       sessionId: "session-2",
       direction: "local",
@@ -160,8 +184,9 @@ final class EventLog: @unchecked Sendable {
       bindPort: 9001,
       port: 9001,
       handle: ForwardHandle {
-        localStart.record("first")
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        localStart.record("first-started")
+        await firstGate.wait()
+        localStart.record("first-finished")
       }
     )
     let second = ForwardEntry(
@@ -171,7 +196,9 @@ final class EventLog: @unchecked Sendable {
       bindPort: 9002,
       port: 9002,
       handle: ForwardHandle {
-        localStart.record("second")
+        localStart.record("second-started")
+        await secondGate.wait()
+        localStart.record("second-finished")
       }
     )
     let localRelease = ReleasedSession(
@@ -180,16 +207,49 @@ final class EventLog: @unchecked Sendable {
       sftps: [],
       forwards: [first, second]
     )
-    let teardown = Task { await localRelease.stopLocalForwards() }
-    for _ in 0..<20 where !localStart.snapshot.contains("second") {
+    let teardownDone = EventLog()
+    let teardown = Task {
+      await localRelease.stopLocalForwards()
+      teardownDone.record("done")
+    }
+    for _ in 0..<200 {
+      let started = localStart.snapshot
+      if started.contains("first-started") && started.contains("second-started") {
+        break
+      }
       try await Task.sleep(nanoseconds: 10_000_000)
     }
+    let started = localStart.snapshot
+    precondition(started.contains("first-started"), "the stalled local forward starts")
+    precondition(started.contains("second-started"), "the other local forward starts")
     precondition(
-      localStart.snapshot.contains("second"),
-      "a stalled local forward does not prevent the other local forward from stopping"
+      !teardownDone.snapshot.contains("done"),
+      "teardown waits while both local forwards are stalled"
     )
-    teardown.cancel()
+
+    await secondGate.open()
+    for _ in 0..<100 {
+      if localStart.snapshot.contains("second-finished") {
+        break
+      }
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    precondition(localStart.snapshot.contains("second-finished"), "the released local forward finishes")
+    precondition(
+      !localStart.snapshot.contains("first-finished"),
+      "the stalled local forward stays pending until its gate opens"
+    )
+    precondition(
+      !teardownDone.snapshot.contains("done"),
+      "teardown still waits for the stalled local forward"
+    )
+
+    await firstGate.open()
     await teardown.value
+    let finished = localStart.snapshot
+    precondition(finished.contains("first-finished"), "the stalled local forward finishes after release")
+    precondition(finished.contains("second-finished"), "the other local forward finished")
+    precondition(teardownDone.snapshot.contains("done"), "teardown completes after both forwards stop")
 
     print("ReleasedSession: all checks passed")
   }

@@ -63,4 +63,52 @@ describe('the models health probe', () => {
     expect(mint).toHaveBeenCalledWith(STS_WEB_MODELS_HEALTH_READ, expect.anything());
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves the mint failure cause and exception name', async () => {
+    const error = new TypeError('mint failed');
+    mint.mockReset();
+    mint.mockRejectedValue(error);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, env(CANONICAL_ORIGIN), lifetime())
+    ).rejects.toMatchObject({
+      message: 'Model health probe failed during mint',
+      cause: error,
+    });
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      {
+        event: 'models_health_probe',
+        outcome: 'failed',
+        stage: 'mint',
+        exception_name: 'TypeError',
+      },
+    ]);
+  });
+
+  it('preserves the fetch failure cause and exception name', async () => {
+    const error = new RangeError('fetch failed');
+    mint.mockReset();
+    mint.mockResolvedValue('probe.token');
+    const fetch = vi.fn(async () => {
+      throw error;
+    });
+    vi.stubGlobal('fetch', fetch);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, env(CANONICAL_ORIGIN), lifetime())
+    ).rejects.toMatchObject({
+      message: 'Model health probe failed during fetch',
+      cause: error,
+    });
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      {
+        event: 'models_health_probe',
+        outcome: 'failed',
+        stage: 'fetch',
+        exception_name: 'RangeError',
+      },
+    ]);
+  });
 });

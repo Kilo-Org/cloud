@@ -78,6 +78,17 @@ if [[ ! -f "$TEMPLATE_PATH" ]]; then
   die "template not found at ${TEMPLATE_PATH}"
 fi
 
+# The published AMI Purpose tag lives in the template metadata so baking, reuse discovery and
+# pruning cannot drift from the CI bootstrap IAM condition. Legacy templates without the metadata
+# keep the old value.
+IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
+if [[ -z "$IMAGE_PURPOSE" ]]; then
+  IMAGE_PURPOSE="github-egress"
+fi
+if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+fi
+
 ACTUAL_BUNDLE_SHA256="$(sha256_file "$BUNDLE_PATH")"
 if [[ "$ACTUAL_BUNDLE_SHA256" != "$EXPECTED_BUNDLE_SHA256" ]]; then
   die "bundle SHA-256 mismatch: expected ${EXPECTED_BUNDLE_SHA256}, got ${ACTUAL_BUNDLE_SHA256}"
@@ -151,7 +162,7 @@ if [[ "$FORCE_REBAKE" != "true" ]]; then
       --owners self \
       --filters \
         "Name=state,Values=available" \
-        "Name=tag:Purpose,Values=github-egress" \
+        "Name=tag:Purpose,Values=${IMAGE_PURPOSE}" \
         "Name=tag:BuildKey,Values=${BUILD_KEY}" \
       --query 'sort_by(Images, &CreationDate)[-1].ImageId' \
       --output text
@@ -459,8 +470,8 @@ AMI_ID="$(
     --name "$AMI_NAME" \
     --description "Kilo GitHub egress arm64 AL2023 (${GIT_SHA}, Node ${NODE_VERSION})" \
     --tag-specifications \
-      "ResourceType=image,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=github-egress},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}},{Key=BundleSha256,Value=${ACTUAL_BUNDLE_SHA256}},{Key=BaseAmi,Value=${BASE_AMI_ID}},{Key=NodeVersion,Value=${NODE_VERSION}}]" \
-      "ResourceType=snapshot,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=github-egress},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}}]" \
+      "ResourceType=image,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=${IMAGE_PURPOSE}},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}},{Key=BundleSha256,Value=${ACTUAL_BUNDLE_SHA256}},{Key=BaseAmi,Value=${BASE_AMI_ID}},{Key=NodeVersion,Value=${NODE_VERSION}}]" \
+      "ResourceType=snapshot,Tags=[{Key=Name,Value=${AMI_NAME}},{Key=Purpose,Value=${IMAGE_PURPOSE}},{Key=BuildKey,Value=${BUILD_KEY}},{Key=GitSha,Value=${GIT_SHA}}]" \
     --query 'ImageId' \
     --output text
 )"

@@ -13,6 +13,19 @@ const workspaceRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const deployScript = join(deployDir, 'deploy.sh');
 const verifyMainAncestorScript = join(deployDir, 'verify-main-ancestor.sh');
 const stackPolicy = readFileSync(join(deployDir, 'stack-policy.json'), 'utf8');
+const egressTemplatePath = join(deployDir, 'template.egress.json');
+
+function writeTemplateVariant(dir, imagePurpose) {
+  const template = JSON.parse(readFileSync(egressTemplatePath, 'utf8'));
+  if (imagePurpose === undefined) {
+    delete template.Metadata.KiloImagePurpose;
+  } else {
+    template.Metadata.KiloImagePurpose = imagePurpose;
+  }
+  const templatePath = join(dir, 'template.json');
+  writeFileSync(templatePath, JSON.stringify(template));
+  return templatePath;
+}
 
 function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
@@ -128,12 +141,97 @@ process.exit(1);
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), 'ami-0ee151111111111');
-    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    const calls = readCalls();
+    const commands = calls.map(c => `${c[0]} ${c[1]}`);
     assert.deepEqual(commands, [
       'cloudformation describe-stacks',
       'ssm get-parameter',
       'ec2 describe-images',
     ]);
+    const describeImages = calls.find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+    assert.ok(describeImages.includes('Name=tag:Purpose,Values=github-egress'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh resolves the published AMI Purpose tag from template metadata with a legacy fallback', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-purpose-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("purpose");\n';
+    writeFileSync(bundle, body);
+    const handler = `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('ami-0ee151111111111');
+  process.exit(0);
+}
+process.exit(1);
+`;
+    for (const [purpose, expected] of [
+      ['custom-egress', 'custom-egress'],
+      [undefined, 'github-egress'],
+    ]) {
+      const templatePath = writeTemplateVariant(dir, purpose);
+      const { binDir, readCalls } = makeFakeBin(dir, handler, "#!/bin/sh\nprintf 'ok\\n'\n");
+      const result = spawnSync('bash', [bakeScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          TEMPLATE_PATH: templatePath,
+          BUNDLE_PATH: bundle,
+          EXPECTED_BUNDLE_SHA256: sha256(body),
+          BAKE_BUCKET: 'test-bucket',
+          BAKE_SUBNET_ID: 'subnet-111',
+          BAKE_SG_ID: 'sg-111',
+          BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+          GIT_SHA: 'abc123def456',
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const describeImages = readCalls().find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+      assert.ok(describeImages.includes(`Name=tag:Purpose,Values=${expected}`));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh fails closed on invalid Metadata.KiloImagePurpose before calling EC2', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-bad-purpose-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("bad-purpose");\n';
+    writeFileSync(bundle, body);
+    const templatePath = writeTemplateVariant(dir, 'bad purpose');
+    const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        TEMPLATE_PATH: templatePath,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /invalid Metadata\.KiloImagePurpose/);
+    assert.deepEqual(readCalls(), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -692,6 +790,15 @@ process.exit(1);
     const commands = calls.map(c => `${c[0]} ${c[1]}`);
     assert.equal(commands.includes('ec2 create-image'), true);
     assert.equal(commands.includes('ec2 wait'), true);
+    const createImage = calls.find(c => c[0] === 'ec2' && c[1] === 'create-image');
+    const tagSpecs = createImage.slice(
+      createImage.indexOf('--tag-specifications') + 1,
+      createImage.indexOf('--query')
+    );
+    assert.equal(tagSpecs.length, 2);
+    for (const spec of tagSpecs) {
+      assert.match(spec, /Key=Purpose,Value=github-egress\b/);
+    }
     const renderedUserData = readFileSync(join(dir, 'captured-userdata.sh'), 'utf8');
     assert.match(renderedUserData, /"log_group_name": "\/kilo\/github-egress"/);
     const syntax = spawnSync('bash', ['-n', join(dir, 'captured-userdata.sh')], {
@@ -938,6 +1045,59 @@ test('deploy.sh executes approved change set, verifies live stack, and prunes on
       .map(c => c[c.indexOf('--snapshot-id') + 1]);
     assert.deepEqual(deregistered, ['ami-0c0000000000003']);
     assert.deepEqual(deletedSnaps, ['snap-3']);
+    const pruneDescribe = calls.find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+    assert.ok(pruneDescribe.includes('Name=tag:Purpose,Values=github-egress'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh resolves the published AMI Purpose tag from template metadata with a legacy fallback', () => {
+  for (const [purpose, expected] of [
+    ['custom-egress', 'custom-egress'],
+    [undefined, 'github-egress'],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-purpose-'));
+    try {
+      const templatePath = writeTemplateVariant(dir, purpose);
+      const { binDir, readCalls } = makeFakeBin(dir, deployAwsHandler());
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          TEMPLATE_PATH: templatePath,
+          AMI_ID: 'ami-0a0000000000002',
+          KEEP_AMIS: '2',
+          POLL_INTERVAL_SECONDS: '1',
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const pruneDescribe = readCalls().find(c => c[0] === 'ec2' && c[1] === 'describe-images');
+      assert.ok(pruneDescribe.includes(`Name=tag:Purpose,Values=${expected}`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('deploy.sh fails closed on invalid Metadata.KiloImagePurpose before calling AWS', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-bad-purpose-'));
+  try {
+    const templatePath = writeTemplateVariant(dir, 'bad purpose');
+    const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        TEMPLATE_PATH: templatePath,
+        AMI_ID: 'ami-0a0000000000002',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /invalid Metadata\.KiloImagePurpose/);
+    assert.deepEqual(readCalls(), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

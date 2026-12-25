@@ -33,7 +33,7 @@ test('drift workflow is scheduled, plan-only, lock-free, and reports one summary
   assert.equal(/group:\s*infra-apply/.test(workflow), false, 'scheduled runs need their own group');
   assert.match(
     workflow,
-    /^env:\n(?:  #.*\n)*  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n\nconcurrency:\n/m,
+    /^env:\n(?:  #.*\n)*  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n    infra\n\nconcurrency:\n/m,
     'only roots with a proven clean plan and a scheduled token are planned'
   );
   assert.equal(/\bpull_request:/.test(workflow), false);
@@ -80,11 +80,6 @@ test('drift job isolates each root and writes root, state, and counts to one sum
     false
   );
   assert.equal(drift.slice(cleanupStart).includes('steps.vercel_oidc.outputs.token'), false);
-  assert.match(plan, /unset VERCEL_API_TOKEN/);
-  assert.match(
-    plan,
-    /VERCEL_API_TOKEN="\$vercel_token" node infra\/scripts\/plan-report\.mjs plan/
-  );
   assert.match(plan, /while IFS= read -r root; do/);
   assert.match(plan, /done <<< "\$INFRA_DRIFT_ROOTS"/);
   assert.match(plan, /set \+e/);

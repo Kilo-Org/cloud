@@ -222,8 +222,9 @@ test('serves the external callers keys declared in action.yml', () => {
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_AXIOM_TOKEN'],
-    ['ci-infra-byok-apply', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_STRIPE_KEY'],
+    ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_SUPABASE_TOKEN'],
+    ['ci-infra-byok-apply', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
   ]) {
     const result = run({
       sts: [
@@ -240,6 +241,28 @@ test('serves the external callers keys declared in action.yml', () => {
       new RegExp(`${key}<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_SECRET}\\n`),
       workload
     );
+  }
+});
+
+test('outputs only the requested key of a bundle that holds more, and masks them all', () => {
+  const keys = [
+    'BOUNCER_INFRA_AXIOM_TOKEN',
+    'BOUNCER_INFRA_STRIPE_KEY',
+    'BOUNCER_INFRA_SUPABASE_TOKEN',
+  ];
+  const secrets = Object.fromEntries(
+    keys.map(key => [key, { value: `value-of-${key}`, version: 1 }])
+  );
+  for (const requested of keys) {
+    const result = run({
+      sts: [{ status: 200, body: bundle({ workload: 'ci-infra-bouncer-apply', secrets }) }],
+      inputs: { INPUT_WORKLOAD: 'ci-infra-bouncer-apply', INPUT_SECRETS: `${requested}\n` },
+    });
+    assert.equal(result.status, 0, result.stdout);
+    for (const key of keys) {
+      assert.equal(result.output.includes(`value-of-${key}`), key === requested, key);
+      assert.ok(result.stdout.includes(`::add-mask::value-of-${key}`), `masks ${key}`);
+    }
   }
 });
 

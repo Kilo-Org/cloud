@@ -608,7 +608,11 @@ export const INFRA_PLAN_POLICIES = [
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
     events: ['workflow_dispatch'],
-    secrets: ['BOUNCER_INFRA_AXIOM_TOKEN'],
+    secrets: [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ],
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
@@ -659,6 +663,7 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     grant.maxActive === pin.maxActive &&
     grant.maxPerHour === pin.maxPerHour &&
     sameList(policy.secrets, pin.secrets) &&
+    sameList(policy.localOnlySecrets ?? [], pin.secrets) &&
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0

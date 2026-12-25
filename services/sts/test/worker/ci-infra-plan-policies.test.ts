@@ -59,6 +59,11 @@ function claims(
   };
 }
 
+/** The policy source without its top-level `field` list, so a test can append its own. */
+function withoutList(source: string, field: string): string {
+  return source.replace(new RegExp(`^${field}:.*\\n(?: {2}- .*\\n)*`, 'm'), '');
+}
+
 async function fixture(): Promise<{
   verify: (body: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
@@ -101,10 +106,23 @@ describe('shipped infra plan policies', () => {
   it.each(INFRA_PLAN_POLICIES)('$workload loader refuses an unlisted secret', workload => {
     const source = SOURCES[workload.workload];
     if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
-    const names = [...workload.secrets, 'EXTRA_SECRET'].join(', ');
-    const extra = source.replace(/^secrets: \[.*\]$/m, `secrets: [${names}]`);
-    expect(extra).not.toBe(source);
-    expect(() => loadPolicies({ [`${workload.workload}.yaml`]: extra })).toThrow(
+    for (const [field, names] of [
+      ['secrets', ['EXTRA_SECRET']],
+      ['localOnlySecrets', [...workload.secrets, 'EXTRA_SECRET']],
+    ] as const) {
+      const extra = `${withoutList(source, field)}${field}: [${names.join(', ')}]\n`;
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: extra }), field).toThrow(
+        /infra plan policy must match/
+      );
+    }
+  });
+
+  it('refuses a bouncer key that could fall back to /shared', () => {
+    const source = SOURCES['ci-infra-bouncer-apply'];
+    if (source === undefined) throw new Error('missing bouncer source');
+    const shared = source.replace(/^localOnlySecrets:$/m, 'secrets:');
+    expect(shared).not.toBe(source);
+    expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': shared })).toThrow(
       /infra plan policy must match/
     );
   });

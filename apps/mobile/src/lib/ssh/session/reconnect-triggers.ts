@@ -18,10 +18,15 @@ export function startSshReconnectTriggers(): () => void {
     }
     wasActive = active;
   });
+  let wasConnected: boolean | null = null;
   const unsubscribeNetwork = addEventListener(state => {
-    if (state.isConnected === true) {
+    if (state.isConnected === null) {
+      return;
+    }
+    if (state.isConnected && wasConnected === false) {
       resumeSshSessions();
     }
+    wasConnected = state.isConnected;
   });
   return () => {
     appState.remove();

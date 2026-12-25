@@ -62,7 +62,11 @@ import {
   scoreTaskCorrectness,
 } from '../src/shared/agent-task-bench-scoring';
 import type { BenchTaskCorrectnessResult } from '../src/shared/agent-task-bench-scoring';
-import { agentWorkflowSchema } from '../src/shared/agent-workflows';
+import {
+  agentWorkflowMetadataSchema,
+  agentWorkflowSchema,
+  storedWorkflowMetadataIndexSchema,
+} from '../src/shared/agent-workflows';
 import type {
   BenchAttemptStats,
   BenchCorrectnessResult,
@@ -617,7 +621,7 @@ const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> 
   return isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
 };
 
-const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<string> => {
+const requireAccountSubject = async (sidePanel: Page): Promise<string> => {
   const subject = await readAccountSubject(sidePanel);
   if (subject === undefined) {
     throw new BatchBlockerError(
@@ -625,8 +629,11 @@ const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<str
       'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
     );
   }
-  return `${baseKey}:${subject}`;
+  return subject;
 };
+
+const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<string> =>
+  `${baseKey}:${await requireAccountSubject(sidePanel)}`;
 
 const resolveConversationStorage = async (
   sidePanel: Page
@@ -1086,6 +1093,7 @@ const resetBenchStores = async (sidePanel: Page): Promise<void> => {
     prefixes: [
       'kiloAgentConversationItem',
       'kiloAgentConversations',
+      'kiloAgentWorkflowItem',
       'kiloAgentWorkflows',
       'kiloPendingWorkflowSave',
       'kiloWorkflowSettings',
@@ -1680,6 +1688,44 @@ const validateWorkflows = (value: unknown): BenchWorkflow[] => {
     });
   }
   return workflows;
+};
+
+const readStoredBenchWorkflows = async (sidePanel: Page): Promise<BenchWorkflow[]> => {
+  const subject = await requireAccountSubject(sidePanel);
+  const indexRaw = await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflowsIndex:${subject}`);
+  const revisionRaw = await readExtensionLocalStorage(
+    sidePanel,
+    `kiloAgentWorkflowsIndexRevision:${subject}`
+  );
+  const index = storedWorkflowMetadataIndexSchema.safeParse(indexRaw);
+  if (index.success && revisionRaw === index.data.revision) {
+    const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
+    const records: unknown[] = [];
+    let sawRecord = false;
+    for (const entry of index.data.metadata) {
+      const metadata = agentWorkflowMetadataSchema.safeParse(entry);
+      if (!metadata.success) {
+        continue;
+      }
+      const raw = await readExtensionLocalStorage(
+        sidePanel,
+        `${itemPrefix}${encodeURIComponent(metadata.data.id)}`
+      );
+      if (raw !== undefined && raw !== null) {
+        sawRecord = true;
+      }
+      if (agentWorkflowSchema.safeParse(raw).success) {
+        records.push(raw);
+      }
+    }
+    const workflows = validateWorkflows(records);
+    if (workflows.length > 0 || index.data.metadata.length === 0 || sawRecord) {
+      return workflows;
+    }
+  }
+  return validateWorkflows(
+    await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`)
+  );
 };
 
 // ── Metrics and redaction ───────────────────────────────────────────────────
@@ -2451,14 +2497,7 @@ const runAttempt = async (input: {
     }
 
     const finalBenchEvents = finalSnapshot.events;
-    const workflows = isTaskScenario(scenario)
-      ? []
-      : validateWorkflows(
-          await readExtensionLocalStorage(
-            sidePanel,
-            await accountWorkflowKey(sidePanel, 'kiloAgentWorkflows')
-          )
-        );
+    const workflows = isTaskScenario(scenario) ? [] : await readStoredBenchWorkflows(sidePanel);
 
     checkGatewayBlocker();
 

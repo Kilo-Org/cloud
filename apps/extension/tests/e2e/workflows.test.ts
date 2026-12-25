@@ -164,30 +164,42 @@ const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<s
 const readStoredWorkflows = async (sidePanel: Page) => {
   const subject = await readAccountSubject(sidePanel);
   if (subject === undefined) {
-    return normalizeAgentWorkflows(undefined);
+    return [];
   }
   const indexRaw = await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflowsIndex:${subject}`);
+  const revisionRaw = await readExtensionLocalStorage(
+    sidePanel,
+    `kiloAgentWorkflowsIndexRevision:${subject}`
+  );
   const index = storedWorkflowMetadataIndexSchema.safeParse(indexRaw);
-  if (!index.success) {
-    return normalizeAgentWorkflows(undefined);
-  }
-  const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
-  const records: unknown[] = [];
-  for (const entry of index.data.metadata) {
-    const metadata = agentWorkflowMetadataSchema.safeParse(entry);
-    if (!metadata.success) {
-      continue;
+  if (index.success && revisionRaw === index.data.revision) {
+    const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
+    const records: unknown[] = [];
+    let sawRecord = false;
+    for (const entry of index.data.metadata) {
+      const metadata = agentWorkflowMetadataSchema.safeParse(entry);
+      if (metadata.success) {
+        // eslint-disable-next-line no-await-in-loop -- storage reads run against one page in index order.
+        const raw = await readExtensionLocalStorage(
+          sidePanel,
+          `${itemPrefix}${encodeURIComponent(metadata.data.id)}`
+        );
+        if (raw !== undefined && raw !== null) {
+          sawRecord = true;
+        }
+        if (agentWorkflowSchema.safeParse(raw).success) {
+          records.push(raw);
+        }
+      }
     }
-    // eslint-disable-next-line no-await-in-loop -- storage reads run against one page in index order.
-    const raw = await readExtensionLocalStorage(
-      sidePanel,
-      `${itemPrefix}${encodeURIComponent(metadata.data.id)}`
-    );
-    if (agentWorkflowSchema.safeParse(raw).success) {
-      records.push(raw);
+    const workflows = normalizeAgentWorkflows(records);
+    if (workflows.length > 0 || index.data.metadata.length === 0 || sawRecord) {
+      return workflows;
     }
   }
-  return normalizeAgentWorkflows(records);
+  return normalizeAgentWorkflows(
+    await readExtensionLocalStorage(sidePanel, `${AGENT_WORKFLOWS_KEY}:${subject}`)
+  );
 };
 
 /**

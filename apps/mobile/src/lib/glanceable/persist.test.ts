@@ -8,6 +8,7 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -29,6 +30,7 @@ import {
   getGlanceableSnapshotForSignedInScope,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
+  getRestoredSignedInScope,
   isGlanceableRestoreSettled,
   isGlanceableRestoreUnavailable,
   persistGlanceableSink,
@@ -729,6 +731,11 @@ describe('restorePersistedGlanceable', () => {
     ).toHaveLength(1);
     expect(isGlanceableRestoreSettled()).toBe(true);
     expect(getLastGlanceableSnapshot()).toEqual(stored);
+    expect(getRestoredSignedInScope()).toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: null,
+    });
   });
 
   it('coalesces a concurrent retry after an unavailable read with a restored snapshot', async () => {
@@ -795,6 +802,90 @@ describe('restorePersistedGlanceable', () => {
       secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === SNAPSHOT_KEY)
     ).toHaveLength(1);
     expect(getLastGlanceableSnapshot()).toEqual(stored);
+  });
+});
+
+describe('getRestoredSignedInScope', () => {
+  it('retains the authenticated scope for the launch that awaits the restore', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(ORGANIZATION_STORAGE_KEY, 'org-1');
+
+    expect(getRestoredSignedInScope()).toBeNull();
+    await restorePersistedGlanceable();
+
+    expect(getRestoredSignedInScope()).toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-1',
+    });
+  });
+
+  it('clears the retained scope on a live publish', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).not.toBeNull();
+
+    persistGlanceableSink.publish(snapshotFor([{ status: 'busy' }]));
+
+    expect(getRestoredSignedInScope()).toBeNull();
+  });
+
+  it('clears the retained scope on a scope adoption', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+
+    adoptGlanceableScopeKey('another-scope');
+
+    expect(getRestoredSignedInScope()).toBeNull();
+  });
+
+  it('clears the retained scope when a new restore starts', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).not.toBeNull();
+
+    const next = restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).toBeNull();
+    await next;
+  });
+
+  it('clears the retained scope on an auth-epoch transition', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    expect(getRestoredSignedInScope()).not.toBeNull();
+
+    bumpAuthEpoch();
+
+    expect(getRestoredSignedInScope()).toBeNull();
+  });
+
+  it('expires the retained scope after its short TTL', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    try {
+      await restorePersistedGlanceable();
+      expect(getRestoredSignedInScope()).not.toBeNull();
+
+      nowSpy.mockReturnValue(NOW + 5_000);
+
+      expect(getRestoredSignedInScope()).toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('retains nothing when the snapshot read was unreadable before the scope', async () => {
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockImplementation(key =>
+      key === SNAPSHOT_KEY
+        ? Promise.reject(new Error(LOCKED_REFUSAL))
+        : Promise.resolve(store.get(key) ?? null)
+    );
+
+    await restorePersistedGlanceable();
+
+    expect(isGlanceableRestoreUnavailable()).toBe(true);
+    expect(getRestoredSignedInScope()).toBeNull();
   });
 });
 

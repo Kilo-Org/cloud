@@ -5,6 +5,7 @@ import {
   isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   type GatedSecureStore,
   readGatedValueForUpdate,
@@ -102,6 +103,52 @@ let restoredScope: RestoredScope = 'none';
 // needs `restoredScope` resolved before a surface may draw it.
 let snapshotWrittenInProcess = false;
 
+// A short-lived single slot for the signed-in scope the latest restore read.
+// The launch adoption follows the restore immediately and needs that same
+// scope to name an owner; reading it again would repeat two SecureStore round
+// trips for one launch. It is bounded by a TTL and invalidated by any event
+// that could change which account holds the device or which frame is live.
+const RESTORED_SIGNED_IN_SCOPE_TTL_MS = 5_000;
+
+type RestoredSignedInScopeEntry = {
+  readonly scope: SignedInScope;
+  readonly authEpoch: number;
+  readonly recordedAt: number;
+};
+
+let restoredSignedInScopeEntry: RestoredSignedInScopeEntry | null = null;
+
+function clearRestoredSignedInScope(): void {
+  restoredSignedInScopeEntry = null;
+}
+
+function rememberRestoredSignedInScope(scope: SignedInScope, authEpoch: number): void {
+  restoredSignedInScopeEntry = { scope, authEpoch, recordedAt: Date.now() };
+}
+
+/**
+ * The signed-in scope read by the most recent restore, while that answer is
+ * still current: within its short TTL, under the same auth epoch, and not
+ * invalidated by a live publish, a scope adoption, a new restore, or a reset.
+ * Callers that need the account right after awaiting
+ * {@link restorePersistedGlanceable} reuse it instead of re-reading the same
+ * identity hints; `null` means they must read the stored context themselves.
+ */
+export function getRestoredSignedInScope(): SignedInScope | null {
+  const entry = restoredSignedInScopeEntry;
+  if (entry === null) {
+    return null;
+  }
+  if (
+    entry.authEpoch !== currentAuthEpoch() ||
+    Date.now() - entry.recordedAt >= RESTORED_SIGNED_IN_SCOPE_TTL_MS
+  ) {
+    clearRestoredSignedInScope();
+    return null;
+  }
+  return entry.scope;
+}
+
 export function getLastGlanceableSnapshot(): GlanceableAgentsSnapshot | null {
   return lastSnapshot;
 }
@@ -188,6 +235,7 @@ export function getLocalScopeKey(): string | null {
  */
 export function adoptGlanceableScopeKey(scopeKey: string): void {
   localScopeKey = scopeKey;
+  clearRestoredSignedInScope();
 }
 
 /**
@@ -213,6 +261,7 @@ async function mirrorSnapshotAfter(previous: Promise<void> | null, raw: string):
 function persistSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   persistEpoch += 1;
   snapshotWrittenInProcess = true;
+  clearRestoredSignedInScope();
   lastSnapshot = snapshot;
   // A publish carries the context that produced it, so it is the one scope this
   // process can act for without a keychain round trip — including a terminal
@@ -301,6 +350,8 @@ export function restorePersistedGlanceable(): Promise<void> {
 
 async function runPersistedRestore(token: symbol): Promise<void> {
   const startEpoch = persistEpoch;
+  const startAuthEpoch = currentAuthEpoch();
+  clearRestoredSignedInScope();
   restoreUnavailable = false;
   // Re-open the read window on every restore, not just the first: a later read
   // can fill the snapshot just as the first one could, so a null snapshot is
@@ -332,6 +383,11 @@ async function runPersistedRestore(token: symbol): Promise<void> {
     // clobber it with what was read before it.
     if (persistEpoch !== startEpoch) {
       return;
+    }
+    // An auth transition while the read was in flight already invalidates the
+    // scope it may have captured, so only an unchanged epoch may retain it.
+    if (currentAuthEpoch() === startAuthEpoch) {
+      rememberRestoredSignedInScope(authenticatedScope, startAuthEpoch);
     }
     const authenticatedScopeKey =
       authenticatedScope.status === 'known' ? scopeKeyOf(authenticatedScope) : null;
@@ -381,6 +437,7 @@ async function runPersistedRestore(token: symbol): Promise<void> {
     // it as unreadable. This stays for the unexpected, so a throw still records
     // the uncertainty for callers that act on a null snapshot instead of
     // escaping a restore that callers run fire-and-forget.
+    clearRestoredSignedInScope();
     restoreUnavailable = true;
     reportSecureStoreFailure('read', error);
   } finally {
@@ -429,6 +486,7 @@ export function _setLastGlanceableSnapshotForTests(
   snapshot: GlanceableAgentsSnapshot | null
 ): void {
   persistEpoch += 1;
+  clearRestoredSignedInScope();
   lastSnapshot = snapshot;
   // Callers seed a completed restore, so the record is the state this process
   // acts on rather than a record still to be verified.
@@ -454,6 +512,7 @@ export async function _flushGlanceableMirrorForTests(): Promise<void> {
 export function _resetGlanceablePersistForTests(): void {
   persistEpoch = 0;
   mirrorWrite = null;
+  clearRestoredSignedInScope();
   lastSnapshot = null;
   restoredScope = 'none';
   snapshotWrittenInProcess = false;

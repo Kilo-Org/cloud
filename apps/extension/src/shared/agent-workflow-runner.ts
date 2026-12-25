@@ -728,7 +728,11 @@ const validateNavigationState = (
  * A thrown error fails the run with the error message and the page URL.
  *
  * Dry runs record click/fill actions instead of performing them. Navigations
- * still happen. Dry run is a convenience, not a security boundary.
+ * still happen. Once an action has been recorded, a later unreachable selector
+ * or a script that returns no value yields a successful dry-run result with
+ * the recorded actions and a note asking for a real run; selector errors
+ * before any recorded action still fail. Dry run is a convenience, not a
+ * security boundary.
  */
 export const runWorkflow = async (
   deps: WorkflowRunnerDeps,

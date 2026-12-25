@@ -184,7 +184,8 @@ const unboxBoxedPrimitive = (value: object): BoxedPrimitive | typeof NO_BOXED_PR
 
   if (isNumberObject) {
     // Unary plus performs the spec ToNumber conversion, including user conversion hooks, and
-    // throws TypeError when a hook yields a BigInt instead of converting it with ToNumeric.
+    // Throws TypeError when a hook yields a BigInt instead of converting it with ToNumeric.
+    // oxlint-disable-next-line no-implicit-coercion -- Number() uses ToNumeric and would accept a BigInt result instead of matching JSON.stringify's ToNumber.
     return +value;
   }
 

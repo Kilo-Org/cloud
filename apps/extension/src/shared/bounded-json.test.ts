@@ -217,7 +217,7 @@ describe('bounded JSON serialization', () => {
     const omitted: Record<string, unknown> = {};
     Object.defineProperty(omitted, 'leadingOmitted', {
       enumerable: true,
-      get() {
+      get(): undefined {
         reads += 1;
         return undefined;
       },

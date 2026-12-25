@@ -26,6 +26,15 @@ import {
   resetOpenAiChatGptConnectorCacheForTest,
   writeOpenAiChatGptConnectorCache,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import {
+  cachedInferenceToken,
+  clearBotInferenceTokenCache,
+  inferenceBindingKey,
+  inFlightInferenceExchange,
+  startInferenceExchange,
+  type InferenceBinding,
+  type InferenceToken,
+} from '@/lib/bot/inference-token-cache';
 import { disableUserAccessForDeletion } from './deletion-access';
 
 describe('disableUserAccessForDeletion', () => {
@@ -256,5 +265,85 @@ describe('disableUserAccessForDeletion', () => {
     invalidateAfterCommit?.();
     expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
     await expect(openAiChatGptConnectorGone({ createdBy: user.id })).resolves.toBe(true);
+  });
+
+  it('evicts cached and in-flight bot inference tokens for the deleted user after commit', async () => {
+    const user = await insertTestUser();
+    const other = await insertTestUser();
+    const actor = await insertTestUser({ is_admin: true });
+    clearBotInferenceTokenCache();
+    try {
+      const expiresAt = Math.floor(Date.now() / 1000) + 300;
+      const deletedBinding: InferenceBinding = {
+        platform: 'slack',
+        integrationId: '00000000-0000-4000-8000-000000000011',
+        providerAccountId: 'deleted-account',
+        subject: user.id,
+        organizationId: null,
+      };
+      const inFlightBinding: InferenceBinding = {
+        ...deletedBinding,
+        providerAccountId: 'deleted-in-flight-account',
+      };
+      const otherBinding: InferenceBinding = {
+        ...deletedBinding,
+        integrationId: '00000000-0000-4000-8000-000000000012',
+        providerAccountId: 'other-account',
+        subject: other.id,
+      };
+      const deletedKey = inferenceBindingKey(deletedBinding);
+      const inFlightKey = inferenceBindingKey(inFlightBinding);
+      const otherKey = inferenceBindingKey(otherBinding);
+
+      await startInferenceExchange(deletedKey, deletedBinding, async () => ({
+        value: 'deleted-cached-token',
+        expiresAt,
+        resource: 'https://example.com',
+      }));
+      await startInferenceExchange(otherKey, otherBinding, async () => ({
+        value: 'other-cached-token',
+        expiresAt,
+        resource: 'https://example.com',
+      }));
+
+      let resolveExchange: (token: InferenceToken) => void = () => {};
+      const exchangeGate = new Promise<InferenceToken>(resolve => {
+        resolveExchange = resolve;
+      });
+      const pendingExchange = startInferenceExchange(
+        inFlightKey,
+        inFlightBinding,
+        () => exchangeGate
+      );
+
+      let invalidateAfterCommit: (() => void) | undefined;
+      await db.transaction(async tx => {
+        invalidateAfterCommit = await disableUserAccessForDeletion(tx, {
+          userId: user.id,
+          requestedByKiloUserId: actor.id,
+          nowIso: new Date().toISOString(),
+        });
+      });
+
+      expect(cachedInferenceToken(deletedKey)).toBeDefined();
+      expect(inFlightInferenceExchange(inFlightKey)).toBeDefined();
+      expect(cachedInferenceToken(otherKey)).toBeDefined();
+
+      invalidateAfterCommit?.();
+
+      expect(cachedInferenceToken(deletedKey)).toBeUndefined();
+      expect(inFlightInferenceExchange(inFlightKey)).toBeUndefined();
+      expect(cachedInferenceToken(otherKey)).toBeDefined();
+
+      resolveExchange({
+        value: 'deleted-in-flight-token',
+        expiresAt,
+        resource: 'https://example.com',
+      });
+      await pendingExchange;
+      expect(cachedInferenceToken(inFlightKey)).toBeUndefined();
+    } finally {
+      clearBotInferenceTokenCache();
+    }
   });
 });

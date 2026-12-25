@@ -204,6 +204,12 @@ export function meetsCloudAgentMinimumBalance(balanceDollars: number): boolean {
   return balanceDollars >= CLOUD_AGENT_MIN_BALANCE_DOLLARS;
 }
 
+/** Maximum date range for compute charges, shared by the web client clamp and server validation. */
+export const COMPUTE_CHARGES_MAX_RANGE_DAYS = 366;
+
+/** The canonical compute charges maximum date range expressed in milliseconds. */
+export const COMPUTE_CHARGES_MAX_RANGE_MS = COMPUTE_CHARGES_MAX_RANGE_DAYS * 86_400_000;
+
 /** The stable failure-responsibility taxonomy shared across services. */
 export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
   'platform',

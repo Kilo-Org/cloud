@@ -64,6 +64,9 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (): Promise<string | null> => null),
   setItem: vi.fn(async (): Promise<void> => undefined),
   removeItem: vi.fn(async (): Promise<void> => undefined),
+  getItems: vi.fn(async (): Promise<Map<string, string>> => new Map()),
+  setItems: vi.fn(async (): Promise<void> => undefined),
+  removeItems: vi.fn(async (): Promise<void> => undefined),
   clearScope: vi.fn(async (): Promise<void> => undefined),
   clearScopePrefix: vi.fn(async (): Promise<void> => undefined),
 }));
@@ -126,6 +129,9 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: kvMock.getItem,
   setItem: kvMock.setItem,
   removeItem: kvMock.removeItem,
+  getItems: kvMock.getItems,
+  setItems: kvMock.setItems,
+  removeItems: kvMock.removeItems,
   clearScope: kvMock.clearScope,
   clearScopePrefix: kvMock.clearScopePrefix,
 }));
@@ -146,6 +152,9 @@ beforeEach(() => {
   kvMock.getItem.mockResolvedValue(null);
   kvMock.setItem.mockResolvedValue(undefined);
   kvMock.removeItem.mockResolvedValue(undefined);
+  kvMock.getItems.mockResolvedValue(new Map());
+  kvMock.setItems.mockResolvedValue(undefined);
+  kvMock.removeItems.mockResolvedValue(undefined);
   kvMock.clearScope.mockResolvedValue(undefined);
   kvMock.clearScopePrefix.mockResolvedValue(undefined);
   secureStoreMock.getItemAsync.mockResolvedValue(null);
@@ -1240,7 +1249,7 @@ describe('CachePersistenceMount', () => {
     // A query update fires a throttled save from the torn-down subscription
     // while cleanup is still in flight: no cache blob may be written.
     await stalePersister?.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     cleanupGate.release?.();
     await cleanupPromise;
@@ -1255,7 +1264,7 @@ describe('CachePersistenceMount', () => {
       epoch: currentAuthEpoch(),
     });
     await freshPersister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     act(() => {
       renderer.unmount();
@@ -1294,7 +1303,7 @@ describe('CachePersistenceMount', () => {
 
     // The write path reads the same flag and refuses the KV write.
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     // Clearing the one flag opens both consumers again.
     act(() => {
@@ -1302,7 +1311,7 @@ describe('CachePersistenceMount', () => {
     });
     expect(observed.at(-1)).toBe(false);
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
 
     act(() => {
       rendererRef.current?.unmount();

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the briefing cache save/restore and membership-pruning cases share one mocked storage harness */
 import { type BriefingPreferences, type BriefingReport } from '@kilocode/app-shared/agent-briefing';
 import { QueryClient } from '@tanstack/react-query';
 import {
@@ -30,6 +31,29 @@ const storage = vi.hoisted(() => {
     removeItem: vi.fn(async (scope: string, key: string) => {
       values.delete(`${scope}/${key}`);
       await Promise.resolve();
+    }),
+    getItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      await Promise.resolve();
+      const found = new Map<string, string>();
+      for (const key of keys) {
+        const value = values.get(`${scope}/${key}`);
+        if (value !== undefined) {
+          found.set(key, value);
+        }
+      }
+      return found;
+    }),
+    setItems: vi.fn(async (scope: string, items: readonly { k: string; value: string }[]) => {
+      await Promise.resolve();
+      for (const item of items) {
+        values.set(`${scope}/${item.k}`, item.value);
+      }
+    }),
+    removeItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      await Promise.resolve();
+      for (const key of keys) {
+        values.delete(`${scope}/${key}`);
+      }
     }),
   };
 });
@@ -180,8 +204,11 @@ describe('scoped briefing cache access loss', () => {
         .getQueryData<BriefingPreferences>(preferencesKey)
         ?.contexts.map(item => item.context.organizationId)
     ).toEqual([null, 'allowed']);
-    const persisted = storage.values.get(`${readCacheScope('user-1')}/read-cache`);
-    expect(persisted).toBeDefined();
+    const scopePrefix = `${readCacheScope('user-1')}/`;
+    const persisted = [...storage.values.entries()]
+      .filter(([key]) => key.startsWith(scopePrefix))
+      .map(([, value]) => value)
+      .join('\n');
     expect(persisted).toContain('personal-report-private-summary');
     expect(persisted).not.toContain('denied-report-private-summary');
     // An organization payload is read from the server after a cold start, so it
@@ -276,8 +303,8 @@ describe('scoped briefing cache access loss', () => {
     expect(client.getQueryData(reportKey(personal.id))).toEqual(personal);
     expect(client.getQueryData(reportKey(allowed.id))).toEqual(allowed);
     expect(storage.values.get(diskKey)).toBe('existing-offline-cache');
-    expect(storage.setItem).not.toHaveBeenCalled();
-    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
     client.clear();
   });
 
@@ -291,7 +318,7 @@ describe('scoped briefing cache access loss', () => {
         []
       )
     ).resolves.toBe(false);
-    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     client.clear();
   });
 });

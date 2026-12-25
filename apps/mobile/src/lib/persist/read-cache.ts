@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the cold-start restore, allowlist, takeover and cleanup lifecycle keep their shared scope and identity-tracking state together */
-import { type Query, type QueryClient } from '@tanstack/react-query';
+import { hashKey, type Query, type QueryClient } from '@tanstack/react-query';
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import {
   type AsyncStorage,
@@ -17,18 +17,21 @@ import { isForceStateHoldingReadCache } from '@/lib/force-state-fixture';
 import { READ_CACHE_SCOPE_PREFIX, readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
-import { exceedsUtf8ByteLimit } from '@/lib/utf8-utils';
+import { exceedsUtf8ByteLimit, utf8ByteLength } from '@/lib/utf8-utils';
 
 /**
  * Encrypted read cache over the SQLCipher KV store (DEC-01).
  *
- * One serialized blob per user per schema version, stored under scope
- * `cache:<userId>:<SCHEMA_VERSION>`. Only allowlisted, successful tRPC
- * queries are dehydrated into the blob; every other query shape (including
- * flat application keys) is denied without throwing. A save is fenced on the
- * auth epoch and the cached authoritative user id captured at persister
- * creation, bounded to 2 MB of serialized JSON (an oversized blob is dropped
- * and the previous blob for the scope is removed), and expires after 24 h.
+ * Per user per schema version (scope `cache:<userId>:<SCHEMA_VERSION>`), a
+ * manifest under `read-cache` describes each persisted query entry stored
+ * under `read-cache:q:<queryHash>`. Only allowlisted, successful tRPC queries
+ * are dehydrated into the cache; every other query shape (including flat
+ * application keys) is denied without throwing. Each throttled save writes
+ * only changed queries and the manifest together, bounded to 2 MB of UTF-8
+ * across manifest and entries (oversized individual queries are dropped and
+ * combined overflow evicts the oldest entries), fenced on the auth epoch and
+ * the cached authoritative user id captured at persister creation, and expires
+ * after 24 h. A legacy single-blob value under `read-cache` still restores.
  */
 
 // Scope derivation and the schema-version constant live in a module with no
@@ -322,6 +325,150 @@ export function shouldPersistReadCacheQuery(query: Query): boolean {
 
 // ── Persister ──────────────────────────────────────────────────────────────
 
+const READ_CACHE_MANIFEST_FORMAT = 'read-cache-manifest-v1';
+const READ_CACHE_ENTRY_KEY_PREFIX = 'read-cache:q:';
+
+type PersistedQuery = PersistedClient['clientState']['queries'][number];
+
+type PersistedQueryMeta = {
+  dataUpdatedAt: number;
+  dataUpdateCount: number;
+  status: string;
+  isInvalidated: boolean;
+  bytes: number;
+};
+
+type ReadCacheManifest = {
+  format: typeof READ_CACHE_MANIFEST_FORMAT;
+  timestamp: number;
+  buster: string;
+  queries: Record<string, PersistedQueryMeta>;
+};
+
+type CandidateEntry = {
+  hash: string;
+  query: PersistedQuery;
+  meta: PersistedQueryMeta;
+  serialized: string | undefined;
+  changed: boolean;
+};
+
+const GET_ME_QUERY_HASH = hashKey(GET_ME_QUERY_KEY);
+
+function entryKeyForQueryHash(queryHash: string): string {
+  return `${READ_CACHE_ENTRY_KEY_PREFIX}${queryHash}`;
+}
+
+const persistedQueryMetaSchema = z.object({
+  dataUpdatedAt: z.number(),
+  dataUpdateCount: z.number(),
+  status: z.string(),
+  isInvalidated: z.boolean(),
+  bytes: z.number(),
+});
+
+const readCacheManifestSchema = z.object({
+  format: z.literal(READ_CACHE_MANIFEST_FORMAT),
+  timestamp: z.number(),
+  buster: z.string(),
+  queries: z.record(z.string().min(1), persistedQueryMetaSchema),
+});
+
+const legacyPersistedClientShapeSchema = z.looseObject({
+  timestamp: z.number(),
+  buster: z.string(),
+  clientState: z.looseObject({
+    mutations: z.array(z.unknown()),
+    queries: z.array(z.unknown()),
+  }),
+});
+
+const persistedQueryShapeSchema = z.looseObject({
+  queryHash: z.string(),
+  queryKey: z.array(z.unknown()),
+  state: z.looseObject({ status: z.string() }),
+});
+
+// The library's restore consumes the full dehydrated shapes; these schemas
+// validate the fields the cache layout owns and forward the rest untouched.
+const legacyPersistedClientSchema = z.custom<PersistedClient>(
+  value => legacyPersistedClientShapeSchema.safeParse(value).success
+);
+
+const persistedQuerySchema = z.custom<PersistedQuery>(
+  value => persistedQueryShapeSchema.safeParse(value).success
+);
+
+function parseManifest(raw: string | null): ReadCacheManifest | null {
+  if (raw === null) {
+    return null;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const result = readCacheManifestSchema.safeParse(parsed);
+  return result.success ? result.data : null;
+}
+
+function parseLegacyPersistedClient(raw: string): PersistedClient | null {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const result = legacyPersistedClientSchema.safeParse(parsed);
+  return result.success ? result.data : null;
+}
+
+function parsePersistedQuery(serialized: string, expectedHash: string): PersistedQuery | null {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(serialized);
+  } catch {
+    return null;
+  }
+  const result = persistedQuerySchema.safeParse(parsed);
+  if (!result.success || result.data.queryHash !== expectedHash) {
+    return null;
+  }
+  return result.data;
+}
+
+type SerializedReadCacheManifest = { json: string; bytes: number };
+
+function buildReadCacheManifest(
+  client: PersistedClient,
+  entries: readonly CandidateEntry[]
+): SerializedReadCacheManifest {
+  const queries: Record<string, PersistedQueryMeta> = {};
+  for (const entry of entries) {
+    queries[entry.hash] = entry.meta;
+  }
+  const manifest: ReadCacheManifest = {
+    format: READ_CACHE_MANIFEST_FORMAT,
+    timestamp: client.timestamp,
+    buster: client.buster,
+    queries,
+  };
+  const json = JSON.stringify(manifest);
+  return { json, bytes: utf8ByteLength(json) };
+}
+
+function oldestEntryFirst(a: CandidateEntry, b: CandidateEntry): number {
+  const age = a.meta.dataUpdatedAt - b.meta.dataUpdatedAt;
+  if (age !== 0) {
+    return age;
+  }
+  if (a.hash < b.hash) {
+    return -1;
+  }
+  return a.hash > b.hash ? 1 : 0;
+}
+
 type ReadCachePersisterOptions = {
   queryClient: QueryClient;
   userId: string;
@@ -347,46 +494,254 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
   // clearing scopes — even from a persister created at the current epoch while
   // the old user id is cached.
   // A dev-only forced data state (`force-state-fixture.ts`) holds every write
-  // until the app restarts, so the blob keeps the snapshot from before it.
+  // until the app restarts, so the cache keeps the snapshot from before it.
   const isPublicationAllowed = (): boolean =>
     !isSignOutActive() &&
     isCurrentAuthEpoch(epoch) &&
     readCachedUserId(queryClient) === userId &&
     !(__DEV__ && isForceStateHoldingReadCache());
 
-  const storage: AsyncStorage = {
-    getItem: async k => {
-      const value = await encryptedKv.getItem(scope, k);
-      return value;
+  // `lastPersisted` keys only the queries this persister instance actually
+  // wrote (so their live `data` references are comparable with `Object.is`).
+  // `knownEntryHashes` also carries hashes read from an existing manifest on
+  // the first save, so queries removed or pruned while the app was closed have
+  // their entry rows removed too.
+  let manifestLoaded = false;
+  let knownEntryHashes = new Set<string>();
+  const lastPersisted = new Map<string, { data: unknown; meta: PersistedQueryMeta }>();
+
+  const clearPersistedTracking = (): void => {
+    manifestLoaded = false;
+    knownEntryHashes = new Set<string>();
+    lastPersisted.clear();
+  };
+
+  const loadManifestOnFirstSave = async (manifestKey: string): Promise<void> => {
+    if (manifestLoaded) {
+      return;
+    }
+    let previous: ReadCacheManifest | null = null;
+    try {
+      previous = parseManifest(await encryptedKv.getItem(scope, manifestKey));
+    } catch {
+      previous = null;
+    }
+    manifestLoaded = true;
+    if (previous) {
+      knownEntryHashes = new Set(Object.keys(previous.queries));
+    }
+  };
+
+  const writeSnapshot = async (manifestKey: string, client: PersistedClient): Promise<void> => {
+    const previousHashes = knownEntryHashes;
+    const candidates = new Map<string, CandidateEntry>();
+    const droppedHashes = new Set<string>();
+
+    const collectCandidate = (query: PersistedQuery): void => {
+      const { queryHash } = query;
+      if (queryHash.length === 0) {
+        return;
+      }
+      const { state } = query;
+      const previous = lastPersisted.get(queryHash);
+      if (
+        previous &&
+        Object.is(previous.data, state.data) &&
+        previous.meta.dataUpdatedAt === state.dataUpdatedAt &&
+        previous.meta.dataUpdateCount === state.dataUpdateCount &&
+        previous.meta.status === state.status &&
+        previous.meta.isInvalidated === state.isInvalidated
+      ) {
+        candidates.set(queryHash, {
+          hash: queryHash,
+          query,
+          meta: previous.meta,
+          serialized: undefined,
+          changed: false,
+        });
+        return;
+      }
+
+      // Serialization happens only here, on a throttled save, and only for a
+      // query that changed since the last save.
+      const serialized = JSON.stringify(query);
+      if (exceedsUtf8ByteLimit(serialized, READ_CACHE_MAX_BYTES)) {
+        // One oversized query is dropped on its own; the rest of the cache
+        // stays intact and the query's previous entry is removed below.
+        droppedHashes.add(queryHash);
+        return;
+      }
+      candidates.set(queryHash, {
+        hash: queryHash,
+        query,
+        meta: {
+          dataUpdatedAt: state.dataUpdatedAt,
+          dataUpdateCount: state.dataUpdateCount,
+          status: state.status,
+          isInvalidated: state.isInvalidated,
+          bytes: utf8ByteLength(serialized),
+        },
+        serialized,
+        changed: true,
+      });
+    };
+    for (const query of client.clientState.queries) {
+      collectCandidate(query);
+    }
+
+    let kept = [...candidates.values()];
+    let manifest = buildReadCacheManifest(client, kept);
+    let entryBytes = kept.reduce((sum, entry) => sum + entry.meta.bytes, 0);
+    while (kept.length > 0 && manifest.bytes + entryBytes > READ_CACHE_MAX_BYTES) {
+      // Evict the oldest non-identity query first; user.getMe is preserved
+      // while it fits, and evicted only when nothing else can make room.
+      const nonIdentity = kept.filter(entry => entry.hash !== GET_ME_QUERY_HASH);
+      const pool = nonIdentity.length > 0 ? nonIdentity : kept;
+      const victim = [...pool].sort(oldestEntryFirst)[0];
+      if (!victim) {
+        break;
+      }
+      kept = kept.filter(entry => entry !== victim);
+      entryBytes -= victim.meta.bytes;
+      manifest = buildReadCacheManifest(client, kept);
+    }
+
+    const keptHashes = new Set(kept.map(entry => entry.hash));
+    const keysToRemove = new Set<string>();
+    for (const hash of previousHashes) {
+      if (!keptHashes.has(hash)) {
+        keysToRemove.add(entryKeyForQueryHash(hash));
+      }
+    }
+    for (const hash of droppedHashes) {
+      if (!keptHashes.has(hash)) {
+        keysToRemove.add(entryKeyForQueryHash(hash));
+      }
+    }
+
+    if (kept.length === 0) {
+      // Nothing fits: remove the manifest and every stale entry key so no
+      // partial snapshot can be restored.
+      await encryptedKv.removeItems(scope, [manifestKey, ...keysToRemove]);
+      knownEntryHashes = new Set<string>();
+      lastPersisted.clear();
+      return;
+    }
+
+    const items = kept
+      .filter(entry => entry.changed && entry.serialized !== undefined)
+      .map(entry => ({ k: entryKeyForQueryHash(entry.hash), value: entry.serialized as string }));
+    items.push({ k: manifestKey, value: manifest.json });
+    await encryptedKv.setItems(scope, items);
+    if (keysToRemove.size > 0) {
+      await encryptedKv.removeItems(scope, [...keysToRemove]);
+    }
+
+    knownEntryHashes = keptHashes;
+    lastPersisted.clear();
+    for (const entry of kept) {
+      lastPersisted.set(entry.hash, {
+        data: entry.query.state.data,
+        meta: entry.meta,
+      });
+    }
+  };
+
+  const storage: AsyncStorage<PersistedClient> = {
+    getItem: async manifestKey => {
+      const raw = await encryptedKv.getItem(scope, manifestKey);
+      if (raw === null) {
+        return null;
+      }
+      const manifest = parseManifest(raw);
+      if (manifest) {
+        const hashes = Object.keys(manifest.queries);
+        const entryKeys = hashes.map(hash => entryKeyForQueryHash(hash));
+        const entries =
+          entryKeys.length > 0
+            ? await encryptedKv.getItems(scope, entryKeys)
+            : new Map<string, string>();
+        const queries: PersistedQuery[] = [];
+        for (const hash of hashes) {
+          const serialized = entries.get(entryKeyForQueryHash(hash));
+          if (serialized !== undefined) {
+            const query = parsePersistedQuery(serialized, hash);
+            if (query) {
+              queries.push(query);
+            }
+          }
+        }
+        if (queries.length === 0) {
+          await encryptedKv.removeItem(scope, manifestKey);
+          return null;
+        }
+        return {
+          timestamp: manifest.timestamp,
+          buster: manifest.buster,
+          clientState: { mutations: [], queries },
+        };
+      }
+      const legacy = parseLegacyPersistedClient(raw);
+      if (legacy) {
+        return legacy;
+      }
+      // Match the legacy single-blob restore: a corrupt value rejects, so the
+      // library runs `removeClient` and the cold-start restore stays best
+      // effort without claiming the scope as restored.
+      throw new Error('Corrupt read cache value');
     },
-    setItem: async (k, v) => {
+    setItem: async (manifestKey, client) => {
       // The fence also guards the storage write: the async-storage persister
       // throttles saves, so the actual write can happen after teardown.
       if (!isPublicationAllowed()) {
         return;
       }
-      // The budget is enforced here, on the string the library already
-      // serialized for this throttled save, so the un-throttled per-change
-      // path never serializes the blob or scans it for its byte length.
-      if (exceedsUtf8ByteLimit(v, READ_CACHE_MAX_BYTES)) {
-        // Oversized blobs are never written partially: the previous blob for
-        // this scope is removed so a stale snapshot cannot survive the write
-        // that replaced it.
-        await encryptedKv.removeItem(scope, k);
-        return;
+      if (!manifestLoaded) {
+        await loadManifestOnFirstSave(manifestKey);
+        // Loading the manifest yielded: re-check the fence before writing so
+        // a save cannot land after teardown or an auth epoch change.
+        if (!isPublicationAllowed()) {
+          return;
+        }
       }
-      await encryptedKv.setItem(scope, k, v);
+      await writeSnapshot(manifestKey, client);
     },
-    removeItem: async k => {
-      await encryptedKv.removeItem(scope, k);
+    removeItem: async manifestKey => {
+      let manifest: ReadCacheManifest | null = null;
+      try {
+        manifest = parseManifest(await encryptedKv.getItem(scope, manifestKey));
+      } catch {
+        manifest = null;
+      }
+      const referencedHashes = manifest ? Object.keys(manifest.queries) : [...knownEntryHashes];
+      const entryKeys = referencedHashes.map(hash => entryKeyForQueryHash(hash));
+      await (entryKeys.length > 0
+        ? encryptedKv.removeItems(scope, [manifestKey, ...entryKeys])
+        : encryptedKv.removeItem(scope, manifestKey));
+      clearPersistedTracking();
     },
   };
 
-  // The library's `persistClient` is the throttle itself and is the only
-  // serializer: it serializes once per save and hands that string to `setItem`,
-  // which holds the publication fence and the 2 MB budget. No wrapper may
-  // serialize on the un-throttled per-change path.
-  return createAsyncStoragePersister({ storage, key: READ_CACHE_KEY });
+  // The library's `persistClient` is the throttle itself. Identity
+  // serialize/deserialize keeps that throttling in the library while each
+  // `setItem` receives the live dehydrated client and writes only the queries
+  // whose data reference or metadata changed. The library's option types are
+  // string-shaped, so the live client values cross this boundary unchanged.
+  const stringStorage: AsyncStorage = {
+    getItem: async manifestKey => (await storage.getItem(manifestKey)) as never,
+    setItem: async (manifestKey, serialized) => {
+      await storage.setItem(manifestKey, serialized as never);
+    },
+    removeItem: async manifestKey => {
+      await storage.removeItem(manifestKey);
+    },
+  };
+  return createAsyncStoragePersister({
+    storage: stringStorage,
+    key: READ_CACHE_KEY,
+    serialize: client => client as never,
+    deserialize: serialized => serialized as never,
+  });
 }
 
 // ── Cold-start restore ─────────────────────────────────────────────────────

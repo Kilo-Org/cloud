@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { AdminCreditTransactionsPage } from '@/types/admin';
+import { adminUserCreditTransactionsQueryKey } from './credit-transactions-query-key';
 import type { UserAdminCreditTransactions as UserAdminCreditTransactionsComponent } from './UserAdminCreditTransactions';
 
 // The component is compiled with the classic JSX transform in the Jest SWC pipeline.
@@ -252,12 +253,26 @@ describe('UserAdminCreditTransactions', () => {
       .getQueryCache()
       .getAll()
       .map(query => query.queryKey);
-    expect(
-      queryKeys.some(
-        key =>
-          Array.isArray(key) && key[0] === 'admin-user-credit-transactions' && key[1] === 'user-1'
-      )
-    ).toBe(true);
+    expect(queryKeys).toContainEqual(['admin-user-credit-transactions', 'user-1', null]);
+    expect(queryKeys).toContainEqual(['admin-user-credit-transactions', 'user-1', 'cursor-2']);
+    for (const key of queryKeys) {
+      expect(key.slice(0, 2)).toEqual(['admin-user-credit-transactions', 'user-1']);
+    }
+  });
+
+  it('derives paginated reader keys from the shared invalidation prefix', () => {
+    expect(adminUserCreditTransactionsQueryKey('user-1')).toEqual([
+      'admin-user-credit-transactions',
+      'user-1',
+    ]);
+    expect(adminUserCreditTransactionsQueryKey('user-1', null).slice(0, 2)).toEqual(
+      adminUserCreditTransactionsQueryKey('user-1')
+    );
+    expect(adminUserCreditTransactionsQueryKey('user-1', 'cursor-2')).toEqual([
+      'admin-user-credit-transactions',
+      'user-1',
+      'cursor-2',
+    ]);
   });
 
   it('resets cursor history when the user id prop changes', async () => {

@@ -152,7 +152,10 @@ export const useTabDebugger = ({
     const flushTabs = () => {
       timer = null;
       tabsGenerationRef.current += 1;
-      void queryClient.invalidateQueries({ queryKey: getTabListQueryKey() });
+      void queryClient.invalidateQueries(
+        { queryKey: getTabListQueryKey() },
+        { cancelRefetch: false }
+      );
     };
 
     const scheduleFlush = () => {

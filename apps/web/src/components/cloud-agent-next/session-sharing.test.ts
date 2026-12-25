@@ -12,30 +12,33 @@ describe('session sharing availability', () => {
       expect(
         getSessionSharingDisabledReason({
           ...cloudSession,
-          history: { source: { version: 'v2' } },
+          sessionVersion: 2,
           isError,
         })
       ).toBe('Sharing is not available for Kilo v2 sessions.');
     }
   });
 
-  it('keeps v1 sharing available, including legacy sessions without a source or registration', () => {
-    for (const history of [{ source: { version: 'v1' as const } }, {}, null]) {
-      expect(getSessionSharingDisabledReason({ ...cloudSession, history })).toBeUndefined();
+  it('keeps v1 sharing available, including legacy sessions with an unknown version', () => {
+    for (const sessionVersion of [1, 0]) {
+      expect(getSessionSharingDisabledReason({ ...cloudSession, sessionVersion })).toBeUndefined();
     }
   });
 
-  it('waits for the session source before allowing sharing', () => {
+  it('waits for the session version before allowing sharing', () => {
     expect(getSessionSharingDisabledReason(cloudSession)).toBe(
       'Checking session sharing availability…'
     );
   });
 
-  it('does not enable sharing when the history check fails', () => {
-    for (const state of [{ isError: true }, { history: {}, isError: true }]) {
-      expect(getSessionSharingDisabledReason({ ...cloudSession, ...state })).toContain(
-        'could not be checked'
-      );
+  it('does not enable sharing when the metadata check fails', () => {
+    expect(getSessionSharingDisabledReason({ ...cloudSession, isError: true })).toContain(
+      'could not be checked'
+    );
+    for (const sessionVersion of [0, 1]) {
+      expect(
+        getSessionSharingDisabledReason({ ...cloudSession, sessionVersion, isError: true })
+      ).toContain('could not be checked');
     }
   });
 

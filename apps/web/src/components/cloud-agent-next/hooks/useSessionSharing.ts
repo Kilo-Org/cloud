@@ -5,7 +5,6 @@ import { getSessionSharingDisabledReason } from '../session-sharing';
 export function useSessionSharing({
   kiloSessionId,
   cloudAgentSessionId,
-  organizationId,
   enabled,
 }: {
   kiloSessionId?: string;
@@ -16,19 +15,17 @@ export function useSessionSharing({
   const trpc = useTRPC();
   const input =
     enabled && kiloSessionId && cloudAgentSessionId?.startsWith('workspace_')
-      ? { sessionId: cloudAgentSessionId, kiloSessionId, limit: 1 }
+      ? { session_id: kiloSessionId }
       : undefined;
-  const options = organizationId
-    ? trpc.organizations.cloudAgentNext.getSessionMessagesPage.queryOptions(
-        input ? { ...input, organizationId } : skipToken
-      )
-    : trpc.cloudAgentNext.getSessionMessagesPage.queryOptions(input ?? skipToken);
-  const history = useQuery({ ...options, retry: 1 });
+  const session = useQuery({
+    ...trpc.cliSessionsV2.get.queryOptions(input ?? skipToken),
+    retry: 1,
+  });
 
   return getSessionSharingDisabledReason({
     kiloSessionId,
     cloudAgentSessionId,
-    history: history.data,
-    isError: history.isError,
+    sessionVersion: session.data?.version,
+    isError: session.isError,
   });
 }

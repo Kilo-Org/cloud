@@ -165,6 +165,23 @@ describe('OrganizationDashboard effective role gates', () => {
     expect(html).not.toContain('data-card="email-preferences"');
   });
 
+  it('shows every billing panel to a platform admin with a member role', () => {
+    mockIsKiloAdmin = true;
+    const html = renderDashboard('member');
+
+    expect(html).toContain('data-card="child-organizations"');
+    expect(html).toContain('data-card="kilopass"');
+  });
+
+  it('hides billing panels while role-testing a member', () => {
+    mockIsKiloAdmin = true;
+    mockAssumedRole = 'member';
+    const html = renderDashboard('owner');
+
+    expect(html).not.toContain('data-card="child-organizations"');
+    expect(html).not.toContain('data-card="kilopass"');
+  });
+
   it.each(['owner', 'admin'] as const)(
     'enables management controls for an effective %s role',
     role => {

@@ -170,7 +170,7 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
           </LockableContainer>
         )}
 
-        {(canManageOrganizationBilling(userRole) || isKiloAdmin) && (
+        {canManageOrganizationBilling(userRole, { isKiloAdmin }) && (
           <>
             <OrganizationCreditPurchaseHistory organizationId={organizationId} />
             <OrganizationCreditActivity organizationId={organizationId} />

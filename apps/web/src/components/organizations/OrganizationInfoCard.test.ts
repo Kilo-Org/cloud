@@ -1,20 +1,23 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationInfoCard as OrganizationInfoCardComponent } from './OrganizationInfoCard';
 import type { useExpiringCredits as UseExpiringCreditsHook } from './useExpiringCredits';
 
 const mockUseOrganizationWithMembers = jest.fn();
-const mockUseIsKiloAdmin = jest.fn();
-const mockUseUserOrganizationRole = jest.fn();
+const mockUseIsKiloAdmin = jest.fn<() => boolean>(() => mockIsKiloAdmin);
+const mockUseUserOrganizationRole = jest.fn<() => OrganizationsModule.OrganizationRole | undefined>(
+  () => mockRole
+);
 const mockGetExpiringCreditsQueryOptions = jest.fn(
   (input: unknown, options?: { enabled?: boolean }) => ({ input, ...options })
 );
 const mockUseQuery = jest.fn();
 
 let mockIsKiloAdmin = false;
-let mockRole = 'member';
+let mockRole: OrganizationsModule.OrganizationRole = 'member';
 
 jest.mock('next/link', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -38,10 +41,19 @@ jest.mock('@/app/api/organizations/hooks', () => {
   };
 });
 
-jest.mock('@/components/organizations/OrganizationContext', () => ({
-  useIsKiloAdmin: () => mockUseIsKiloAdmin(),
-  useUserOrganizationRole: () => mockUseUserOrganizationRole(),
-}));
+jest.mock('@/components/organizations/OrganizationContext', () => {
+  const { canManageOrganizationBilling } = jest.requireActual(
+    '@kilocode/app-shared/organizations'
+  ) as typeof OrganizationsModule;
+  return {
+    useIsKiloAdmin: () => mockUseIsKiloAdmin(),
+    useUserOrganizationRole: () => mockUseUserOrganizationRole(),
+    useCanManageOrganizationBilling: () =>
+      canManageOrganizationBilling(mockUseUserOrganizationRole(), {
+        isKiloAdmin: mockUseIsKiloAdmin(),
+      }),
+  };
+});
 
 jest.mock('@/app/admin/api/organizations/hooks', () => ({
   useAdminOrganizationHierarchy: () => ({ data: null }),

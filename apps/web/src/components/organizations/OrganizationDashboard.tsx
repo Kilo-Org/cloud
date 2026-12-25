@@ -84,14 +84,14 @@ export function OrganizationDashboard({
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
   const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
 
   const effectivePlan = organizationData?.plan ?? plan;
   const effectiveParentOrganizationId =
     organizationData !== undefined ? organizationData.parent_organization_id : parentOrganizationId;
 
   const trpc = useTRPC();
-  const canBilling = canManageOrganizationBilling(currentRole);
+  const canBilling = canManageOrganizationBilling(currentRole, { isKiloAdmin });
   const { data: activeKiloclaws, isError: activeKiloclawsError } = useQuery({
     ...trpc.organizations.kiloclaw.listActiveInstances.queryOptions({ organizationId }),
     enabled: canBilling,
@@ -172,10 +172,9 @@ export function OrganizationDashboard({
             <LockableContainer>
               <OrganizationInfoCard organizationId={organizationId} />
             </LockableContainer>
-            {canManageOrganizationBilling(currentRole) &&
-              effectiveParentOrganizationId === null && (
-                <OrganizationChildOrganizationsCard organizationId={organizationId} />
-              )}
+            {canBilling && effectiveParentOrganizationId === null && (
+              <OrganizationChildOrganizationsCard organizationId={organizationId} />
+            )}
             {effectivePlan !== undefined && (
               <>
                 {effectivePlan === 'teams' ? (
@@ -214,10 +213,9 @@ export function OrganizationDashboard({
               <OrganizationAdminMembers organizationId={organizationId} />
             </LockableContainer>
             <SeatUsageCard organizationId={organizationId} />
-            {canManageOrganizationBilling(currentRole) &&
-              effectiveParentOrganizationId === null && (
-                <KiloPassUsageCard organizationId={organizationId} />
-              )}
+            {canBilling && effectiveParentOrganizationId === null && (
+              <KiloPassUsageCard organizationId={organizationId} />
+            )}
             {canBilling && (activeKiloclawsError || hasActiveKiloclaws) && (
               <OrgActiveKiloclawsCard organizationId={organizationId} />
             )}

@@ -102,8 +102,18 @@ export function canManageOrganizationOwners(role: OrganizationRole | undefined):
  * `isMoneyRole` (lib/hooks/use-organization-queries.ts) — both had the
  * identical `role === 'owner' || role === 'billing_manager'` check; `admin`
  * was added because admins hold the same authority as owners.
+ *
+ * Kilo staff (`options.isKiloAdmin`) override the role check, matching the
+ * staff-console override convention of {@link invitableOrganizationRoles} and
+ * {@link assignableOrganizationRoles}.
  */
-export function canManageOrganizationBilling(role: OrganizationRole | undefined): boolean {
+export function canManageOrganizationBilling(
+  role: OrganizationRole | undefined,
+  options: { isKiloAdmin?: boolean } = {}
+): boolean {
+  if (options.isKiloAdmin) {
+    return true;
+  }
   return ORGANIZATION_BILLING_ROLES.some(allowed => allowed === role);
 }
 

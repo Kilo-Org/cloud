@@ -402,7 +402,7 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',
       BENCHMARK_SCHEDULER_CONFIG: '{}',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-      STS: mintingStsBinding({}),
+      STS: mintingStsBinding({ INTERNAL_API_SECRET: 'secret' }),
     } as unknown as Env;
     planReads.length = 0;
     await worker.scheduled({ cron: '* * * * *' } as ScheduledController, env);
@@ -530,4 +530,66 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
     expect(components.worst).toBeLessThanOrEqual(700);
     expect(components.worst).toBeLessThan(1_000);
   }, 60_000);
+
+  it('runs the usage-receipts pass once per one-minute tick', async () => {
+    vi.useRealTimers();
+    const sqlite = newTickDb();
+    const usageId = 'aaaa1111-1111-4111-8111-111111111111';
+    sqlite
+      .prepare(
+        `INSERT INTO paid_model_requests
+          (id, engine_identity, model, variant, rep, case_id, generation, pool_request_id,
+            state, assignment_id, owner_type, owner_id, platform_covered, reason, api,
+            executor_user_id, project_id, usage_id, platform_organization_id,
+            created_at, updated_at)
+        VALUES ('receipts-tick-1', 'engine-test', 'vendor/alpha', 'high', 0, 'case-a', 1, NULL,
+          'admitted', 'bbbb2222-2222-4222-8222-222222222222', 'user', 'user-1', 0, NULL,
+          'chat/completions', 'bench-user', 'project-test', ?, NULL, ?, ?)`
+      )
+      .run(usageId, AT, AT);
+    let receiptPosts = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.pathname.endsWith('/api/internal/usage/receipts') && init?.method === 'POST') {
+        receiptPosts += 1;
+        if (typeof init.body !== 'string') throw new Error('expected a string request body');
+        const body = JSON.parse(init.body) as { usageIds: string[] };
+        return new Response(
+          JSON.stringify({
+            receipts: body.usageIds.map(id => ({
+              usageId: id,
+              status: 'pending',
+              microdollars: null,
+              payerType: null,
+              payerId: null,
+              projectId: null,
+              requestedModel: null,
+              model: null,
+              createdAt: null,
+            })),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.pathname.endsWith('/api/openrouter/models'))
+        return new Response(JSON.stringify(CATALOG), { status: 200 });
+      if (url.pathname.endsWith('/internal/bot-tokens')) {
+        if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+        const body = JSON.parse(init.body) as { audience: string; scope: string };
+        return new Response(JSON.stringify(utsBotTokenAnswer(body.audience, body.scope)), {
+          status: 200,
+        });
+      }
+      if (url.pathname.includes('/models'))
+        return new Response(JSON.stringify(CATALOG), { status: 200 });
+      return new Response(JSON.stringify({ error: 'unexpected url' }), { status: 404 });
+    });
+
+    await runTick(sqlite);
+
+    expect(receiptPosts).toBe(4);
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get('receipts-tick-1')
+    ).toEqual({ state: 'admitted' });
+  }, 30_000);
 });

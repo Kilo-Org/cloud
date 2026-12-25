@@ -35,11 +35,7 @@ import {
 } from './run';
 import { continueDailyReconcile, dailyReconcileSubscriptions } from './subscriptions';
 import { registerCaseInferenceRoutes } from './case-inference';
-import {
-  reconcilePaidBenchmarkRequests,
-  reconcilePaidUsageReceipts,
-  registerPaidBenchmarkRoutes,
-} from './paid-benchmark';
+import { reconcilePaidBenchmarkRequests, registerPaidBenchmarkRoutes } from './paid-benchmark';
 
 // Queue name of the dead-letter queue, matched against batch.queue.
 const DLQ_NAME = 'auto-routing-benchmark-dlq';
@@ -324,9 +320,8 @@ export default {
     // finished ones, and deliver the durable pin notifications. Never starts a request.
     try {
       const reconciled = await reconcilePaidBenchmarkRequests(env, { ctx });
-      const receipts = await reconcilePaidUsageReceipts(env, { ctx });
       if (
-        receipts.recorded > 0 ||
+        reconciled.receipts.recorded > 0 ||
         reconciled.completed.length > 0 ||
         reconciled.failed.length > 0 ||
         reconciled.closed.length > 0
@@ -336,7 +331,7 @@ export default {
             event: 'benchmark_paid_tick_completed',
             cron: controller.cron,
             reconciled,
-            receipts,
+            receipts: reconciled.receipts,
           })
         );
     } catch (error) {

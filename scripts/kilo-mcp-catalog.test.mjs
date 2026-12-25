@@ -808,39 +808,76 @@ function validate(workflow) {
     step => step.run === embedCommand,
     `${stsIndexJobName} upserts Vectorize`
   );
-  const staleGuard = findStep(
+  const indexGate = findStep(
     indexJob,
-    step => step.id === 'stale_catalog',
-    `${stsIndexJobName} refuses a stale catalog`
+    step => step.id === 'index_gate',
+    `${stsIndexJobName} decides before minting whether an upsert is needed`
+  );
+  assert.equal(indexGate.env?.BASE_SHA, '${{ github.event.before }}');
+  assert.ok(
+    indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(upsert),
+    `${stsIndexJobName}: index gate runs before the Vectorize upsert`
+  );
+  for (const input of [
+    'services/kilo-mcp/catalog.json',
+    'services/kilo-mcp/scripts/embed-catalog.ts',
+    'services/kilo-mcp/src/embedding.ts',
+  ]) {
+    assert.ok(
+      (indexGate.run ?? '').includes(`inputs=(${input} `) ||
+        (indexGate.run ?? '').includes(`${input})`) ||
+        (indexGate.run ?? '').includes(` ${input}`),
+      `${stsIndexJobName}: index gate diffs ${input}`
+    );
+  }
+  assert.match(
+    indexGate.run ?? '',
+    /git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"/,
+    `${stsIndexJobName}: index gate diffs the push against HEAD`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git fetch --no-tags --depth=1 origin main/,
+    `${stsIndexJobName}: index gate fetches latest main`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git rev-parse FETCH_HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale check reads the latest catalog blob`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git rev-parse HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale check reads this run's catalog blob`
   );
   assert.ok(
-    indexJob.steps.indexOf(staleGuard) < indexJob.steps.indexOf(upsert),
-    `${stsIndexJobName}: stale guard runs before the Vectorize upsert`
+    (indexGate.run ?? '').match(/emit "[^"]*" false/g)?.length >= 2,
+    `${stsIndexJobName}: unchanged inputs and a stale catalog both skip the upsert`
   );
   assert.match(
-    staleGuard.run ?? '',
-    /git fetch --no-tags --depth=1 origin main/,
-    `${stsIndexJobName}: stale guard fetches latest main`
+    indexGate.run ?? '',
+    /echo "needs_upsert=\$2"/,
+    `${stsIndexJobName}: index gate publishes needs_upsert`
   );
   assert.match(
-    staleGuard.run ?? '',
-    /git rev-parse FETCH_HEAD:services\/kilo-mcp\/catalog\.json/,
-    `${stsIndexJobName}: stale guard reads the latest catalog blob`
+    indexGate.run ?? '',
+    /all zeros; failing closed/,
+    `${stsIndexJobName}: an all-zero push base fails closed`
   );
   assert.match(
-    staleGuard.run ?? '',
-    /git rev-parse HEAD:services\/kilo-mcp\/catalog\.json/,
-    `${stsIndexJobName}: stale guard reads this run's catalog blob`
+    indexGate.run ?? '',
+    /No usable push base SHA; failing closed/,
+    `${stsIndexJobName}: a missing push base fails closed`
   );
   assert.match(
-    staleGuard.run ?? '',
-    /stale=true/,
-    `${stsIndexJobName}: stale guard marks a superseded catalog`
+    indexGate.run ?? '',
+    /unreachable; failing closed/,
+    `${stsIndexJobName}: an unreachable push base fails closed`
   );
   assert.equal(
     upsert.if,
-    "steps.stale_catalog.outputs.stale != 'true'",
-    `${stsIndexJobName}: a stale catalog never overwrites a newer main catalog in Vectorize`
+    "steps.index_gate.outputs.needs_upsert == 'true'",
+    `${stsIndexJobName}: mint-gated upsert never runs for unchanged or stale index inputs`
   );
   assert.equal(
     upsert.env?.CLOUDFLARE_API_TOKEN,
@@ -919,10 +956,29 @@ function validate(workflow) {
   const mint = findStep(indexJob, step => step.id === 'sts', 'the index mints a deploy token');
   assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
   assert.equal(mint.env?.STS_ENVIRONMENT, 'production');
+  assert.ok(
+    indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(mint),
+    `${stsIndexJobName}: index gate decides before any STS mint`
+  );
+  for (const [label, gated] of [
+    ['prune-id collection', ids],
+    ['STS mint', mint],
+  ]) {
+    assert.equal(
+      gated.if,
+      "steps.index_gate.outputs.needs_upsert == 'true'",
+      `${stsIndexJobName}: ${label} is skipped when no upsert is needed`
+    );
+  }
   const aiCheck = findStep(
     indexJob,
     step => step.run === 'bash scripts/ci/check-catalog-workers-ai.sh',
     'the index verifies Workers AI authorization before using it'
+  );
+  assert.equal(
+    aiCheck.if,
+    "steps.index_gate.outputs.needs_upsert == 'true'",
+    `${stsIndexJobName}: Workers AI check is skipped when no upsert is needed`
   );
   assert.equal(aiCheck.env?.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
   assert.equal(aiCheck.env?.CLOUDFLARE_ACCOUNT_ID, upsert.env?.CLOUDFLARE_ACCOUNT_ID);

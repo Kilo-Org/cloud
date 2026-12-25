@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { inspect } from 'node:util';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   AIAttributionServiceError,
@@ -334,6 +335,156 @@ describe('createFlexibleAIAttributionTracker', () => {
       totalAiLines: null,
       retentionScore: null,
     });
+  });
+});
+
+describe('upstream failure redaction', () => {
+  const marker = 'canary-synthetic-attribution-marker';
+  const canaryFixture = {
+    organization_id: 'org-example',
+    project_id: `project-${marker}`,
+    file_path: `path-${marker}.ts`,
+    branch: `branch-${marker}`,
+  };
+
+  function captureConsole() {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    return {
+      warn,
+      expectNoMarker() {
+        for (const call of [...log.mock.calls, ...warn.mock.calls, ...error.mock.calls]) {
+          expect(inspect(call, { depth: null })).not.toContain(marker);
+        }
+      },
+    };
+  }
+
+  async function expectSafeError(
+    promise: Promise<unknown>,
+    expectedMessage: string,
+    expectedStatus: number
+  ) {
+    const error = await promise.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AIAttributionServiceError);
+    expect(error).toMatchObject({ failure: 'upstream_error', status: expectedStatus });
+    expect((error as Error).message).toBe(expectedMessage);
+    expect((error as Error).cause).toBeUndefined();
+    expect(inspect(error, { depth: null })).not.toContain(marker);
+  }
+
+  const callers = [
+    { name: 'getFileAttributionEvents', run: () => getFileAttributionEvents(canaryFixture) },
+    { name: 'getAIAttributionDebugData', run: () => getAIAttributionDebugData(canaryFixture) },
+    {
+      name: 'deleteAIAttribution',
+      run: () => deleteAIAttribution({ ...canaryFixture, attribution_id: 7 }),
+    },
+  ];
+
+  test.each(callers)(
+    '$name discards a non-OK body without leaking its text or request parameters',
+    async ({ run }) => {
+      setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+      fetchSpy.mockResolvedValue(new Response(`upstream ${marker}`, { status: 502 }));
+      const consoleSpies = captureConsole();
+
+      await expectSafeError(run(), 'AI Attribution service error (502)', 502);
+      consoleSpies.expectNoMarker();
+    }
+  );
+
+  test.each(callers)(
+    '$name hides parser details for a non-JSON success response',
+    async ({ run }) => {
+      setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+      fetchSpy.mockResolvedValue(new Response(`not-json ${marker}`));
+      const consoleSpies = captureConsole();
+
+      await expectSafeError(run(), 'AI Attribution service returned an invalid response', 200);
+      consoleSpies.expectNoMarker();
+    }
+  );
+
+  it('getFileAttributionEvents does not include the upstream error string on success:false', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ success: false, error: `upstream ${marker}` }))
+    );
+    const consoleSpies = captureConsole();
+
+    await expectSafeError(
+      getFileAttributionEvents(canaryFixture),
+      'AI Attribution service returned an error response',
+      200
+    );
+    consoleSpies.expectNoMarker();
+  });
+
+  it('tracker warns with only organization id, error name and HTTP status for a non-OK reply', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(new Response(`upstream ${marker}`, { status: 503 }));
+    const consoleSpies = captureConsole();
+
+    const tracker = createFlexibleAIAttributionTracker(canaryFixture);
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+    expect(consoleSpies.warn).toHaveBeenCalledWith(
+      'Failed to fetch AI attribution events, skipping AI line counting',
+      {
+        organization_id: canaryFixture.organization_id,
+        errorName: 'AIAttributionServiceError',
+        status: 503,
+      }
+    );
+    consoleSpies.expectNoMarker();
+  });
+
+  it('tracker does not log parser details for a non-JSON success reply', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(new Response(`not-json ${marker}`));
+    const consoleSpies = captureConsole();
+
+    const tracker = createFlexibleAIAttributionTracker(canaryFixture);
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+    expect(consoleSpies.warn).toHaveBeenCalledWith(
+      'Failed to fetch AI attribution events, skipping AI line counting',
+      {
+        organization_id: canaryFixture.organization_id,
+        errorName: 'AIAttributionServiceError',
+        status: 200,
+      }
+    );
+    consoleSpies.expectNoMarker();
+  });
+
+  it('tracker does not log a rejected fetch message', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockRejectedValue(new Error(`worker failed ${marker}`));
+    const consoleSpies = captureConsole();
+
+    const tracker = createFlexibleAIAttributionTracker(canaryFixture);
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+    expect(consoleSpies.warn).toHaveBeenCalledWith(
+      'Failed to fetch AI attribution events, skipping AI line counting',
+      {
+        organization_id: canaryFixture.organization_id,
+        errorName: 'Error',
+      }
+    );
+    consoleSpies.expectNoMarker();
   });
 });
 

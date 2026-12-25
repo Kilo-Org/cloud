@@ -743,6 +743,9 @@ const cacheWrittenWorkflows = (
   if (!isEntryCurrent(storageArea, entry, generation)) {
     return;
   }
+  // Supersede in-flight reads that started during this write so they cannot
+  // later commit a pre-write snapshot over the just-written cache state.
+  entry.generation = ++generationCounter;
   entry.workflows = { raw: workflows, value: workflows };
   entry.workflowsById = undefined;
   entry.metadata =

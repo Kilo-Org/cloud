@@ -1005,35 +1005,108 @@ describe('workflow metadata index and cache', () => {
   });
 
   it('bounds cached by-id results with LRU eviction per storage entry', async () => {
-    const values = new Map<string, unknown>();
-    const workflow: AgentWorkflow = {
-      ...baseInput,
-      approvedScriptHash: undefined,
-      createdAt: 1,
-      id: 'wf-0',
-      updatedAt: 1,
+    const createWorkflowStorage = (id: string) => {
+      const values = new Map<string, unknown>();
+      const workflow: AgentWorkflow = {
+        ...baseInput,
+        approvedScriptHash: undefined,
+        createdAt: 1,
+        id,
+        updatedAt: 1,
+      };
+      values.set(AGENT_WORKFLOWS_STORAGE_KEY, [workflow]);
+      return createWatchableStorage(values);
     };
-    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [workflow]);
-    const { storage } = createWatchableStorage(values);
+    const { storage } = createWorkflowStorage('wf-0');
+    const { storage: secondStorage } = createWorkflowStorage('wf-other');
 
-    await loadAgentWorkflowById(storage, 'wf-0');
-    for (let index = 1; index <= AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE; index += 1) {
-      // eslint-disable-next-line no-await-in-loop -- LRU fill order depends on sequential distinct lookups.
-      await expect(loadAgentWorkflowById(storage, `missing-${index}`)).resolves.toBeUndefined();
-    }
+    const fillToCap = async (
+      targetStorage: AgentWorkflowsStorageArea,
+      cachedId: string
+    ): Promise<void> => {
+      await loadAgentWorkflowById(targetStorage, cachedId);
+      for (let index = 1; index < AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE; index += 1) {
+        // eslint-disable-next-line no-await-in-loop -- LRU fill order depends on sequential distinct lookups.
+        await expect(
+          loadAgentWorkflowById(targetStorage, `missing-${index}`)
+        ).resolves.toBeUndefined();
+      }
+      // Refresh the oldest id so it survives the next overflow.
+      await expect(loadAgentWorkflowById(targetStorage, cachedId)).resolves.toMatchObject({
+        id: cachedId,
+      });
+      await expect(
+        loadAgentWorkflowById(targetStorage, `missing-${AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE}`)
+      ).resolves.toBeUndefined();
+    };
+
+    await fillToCap(storage, 'wf-0');
+    await fillToCap(secondStorage, 'wf-other');
+
     const safeParse = vi.spyOn(storedAgentWorkflowsSchema, 'safeParse');
     try {
-      // The oldest id was evicted, so resolving it again reparses the cached raw collection.
+      // Re-accessed ids stay cached in their own entry despite the other entry filling its cap.
       await loadAgentWorkflowById(storage, 'wf-0');
+      await loadAgentWorkflowById(secondStorage, 'wf-other');
+      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
+      expect(safeParse).not.toHaveBeenCalled();
+
+      // The oldest id in each entry was evicted, so resolving it reparses the cached raw collection.
+      await loadAgentWorkflowById(storage, 'missing-1');
       // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
       expect(safeParse).toHaveBeenCalledOnce();
-      // The most recent id is still cached and does not reparse.
+      await loadAgentWorkflowById(secondStorage, 'missing-1');
+      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
+      expect(safeParse).toHaveBeenCalledTimes(2);
+
+      // The most recent ids are still cached and do not reparse.
       await loadAgentWorkflowById(storage, `missing-${AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE}`);
+      await loadAgentWorkflowById(secondStorage, `missing-${AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE}`);
       // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
-      expect(safeParse).toHaveBeenCalledOnce();
+      expect(safeParse).toHaveBeenCalledTimes(2);
     } finally {
       safeParse.mockRestore();
     }
+  });
+
+  it('does not commit a superseded in-flight by-id read after a completed write', async () => {
+    const values = new Map<string, unknown>();
+    const stale: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-1',
+      name: 'Stale',
+      updatedAt: 1,
+    };
+    const fresh: AgentWorkflow = { ...stale, name: 'Fresh' };
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [stale]);
+
+    const removeStarted = Promise.withResolvers<void>();
+    const releaseRemove = Promise.withResolvers<void>();
+    const readResult = Promise.withResolvers<unknown>();
+    const getItem = vi.fn(() => readResult.promise);
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: () => getItem(),
+      removeItem: () => {
+        removeStarted.resolve();
+        return releaseRemove.promise;
+      },
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+      watch: () => () => {},
+    };
+
+    const save = saveAgentWorkflows(storage, [fresh]);
+    await removeStarted.promise;
+    const pendingRead = loadAgentWorkflowById(storage, 'wf-1');
+    releaseRemove.resolve();
+    await save;
+    readResult.resolve([stale]);
+
+    await expect(pendingRead).resolves.toMatchObject({ name: 'Stale' });
+    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ name: 'Fresh' });
   });
 
   it('reuses non-watchable by-id entries only while the raw reference is unchanged', async () => {

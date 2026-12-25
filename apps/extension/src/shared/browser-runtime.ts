@@ -845,8 +845,11 @@ const downloadStepText = (toolName: string, args: Record<string, unknown>) => {
 /**
  * What the tab shows about the download a call's own command started: the
  * browser announces a download (`Browser.downloadWillBegin`) and records the
- * navigation that produced it. A call that started no navigation cannot have
- * started one of these, so it never waits for a file.
+ * navigation that produced it. A call that started no navigation can still
+ * produce a download. With a witness, settling pays the bounded start grace
+ * (`DOWNLOAD_START_GRACE_MS`) and waits up to `DOWNLOAD_ANNOUNCE_GRACE_MS` once
+ * an announced download, unanswered document navigation, or attachment
+ * response is seen.
  */
 interface DownloadWitness {
   /** The downloads the tab announced since the last read, drained so each is claimed exactly once. */

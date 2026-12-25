@@ -761,6 +761,35 @@ describe('handleLatencyIngest bearer admission', () => {
     expect(serialized).not.toContain(NEXTAUTH_SECRET);
     expect(serialized).not.toContain('read failed');
   });
+
+  it('bounds an unexpected secret-read error class without logging a custom error name', async () => {
+    const { deps, lines } = makeDeps({
+      readNextAuthSecret: async () => {
+        const error = new Error(`read failed for ${NEXTAUTH_SECRET}`);
+        error.name = `Secret-${NEXTAUTH_SECRET}`;
+        throw error;
+      },
+    });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+    expect(lines).toContainEqual({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'Error',
+    });
+    expect(durationLines(lines)).toEqual([
+      expect.objectContaining({
+        route: '/v1/latency',
+        status: 503,
+        outcome: 'auth_unavailable',
+      }),
+    ]);
+    const serialized = JSON.stringify(lines);
+    expect(serialized).not.toContain(NEXTAUTH_SECRET);
+    expect(serialized).not.toContain('read failed');
+  });
 });
 
 const TEST_CTX = {

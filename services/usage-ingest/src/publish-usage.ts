@@ -23,6 +23,7 @@ import { handlePublishExaUsage } from './publish-exa-usage';
 import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import { schemaRejectionDetails } from './rejection-diagnostics';
 import { RESOURCE_METADATA_PATH } from './sts';
+import { parseTraceContext, toQueueTraceCarrier } from './trace';
 
 export type Env = Omit<
   CloudflareEnv,
@@ -92,6 +93,8 @@ async function handlePublishUsage(
   const auth = await authorizePublish(request, env, USAGE_INGEST_USAGE_PATH, ctx);
   if (auth instanceof Response) return auth;
 
+  const trace = parseTraceContext(request.headers);
+
   const body = await readBoundedJsonBody(request, MAX_USAGE_BYTES, category =>
     logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }))
   );
@@ -121,24 +124,29 @@ async function handlePublishUsage(
   // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.
   // They are measured outside the limit: their fixed size fits the queue headroom, and counting
   // them could reject a record that fit before the padding.
-  const usage = toUsageRecordWireBody(result.data);
+  const usage: LlmUsageQueueMessage = {
+    ...toUsageRecordWireBody(result.data),
+    ...toQueueTraceCarrier(trace),
+  };
 
-  return publishWithHedge(usage, env, entryAtMs, auth, ctx);
+  return publishWithHedge(usage, env, entryAtMs, auth, trace?.traceId, ctx);
 }
 
 type StartedSend = {
   pending: Promise<unknown>;
   sendStartedAt: number;
   accepted: Promise<boolean>;
+  traceId?: string;
 };
 
-function logEnqueueUnavailable(usageId: string, sendStartedAt: number): void {
+function logEnqueueUnavailable(usageId: string, sendStartedAt: number, traceId?: string): void {
   logSafely('warn', () => ({
     event: 'usage_ingest_enqueue',
     usage_id: usageId,
     outcome: 'unavailable',
     after_send_at_ms: Date.now(),
     send_duration_ms: Math.round(performance.now() - sendStartedAt),
+    ...(traceId === undefined ? {} : { trace_id: traceId }),
   }));
 }
 
@@ -147,6 +155,7 @@ function startSend(
   env: Env,
   entryAtMs: number,
   auth: PublishAuthFields,
+  traceId: string | undefined,
   ctx: ExecutionContext | undefined
 ): StartedSend | Response {
   const beforeSendAtMs = Date.now();
@@ -155,6 +164,7 @@ function startSend(
     usage_id: usage.core.id,
     publisher_entry_at_ms: entryAtMs,
     before_send_at_ms: beforeSendAtMs,
+    ...(traceId === undefined ? {} : { trace_id: traceId }),
     ...auth,
   }));
   const sendStartedAt = performance.now();
@@ -164,7 +174,7 @@ function startSend(
       contentType: 'json',
     });
   } catch {
-    logEnqueueUnavailable(usage.core.id, sendStartedAt);
+    logEnqueueUnavailable(usage.core.id, sendStartedAt, traceId);
     return errorResponse('Queue unavailable', 503);
   }
   const usageId = usage.core.id;
@@ -178,6 +188,7 @@ function startSend(
         before_send_at_ms: beforeSendAtMs,
         after_send_at_ms: Date.now(),
         send_duration_ms: Math.round(performance.now() - sendStartedAt),
+        ...(traceId === undefined ? {} : { trace_id: traceId }),
         ...queueMetrics(response),
       }));
       return true;
@@ -205,12 +216,12 @@ function startSend(
       }));
     }
   }
-  return { pending, sendStartedAt, accepted };
+  return { pending, sendStartedAt, accepted, traceId };
 }
 
 async function finishSend(send: StartedSend, usageId: string): Promise<Response> {
   if (await send.accepted) return new Response(null, { status: 202 });
-  logEnqueueUnavailable(usageId, send.sendStartedAt);
+  logEnqueueUnavailable(usageId, send.sendStartedAt, send.traceId);
   return errorResponse('Queue unavailable', 503);
 }
 
@@ -326,10 +337,11 @@ async function publishWithHedge(
   env: Env,
   entryAtMs: number,
   auth: PublishAuthFields,
+  traceId: string | undefined,
   ctx: ExecutionContext | undefined
 ): Promise<Response> {
   const usageId = usage.core.id;
-  const send = startSend(usage, env, entryAtMs, auth, ctx);
+  const send = startSend(usage, env, entryAtMs, auth, traceId, ctx);
   if (send instanceof Response) return send;
   const delayMs = HEDGE_DELAY_MS;
   const main = settleSend(send.pending, send.sendStartedAt);

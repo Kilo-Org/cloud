@@ -604,6 +604,14 @@
       }
     },
     {
+      // The mount's regression suite walks the sign-out, write-refusal,
+      // auth-epoch, and announcement-window interleavings of one drain ladder.
+      "files": ["src/components/agent-briefing/briefing-sync-mount.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 480, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

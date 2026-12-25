@@ -15,12 +15,17 @@ import {
   readableBriefingOrganizationIds,
 } from '@/lib/agent-briefing-state';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
+import { rememberAnnouncedDismissals } from '@/lib/agent-briefing-announcements';
 import { type BriefingDismissal } from '@/lib/agent-briefing-dismissals';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
+import {
+  connectionRefusesWrites,
+  useOfflineBannerState,
+} from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
@@ -29,25 +34,8 @@ import { useTRPC } from '@/lib/trpc';
 /** The dismissal drain could not finish a step; the ladder owns the retry. */
 type DrainFailure = { readonly kind: 'sync-failed' };
 
-/**
- * One report id per already-announced hidden brief; a small window keeps the
- * mount's memory bounded for a session that dismisses many briefs.
- */
-const MAX_ANNOUNCED_DISMISSALS = 64;
-
 /** How many offline dismissals post at once before a failure stops the batch. */
 const MAX_CONCURRENT_DISMISSALS = 4;
-
-function rememberAnnouncedDismissal(announced: Set<string>, reportId: string): void {
-  announced.add(reportId);
-  if (announced.size <= MAX_ANNOUNCED_DISMISSALS) {
-    return;
-  }
-  const oldest = announced.values().next().value;
-  if (oldest !== undefined) {
-    announced.delete(oldest);
-  }
-}
 
 export function BriefingSyncMount() {
   const trpc = useTRPC();
@@ -115,6 +103,8 @@ export function BriefingSyncMount() {
           readonly persisted: number;
           readonly failedReportIds: readonly string[];
         };
+    const fencesAllowSync = () =>
+      isCurrentAuthEpoch(authEpoch) && !isSignOutActive() && !connectionRefusesWrites();
 
     /**
      * Drain every pending dismissal through a bounded-concurrency worker pool,
@@ -125,7 +115,7 @@ export function BriefingSyncMount() {
      * and announce once each.
      */
     async function drainOnce(attempt: SurfaceAttempt<DrainFailure>): Promise<DrainBatchResult> {
-      const canPublish = () => isCurrentAuthEpoch(authEpoch) && attempt.owns();
+      const canPublish = () => fencesAllowSync() && attempt.owns();
       if (!canPublish()) {
         return { kind: 'neutral' };
       }
@@ -140,7 +130,7 @@ export function BriefingSyncMount() {
       const initialWindowSize = Math.min(pendingDismissals.length, MAX_CONCURRENT_DISMISSALS);
       let nextIndex = 0;
       let initialCompleted = 0;
-      let initialSettled = 0;
+      let initialAccepted = 0;
       const drainState = { aborted: false, gateOpen: false };
       let openGate: () => void = () => undefined;
       const initialGate = new Promise<void>(resolve => {
@@ -183,9 +173,11 @@ export function BriefingSyncMount() {
         }
         const isInitial = index < initialWindowSize;
         let settled = false;
+        let accepted = false;
         try {
           await dismiss({ reportId: item.reportId });
           settled = true;
+          accepted = true;
         } catch (error) {
           if (briefingAccessDenied(error) || briefingReportMissing(error)) {
             settled = true;
@@ -197,8 +189,8 @@ export function BriefingSyncMount() {
         }
         if (settled) {
           settledReportIds.add(item.reportId);
-          if (isInitial) {
-            initialSettled += 1;
+          if (accepted && isInitial) {
+            initialAccepted += 1;
             openGate();
           }
         } else {
@@ -208,8 +200,10 @@ export function BriefingSyncMount() {
           initialCompleted += 1;
           if (initialCompleted === initialWindowSize) {
             // An outage fails the whole first window: stop claiming the rest
-            // until the retry ladder brings the app back.
-            if (initialSettled === 0) {
+            // until the retry ladder brings the app back. Only an accepted
+            // dismissal proves the transport works; a terminal error settles
+            // the report without opening the gate early.
+            if (initialAccepted === 0) {
               drainState.aborted = true;
             }
             openGate();
@@ -268,19 +262,18 @@ export function BriefingSyncMount() {
           attempt.abandon();
           return;
         }
-        if (!isCurrentAuthEpoch(authEpoch) || !attempt.owns()) {
+        if (!attempt.owns()) {
+          return;
+        }
+        if (!fencesAllowSync()) {
+          attempt.abandon();
           return;
         }
         if (outcome.failedReportIds.length > 0) {
           setFailures(count => count + 1);
-          let announcedNew = false;
-          for (const reportId of outcome.failedReportIds) {
-            if (!announcedDismissFailures.current.has(reportId)) {
-              rememberAnnouncedDismissal(announcedDismissFailures.current, reportId);
-              announcedNew = true;
-            }
-          }
-          if (announcedNew) {
+          if (
+            rememberAnnouncedDismissals(announcedDismissFailures.current, outcome.failedReportIds)
+          ) {
             toast.error(i18n.t('agentBriefing.dismissFailed'));
           }
           attempt.fail({ kind: 'sync-failed' });

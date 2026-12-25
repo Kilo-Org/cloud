@@ -41,6 +41,8 @@ import {
   remoteServerViewsFor,
 } from './remote-mcp-state';
 import {
+  forgetViewDocuments,
+  forgetViewDocumentsFor,
   openViewBridge,
   readViewDocument,
   type RemoteMcpViewDocument,
@@ -290,6 +292,7 @@ function dropStaleAnswers(): void {
     discovered.delete(id);
     closeAppsFor(id);
     inFlightByServer.delete(id);
+    forgetViewDocumentsFor(id);
   }
 }
 
@@ -521,6 +524,7 @@ export async function ensureRemoteMcp(
     forgetCache();
     discovered = new Map();
     forgetCallResults();
+    forgetViewDocuments();
     inFlight = undefined;
     inFlightByServer.clear();
     closeAllApps();
@@ -632,6 +636,7 @@ export function forgetRemoteMcp(): void {
   forgetCache();
   discovered = new Map();
   forgetCallResults();
+  forgetViewDocuments();
   inFlight = undefined;
   inFlightByServer.clear();
   closeAllApps();

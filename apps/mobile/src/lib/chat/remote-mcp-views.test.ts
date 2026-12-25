@@ -63,7 +63,7 @@ vi.mock('./remote-mcp-oauth-provider', () => ({ remoteMcpOAuthProvider: () => ({
 const answers = vi.hoisted(() => ({
   /** What one server answers its discovery with, so two servers can differ. */
   tools: (_held: RemoteMcpServer) => Effect.succeed<readonly Tool[]>([]),
-  resource: (): Effect.Effect<RemoteMcpResource, RemoteMcpError> =>
+  resource: (_deps: RemoteMcpClientDeps): Effect.Effect<RemoteMcpResource, RemoteMcpError> =>
     Effect.succeed({
       uri: '',
       mimeType: undefined,
@@ -88,7 +88,7 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
   },
   remoteMcpClient: (held: RemoteMcpServer, deps: RemoteMcpClientDeps) => {
     world.clients.push({ server: held, deps });
-    return { resource: () => answers.resource() };
+    return { resource: () => answers.resource(deps) };
   },
   remoteMcpApp: (
     held: RemoteMcpServer,
@@ -105,6 +105,12 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
 // guarantee: `vi.mock` is hoisted, and this module reads the store at load time.
 const { ensureRemoteMcp, forgetRemoteMcp, openRemoteMcpApp, readRemoteMcpView } =
   await import('./remote-mcp');
+const {
+  MAX_VIEW_DOCUMENT_BYTES,
+  MAX_VIEW_DOCUMENT_ENTRIES,
+  VIEW_DOCUMENT_TTL_MS,
+  forgetViewDocumentsFor,
+} = await import('./remote-mcp-views');
 const { mcpCallResultOf } = await import('./remote-mcp-call-results');
 const { remoteServerView } = await import('./remote-mcp-surface');
 
@@ -135,16 +141,20 @@ async function discoveredWithChart() {
   return view;
 }
 
+/** One resource document, for a read that is held open across a test. */
+function chartResource(text: string): RemoteMcpResource {
+  return {
+    uri: 'ui://alpha/chart.html',
+    mimeType: 'text/html;profile=mcp-app',
+    text,
+    blob: undefined,
+    _meta: undefined,
+  };
+}
+
 /** The document the resource answers with. */
 function answering(text: string, meta: Readonly<Record<string, unknown>> | undefined) {
-  answers.resource = () =>
-    Effect.succeed({
-      uri: 'ui://alpha/chart.html',
-      mimeType: 'text/html;profile=mcp-app',
-      text,
-      blob: undefined,
-      _meta: meta,
-    });
+  answers.resource = () => Effect.succeed({ ...chartResource(text), _meta: meta });
 }
 
 afterEach(() => {
@@ -278,6 +288,256 @@ describe('the document a view is drawn from', () => {
     const read = await readRemoteMcpView(view);
     expect(read.kind).toBe('ready');
     expect(read.kind === 'ready' ? read.html : '').toContain('Content-Security-Policy');
+  });
+
+  it('is read once for repeated reads of the same document', async () => {
+    const view = await discoveredWithChart();
+
+    const first = await readRemoteMcpView(view);
+    const second = await readRemoteMcpView(view);
+
+    expect(first.kind).toBe('ready');
+    expect(second).toEqual(first);
+    expect(world.clients).toHaveLength(1);
+  });
+
+  it('shares one remote read between concurrent callers', async () => {
+    const view = await discoveredWithChart();
+    const gate = Promise.withResolvers<RemoteMcpResource>();
+    answers.resource = () => Effect.promise(() => gate.promise);
+
+    const reads = Promise.all([readRemoteMcpView(view), readRemoteMcpView(view)]);
+    expect(world.clients).toHaveLength(1);
+    gate.resolve(chartResource('<html><head></head><body>shared</body></html>'));
+    const [first, second] = await reads;
+
+    expect(first.kind).toBe('ready');
+    expect(second).toEqual(first);
+    expect(world.clients).toHaveLength(1);
+  });
+
+  it('ends only the caller that aborted until the last one cancels the read', async () => {
+    const view = await discoveredWithChart();
+    const gate = Promise.withResolvers<RemoteMcpResource>();
+    answers.resource = () => Effect.promise(() => gate.promise);
+    const first = new AbortController();
+    const second = new AbortController();
+
+    const aborted = readRemoteMcpView(view, first.signal);
+    const kept = readRemoteMcpView(view, second.signal);
+    const shared = world.clients[0]?.deps.signal;
+    first.abort();
+
+    expect(await aborted).toEqual({ kind: 'unavailable' });
+    expect(shared?.aborted).toBe(false);
+    gate.resolve(chartResource('<html><head></head><body>kept</body></html>'));
+    const read = await kept;
+    expect(read.kind === 'ready' ? read.html : '').toContain('kept');
+    expect(world.clients).toHaveLength(1);
+  });
+
+  it('cancels the remote read when the last caller aborts', async () => {
+    const view = await discoveredWithChart();
+    const gate = Promise.withResolvers<RemoteMcpResource>();
+    answers.resource = () => Effect.promise(() => gate.promise);
+    const controller = new AbortController();
+
+    const read = readRemoteMcpView(view, controller.signal);
+    const shared = world.clients[0]?.deps.signal;
+    controller.abort();
+    expect(await read).toEqual({ kind: 'unavailable' });
+    expect(shared?.aborted).toBe(true);
+
+    gate.resolve(chartResource('<html><head></head><body>aborted</body></html>'));
+    await Promise.resolve();
+    answering('<html><head></head><body>fresh</body></html>', undefined);
+    const next = await readRemoteMcpView(view);
+    expect(next.kind === 'ready' ? next.html : '').toContain('fresh');
+    expect(world.clients).toHaveLength(2);
+  });
+
+  it('reads again after a failed document', async () => {
+    const view = await discoveredWithChart();
+    answers.resource = () =>
+      Effect.fail(new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' }));
+
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'unavailable' });
+    answering('<html><head></head><body>recovered</body></html>', undefined);
+    const next = await readRemoteMcpView(view);
+
+    expect(next.kind === 'ready' ? next.html : '').toContain('recovered');
+    expect(world.clients).toHaveLength(2);
+  });
+
+  it('is read again after the server is disabled and enabled again', async () => {
+    const alpha = server({ id: 'alpha' });
+    const view = await discoveredWithChart();
+    await readRemoteMcpView(view);
+
+    world.servers = [{ ...alpha, enabled: false }];
+    emit(world.listeners);
+    world.servers = [alpha];
+    emit(world.listeners);
+    await ensureRemoteMcp(place);
+    const next = remoteServerView('mcp_alpha_chart');
+    if (next === undefined) {
+      throw new Error('the tool carries no view');
+    }
+    answering('<html><head></head><body>fresh</body></html>', undefined);
+    const read = await readRemoteMcpView(next);
+
+    expect(read.kind === 'ready' ? read.html : '').toContain('fresh');
+    expect(world.clients).toHaveLength(2);
+  });
+
+  it('does not cache a read whose server changed while it was in flight', async () => {
+    const alpha = server({ id: 'alpha' });
+    const view = await discoveredWithChart();
+    const gate = Promise.withResolvers<RemoteMcpResource>();
+    answers.resource = () => Effect.promise(() => gate.promise);
+    const stale = readRemoteMcpView(view);
+    const shared = world.clients[0]?.deps.signal;
+
+    world.servers = [{ ...alpha, enabled: false }];
+    emit(world.listeners);
+    expect(shared?.aborted).toBe(true);
+    gate.resolve(chartResource('<html><head></head><body>stale</body></html>'));
+    expect(await stale).toEqual({ kind: 'unavailable' });
+
+    world.servers = [alpha];
+    emit(world.listeners);
+    await ensureRemoteMcp(place);
+    const next = remoteServerView('mcp_alpha_chart');
+    if (next === undefined) {
+      throw new Error('the tool carries no view');
+    }
+    answering('<html><head></head><body>fresh</body></html>', undefined);
+    const read = await readRemoteMcpView(next);
+
+    expect(read.kind === 'ready' ? read.html : '').toContain('fresh');
+    expect(read.kind === 'ready' ? read.html : '').not.toContain('stale');
+    expect(world.clients).toHaveLength(2);
+  });
+
+  it('is read again after the connection is forgotten', async () => {
+    const view = await discoveredWithChart();
+    await readRemoteMcpView(view);
+    forgetRemoteMcp();
+    await ensureRemoteMcp(place);
+    const next = remoteServerView('mcp_alpha_chart');
+    if (next === undefined) {
+      throw new Error('the tool carries no view');
+    }
+
+    await readRemoteMcpView(next);
+
+    expect(world.clients).toHaveLength(2);
+  });
+
+  it('is read again after the account or place changes', async () => {
+    const view = await discoveredWithChart();
+    await readRemoteMcpView(view);
+    await ensureRemoteMcp({ chatScope: 'user-2:personal', org: { kind: 'personal' } });
+    const next = remoteServerView('mcp_alpha_chart');
+    if (next === undefined) {
+      throw new Error('the tool carries no view');
+    }
+
+    await readRemoteMcpView(next);
+
+    expect(world.clients).toHaveLength(2);
+  });
+
+  it('drops one server’s cached documents without touching another server’s', async () => {
+    const alphaChart = viewTool('mcp_alpha_chart', 'chart', 'ui://alpha/chart.html');
+    const betaOnlyChart = viewTool('mcp_beta_chart', 'chart', 'ui://beta/chart.html');
+    world.servers = [server({ id: 'alpha' }), server({ id: 'beta' })];
+    answers.tools = held => Effect.succeed(held.id === 'alpha' ? [alphaChart] : [betaOnlyChart]);
+    await ensureRemoteMcp(place);
+    const alphaView = remoteServerView('mcp_alpha_chart');
+    const betaView = remoteServerView('mcp_beta_chart');
+    if (alphaView === undefined || betaView === undefined) {
+      throw new Error('the tools carry no views');
+    }
+    await readRemoteMcpView(alphaView);
+    await readRemoteMcpView(betaView);
+    expect(world.clients).toHaveLength(2);
+
+    forgetViewDocumentsFor('alpha');
+    await readRemoteMcpView(alphaView);
+    await readRemoteMcpView(betaView);
+
+    expect(world.clients).toHaveLength(3);
+  });
+
+  it('expires a cached document after its ttl', async () => {
+    const view = await discoveredWithChart();
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    try {
+      await readRemoteMcpView(view);
+      now.mockReturnValue(1_000 + VIEW_DOCUMENT_TTL_MS);
+
+      await readRemoteMcpView(view);
+      expect(world.clients).toHaveLength(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts the oldest cached document when the cache is full', async () => {
+    const held = Array.from({ length: MAX_VIEW_DOCUMENT_ENTRIES + 1 }, (_, index) =>
+      viewTool(`mcp_alpha_tool_${index}`, `tool_${index}`, `ui://alpha/${index}.html`)
+    );
+    world.servers = [server({ id: 'alpha' })];
+    answers.tools = () => Effect.succeed(held);
+    await ensureRemoteMcp(place);
+    const viewAt = (index: number) => {
+      const found = remoteServerView(`mcp_alpha_tool_${index}`);
+      if (found === undefined) {
+        throw new Error('the tool carries no view');
+      }
+      return found;
+    };
+
+    // The reads fill the cache in order, so the first entry is the one evicted.
+    for (let index = 0; index < held.length; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- order decides which entry is evicted.
+      await readRemoteMcpView(viewAt(index));
+    }
+    expect(world.clients).toHaveLength(MAX_VIEW_DOCUMENT_ENTRIES + 1);
+
+    await readRemoteMcpView(viewAt(0));
+    expect(world.clients).toHaveLength(MAX_VIEW_DOCUMENT_ENTRIES + 2);
+    await readRemoteMcpView(viewAt(held.length - 1));
+    expect(world.clients).toHaveLength(MAX_VIEW_DOCUMENT_ENTRIES + 2);
+  });
+
+  it('evicts cached documents when the byte budget is spent', async () => {
+    const text = 'x'.repeat(900_000);
+    const count = Math.ceil(MAX_VIEW_DOCUMENT_BYTES / text.length) + 1;
+    const held = Array.from({ length: count }, (_, index) =>
+      viewTool(`mcp_alpha_tool_${index}`, `tool_${index}`, `ui://alpha/${index}.html`)
+    );
+    world.servers = [server({ id: 'alpha' })];
+    answers.tools = () => Effect.succeed(held);
+    answering(text, undefined);
+    await ensureRemoteMcp(place);
+    const viewAt = (index: number) => {
+      const found = remoteServerView(`mcp_alpha_tool_${index}`);
+      if (found === undefined) {
+        throw new Error('the tool carries no view');
+      }
+      return found;
+    };
+
+    for (let index = 0; index < held.length; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- order decides which entry is evicted.
+      await readRemoteMcpView(viewAt(index));
+    }
+    expect(world.clients).toHaveLength(count);
+
+    await readRemoteMcpView(viewAt(0));
+    expect(world.clients).toHaveLength(count + 1);
   });
 });
 

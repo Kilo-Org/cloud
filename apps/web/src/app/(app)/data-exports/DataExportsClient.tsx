@@ -164,7 +164,7 @@ export function DataExportsClient() {
         setChallenge({
           exportId: variables.exportId,
           challengeId: result.challengeId,
-          expiresAt: Date.now() + result.expiresInMinutes * 60_000,
+          expiresAt: Date.parse(result.expiresAt),
         });
         setIsDownloadCodeDialogOpen(true);
       },

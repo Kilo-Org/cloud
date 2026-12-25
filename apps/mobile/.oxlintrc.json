@@ -26,6 +26,10 @@
     {
       "name": "no-destructive-alert",
       "specifier": "../../tools/oxlint/no-destructive-alert.mjs"
+    },
+    {
+      "name": "validated-route-params",
+      "specifier": "../../tools/oxlint/validated-route-params/index.ts"
     }
   ],
   "options": {
@@ -363,6 +367,7 @@
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
+    "validated-route-params/require-parsed-param": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 

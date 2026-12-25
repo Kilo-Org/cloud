@@ -1106,6 +1106,29 @@ describe('createMobileAgentSessionManager cold open', () => {
     return { config, manager };
   }
 
+  it('requests only the resolved session from activeSessions.list', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({
+      sessions: [
+        {
+          id: SESSION_ID,
+          status: 'idle',
+          title: 'Remote session',
+          connectionId: 'cli-1',
+          capabilities: { attachments: true },
+        },
+      ],
+    });
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'remote',
+      kiloSessionId: SESSION_ID,
+      capabilities: { attachments: true },
+    });
+    expect(activeSessionsListQuery).toHaveBeenCalledWith({ sessionId: SESSION_ID });
+  });
+
   it('reuses the catalog metadata from resolveSession for the following fetchSession', async () => {
     getSessionQuery.mockResolvedValue(catalogRow());
     getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());

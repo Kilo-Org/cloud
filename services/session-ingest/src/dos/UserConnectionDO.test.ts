@@ -7524,6 +7524,40 @@ describe('UserConnectionDO', () => {
   });
 
   describe('getActiveSessions', () => {
+    it('getActiveSession returns the exact aggregate row for one live session', () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(
+        doInstance,
+        cliWs,
+        [
+          makeSession('root-1', 'busy', 'Root session', undefined, 'linux'),
+          makeSession('child-1', 'permission', 'Child session', 'root-1'),
+          makeSession('other', 'idle', 'Other session'),
+        ],
+        { protocolVersion: '2', capabilities: { attachments: true } }
+      );
+
+      const aggregated = doInstance.getActiveSessions();
+      const expected = aggregated.find(session => session.id === 'root-1');
+      expect(doInstance.getActiveSession('root-1')).toEqual(expected);
+      expect(doInstance.getActiveSession('other')).toEqual(
+        aggregated.find(session => session.id === 'other')
+      );
+    });
+
+    it('getActiveSession returns null for unknown, cleared, and disconnected sessions', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2')]);
+
+      expect(doInstance.getActiveSession('missing')).toBeNull();
+      await doInstance.clearSession('s1');
+      expect(doInstance.getActiveSession('s1')).toBeNull();
+      mockCtx.removeSocket(cliWs);
+      expect(doInstance.getActiveSession('s2')).toBeNull();
+    });
+
     it('returns sessions from live CLI connections', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');

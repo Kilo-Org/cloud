@@ -169,6 +169,12 @@ const listInputSchema = z
      * stay byte-compatible aside from optional `lastActivityAt`.
      */
     includeCloudAgentSessions: z.boolean().optional(),
+    /**
+     * Restrict the roster to one session id. Optional and ignored by older
+     * deployments, which keep returning the full roster for the caller to
+     * filter.
+     */
+    sessionId: z.string().min(1).optional(),
   })
   .optional();
 
@@ -845,6 +851,7 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input, signal }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
+      const sessionId = input?.sessionId;
       const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
       // A tenant-bound credential never reads a personal or foreign context.
       if (signedOrganizationId !== undefined) {
@@ -903,6 +910,7 @@ export const activeSessionsRouter = createTRPCRouter({
           organizationId: organizationId ?? null,
           includeCloudAgentSessions,
           signal,
+          ...(sessionId === undefined ? {} : { sessionId }),
           ...(deadlineAt === undefined ? {} : { deadlineAt }),
         });
       }
@@ -929,6 +937,7 @@ export const activeSessionsRouter = createTRPCRouter({
             organizationId: rosterOrganizationId,
             includeCloudAgentSessions,
             signal,
+            ...(sessionId === undefined ? {} : { sessionId }),
             ...(deadlineAt === undefined ? {} : { deadlineAt }),
           }).then(
             value => ({ ok: true as const, value }),
@@ -936,7 +945,11 @@ export const activeSessionsRouter = createTRPCRouter({
           ),
         ]);
         const scopedSessions: ActiveSession[] = scopedResult.sessions
-          .filter(row => row.parentSessionId === null)
+          .filter(
+            row =>
+              row.parentSessionId === null &&
+              (sessionId === undefined || row.sessionId === sessionId)
+          )
           .map(row => ({
             id: row.sessionId,
             organizationId: row.organizationId,
@@ -993,6 +1006,7 @@ export const activeSessionsRouter = createTRPCRouter({
         organizationId,
         includeCloudAgentSessions,
         signal,
+        ...(sessionId === undefined ? {} : { sessionId }),
         ...(deadlineAt === undefined ? {} : { deadlineAt }),
       });
       if (organizationId !== undefined) return result;

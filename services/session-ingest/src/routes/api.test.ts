@@ -6546,6 +6546,42 @@ describe('api routes', () => {
     await expect(outcome).resolves.toBe(controller.signal.reason);
   });
 
+  it('GET /sessions/active?sessionId targets one session through getActiveSession', async () => {
+    const session = {
+      id: 'ses_12345678901234567890123456',
+      status: 'active',
+      title: 'My Session',
+      connectionId: 'conn-1',
+    };
+    const connectionStub = {
+      getActiveSessions: vi.fn(async () => [session]),
+      getActiveSession: vi.fn(async (sessionId: string) =>
+        sessionId === session.id ? session : null
+      ),
+    };
+    vi.mocked(getUserConnectionDO).mockReturnValue(
+      connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
+    );
+
+    const app = makeApiApp();
+    const res = await app.fetch(
+      new Request(`http://local/sessions/active?sessionId=${session.id}`, { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+
+    expect(res.status).toBe(200);
+    expect(connectionStub.getActiveSession).toHaveBeenCalledWith(session.id);
+    expect(connectionStub.getActiveSessions).not.toHaveBeenCalled();
+    expect(await res.json()).toEqual({ sessions: [session] });
+
+    const missing = await app.fetch(
+      new Request('http://local/sessions/active?sessionId=ses_missing', { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+    expect(missing.status).toBe(200);
+    expect(await missing.json()).toEqual({ sessions: [] });
+  });
+
   it('GET /sessions/active returns sessions from UserConnectionDO', async () => {
     const connectionStub = {
       getActiveSessions: vi.fn(async () => [

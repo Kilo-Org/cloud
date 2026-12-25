@@ -264,7 +264,15 @@ function htmlEmptinessPrecheck(value: string): boolean | undefined {
   return sawTagOrComment ? undefined : true;
 }
 
-/** True when the HTML renderer removes every non-whitespace character. */
+/**
+ * True when the removal pipeline removes every non-whitespace character and
+ * converges within its pass bound. The answer follows `sanitizeHtmlRemovals`
+ * rather than the HTML renderer exactly: a known divergence is
+ * `<input>hello</input>`, which answers empty here because the container
+ * removal takes `hello` with the element while the renderer draws it. A run
+ * that exhausts the pass bound with deeper nesting answers `false`, so
+ * renderer-visible content is never hidden.
+ */
 export function htmlSanitizesToEmpty(value: string): boolean {
   // A repeated part value is pure, so a warm memo hit must stay cheaper than
   // any scan; check it before the streaming visibility precheck.

@@ -1,4 +1,6 @@
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { captureException } from '@sentry/nextjs';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -83,7 +85,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
     if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
-  } catch {
+  } catch (error) {
+    const safeError = sanitizeErrorForTelemetry(error, [claimed.email]);
+    console.error('[user-data-exports/ready] email send failed', {
+      exportId: claimed.id,
+      errorName: safeError.name,
+      errorMessage: safeError.message,
+    });
+    captureException(safeError, {
+      tags: { operation: 'user_data_exports_ready_email' },
+      extra: { exportId: claimed.id },
+    });
     const retainedLease = await markRetryableDelivery(
       executeDeliveryState,
       claimed.id,

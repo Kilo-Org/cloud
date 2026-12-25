@@ -84,6 +84,56 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
+  it('keeps the live connection when an authorization error is reported late', async () => {
+    const html = await render({ status: connectedStatus(), authErrorCode: 'access_denied' });
+
+    expect(html).toContain('Connected as shared@example.com');
+    expect(html).toContain('Disconnect');
+    expect(html).not.toContain('ChatGPT was not connected');
+    expect(html).not.toContain('Try again');
+  });
+
+  it.each(['error', 'reconnect_required'] as const)(
+    'keeps reconnect and disconnect for a stored %s connection with a returned authorization error',
+    async state => {
+      const html = await render({
+        status: {
+          state,
+          email: 'shared@example.com',
+          subject: 'subject-1',
+          connectedAt: CONNECTED_AT,
+        },
+        authErrorCode: 'access_denied',
+      });
+
+      expect(html).toContain('ChatGPT was not connected. Try again.');
+      expect(html).toContain('Reconnect');
+      expect(html).toContain('Disconnect');
+    }
+  );
+
+  it('reports a failed disconnect ahead of a returned authorization error', async () => {
+    const html = await render({
+      status: connectedStatus(),
+      authErrorCode: 'access_denied',
+      hasDisconnectError: true,
+    });
+
+    expect(html).toContain('disconnect the shared services connection. Try again.');
+    expect(html).toContain('Disconnect');
+    expect(html).not.toContain('ChatGPT was not connected');
+  });
+
+  it.each([
+    ['access_denied', 'ChatGPT was not connected. Try again.'],
+    ['TURNSTILE_REQUIRED', 'ChatGPT was not connected in time. Try again.'],
+  ])('names the returned authorization error %s', async (authErrorCode, message) => {
+    const html = await render({ status: { state: 'disconnected' }, authErrorCode });
+
+    expect(html).toContain(message);
+    expect(html).toContain('Try again');
+  });
+
   it('shows the Enabled switch beside the Connected badge while enabled', async () => {
     const html = await render({ status: connectedStatus({ enabled: true }) });
 

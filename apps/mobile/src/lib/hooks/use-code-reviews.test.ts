@@ -6,6 +6,7 @@ import { reportAppError } from '@/lib/telemetry/app-error-reporting';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
 import {
+  buildReviewDetailQueryOptions,
   buildReviewFirstPageQueryOptions,
   buildReviewListQueryKey,
   buildReviewListQueryOptions,
@@ -21,20 +22,12 @@ import {
   useCancelReview,
   useCreateManualReview,
   useRetriggerReview,
-  useReviewDetail,
 } from './use-code-reviews';
 
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onSuccess?: (data: unknown, vars: unknown) => void;
   onError?: (error: unknown, vars?: { reviewId: string }) => void;
-};
-
-type QueryRefetchInterval = (query: { state: { data?: unknown } }) => number | false;
-
-type QueryOptions = {
-  queryKey: readonly unknown[];
-  refetchInterval?: QueryRefetchInterval;
 };
 
 const cancelMutateMock = vi.fn();
@@ -50,17 +43,13 @@ const setQueryDataMock = vi.fn();
 const toastErrorMock = vi.fn();
 
 let lastCapturedOptions: MutationOptions | null = null;
-let lastCapturedQueryOptions: QueryOptions | null = null;
 
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MutationOptions) => {
     lastCapturedOptions = opts;
     return { mutate: vi.fn() };
   },
-  useQuery: (opts: QueryOptions) => {
-    lastCapturedQueryOptions = opts;
-    return { data: undefined };
-  },
+  useQuery: () => ({ data: undefined }),
   useInfiniteQuery: () => ({ data: undefined }),
   useQueryClient: () => ({
     cancelQueries: cancelQueriesMock,
@@ -160,26 +149,8 @@ function getOptions(
   return lastCapturedOptions;
 }
 
-function takeCapturedQueryOptions(): QueryOptions | null {
-  const captured = lastCapturedQueryOptions;
-  lastCapturedQueryOptions = null;
-  return captured;
-}
-
-function getDetailRefetchInterval(): QueryRefetchInterval {
-  // eslint-disable-next-line react-hooks/rules-of-hooks
-  useReviewDetail('review-1');
-  const captured = takeCapturedQueryOptions();
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- set by the mocked useQuery
-  if (!captured?.refetchInterval) {
-    throw new Error('review detail query options were not captured');
-  }
-  return captured.refetchInterval;
-}
-
 beforeEach(() => {
   lastCapturedOptions = null;
-  lastCapturedQueryOptions = null;
   cancelMutateMock.mockReset();
   retriggerMutateMock.mockReset();
   personalCreateMutateMock.mockReset();
@@ -499,6 +470,12 @@ type ReviewListOptions = ReturnType<typeof buildReviewListQueryOptions>;
 function createReviewTrpcStub() {
   const stub = {
     codeReviews: {
+      get: {
+        queryKey: (input: { reviewId: string }) => ['codeReviews', 'get', input],
+        queryOptions: (input: { reviewId: string }) => ({
+          queryKey: ['codeReviews', 'get', input],
+        }),
+      },
       listForUser: { queryKey: () => ['codeReviews', 'listForUser'] },
       listForOrganization: {
         queryKey: (input: { organizationId: string }) => [
@@ -552,6 +529,16 @@ function readGetNextPageParam(
 }
 
 type ReviewProbeOptions = ReturnType<typeof buildReviewFirstPageQueryOptions>;
+
+type ReviewDetailOptions = ReturnType<typeof buildReviewDetailQueryOptions>;
+
+function readDetailRefetchInterval(
+  options: ReviewDetailOptions
+): (query: { state: { data?: unknown } }) => number | false {
+  return options.refetchInterval as unknown as (query: {
+    state: { data?: unknown };
+  }) => number | false;
+}
 
 function readProbeRefetchInterval(
   options: ReviewProbeOptions
@@ -818,9 +805,39 @@ describe('buildReviewFirstPageQueryOptions (page-one probe)', () => {
   });
 });
 
+describe('buildReviewDetailQueryOptions (detail polling)', () => {
+  it('polls an in-flight review below the bound and stops without in-flight data', () => {
+    const options = buildReviewDetailQueryOptions(createReviewTrpcStub(), 'review-1', {
+      failedPolls: REVIEW_POLL_MAX_CONSECUTIVE_FAILURES - 1,
+    });
+    const refetchInterval = readDetailRefetchInterval(options);
+    const running = { state: { data: { success: true, review: { status: 'running' } } } };
+
+    expect(refetchInterval(running)).toBe(5000);
+    expect(refetchInterval({ state: {} })).toBe(false);
+    expect(refetchInterval({ state: { data: { success: false, error: 'boom' } } })).toBe(false);
+    expect(
+      refetchInterval({ state: { data: { success: true, review: { status: 'completed' } } } })
+    ).toBe(false);
+  });
+
+  it('stops polling at the consecutive-failure bound even with retained in-flight data', () => {
+    const options = buildReviewDetailQueryOptions(createReviewTrpcStub(), 'review-1', {
+      failedPolls: REVIEW_POLL_MAX_CONSECUTIVE_FAILURES,
+    });
+    const refetchInterval = readDetailRefetchInterval(options);
+    const running = { state: { data: { success: true, review: { status: 'running' } } } };
+
+    expect(refetchInterval(running)).toBe(false);
+    expect(refetchInterval({ state: {} })).toBe(false);
+  });
+});
+
 describe('useReviewDetail polling', () => {
   it('polls a running review at the shared cadence and stops once it settles', () => {
-    const detailInterval = getDetailRefetchInterval();
+    const detailInterval = readDetailRefetchInterval(
+      buildReviewDetailQueryOptions(createReviewTrpcStub(), 'review-1')
+    );
     const probeInterval = readProbeRefetchInterval(
       buildReviewFirstPageQueryOptions(createReviewTrpcStub(), 'personal', { enabled: true })
     );

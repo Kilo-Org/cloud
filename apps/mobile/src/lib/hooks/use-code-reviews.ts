@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+/* eslint-disable max-lines -- one owner for the review list/detail queries and their polling/revalidation wiring */
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   type InfiniteData,
   useInfiniteQuery,
@@ -8,7 +9,11 @@ import {
 } from '@tanstack/react-query';
 
 import { hasInFlightReview, isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
-import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import {
+  type inferRouterInputs,
+  type inferRouterOutputs,
+  type MobileRouter,
+} from '@kilocode/trpc/mobile';
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
@@ -364,18 +369,64 @@ export function useReviewList(scope: string) {
   return list;
 }
 
-export function useReviewDetail(reviewId: string) {
-  const trpc = useTRPC();
-  return useQuery({
+type ReviewDetailPage = inferRouterOutputs<MobileRouter>['codeReviews']['get'];
+
+/**
+ * Build the review-detail query options. Kept as a pure builder so the polling
+ * bound is testable without mounting the hook.
+ *
+ * @param detail.failedPolls Consecutive failed polls so far, counted by
+ *   `useReviewDetail`; the interval stops at
+ *   `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES`.
+ */
+export function buildReviewDetailQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  reviewId: string,
+  detail: { failedPolls?: number } = {}
+) {
+  const { failedPolls = 0 } = detail;
+  return {
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
-    refetchInterval: query => {
+    refetchInterval: (query: { state: { data?: ReviewDetailPage } }) => {
+      // Bounded retry: React Query retains the last successful review detail
+      // across a failed refetch, so without this bound a permanently failing
+      // endpoint would keep re-arming the 5s poll for the life of the screen.
+      if (failedPolls >= REVIEW_POLL_MAX_CONSECUTIVE_FAILURES) {
+        return false;
+      }
       const data = query.state.data;
       if (!data?.success) {
         return false;
       }
       return isInFlightReviewStatus(data.review.status) ? REVIEW_POLL_INTERVAL_MS : false;
     },
-  });
+  };
+}
+
+export function useReviewDetail(reviewId: string) {
+  const trpc = useTRPC();
+  const [failedPolls, setFailedPolls] = useState(0);
+  const detail = useQuery(buildReviewDetailQueryOptions(trpc, reviewId, { failedPolls }));
+
+  // Consecutive failed polls for this detail query. React Query keeps the last
+  // successful review detail across failed refetches, so the builder's interval
+  // alone would keep polling indefinitely. The count advances off the query's
+  // settle timestamps and resets on a delivered detail or a different review.
+  // A layout effect clears the interval on the same commit that reaches the
+  // bound instead of leaving another poll armed for the next frame.
+  const budgetKey = reviewId;
+  const budgetRef = useRef(budgetKey);
+  const dataUpdatedAt = detail.dataUpdatedAt;
+  const errorUpdatedAt = detail.errorUpdatedAt;
+  useLayoutEffect(() => {
+    const budgetChanged = budgetRef.current !== budgetKey;
+    budgetRef.current = budgetKey;
+    setFailedPolls(previous =>
+      budgetChanged ? 0 : nextReviewPollFailureStreak(previous, { dataUpdatedAt, errorUpdatedAt })
+    );
+  }, [budgetKey, dataUpdatedAt, errorUpdatedAt]);
+
+  return detail;
 }
 
 function useInvalidateReviews(scope: string) {

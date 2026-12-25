@@ -40,6 +40,8 @@ describe('dotenv codec', () => {
     expect(parseDotenvValue('"val # inside" # note')).toBe('val # inside');
     expect(parseDotenvValue("'val # inside' # note")).toBe('val # inside');
     expect(parseDotenvValue('"say \\"hi\\"" # note')).toBe('say "hi"');
+    expect(parseDotenvValue("'C:\\' # note")).toBe('C:\\');
+    expect(parseDotenvValue("'val \\\\' # note")).toBe('val \\\\');
     expect(parseDotenvValue('plain # note')).toBe('plain');
   });
 

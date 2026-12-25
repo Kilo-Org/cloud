@@ -1,6 +1,6 @@
 function findClosingQuote(value: string, quote: '"' | "'"): number {
   for (let i = 1; i < value.length; i++) {
-    if (value[i] === '\\') {
+    if (quote === '"' && value[i] === '\\') {
       i += 1;
     } else if (value[i] === quote) {
       return i;

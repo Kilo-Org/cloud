@@ -156,6 +156,16 @@ type OwnerRead =
   | { readonly kind: 'grant'; readonly owner: AccountGrant | null }
   | { readonly kind: 'unreadable' };
 
+type BarrierOutcome =
+  | { readonly kind: 'settled' }
+  | { readonly kind: 'failed' }
+  | { readonly kind: 'unreadable' }
+  | {
+      readonly cleaning: CleaningState;
+      readonly intent: CleanupIntent;
+      readonly kind: 'signout';
+    };
+
 /* A successful read of `null` is the only proof that no transition is pending. */
 const readPendingIntent = async (): Promise<CleanupIntent | null | 'unreadable'> => {
   try {
@@ -164,6 +174,11 @@ const readPendingIntent = async (): Promise<CleanupIntent | null | 'unreadable'>
     return 'unreadable';
   }
 };
+
+const sameCleanupIntent = (left: CleanupIntent, right: CleanupIntent): boolean =>
+  left.grant === right.grant &&
+  left.reason === right.reason &&
+  (left.subject ?? null) === (right.subject ?? null);
 
 const signedInState = (
   status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
@@ -440,17 +455,16 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   );
 
   /**
-   * The barrier. Its caller holds the stores lock. It re-reads the durable intent and the owner
-   * inside that boundary, removes only the account named by the intent, and leaves the marker in
-   * place until the transition is finished — including a revocation that has not yet made the
-   * stored grant non-active.
+   * Runs the local side of a barrier. Callers hold the stores lock so the reads that led here
+   * and the cleanup itself stay one boundary. A sign-out returns its intent; the remote
+   * revocation runs only after the lock is released.
    */
-  const runBarrier = useCallback(
-    async (intent: CleanupIntent, next: ConfirmedAccountState | null): Promise<boolean> => {
+  const runBarrierLocked = useCallback(
+    async (intent: CleanupIntent, next: ConfirmedAccountState | null): Promise<BarrierOutcome> => {
       const stored = await readPendingIntent();
       if (stored === 'unreadable') {
         update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-        return false;
+        return { kind: 'unreadable' };
       }
       const active = stored ?? intent;
       const cleaning: CleaningState = {
@@ -460,9 +474,6 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         retry: next,
       };
       update(cleaning);
-      const failCleaning = (): void => {
-        update({ ...cleaning, failed: true });
-      };
       setAccountScope(null);
       try {
         await markCleanup(storage, active);
@@ -471,7 +482,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           /* Another transition replaced this account; its stores are not ours to touch. */
           await clearCleanupMarker(storage);
           update({ kind: 'signedOut' });
-          return true;
+          return { kind: 'settled' };
         }
         await clearAccountScopedState(queryClient, active.subject ?? null);
         /* Move every organization grant out of its active slot before any remote revocation. */
@@ -479,34 +490,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
         /* The failed cleaning state stays; Retry resumes the same intent and nothing may mount. */
-        failCleaning();
-        return false;
+        update({ ...cleaning, failed: true });
+        return { kind: 'failed' };
       }
       /* Remote organization retirement is best effort: a failed revoke never blocks local sign-out. */
       if (active.reason === 'signout') {
-        const revoked = await signOutUts(target, active.grant).catch(() => null);
-        if (revoked === null) {
-          /* The local grant was not retired: keep the marker so a restart resumes this sign-out. */
-          update({ grant: active.grant, kind: 'revocationPending' });
-          return true;
-        }
-        try {
-          await clearCleanupMarker(storage);
-        } catch {
-          failCleaning();
-          return false;
-        }
-        /* Remote organization retirement starts once the stores lock is released. */
-        const signoutSubject = active.subject ?? null;
-        if (signoutSubject !== null) {
-          pendingOrgRevocations.current.add(signoutSubject);
-        }
-        update(
-          revoked.kind === 'signedOut'
-            ? revoked
-            : { grant: active.grant, kind: 'revocationPending' }
-        );
-        return true;
+        return { cleaning, intent: active, kind: 'signout' };
       }
       try {
         await clearCleanupMarker(storage);
@@ -514,8 +503,8 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           await claimGrant(storage, next.grant);
         }
       } catch {
-        failCleaning();
-        return false;
+        update({ ...cleaning, failed: true });
+        return { kind: 'failed' };
       }
       /* Remote organization retirement starts once the stores lock is released. */
       const subject = active.subject ?? null;
@@ -526,9 +515,64 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         setAccountScope(next.grant.subject);
       }
       update(next ?? { kind: 'signedOut' });
-      return true;
+      return { kind: 'settled' };
     },
     [queryClient, target, update]
+  );
+
+  /**
+   * Finishes a barrier after its stores lock has been released. Remote sign-out revocation runs
+   * unlocked; only clearing the durable marker briefly re-acquires the lock.
+   */
+  const completeBarrier = useCallback(
+    async (outcome: BarrierOutcome): Promise<boolean> => {
+      if (outcome.kind === 'unreadable' || outcome.kind === 'failed') {
+        return false;
+      }
+      if (outcome.kind === 'settled') {
+        return true;
+      }
+      const { cleaning, intent } = outcome;
+      const revoked = await signOutUts(target, intent.grant).catch(() => null);
+      if (revoked === null) {
+        /* The local grant was not retired: keep the marker so a restart resumes this sign-out. */
+        update({ grant: intent.grant, kind: 'revocationPending' });
+        return true;
+      }
+      try {
+        await withStoresLock(async () => {
+          const pending = await readPendingIntent();
+          if (pending === 'unreadable') {
+            throw new Error('The cleanup marker cannot be read.');
+          }
+          if (pending !== null && sameCleanupIntent(pending, intent)) {
+            await clearCleanupMarker(storage);
+          }
+        });
+      } catch {
+        update({ ...cleaning, failed: true });
+        return false;
+      }
+      /* Remote organization retirement starts once the stores lock is released. */
+      const signoutSubject = intent.subject ?? null;
+      if (signoutSubject !== null) {
+        pendingOrgRevocations.current.add(signoutSubject);
+      }
+      flushOrgRevocations();
+      update(
+        revoked.kind === 'signedOut' ? revoked : { grant: intent.grant, kind: 'revocationPending' }
+      );
+      return true;
+    },
+    [flushOrgRevocations, target, update, withStoresLock]
+  );
+
+  const runBarrier = useCallback(
+    async (intent: CleanupIntent, next: ConfirmedAccountState | null): Promise<boolean> => {
+      const outcome = await withStoresLock(() => runBarrierLocked(intent, next));
+      return completeBarrier(outcome);
+    },
+    [completeBarrier, runBarrierLocked, withStoresLock]
   );
 
   /* Single-flight latch: refuses a second lifecycle operation until the holder releases it. */
@@ -563,9 +607,9 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       return;
     }
     startOperation(async () => {
-      await withStoresLock(() => runBarrier(current.intent, current.retry));
+      await runBarrier(current.intent, current.retry);
     });
-  }, [runBarrier, startOperation, withStoresLock]);
+  }, [runBarrier, startOperation]);
 
   /*
    * A previous sign-out is retried only against its own grant. A durable intent is resumed;
@@ -574,28 +618,35 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   const retrySignOut = useCallback(
     (grantId: string | null): void => {
       startOperation(async () => {
-        await withStoresLock(async () => {
-          const pending = await readPendingIntent();
-          if (pending === 'unreadable') {
+        const outcome = await withStoresLock(async () => {
+          const stored = await readPendingIntent();
+          if (stored === 'unreadable') {
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-            return;
+            return { kind: 'unreadable' } as const;
           }
-          if (pending !== null) {
-            await runBarrier(pending, null);
-            return;
+          if (stored !== null) {
+            return runBarrierLocked(stored, null);
           }
+          setAccountScope(null);
+          return { kind: 'remote' } as const;
+        });
+        if (outcome.kind === 'unreadable') {
+          return;
+        }
+        if (outcome.kind === 'remote') {
           /* `null` still retries a stored revoking record; it never touches an active grant. */
           const revoked = await signOutUts(target, grantId).catch(() => null);
-          setAccountScope(null);
           if (revoked !== null && revoked.kind === 'signedOut') {
             update({ kind: 'signedOut' });
             return;
           }
           update({ grant: grantId, kind: 'revocationPending' });
-        });
+          return;
+        }
+        await completeBarrier(outcome);
       });
     },
-    [runBarrier, startOperation, target, update, withStoresLock]
+    [completeBarrier, runBarrierLocked, startOperation, target, update, withStoresLock]
   );
 
   /* One transition from a confirmed status; every branch either keeps a grant or runs the barrier. */
@@ -616,33 +667,32 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         if (grant === null) {
           return;
         }
-        await withStoresLock(async () => {
+        const outcome = await withStoresLock(async (): Promise<BarrierOutcome | null> => {
           /* The identity is re-read at the boundary: a result for a replaced grant is dropped. */
           const stored = await readSession(target.environment).catch(() => 'unreadable' as const);
           if (stored === 'unreadable') {
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-            return;
+            return null;
           }
           if (stored?.kind !== 'active' || stored.account.grantId !== grant.grantId) {
-            return;
+            return null;
           }
           const pending = await readPendingIntent();
           if (pending === 'unreadable') {
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-            return;
+            return null;
           }
           const sameAsPanel = previousGrant?.grantId === grant.grantId;
           if (sameAsPanel) {
             if (pending !== null) {
-              await runBarrier(pending, signedInState(status));
-              return;
+              return runBarrierLocked(pending, signedInState(status));
             }
             setAccountScope(grant.subject);
             update(signedInState(status));
-            return;
+            return null;
           }
           if (pending !== null) {
-            await runBarrier(
+            return runBarrierLocked(
               {
                 ...pending,
                 grant: pending.grant ?? grant.grantId,
@@ -650,7 +700,6 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
               },
               signedInState(status)
             );
-            return;
           }
           const ownerRead = await readOwner(storage).then(
             (owner): OwnerRead => ({ kind: 'grant', owner }),
@@ -659,12 +708,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           if (ownerRead.kind === 'unreadable') {
             /* An unreadable owner may not mount a panel: nothing proves whose stores these are. */
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-            return;
+            return null;
           }
           const { owner } = ownerRead;
           if (owner !== null && owner.grantId !== grant.grantId) {
             /* A different account's stores: remove them before this grant's panel may mount. */
-            await runBarrier(
+            return runBarrierLocked(
               {
                 grant: owner.grantId,
                 reason: 'switch',
@@ -672,14 +721,13 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
               },
               signedInState(status)
             );
-            return;
           }
           const legacyFence = await storage
             .getItem<boolean>(LEGACY_ACCOUNT_FENCE_KEY)
             .catch(() => 'unreadable' as const);
           if (legacyFence === 'unreadable') {
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-            return;
+            return null;
           }
           try {
             if (legacyFence === true) {
@@ -697,11 +745,15 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             await claimGrant(storage, grant);
           } catch {
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-            return;
+            return null;
           }
           setAccountScope(grant.subject);
           update(signedInState(status));
+          return null;
         });
+        if (outcome !== null) {
+          await completeBarrier(outcome);
+        }
         return;
       }
 
@@ -739,15 +791,15 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         return;
       }
 
-      await withStoresLock(async () => {
+      const outcome = await withStoresLock(async (): Promise<BarrierOutcome | null> => {
         const stored = await readSession(target.environment).catch(() => 'unreadable' as const);
         if (stored === 'unreadable') {
           update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-          return;
+          return null;
         }
         /* A delayed end result for a grant another window already replaced is dropped. */
         if (stored?.kind === 'active' && stored.account.grantId !== previousGrant?.grantId) {
-          return;
+          return null;
         }
         const ownerRead = await readOwner(storage).then(
           (owner): OwnerRead => ({ kind: 'grant', owner }),
@@ -755,14 +807,14 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         );
         if (ownerRead.kind === 'unreadable') {
           update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-          return;
+          return null;
         }
         const { owner: storedOwner } = ownerRead;
         const hadGrant = previousGrant !== null || storedOwner !== null;
         const reason: CleanupReason =
           status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
         if (hadGrant) {
-          await runBarrier(
+          return runBarrierLocked(
             {
               grant: storedOwner?.grantId ?? previousGrant?.grantId ?? null,
               reason,
@@ -770,12 +822,15 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             },
             endedState(status)
           );
-          return;
         }
         update(endedState(status));
+        return null;
       });
+      if (outcome !== null) {
+        await completeBarrier(outcome);
+      }
     },
-    [runBarrier, target, update, withStoresLock]
+    [completeBarrier, runBarrierLocked, target, update, withStoresLock]
   );
 
   const run = useCallback(
@@ -807,36 +862,47 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     startOperation(
       async () => {
         try {
-          await withStoresLock(async () => {
-            /*
-             * The device-code credential of an older build is removed, never used. Its unkeyed
-             * stores belong to an account UTS cannot name, so admission must clear them instead
-             * of adopting them.
-             */
-            const retired = await storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY);
-            if (retired !== null && retired !== undefined) {
-              await storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true);
-              await storage.removeItem(RETIRED_AUTH_STORAGE_KEY);
-            }
-            const pending = await readPendingIntent();
-            if (pending === 'unreadable') {
-              update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-              return;
-            }
-            if (pending !== null) {
-              switchCleanup = pending.reason === 'switch';
-              if (!(await runBarrier(pending, null))) {
-                return;
+          const outcome = await withStoresLock(
+            async (): Promise<BarrierOutcome | { readonly kind: 'idle' }> => {
+              /*
+               * The device-code credential of an older build is removed, never used. Its unkeyed
+               * stores belong to an account UTS cannot name, so admission must clear them instead
+               * of adopting them.
+               */
+              const retired = await storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY);
+              if (retired !== null && retired !== undefined) {
+                await storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true);
+                await storage.removeItem(RETIRED_AUTH_STORAGE_KEY);
               }
-            }
-            const remaining = await readPendingIntent();
-            if (remaining !== null) {
-              if (remaining === 'unreadable') {
+              const stored = await readPendingIntent();
+              if (stored === 'unreadable') {
                 update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
+                return { kind: 'unreadable' };
               }
-              return;
+              if (stored === null) {
+                return { kind: 'idle' };
+              }
+              switchCleanup = stored.reason === 'switch';
+              return runBarrierLocked(stored, null);
             }
+          );
+          if (outcome.kind === 'unreadable' || outcome.kind === 'failed') {
+            return;
+          }
+          if (outcome.kind === 'idle' || outcome.kind === 'settled') {
             proceed = true;
+            return;
+          }
+          if (!(await completeBarrier(outcome))) {
+            return;
+          }
+          proceed = await withStoresLock(async () => {
+            const remaining = await readPendingIntent();
+            if (remaining === 'unreadable') {
+              update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
+              return false;
+            }
+            return remaining === null;
           });
         } catch {
           /* The cleanup marker or the stores lock failed: Retry re-runs the same resume. */
@@ -858,7 +924,15 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         })();
       }
     );
-  }, [run, runBarrier, startOperation, target.environment, update, withStoresLock]);
+  }, [
+    completeBarrier,
+    run,
+    runBarrierLocked,
+    startOperation,
+    target.environment,
+    update,
+    withStoresLock,
+  ]);
 
   /* Sign-out names the exact grant: an unidentified grant gets no action at all. */
   const signOut = useCallback(
@@ -867,12 +941,10 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         signInSource.current = 'stored_session';
         void resetAnalyticsUser({ reason: 'explicit' });
         update({ kind: 'signingOut' });
-        await withStoresLock(() =>
-          runBarrier({ grant: grant.grantId, reason: 'signout', subject: grant.subject }, null)
-        );
+        await runBarrier({ grant: grant.grantId, reason: 'signout', subject: grant.subject }, null);
       });
     },
-    [runBarrier, startOperation, update, withStoresLock]
+    [runBarrier, startOperation, update]
   );
 
   /* A credential store this build cannot read is cleared here, then checked again. */

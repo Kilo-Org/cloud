@@ -152,8 +152,45 @@ describe('adoptPushStartedActivity', () => {
     expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
   });
 
+  it('issues the stored context reads together before any of them settles', async () => {
+    let resolveUserId: (value: string | null) => void = () => undefined;
+    let resolveOrganization: (value: string | null) => void = () => undefined;
+    let resolveGrant: (value: boolean | undefined) => void = () => undefined;
+    const userIdRead = new Promise<string | null>(resolve => {
+      resolveUserId = resolve;
+    });
+    const organizationRead = new Promise<string | null>(resolve => {
+      resolveOrganization = resolve;
+    });
+    const grantRead = new Promise<boolean | undefined>(resolve => {
+      resolveGrant = resolve;
+    });
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      key === ACTIVE_USER_ID_KEY ? userIdRead : organizationRead
+    );
+    mocks.hasStoredMobileGrant.mockReturnValue(grantRead);
+
+    await restoreStoredSessionCards();
+    const pendingScope = restoredScope();
+
+    expect(mocks.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(mocks.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
+
+    resolveUserId('user-1');
+    resolveOrganization('org-9');
+    resolveGrant(true);
+
+    expect(await pendingScope).toEqual({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: 'org-9' },
+    });
+  });
+
   it('files one report for a keychain read that failed', async () => {
-    mocks.getItemAsync.mockRejectedValue(KEYCHAIN_LOCKED);
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      key === ACTIVE_USER_ID_KEY ? Promise.reject(KEYCHAIN_LOCKED) : Promise.resolve(null)
+    );
 
     await adoptPushStartedActivity();
     // The launch reads the keychain only when the restore asks for the stored

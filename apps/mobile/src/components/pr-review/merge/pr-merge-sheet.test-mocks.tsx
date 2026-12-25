@@ -36,6 +36,8 @@ const state = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   backgroundListeners: new Set<(next: string) => void>(),
   getItem: vi.fn<(scope: string, key: string) => Promise<string | null>>(),
+  windowHeight: 800,
+  useWindowDimensions: vi.fn(() => ({ height: 800, width: 400 })),
 }));
 
 export { state };
@@ -59,7 +61,7 @@ vi.mock('react-native', () => ({
       return { remove: () => state.backgroundListeners.delete(listener) };
     },
   },
-  useWindowDimensions: () => ({ height: 800, width: 400 }),
+  useWindowDimensions: () => state.useWindowDimensions(),
 }));
 // The merge body clears the window's side insets itself; a sheet on Android
 // reports none, and the suite asserts the landscape padding from this state.

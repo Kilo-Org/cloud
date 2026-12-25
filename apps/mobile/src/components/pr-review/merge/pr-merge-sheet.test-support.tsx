@@ -51,6 +51,11 @@ beforeEach(() => {
   state.merge.mutateAsync.mockReset().mockResolvedValue(mergeResult);
   state.autoMerge.isPending = false;
   state.autoMerge.error = null;
+  state.windowHeight = 800;
+  state.useWindowDimensions.mockImplementation(() => ({
+    height: state.windowHeight,
+    width: 400,
+  }));
   state.autoMerge.mutateAsync.mockReset().mockResolvedValue({});
   state.getItem
     .mockReset()

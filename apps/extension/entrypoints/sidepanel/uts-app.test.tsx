@@ -412,6 +412,40 @@ describe('UTS panel account lifecycle', () => {
     expect(revocations).toBe(1);
   });
 
+  it('skips migration when the account owner already matches the active grant', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.migrate).not.toHaveBeenCalled();
+  });
+
+  it('migrates unowned stores on first admission without an owner marker', async () => {
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.migrate).toHaveBeenCalledOnce();
+  });
+
+  it('migrates a matching fenced owner and removes the fence', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.storageValues.set('local:kiloLegacyAccountFence', true);
+
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.migrate).toHaveBeenCalledOnce();
+    expect(state.quarantine).not.toHaveBeenCalled();
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+  });
+
   it('never mounts on an account owner marker it cannot read', async () => {
     state.storageValues.set('local:kiloAccountOwner', 'not-json');
 

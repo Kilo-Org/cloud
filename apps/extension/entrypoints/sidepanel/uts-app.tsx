@@ -778,7 +778,8 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
                 ? migrateAccountStorage(storage, grant.subject)
                 : quarantineAccountStorage(storage, grant.subject));
               await storage.removeItem(LEGACY_ACCOUNT_FENCE_KEY);
-            } else {
+            } else if (owner?.subject !== grant.subject) {
+              /* A matching marker proves this subject's migration already completed. */
               await migrateAccountStorage(storage, grant.subject);
             }
             await claimGrant(storage, grant);

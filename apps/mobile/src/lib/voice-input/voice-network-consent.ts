@@ -14,10 +14,10 @@ type VoiceNetworkConsentListener = (userId: string, value: VoiceNetworkConsent) 
 const listeners = new Set<VoiceNetworkConsentListener>();
 
 /** How long a cached decision is reused before asking SecureStore again. */
-const CACHE_TTL_MS = 30_000;
+export const VOICE_NETWORK_CONSENT_CACHE_TTL_MS = 30_000;
 
 /** Upper bound on retained per-user entries so the cache cannot grow without limit. */
-const CACHE_MAX_ENTRIES = 64;
+export const VOICE_NETWORK_CONSENT_CACHE_MAX_ENTRIES = 64;
 
 type CacheEntry = {
   readonly value: VoiceNetworkConsent;
@@ -45,13 +45,13 @@ function cacheEntryFor(userId: string): VoiceNetworkConsent | undefined {
 }
 
 function storeCacheEntry(userId: string, value: VoiceNetworkConsent): void {
-  if (!cache.has(userId) && cache.size >= CACHE_MAX_ENTRIES) {
+  if (!cache.has(userId) && cache.size >= VOICE_NETWORK_CONSENT_CACHE_MAX_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) {
       cache.delete(oldest);
     }
   }
-  cache.set(userId, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+  cache.set(userId, { value, expiresAt: Date.now() + VOICE_NETWORK_CONSENT_CACHE_TTL_MS });
 }
 
 /**
@@ -95,16 +95,19 @@ export async function readVoiceNetworkConsent(userId: string): Promise<VoiceNetw
   // A failed or locked-device read is reported and treated as unset without
   // caching it, so a transient keychain failure cannot poison later reads.
   const read = await readStoredValueForUpdate(keyFor(userId));
-  if (read.status === 'unreadable') {
-    return 'unset';
-  }
-  const raw = read.value;
-  const value: VoiceNetworkConsent = raw === 'granted' || raw === 'declined' ? raw : 'unset';
+  const value: VoiceNetworkConsent =
+    read.status === 'value' && (read.value === 'granted' || read.value === 'declined')
+      ? read.value
+      : 'unset';
 
   if (cacheGeneration !== generationAtStart) {
     // A write or clear landed while this read was in flight; never let the
     // older read overwrite newer state.
     return cacheEntryFor(userId) ?? value;
+  }
+
+  if (read.status === 'unreadable') {
+    return 'unset';
   }
 
   storeCacheEntry(userId, value);

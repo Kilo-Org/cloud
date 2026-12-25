@@ -56,10 +56,28 @@ function hasTuiFooter(providerId: string, model: SortableRemoteModel): boolean {
   );
 }
 
+const pickerNameCollator = new Intl.Collator();
+
+function isSorted<T extends object>(
+  items: readonly T[],
+  compare: (left: T, right: T) => number
+): boolean {
+  for (let index = 1; index < items.length; index += 1) {
+    const previous = items[index - 1];
+    const current = items[index];
+    if (previous !== undefined && current !== undefined && compare(previous, current) > 0)
+      return false;
+  }
+  return true;
+}
+
 function compareProvider(left: SortableRemoteProvider, right: SortableRemoteProvider): number {
   const leftOpenCode = left.id === 'opencode' ? 0 : 1;
   const rightOpenCode = right.id === 'opencode' ? 0 : 1;
-  return leftOpenCode - rightOpenCode || providerName(left).localeCompare(providerName(right));
+  return (
+    leftOpenCode - rightOpenCode ||
+    pickerNameCollator.compare(providerName(left), providerName(right))
+  );
 }
 
 function compareModel(
@@ -71,7 +89,7 @@ function compareModel(
     getRemoteModelRecommendedRank(providerId, left) -
       getRemoteModelRecommendedRank(providerId, right) ||
     Number(!hasTuiFooter(providerId, left)) - Number(!hasTuiFooter(providerId, right)) ||
-    modelName(left).localeCompare(modelName(right))
+    pickerNameCollator.compare(modelName(left), modelName(right))
   );
 }
 
@@ -80,10 +98,16 @@ export function sortRemoteModelCatalogProviders<
 >(
   providers: readonly TProvider[]
 ): Array<Omit<TProvider, 'models'> & { models: Array<TProvider['models'][number]> }> {
-  return providers
-    .map(provider => ({
-      ...provider,
-      models: [...provider.models].sort((left, right) => compareModel(provider.id, left, right)),
-    }))
-    .sort(compareProvider);
+  const providerItems = providers.map(provider => {
+    const compare = (left: SortableRemoteModel, right: SortableRemoteModel) =>
+      compareModel(provider.id, left, right);
+    const models = isSorted(provider.models, compare)
+      ? (provider.models as Array<TProvider['models'][number]>)
+      : [...provider.models].sort(compare);
+    return { ...provider, models };
+  });
+
+  return isSorted(providerItems, compareProvider)
+    ? providerItems
+    : providerItems.sort(compareProvider);
 }

@@ -9,6 +9,7 @@ import {
   modelRefsEqual,
   remoteModelCatalogV1Schema,
   remoteModelCatalogWireV1Schema,
+  sortRemoteModelCatalogProviders,
 } from './remote-model-catalog';
 import {
   createCatalogWithSerializedBytes,
@@ -217,6 +218,55 @@ describe('remoteModelCatalogV1Schema', () => {
       'kilo-later',
       'kilo-byok',
     ]);
+  });
+
+  it('skips sorting and cloning already-ordered providers and models', () => {
+    const opencodeModels = [
+      { id: 'a-model', name: 'A Model', isFree: true },
+      { id: 'z-model', name: 'Z Model', isFree: true },
+    ];
+    const alphaModels = [
+      { id: 'alpha', name: 'Alpha' },
+      { id: 'beta', name: 'Beta' },
+    ];
+    const providers = [
+      { id: 'opencode', name: 'OpenCode', models: opencodeModels },
+      { id: 'alpha-provider', name: 'Alpha Provider', models: alphaModels },
+      { id: 'z-provider', name: 'Zeta Provider', models: [] },
+    ];
+
+    const sortSpy = jest.spyOn(Array.prototype, 'sort');
+    try {
+      const sorted = sortRemoteModelCatalogProviders(providers);
+      expect(sortSpy).not.toHaveBeenCalled();
+      expect(sorted.map(provider => provider.id)).toEqual([
+        'opencode',
+        'alpha-provider',
+        'z-provider',
+      ]);
+      expect(sorted[0]?.models).toBe(opencodeModels);
+      expect(sorted[1]?.models).toBe(alphaModels);
+    } finally {
+      sortSpy.mockRestore();
+    }
+  });
+
+  it('sorts unsorted catalogs without mutating inputs', () => {
+    const models = [
+      { id: 'beta', name: 'Beta' },
+      { id: 'alpha', name: 'Alpha' },
+    ];
+    const providers = [
+      { id: 'z-provider', name: 'Zeta Provider', models },
+      { id: 'alpha-provider', name: 'Alpha Provider', models },
+    ];
+
+    const sorted = sortRemoteModelCatalogProviders(providers);
+
+    expect(sorted.map(item => item.id)).toEqual(['alpha-provider', 'z-provider']);
+    expect(sorted[0]?.models.map(model => model.id)).toEqual(['alpha', 'beta']);
+    expect(providers.map(item => item.id)).toEqual(['z-provider', 'alpha-provider']);
+    expect(models.map(model => model.id)).toEqual(['beta', 'alpha']);
   });
 
   it('rejects duplicate provider IDs and inconsistent model identities', () => {

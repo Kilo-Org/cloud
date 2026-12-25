@@ -1342,6 +1342,47 @@ describe('TokenLedgerDO', () => {
     expect(auth.status).toBe('unauthorized');
   });
 
+  it('refuses a corrupt R2 storage binding in both authentication flows', async () => {
+    const stub = ledgerStub('test-ledger-r2-binding-corrupt-both');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO read_proxy_token
+           (token_id, token_hash, subject, service, name, last_four, permission_generation,
+            created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+         VALUES (?, ?, 'corrupt-both-user', 'r2', ?, 'wxyz', 1,
+           ?, ?, NULL, NULL, NULL, ?)`,
+        'corrupt-both-token',
+        'hash-corrupt-both',
+        'Corrupt Both R2',
+        now,
+        now + 7 * 24 * 60 * 60 * 1000,
+        ''
+      );
+    });
+
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: 'hash-corrupt-both',
+        service: 'r2',
+        nowMs: now + 1000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+
+    expect(
+      await stub.authenticateAdmitAndConfirm({
+        tokenHash: 'hash-corrupt-both',
+        service: 'r2',
+        expectedTokenId: 'corrupt-both-token',
+        expectedSubject: 'corrupt-both-user',
+        expectedPermissionGeneration: 1,
+        verifiedPermissionGeneration: 1,
+        nowMs: now + 1000,
+        verifiedAtMs: now + 1000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+  });
+
   it('returns a valid older history row behind null-summary rows at limit 1 via cursor pagination', async () => {
     const stub = ledgerStub('test-ledger-history-cursor-limit1');
     const now = Date.now();

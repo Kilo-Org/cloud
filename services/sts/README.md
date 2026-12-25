@@ -2635,8 +2635,9 @@ account token) for any `sts-<env>-` token still there. Setup check 6 found that 
 token lists every account token, not only those it created, so its successor very likely deletes
 its predecessor's tokens; if a delete is refused anyway (a 403 fails that deletion alone, which STS
 retries up to hourly), delete each by hand (STS's next retry then finds it gone), then delete the
-old minting token. On a leak of the minting token, delete it at once instead and clear its
-`sts-<env>-` children by hand the same way; on a leak of a minted token, delete it in the
+old minting token. On a leak of the minting token, note the names of its permission groups and
+zones, then delete it at once instead and clear its `sts-<env>-` children by hand the same way. If
+it is already gone, take the groups and zones from the policy files and `src/constants.ts`; on a leak of a minted token, delete it in the
 dashboard; it expires within the hour anyway.
 
 **Cost.** Per deploy (one token for both of bouncer's deploy steps, revoked by the job): 2 STS

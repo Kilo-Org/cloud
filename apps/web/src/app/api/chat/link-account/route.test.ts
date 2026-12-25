@@ -91,6 +91,14 @@ const slackIdentity: PlatformIdentity = {
   userId: 'U123',
 };
 
+const authenticatedUser = {
+  id: 'kilo-user-id',
+  google_user_email: 'kilo@example.com',
+  blocked_at: null,
+  blocked_reason: null,
+  personal_account_disabled: false,
+};
+
 function verifiedToken(identity: PlatformIdentity = slackIdentity) {
   return {
     contextKey: 'context-key',
@@ -158,7 +166,7 @@ beforeEach(() => {
   } as never);
 
   mockedGetUserFromAuth.mockResolvedValue({
-    user: { id: 'kilo-user-id', google_user_email: 'kilo@example.com' },
+    user: authenticatedUser,
     authFailedResponse: null,
   } as never);
   mockedGetPlatformIntegration.mockResolvedValue({
@@ -190,6 +198,11 @@ describe('GET /api/chat/link-account', () => {
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
     expect(mockedConsumeLinkAccountContext).not.toHaveBeenCalled();
     expect(mockedAfter).not.toHaveBeenCalled();
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'integration-1' }),
+      'kilo-user-id',
+      authenticatedUser
+    );
   });
 
   test('rejects GitHub link token payloads before linking', async () => {
@@ -230,7 +243,8 @@ describe('GET /api/chat/link-account', () => {
     await expect(response.text()).resolves.toContain('Access Denied');
     expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
       expect.objectContaining(integration),
-      'kilo-user-id'
+      'kilo-user-id',
+      authenticatedUser
     );
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
     expect(mockedAfter).not.toHaveBeenCalled();
@@ -272,6 +286,11 @@ describe('POST /api/chat/link-account', () => {
       expect.anything(),
       slackIdentity,
       'kilo-user-id'
+    );
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'integration-1' }),
+      'kilo-user-id',
+      authenticatedUser
     );
     expect(mockedConsumeLinkAccountContext.mock.invocationCallOrder[0]).toBeLessThan(
       mockedLinkKiloUser.mock.invocationCallOrder[0]!

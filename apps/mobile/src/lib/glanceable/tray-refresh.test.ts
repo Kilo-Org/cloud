@@ -304,6 +304,7 @@ describe('publishTrayOnce', () => {
 
     await expect(publishTrayOnce(CTX)).rejects.toThrow('native submission failed');
     expect(frames).toHaveLength(1);
+    expect(askBinding._askBoundListenerCountForTests()).toBe(0);
 
     // A binding landing after the run must not redraw the finished run.
     askBinding._setAskBindingForTests({ read: async () => 'perm_1' });

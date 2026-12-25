@@ -3,16 +3,11 @@ import * as z from 'zod';
 /** Request body key the AI gateway adds and apps/ai-gateway-secure-proxy reads and removes. */
 export const SECURE_PROXY_BODY_KEY = 'kilo_secure_proxy';
 
-/** Retry hints forwarded from upstream responses to the caller. */
-export const RETRY_HEADERS = ['retry-after', 'retry-after-ms'] as const;
-
-/** Upstream response headers passed through to the caller; all others are dropped. */
-export const FORWARDED_UPSTREAM_HEADERS = [
-  'date',
-  'content-type',
-  'request-id',
-  ...RETRY_HEADERS,
-] as const;
+export {
+  FORWARDED_UPSTREAM_HEADERS,
+  RETRY_HEADERS,
+  getForwardedUpstreamHeaders,
+} from './response-headers';
 
 export const SecureProxyUpstreamUrlSchema = z.url({ protocol: /^https$/ });
 

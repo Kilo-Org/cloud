@@ -2168,6 +2168,49 @@ describe('tools/call submit_otp', () => {
     expect(meHeaders['Authorization']).toBe('Bearer kilo-token');
   });
 
+  it('forwards trace context from params._meta to the live admin re-check hop', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'kilo=1';
+    const baggage = 'tenant=fixture';
+    const requests = fakeRequestsStore({
+      outcome: { status: 'ok', path: 'debug.getState', inputJson: null },
+    });
+    const fetchImpl = vi.fn(async (input: string | URL) => {
+      if (String(input).includes('/api/trpc/user.getMe')) {
+        return Response.json({ result: { data: { isAdmin: true } } });
+      }
+      return Response.json({ result: { data: { ok: true } } });
+    }) as unknown as FetchMock;
+    const response = await rpc(
+      protectedHandler({ requests, fetchImpl }),
+      {
+        jsonrpc: '2.0',
+        id: 51,
+        method: 'tools/call',
+        params: {
+          name: 'submit_otp',
+          arguments: { request_id: 'req-1', otp: '123456' },
+          _meta: { traceparent, tracestate, baggage },
+        },
+      },
+      AUTH_ADMIN
+    );
+    expect(response.status).toBe(200);
+
+    const meCall = fetchImpl.mock.calls.find(call => call[0].includes('user.getMe'));
+    expect(meCall).toBeDefined();
+    const meHeaders = (meCall![1]?.headers ?? {}) as Record<string, string>;
+    expect(meHeaders['traceparent']).toBe(traceparent);
+    expect(meHeaders['tracestate']).toBe(tracestate);
+    expect(meHeaders['baggage']).toBe(baggage);
+
+    const debugCall = fetchImpl.mock.calls.find(call => call[0].includes('/api/trpc/debug'));
+    expect(debugCall).toBeDefined();
+    const debugHeaders = (debugCall![1]?.headers ?? {}) as Record<string, string>;
+    expect(debugHeaders['traceparent']).toBe(traceparent);
+    expect(debugHeaders['tracestate']).toBe(tracestate);
+  });
+
   it('never puts the submitted code in a response body, an analytics event or a log line', async () => {
     const code = '919191';
     const events: unknown[] = [];

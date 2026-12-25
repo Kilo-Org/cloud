@@ -46,15 +46,52 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
   [['webhookTriggers']],
 ];
 
+/**
+ * The organization reads the stack's screens render, split by procedure so the
+ * paged lists under the root `organizations` prefix
+ * (`organizations.invoicesPage`, `organizations.creditTransactionsPage`) are
+ * not refreshed here: invalidating that prefix replays every retained page of
+ * an infinite query. Those screens register their own foreground refresh, and
+ * the credit-activity list reconciles its first page below.
+ */
+const PROFILE_STACK_FOREGROUND_ORGANIZATION_PREFIXES: readonly (readonly unknown[])[] = [
+  [['organizations', 'list']],
+  [['organizations', 'getCreditBlocks']],
+  [['organizations', 'withMembers']],
+  [['organizations', 'kiloPass']],
+  [['organizations', 'usageStats']],
+  [['organizations', 'subscription']],
+  [['organizations', 'seats']],
+  [['organizations', 'autoTopUp']],
+  [['organizations', 'groups']],
+  [['organizations', 'modes']],
+  [['organizations', 'guardrails']],
+  [['organizations', 'settings']],
+  [['organizations', 'requestLogs']],
+  [['organizations', 'cloudAgentNext']],
+  [['organizations', 'reviewAgent']],
+  [['organizations', 'securityAgent']],
+  [['organizations', 'bitbucket']],
+];
+
 export default function ProfileLayout() {
   useRouteForegroundRefresh([
     [['user']],
-    [['organizations']],
+    ...PROFILE_STACK_FOREGROUND_ORGANIZATION_PREFIXES,
     [['personalReviewAgent']],
     [['securityAgent']],
     [['kiloPass']],
     [['agentProfiles']],
   ]);
+  // A credit activity entry cached beneath this stack must refresh page one,
+  // not replay every retained page, when the stack regains foreground. The
+  // screen's own hook reconciles its active list; this mount also reconciles
+  // the entry while another profile screen is on top. `recoveryScope: false`
+  // keeps the full-scope registration of the main call above.
+  useRouteForegroundRefresh([[['organizations', 'creditTransactionsPage']]], {
+    reconcileFirstPage: true,
+    recoveryScope: false,
+  });
   // A render throw anywhere in the stack degrades to the tab's own retryable
   // error state: the tabs layout above owns the bar, so it and every other tab
   // survive instead of the root error screen replacing the app and resetting

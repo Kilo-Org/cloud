@@ -45,7 +45,7 @@ These settings stay outside this public repository, whatever their live value:
 
 ## Daily drift detection
 
-Every day at 06:00 UTC, `infra-apply.yml` runs a plan-only schedule for each root in its one-line `INFRA_DRIFT_ROOTS` list (currently `infra/gcp`). `infra/vercel` joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event; `infra` (Cloudflare) stays out until its scheduled STS token exists. Add a root there only after it has a proven no-change plan and a scheduled token.
+Every day at 06:00 UTC, `infra-apply.yml` runs a plan-only schedule for each root in its `INFRA_DRIFT_ROOTS` list (currently `infra/gcp` and `infra/vercel`). `infra` (Cloudflare) stays out until its scheduled STS token exists. Add a root there only after it has a proven no-change plan and a scheduled token.
 
 The drift job signs in to GCP Workload Identity for state; when `infra/vercel` is listed it also exchanges a Vercel token only for that root, and only the plan step receives it. Each root runs `plan-report.mjs` into a private report printed to the job log, so the run log carries the full masked report, and writes one line in the job output `summary`: root, state (`clean`, `drift` or `unchecked`) and counts (`-` when unchecked). A missing root line counts as `unchecked`, and one failing root never stops the next. Manual plan dispatches are keyed by mode and run with `-lock=false`, so they cannot block or cancel an apply; an apply's own plan keeps the state lock.
 

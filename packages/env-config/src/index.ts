@@ -1,6 +1,7 @@
 export * from './schema';
 export * from './load';
 export * from './guard';
+export * from './dotenv';
 export * from './diff';
 export * from './reconcile';
 export * from './adapters/http';

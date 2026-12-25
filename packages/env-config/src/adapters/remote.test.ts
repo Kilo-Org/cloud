@@ -11,7 +11,8 @@ import { BEGIN_CATALOG_MARKER, END_CATALOG_MARKER, spliceEnvironmentCatalog } fr
 import { applyEasPlan, readEasPlainVars, type EasTargetScope } from './eas';
 import { applyGithubPlan, readGithubVariables } from './github';
 import { RemoteApiError } from './http';
-import { formatDotenvValue, renderLocalDotenv } from './local-dev';
+import { formatDotenvValue, parseDotenvValue } from '../dotenv';
+import { renderLocalDotenv } from './local-dev';
 import { applyVercelPlan, readVercelProductionPlainVars } from './vercel';
 
 const tempDirs: string[] = [];
@@ -22,23 +23,6 @@ afterEach(() => {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-/** Mirrors dev/local/env-sync/parse.ts `stripEnvQuotes` for true consumer round-trip verification. */
-function parseDevLocalDotenvLine(line: string): [string, string] {
-  const eq = line.indexOf('=');
-  const key = line.slice(0, eq).trim();
-  const raw = line.slice(eq + 1).trim();
-  if (raw.startsWith('"') && raw.endsWith('"')) {
-    return [
-      key,
-      raw.slice(1, -1).replace(/\\(["\\n])/g, (_m, ch: string) => (ch === 'n' ? '\n' : ch)),
-    ];
-  }
-  if (raw.startsWith("'") && raw.endsWith("'")) {
-    return [key, raw.slice(1, -1)];
-  }
-  return [key, raw.startsWith('#') ? '' : raw.replace(/\s+#.*$/, '').trim()];
-}
 
 describe('GitHub adapter & HTTP retry policy', () => {
   it('follows Link pagination with per_page=30, retries 403 rate limits, stops if Retry-After exceeds budget, validates before deleting, and handles quota replacement', async () => {
@@ -1290,11 +1274,11 @@ ${overQuotaVarsYaml}
     ];
     for (const [k, v] of cases) {
       const line = `${k}=${formatDotenvValue(v)}`;
-      expect(parseDevLocalDotenvLine(line)).toEqual([k, v]);
+      expect(parseDotenvValue(formatDotenvValue(v))).toBe(v);
       expect(parseEnv(`${line}\n`)[k]).toBe(v);
     }
 
-    // Combined single-quote + double-quote cannot round-trip identically in Node parseEnv and stripEnvQuotes.
+    // Combined single-quote + double-quote cannot round-trip identically in Node parseEnv and parseDotenvValue.
     expect(() => formatDotenvValue(`both ' and "`)).toThrow();
     expect(renderLocalDotenv([{ key: 'A', value: '1', description: 'd' }])).toContain('A=1');
   });

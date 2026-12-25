@@ -1,6 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import {
+  encodePortableDotenvValue,
+  parseDotenvValue,
+  quoteEscapedDotenvValue,
+} from '../../../packages/env-config/src/dotenv';
 import { serviceUrl } from '../mobile-env';
 import { services } from '../services';
 import type { Annotation, ExampleEntry, ResolvedValueSource } from './types';
@@ -48,23 +53,6 @@ function parseJsonc(content: string): unknown {
   return JSON.parse(stripJsoncComments(content));
 }
 
-function stripEnvQuotes(value: string): string {
-  if (value.startsWith('"') && value.endsWith('"')) {
-    return value
-      .slice(1, -1)
-      .replace(/\\(["\\n])/g, (_match, ch: string) => (ch === 'n' ? '\n' : ch));
-  }
-  if (value.startsWith("'") && value.endsWith("'")) {
-    return value.slice(1, -1);
-  }
-  // An unquoted value follows dotenv semantics, which nextjs applies when it
-  // reads the same .env.local: a trailing ` # comment` is not part of the
-  // value (the e2e stub tags its env line with one). A value that starts with
-  // `#` is the comment itself, not content, so it is dotenv's empty value.
-  if (value.startsWith('#')) return '';
-  return value.replace(/\s+#.*$/, '').trim();
-}
-
 function parseEnvFile(content: string): Map<string, string> {
   const vars = new Map<string, string>();
 
@@ -76,7 +64,7 @@ function parseEnvFile(content: string): Map<string, string> {
     if (eqIdx === -1) continue;
 
     const key = line.slice(0, eqIdx).trim();
-    const value = stripEnvQuotes(line.slice(eqIdx + 1).trim());
+    const value = parseDotenvValue(line.slice(eqIdx + 1).trim());
     vars.set(key, value);
   }
 
@@ -156,7 +144,7 @@ function parseExampleFile(content: string): ExampleEntry[] {
     }
 
     const key = line.slice(0, eqIdx).trim();
-    const defaultValue = stripEnvQuotes(line.slice(eqIdx + 1).trim());
+    const defaultValue = parseDotenvValue(line.slice(eqIdx + 1).trim());
 
     entries.push({
       key,
@@ -300,20 +288,8 @@ function resolveAnnotatedValue(
   }
 }
 
-function needsQuoting(value: string): boolean {
-  return (
-    value.includes('\n') ||
-    value.includes('"') ||
-    value.includes("'") ||
-    value.includes(' ') ||
-    value.includes('#')
-  );
-}
-
 function formatValue(value: string): string {
-  if (!needsQuoting(value)) return value;
-  const escaped = value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"');
-  return `"${escaped}"`;
+  return encodePortableDotenvValue(value) ?? quoteEscapedDotenvValue(value);
 }
 
 function generateDevVars(keys: Map<string, string>): string {

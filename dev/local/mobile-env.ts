@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { quoteEscapedDotenvValue } from '../../packages/env-config/src/dotenv';
 import { exportLocalTargetVars, loadManifest } from '../../packages/env-config/src/index';
 import { detectLanIp, isUsableDevHost, isUsableIpv4 } from './lan-ip';
 import { services } from './services';
@@ -84,13 +85,9 @@ function applyEnvValues(content: string, values: MobileEnvValues): string {
   return `${lines.join('\n').replace(/\n*$/, '')}\n`;
 }
 
-function quoteEnvValue(value: string): string {
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
 function upsertRootEnv(content: string, values: MobileEnvValues): string {
   const quotedValues = new Map(
-    [...values.entries()].map(([key, value]) => [key, quoteEnvValue(value)] as const)
+    [...values.entries()].map(([key, value]) => [key, quoteEscapedDotenvValue(value)] as const)
   );
   return applyEnvValues(content, quotedValues);
 }

@@ -1,3 +1,4 @@
+import { formatDotenvValue } from '../dotenv';
 import type { LocalDerivation } from '../schema';
 import type { LoadedManifest, ResolvedTargetVar } from '../load';
 
@@ -28,36 +29,6 @@ export function exportLocalTargetVars(manifest: LoadedManifest, targetId: string
       description: item.description,
       localDerivation: item.localDerivation,
     }));
-}
-
-/**
- * Formats a dotenv value so it round-trips identically through BOTH Node's `util.parseEnv`
- * (`--env-file`) and `dev/local/env-sync/parse.ts` (`stripEnvQuotes`):
- * - Safe bare tokens are emitted unquoted.
- * - Single-line values without `'` use `'...'` (verbatim in both parsers: preserves tabs, `#`, `"`, `\`).
- * - Values containing `'` or `\n` (without `"` or `\`) use `"..."` with `\n` escaped (identical in both parsers).
- * - Rejects values with `\r`, or combinations (`"` or `\` alongside `'` or `\n`) where Node's
- *   `util.parseEnv` and `stripEnvQuotes` diverge on backslash/quote unescaping.
- */
-export function formatDotenvValue(value: string): string {
-  if (value.includes('\r')) {
-    throw new Error('Dotenv values cannot contain carriage-return (\\r) characters');
-  }
-  if (value === '') return '';
-  const hasEdgeWhitespace = value.trim() !== value;
-  const needsQuoting = hasEdgeWhitespace || /[\s"'#\\`$]/.test(value) || value.includes('\n');
-  if (!needsQuoting) {
-    return value;
-  }
-  if (!value.includes("'") && !value.includes('\n')) {
-    return `'${value}'`;
-  }
-  if (value.includes('"') || value.includes('\\')) {
-    throw new Error(
-      'Dotenv value combines single-quote/newline with double-quote or backslash, which cannot round-trip identically in Node parseEnv and dev/local/env-sync'
-    );
-  }
-  return `"${value.replaceAll('\n', '\\n')}"`;
 }
 
 /**

@@ -27,10 +27,44 @@ import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { stickyFileHeaderIndices } from '@/lib/pr-review/diff/sticky-file-headers';
 
 /**
- * A list this short opens with every file expanded; a longer one keeps the PR
- * list's default of all files collapsed, so the reader scans paths first.
+ * A short list with small diffs opens with every file expanded so the reader
+ * can scan the changes immediately. Longer lists, or lists whose combined
+ * patch size or line count exceed the budgets, keep the PR list's default of
+ * all files collapsed; the reader scans paths first and expands on demand.
  */
 const AUTO_EXPAND_MAX_FILES = 5;
+const AUTO_EXPAND_MAX_PATCH_CHARS = 50_000;
+const AUTO_EXPAND_MAX_PATCH_LINES = 500;
+
+function shouldAutoExpand(files: readonly PrReviewFile[]): boolean {
+  if (files.length > AUTO_EXPAND_MAX_FILES) {
+    return false;
+  }
+  let chars = 0;
+  for (const file of files) {
+    if (file.patch !== null) {
+      chars += file.patch.length;
+      if (chars > AUTO_EXPAND_MAX_PATCH_CHARS) {
+        return false;
+      }
+    }
+  }
+  let lines = 0;
+  for (const file of files) {
+    const patch = file.patch;
+    if (patch !== null) {
+      let index = patch.indexOf('\n');
+      while (index !== -1) {
+        lines += 1;
+        if (lines > AUTO_EXPAND_MAX_PATCH_LINES) {
+          return false;
+        }
+        index = patch.indexOf('\n', index + 1);
+      }
+    }
+  }
+  return true;
+}
 
 export function SessionDiffFileList({ files }: Readonly<{ files: PrReviewFile[] }>) {
   const { t } = useTranslation();
@@ -39,9 +73,7 @@ export function SessionDiffFileList({ files }: Readonly<{ files: PrReviewFile[] 
   const sideInsetStyle = useSideInsetStyle();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() =>
-    files.length <= AUTO_EXPAND_MAX_FILES
-      ? Object.fromEntries(files.map(file => [file.path, true]))
-      : {}
+    shouldAutoExpand(files) ? Object.fromEntries(files.map(file => [file.path, true])) : {}
   );
 
   const items = useMemo(

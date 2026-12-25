@@ -46,6 +46,25 @@ function storedSessions(title: string) {
 
 const EMPTY_SESSIONS = { pages: [{ cliSessions: [], nextCursor: null }] };
 
+const FINDINGS_KEY = [['securityAgent', 'listFindings'], { type: 'query' }, {}];
+
+function findingsPayload(id: string) {
+  return { pages: [{ findings: [{ id, title: `Finding ${id}` }], totalCount: 1 }] };
+}
+
+function storedSessionRows(
+  rows: readonly { session_id: string; title: string; updated_at?: string }[]
+) {
+  return {
+    pages: [
+      {
+        cliSessions: rows.map(row => ({ ...SESSION_ROW, ...row })),
+        nextCursor: null,
+      },
+    ],
+  };
+}
+
 // The sync's trailing coalescing window: a burst of cache writes inside this
 // window must produce exactly one apply.
 const COALESCE_MS = 750;
@@ -691,6 +710,234 @@ describe('the App Intents session catalog a run publishes', () => {
 
     expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
     expect(bridge.catalog).toEqual([]);
+  });
+
+  it('skips republishing an unchanged catalog on a scheduled sync', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    bridge.replaceSessions.mockClear();
+    bridge.applyUpdate.mockClear();
+
+    // An unrelated search source changes, so the scheduled run has index work
+    // to do, but the ordered session catalog is still the one already stored.
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+    expect(bridge.catalog).toEqual([{ id: 'sess-1', title: 'Fix login bug' }]);
+    detach();
+  });
+
+  it('republishes a scheduled catalog when a title, id, count, or order changes', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    const runScheduled = async () => {
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      await sync.getRunQueue();
+    };
+
+    bridge.replaceSessions.mockClear();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Renamed bug'));
+    await runScheduled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Renamed bug' },
+    ]);
+
+    bridge.replaceSessions.mockClear();
+    queryClient.setQueryData(
+      SESSION_LIST_KEY,
+      storedSessionRows([{ session_id: 'sess-2', title: 'Renamed bug' }])
+    );
+    await runScheduled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-2', title: 'Renamed bug' },
+    ]);
+
+    bridge.replaceSessions.mockClear();
+    queryClient.setQueryData(
+      SESSION_LIST_KEY,
+      storedSessionRows([
+        { session_id: 'sess-2', title: 'Renamed bug' },
+        { session_id: 'sess-3', title: 'Third session' },
+      ])
+    );
+    await runScheduled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-2', title: 'Renamed bug' },
+      { id: 'sess-3', title: 'Third session' },
+    ]);
+
+    bridge.replaceSessions.mockClear();
+    queryClient.setQueryData(
+      SESSION_LIST_KEY,
+      storedSessionRows([
+        {
+          session_id: 'sess-2',
+          title: 'Renamed bug',
+          updated_at: '2026-01-01T00:00:01.000Z',
+        },
+        {
+          session_id: 'sess-3',
+          title: 'Third session',
+          updated_at: '2026-01-01T00:00:02.000Z',
+        },
+      ])
+    );
+    await runScheduled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-3', title: 'Third session' },
+      { id: 'sess-2', title: 'Renamed bug' },
+    ]);
+    detach();
+  });
+
+  it('republishes a scheduled catalog after the cache TTL expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    bridge.replaceSessions.mockClear();
+    vi.setSystemTime(new Date('2026-01-02T00:00:00.000Z'));
+
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+    detach();
+  });
+
+  it('republishes a scheduled catalog after the auth epoch changes', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    bridge.replaceSessions.mockClear();
+    const authEpoch = await import('@/lib/auth/auth-epoch');
+    authEpoch.bumpAuthEpoch();
+
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+    detach();
+  });
+
+  it('republishes a scheduled catalog after detach and re-attach', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    bridge.replaceSessions.mockClear();
+    detach();
+    const reattach = sync.attach();
+
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+    reattach();
+  });
+
+  it('republishes after a failed catalog write even when the catalog is unchanged', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    bridge.replaceSessions.mockClear();
+    bridge.replaceSessions.mockRejectedValueOnce(new Error('the catalog store refused'));
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    bridge.replaceSessions.mockClear();
+
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+    detach();
+  });
+
+  it('keeps the cached catalog across a scheduled null read', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    bridge.replaceSessions.mockClear();
+
+    queryClient.clear();
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it('caches a settled empty catalog after publishing it once', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, EMPTY_SESSIONS);
+    const { sync } = await syncWithCatalog(bridge, queryClient);
+    const detach = sync.attach();
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
+    bridge.replaceSessions.mockClear();
+
+    queryClient.setQueryData(FINDINGS_KEY, findingsPayload('f-1'));
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.replaceSessions).not.toHaveBeenCalled();
+    detach();
   });
 
   it('still writes the index when the catalog write fails, and reports once', async () => {

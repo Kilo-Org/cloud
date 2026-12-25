@@ -35,6 +35,14 @@ const SYSTEM_SEARCH_SYNC_COALESCE_MS = 750;
  */
 const SYSTEM_SEARCH_SYNC_MAX_WAIT_MS = 5000;
 
+/**
+ * How long a scheduled run may trust the last session catalog it published.
+ * The native store is the source of truth for what is visible, so a bounded
+ * window keeps external clears and account-side drift self-healing even when
+ * no explicit `syncNow()` arrives.
+ */
+const SYSTEM_SEARCH_SESSION_CATALOG_TTL_MS = 5 * 60 * 1000;
+
 /** The index delta one sync applies, in the shape the native bridge takes. */
 export type SystemSearchIndexUpdate = {
   add: SystemSearchDocument[];
@@ -67,6 +75,32 @@ export type SystemSearchSyncResult = 'applied' | 'skipped' | 'failed';
  */
 export function isSystemSearchSyncEnabled(): boolean {
   return isSystemSearchAvailable && !isSignOutActive();
+}
+
+/** Whether two ordered session catalogs publish the same id/title pairs. */
+function sameSessionCatalog(
+  left: readonly SessionCatalogEntry[],
+  right: readonly SessionCatalogEntry[]
+): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    const entry = left[index];
+    const other = right[index];
+    if (entry === undefined || other === undefined) {
+      return false;
+    }
+    if (entry.id !== other.id || entry.title !== other.title) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** A defensive copy of the pairs, so the cached snapshot cannot be mutated. */
+function copySessionCatalog(entries: readonly SessionCatalogEntry[]): SessionCatalogEntry[] {
+  return entries.map(entry => ({ id: entry.id, title: entry.title }));
 }
 
 /**
@@ -116,6 +150,15 @@ export class SystemSearchIndexSync {
   private runQueue: Promise<void> | null = null;
   private collectionVersion = 0;
   private lastSyncedVersion = 0;
+  /**
+   * The last catalog published successfully, bounded to one snapshot for the
+   * auth epoch in which it was published and expiring after a fixed TTL.
+   */
+  private sessionCatalogCache: {
+    epoch: number;
+    expiresAt: number;
+    entries: readonly SessionCatalogEntry[];
+  } | null = null;
 
   constructor(deps: SystemSearchSyncDeps) {
     // Copy the inputs so a caller cannot retarget this owner by changing them.
@@ -150,6 +193,7 @@ export class SystemSearchIndexSync {
     this.detachRecentPrsSubscription?.();
     this.detachRecentPrsSubscription = null;
     this.debounceWindowStartedAt = null;
+    this.sessionCatalogCache = null;
     this.clearDebounce();
   }
 
@@ -187,7 +231,7 @@ export class SystemSearchIndexSync {
         return;
       }
       const version = this.collectionVersion;
-      const outcome = await this.performSync();
+      const outcome = await this.performSync(scheduled);
       if (outcome.synced) {
         this.lastSyncedVersion = version;
       }
@@ -242,7 +286,9 @@ export class SystemSearchIndexSync {
     }
   }
 
-  private async performSync(): Promise<{ result: SystemSearchSyncResult; synced: boolean }> {
+  private async performSync(
+    scheduled: boolean
+  ): Promise<{ result: SystemSearchSyncResult; synced: boolean }> {
     try {
       // The run's own fence, captured before its first await: a sign-out or a
       // newer sign-in moves the auth epoch, and the re-read before the write
@@ -251,6 +297,9 @@ export class SystemSearchIndexSync {
       // `syncNow` at its fire-and-forget call sites (the coalescing timer and
       // the mount).
       const epoch = currentAuthEpoch();
+      if (this.sessionCatalogCache !== null && this.sessionCatalogCache.epoch !== epoch) {
+        this.sessionCatalogCache = null;
+      }
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
@@ -272,6 +321,9 @@ export class SystemSearchIndexSync {
       // or an account switch that landed during the collects, whose own clear
       // must not be undone by this run's now-stale plan either.
       if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
+        if (!isCurrentAuthEpoch(epoch)) {
+          this.sessionCatalogCache = null;
+        }
         return { result: 'skipped', synced: false };
       }
       // A run with no index delta still has work when the catalog may have
@@ -294,9 +346,32 @@ export class SystemSearchIndexSync {
         // The index write awaited, so the fences are read once more for the
         // second write: the catalog is account-scoped for the same reason.
         if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
+          if (!isCurrentAuthEpoch(epoch)) {
+            this.sessionCatalogCache = null;
+          }
           return { result: changed ? 'applied' : 'skipped', synced: false };
         }
-        changed = (await applySessions(catalog)) || changed;
+        const cached = this.sessionCatalogCache;
+        const canSkipCatalog =
+          scheduled &&
+          cached?.epoch === epoch &&
+          Date.now() < cached.expiresAt &&
+          sameSessionCatalog(cached.entries, catalog);
+        if (!canSkipCatalog) {
+          try {
+            changed = (await applySessions(catalog)) || changed;
+          } catch (error) {
+            // A failed publish may have left the device with a partial or
+            // unknown catalog, so the next scheduled run must try again.
+            this.sessionCatalogCache = null;
+            throw error;
+          }
+          this.sessionCatalogCache = {
+            epoch,
+            expiresAt: Date.now() + SYSTEM_SEARCH_SESSION_CATALOG_TTL_MS,
+            entries: copySessionCatalog(catalog),
+          };
+        }
       }
       return { result: changed ? 'applied' : 'skipped', synced: true };
     } catch (error) {

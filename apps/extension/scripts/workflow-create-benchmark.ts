@@ -46,7 +46,7 @@ import {
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
-import { conversationItemStoreKey } from '../src/shared/account-scope';
+import { conversationItemStoreKey, workflowItemStoreKey } from '../src/shared/account-scope';
 import {
   correlateToolExchanges,
   computeBatchSummary,
@@ -62,7 +62,11 @@ import {
   scoreTaskCorrectness,
 } from '../src/shared/agent-task-bench-scoring';
 import type { BenchTaskCorrectnessResult } from '../src/shared/agent-task-bench-scoring';
-import { agentWorkflowSchema } from '../src/shared/agent-workflows';
+import {
+  agentWorkflowSchema,
+  storedWorkflowIdentitySchema,
+  storedWorkflowMetadataIndexSchema,
+} from '../src/shared/agent-workflows';
 import type {
   BenchAttemptStats,
   BenchCorrectnessResult,
@@ -628,6 +632,36 @@ const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<str
   return `${baseKey}:${subject}`;
 };
 
+const readBenchWorkflows = async (sidePanel: Page): Promise<unknown> => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    throw new BatchBlockerError(
+      'auth',
+      'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
+    );
+  }
+  const [indexRaw, revision] = await Promise.all([
+    readExtensionLocalStorage(sidePanel, `kiloAgentWorkflowsIndex:${subject}`),
+    readExtensionLocalStorage(sidePanel, `kiloAgentWorkflowsIndexRevision:${subject}`),
+  ]);
+  const index = storedWorkflowMetadataIndexSchema.safeParse(indexRaw);
+  if (index.success && revision === index.data.revision) {
+    const items = await Promise.all(
+      index.data.metadata.map(async metadata => {
+        const identity = storedWorkflowIdentitySchema.safeParse(metadata);
+        if (!identity.success) {
+          return undefined;
+        }
+        const key = workflowItemStoreKey(subject, identity.data.id).slice('local:'.length);
+        const value = await readExtensionLocalStorage(sidePanel, key);
+        return value;
+      })
+    );
+    return items.filter(item => item !== undefined && item !== null);
+  }
+  return readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`);
+};
+
 const resolveConversationStorage = async (
   sidePanel: Page
 ): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
@@ -1086,6 +1120,7 @@ const resetBenchStores = async (sidePanel: Page): Promise<void> => {
     prefixes: [
       'kiloAgentConversationItem',
       'kiloAgentConversations',
+      'kiloAgentWorkflowItem',
       'kiloAgentWorkflows',
       'kiloPendingWorkflowSave',
       'kiloWorkflowSettings',
@@ -2453,12 +2488,7 @@ const runAttempt = async (input: {
     const finalBenchEvents = finalSnapshot.events;
     const workflows = isTaskScenario(scenario)
       ? []
-      : validateWorkflows(
-          await readExtensionLocalStorage(
-            sidePanel,
-            await accountWorkflowKey(sidePanel, 'kiloAgentWorkflows')
-          )
-        );
+      : validateWorkflows(await readBenchWorkflows(sidePanel));
 
     checkGatewayBlocker();
 

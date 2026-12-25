@@ -28,10 +28,14 @@ export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
 export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentWorkflowItem;
 
-const itemStoreKey = (base: string, subject: string | null, id: string): `local:${string}` =>
-  (subject === null
+const itemStoreKey = (
+  base: AccountScopedStoreKey,
+  subject: string | null,
+  id: string
+): `local:${string}` =>
+  subject === null
     ? `${base}::${encodeURIComponent(id)}`
-    : `${base}:${encodeURIComponent(subject)}::${encodeURIComponent(id)}`) as `local:${string}`;
+    : `${base}:${encodeURIComponent(subject)}::${encodeURIComponent(id)}`;
 
 /** One account's per-conversation events key; unscoped keys use an empty account slot. */
 export const conversationItemStoreKey = (

@@ -4,7 +4,11 @@ import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { z } from 'zod';
-import { agentWorkflowSettingsSchema } from '../../src/shared/agent-workflows';
+import {
+  agentWorkflowSettingsSchema,
+  storedWorkflowIdentitySchema,
+  storedWorkflowMetadataIndexSchema,
+} from '../../src/shared/agent-workflows';
 import { normalizeAgentMemories } from '../../src/shared/agent-memories-storage';
 import { normalizeAgentWorkflows } from '../../src/shared/agent-workflows-storage';
 import {
@@ -169,25 +173,25 @@ const readStoredWorkflows = async (
   if (legacy.length > 0) {
     return legacy;
   }
-  const index = (await readExtensionLocalStorage(
-    sidePanel,
-    `${AGENT_WORKFLOWS_KEY}Index:${subject}`
-  )) as { metadata?: { id: string }[] } | undefined;
-  if (index?.metadata === undefined || !Array.isArray(index.metadata)) {
+  const parsedIndex = storedWorkflowMetadataIndexSchema.safeParse(
+    await readExtensionLocalStorage(sidePanel, `${AGENT_WORKFLOWS_KEY}Index:${subject}`)
+  );
+  if (!parsedIndex.success) {
     return [];
   }
   const encodedSubject = encodeURIComponent(subject);
   const items = await Promise.all(
-    index.metadata.map(async metadata =>
-      readExtensionLocalStorage(
-        sidePanel,
-        `kiloAgentWorkflowItem:${encodedSubject}::${encodeURIComponent(metadata.id)}`
-      )
-    )
+    parsedIndex.data.metadata.map(metadata => {
+      const identity = storedWorkflowIdentitySchema.safeParse(metadata);
+      return identity.success
+        ? readExtensionLocalStorage(
+            sidePanel,
+            `kiloAgentWorkflowItem:${encodedSubject}::${encodeURIComponent(identity.data.id)}`
+          )
+        : Promise.resolve(null);
+    })
   );
-  return items.filter(item => item !== undefined && item !== null) as ReturnType<
-    typeof normalizeAgentWorkflows
-  >;
+  return normalizeAgentWorkflows(items);
 };
 
 /**

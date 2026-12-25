@@ -167,6 +167,7 @@ const parseMetadataIndex = (value: unknown): StoredWorkflowMetadataIndex | undef
 };
 
 interface CachedWorkflowById {
+  authorityRaw: unknown;
   raw: unknown;
   source: 'item' | 'canonical';
   value: AgentWorkflow | undefined;
@@ -362,6 +363,7 @@ const recordStorageItems = (
 ): void => {
   if (Array.isArray(raw)) {
     for (const [index, entry] of raw.entries()) {
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- getItems entries are unparsed storage results; the key is indexed only after proving it is a string.
       if (isRecord(entry) && typeof entry['key'] === 'string' && 'value' in entry) {
         values.set(entry['key'], entry['value']);
       } else {
@@ -410,67 +412,189 @@ interface IndexedWorkflowSnapshot {
   workflows: AgentWorkflow[];
 }
 
+const MAX_INDEX_VERIFY_ATTEMPTS = 3;
+
+const areWorkflowParamsEqual = (
+  left: AgentWorkflow['params'],
+  right: AgentWorkflow['params']
+): boolean => {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  return left.every((param, index) => {
+    const other = right[index];
+    return (
+      other !== undefined &&
+      param.name === other.name &&
+      param.description === other.description &&
+      param.example === other.example &&
+      param.required === other.required
+    );
+  });
+};
+
+const workflowMatchesMetadata = (
+  workflow: AgentWorkflow,
+  metadata: AgentWorkflowMetadata
+): boolean =>
+  workflow.approvedScriptHash === metadata.approvedScriptHash &&
+  workflow.createdAt === metadata.createdAt &&
+  workflow.description === metadata.description &&
+  workflow.id === metadata.id &&
+  workflow.name === metadata.name &&
+  workflow.pathPrefix === metadata.pathPrefix &&
+  workflow.scopeOrigin === metadata.scopeOrigin &&
+  workflow.startUrl === metadata.startUrl &&
+  workflow.updatedAt === metadata.updatedAt &&
+  areWorkflowParamsEqual(workflow.params, metadata.params);
+
+type IndexRecord =
+  | { status: 'absent' }
+  | { status: 'invalid' }
+  | { index: StoredWorkflowMetadataIndex; indexRaw: unknown; status: 'present' }
+  | { status: 'scope-changed' };
+
+const readIndexRecord = async (
+  storageArea: AgentWorkflowsStorageArea,
+  accountGeneration: number
+): Promise<IndexRecord> => {
+  const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+  const indexRaw = await storageArea.getItem(indexKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return { status: 'scope-changed' };
+  }
+  if (indexRaw === null || indexRaw === undefined) {
+    return { status: 'absent' };
+  }
+  const index = parseMetadataIndex(indexRaw);
+  if (index === undefined) {
+    return { status: 'invalid' };
+  }
+  return { index, indexRaw, status: 'present' };
+};
+
+interface VerifiedIndexFallback {
+  index: StoredWorkflowMetadataIndex;
+  indexRaw: unknown;
+}
+
+type VerifiedIndex =
+  | { fallback?: VerifiedIndexFallback; status: 'invalid' }
+  | { index: StoredWorkflowMetadataIndex; indexRaw: unknown; status: 'valid' }
+  | { status: 'absent' }
+  | { status: 'scope-changed' };
+
+const readVerifiedIndex = async (
+  storageArea: AgentWorkflowsStorageArea,
+  accountGeneration: number
+): Promise<VerifiedIndex> => {
+  const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
+  let fallback: VerifiedIndexFallback | null = null;
+  for (let attempt = 0; attempt < MAX_INDEX_VERIFY_ATTEMPTS; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop -- Retries verify the index against a concurrent writer's revision.
+    const record = await readIndexRecord(storageArea, accountGeneration);
+    if (record.status !== 'present') {
+      return record;
+    }
+    // eslint-disable-next-line no-await-in-loop -- Retries verify the index against a concurrent writer's revision.
+    const revisionRaw = await storageArea.getItem(revisionKey);
+    if (accountScopeGeneration() !== accountGeneration) {
+      return { status: 'scope-changed' };
+    }
+    if (revisionRaw === record.index.revision) {
+      return { index: record.index, indexRaw: record.indexRaw, status: 'valid' };
+    }
+    fallback = { index: record.index, indexRaw: record.indexRaw };
+  }
+  return fallback === null ? { status: 'invalid' } : { fallback, status: 'invalid' };
+};
+
+type IndexedWorkflowLoad =
+  | { fallback?: IndexedWorkflowSnapshot; status: 'invalid' }
+  | { snapshot: IndexedWorkflowSnapshot; status: 'indexed' }
+  | { status: 'absent' }
+  | { status: 'scope-changed' };
+
 const tryLoadIndexedWorkflows = async (
   storageArea: AgentWorkflowsStorageArea,
   subject: string | null,
   accountGeneration: number
-): Promise<IndexedWorkflowSnapshot | undefined> => {
-  const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+): Promise<IndexedWorkflowLoad> => {
   const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
-  const indexRaw = await storageArea.getItem(indexKey);
-  if (accountScopeGeneration() !== accountGeneration) {
-    return undefined;
-  }
-  const index = parseMetadataIndex(indexRaw);
-  if (index === undefined) {
-    return undefined;
-  }
-  let revisionMatches = false;
-  try {
-    revisionMatches = (await storageArea.getItem(revisionKey)) === index.revision;
-  } catch {
-    revisionMatches = false;
-  }
-  if (accountScopeGeneration() !== accountGeneration) {
-    return undefined;
-  }
-  if (!revisionMatches) {
-    return undefined;
-  }
-
-  const keys = index.metadata.map(metadata =>
-    workflowItemStoreKey(subject, metadata.id)
-  ) as AgentWorkflowsStorageKey[];
-  let rawItems: Map<string, unknown>;
-  try {
-    rawItems = await readStorageItems(storageArea, keys);
-  } catch {
-    return undefined;
-  }
-  if (accountScopeGeneration() !== accountGeneration) {
-    return undefined;
-  }
-
-  const workflows: AgentWorkflow[] = [];
-  for (const [position, metadata] of index.metadata.entries()) {
-    const key = keys[position];
-    const workflow =
-      key === undefined ? undefined : parseStoredWorkflowById(rawItems.get(key), metadata.id);
-    if (workflow === undefined) {
-      return undefined;
+  let fallback: IndexedWorkflowSnapshot | null = null;
+  for (let attempt = 0; attempt < MAX_INDEX_VERIFY_ATTEMPTS; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop -- Retries fall back when the revision changes during an item read.
+    const record = await readIndexRecord(storageArea, accountGeneration);
+    if (record.status !== 'present') {
+      return record;
     }
-    workflows.push(workflow);
+    const keys = record.index.metadata.map(metadata =>
+      workflowItemStoreKey(subject, metadata.id)
+    ) as AgentWorkflowsStorageKey[];
+    // eslint-disable-next-line no-await-in-loop -- Retries re-read items when the revision changes during the read.
+    const rawItems = await readStorageItems(storageArea, keys);
+    if (accountScopeGeneration() !== accountGeneration) {
+      return { status: 'scope-changed' };
+    }
+    // Read the revision after the items so a concurrently committed writer invalidates a torn snapshot.
+    // eslint-disable-next-line no-await-in-loop -- Retries re-check the revision after the item read.
+    const revisionRaw = await storageArea.getItem(revisionKey);
+    if (accountScopeGeneration() !== accountGeneration) {
+      return { status: 'scope-changed' };
+    }
+    const workflows: AgentWorkflow[] = [];
+    let itemsValid = true;
+    for (const [position, metadata] of record.index.metadata.entries()) {
+      const key = keys[position];
+      const workflow =
+        key === undefined ? undefined : parseStoredWorkflowById(rawItems.get(key), metadata.id);
+      if (workflow === undefined) {
+        itemsValid = false;
+        break;
+      }
+      workflows.push(workflow);
+    }
+    if (revisionRaw === record.index.revision) {
+      return itemsValid
+        ? {
+            snapshot: { index: record.index, indexRaw: record.indexRaw, workflows },
+            status: 'indexed',
+          }
+        : { status: 'invalid' };
+    }
+    if (
+      itemsValid &&
+      record.index.metadata.every((metadata, position) => {
+        const workflow = workflows[position];
+        return workflow !== undefined && workflowMatchesMetadata(workflow, metadata);
+      })
+    ) {
+      fallback = { index: record.index, indexRaw: record.indexRaw, workflows };
+    }
   }
-  return { index, indexRaw, workflows };
+  return fallback === null ? { status: 'invalid' } : { fallback, status: 'invalid' };
 };
+
+interface WorkflowLoadOutcome {
+  authoritative: boolean;
+  legacy: boolean;
+  workflows: AgentWorkflow[];
+}
 
 const loadWorkflowsWithEntry = async (
   storageArea: AgentWorkflowsStorageArea,
   entry: WorkflowCacheEntry
-): Promise<AgentWorkflow[]> => {
+): Promise<WorkflowLoadOutcome> => {
   const fresh = entry.expiresAt > Date.now();
   if (entry.watchable && fresh && entry.workflows !== undefined) {
-    return entry.workflows.value;
+    return {
+      authoritative: true,
+      legacy: entry.legacySourceKey !== undefined,
+      workflows: entry.workflows.value,
+    };
   }
 
   const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
@@ -479,24 +603,41 @@ const loadWorkflowsWithEntry = async (
   const { generation } = entry;
 
   const indexed = await tryLoadIndexedWorkflows(storageArea, subject, accountGeneration);
-  if (indexed !== undefined) {
+  if (indexed.status === 'indexed') {
     if (isEntryCurrent(storageArea, entry, generation)) {
-      entry.workflows = { raw: indexed.indexRaw, source: 'index', value: indexed.workflows };
+      entry.workflows = {
+        raw: indexed.snapshot.indexRaw,
+        source: 'index',
+        value: indexed.snapshot.workflows,
+      };
       entry.workflowsById = undefined;
-      entry.metadata = { raw: indexed.indexRaw, source: 'index', value: indexed.index.metadata };
+      entry.metadata = {
+        raw: indexed.snapshot.indexRaw,
+        source: 'index',
+        value: indexed.snapshot.index.metadata,
+      };
       entry.legacySourceKey = undefined;
       entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
     }
-    return indexed.workflows;
+    return { authoritative: true, legacy: false, workflows: indexed.snapshot.workflows };
   }
-  if (accountScopeGeneration() !== accountGeneration) {
-    return [];
+  if (indexed.status === 'scope-changed' || accountScopeGeneration() !== accountGeneration) {
+    return { authoritative: false, legacy: false, workflows: [] };
   }
 
   // Missing, malformed, or stale index: transparently fall back to the legacy collection store.
   const raw = await storageArea.getItem(workflowsKey);
   if (accountScopeGeneration() !== accountGeneration) {
-    return [];
+    return { authoritative: false, legacy: false, workflows: [] };
+  }
+  const hasLegacy = raw !== null && raw !== undefined;
+  if (indexed.status === 'invalid' && !hasLegacy) {
+    // Never cache an empty fallback over an index that exists but could not be verified.
+    return {
+      authoritative: false,
+      legacy: false,
+      workflows: indexed.fallback?.workflows ?? entry.workflows?.value ?? [],
+    };
   }
   const value =
     fresh &&
@@ -509,18 +650,30 @@ const loadWorkflowsWithEntry = async (
   if (isEntryCurrent(storageArea, entry, generation)) {
     entry.workflows = { raw, source: 'canonical', value };
     entry.workflowsById = undefined;
-    entry.legacySourceKey = raw === null || raw === undefined ? undefined : workflowsKey;
+    entry.legacySourceKey = hasLegacy ? workflowsKey : undefined;
     entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
   }
 
-  return value;
+  return { authoritative: true, legacy: hasLegacy, workflows: value };
 };
 
-export const loadAgentWorkflows = (
+const loadWorkflowsForMutation = async (
   storageArea: AgentWorkflowsStorageArea
 ): Promise<AgentWorkflow[]> => {
   const entry = getCacheEntry(storageArea);
-  return loadWorkflowsWithEntry(storageArea, entry);
+  const outcome = await loadWorkflowsWithEntry(storageArea, entry);
+  if (!outcome.authoritative) {
+    throw new Error('Agent workflow storage could not be read.');
+  }
+  return outcome.workflows;
+};
+
+export const loadAgentWorkflows = async (
+  storageArea: AgentWorkflowsStorageArea
+): Promise<AgentWorkflow[]> => {
+  const entry = getCacheEntry(storageArea);
+  const outcome = await loadWorkflowsWithEntry(storageArea, entry);
+  return outcome.workflows;
 };
 
 export const loadAgentWorkflowMetadata = async (
@@ -532,48 +685,38 @@ export const loadAgentWorkflowMetadata = async (
     return entry.metadata.value;
   }
 
-  const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
-  const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
   const accountGeneration = accountScopeGeneration();
   const { generation } = entry;
-  const indexRaw = await storageArea.getItem(indexKey);
-  if (accountScopeGeneration() !== accountGeneration) {
+  const authority = await readVerifiedIndex(storageArea, accountGeneration);
+  if (authority.status === 'scope-changed') {
     return [];
   }
-  const indexed = parseMetadataIndex(indexRaw);
-  if (indexed !== undefined) {
-    let revisionMatches = false;
-    try {
-      revisionMatches = (await storageArea.getItem(revisionKey)) === indexed.revision;
-    } catch {
-      revisionMatches = false;
-    }
-    if (accountScopeGeneration() !== accountGeneration) {
-      return [];
-    }
+  if (authority.status === 'valid') {
+    const value =
+      fresh &&
+      entry.metadata !== undefined &&
+      entry.metadata.source === 'index' &&
+      entry.metadata.raw === authority.indexRaw
+        ? entry.metadata.value
+        : authority.index.metadata;
 
-    if (revisionMatches) {
-      const value =
-        fresh &&
-        entry.metadata !== undefined &&
-        entry.metadata.source === 'index' &&
-        entry.metadata.raw === indexRaw
-          ? entry.metadata.value
-          : indexed.metadata;
-
-      if (isEntryCurrent(storageArea, entry, generation)) {
-        entry.metadata = { raw: indexRaw, source: 'index', value };
-        entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
-      }
-      return value;
+    if (isEntryCurrent(storageArea, entry, generation)) {
+      entry.metadata = { raw: authority.indexRaw, source: 'index', value };
+      entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
     }
+    return value;
   }
 
   // Missing, malformed, or stale index: transparently fall back to the legacy collection store.
   const canonicalRaw = await storageArea.getItem(workflowsKey);
   if (accountScopeGeneration() !== accountGeneration) {
     return [];
+  }
+  const hasLegacy = canonicalRaw !== null && canonicalRaw !== undefined;
+  if (authority.status === 'invalid' && !hasLegacy) {
+    // Never cache an empty fallback over an index that exists but could not be verified.
+    return authority.fallback?.index.metadata ?? entry.metadata?.value ?? [];
   }
   const workflows =
     fresh &&
@@ -588,8 +731,7 @@ export const loadAgentWorkflowMetadata = async (
     entry.workflows = { raw: canonicalRaw, source: 'canonical', value: workflows };
     entry.workflowsById = undefined;
     entry.metadata = { raw: canonicalRaw, source: 'canonical', value: metadata };
-    entry.legacySourceKey =
-      canonicalRaw === null || canonicalRaw === undefined ? undefined : workflowsKey;
+    entry.legacySourceKey = hasLegacy ? workflowsKey : undefined;
     entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
   }
 
@@ -621,14 +763,21 @@ interface WorkflowByIdLookup {
   value: AgentWorkflow | undefined;
 }
 
+// eslint-disable-next-line max-params -- Comparing the cached item, source, and index authority keeps stale entries from hitting.
 const lookupCachedWorkflowById = (
   values: Map<string, CachedWorkflowById>,
   id: string,
   raw: unknown,
-  source: CachedWorkflowById['source']
+  source: CachedWorkflowById['source'],
+  authorityRaw?: unknown
 ): WorkflowByIdLookup => {
   const cached = values.get(id);
-  if (cached === undefined || cached.source !== source || cached.raw !== raw) {
+  if (
+    cached === undefined ||
+    cached.source !== source ||
+    cached.raw !== raw ||
+    cached.authorityRaw !== authorityRaw
+  ) {
     return { hit: false, value: undefined };
   }
   // Refresh LRU position on every hit.
@@ -637,17 +786,18 @@ const lookupCachedWorkflowById = (
   return { hit: true, value: cached.value };
 };
 
-// eslint-disable-next-line max-params -- The cache entry, requested id, raw record, source, and resolved value are separate inputs.
+// eslint-disable-next-line max-params -- The cache entry, requested id, raw record, source, value, and index authority are separate inputs.
 const cacheWorkflowById = (
   entry: WorkflowCacheEntry,
   id: string,
   raw: unknown,
   source: CachedWorkflowById['source'],
-  value: AgentWorkflow | undefined
+  value: AgentWorkflow | undefined,
+  authorityRaw?: unknown
 ): void => {
   const values = entry.workflowsById?.values ?? new Map<string, CachedWorkflowById>();
   values.delete(id);
-  values.set(id, { raw, source, value });
+  values.set(id, { authorityRaw, raw, source, value });
   while (values.size > AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE) {
     const oldest = values.keys().next();
     if (oldest.done === true) {
@@ -671,59 +821,34 @@ const touchCachedWorkflowById = (
   return { hit: true, value: cached.value };
 };
 
-export const loadAgentWorkflowById = async (
+// eslint-disable-next-line max-params -- Entry, requested id, raw record, source, and index authority are separate cache inputs.
+const lookupCachedEntry = (
+  entry: WorkflowCacheEntry,
+  id: string,
+  raw: unknown,
+  source: CachedWorkflowById['source'],
+  authorityRaw?: unknown
+): WorkflowByIdLookup =>
+  entry.workflowsById === undefined
+    ? { hit: false, value: undefined }
+    : lookupCachedWorkflowById(entry.workflowsById.values, id, raw, source, authorityRaw);
+
+// eslint-disable-next-line max-params -- The store, legacy key, requested id, cache entry, and read scope are separate inputs.
+const loadLegacyWorkflowById = async (
   storageArea: AgentWorkflowsStorageArea,
-  id: string
+  workflowsKey: AgentWorkflowsStorageKey,
+  id: string,
+  entry: WorkflowCacheEntry,
+  generation: number,
+  accountGeneration: number,
+  fresh: boolean
 ): Promise<AgentWorkflow | undefined> => {
-  const entry = getCacheEntry(storageArea);
-  const fresh = entry.expiresAt > Date.now();
-  if (entry.watchable && fresh) {
-    if (entry.workflowsById !== undefined) {
-      const cached = touchCachedWorkflowById(entry.workflowsById.values, id);
-      if (cached.hit) {
-        return cached.value;
-      }
-    }
-    if (entry.workflows !== undefined) {
-      const workflow = entry.workflows.value.find(item => item.id === id);
-      cacheWorkflowById(entry, id, entry.workflows.raw, 'item', workflow);
-      return workflow;
-    }
-  }
-
-  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
-  const subject = accountScope();
-  const accountGeneration = accountScopeGeneration();
-  const { generation } = entry;
-  const itemKey = workflowItemStoreKey(subject, id) as AgentWorkflowsStorageKey;
-  const itemRaw = await storageArea.getItem(itemKey);
-  if (accountScopeGeneration() !== accountGeneration) {
-    return undefined;
-  }
-  if (fresh && entry.workflowsById !== undefined && itemRaw !== null && itemRaw !== undefined) {
-    const cached = lookupCachedWorkflowById(entry.workflowsById.values, id, itemRaw, 'item');
-    if (cached.hit) {
-      return cached.value;
-    }
-  }
-  if (itemRaw !== null && itemRaw !== undefined) {
-    const workflow = parseStoredWorkflowById(itemRaw, id);
-    if (workflow !== undefined) {
-      if (isEntryCurrent(storageArea, entry, generation)) {
-        cacheWorkflowById(entry, id, itemRaw, 'item', workflow);
-        entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
-      }
-      return workflow;
-    }
-  }
-
-  // Legacy collection fallback for installs that only hold the monolithic blob.
   const legacyRaw = await storageArea.getItem(workflowsKey);
   if (accountScopeGeneration() !== accountGeneration) {
     return undefined;
   }
-  if (fresh && entry.workflowsById !== undefined) {
-    const cached = lookupCachedWorkflowById(entry.workflowsById.values, id, legacyRaw, 'canonical');
+  if (fresh) {
+    const cached = lookupCachedEntry(entry, id, legacyRaw, 'canonical');
     if (cached.hit) {
       return cached.value;
     }
@@ -734,6 +859,193 @@ export const loadAgentWorkflowById = async (
     entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
   }
   return workflow;
+};
+
+export const loadAgentWorkflowById = async (
+  storageArea: AgentWorkflowsStorageArea,
+  id: string
+): Promise<AgentWorkflow | undefined> => {
+  const entry = getCacheEntry(storageArea);
+  const fresh = entry.expiresAt > Date.now();
+  const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
+  const subject = accountScope();
+  const accountGeneration = accountScopeGeneration();
+  const { generation } = entry;
+  const itemKey = workflowItemStoreKey(subject, id) as AgentWorkflowsStorageKey;
+
+  // eslint-disable-next-line max-params -- Workflow, raw record, source, and index authority are separate cache inputs.
+  const remember = (
+    workflow: AgentWorkflow | undefined,
+    raw: unknown,
+    source: CachedWorkflowById['source'],
+    authorityRaw?: unknown
+  ): AgentWorkflow | undefined => {
+    if (isEntryCurrent(storageArea, entry, generation)) {
+      cacheWorkflowById(entry, id, raw, source, workflow, authorityRaw);
+      entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
+    }
+    return workflow;
+  };
+
+  if (entry.watchable && fresh) {
+    if (entry.workflowsById !== undefined) {
+      const cached = touchCachedWorkflowById(entry.workflowsById.values, id);
+      if (cached.hit) {
+        return cached.value;
+      }
+    }
+    if (entry.workflows !== undefined) {
+      const workflow = entry.workflows.value.find(item => item.id === id);
+      if (entry.workflows.source === 'index') {
+        return remember(workflow, entry.workflows.raw, 'item', entry.workflows.raw);
+      }
+      return remember(workflow, entry.workflows.raw, 'canonical');
+    }
+    if (entry.metadata !== undefined && entry.metadata.source === 'index') {
+      if (!entry.metadata.value.some(metadata => metadata.id === id)) {
+        return remember(undefined, undefined, 'item', entry.metadata.raw);
+      }
+      const itemRaw = await storageArea.getItem(itemKey);
+      if (accountScopeGeneration() !== accountGeneration) {
+        return undefined;
+      }
+      if (fresh) {
+        const cached = lookupCachedEntry(entry, id, itemRaw, 'item', entry.metadata.raw);
+        if (cached.hit) {
+          return cached.value;
+        }
+      }
+      const itemWorkflow =
+        itemRaw === null || itemRaw === undefined
+          ? undefined
+          : parseStoredWorkflowById(itemRaw, id);
+      if (itemWorkflow !== undefined) {
+        return remember(itemWorkflow, itemRaw, 'item', entry.metadata.raw);
+      }
+      // The index still lists this id; allow a legacy copy to fill a missing item record.
+      return loadLegacyWorkflowById(
+        storageArea,
+        workflowsKey,
+        id,
+        entry,
+        generation,
+        accountGeneration,
+        fresh
+      );
+    }
+  }
+
+  for (let attempt = 0; attempt < MAX_INDEX_VERIFY_ATTEMPTS; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop -- Retries verify index membership while a writer updates the index.
+    const record = await readIndexRecord(storageArea, accountGeneration);
+    if (record.status === 'scope-changed') {
+      return undefined;
+    }
+    if (record.status === 'absent') {
+      // No index: the legacy collection blob is authoritative when present.
+      // eslint-disable-next-line no-await-in-loop -- Legacy read decides the unmigrated fallback authority.
+      const legacyRaw = await storageArea.getItem(workflowsKey);
+      if (accountScopeGeneration() !== accountGeneration) {
+        return undefined;
+      }
+      if (legacyRaw !== null && legacyRaw !== undefined) {
+        const cached = fresh ? lookupCachedEntry(entry, id, legacyRaw, 'canonical') : undefined;
+        if (cached?.hit === true) {
+          return cached.value;
+        }
+        const legacyWorkflow = parseWorkflowById(legacyRaw, id);
+        return remember(legacyWorkflow, legacyRaw, 'canonical');
+      }
+      // No index and no legacy blob: allow a per-record item to serve stores without a blob.
+      // eslint-disable-next-line no-await-in-loop -- Item read is the last chance before returning missing.
+      const itemRaw = await storageArea.getItem(itemKey);
+      if (accountScopeGeneration() !== accountGeneration) {
+        return undefined;
+      }
+      if (itemRaw === null || itemRaw === undefined) {
+        return undefined;
+      }
+      if (fresh) {
+        const cached = lookupCachedEntry(entry, id, itemRaw, 'item');
+        if (cached.hit) {
+          return cached.value;
+        }
+      }
+      const itemWorkflow = parseStoredWorkflowById(itemRaw, id);
+      if (itemWorkflow === undefined) {
+        return undefined;
+      }
+      return remember(itemWorkflow, itemRaw, 'item');
+    }
+    if (record.status === 'invalid') {
+      return loadLegacyWorkflowById(
+        storageArea,
+        workflowsKey,
+        id,
+        entry,
+        generation,
+        accountGeneration,
+        fresh
+      );
+    }
+
+    const listed = record.index.metadata.some(metadata => metadata.id === id);
+    // eslint-disable-next-line no-await-in-loop -- The revision check that follows validates this item read.
+    const itemRaw = listed ? await storageArea.getItem(itemKey) : null;
+    if (listed && accountScopeGeneration() !== accountGeneration) {
+      return undefined;
+    }
+    // eslint-disable-next-line no-await-in-loop -- Re-checks the revision after the item read to reject torn snapshots.
+    const revisionRaw = await storageArea.getItem(revisionKey);
+    if (accountScopeGeneration() !== accountGeneration) {
+      return undefined;
+    }
+    if (revisionRaw === record.index.revision) {
+      if (!listed) {
+        const cached = fresh
+          ? lookupCachedEntry(entry, id, undefined, 'item', record.indexRaw)
+          : undefined;
+        if (cached?.hit === true) {
+          return cached.value;
+        }
+        return remember(undefined, undefined, 'item', record.indexRaw);
+      }
+      if (fresh) {
+        const cached = lookupCachedEntry(entry, id, itemRaw, 'item', record.indexRaw);
+        if (cached.hit) {
+          return cached.value;
+        }
+      }
+      const itemWorkflow =
+        itemRaw === null || itemRaw === undefined
+          ? undefined
+          : parseStoredWorkflowById(itemRaw, id);
+      if (itemWorkflow !== undefined) {
+        return remember(itemWorkflow, itemRaw, 'item', record.indexRaw);
+      }
+      return loadLegacyWorkflowById(
+        storageArea,
+        workflowsKey,
+        id,
+        entry,
+        generation,
+        accountGeneration,
+        fresh
+      );
+    }
+  }
+
+  // The index revision kept changing; do not trust the item record and fall back to the legacy blob.
+  return loadLegacyWorkflowById(
+    storageArea,
+    workflowsKey,
+    id,
+    entry,
+    generation,
+    accountGeneration,
+    fresh
+  );
 };
 
 const writeQueues = new WeakMap<AgentWorkflowsStorageArea, Promise<void>>();
@@ -763,28 +1075,6 @@ const invalidateCachedEntry = (storageArea: AgentWorkflowsStorageArea): void => 
   if (entry !== undefined) {
     invalidateEntry(entry);
   }
-};
-
-const areWorkflowParamsEqual = (
-  left: AgentWorkflow['params'],
-  right: AgentWorkflow['params']
-): boolean => {
-  if (left === undefined || right === undefined) {
-    return left === right;
-  }
-  if (left.length !== right.length) {
-    return false;
-  }
-  return left.every((param, index) => {
-    const other = right[index];
-    return (
-      other !== undefined &&
-      param.name === other.name &&
-      param.description === other.description &&
-      param.example === other.example &&
-      param.required === other.required
-    );
-  });
 };
 
 const areWorkflowsEqual = (left: AgentWorkflow, right: AgentWorkflow): boolean =>
@@ -873,11 +1163,9 @@ const restoreStorageItem = async (
   raw: unknown
 ): Promise<void> => {
   try {
-    if (raw === null || raw === undefined) {
-      await storageArea.removeItem(key);
-    } else {
-      await storageArea.setItem(key, raw);
-    }
+    await (raw === null || raw === undefined
+      ? storageArea.removeItem(key)
+      : storageArea.setItem(key, raw));
   } catch {
     // Best effort: keep the original write error if rollback storage is also failing.
   }
@@ -946,13 +1234,17 @@ const writeWorkflowStore = async (
       return;
     }
     const entry = getCacheEntry(storageArea);
-    // Read the committed baseline inside the serialized queue so a snapshot
-    // taken before an intervening mutation cannot produce stale change diffs.
-    const previousWorkflows = await loadWorkflowsWithEntry(storageArea, entry);
+    // Read the committed baseline inside the serialized queue.
+    // A snapshot taken before an intervening mutation cannot produce stale change diffs.
+    const baseline = await loadWorkflowsWithEntry(storageArea, entry);
     if (!isScopeCurrent(scope)) {
       return;
     }
-    const migrateLegacy = entry.legacySourceKey === scope.workflowsKey;
+    if (!baseline.authoritative) {
+      throw new Error('Agent workflow storage could not be read.');
+    }
+    const previousWorkflows = baseline.workflows;
+    const migrateLegacy = baseline.legacy && entry.legacySourceKey === scope.workflowsKey;
 
     const metadata = workflows.map(workflow => toAgentWorkflowMetadata(workflow));
     const revision = crypto.randomUUID();
@@ -972,7 +1264,9 @@ const writeWorkflowStore = async (
     invalidateEntry(entry);
     const { generation } = entry;
     const rollback = async (): Promise<void> => {
-      invalidateCachedEntry(storageArea);
+      if (isScopeCurrent(scope)) {
+        invalidateCachedEntry(storageArea);
+      }
       const previousById = new Map(previousWorkflows.map(workflow => [workflow.id, workflow]));
       for (const item of upsertItems) {
         const previous = migrateLegacy ? undefined : previousById.get(item.value.id);
@@ -983,49 +1277,42 @@ const writeWorkflowStore = async (
       await restoreStorageItem(storageArea, scope.indexKey, snapshot.indexRaw);
     };
 
-    if (storageArea.setItems !== undefined) {
-      try {
+    const writeStore = async (): Promise<void> => {
+      if (storageArea.setItems !== undefined) {
         await storageArea.setItems([
           { key: scope.revisionKey, value: revision },
           ...upsertItems,
           { key: scope.indexKey, value: indexValue },
         ]);
-      } catch (error) {
-        if (isScopeCurrent(scope)) {
-          await rollback();
-        }
-        throw error;
+        return;
       }
-    } else {
-      try {
-        for (const item of upsertItems) {
-          if (!isScopeCurrent(scope)) {
-            return;
-          }
-          // eslint-disable-next-line no-await-in-loop -- unbatched writes keep item updates ordered.
-          await storageArea.setItem(item.key, item.value);
-        }
+      // The revision changes before the items so a concurrent reader re-checking it rejects torn item reads.
+      await storageArea.setItem(scope.revisionKey, revision);
+      for (const item of upsertItems) {
         if (!isScopeCurrent(scope)) {
           return;
         }
-        await storageArea.setItem(scope.revisionKey, revision);
-        if (!isScopeCurrent(scope)) {
-          return;
-        }
-        await storageArea.setItem(scope.indexKey, indexValue);
-      } catch (error) {
-        if (isScopeCurrent(scope)) {
-          await rollback();
-        }
-        throw error;
+        // eslint-disable-next-line no-await-in-loop -- unbatched writes keep revision and item updates ordered.
+        await storageArea.setItem(item.key, item.value);
       }
-    }
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
+      await storageArea.setItem(scope.indexKey, indexValue);
+    };
 
+    try {
+      await writeStore();
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
     if (!isScopeCurrent(scope)) {
+      await rollback();
       return;
     }
-    // Deleted items are removed only after the new index and revision are
-    // committed, so a rejected write never drops data the old index references.
+    // Deleted items are removed only after the new index and revision commit.
+    // A rejected write therefore never drops data the old index references.
     if (removalKeys.length > 0) {
       try {
         await removeStorageItems(storageArea, removalKeys);
@@ -1063,7 +1350,7 @@ export const addAgentWorkflow = async (
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
   const parsedInput = agentWorkflowInputSchema.parse(input);
-  const workflows = await loadAgentWorkflows(storageArea);
+  const workflows = await loadWorkflowsForMutation(storageArea);
 
   if (workflows.length >= MAX_WORKFLOW_COUNT) {
     throw new AgentWorkflowStoreFullError();
@@ -1098,7 +1385,7 @@ export const updateAgentWorkflow = async (
   updates: Partial<AgentWorkflowInput>,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
-  const workflows = await loadAgentWorkflows(storageArea);
+  const workflows = await loadWorkflowsForMutation(storageArea);
   const existing = workflows.find(workflow => workflow.id === id);
   if (existing === undefined) {
     throw new Error('Workflow not found.');
@@ -1144,7 +1431,7 @@ export const deleteAgentWorkflow = async (
   id: string
 ): Promise<AgentWorkflow | undefined> => {
   const scope = captureWorkflowWriteScope();
-  const workflows = await loadAgentWorkflows(storageArea);
+  const workflows = await loadWorkflowsForMutation(storageArea);
   const deleted = workflows.find(workflow => workflow.id === id);
   if (deleted === undefined) {
     return undefined;

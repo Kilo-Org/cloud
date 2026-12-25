@@ -15,7 +15,7 @@ type BadgeVariant = 'default' | 'secondary' | 'destructive';
 
 type ButtonVariant = 'default' | 'outline' | 'destructive';
 
-type KiloPassSubscriptionStatusView =
+export type KiloPassSubscriptionStatusView =
   | {
       kind: 'pending_cancellation';
       label: 'Cancellation scheduled';
@@ -81,7 +81,7 @@ type KiloPassSubscriptionStatusView =
       isPendingCancellation: false;
     };
 
-type KiloPassSubscriptionAlertView =
+export type KiloPassSubscriptionAlertView =
   | {
       kind: 'paused';
       variant: 'default';
@@ -173,7 +173,10 @@ function getCadenceLabel(cadence: KiloPassCadence): 'Monthly' | 'Yearly' {
   return cadence === KiloPassCadence.Monthly ? 'Monthly' : 'Yearly';
 }
 
-function getStatusView(subscription: KiloPassSubscription): KiloPassSubscriptionStatusView {
+export function getKiloPassSubscriptionStatusView(subscription: {
+  status: string;
+  cancelAtPeriodEnd: boolean;
+}): KiloPassSubscriptionStatusView {
   const isEnded = isStripeSubscriptionEnded(subscription.status);
 
   if (subscription.cancelAtPeriodEnd) {
@@ -263,13 +266,37 @@ function getStatusView(subscription: KiloPassSubscription): KiloPassSubscription
   };
 }
 
+export function getKiloPassSubscriptionPaymentAlert(
+  status: KiloPassSubscriptionStatusView
+): Extract<KiloPassSubscriptionAlertView, { kind: 'past_due' | 'incomplete' }> | null {
+  if (status.kind === 'past_due') {
+    return {
+      kind: 'past_due',
+      variant: 'warning',
+      title: 'Payment problem',
+      description:
+        "We couldn't process your latest Kilo Pass payment. Update your payment method in Stripe to keep your subscription active.",
+    };
+  }
+  if (status.kind === 'incomplete') {
+    return {
+      kind: 'incomplete',
+      variant: 'warning',
+      title: 'Payment incomplete',
+      description:
+        "Your Kilo Pass subscription was created, but the payment wasn't completed. Finish payment in Stripe to activate your subscription.",
+    };
+  }
+  return null;
+}
+
 export function deriveKiloPassSubscriptionInfoView(
   subscription: KiloPassSubscription
 ): KiloPassSubscriptionInfoView {
   const tierLabel = getTierName(subscription.tier);
   const cadenceLabel = getCadenceLabel(subscription.cadence);
 
-  const status = getStatusView(subscription);
+  const status = getKiloPassSubscriptionStatusView(subscription);
   const needsPaymentFix = status.needsPaymentFix;
 
   const nextBonusCreditsAt =
@@ -298,23 +325,9 @@ export function deriveKiloPassSubscriptionInfoView(
       description,
     });
   }
-  if (status.kind === 'past_due') {
-    alerts.push({
-      kind: 'past_due',
-      variant: 'warning',
-      title: 'Payment problem',
-      description:
-        "We couldn't process your latest Kilo Pass payment. Update your payment method in Stripe to keep your subscription active.",
-    });
-  }
-  if (status.kind === 'incomplete') {
-    alerts.push({
-      kind: 'incomplete',
-      variant: 'warning',
-      title: 'Payment incomplete',
-      description:
-        "Your Kilo Pass subscription was created, but the payment wasn't completed. Finish payment in Stripe to activate your subscription.",
-    });
+  const paymentAlert = getKiloPassSubscriptionPaymentAlert(status);
+  if (paymentAlert) {
+    alerts.push(paymentAlert);
   }
 
   const pendingCancellation =

@@ -41,7 +41,10 @@ import {
   createStorageSessionResponseInterceptPersistence,
   RESPONSE_INTERCEPT_STATE_KEY,
 } from './browser-download-intercept-state';
-import type { ResponseInterceptPersistence } from './browser-download-intercept-state';
+import type {
+  PersistedResponseInterceptState,
+  ResponseInterceptPersistence,
+} from './browser-download-intercept-state';
 import { createDownloadHold } from './browser-download-hold';
 import type {
   ApprovalNeed,
@@ -3762,6 +3765,257 @@ describe('agent browser calls', () => {
     await runtime.suspend();
 
     expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toStrictEqual(stored);
+  });
+
+  it('coalesces multi-tab interceptor restore and disarm into at most one write per sweep', async () => {
+    const tabs = [7, 8, 9];
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => ({
+        armed: tabs.map(tabId => ({ ownerSession: 'session-1', tabId })),
+        late: {},
+      }),
+      write: async () => {
+        writes += 1;
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+
+    await runtime.suspend();
+
+    expect([
+      ...new Set(
+        cdp
+          .sent()
+          .filter(command => command.method === 'Fetch.enable')
+          .map(command => command.tabId)
+      ),
+    ]).toStrictEqual(tabs);
+    expect(writes).toBeLessThanOrEqual(2);
+    expect(writes).toBeGreaterThanOrEqual(1);
+  });
+
+  it('defers a sweep write until a staggered disarm settles', async () => {
+    const tab = (id: number): BrowserTabInfo => ({
+      id,
+      title: `Tab ${id}`,
+      url: `${MAIN_ORIGIN}/dashboard`,
+    });
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => tab(tabId),
+      query: async () => [tab(TAB_ID)],
+    };
+    const records: PersistedResponseInterceptState[] = [];
+    const firstWrite = Promise.withResolvers<void>();
+    const popupEnableReached = Promise.withResolvers<void>();
+    const popupEnableGate = Promise.withResolvers<void>();
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => ({
+        armed: [
+          { ownerSession: 'session-1', tabId: 7 },
+          { ownerSession: 'session-1', tabId: 8 },
+        ],
+        late: {},
+      }),
+      write: async state => {
+        records.push(state);
+
+        if (records.length === 1) {
+          await firstWrite.promise;
+        }
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      tabsApi,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        cdp
+          .sent()
+          .filter(command => command.method === 'Fetch.enable')
+          .map(command => command.tabId)
+      ).toStrictEqual([7, 8]);
+      expect(records).toHaveLength(1);
+    });
+
+    cdp.setHandlers({
+      'Fetch.enable': async (_params, target) => {
+        if (target?.tabId === 9) {
+          popupEnableReached.resolve();
+          await popupEnableGate.promise;
+        }
+
+        return {};
+      },
+    });
+
+    const popup = runtime.noteTabCreated(9, TAB_ID);
+    await popupEnableReached.promise;
+
+    const suspending = runtime.suspend();
+
+    await vi.waitFor(() => {
+      expect(
+        cdp
+          .sent()
+          .filter(command => command.method === 'Fetch.disable')
+          .map(command => command.tabId)
+          .sort((left, right) => left - right)
+      ).toStrictEqual([7, 8]);
+    });
+
+    firstWrite.resolve();
+
+    for (let turn = 0; turn < 10; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the settled write resume before the last tab disarms
+      await Promise.resolve();
+    }
+
+    // The earlier write settling mid-sweep cannot persist a partial disarmed snapshot.
+    expect(records).toHaveLength(1);
+    expect(records[0]?.armed).toStrictEqual([
+      { ownerSession: 'session-1', tabId: 7 },
+      { ownerSession: 'session-1', tabId: 8 },
+    ]);
+
+    popupEnableGate.resolve();
+    await Promise.all([suspending, popup]);
+
+    expect(records).toHaveLength(2);
+    expect(records[1]?.armed).toStrictEqual([
+      { ownerSession: 'session-1', tabId: 7 },
+      { ownerSession: 'session-1', tabId: 8 },
+      { ownerSession: 'session-1', tabId: 9 },
+    ]);
+  });
+
+  it('coalesces a burst of late interception updates into one snapshot before disarm', async () => {
+    const records: PersistedResponseInterceptState[] = [];
+    const hydrationWrite = Promise.withResolvers<void>();
+    const burstWrite = Promise.withResolvers<void>();
+    const disarmWrite = Promise.withResolvers<void>();
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => ({
+        armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+        late: {},
+      }),
+      write: async state => {
+        records.push(state);
+
+        if (records.length === 1) {
+          await hydrationWrite.promise;
+        } else if (records.length === 2) {
+          await burstWrite.promise;
+        } else if (records.length === 3) {
+          await disarmWrite.promise;
+        }
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+    });
+
+    await vi.waitFor(() => {
+      expect(cdp.commands()).toContain('Fetch.enable');
+      expect(records).toHaveLength(1);
+    });
+
+    for (const suffix of ['a', 'b', 'c']) {
+      cdp.emitOn(TAB_ID, 'Fetch.requestPaused', {
+        documentURL: `${MAIN_ORIGIN}/${suffix}.pdf`,
+        networkId: `net-${suffix}`,
+        requestId: `req-${suffix}`,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: `attachment; filename="${suffix}.pdf"` },
+        ],
+        responseStatusCode: 200,
+      });
+    }
+
+    await vi.waitFor(() => {
+      expect(cdp.sent().filter(command => command.method === 'Fetch.failRequest')).toHaveLength(3);
+    });
+    expect(records).toHaveLength(1);
+
+    hydrationWrite.resolve();
+
+    await vi.waitFor(() => {
+      expect(records).toHaveLength(2);
+    });
+
+    const stops = ['a', 'b', 'c'].map(suffix => ({
+      filename: `${suffix}.pdf`,
+      url: `${MAIN_ORIGIN}/${suffix}.pdf`,
+    }));
+
+    expect(records[1]?.late).toStrictEqual({ 'session-1': stops });
+
+    let suspended = false;
+    const suspending = runtime.suspend().then(() => {
+      suspended = true;
+    });
+
+    await vi.waitFor(() => {
+      expect(cdp.sent().filter(command => command.method === 'Fetch.disable')).toHaveLength(1);
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(suspended).toBe(false);
+    expect(records).toHaveLength(2);
+
+    burstWrite.resolve();
+
+    await vi.waitFor(() => {
+      expect(records).toHaveLength(3);
+    });
+    expect(records[2]?.late).toStrictEqual({ 'session-1': stops });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(suspended).toBe(false);
+
+    disarmWrite.resolve();
+    await suspending;
+
+    expect(suspended).toBe(true);
+    expect(records).toHaveLength(3);
+  });
+
+  it('coalesces multi-tab session disarm into one persistence write', async () => {
+    const tabs = [7, 8, 9];
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => ({
+        armed: tabs.map(tabId => ({ ownerSession: 'session-1', tabId })),
+        late: {},
+      }),
+      write: async () => {
+        writes += 1;
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+    });
+
+    await vi.waitFor(() => {
+      expect(cdp.sent().filter(command => command.method === 'Fetch.enable')).toHaveLength(3);
+      expect(writes).toBeGreaterThanOrEqual(1);
+    });
+
+    const base = writes;
+
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+
+    expect(writes - base).toBe(1);
   });
 
   it('restores an armed interceptor after a worker restart and reports its delayed stop', async () => {

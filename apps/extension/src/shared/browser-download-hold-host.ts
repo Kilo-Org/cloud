@@ -153,29 +153,49 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     );
   };
 
-  /** Writes wait behind each other so a slower earlier write cannot replace a later mutation. */
-  let writes: Promise<void> = Promise.resolve();
+  /**
+   * Single-flight writer: a burst of mutations collapses into one whole-record write, and mutations arriving while a
+   * write is in flight coalesce into one follow-up write.
+   */
+  let writeInFlight: Promise<void> | undefined = undefined;
+  let writeDirty = false;
 
-  const write = (): Promise<void> => {
-    const previous = writes;
-    const done = Promise.withResolvers<void>();
+  const runWrites = async (): Promise<void> => {
+    // A write before the record is read would replace it with this worker's partial view of it.
+    await hydration;
 
-    writes = done.promise;
+    while (writeDirty) {
+      writeDirty = false;
 
-    void (async (): Promise<void> => {
       try {
-        // A write before the record is read would replace it with this worker's partial view of it.
-        await previous;
-        await hydration;
         await writeState(storageOf(), state);
       } catch {
         // A record that cannot be written leaves the live hold: the next write saves the whole state again.
-      } finally {
-        done.resolve();
       }
-    })();
+    }
+  };
 
-    return done.promise;
+  const write = (): Promise<void> => {
+    writeDirty = true;
+
+    if (writeInFlight !== undefined) {
+      return writeInFlight;
+    }
+
+    const running = runWrites();
+
+    writeInFlight = running;
+    void running.finally(() => {
+      if (writeInFlight === running) {
+        writeInFlight = undefined;
+      }
+
+      if (writeDirty) {
+        void write();
+      }
+    });
+
+    return running;
   };
 
   /**
@@ -345,17 +365,16 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     flush: async () => {
       await hydration;
 
-      let target = writes;
-
       for (;;) {
-        // eslint-disable-next-line no-await-in-loop -- every write queued while one settles is waited for too
-        await target;
-
-        if (target === writes) {
-          break;
+        if (writeInFlight !== undefined) {
+          // eslint-disable-next-line no-await-in-loop -- wait for the in-flight write and any follow-up it starts
+          await writeInFlight;
+        } else if (writeDirty) {
+          // eslint-disable-next-line no-await-in-loop -- a mutation queued in the gap before the writer restarts
+          await write();
+        } else {
+          return;
         }
-
-        target = writes;
       }
     },
     handle: decide,

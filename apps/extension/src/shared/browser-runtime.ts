@@ -2118,8 +2118,12 @@ export const createBrowserRuntime = ({
   /** Tabs explicitly disarmed before the record was read, so a late restore cannot arm them again. */
   const disarmedTabsBeforeHydration = new Set<number>();
   const interceptHydration = Promise.withResolvers<void>();
-  /** Serializes whole-record writes so a woken worker's later state is the last one stored. */
-  let interceptWriteTail: Promise<void> = Promise.resolve();
+  /** Serializes whole-record writes one at a time; mutations during a write coalesce into one follow-up. */
+  let interceptWriteInFlight: Promise<void> | undefined = undefined;
+  let interceptWriteDirty = false;
+  /** Non-zero while a batch sweep defers its per-tab updates into one snapshot write. */
+  let interceptPersistenceBatchDepth = 0;
+  const interceptPersistenceBatchWaiters: (() => void)[] = [];
   const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
     groups.isTabAllowed(session, tabId)
   );
@@ -2487,30 +2491,116 @@ export const createBrowserRuntime = ({
     };
   };
 
-  /** Queues one whole-record write after hydration, so a write never replaces a record this worker has not read. */
+  const runInterceptWrites = async (): Promise<void> => {
+    // A write before the record is read would replace it with this worker's partial view of it.
+    await interceptHydration.promise;
+
+    while (interceptWriteDirty && !interceptHydrationFailed) {
+      // A batch sweep owns the record until it settles: write its changes once, after every tab update lands.
+      if (interceptPersistenceBatchDepth > 0) {
+        return;
+      }
+
+      interceptWriteDirty = false;
+
+      try {
+        if (responseInterceptPersistence !== undefined) {
+          await responseInterceptPersistence.write(snapshotInterceptState());
+        }
+      } catch {
+        // A write that fails leaves the previous record: a later change retries the whole record.
+      }
+    }
+  };
+
+  /** Starts the single-flight writer when none is running and no batch sweep is suppressing writes. */
+  const startInterceptWrite = (): void => {
+    if (
+      responseInterceptPersistence === undefined ||
+      interceptHydrationFailed ||
+      interceptPersistenceBatchDepth > 0 ||
+      interceptWriteInFlight !== undefined
+    ) {
+      return;
+    }
+
+    const running = runInterceptWrites();
+
+    interceptWriteInFlight = running;
+    void running.finally(() => {
+      if (interceptWriteInFlight === running) {
+        interceptWriteInFlight = undefined;
+      }
+
+      if (interceptWriteDirty && !interceptHydrationFailed) {
+        startInterceptWrite();
+      }
+    });
+  };
+
+  /** Marks the record dirty and starts one write after hydration unless a batch sweep will write it. */
   const persistInterceptState = (): void => {
     if (responseInterceptPersistence === undefined || interceptHydrationFailed) {
       return;
     }
 
-    const previous = interceptWriteTail;
-    const tail = Promise.withResolvers<void>();
+    interceptWriteDirty = true;
+    startInterceptWrite();
+  };
 
-    interceptWriteTail = tail.promise;
-    void (async (): Promise<void> => {
-      try {
-        await previous;
-        await interceptHydration.promise;
+  /** Runs a batch sweep that defers its per-tab record updates into one write when it settles. */
+  const withBatchedInterceptPersistence = async <Result>(
+    task: () => Promise<Result>
+  ): Promise<Result> => {
+    interceptPersistenceBatchDepth += 1;
 
-        if (!interceptHydrationFailed) {
-          await responseInterceptPersistence.write(snapshotInterceptState());
+    try {
+      return await task();
+    } finally {
+      interceptPersistenceBatchDepth -= 1;
+
+      if (interceptPersistenceBatchDepth === 0) {
+        for (const resolve of interceptPersistenceBatchWaiters.splice(0)) {
+          resolve();
         }
-      } catch {
-        // A write that fails leaves the previous record: a later change retries the whole record.
-      } finally {
-        tail.resolve();
+
+        if (interceptWriteDirty) {
+          startInterceptWrite();
+        }
       }
-    })();
+    }
+  };
+
+  /** Waits for hydration, any batch sweep, and every in-flight or dirty whole-record write to settle. */
+  const flushInterceptWrites = async (): Promise<void> => {
+    if (responseInterceptPersistence === undefined) {
+      return;
+    }
+
+    await interceptHydration.promise;
+
+    for (;;) {
+      if (interceptPersistenceBatchDepth > 0) {
+        // eslint-disable-next-line no-await-in-loop -- wait for an in-progress batch sweep to release its write
+        await new Promise<void>(resolve => {
+          interceptPersistenceBatchWaiters.push(resolve);
+        });
+        continue;
+      }
+
+      if (interceptWriteInFlight !== undefined) {
+        // eslint-disable-next-line no-await-in-loop -- wait for the in-flight write and any follow-up it starts
+        await interceptWriteInFlight;
+        continue;
+      }
+
+      if (interceptWriteDirty && !interceptHydrationFailed) {
+        startInterceptWrite();
+        continue;
+      }
+
+      return;
+    }
   };
 
   /** Whether this item is the one file the session's approval bought; the first item for its tab and url is it. */
@@ -3736,7 +3826,9 @@ export const createBrowserRuntime = ({
       }
     }
 
-    await Promise.all([...tabs].map(tabId => disarmTabInterceptor(tabId, dormant)));
+    await withBatchedInterceptPersistence(async () => {
+      await Promise.all([...tabs].map(tabId => disarmTabInterceptor(tabId, dormant)));
+    });
   };
 
   /** Arms again after an idle disarm before a call runs, so a delayed response is still guarded. */
@@ -3942,42 +4034,43 @@ export const createBrowserRuntime = ({
    * Restores the record a stopped worker left: queued late stops and the tabs whose watcher must answer Document
    * pauses. Called once when the runtime is built, before a tool call reads the late queue.
    */
-  const hydrateResponseInterceptState = async (): Promise<void> => {
-    let hydrated = false;
+  const hydrateResponseInterceptState = async (): Promise<void> =>
+    withBatchedInterceptPersistence(async () => {
+      let hydrated = false;
 
-    try {
-      const stored =
-        responseInterceptPersistence === undefined
-          ? undefined
-          : await responseInterceptPersistence.read();
+      try {
+        const stored =
+          responseInterceptPersistence === undefined
+            ? undefined
+            : await responseInterceptPersistence.read();
 
-      if (stored !== undefined) {
-        queuePersistedLateStops(stored.late);
+        if (stored !== undefined) {
+          queuePersistedLateStops(stored.late);
 
-        const permissionGranted = downloadsApi?.() !== undefined;
+          const permissionGranted = downloadsApi?.() !== undefined;
 
-        for (const armed of stored.armed) {
-          // eslint-disable-next-line no-await-in-loop -- restore tabs one at a time so transitions stay ordered
-          await restorePersistedInterceptor(armed, permissionGranted);
+          for (const armed of stored.armed) {
+            // eslint-disable-next-line no-await-in-loop -- restore tabs one at a time so transitions stay ordered
+            await restorePersistedInterceptor(armed, permissionGranted);
+          }
         }
+
+        hydrated = true;
+      } catch {
+        // A failed read or restore keeps the stored record untouched: a partial snapshot must not replace it.
+        interceptHydrationFailed = true;
+      } finally {
+        interceptStateHydrated = true;
+        disarmedTabsBeforeHydration.clear();
+        interceptHydration.resolve();
+
+        if (hydrated) {
+          persistInterceptState();
+        }
+
+        pruneSessionIncarnations();
       }
-
-      hydrated = true;
-    } catch {
-      // A failed read or restore keeps the stored record untouched: a partial snapshot must not replace it.
-      interceptHydrationFailed = true;
-    } finally {
-      interceptStateHydrated = true;
-      disarmedTabsBeforeHydration.clear();
-      interceptHydration.resolve();
-
-      if (hydrated) {
-        persistInterceptState();
-      }
-
-      pruneSessionIncarnations();
-    }
-  };
+    });
 
   /**
    * Explicitly ends every response interceptor owned by or grouped under one session. With `upToIncarnation`, only
@@ -4020,15 +4113,17 @@ export const createBrowserRuntime = ({
 
       const disarmable = [...tabs].filter(tabId => !activeCallSessions.has(tabId));
 
-      await Promise.all(
-        disarmable.map(tabId =>
-          disarmTabInterceptor(
-            tabId,
-            false,
-            upToIncarnation === undefined ? undefined : { incarnation: upToIncarnation, session }
+      await withBatchedInterceptPersistence(async () => {
+        await Promise.all(
+          disarmable.map(tabId =>
+            disarmTabInterceptor(
+              tabId,
+              false,
+              upToIncarnation === undefined ? undefined : { incarnation: upToIncarnation, session }
+            )
           )
-        )
-      );
+        );
+      });
     } finally {
       endSessionCleanup(session);
       pruneSessionIncarnations();
@@ -7103,9 +7198,7 @@ export const createBrowserRuntime = ({
       // Keep the tabs wanted for the next worker, but release Fetch before this one stops answering pauses.
       await disarmAllTabInterceptors(true);
 
-      if (responseInterceptPersistence !== undefined) {
-        await interceptWriteTail;
-      }
+      await flushInterceptWrites();
     },
     tabInfo,
   };

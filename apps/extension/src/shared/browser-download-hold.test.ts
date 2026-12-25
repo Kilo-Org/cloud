@@ -1514,8 +1514,66 @@ describe('the recorded state', () => {
     await flushing;
 
     expect(flushed).toBe(true);
-    expect(storage.writeCount()).toBe(3);
+    expect(storage.writeCount()).toBe(2);
     expect(storage.recordKeys()).toStrictEqual([]);
+  });
+
+  it('coalesces a synchronous burst of mirror mutations into one write', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const writes = storage.writeCount();
+
+    hold.tab(agentTab({ tabId: 7 }));
+    hold.tab(agentTab({ tabId: 8 }));
+    hold.tab(agentTab({ tabId: 9 }));
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(writes + 1);
+    expect(storage.recordKeys()).toStrictEqual(['session-1']);
+  });
+
+  it('coalesces mirror mutations arriving during an in-flight write into one follow-up write', async () => {
+    const storage = makeStorage({ deferredWrites: true });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The first write holds at setItem, so later mutations land while it is in flight.
+    expect(storage.writeCount()).toBe(1);
+
+    hold.tab(agentTab({ tabId: 8 }));
+    hold.tab(agentTab({ tabId: 9 }));
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    storage.releaseWrites();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(2);
+    expect(storage.recordKeys()).toStrictEqual(['session-1']);
+  });
+
+  it('does not write before hydration settles', async () => {
+    const storage = makeStorage({ deferred: true, initial: {} });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(0);
+
+    storage.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(1);
   });
 
   it('lets a detach during the read win over a queued registration', async () => {

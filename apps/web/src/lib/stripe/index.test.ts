@@ -879,8 +879,6 @@ describe('isCardFingerprintEligibleForFreeCredits', () => {
   });
 });
 
-// === handleSuccessfulChargeWithPayment tests ===
-
 describe('getStripeInvoicesPage', () => {
   test('returns hasMore, entries, and nextCursor from the last invoice', async () => {
     const invoices = [

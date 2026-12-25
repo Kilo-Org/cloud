@@ -1723,7 +1723,11 @@
         "workflow_dispatch"
       ]
     },
-    "secrets": [],
+    "localOnlySecrets": [
+      "BOUNCER_INFRA_AXIOM_TOKEN",
+      "BOUNCER_INFRA_STRIPE_KEY",
+      "BOUNCER_INFRA_SUPABASE_TOKEN"
+    ],
     "dynamic": [
       {
         "grant": "cloudflare-deploy",
@@ -1856,6 +1860,7 @@
       "requireRefProtected": true,
       "directWorkflow": true,
       "events": [
+        "schedule",
         "workflow_dispatch"
       ]
     },

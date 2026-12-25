@@ -740,6 +740,14 @@ let storedAtomValues: Record<string, unknown> = {};
 let storedOrganizationId: string | null = null;
 
 const mockGetKiloApiBaseUrl = vi.fn(() => 'https://app.kilocode.com');
+const mockUseModelPreferences = vi.fn(() => ({
+  favorites: new Set<string>(),
+  lastSelected: null,
+  refetch: () => resolved(),
+  status: 'ready',
+  toggleError: false,
+  toggleFavorite: () => {},
+}));
 
 // A promise-returning stub the mock factories share, so no factory resolves inline.
 function resolved<Value>(value?: Value): Promise<Value | undefined> {
@@ -764,14 +772,7 @@ vi.mock('./use-gateway-models', () => ({
 // The embedded picker's favorites query would otherwise hit the network.
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('./use-model-preferences', () => ({
-  useModelPreferences: () => ({
-    favorites: new Set<string>(),
-    lastSelected: null,
-    refetch: () => resolved(),
-    status: 'ready',
-    toggleError: false,
-    toggleFavorite: () => {},
-  }),
+  useModelPreferences: mockUseModelPreferences,
 }));
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
@@ -1879,8 +1880,21 @@ describe('agents session view integration', () => {
       refresh: 'idle',
     };
     storedAtomValues['canSend'] = true;
-    const view = await renderView();
-    return view;
+    const { AgentsSessionView } = await agentsSessionView;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = () =>
+      h(
+        QueryClientProvider,
+        { client },
+        h(AgentsSessionView, { kiloSessionId: 'ses-test-1', onBack: () => {} })
+      );
+    const view = render(tree());
+    return {
+      ...view,
+      rerenderView: () => {
+        view.rerender(tree());
+      },
+    };
   }
 
   // eslint-disable-next-line vitest/no-hooks, vitest/prefer-hooks-on-top -- restore DOM stubs after picker tests
@@ -1898,6 +1912,23 @@ describe('agents session view integration', () => {
     expect(container.querySelector<HTMLElement>('[aria-label="Model"]')?.dataset['modelId']).toBe(
       'a/b'
     );
+  });
+
+  it('keeps the model picker memoized across unrelated streaming updates', async () => {
+    storedAtomValues['sessionConfig'] = { mode: 'code', model: 'a/b' };
+    const { container, rerenderView } = await renderWithPicker('cloud-agent', 'unknown');
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[aria-label="Model"]')).not.toBeNull();
+    });
+    const pickerRenders = mockUseModelPreferences.mock.calls.length;
+    expect(pickerRenders).toBeGreaterThan(0);
+
+    storedAtomValues['isStreaming'] = true;
+    rerenderView();
+
+    expect(container.textContent).toContain('Stop');
+    expect(mockUseModelPreferences).toHaveBeenCalledTimes(pickerRenders);
   });
 
   it('shows the in-session override instead of the session model', async () => {

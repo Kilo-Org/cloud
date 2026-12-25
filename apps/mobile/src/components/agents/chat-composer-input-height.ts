@@ -77,8 +77,9 @@ export const NEW_SESSION_PROMPT_CARD_CHROME_TEXT_HEIGHT = 20;
  * the system font scale: the form's `pt-4` (16), the card's `pt-2` (8), and
  * the control row (44). The rows that render only in some states are added by
  * `resolveNewSessionPromptCardChromeRowsAboveToolbar`. The toolbar itself is
- * measured on layout — its mode/model pills wrap onto a second row on narrow
- * viewports, so its height is not a constant — and
+ * measured on layout: it is a single non-wrapping row with a truncating model
+ * chip, whose height varies with font scale and platform metrics rather than
+ * viewport-driven wrapping, so its height is not a constant.
  * `resolveNewSessionPromptCardChromeHeight` stays only as the first-frame
  * fallback for the measured value.
  */
@@ -128,9 +129,10 @@ export function resolveNewSessionPromptCardChromeRowsAboveToolbar(options: {
 
 /**
  * Card chrome budget from the measured toolbar height and the rows above it.
- * At the unwrapped toolbar's 57 (`border-t` 1 + `py-3` 24 + pill row 32) this
- * equals the shipped fontScale-1 budget; a wrapped toolbar measures ~97 and
- * reserves its second pill row so the keyboard cannot cut it.
+ * At the single-row toolbar's 57 (`border-t` 1 + `py-3` 24 + pill row 32) this
+ * equals the shipped fontScale-1 budget; on devices or font scales where the
+ * toolbar measures taller, the measured height reserves that extra space so
+ * the keyboard cannot cut it.
  */
 export function resolveNewSessionPromptCardChromeHeightFromToolbar(
   toolbarHeight: number,
@@ -141,9 +143,9 @@ export function resolveNewSessionPromptCardChromeHeightFromToolbar(
 
 /**
  * The new-session card chrome budget: the rows above the toolbar plus the
- * measured toolbar height once the toolbar has laid out (its pills wrap on
- * narrow viewports, so it is not a constant), or the static fontScale budget
- * before that first layout.
+ * measured toolbar height once the toolbar has laid out (the single-row
+ * toolbar's height varies with font scale and platform metrics, so it is not a
+ * constant), or the static fontScale budget before that first layout.
  *
  * A missing or non-positive toolbar height means "not measured": the static
  * budget stands in rather than the rows above the toolbar alone (68), which

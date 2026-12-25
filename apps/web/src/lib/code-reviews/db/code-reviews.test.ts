@@ -623,17 +623,23 @@ describe('review identity', () => {
     });
     createdReviewIds.push(alternateReviewId);
 
-    const matchingReview = await findExistingReview(
-      {
-        owner: { type: 'user', id: firstUser.id, userId: firstUser.id },
-        platform: 'github',
-        repoFullName: `${REPO}-cross-integration-duplicate`,
-        prNumber: 23,
-      },
-      sha('cross-integration-duplicate-head-sha')
-    );
+    for (const [platformIntegrationId, expectedId] of [
+      [firstIntegrationId, reviewId],
+      [alternateFirstUserIntegrationId, alternateReviewId],
+    ] as const) {
+      const matchingReview = await findExistingReview(
+        {
+          owner: { type: 'user', id: firstUser.id, userId: firstUser.id },
+          platform: 'github',
+          repoFullName: `${REPO}-cross-integration-duplicate`,
+          prNumber: 23,
+          platformIntegrationId,
+        },
+        sha('cross-integration-duplicate-head-sha')
+      );
 
-    expect(matchingReview?.id).toBe(reviewId);
+      expect(matchingReview?.id).toBe(expectedId);
+    }
   });
 
   it('covers heads only for reviews that finished or are in flight in the same scope', async () => {

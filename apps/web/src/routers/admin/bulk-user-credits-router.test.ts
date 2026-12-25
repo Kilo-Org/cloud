@@ -12,6 +12,10 @@ import type * as PromotionalCreditsModule from '@kilocode/web-shared/lib/promoti
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import type * as PromoCreditCategoriesModule from '@kilocode/web-shared/lib/promoCreditCategories';
 import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import {
+  getCachedCreditCategoryStats,
+  invalidateCreditCategoryStatsCache,
+} from '@/lib/admin/credit-category-stats';
 
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => {
   const actual = jest.requireActual<typeof PromotionalCreditsModule>(
@@ -474,6 +478,87 @@ describe('bulk user credits router', () => {
         },
       ])
     );
+  });
+
+  it('refreshes credit category stats cache after a partial-success bulk grant', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const recipient = await insertTestUser();
+    const failingRecipient = await insertTestUser();
+    const missingEmail = `missing-${crypto.randomUUID()}@example.com`;
+    const caller = await createSessionCallerForUser(admin.id);
+    await db.insert(credit_transactions).values({
+      kilo_user_id: failingRecipient.id,
+      amount_microdollars: 1000,
+      is_free: true,
+      credit_category: 'admin-bulk-grant',
+      check_category_uniqueness: true,
+    });
+    mockedGetPromoCreditCategory.mockResolvedValue({
+      ...adminBulkGrantPromotion,
+      is_idempotent: true,
+    });
+    const warmStats = [
+      {
+        credit_category: 'admin-bulk-grant',
+        user_count: 1,
+        credit_count: 1,
+        total_dollars: 1,
+        user_count_last_week: 1,
+        credit_count_last_week: 1,
+        total_dollars_last_week: 1,
+        first_used_at: null,
+        last_used_at: null,
+        blocked_user_count: 0,
+      },
+    ];
+    const freshStats = warmStats.map(stats => ({ ...stats, total_dollars: 8 }));
+    const unrelatedCategory = `unrelated-${crypto.randomUUID()}`;
+    const warmLoaders = {
+      bulk: jest.fn(async () => warmStats),
+      aggregate: jest.fn(async () => warmStats),
+      unrelated: jest.fn(async () => warmStats),
+    };
+
+    invalidateCreditCategoryStatsCache();
+    try {
+      await getCachedCreditCategoryStats('admin-bulk-grant', warmLoaders.bulk);
+      await getCachedCreditCategoryStats(null, warmLoaders.aggregate);
+      await getCachedCreditCategoryStats(unrelatedCategory, warmLoaders.unrelated);
+
+      const results = await caller.admin.bulkUserCredits.grantBulkCredits({
+        emails: [recipient.google_user_email, failingRecipient.google_user_email, missingEmail],
+        amountUsd: 8,
+      });
+      expect(results.filter(result => result.success)).toHaveLength(1);
+      expect(results.filter(result => !result.success)).toHaveLength(2);
+      expect(results[1]).toMatchObject({
+        email: failingRecipient.google_user_email,
+        userId: failingRecipient.id,
+        success: false,
+      });
+      expect(results[1]!.error).toContain('has already been applied');
+
+      const refreshBulk = jest.fn(async () => freshStats);
+      const refreshAggregate = jest.fn(async () => freshStats);
+      const refreshUnrelated = jest.fn(async () => warmStats);
+
+      await expect(getCachedCreditCategoryStats('admin-bulk-grant', refreshBulk)).resolves.toEqual(
+        freshStats
+      );
+      await expect(getCachedCreditCategoryStats(null, refreshAggregate)).resolves.toEqual(
+        freshStats
+      );
+      await expect(
+        getCachedCreditCategoryStats(unrelatedCategory, refreshUnrelated)
+      ).resolves.toEqual(warmStats);
+
+      expect(refreshBulk).toHaveBeenCalledTimes(1);
+      expect(refreshAggregate).toHaveBeenCalledTimes(1);
+      expect(refreshUnrelated).not.toHaveBeenCalled();
+      expect(warmLoaders.unrelated).toHaveBeenCalledTimes(1);
+    } finally {
+      invalidateCreditCategoryStatsCache();
+    }
   });
 
   it('records the thrown error code when the bulk grant rejects unexpectedly', async () => {

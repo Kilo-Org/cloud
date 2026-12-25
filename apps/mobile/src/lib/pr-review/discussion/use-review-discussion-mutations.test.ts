@@ -42,6 +42,16 @@ import {
   useUnresolveThreadMutation,
 } from './use-review-discussion-mutations';
 
+type RealQueryClientLike = {
+  invalidateQueries(...args: unknown[]): unknown;
+  cancelQueries(...args: unknown[]): unknown;
+  getQueriesData(...args: unknown[]): unknown;
+  setQueriesData(...args: unknown[]): unknown;
+  setQueryData(...args: unknown[]): unknown;
+};
+
+const hoistedQueryClient = vi.hoisted(() => ({ real: null as RealQueryClientLike | null }));
+
 const hoistedKeys = vi.hoisted(() => ({
   getKey: vi.fn(() => 'hoisted-op-key'),
   rotateKey: vi.fn(),
@@ -119,26 +129,37 @@ vi.mock('@tanstack/react-query', () => ({
     lastCapturedOptions = opts;
     return { mutateAsync: vi.fn(), mutate: vi.fn() };
   },
-  useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
-    cancelQueries: (...args: unknown[]) => {
-      cancelQueriesMock(...args);
+  useQueryClient: () =>
+    hoistedQueryClient.real ?? {
+      invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
+      cancelQueries: (...args: unknown[]) => {
+        cancelQueriesMock(...args);
+      },
+      getQueriesData: (...args: unknown[]) => getQueriesDataMock(...args),
+      setQueriesData: (...args: unknown[]) => setQueriesDataMock(...args),
+      setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
     },
-    getQueriesData: (...args: unknown[]) => getQueriesDataMock(...args),
-    setQueriesData: (...args: unknown[]) => setQueriesDataMock(...args),
-    setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
-  }),
 }));
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
-      listReviewThreads: { pathFilter: () => ['githubPrReview', 'listReviewThreads'] },
+      listReviewThreads: {
+        pathFilter: () => ({ queryKey: [['githubPrReview', 'listReviewThreads']] }),
+        infiniteQueryFilter: (input: unknown) => ({
+          queryKey: [['githubPrReview', 'listReviewThreads'], { input, type: 'infinite' }],
+        }),
+      },
       addReaction: { mutationOptions: (opts: MutationOptions) => opts },
       removeReaction: { mutationOptions: (opts: MutationOptions) => opts },
     },
     providerReview: {
-      listDiscussions: { pathFilter: () => ['providerReview', 'listDiscussions'] },
+      listDiscussions: {
+        pathFilter: () => ({ queryKey: [['providerReview', 'listDiscussions']] }),
+        infiniteQueryFilter: (input: unknown) => ({
+          queryKey: [['providerReview', 'listDiscussions'], { input, type: 'infinite' }],
+        }),
+      },
     },
   }),
   trpcClient: {
@@ -214,9 +235,31 @@ const ADD_COMMENT_INPUT = {
   body: 'a regular comment',
 };
 
+const GITHUB_REF: ProviderPrRef = {
+  platform: 'github',
+  owner: 'octocat',
+  repo: 'hello',
+  number: 1,
+};
+
+const GITHUB_THREADS_PATH = { queryKey: [['githubPrReview', 'listReviewThreads']] };
+
+function githubThreadsFilter(input: { owner: string; repo: string; number: number }) {
+  return {
+    queryKey: [['githubPrReview', 'listReviewThreads'], { input, type: 'infinite' }] as const,
+  };
+}
+
+function providerThreadsFilter(input: unknown) {
+  return {
+    queryKey: [['providerReview', 'listDiscussions'], { input, type: 'infinite' }] as const,
+  };
+}
+
 function resetMocks() {
   lastCapturedOptions = null;
   scopeOverride = null;
+  hoistedQueryClient.real = null;
   replyMutateMock.mockReset();
   resolveMutateMock.mockReset();
   unresolveMutateMock.mockReset();
@@ -326,7 +369,18 @@ describe('useReplyToCommentMutation (P1-A-08c wiring)', () => {
 
     await lastCapturedOptions?.onSettled?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listReviewThreads']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(GITHUB_THREADS_PATH);
+  });
+
+  it('onSettled derives the active PR filter from the reply variables without a ref', async () => {
+    useReplyToCommentMutation();
+
+    await lastCapturedOptions?.onSettled?.(undefined, undefined, REPLY_INPUT);
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(
+      githubThreadsFilter({ owner: 'octocat', repo: 'hello', number: 1 })
+    );
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith(GITHUB_THREADS_PATH);
   });
 });
 
@@ -384,7 +438,7 @@ describe('useReplyToCommentMutation (s6 provider arms)', () => {
 
     await lastCapturedOptions?.onSettled?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['providerReview', 'listDiscussions']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(providerThreadsFilter(GITLAB_IDENTITY));
   });
 });
 
@@ -541,7 +595,18 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
     // Returns synchronously — nothing for the mutation to await — while the
     // invalidation still fires in the background.
     expect(settled).toBeUndefined();
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listReviewThreads']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(GITHUB_THREADS_PATH);
+  });
+
+  it('onSettled derives the active PR filter from the comment variables without a ref', async () => {
+    useAddPrCommentMutation();
+
+    await lastCapturedOptions?.onSettled?.(undefined, undefined, ADD_COMMENT_INPUT);
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(
+      githubThreadsFilter({ owner: 'octocat', repo: 'hello', number: 1 })
+    );
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith(GITHUB_THREADS_PATH);
   });
 
   it('success announces the posted-comment copy for a11y', async () => {
@@ -567,7 +632,7 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
 
     await lastCapturedOptions?.onSettled?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listReviewThreads']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(GITHUB_THREADS_PATH);
   });
 });
 
@@ -653,7 +718,7 @@ describe('useAddPrCommentMutation (s6 provider arms)', () => {
 
     await lastCapturedOptions?.onSettled?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['providerReview', 'listDiscussions']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(providerThreadsFilter(GITLAB_IDENTITY));
   });
 
   it('success announces the posted-comment copy for a11y', async () => {
@@ -857,7 +922,7 @@ describe('useResolveThreadMutation / useUnresolveThreadMutation (s6 provider arm
 
     await lastCapturedOptions?.onSettled?.();
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['providerReview', 'listDiscussions']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(providerThreadsFilter(GITLAB_IDENTITY));
   });
 
   it('maps a duplicate resolve onto the resolution copy, never the reply copy', async () => {
@@ -986,6 +1051,142 @@ describe('useRemoveReactionMutation (generation guard + scope.id)', () => {
     opts.onError?.(new Error('boom'), { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+  });
+});
+
+function instrumentSetQueriesData(client: ReactQuery.QueryClient) {
+  let updaterCalls = 0;
+  const original = client.setQueriesData.bind(client) as unknown as (
+    filters: unknown,
+    updater: (old: unknown) => unknown,
+    options?: unknown
+  ) => unknown;
+  const instrumented = (filters: unknown, updater: (old: unknown) => unknown, options?: unknown) =>
+    original(
+      filters,
+      old => {
+        updaterCalls += 1;
+        return updater(old);
+      },
+      options
+    );
+  (client as unknown as { setQueriesData: typeof instrumented }).setQueriesData = instrumented;
+  return () => updaterCalls;
+}
+
+describe('PR-scoped discussion cache isolation (real QueryClient)', () => {
+  beforeEach(() => {
+    resetMocks();
+  });
+
+  afterEach(() => {
+    hoistedQueryClient.real = null;
+    vi.clearAllMocks();
+  });
+
+  it('resolve cancels, updates, and invalidates only the active PR cache', async () => {
+    const { QueryClient } = await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient();
+    hoistedQueryClient.real = client;
+    const updaterWork = instrumentSetQueriesData(client);
+    const keyA = githubThreadsFilter({ owner: 'octocat', repo: 'hello', number: 1 }).queryKey;
+    const keyB = githubThreadsFilter({ owner: 'octocat', repo: 'hello', number: 2 }).queryKey;
+    const dataA = {
+      pages: [{ threads: [{ threadId: 'T1', isResolved: false }], nextCursor: null }],
+      pageParams: [undefined],
+    };
+    const dataB = {
+      pages: [{ threads: [{ threadId: 'T2', isResolved: false }], nextCursor: null }],
+      pageParams: [undefined],
+    };
+    client.setQueryData(keyA, dataA);
+    client.setQueryData(keyB, dataB);
+
+    resolveMutateMock.mockResolvedValue({ threadId: 'T1', isResolved: true });
+    useResolveThreadMutation(GITHUB_REF);
+    const opts = lastCapturedOptions;
+    if (!opts) {
+      throw new Error('resolve options not captured');
+    }
+    await opts.onMutate?.({ threadId: 'T1' });
+
+    expect(updaterWork()).toBe(1);
+    expect(client.getQueryData(keyA)).toEqual({
+      ...dataA,
+      pages: [{ threads: [{ threadId: 'T1', isResolved: true }], nextCursor: null }],
+    });
+    expect(client.getQueryData(keyB)).toBe(dataB);
+
+    void opts.onSettled?.();
+    await Promise.resolve();
+    expect(client.getQueryState(keyA)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keyB)?.isInvalidated).toBe(false);
+  });
+
+  it('reaction updates and invalidates only the active PR cache', async () => {
+    const { QueryClient } = await vi.importActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient();
+    hoistedQueryClient.real = client;
+    const updaterWork = instrumentSetQueriesData(client);
+    const keyA = githubThreadsFilter({ owner: 'octocat', repo: 'hello', number: 1 }).queryKey;
+    const keyB = githubThreadsFilter({ owner: 'octocat', repo: 'hello', number: 2 }).queryKey;
+    const threadData = (threadId: string, commentNodeId: string) => ({
+      pages: [
+        {
+          threads: [
+            {
+              threadId,
+              isResolved: false,
+              comments: [
+                {
+                  nodeId: commentNodeId,
+                  reactions: [{ content: 'THUMBS_UP', count: 0, viewerHasReacted: false }],
+                },
+              ],
+            },
+          ],
+          conversation: [],
+          nextCursor: null,
+        },
+      ],
+      pageParams: [undefined],
+    });
+    const dataA = threadData('T1', 'C1');
+    const dataB = threadData('T2', 'C2');
+    client.setQueryData(keyA, dataA);
+    client.setQueryData(keyB, dataB);
+
+    useAddReactionMutation('T1', GITHUB_REF);
+    const opts = lastCapturedOptions;
+    if (!opts) {
+      throw new Error('reaction options not captured');
+    }
+    await opts.onMutate?.({ commentNodeId: 'C1', content: 'THUMBS_UP' });
+
+    expect(updaterWork()).toBe(1);
+    expect(client.getQueryData(keyA)).toMatchObject({
+      pages: [
+        {
+          threads: [
+            {
+              threadId: 'T1',
+              comments: [
+                {
+                  nodeId: 'C1',
+                  reactions: [{ content: 'THUMBS_UP', count: 1, viewerHasReacted: true }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(client.getQueryData(keyB)).toBe(dataB);
+
+    void opts.onSettled?.();
+    await Promise.resolve();
+    expect(client.getQueryState(keyA)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keyB)?.isInvalidated).toBe(false);
   });
 });
 

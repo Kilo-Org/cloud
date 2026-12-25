@@ -7,6 +7,7 @@ import {
   buildPrFilesQueryOptions,
   buildPrMergeStateQueryOptions,
   buildPrOverviewQueryOptions,
+  buildPrThreadsQueryFilter,
   buildPrThreadsQueryOptions,
   normalizeProviderChecks,
   normalizeProviderOverview,
@@ -30,22 +31,33 @@ const GITHUB_PROCEDURES = ['getPullRequest', 'listChecks', 'listFiles', 'listRev
 const PROVIDER_PROCEDURES = ['listDiscussions', 'getFileLines', 'getMergeState', 'getCapabilities'];
 
 function makeTrpc() {
+  const pathFilters: Record<string, ReturnType<typeof vi.fn>> = {};
   const record = (name: string) =>
     vi.fn((input: unknown, opts: Record<string, unknown> = {}) => ({
       procedure: name,
       input,
       ...opts,
     }));
-  const query = (namespace: string, name: string) => ({
-    queryOptions: record(`${namespace}.${name}`),
-    infiniteQueryOptions: record(`${namespace}.${name}`),
-  });
+  const query = (namespace: string, name: string) => {
+    const pathFilter = vi.fn(() => ({
+      queryKey: [[namespace, name]],
+    }));
+    pathFilters[`${namespace}.${name}`] = pathFilter;
+    return {
+      queryOptions: record(`${namespace}.${name}`),
+      infiniteQueryOptions: record(`${namespace}.${name}`),
+      pathFilter,
+      infiniteQueryFilter: vi.fn((input: unknown) => ({
+        queryKey: [[namespace, name], { input, type: 'infinite' }],
+      })),
+    };
+  };
   const namespaceOf = (namespace: string) =>
     Object.fromEntries(
       [...GITHUB_PROCEDURES, ...PROVIDER_PROCEDURES].map(name => [name, query(namespace, name)])
     );
   const trpc = { githubPrReview: namespaceOf('github'), providerReview: namespaceOf('provider') };
-  return { trpc: trpc as unknown as Trpc };
+  return { trpc: trpc as unknown as Trpc, pathFilters };
 }
 
 const githubScope: ProviderPrScope = {
@@ -99,6 +111,38 @@ describe('namespace selection', () => {
     expect(loose(buildPrThreadsQueryOptions(trpc, githubScope)).procedure).toBe(
       'github.listReviewThreads'
     );
+  });
+
+  it('builds a PR-scoped discussion filter matching the thread query input per provider', () => {
+    const { trpc, pathFilters } = makeTrpc();
+    const githubInput = { owner: 'octocat', repo: 'hello', number: 7 };
+    expect(buildPrThreadsQueryFilter(trpc, githubScope)).toEqual({
+      queryKey: [['github', 'listReviewThreads'], { input: githubInput, type: 'infinite' }],
+    });
+    expect(pathFilters['github.listReviewThreads']).not.toHaveBeenCalled();
+
+    const gitlabInput = { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 };
+    expect(buildPrThreadsQueryFilter(trpc, gitlabScope)).toEqual({
+      queryKey: [['provider', 'listDiscussions'], { input: gitlabInput, type: 'infinite' }],
+    });
+
+    const bitbucketInput = { ...bitbucketScope.ref, organizationId: 'org-1' };
+    expect(buildPrThreadsQueryFilter(trpc, bitbucketScope)).toEqual({
+      queryKey: [['provider', 'listDiscussions'], { input: bitbucketInput, type: 'infinite' }],
+    });
+  });
+
+  it('falls back to the procedure-wide GitHub path filter only without a populated PR identity', () => {
+    const { trpc, pathFilters } = makeTrpc();
+    const emptyScope: ProviderPrScope = {
+      ref: githubPrRef('', '', 0),
+      organizationId: null,
+    };
+    expect(buildPrThreadsQueryFilter(trpc, emptyScope)).toEqual({
+      queryKey: [['github', 'listReviewThreads']],
+    });
+    expect(pathFilters['github.listReviewThreads']).toHaveBeenCalledTimes(1);
+    expect(pathFilters['github.listReviewThreads']).toHaveBeenCalledWith();
   });
 
   it('sends a GitLab ref to providerReview with the full nested project path', () => {

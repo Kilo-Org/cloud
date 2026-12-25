@@ -46,6 +46,7 @@ import {
   type ProviderPrRef,
   providerPrRefKey,
   providerPrRefLabel,
+  useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
 import { useAddPrCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 
@@ -89,7 +90,8 @@ export function PrConversationCommentComposer({
   const { t } = useTranslation();
   const keyboardVisible = useFormSheetKeyboardVisible();
   const { confirm, dialog } = useConfirmDialog();
-  const addComment = useAddPrCommentMutation(prRef);
+  const scope = useProviderPrScope({ owner, repo, number });
+  const addComment = useAddPrCommentMutation(prRef ?? scope.ref);
 
   // Durable comment draft, keyed by account and PR. Nothing is saved or
   // restored while the user id is unknown.

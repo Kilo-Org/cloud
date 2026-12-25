@@ -75,9 +75,11 @@ import {
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import {
   type ProviderPrScope,
+  type ProviderPrTriple,
   providerPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
+import { buildPrThreadsQueryFilter } from '@/lib/pr-review/provider-pr-queries';
 import {
   providerFingerprintInput,
   providerWriteIdentity,
@@ -145,29 +147,65 @@ function useDiscussionScope(ref?: ProviderPrRef): ProviderPrScope {
   return ref ? { ref, organizationId: scope.organizationId } : scope;
 }
 
-// Every discussion mutation snapshots the same procedure-wide
-// `listReviewThreads` cache through its path filter, so one shared generation
-// key guards all rollbacks across resolve/unresolve/reaction writes.
-function useGithubDiscussionKeys() {
-  const trpc = useTRPC();
+function discussionKeys(trpc: ReturnType<typeof useTRPC>, scope: ProviderPrScope) {
+  const threadsPath = buildPrThreadsQueryFilter(trpc, scope);
   return {
-    threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
-    generationKey: 'githubPrReview.listReviewThreads',
+    threadsPath,
+    generationKey: JSON.stringify(threadsPath.queryKey),
   };
 }
 
+// Every discussion mutation snapshots the active PR's cached pages through the
+// same query filter, so one PR-scoped generation key guards rollbacks across
+// resolve/unresolve/reaction writes while different PRs stay disjoint.
 function useDiscussionKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
-  if (scope.ref.platform === 'github') {
-    return {
-      threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
-      generationKey: 'githubPrReview.listReviewThreads',
-    };
+  return discussionKeys(trpc, scope);
+}
+
+function githubPrTripleFromVars(
+  vars: ReplyVars | AddPrCommentInput | undefined
+): ProviderPrTriple | null {
+  if (!vars || !('owner' in vars) || !('repo' in vars) || !('number' in vars)) {
+    return null;
   }
-  return {
-    threadsPath: trpc.providerReview.listDiscussions.pathFilter(),
-    generationKey: 'providerReview.listDiscussions',
-  };
+  const { owner, repo, number } = vars;
+  if (!owner || !repo || !number || number <= 0) {
+    return null;
+  }
+  return { owner, repo, number };
+}
+
+function hasGithubPrIdentity(scope: ProviderPrScope): boolean {
+  return (
+    scope.ref.platform === 'github' &&
+    scope.ref.owner.length > 0 &&
+    scope.ref.repo.length > 0 &&
+    scope.ref.number > 0
+  );
+}
+
+// Reply/comment callers on the GitHub route do not pass a ref or publish a
+// provider scope, so onSettled derives the active PR filter from the mutation
+// variables before falling back to the procedure-wide path filter.
+function settledDiscussionKeys(args: {
+  trpc: ReturnType<typeof useTRPC>;
+  scope: ProviderPrScope;
+  keys: ReturnType<typeof useDiscussionKeys>;
+  vars: ReplyVars | AddPrCommentInput | undefined;
+}): ReturnType<typeof useDiscussionKeys> {
+  const { trpc, scope, keys, vars } = args;
+  if (scope.ref.platform !== 'github' || hasGithubPrIdentity(scope)) {
+    return keys;
+  }
+  const triple = githubPrTripleFromVars(vars);
+  if (!triple) {
+    return keys;
+  }
+  return discussionKeys(trpc, {
+    ref: { platform: 'github', ...triple },
+    organizationId: scope.organizationId,
+  });
 }
 
 // Fire-and-forget ON PURPOSE: v5 dispatches a mutation's terminal state only
@@ -236,6 +274,7 @@ type ProviderReplyVars = {
 export type ReplyVars = ReplyToCommentInput | ProviderReplyVars;
 
 export function useReplyToCommentMutation(ref?: ProviderPrRef) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
@@ -291,8 +330,8 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
     onError: (error: { message: string }) => {
       toast.error(discussionErrorToastMessage(error, 'reply'));
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSettled: (_data, _error, vars) => {
+      invalidateDiscussionCaches(queryClient, settledDiscussionKeys({ trpc, scope, keys, vars }));
     },
   });
 }
@@ -315,6 +354,7 @@ export type AddPrCommentInput = {
 const PR_COMMENT_UI_DEADLINE_MS = 15_000;
 
 export function useAddPrCommentMutation(ref?: ProviderPrRef) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
@@ -367,8 +407,8 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
     onError: (error: { message: string }) => {
       toast.error(discussionErrorToastMessage(error, 'pr-comment'));
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSettled: (_data, _error, vars) => {
+      invalidateDiscussionCaches(queryClient, settledDiscussionKeys({ trpc, scope, keys, vars }));
     },
   });
 }
@@ -507,10 +547,11 @@ export function useUnresolveThreadMutation(ref?: ProviderPrRef) {
 // optimistic cache walk also needs the owning `threadId`, which is NOT a DTO
 // field — so the hook is constructed PER THREAD and closes over `threadId`
 // (the caller passes only the DTO fields to `.mutate`).
-export function useAddReactionMutation(threadId: string) {
+export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const keys = useGithubDiscussionKeys();
+  const scope = useDiscussionScope(ref);
+  const keys = useDiscussionKeys(scope);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -553,10 +594,11 @@ export function useAddReactionMutation(threadId: string) {
   );
 }
 
-export function useRemoveReactionMutation(threadId: string) {
+export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const keys = useGithubDiscussionKeys();
+  const scope = useDiscussionScope(ref);
+  const keys = useDiscussionKeys(scope);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.

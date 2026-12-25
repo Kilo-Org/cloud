@@ -391,6 +391,23 @@ export function buildPrThreadsQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
   );
 }
 
+/**
+ * The cache filter matching `buildPrThreadsQueryOptions` for the active PR.
+ * Discussion mutations use it to cancel, snapshot, update, and invalidate
+ * only that PR's cached pages instead of walking every cached PR. A GitHub
+ * caller with no populated PR identity keeps the procedure-wide fallback.
+ */
+export function buildPrThreadsQueryFilter(trpc: Trpc, scope: ProviderPrScope) {
+  if (scope.ref.platform === 'github') {
+    const triple = providerPrTriple(scope.ref);
+    if (!triple.owner || !triple.repo || triple.number <= 0) {
+      return trpc.githubPrReview.listReviewThreads.pathFilter();
+    }
+    return trpc.githubPrReview.listReviewThreads.infiniteQueryFilter(triple);
+  }
+  return trpc.providerReview.listDiscussions.infiniteQueryFilter(providerIdentity(scope));
+}
+
 export type PrFileLinesInput = { ref: string; path: string; startLine: number; endLine: number };
 
 function githubFileLinesOptions(

@@ -112,11 +112,11 @@ export function DiscussionThread({
   const isGithub = scope.ref.platform === 'github';
   const canReply = capabilities.canComment.supported;
   const canResolve = capabilities.canResolveThreads.supported;
-  const resolve = useResolveThreadMutation();
-  const unresolve = useUnresolveThreadMutation();
-  const addReaction = useAddReactionMutation(thread.threadId);
-  const removeReaction = useRemoveReactionMutation(thread.threadId);
-  const reply = useReplyToCommentMutation();
+  const resolve = useResolveThreadMutation(scope.ref);
+  const unresolve = useUnresolveThreadMutation(scope.ref);
+  const addReaction = useAddReactionMutation(thread.threadId, scope.ref);
+  const removeReaction = useRemoveReactionMutation(thread.threadId, scope.ref);
+  const reply = useReplyToCommentMutation(scope.ref);
   const { t } = useTranslation();
 
   const anchorLabel = selectThreadAnchorLabel(thread);

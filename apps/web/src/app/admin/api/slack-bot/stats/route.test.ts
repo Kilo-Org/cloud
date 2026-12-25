@@ -1,9 +1,10 @@
 import { NextRequest } from 'next/server';
-import { slack_bot_requests } from '@kilocode/db/schema';
+import { admin_action_audit_logs, slack_bot_requests, type User } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -33,17 +34,73 @@ function request(query: string): NextRequest {
 }
 
 describe('GET /admin/api/slack-bot/stats', () => {
+  let viewer: User;
+
   beforeEach(async () => {
     await cleanupDbForTest();
     jest.clearAllMocks();
+    viewer = await insertTestUser({ is_admin: true, can_view_sessions: true });
     mockedGetUserFromAuth.mockResolvedValue({
-      user: defineTestUser({ is_admin: true }),
+      user: viewer,
       authFailedResponse: null,
     });
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('requires session viewing access before reading stats or recording an audit entry', async () => {
+    await db.insert(slack_bot_requests).values([baseRow({ user_message: 'customer prompt' })]);
+    const adminWithoutView = await insertTestUser({ is_admin: true });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: adminWithoutView,
+      authFailedResponse: null,
+    });
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    const response = await GET(request('days=30&limit=10'));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Session viewing access required' });
+    expect(selectSpy).not.toHaveBeenCalled();
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, adminWithoutView.id));
+    expect(auditRows).toEqual([]);
+  });
+
+  it('records an audit entry for authorized access without customer prompt or error text', async () => {
+    await db.insert(slack_bot_requests).values([
+      baseRow({
+        user_message: 'private customer prompt',
+        status: 'error',
+        error_message: 'private failure detail',
+      }),
+    ]);
+
+    const response = await GET(request('days=30&limit=10'));
+
+    expect(response.status).toBe(200);
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({
+      action: 'slack_bot.stats.view',
+      target_type: null,
+      target_id: null,
+      metadata: { days: 30, limit: 10 },
+    });
+    const stored = JSON.stringify({
+      message: auditRows[0].message,
+      metadata: auditRows[0].metadata,
+    });
+    expect(stored).not.toContain('private customer prompt');
+    expect(stored).not.toContain('private failure detail');
+    expect(stored).not.toContain(viewer.google_user_email);
   });
 
   it('scopes stats to the requested window and reads from the replica', async () => {

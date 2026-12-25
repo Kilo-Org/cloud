@@ -1346,6 +1346,9 @@ export const AdminActionAuditAction = z.enum([
   'internal_read_proxy.token.minted',
   'internal_read_proxy.token.revoked',
   'internal_read_proxy.subject.revoked',
+  'bot_requests.list.view',
+  'bot_requests.detail.view',
+  'slack_bot.stats.view',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;

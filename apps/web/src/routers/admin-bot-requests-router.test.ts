@@ -2,12 +2,13 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  admin_action_audit_logs,
   bot_request_cloud_agent_sessions,
   bot_requests,
   kilocode_users,
   type User,
 } from '@kilocode/db/schema';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { buildBotRequestsListQuery, buildNewUsersPerDayQuery } from './admin-bot-requests-router';
 
@@ -20,6 +21,7 @@ describe('adminBotRequestsRouter.getById', () => {
     adminUser = await insertTestUser({
       google_user_email: `admin-bot-requests-${randomUUID()}@example.com`,
       is_admin: true,
+      can_view_sessions: true,
     });
     createdUserIds.push(adminUser.id);
   });
@@ -30,6 +32,9 @@ describe('adminBotRequestsRouter.getById', () => {
       createdBotRequestIds.length = 0;
     }
     if (createdUserIds.length > 0) {
+      await db
+        .delete(admin_action_audit_logs)
+        .where(inArray(admin_action_audit_logs.actor_id, createdUserIds));
       await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
       createdUserIds.length = 0;
     }
@@ -66,6 +71,75 @@ describe('adminBotRequestsRouter.getById', () => {
     createdBotRequestIds.push(row.id);
     return row.id;
   }
+
+  it('rejects admins without session viewing access from list and detail', async () => {
+    const botRequestId = await insertBotRequest('legacy-scalar-session');
+    const adminWithoutView = await insertTestUser({
+      google_user_email: `admin-bot-requests-denied-${randomUUID()}@example.com`,
+      is_admin: true,
+    });
+    createdUserIds.push(adminWithoutView.id);
+    const caller = await createSessionCallerForUser(adminWithoutView.id);
+
+    await expect(caller.admin.botRequests.list({ limit: 10 })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller.admin.botRequests.getById({ id: botRequestId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, adminWithoutView.id));
+    expect(auditRows).toEqual([]);
+  });
+
+  it('records list and detail views without storing customer text or email addresses', async () => {
+    const botRequestId = await insertBotRequest('session-audit');
+    await db
+      .update(bot_requests)
+      .set({ user_message: 'private customer prompt', error_message: 'private failure detail' })
+      .where(eq(bot_requests.id, botRequestId));
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    await caller.admin.botRequests.list({ limit: 10 });
+    await caller.admin.botRequests.getById({ id: botRequestId });
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, adminUser.id),
+          inArray(admin_action_audit_logs.action, [
+            'bot_requests.list.view',
+            'bot_requests.detail.view',
+          ])
+        )
+      );
+    expect(auditRows).toHaveLength(2);
+    expect(auditRows.find(row => row.action === 'bot_requests.list.view')).toMatchObject({
+      target_type: null,
+      target_id: null,
+      metadata: { limit: 10, hasCursor: false },
+    });
+    expect(auditRows.find(row => row.action === 'bot_requests.detail.view')).toMatchObject({
+      target_type: 'user',
+      target_id: adminUser.id,
+      metadata: { botRequestId },
+    });
+    const stored = JSON.stringify(
+      auditRows.map(row => ({
+        message: row.message,
+        metadata: row.metadata,
+        targetId: row.target_id,
+      }))
+    );
+    expect(stored).not.toContain('private customer prompt');
+    expect(stored).not.toContain('private failure detail');
+    expect(stored).not.toContain(adminUser.google_user_email);
+  });
 
   it('reads ordered sibling sessions from the child table and derives the latest session id', async () => {
     const botRequestId = await insertBotRequest('legacy-scalar-session');

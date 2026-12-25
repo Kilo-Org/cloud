@@ -4,6 +4,11 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { slack_bot_requests, organizations } from '@kilocode/db/schema';
 import { sql, desc, eq, and, gte, isNotNull } from 'drizzle-orm';
+import { canCurrentUserViewSessions } from '@/lib/admin/admin-permissions';
+import {
+  adminActionContextFromHeaders,
+  recordAdminAction,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 type OverviewStats = {
   totalRequests: number;
@@ -89,9 +94,12 @@ function clampQueryInt(value: string | null, fallback: number, min: number, max:
 export async function GET(
   request: NextRequest
 ): Promise<NextResponse<{ error: string } | SlackBotStatsResponse>> {
-  const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: true });
   if (authFailedResponse) {
     return authFailedResponse;
+  }
+  if (!(await canCurrentUserViewSessions(user.id))) {
+    return NextResponse.json({ error: 'Session viewing access required' }, { status: 403 });
   }
 
   const searchParams = request.nextUrl.searchParams;
@@ -309,6 +317,19 @@ export async function GET(
     count: bigIntToNumber(row.count),
     lastOccurrence: row.last_occurrence || '',
   }));
+
+  await recordAdminAction(
+    {
+      ...adminActionContextFromHeaders(user, request.headers),
+      trpcPath: '/admin/api/slack-bot/stats',
+    },
+    {
+      action: 'slack_bot.stats.view',
+      target: null,
+      message: 'Viewed Slack bot stats',
+      metadata: { days, limit },
+    }
+  );
 
   return NextResponse.json({
     overview,

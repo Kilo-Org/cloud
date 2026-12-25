@@ -5,7 +5,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
 import Link from 'next/link';
 
-import { AdminActionAuditAction, type AdminActionAuditTargetType } from '@kilocode/db/schema-types';
+import { AdminActionAuditAction, AdminActionAuditTargetType } from '@kilocode/db/schema-types';
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Badge } from '@/components/ui/badge';
@@ -31,6 +31,10 @@ import {
 
 const PAGE_SIZE = 50;
 const ANY = 'any';
+const TARGET_TYPE_LABELS: Partial<Record<AdminActionAuditTargetType, string>> = {
+  user: 'User',
+  organization: 'Organization',
+};
 
 type RouterInputs = inferRouterInputs<RootRouter>;
 type RouterOutputs = inferRouterOutputs<RootRouter>;
@@ -57,13 +61,11 @@ const EMPTY_FILTERS: Filters = {
 
 export function toListInput(filters: Filters): Omit<ListInput, 'cursor' | 'limit'> {
   const action = AdminActionAuditAction.safeParse(filters.action);
+  const targetType = AdminActionAuditTargetType.safeParse(filters.targetType);
   return {
     action: action.success ? action.data : undefined,
     actorEmail: filters.actorEmail.trim() || undefined,
-    targetType:
-      filters.targetType === 'user' || filters.targetType === 'organization'
-        ? filters.targetType
-        : undefined,
+    targetType: targetType.success ? targetType.data : undefined,
     targetId: filters.targetId.trim() || undefined,
     search: filters.search.trim() || undefined,
   };
@@ -160,8 +162,11 @@ export function AdminActionAuditLogContent() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ANY}>Any target</SelectItem>
-                  <SelectItem value="user">User</SelectItem>
-                  <SelectItem value="organization">Organization</SelectItem>
+                  {AdminActionAuditTargetType.options.map(targetType => (
+                    <SelectItem key={targetType} value={targetType}>
+                      {TARGET_TYPE_LABELS[targetType] ?? targetType}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>

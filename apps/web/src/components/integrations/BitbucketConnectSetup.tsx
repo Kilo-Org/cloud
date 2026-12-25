@@ -21,6 +21,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Label } from '@/components/ui/label';
 import { SecretTokenInput } from '@/components/ui/secret-token-input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { PLATFORM } from '@/lib/integrations/core/constants';
+import { getPlatformOAuthConnectPath } from '@/lib/integrations/oauth/paths';
+import { getPlatformRoute } from '@/lib/integrations/platform-definitions';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
@@ -31,8 +34,6 @@ import {
 
 const CREATE_WORKSPACE_TOKEN_URL =
   'https://support.atlassian.com/bitbucket-cloud/docs/create-a-workspace-access-token/';
-const BITBUCKET_CONNECT_RETURN_PATH = (organizationId: string) =>
-  `/organizations/${organizationId}/integrations/bitbucket`;
 
 type BitbucketConnectSetupProps = {
   organizationId: string;
@@ -102,9 +103,10 @@ export function BitbucketConnectSetup({
   const mutationResetRef = useRef<() => void>(() => undefined);
   const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
   const statusQueryKey = queryKeys.status;
-  const oauthConnectHref = `/api/integrations/bitbucket/connect?organizationId=${encodeURIComponent(
-    organizationId
-  )}&returnTo=${encodeURIComponent(BITBUCKET_CONNECT_RETURN_PATH(organizationId))}`;
+  const oauthConnectHref = getPlatformOAuthConnectPath(PLATFORM.BITBUCKET, {
+    organizationId,
+    returnTo: getPlatformRoute(PLATFORM.BITBUCKET, organizationId),
+  });
 
   const connectMutation = useMutation(
     trpc.organizations.bitbucket.connect.mutationOptions({

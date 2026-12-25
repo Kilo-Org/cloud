@@ -154,6 +154,30 @@ describe('withUsageReadScope', () => {
     expect(currentUsageReadScope()).toBeUndefined();
   });
 
+  test('reuses the active scope for nested work so it keeps the deadline and cache', async () => {
+    await withUsageReadScope(
+      async () => {
+        const outer = currentUsageReadScope()!;
+        await outer.get('shared', () => 'value');
+
+        await withUsageReadScope(
+          async () => {
+            expect(currentUsageReadScope()).toBe(outer);
+            expect(currentUsageReadScope()?.remainingTimeoutMs()).toBe(500);
+            await currentUsageReadScope()?.get('shared', () => 'other');
+            expect(outer.size).toBe(1);
+          },
+          { now: () => 1000, deadlineAt: 1 }
+        );
+
+        expect(currentUsageReadScope()).toBe(outer);
+        expect(outer.size).toBe(1);
+      },
+      { now: () => 1000, deadlineAt: 1500 }
+    );
+    expect(currentUsageReadScope()).toBeUndefined();
+  });
+
   test('isolates concurrent scopes so requests never share lookups', async () => {
     const release = deferred<void>();
     let loads = 0;

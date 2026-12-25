@@ -48,6 +48,29 @@ const boundary = vi.hoisted(() => ({
   /** The trial readout `organizations.list` carries; null for a subscribed org. */
   trialStatus: null as string | null,
   trialEndsAt: null as string | null,
+  role: 'owner' as string,
+  parentOrganizationId: null as string | null | undefined,
+  /** Whether the shared organizations list entry is inside its freshness window. */
+  isListFresh: true,
+}));
+
+/** The membership read behind the parent-link fallback. */
+const parentLinkQuery = vi.hoisted(() => ({
+  hasData: false,
+  dataParentLink: undefined as string | null | undefined,
+  isError: false,
+  isFetching: false,
+  refetch: vi.fn(),
+}));
+
+/** The arguments the screen passed to the parent-link and Kilo Pass hooks. */
+const hookCalls = vi.hoisted(() => ({
+  parentLink: [] as {
+    organizationId: string | null;
+    listParentLink: string | null | undefined;
+    enabled: boolean;
+  }[],
+  kiloPass: [] as { organizationId: string | null; enabled: boolean }[],
 }));
 
 /** The id each billing read was keyed on. */
@@ -61,16 +84,17 @@ const platform = vi.hoisted(() => ({ linkAllowed: true }));
 
 // `vi.hoisted` results cannot be exported at their declaration (vitest hoists
 // them above the export), so they are exported after the declaration instead.
-export { boundary, platform, queries, reads };
+export { boundary, hookCalls, parentLinkQuery, platform, queries, reads };
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: () => true,
+  isMoneyRole: (role?: string) =>
+    role === 'owner' || role === 'admin' || role === 'billing_manager',
   useOrgBoundary: (organizationIdOverride?: string) => {
     boundary.override = organizationIdOverride;
     const organizationId = organizationIdOverride ?? 'org-1';
     return {
       organizationId,
-      role: 'owner',
+      role: boundary.role,
       org: {
         id: organizationId,
         name: 'Acme',
@@ -80,13 +104,42 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
         isTrialExpiredForEnforcement: boundary.isTrialExpiredForEnforcement,
         trialStatus: boundary.trialStatus,
         trialEndsAt: boundary.trialEndsAt,
-        parentOrganizationId: null,
+        parentOrganizationId: boundary.parentOrganizationId,
       },
       isResolving: boundary.isResolving,
+      isListFresh: boundary.isListFresh,
     };
   },
-  useOrgParentLink: () => ({ parentLink: null }),
-  useOrgKiloPassSummary: () => queries.kiloPass,
+  useOrgParentLink: (
+    organizationId: string | null,
+    listParentLink: string | null | undefined,
+    enabled = true
+  ) => {
+    hookCalls.parentLink.push({ organizationId, listParentLink, enabled });
+    const membershipParentLink = parentLinkQuery.hasData
+      ? (parentLinkQuery.dataParentLink ?? null)
+      : undefined;
+    const reportedParentLink = listParentLink ?? membershipParentLink;
+    const topLevelConfirmed = membershipParentLink === null;
+    const parentLink = reportedParentLink ?? (topLevelConfirmed ? null : undefined);
+    const membershipUnavailable = !parentLinkQuery.hasData && parentLinkQuery.isError;
+    return {
+      membership: {
+        data: parentLinkQuery.hasData
+          ? { parent_organization_id: membershipParentLink ?? null }
+          : undefined,
+        isError: parentLinkQuery.isError,
+        isFetching: parentLinkQuery.isFetching,
+        refetch: parentLinkQuery.refetch,
+      },
+      parentLink,
+      membershipUnavailable,
+    };
+  },
+  useOrgKiloPassSummary: (organizationId: string | null, enabled: boolean) => {
+    hookCalls.kiloPass.push({ organizationId, enabled });
+    return queries.kiloPass;
+  },
 }));
 
 vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
@@ -144,10 +197,6 @@ vi.mock('@/components/organization/plan-refusal', async () => {
   };
 });
 
-vi.mock('@/components/organization/org-kilo-pass-row-state', () => ({
-  getOrgKiloPassRowState: () => null,
-}));
-
 vi.mock('@/components/screen-header', async () => {
   const { createElement: h } = await import('react');
   return { ScreenHeader: (props: { title?: string }) => h('ScreenHeader', props) };
@@ -155,7 +204,12 @@ vi.mock('@/components/screen-header', async () => {
 
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
 
-vi.mock('@/components/ui/kv-row', () => ({ KvRow: 'KvRow' }));
+vi.mock('@/components/ui/kv-row', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    KvRow: (props: Record<string, unknown>) => h('KvRow', props, props.trailing as never),
+  };
+});
 
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
@@ -263,6 +317,16 @@ export function resetBillingQueries() {
   boundary.isTrialExpiredForEnforcement = false;
   boundary.trialStatus = null;
   boundary.trialEndsAt = null;
+  boundary.role = 'owner';
+  boundary.parentOrganizationId = null;
+  boundary.isListFresh = true;
+  parentLinkQuery.hasData = false;
+  parentLinkQuery.dataParentLink = undefined;
+  parentLinkQuery.isError = false;
+  parentLinkQuery.isFetching = false;
+  parentLinkQuery.refetch.mockClear();
+  hookCalls.parentLink.length = 0;
+  hookCalls.kiloPass.length = 0;
   reads.subscription = undefined;
   reads.seats = undefined;
   platform.linkAllowed = true;

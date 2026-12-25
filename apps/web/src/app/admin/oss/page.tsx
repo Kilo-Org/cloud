@@ -32,6 +32,14 @@ import { toast } from 'sonner';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
 import {
+  OSS_TIERS,
+  OSS_TIER_CONFIG,
+  getOssTierName,
+  normalizeOssCreditsForTier,
+  ossTierAllowsCredits,
+  type OssTier,
+} from '@/lib/oss-sponsorship/constants';
+import {
   Upload,
   FileSpreadsheet,
   CheckCircle2,
@@ -120,7 +128,12 @@ function CsvUploadSection() {
 
   const handleImport = () => {
     if (parsedRows.length === 0) return;
-    processOssCsvMutation.mutate(parsedRows);
+    processOssCsvMutation.mutate(
+      parsedRows.map(row => ({
+        ...row,
+        creditsDollars: normalizeOssCreditsForTier(row.tier, row.creditsDollars),
+      }))
+    );
   };
 
   const handleClear = () => {
@@ -228,9 +241,11 @@ function CsvUploadSection() {
                         </div>
                       </TableCell>
                       <TableCell className="font-mono text-sm">{row.email}</TableCell>
-                      <TableCell>${row.creditsDollars.toFixed(2)}</TableCell>
                       <TableCell>
-                        <Badge variant="secondary">Tier {row.tier}</Badge>
+                        ${normalizeOssCreditsForTier(row.tier, row.creditsDollars).toFixed(2)}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="secondary">{getOssTierName(row.tier)}</Badge>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -324,10 +339,13 @@ function AddExistingOrgSection() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrg, setSelectedOrg] = useState<SelectedOrg>(null);
-  const [tier, setTier] = useState<1 | 2 | 3>(1);
+  const [tier, setTier] = useState<OssTier>(1);
   const [monthlyTopUpDollars, setMonthlyTopUpDollars] = useState<number>(100);
   const [addInitialGrant, setAddInitialGrant] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const allowsCredits = ossTierAllowsCredits(tier);
+  const effectiveMonthlyTopUpDollars = normalizeOssCreditsForTier(tier, monthlyTopUpDollars);
+  const effectiveAddInitialGrant = effectiveMonthlyTopUpDollars > 0 && addInitialGrant;
 
   const trimmedSearchQuery = searchQuery.trim();
   const debouncedSearchQuery = useDebouncedValue(trimmedSearchQuery, 300);
@@ -371,8 +389,8 @@ function AddExistingOrgSection() {
     addToOssMutation.mutate({
       organizationId: selectedOrg.id,
       tier,
-      monthlyTopUpDollars,
-      addInitialGrant,
+      monthlyTopUpDollars: effectiveMonthlyTopUpDollars,
+      addInitialGrant: effectiveAddInitialGrant,
     });
   };
 
@@ -486,40 +504,46 @@ function AddExistingOrgSection() {
               <select
                 id="tier"
                 value={tier}
-                onChange={e => setTier(Number(e.target.value) as 1 | 2 | 3)}
+                onChange={e => setTier(Number(e.target.value) as OssTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Tier 1</option>
-                <option value={2}>Tier 2</option>
-                <option value={3}>Tier 3</option>
+                {OSS_TIERS.map(value => (
+                  <option key={value} value={value}>
+                    {OSS_TIER_CONFIG[value].name} (Tier {value})
+                  </option>
+                ))}
               </select>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="monthlyTopUp">Monthly Top-up (USD)</Label>
-              <Input
-                id="monthlyTopUp"
-                type="number"
-                min={0}
-                step={1}
-                value={monthlyTopUpDollars}
-                onChange={e => setMonthlyTopUpDollars(Number(e.target.value))}
-              />
-              <p className="text-muted-foreground text-sm">
-                Amount to top up to each month if balance falls below
-              </p>
-            </div>
+            {allowsCredits && (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="monthlyTopUp">Monthly Top-up (USD)</Label>
+                  <Input
+                    id="monthlyTopUp"
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={monthlyTopUpDollars}
+                    onChange={e => setMonthlyTopUpDollars(Number(e.target.value))}
+                  />
+                  <p className="text-muted-foreground text-sm">
+                    Amount to top up to each month if balance falls below
+                  </p>
+                </div>
 
-            <div className="flex items-center space-x-2">
-              <Checkbox
-                id="addInitialGrant"
-                checked={addInitialGrant}
-                onCheckedChange={checked => setAddInitialGrant(checked === true)}
-              />
-              <Label htmlFor="addInitialGrant" className="cursor-pointer">
-                Add initial grant in this amount
-              </Label>
-            </div>
+                <div className="flex items-center space-x-2">
+                  <Checkbox
+                    id="addInitialGrant"
+                    checked={addInitialGrant}
+                    onCheckedChange={checked => setAddInitialGrant(checked === true)}
+                  />
+                  <Label htmlFor="addInitialGrant" className="cursor-pointer">
+                    Add initial grant in this amount
+                  </Label>
+                </div>
+              </>
+            )}
 
             <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-sm">
               <p className="mb-2 font-medium">This will:</p>
@@ -527,10 +551,14 @@ function AddExistingOrgSection() {
                 <li>Set the organization plan to Enterprise</li>
                 <li>Disable seat requirements</li>
                 <li>Suppress trial messaging</li>
-                {addInitialGrant && monthlyTopUpDollars > 0 && (
-                  <li>Grant ${monthlyTopUpDollars} in initial credits</li>
+                {effectiveAddInitialGrant && (
+                  <li>Grant ${effectiveMonthlyTopUpDollars} in initial credits</li>
                 )}
-                <li>Set ${monthlyTopUpDollars}/month as the top-up amount</li>
+                {allowsCredits ? (
+                  <li>Set ${effectiveMonthlyTopUpDollars}/month as the top-up amount</li>
+                ) : (
+                  <li className="text-yellow-400">No credits will be granted (Seed tier)</li>
+                )}
                 <li className="font-medium text-green-400">No email will be sent</li>
               </ul>
             </div>
@@ -572,7 +600,7 @@ type Filters = {
   hasGitHubIntegration: 'all' | 'yes' | 'no';
   hasCodeReviewsEnabled: 'all' | 'yes' | 'no';
   isOnboardingComplete: 'all' | 'yes' | 'no';
-  tier: 'all' | 1 | 2 | 3;
+  tier: 'all' | OssTier;
 };
 
 const PAGE_SIZE = 50;
@@ -821,15 +849,17 @@ function SponsorshipsTable() {
             onChange={e =>
               setFilters(prev => ({
                 ...prev,
-                tier: e.target.value === 'all' ? 'all' : (Number(e.target.value) as 1 | 2 | 3),
+                tier: e.target.value === 'all' ? 'all' : (Number(e.target.value) as OssTier),
               }))
             }
             className="bg-background border-input rounded-md border px-3 py-2 text-sm"
           >
             <option value="all">Tier: All</option>
-            <option value="1">Premier</option>
-            <option value="2">Growth</option>
-            <option value="3">Seed</option>
+            {OSS_TIERS.map(value => (
+              <option key={value} value={value}>
+                {OSS_TIER_CONFIG[value].name}
+              </option>
+            ))}
           </select>
           {hasActiveFilters && (
             <Button variant="ghost" size="sm" onClick={clearFilters}>
@@ -1099,12 +1129,14 @@ function ManualEntrySection() {
   const [githubUrl, setGithubUrl] = useState('');
   const [email, setEmail] = useState('');
   const [creditsDollars, setCreditsDollars] = useState<number>(0);
-  const [tier, setTier] = useState<1 | 2 | 3>(1);
+  const [tier, setTier] = useState<OssTier>(1);
 
   const repoName = useMemo(() => extractRepoName(githubUrl), [githubUrl]);
   const isGithubUrlValid = githubUrl === '' || repoName !== null;
   const isEmailValid = email === '' || email.includes('@');
-  const isCreditsValid = creditsDollars >= 0;
+  const allowsCredits = ossTierAllowsCredits(tier);
+  const isCreditsValid = !allowsCredits || creditsDollars >= 0;
+  const effectiveCreditsDollars = normalizeOssCreditsForTier(tier, creditsDollars);
   const canSubmit = githubUrl !== '' && repoName !== null && email.includes('@') && isCreditsValid;
 
   const processOssCsvMutation = useMutation(
@@ -1139,7 +1171,7 @@ function ManualEntrySection() {
       {
         githubUrl: normalizedGithubUrl,
         email,
-        creditsDollars,
+        creditsDollars: effectiveCreditsDollars,
         tier,
       },
     ]);
@@ -1188,31 +1220,35 @@ function ManualEntrySection() {
                 <p className="text-destructive text-sm">Invalid email address</p>
               )}
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="manual-credits">Credits (USD)</Label>
-              <Input
-                id="manual-credits"
-                type="number"
-                min={0}
-                step={1}
-                value={creditsDollars}
-                onChange={e => setCreditsDollars(Number(e.target.value))}
-              />
-              {!isCreditsValid && (
-                <p className="text-destructive text-sm">Credits must be non-negative</p>
-              )}
-            </div>
+            {allowsCredits && (
+              <div className="space-y-2">
+                <Label htmlFor="manual-credits">Credits (USD)</Label>
+                <Input
+                  id="manual-credits"
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={creditsDollars}
+                  onChange={e => setCreditsDollars(Number(e.target.value))}
+                />
+                {!isCreditsValid && (
+                  <p className="text-destructive text-sm">Credits must be non-negative</p>
+                )}
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="manual-tier">Tier</Label>
               <select
                 id="manual-tier"
                 value={tier}
-                onChange={e => setTier(Number(e.target.value) as 1 | 2 | 3)}
+                onChange={e => setTier(Number(e.target.value) as OssTier)}
                 className="bg-background border-input w-full rounded-md border px-3 py-2"
               >
-                <option value={1}>Tier 1 — Premier</option>
-                <option value={2}>Tier 2 — Growth</option>
-                <option value={3}>Tier 3 — Seed</option>
+                {OSS_TIERS.map(value => (
+                  <option key={value} value={value}>
+                    Tier {value} — {OSS_TIER_CONFIG[value].name}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

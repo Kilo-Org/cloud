@@ -1,4 +1,5 @@
 import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
+import { errorFields } from '../../audit/maintenance';
 import { type EmailBlock, emailHtml } from '../../notices/email-layout';
 import type { EmailMessage, EmailTransport } from '../../notices/transports';
 import {
@@ -74,7 +75,9 @@ export async function sendSignInEmail(
       id: stored.id,
       delivered: sent === 'sent',
     })
-  ).catch(() => console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed' })));
+  ).catch(error =>
+    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed', ...errorFields(error) }))
+  );
   if (background === undefined) await settled;
   else background(settled);
   return sent;

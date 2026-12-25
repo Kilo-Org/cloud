@@ -104,6 +104,10 @@ describe('listBitbucketWorkspaceRepositories', () => {
   it.each([
     { slug: 'acme/other', uuid: workspaceUuid },
     { slug: '.', uuid: workspaceUuid },
+    { slug: '-acme', uuid: workspaceUuid },
+    { slug: '_acme', uuid: workspaceUuid },
+    { slug: 'Acme', uuid: workspaceUuid },
+    { slug: 'a'.repeat(256), uuid: workspaceUuid },
     { slug: 'acme', uuid: 'not-a-uuid' },
   ])('rejects invalid selected workspace %#', async workspace => {
     const fetchMock = vi.fn();
@@ -363,22 +367,25 @@ describe('listBitbucketWorkspaceRepositories', () => {
     ).rejects.toMatchObject({ code: 'workspace_mismatch' });
   });
 
-  it('classifies malformed repository identity separately from workspace mismatch', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse({
-        pagelen: 50,
-        values: [repositoryPayload({ slug: '../widgets', full_name: 'acme/../widgets' })],
-      })
-    );
+  it.each(['../widgets', 'Widgets', '-widgets', '_widgets', 'a'.repeat(256)])(
+    'classifies malformed repository identity separately from workspace mismatch (%s)',
+    async slug => {
+      const fetchMock = vi.fn().mockResolvedValue(
+        jsonResponse({
+          pagelen: 50,
+          values: [repositoryPayload({ slug, full_name: `acme/${slug}` })],
+        })
+      );
 
-    await expect(
-      listBitbucketWorkspaceRepositories({
-        accessToken,
-        workspace: { slug: 'acme', uuid: workspaceUuid },
-        fetch: fetchMock,
-      })
-    ).rejects.toMatchObject({ code: 'invalid_response' });
-  });
+      await expect(
+        listBitbucketWorkspaceRepositories({
+          accessToken,
+          workspace: { slug: 'acme', uuid: workspaceUuid },
+          fetch: fetchMock,
+        })
+      ).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  );
 
   it('rejects duplicate repository paths with inconsistent UUIDs', async () => {
     const fetchMock = vi.fn().mockResolvedValue(

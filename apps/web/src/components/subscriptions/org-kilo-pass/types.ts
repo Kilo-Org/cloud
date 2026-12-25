@@ -1,7 +1,11 @@
-import type { KiloPassOrgAgreementState, KiloPassTierValue } from '@kilocode/app-shared/commerce';
+import type {
+  KiloPassCadence,
+  KiloPassOrgAgreementState,
+  KiloPassTierValue,
+} from '@kilocode/app-shared/commerce';
 
 export type OrgKiloPassTier = KiloPassTierValue;
-export type OrgKiloPassCadence = 'monthly' | 'annual';
+export type OrgKiloPassCadence = `${KiloPassCadence}`;
 export type OrgKiloPassCommercialState = KiloPassOrgAgreementState;
 export type OrgKiloPassBonusState =
   | 'locked'

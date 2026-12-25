@@ -30,7 +30,7 @@ import { SourceReadError, TerminalExportError } from './errors';
 import type { ExportJob } from './databases';
 import type { ExportCursor } from './contracts';
 import { createSourceAdapters, type ReplicaQuery, type SourceAdapter } from './source-adapters';
-import { logExportEvent, safeError } from './observability';
+import { logExportEvent, safeError } from './logging';
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NETWORK_SECRET_LIMITS } from './network-secrets';
 import {
+  resolvedNetworkSecretSchema,
   substituteNetworkSecrets,
   type NetworkSecretResolution,
   type NetworkSecretSubstitution,
@@ -21,6 +22,23 @@ const resolution = (key: string, allowedHosts = ['api.example.com']): NetworkSec
 const deps = (resolve: NetworkSecretSubstitution['resolve']): NetworkSecretSubstitution => ({
   classify: () => 'runtime',
   resolve,
+});
+
+describe('resolved network secret schema', () => {
+  it.each([
+    ['MAX_VALUE_LENGTH', NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH, true],
+    ['MAX_VALUE_LENGTH + 1', NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH + 1, false],
+  ])('enforces the shared value limit at %s', (_label, length, expected) => {
+    expect(
+      resolvedNetworkSecretSchema.safeParse({
+        type: 'network',
+        key: 'NPM_TOKEN',
+        value: 'x'.repeat(length),
+        allowedHosts: ['api.example.com'],
+        locations: ['header'],
+      }).success
+    ).toBe(expected);
+  });
 });
 
 describe('substituteNetworkSecrets resolution concurrency', () => {

@@ -146,6 +146,20 @@ describe('existing Cloud Agent chat delivery', () => {
           request.cloudAgentSessionId = patch.cloud_agent_session_id;
         return { success: true };
       }),
+      claimExistingChatDelivery: vi.fn(
+        async (_id: string, claim: { cloudAgentSessionId: string }) => {
+          if (request.processStatus !== 'captured') {
+            return {
+              outcome: 'lost' as const,
+              processStatus: request.processStatus,
+              cloudAgentSessionId: request.cloudAgentSessionId,
+            };
+          }
+          request.processStatus = 'inprogress';
+          request.cloudAgentSessionId = claim.cloudAgentSessionId;
+          return { outcome: 'claimed' as const };
+        }
+      ),
     };
     const sendCalls: { path: string; body: unknown }[] = [];
     const sendStatus = vi.fn(() => 200);
@@ -209,10 +223,11 @@ describe('existing Cloud Agent chat delivery', () => {
         },
       },
     ]);
-    expect(h.stub.updateRequest).toHaveBeenCalledWith(
-      'req-1',
-      expect.objectContaining({ process_status: 'inprogress', cloud_agent_session_id: chatId })
-    );
+    expect(h.stub.claimExistingChatDelivery).toHaveBeenCalledWith('req-1', {
+      startedAt: expect.any(String),
+      cloudAgentSessionId: chatId,
+    });
+    expect(h.stub.updateRequest).toHaveBeenCalledTimes(1);
     expect(h.stub.updateRequest).toHaveBeenLastCalledWith(
       'req-1',
       expect.objectContaining({ process_status: 'success' })
@@ -228,6 +243,7 @@ describe('existing Cloud Agent chat delivery', () => {
     await h.deliver(2);
     expect(h.sendCalls).toHaveLength(2);
     expect(h.sendCalls[1]).toEqual(h.sendCalls[0]);
+    expect(h.stub.claimExistingChatDelivery).toHaveBeenCalledOnce();
     expect(checkWorkspaceChatTarget).toHaveBeenCalledTimes(2);
     expect(h.ack).toHaveBeenCalledOnce();
   });
@@ -1728,11 +1744,29 @@ describe('queue consumer secrets source', () => {
       cloudAgentSessionId:
         targetType === 'cloud_agent_chat' ? 'workspace_00000000-0000-4000-8000-000000000003' : null,
     });
-    const request = { ...makeRequest(), id: 'req-1', cloudAgentSessionId: null };
+    const request = {
+      ...makeRequest(),
+      id: 'req-1',
+      cloudAgentSessionId: null as string | null,
+    };
     const stub = {
       getRequest: vi.fn(async () => ({ ...request })),
       getConfig: vi.fn(async () => config),
       updateRequest: vi.fn(async () => ({ success: true })),
+      claimExistingChatDelivery: vi.fn(
+        async (_id: string, claim: { cloudAgentSessionId: string }) => {
+          if (request.processStatus !== 'captured') {
+            return {
+              outcome: 'lost' as const,
+              processStatus: request.processStatus,
+              cloudAgentSessionId: request.cloudAgentSessionId,
+            };
+          }
+          request.processStatus = 'inprogress';
+          request.cloudAgentSessionId = claim.cloudAgentSessionId;
+          return { outcome: 'claimed' as const };
+        }
+      ),
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
     };

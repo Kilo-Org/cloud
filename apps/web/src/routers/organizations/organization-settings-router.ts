@@ -29,6 +29,7 @@ import {
   KILO_ORGANIZATION_ID,
   MODE_SLUG_MAX_LENGTH,
   MODE_SLUG_PATTERN,
+  resolveOrganizationLocalSessionSyncPolicy,
 } from '@kilocode/app-shared/organizations';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
@@ -1589,10 +1590,9 @@ export const organizationsSettingsRouter = createTRPCRouter({
             if (organization.deleted_at) {
               throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
             }
-            const current =
-              organization.settings.localSessionSync === undefined
-                ? 'allow'
-                : organization.settings.localSessionSync;
+            const current = resolveOrganizationLocalSessionSyncPolicy(
+              organization.settings.localSessionSync
+            );
             if (current === localSessionSync) {
               return organization.settings;
             }

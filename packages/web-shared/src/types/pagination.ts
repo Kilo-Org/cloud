@@ -1,3 +1,5 @@
+import * as z from 'zod';
+
 export const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
 export type PageSize = (typeof PAGE_SIZE_OPTIONS)[number];
 
@@ -22,12 +24,14 @@ export function parsePageSize(value: string | null | undefined): PageSize {
   return isPageSize(parsed) ? parsed : DEFAULT_PAGE_SIZE;
 }
 
-export type PaginationMetadata = {
-  page: number;
-  limit: number;
-  total: number;
-  totalPages: number;
-};
+export const PaginationMetadataSchema = z.object({
+  page: z.number(),
+  limit: z.number(),
+  total: z.number(),
+  totalPages: z.number(),
+});
+
+export type PaginationMetadata = z.infer<typeof PaginationMetadataSchema>;
 
 export const getPaginationHelpers = (pagination: PaginationMetadata) => ({
   hasNext: pagination.page < pagination.totalPages,

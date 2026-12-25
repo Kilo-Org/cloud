@@ -26,8 +26,9 @@ export type { AdmissionPayload };
 
 /**
  * Error thrown when the admission challenge could not be obtained: the
- * endpoint answers a non-ok response, or the request or its body is aborted at
- * the `ADMISSION_CHALLENGE_TIMEOUT_MS` deadline. Any other failure of the
+ * endpoint answers a non-ok response, its body does not match the challenge
+ * schema, or the request or its body is aborted at the
+ * `ADMISSION_CHALLENGE_TIMEOUT_MS` deadline. Any other failure of the
  * challenge request keeps its own error, and `getAdmission` rethrows a provider
  * failure rather than converting it; `resolveAdmission` in
  * `resolve-admission.ts` normalizes those errors into this sentinel. Callers
@@ -82,11 +83,15 @@ async function requestChallenge(): Promise<{ challenge: string }> {
 
     // The body read is inside this try so an abort that lands after the
     // headers arrived still reads as the retryable sentinel below.
-    return AdmissionChallengeResponseSchema.parse(await response.json());
+    const parsed = AdmissionChallengeResponseSchema.safeParse(await response.json());
+    if (!parsed.success) {
+      throw new Error(ADMISSION_CHALLENGE_FAILED);
+    }
+    return parsed.data;
   } catch (error) {
-    // Any transport failure, including the deadline above, is retryable: the
-    // caller must offer another attempt rather than submit a proof-less token
-    // request. A schema rejection keeps its own error; the caller normalizes it.
+    // Any transport failure, including the deadline above, and a malformed
+    // challenge body are retryable: the caller must offer another attempt
+    // rather than submit a proof-less token request.
     throw controller.signal.aborted ? new Error(ADMISSION_CHALLENGE_FAILED) : error;
   } finally {
     clearTimeout(deadline);

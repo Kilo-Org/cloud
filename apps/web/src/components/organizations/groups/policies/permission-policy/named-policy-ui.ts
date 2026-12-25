@@ -1,14 +1,17 @@
 import {
   CLIENT_CONFIGURATION_FLAG_KEYS,
+  NamedPolicyKindSchema,
   type NamedPolicyV2Document,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
+
+export const NAMED_POLICY_KINDS = NamedPolicyKindSchema.options;
+
+export type NamedPolicyKind = (typeof NAMED_POLICY_KINDS)[number];
 
 export const namedPolicyKindLabels = {
   agent_permissions: 'Agent permissions',
   client_configuration: 'Client configuration',
-} as const;
-
-export type NamedPolicyKind = keyof typeof namedPolicyKindLabels;
+} as const satisfies Record<NamedPolicyKind, string>;
 export type NamedPolicyEditorValue = NamedPolicyV2Document & {
   schema_version: 2;
   name: string;

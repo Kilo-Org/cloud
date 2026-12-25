@@ -1,42 +1,34 @@
 'use client';
 
 import { useState } from 'react';
-import type { AlertingBaseline, BaselineState } from '@/app/admin/alerting/types';
+import type { AlertingBaseline, BaselineEntry } from '@/app/admin/alerting/types';
 
 export function useBaselineState() {
-  const [baselineByModel, setBaselineByModel] = useState<Record<string, AlertingBaseline | null>>(
-    {}
-  );
-  const [baselineStatus, setBaselineStatus] = useState<Record<string, BaselineState>>({});
+  const [baselines, setBaselines] = useState<Record<string, BaselineEntry<AlertingBaseline>>>({});
 
   const setLoading = (modelId: string) => {
-    setBaselineStatus(prev => ({
+    setBaselines(prev => ({
       ...prev,
       [modelId]: { status: 'loading' },
     }));
   };
 
   const setBaseline = (modelId: string, baseline: AlertingBaseline | null) => {
-    setBaselineByModel(prev => ({
+    setBaselines(prev => ({
       ...prev,
-      [modelId]: baseline,
-    }));
-    setBaselineStatus(prev => ({
-      ...prev,
-      [modelId]: { status: 'idle' },
+      [modelId]: { status: 'loaded', baseline },
     }));
   };
 
   const setError = (modelId: string, message: string) => {
-    setBaselineStatus(prev => ({
+    setBaselines(prev => ({
       ...prev,
       [modelId]: { status: 'error', message },
     }));
   };
 
   return {
-    baselineByModel,
-    baselineStatus,
+    baselines,
     setLoading,
     setBaseline,
     setError,

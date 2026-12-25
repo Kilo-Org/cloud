@@ -1,6 +1,10 @@
-import type {
-  InternalReadProxyPprofFrame,
-  InternalReadProxyPprofProfile,
+import {
+  PERF_PROFILE_MAX_FRAMES_PER_PROFILE,
+  PERF_PROFILE_MAX_LINE,
+  PERF_PROFILE_MAX_SERVICE_CHARS,
+  PERF_PROFILE_MAX_SYMBOL_CHARS,
+  type InternalReadProxyPprofFrame,
+  type InternalReadProxyPprofProfile,
 } from '@kilocode/sts-contracts';
 import { OVERSIZED_STRING_PLACEHOLDER, normalizeRepositoryFile, truncate } from './paths';
 
@@ -27,13 +31,9 @@ const MAX_FUNCTIONS = 50_000;
 const MAX_ACCUMULATED_FRAMES = 50_000;
 const MAX_PACKED_VARINTS = 4_096;
 const MAX_SAMPLE_VALUES = 64;
-const MAX_FRAMES = 500;
 const MIN_CAPTURED_AT_MS = Date.UTC(2000, 0, 1);
 const MAX_CAPTURED_AT_MS = Date.UTC(2200, 0, 1);
-const MAX_SYMBOL_CHARS = 240;
-const MAX_SERVICE_CHARS = 120;
 const MAX_RAW_STRING_CHARS = 4_096;
-const MAX_LINE = 10_000_000;
 
 class PprofDecodeError extends Error {}
 
@@ -265,7 +265,7 @@ function pickValueIndex(
 
 function normalizeFile(raw: string, redact: (value: string) => string): string | undefined {
   return normalizeRepositoryFile(raw, redact, {
-    maxChars: MAX_SYMBOL_CHARS,
+    maxChars: PERF_PROFILE_MAX_SYMBOL_CHARS,
     maxRawChars: MAX_RAW_STRING_CHARS,
     stripQueryAndHash: true,
   });
@@ -423,7 +423,7 @@ function decodeProfile(
       const symbol =
         raw.length > MAX_RAW_STRING_CHARS
           ? OVERSIZED_STRING_PLACEHOLDER
-          : truncate(redact(raw), MAX_SYMBOL_CHARS) || 'unknown';
+          : truncate(redact(raw), PERF_PROFILE_MAX_SYMBOL_CHARS) || 'unknown';
       projectedSymbols.set(index, symbol);
       return symbol;
     };
@@ -471,7 +471,7 @@ function decodeProfile(
             }
             const lineNumber = Number(line.line);
             const lineValue =
-              Number.isInteger(lineNumber) && lineNumber > 0 && lineNumber <= MAX_LINE
+              Number.isInteger(lineNumber) && lineNumber > 0 && lineNumber <= PERF_PROFILE_MAX_LINE
                 ? lineNumber
                 : undefined;
             const key = `${functionProjection.symbol}\0${functionProjection.file ?? ''}\0${String(lineValue ?? '')}`;
@@ -510,7 +510,7 @@ function decodeProfile(
           right.selfValue - left.selfValue ||
           left.symbol.localeCompare(right.symbol)
       )
-      .slice(0, MAX_FRAMES)
+      .slice(0, PERF_PROFILE_MAX_FRAMES_PER_PROFILE)
       .map(frame => {
         const projected: {
           cumulativeValue: number;
@@ -531,7 +531,7 @@ function decodeProfile(
     const serviceName =
       service.length > MAX_RAW_STRING_CHARS
         ? OVERSIZED_STRING_PLACEHOLDER
-        : truncate(redact(service), MAX_SERVICE_CHARS) || 'unknown';
+        : truncate(redact(service), PERF_PROFILE_MAX_SERVICE_CHARS) || 'unknown';
     let capturedAt: string | undefined;
     if (timeNanos > 0n) {
       const ms = Number(timeNanos / 1_000_000n);

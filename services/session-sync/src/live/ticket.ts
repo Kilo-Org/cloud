@@ -127,6 +127,31 @@ export class LiveTicketError extends Error {
   }
 }
 
+type LiveTicketOperation =
+  | 'ticket_claims'
+  | 'sign_ticket'
+  | 'mint_ticket'
+  | 'mint_ticket_verify_grant'
+  | 'verify_live_ticket_signing_key'
+  | 'redeem_live_ticket_feed_auth';
+
+/**
+ * Logs a dependency or configuration failure that is translated into a 503/retryable result.
+ * Only bounded fields are emitted: never tickets, tokens, secrets, principals, or raw messages.
+ */
+function logLiveTicketDependencyFailure(operation: LiveTicketOperation, error?: unknown): void {
+  console.error('Session sync live ticket dependency failure', {
+    event: 'session_sync_live_ticket_dependency_failure',
+    operation,
+    errorClass:
+      error === undefined
+        ? 'ConfigurationError'
+        : error instanceof Error
+          ? error.name
+          : typeof error,
+  });
+}
+
 /** What a ticket says about the socket it opens, before it is signed. */
 type TicketSubject = {
   audience: LiveAudience;
@@ -144,6 +169,7 @@ function ticketClaims(
   expiresAt: number
 ): LiveTicket {
   if (!env.ENVIRONMENT) {
+    logLiveTicketDependencyFailure('ticket_claims');
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
   const now = Math.floor(Date.now() / 1000);
@@ -182,7 +208,8 @@ async function signTicket(
     return await new SignJWT(claims)
       .setProtectedHeader({ alg: 'HS256', typ })
       .sign(await syncSigningKey(env, ctx));
-  } catch {
+  } catch (error) {
+    logLiveTicketDependencyFailure('sign_ticket', error);
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
 }
@@ -238,6 +265,7 @@ export async function mintTicket(
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) throw new LiveTicketError(401, 'unauthenticated', 'A sync grant is required');
   if (!env.ENVIRONMENT) {
+    logLiveTicketDependencyFailure('mint_ticket');
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
   // A UTS grant mints its own one-use ticket at the issuer; a direct access token must never
@@ -246,7 +274,8 @@ export async function mintTicket(
   if (userBearerFamily(token) === 'uts') {
     throw new LiveTicketError(401, 'invalid_grant', 'A legacy sync grant is required');
   }
-  const credential = await verifyGrant(token, env, ctx).catch(() => {
+  const credential = await verifyGrant(token, env, ctx).catch((error: unknown) => {
+    logLiveTicketDependencyFailure('mint_ticket_verify_grant', error);
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   });
   const bound = principalSchema.safeParse(principal);
@@ -354,7 +383,8 @@ export async function redeemLiveTicket(
               work => ctx.waitUntil(work),
               () => mint(signal)
             );
-    } catch {
+    } catch (error) {
+      logLiveTicketDependencyFailure('redeem_live_ticket_feed_auth', error);
       return { ok: false, retryable: true };
     }
   }
@@ -492,7 +522,8 @@ export async function verifyLiveTicket(
     let key: Uint8Array;
     try {
       key = await syncSigningKey(env, ctx);
-    } catch {
+    } catch (error) {
+      logLiveTicketDependencyFailure('verify_live_ticket_signing_key', error);
       return { ok: false, retryable: true };
     }
     const ticket = await verifySignedTicket(token, env, key, expected.aud);

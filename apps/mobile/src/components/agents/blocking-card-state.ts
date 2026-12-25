@@ -1,9 +1,9 @@
 // Pure FSM describing the accessibility presentation for a blocking
-// question/permission card. The card itself consumes the result and the
-// orchestrator (`session-detail-content.tsx`) consumes the announcement to
-// route screen-reader focus. Keeping the logic in a module of pure functions
-// lets the repo's `node` vitest env cover the selection + CTA rules without
-// rendering React Native.
+// question/permission card. The question and permission card components
+// consume the presentation and call `applyBlockingCardAppearance` directly to
+// announce the card and route screen-reader focus. Keeping the logic in a
+// module of pure functions lets the repo's `node` vitest env cover the
+// selection + CTA rules without rendering React Native.
 
 import { type RefObject } from 'react';
 import { type HostInstance } from 'react-native';
@@ -187,11 +187,13 @@ export function applyBlockingCardAppearance(
  * failed answer from a failed skip, so the recovery message and retry CTA
  * match the action the user attempted.
  *
- * Currently only tRPC `NOT_FOUND` is treated as terminal: the session or wrapper
- * is gone, so retrying the same answer/permission cannot succeed. All other
- * tRPC errors (including `INTERNAL_SERVER_ERROR`, `PRECONDITION_FAILED`, and
- * network failures) default to retryable because the backend does not yet
- * expose a distinct terminal signal for a stale question/permission ID.
+ * Terminal failures are tRPC `NOT_FOUND` (the session or wrapper is gone) and
+ * non-pending tool-permission errors recognized by
+ * `isPermissionNotPendingError`; retrying the same answer/permission cannot
+ * succeed in either case. All other errors (including
+ * `INTERNAL_SERVER_ERROR`, `PRECONDITION_FAILED`, and network failures) default
+ * to retryable because the backend does not yet expose a
+ * distinct terminal signal for a stale question/permission ID.
  */
 export function classifyBlockingSubmissionError(
   error: unknown,

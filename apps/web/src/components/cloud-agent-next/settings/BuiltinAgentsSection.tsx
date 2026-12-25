@@ -1,14 +1,13 @@
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Check, Lock, RotateCcw } from 'lucide-react';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
@@ -83,14 +82,7 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
 
   const modelOptions = useMemo<ModelOption[]>(() => {
     if (!modelCatalogEnabled) return [];
-    return (modelsData?.data ?? []).map(model => ({
-      id: model.id,
-      name: modelNameWithRetirement(model),
-      isFree: model.isFree,
-      mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-      hasUserByokAvailable: model.hasUserByokAvailable,
-      variants: findModelVariantKeys(model.opencode, model.id),
-    }));
+    return (modelsData?.data ?? []).map(catalogModelToOption);
   }, [modelsData, modelCatalogEnabled]);
 
   // Only a successful catalog response proves a saved model is gone. While the

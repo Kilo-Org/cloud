@@ -1,12 +1,16 @@
 import { CsvParseError, parseCsvRecords, type CsvRecord } from '@/lib/admin-csv';
 import { isValidEmail } from '@/lib/email-validation';
-import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
+import {
+  MAX_OSS_MONTHLY_CREDITS_DOLLARS,
+  isOssTier,
+  type OssTier,
+} from '@/lib/oss-sponsorship/constants';
 
 export type CsvRow = {
   githubUrl: string;
   email: string;
   creditsDollars: number;
-  tier: 1 | 2 | 3;
+  tier: OssTier;
 };
 
 export type SkippedRow = {
@@ -256,7 +260,8 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       continue;
     }
 
-    if (!TIER_PATTERN.test(tierStr)) {
+    const tier = Number(tierStr);
+    if (!TIER_PATTERN.test(tierStr) || !isOssTier(tier)) {
       skippedRows.push({
         lineNumber: record.lineNumber,
         rawLine,
@@ -264,8 +269,6 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       });
       continue;
     }
-
-    const tier = Number(tierStr) as 1 | 2 | 3;
     seenRepos.add(repoNameLower);
     rows.push({ githubUrl: normalizedGithubUrl, email, creditsDollars, tier });
   }

@@ -16,7 +16,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { OrganizationMode } from '@/lib/organizations/organization-modes';
-import type { EditGroupConfig } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  OrganizationModeConfigSchema,
+  OrganizationModeNameSchema,
+  OrganizationModeSlugSchema,
+  type EditGroupConfig,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Save, FileText } from 'lucide-react';
 import { useModeTemplates } from './useModeTemplates';
@@ -26,9 +31,6 @@ import {
   isOrganizationCustomRouterTarget,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
-  MODE_NAME_MAX_LENGTH,
-  MODE_SLUG_MAX_LENGTH,
-  MODE_SLUG_PATTERN,
   MODE_TOOL_GROUPS,
   type ModeToolGroup,
   modeSlugFromName,
@@ -46,24 +48,9 @@ const availableGroups = MODE_TOOL_GROUPS.map(value => ({ value, label: GROUP_LAB
 
 const noDefaultModelValue = '__no-mode-specific-default__';
 
-const modeFormSchema = z.object({
-  name: z
-    .string()
-    .min(1, 'Mode name is required')
-    .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`),
-  slug: z
-    .string()
-    .min(1, 'Mode slug is required')
-    .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(
-      MODE_SLUG_PATTERN,
-      'Mode slug must contain only lowercase letters, numbers, and hyphens'
-    ),
-  roleDefinition: z.string().min(1, 'Role definition is required'),
-  description: z.string().optional(),
-  whenToUse: z.string().optional(),
-  groups: z.any(), // Will be validated separately
-  customInstructions: z.string().optional(),
+const modeFormSchema = OrganizationModeConfigSchema.extend({
+  name: OrganizationModeNameSchema,
+  slug: OrganizationModeSlugSchema,
   defaultModel: z.string().min(1, 'Default model cannot be empty').optional(),
 });
 

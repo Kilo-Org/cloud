@@ -28,6 +28,20 @@ export type ToolErrorClass =
   | '__drift_probe__';
 `;
 
+const SYNTHETIC_TYPES = `
+export const JSON_RPC_ERROR_CODES = Object.freeze({
+  PARSE_ERROR: -32700,
+  INVALID_REQUEST: -32600,
+  METHOD_NOT_FOUND: -32601,
+  INVALID_PARAMS: -32602,
+  INTERNAL_ERROR: -32000,
+  UNAUTHORIZED: -32001,
+  LEGACY_RESOURCE_NOT_FOUND: -32002,
+  HEADER_MISMATCH: -32020,
+  UNSUPPORTED_PROTOCOL_VERSION: -32022,
+} as const);
+`;
+
 const SHARED_TRACE_CONTRACT = `
 export declare function parseTraceparent(
   value: string | null | undefined
@@ -46,6 +60,7 @@ it('fails typecheck when a ToolErrorClass member is added without updating the t
     mkdirSync(sourceDir, { recursive: true });
     writeFileSync(join(sourceDir, 'trace.ts'), readFileSync(TRACE_SOURCE, 'utf8'));
     writeFileSync(join(sourceDir, 'analytics.ts'), SYNTHETIC_ANALYTICS);
+    writeFileSync(join(sourceDir, 'types.ts'), SYNTHETIC_TYPES);
 
     const contractDir = join(workspace, 'packages/ai-gateway-secure-proxy-contracts/src');
     mkdirSync(contractDir, { recursive: true });

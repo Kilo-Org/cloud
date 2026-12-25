@@ -1,4 +1,8 @@
-import { workspaceStatusKind } from '@/lib/cloud-agent/workspace-activity';
+import {
+  workspaceStatusKind,
+  workspaceStatusPriority,
+  type WorkspaceStatusKind,
+} from '@/lib/cloud-agent/workspace-activity';
 import { stackedWorkspacePushReason } from './stacked-workspace-preparation';
 
 /** The PR details a stack node needs; mirrors the flat PR cache fields. */
@@ -33,7 +37,7 @@ export type WorkspaceStack = {
   entries: WorkspaceStackEntry[];
 };
 
-export type StackUrgency = 'attention' | 'running' | 'failed' | 'idle';
+export type StackUrgency = WorkspaceStatusKind;
 
 type ParentEdge = { parentId: string; inferred: boolean };
 
@@ -355,13 +359,6 @@ export function resolveStackedWorkspaceAvailability({
   };
 }
 
-const URGENCY_PRIORITY: Record<StackUrgency, number> = {
-  idle: 0,
-  failed: 1,
-  running: 2,
-  attention: 3,
-};
-
 export function getStackUrgency(status: string | null | undefined): StackUrgency {
   return workspaceStatusKind(status);
 }
@@ -370,12 +367,12 @@ export function getMostUrgentStackStatus(
   statuses: Iterable<string | null | undefined>
 ): string | null {
   let selected: string | null = null;
-  let selectedUrgency: StackUrgency = 'idle';
+  let selectedPriority = 0;
   for (const status of statuses) {
-    const urgency = getStackUrgency(status);
-    if (URGENCY_PRIORITY[urgency] > URGENCY_PRIORITY[selectedUrgency]) {
+    const priority = workspaceStatusPriority(status ?? null);
+    if (priority > selectedPriority) {
       selected = status ?? null;
-      selectedUrgency = urgency;
+      selectedPriority = priority;
     }
   }
   return selected;

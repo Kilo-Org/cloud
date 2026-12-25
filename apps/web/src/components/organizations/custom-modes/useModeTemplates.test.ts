@@ -32,6 +32,15 @@ const MODES_YAML = `items:
       name: Invalid
       groups:
         - read
+  - id: invalid-groups
+    name: Invalid groups
+    description: Unknown tool group
+    content: |
+      slug: invalid-groups
+      name: Invalid groups
+      roleDefinition: Review code changes
+      groups:
+        - not-a-tool-group
 `;
 
 function mockFetch(text: string) {

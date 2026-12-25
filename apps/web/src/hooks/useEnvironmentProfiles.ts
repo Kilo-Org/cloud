@@ -1,7 +1,11 @@
 'use client';
 
 import { useMemo } from 'react';
-import { appliesRepoBindings, resolveProfileLayers } from '@kilocode/cloud-agent-profile';
+import {
+  canApplyRepoBinding,
+  resolveProfileLayers,
+  resolveRepoBindingProfileId,
+} from '@kilocode/cloud-agent-profile';
 import {
   useCombinedProfileMetadata,
   useProfile,
@@ -29,20 +33,25 @@ export function useEnvironmentProfiles({
     organizationId: organizationId ?? '',
     enabled: enabled && !!organizationId,
   });
-  const binds = appliesRepoBindings(environment);
   const canApplyBindings =
-    enabled && binds && !!repository?.fullName && repository.platform !== 'bitbucket';
+    enabled &&
+    canApplyRepoBinding({
+      environment,
+      repoFullName: repository?.fullName,
+      platform: repository?.platform,
+    });
   const bindings = useRepoBindings({ organizationId, enabled: canApplyBindings });
   const summaries = organizationId ? combined.data?.allProfiles : personal.data;
-  const binding = canApplyBindings
-    ? bindings.data?.find(
-        candidate =>
-          candidate.platform === repository.platform &&
-          candidate.repoFullName.toLowerCase() === repository.fullName.toLowerCase()
-      )
-    : undefined;
+  const repoBindingProfileId = canApplyBindings
+    ? resolveRepoBindingProfileId({
+        bindings: bindings.data,
+        environment,
+        repoFullName: repository?.fullName,
+        platform: repository?.platform,
+      })
+    : null;
   const layers = resolveProfileLayers({
-    repoBindingProfileId: binding?.profileId ?? null,
+    repoBindingProfileId,
     effectiveDefaultProfileId: organizationId
       ? (combined.data?.effectiveDefaultId ?? null)
       : (personal.data?.find(profile => profile.isDefault)?.id ?? null),

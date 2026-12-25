@@ -32,7 +32,6 @@ import {
   SessionStatusIndicator,
 } from '@/components/shared/SessionStatusIndicator';
 import { usePathname, useRouter } from 'next/navigation';
-import { isLatestRunFailureStatus } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from './types';
 import {
   getRunningSessionSortTime,
@@ -67,8 +66,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import type { WorkspaceFolder } from '@/lib/cloud-agent/workspace-folders';
 import {
-  isWorkspaceAttentionStatus,
-  isWorkspaceRunningStatus,
+  isWorkspaceActiveStatus,
+  workspaceStatusKind,
   UNGROUPED_WORKSPACE_LIMIT,
   WORKSPACE_FOLDER_LIMIT,
 } from '@/lib/cloud-agent/workspace-activity';
@@ -170,8 +169,8 @@ function sidebarWorkspaceRow(
     prState: prSession?.associatedPr?.state ?? null,
     status: activity.status,
     statusUpdatedAt: activity.statusUpdatedAt,
-    hasPendingQuestion: isWorkspaceAttentionStatus(activity.status),
-    lastTurnFailed: isLatestRunFailureStatus(activity.status),
+    hasPendingQuestion: workspaceStatusKind(activity.status) === 'attention',
+    lastTurnFailed: workspaceStatusKind(activity.status) === 'failed',
     destination: group.summary?.destination ?? { kind: 'ungrouped' },
   };
 }
@@ -1193,9 +1192,19 @@ export function ChatSidebar({
   // selections here or the sidebar shows rows the filters exclude.
   const liveOnlySessions = useMemo(() => {
     // The merge order is per-connection and changes on every heartbeat, so the
-    // rendered order is decided here: attention first, then working, id last.
-    const remotePriority = (status: string) =>
-      isWorkspaceAttentionStatus(status) ? 2 : isWorkspaceRunningStatus(status) ? 1 : 0;
+    // rendered order is decided here: attention first, then working, then the
+    // rest (failed and idle stay tied), then session id.
+    const livePriority = (status: string) => {
+      switch (workspaceStatusKind(status)) {
+        case 'attention':
+          return 2;
+        case 'running':
+          return 1;
+        case 'failed':
+        case 'idle':
+          return 0;
+      }
+    };
     return filterLiveSidebarSessions(
       activeSessions.filter(
         activeS =>
@@ -1216,9 +1225,7 @@ export function ChatSidebar({
         // `null` means personal. Match it, or the personal view keeps org rows.
         organizationId: organizationId ?? null,
       }
-    ).sort(
-      (a, b) => remotePriority(b.status) - remotePriority(a.status) || a.id.localeCompare(b.id)
-    );
+    ).sort((a, b) => livePriority(b.status) - livePriority(a.status) || a.id.localeCompare(b.id));
   }, [
     activeSessions,
     sessions,
@@ -1237,8 +1244,8 @@ export function ChatSidebar({
     const pins = new Map<string, number>();
     for (const session of sessions) {
       const liveStatus = activeSessionStatuses.get(session.sessionId) ?? null;
-      const isRunning = [liveStatus, getSidebarSessionStatus(session)].some(
-        status => isWorkspaceAttentionStatus(status) || isWorkspaceRunningStatus(status)
+      const isRunning = [liveStatus, getSidebarSessionStatus(session)].some(status =>
+        isWorkspaceActiveStatus(status)
       );
       if (isRunning) pins.set(session.sessionId, getRunningSessionSortTime(session, true));
     }
@@ -1249,7 +1256,7 @@ export function ChatSidebar({
           activeSessionStatuses,
           foregroundSession
         ).status;
-        if (isWorkspaceRunningStatus(status))
+        if (workspaceStatusKind(status) === 'running')
           pins.set(member.worktreeId, getRunningSessionSortTime(member.latestSession, true));
       }
     }

@@ -436,6 +436,7 @@ describe('cloud agent open stock against PostgreSQL', () => {
         collector: AGENT_OPEN_METRIC,
         observedAt: OBSERVED_AT,
         status: 'failed',
+        errorName: 'Error',
       },
     ]);
     expect(errorMock).toHaveBeenCalledTimes(1);

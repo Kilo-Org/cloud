@@ -1,7 +1,11 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
-import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  admitsSsoPolicy,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
@@ -147,8 +151,8 @@ export async function GET(): Promise<
       auth.signedOrganizationId?.toLowerCase() === canonicalOrganizationId;
     // This route authenticates control credentials without a UTS policy, and a
     // browser session carries no organization context here. A signed organization
-    // binds the credential; any other organization context must satisfy the live
-    // policy with no SSO proof.
+    // binds the credential; an unbound control token must satisfy the live policy
+    // with its verified WorkOS SSO provenance (or no proof if it carries none).
     if (!isSignedOrganization) {
       let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
       try {
@@ -156,7 +160,14 @@ export async function GET(): Promise<
       } catch {
         return balanceRefusal('Organization SSO policy is unavailable', 503);
       }
-      if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+      const ssoProof =
+        auth.controlTokenSsoOrganizationId !== undefined
+          ? interactiveSsoProof({
+              amr: ['sso'],
+              workosOrganizationId: auth.controlTokenSsoOrganizationId,
+            })
+          : NO_SSO_PROOF;
+      if (!admitsSsoPolicy(policy, ssoProof)) {
         return balanceRefusal('This organization requires SSO sign-in', 403);
       }
     }

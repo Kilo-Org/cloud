@@ -57,7 +57,7 @@ vi.mock('sonner-native', () => ({ toast: sonner }));
 vi.mock('@/lib/agent-briefing', () => ({
   BRIEFING_PATH: '/(app)/agent-briefing',
   useBriefingAccess: () => ({ enabled: true, canRead: () => true }),
-  useBriefingDismissals: () => ({ dismiss: vi.fn() }),
+  useBriefingDismissals: () => ({ dismiss: vi.fn(), isSuccess: true }),
   useBriefingInvalidation: vi.fn(),
 }));
 vi.mock('@/lib/trpc', () => ({

@@ -262,6 +262,7 @@ export function BriefingDetailScreen() {
           <Section>
             <Button
               variant="outline"
+              disabled={!dismissals.isSuccess}
               onPress={() => {
                 dismissals.dismiss(report);
                 router.back();

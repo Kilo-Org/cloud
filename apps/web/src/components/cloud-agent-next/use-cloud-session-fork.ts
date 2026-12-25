@@ -109,7 +109,7 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
                   isGitHubForkUrl(gitUrl)
                     ? undefined
                     : trpcClient.gitlab.getInstallation
-                        .query({ organizationId })
+                        .query({ organizationId, includeRepositoriesPreview: false })
                         .then(result =>
                           result.installed ? result.installation?.instanceUrl : undefined
                         ),

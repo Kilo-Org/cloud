@@ -21,8 +21,10 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { maxSupportDurationMinutes, parseSupportDurationMinutes } from './duration';
 import {
+  missingSupportReasonRequirements,
   missingSupportRequestRequirements,
   SUPPORT_REASON_MIN_LENGTH,
+  validateSupportReason,
 } from './request-requirements';
 import {
   SupportOrganizationPicker,
@@ -327,69 +329,91 @@ export function SupportAccessContent() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {mine.data.map(grant => (
-                  <TableRow key={grant.id}>
-                    <OrganizationCell id={grant.organizationId} name={grant.organizationName} />
-                    <TableCell>{grant.actionClass}</TableCell>
-                    <TableCell>{grant.status}</TableCell>
-                    <TableCell>{formatDate(grant.expiresAt)}</TableCell>
-                    <TableCell className="max-w-80 truncate">{grant.reason}</TableCell>
-                    <TableCell>
-                      <div className="flex gap-2">
-                        {grant.status === 'pending' && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={cancel.isPending}
-                            onClick={() => cancel.mutate({ grantId: grant.id })}
-                          >
-                            Cancel
-                          </Button>
-                        )}
-                        {grant.status === 'active' && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <a
-                              href={`/organizations/${grant.organizationId}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-primary text-sm font-medium hover:underline"
-                            >
-                              Open
-                            </a>
-                            <Input
-                              aria-label="Revocation reason"
-                              className="h-8 w-56"
-                              value={revokeReasons[grant.id] ?? ''}
-                              onChange={event =>
-                                setRevokeReasons(values => ({
-                                  ...values,
-                                  [grant.id]: event.target.value,
-                                }))
-                              }
-                              placeholder="Revocation reason"
-                            />
+                {mine.data.map(grant => {
+                  const revokeReason = revokeReasons[grant.id] ?? '';
+                  const revokeReasonResult = validateSupportReason(revokeReason);
+                  const revokeReasonError =
+                    revokeReason.length > 0 && !revokeReasonResult.valid
+                      ? missingSupportReasonRequirements(revokeReason)[0]
+                      : undefined;
+                  const revokeReasonErrorId = `support-revoke-reason-${grant.id}-error`;
+                  return (
+                    <TableRow key={grant.id}>
+                      <OrganizationCell id={grant.organizationId} name={grant.organizationName} />
+                      <TableCell>{grant.actionClass}</TableCell>
+                      <TableCell>{grant.status}</TableCell>
+                      <TableCell>{formatDate(grant.expiresAt)}</TableCell>
+                      <TableCell className="max-w-80 truncate">{grant.reason}</TableCell>
+                      <TableCell>
+                        <div className="flex gap-2">
+                          {grant.status === 'pending' && (
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={
-                                revoke.isPending ||
-                                (revokeReasons[grant.id] ?? '').trim().length < 10
-                              }
-                              onClick={() =>
-                                revoke.mutate({
-                                  grantId: grant.id,
-                                  reason: (revokeReasons[grant.id] ?? '').trim(),
-                                })
-                              }
+                              disabled={cancel.isPending}
+                              onClick={() => cancel.mutate({ grantId: grant.id })}
                             >
-                              Revoke
+                              Cancel
                             </Button>
-                          </div>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                          )}
+                          {grant.status === 'active' && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <a
+                                href={`/organizations/${grant.organizationId}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-primary text-sm font-medium hover:underline"
+                              >
+                                Open
+                              </a>
+                              <div className="flex flex-col gap-1">
+                                <Input
+                                  aria-label="Revocation reason"
+                                  aria-invalid={revokeReasonError ? true : undefined}
+                                  aria-describedby={
+                                    revokeReasonError ? revokeReasonErrorId : undefined
+                                  }
+                                  className="h-8 w-56"
+                                  value={revokeReason}
+                                  onChange={event =>
+                                    setRevokeReasons(values => ({
+                                      ...values,
+                                      [grant.id]: event.target.value,
+                                    }))
+                                  }
+                                  placeholder="Revocation reason"
+                                />
+                                {revokeReasonError && (
+                                  <p
+                                    id={revokeReasonErrorId}
+                                    className="text-destructive max-w-56 text-xs"
+                                  >
+                                    {revokeReasonError}
+                                  </p>
+                                )}
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={revoke.isPending || !revokeReasonResult.valid}
+                                onClick={() =>
+                                  revoke.mutate({
+                                    grantId: grant.id,
+                                    reason: revokeReasonResult.valid
+                                      ? revokeReasonResult.trimmed
+                                      : revokeReason.trim(),
+                                  })
+                                }
+                              >
+                                Revoke
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}

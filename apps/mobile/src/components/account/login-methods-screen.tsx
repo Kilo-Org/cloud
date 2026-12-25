@@ -41,11 +41,14 @@ function ProviderRow({
  * The sign-in methods of the account, and the way to add another.
  *
  * Linked methods are read-only here: the server only lets a browser session
- * with an emailed verification code unlink a method, so the screen points at
- * the connected-accounts page for changes. Adding a method is the web's round
- * trip (the OAuth callback needs the browser session that starts it), so the
- * row opens the connected-accounts page in the in-app browser; the list
- * refreshes when the reader comes back.
+ * with an emailed verification code unlink a method. The connected-accounts
+ * handoff page renders `LoginMethodsWrapper` in shell mode (`readOnly={shell}`
+ * on the login-methods and connected-accounts cards), so it is read-only as
+ * well and directs users to the web app to link or unlink sign-in methods,
+ * because the shell session is not a browser session. Adding a method is the
+ * web's round trip (the OAuth callback needs the browser session that starts
+ * it), so the row opens the connected-accounts page in the in-app browser; the
+ * list refreshes when the reader comes back.
  */
 export function LoginMethodsScreen() {
   const { t } = useTranslation();

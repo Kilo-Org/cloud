@@ -32,9 +32,11 @@ jest.mock('@/lib/trpc/utils', () => ({
 const requireFromTest = createRequire(__filename);
 const {
   buildBranchConflictInstruction,
+  createPendingStore,
   dispatchWorktreeInstruction,
   orderRestackTargets,
   restackStackTargets,
+  runExclusive,
   useWorktreeBranchOperations,
 } = requireFromTest('./useWorktreeBranchOperations') as typeof WorktreeBranchOperationsModule;
 
@@ -306,19 +308,20 @@ describe('dispatchWorktreeInstruction', () => {
 
 describe('useWorktreeBranchOperations invalidation', () => {
   it('invalidates canonical worktree snapshots without touching file or other worktree keys', async () => {
+    mockRestack.mockImplementation(async () => ({ status: 'unchanged' as const }));
     const worktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
     const sessionId = 'workspace_00000000-0000-4000-8000-000000000001';
     mockInvalidateQueries.mockClear();
     mockRestack.mockClear();
     const dom = installDom();
-    const root = createRoot(dom.container);
+    const reactRoot = createRoot(dom.container);
     let latest: ReturnType<typeof useWorktreeBranchOperations> | undefined;
     function Probe() {
       latest = useWorktreeBranchOperations({});
       return null;
     }
     try {
-      act(() => root.render(createElement(Probe)));
+      act(() => reactRoot.render(createElement(Probe)));
       await act(async () => {
         await latest?.restack({ worktreeId, cloudAgentSessionId: sessionId });
       });
@@ -335,7 +338,113 @@ describe('useWorktreeBranchOperations invalidation', () => {
         predicate({ queryKey: ['worktree-changes', 'user-a', null, ['session', sessionId]] })
       ).toBe(false);
     } finally {
-      act(() => root.unmount());
+      act(() => reactRoot.unmount());
+      dom.cleanup();
+    }
+  });
+});
+
+describe('runExclusive', () => {
+  it('tracks pending through one store, refuses overlaps, and resets after failure', async () => {
+    const store = createPendingStore();
+    const transitions: boolean[] = [];
+    const unsubscribe = store.subscribe(() => transitions.push(store.getSnapshot()));
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+
+    const first = runExclusive(
+      store,
+      () => 'busy',
+      async () => {
+        expect(store.getSnapshot()).toBe(true);
+        await gate;
+        return 'done';
+      }
+    );
+
+    expect(store.getSnapshot()).toBe(true);
+    expect(
+      await runExclusive(
+        store,
+        () => 'busy',
+        async () => 'second'
+      )
+    ).toBe('busy');
+    expect(transitions).toEqual([true]);
+
+    await act(async () => {
+      release?.();
+      await expect(first).resolves.toBe('done');
+    });
+    expect(store.getSnapshot()).toBe(false);
+    expect(transitions).toEqual([true, false]);
+
+    await expect(
+      runExclusive(
+        store,
+        () => 'busy',
+        async () => {
+          throw new Error('operation failed');
+        }
+      )
+    ).rejects.toThrow('operation failed');
+    expect(store.getSnapshot()).toBe(false);
+    unsubscribe();
+  });
+});
+
+describe('useWorktreeBranchOperations concurrency', () => {
+  it('refuses overlapping operations while pending and tracks the same pending state in the UI', async () => {
+    const worktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
+    const sessionId = 'workspace_00000000-0000-4000-8000-000000000001';
+    let resolveRestack: ((value: { status: 'unchanged' }) => void) | undefined;
+    mockRestack.mockClear();
+    mockRestack.mockImplementationOnce(
+      () =>
+        new Promise<{ status: 'unchanged' }>(resolve => {
+          resolveRestack = resolve;
+        })
+    );
+    const dom = installDom();
+    const reactRoot = createRoot(dom.container);
+    let latest: ReturnType<typeof useWorktreeBranchOperations> | undefined;
+    function Probe() {
+      latest = useWorktreeBranchOperations({});
+      return null;
+    }
+    try {
+      act(() => reactRoot.render(createElement(Probe)));
+      expect(latest?.isPending).toBe(false);
+
+      let first: Promise<WorkerResult> | undefined;
+      await act(async () => {
+        first = latest?.restack({ worktreeId, cloudAgentSessionId: sessionId });
+      });
+      expect(latest?.isPending).toBe(true);
+
+      const overlapping = await latest!.restack({
+        worktreeId,
+        cloudAgentSessionId: sessionId,
+      });
+      expect(overlapping.status).toBe('refused');
+      if (overlapping.status === 'refused') {
+        expect(overlapping.reason).toBe('turn_running');
+      }
+
+      const overlappingStack = await latest!.restackStack([root, middle, top]);
+      expect(overlappingStack.results).toEqual([]);
+      expect(overlappingStack.stopped?.target.worktreeId).toBe('middle');
+      expect(overlappingStack.stopped?.result.status).toBe('refused');
+
+      await act(async () => {
+        resolveRestack?.({ status: 'unchanged' });
+        await first;
+      });
+      expect(latest?.isPending).toBe(false);
+    } finally {
+      act(() => reactRoot.unmount());
       dom.cleanup();
     }
   });

@@ -238,6 +238,19 @@ function readEnrichment(current: CachedActiveSession | undefined): PreservedFiel
 
 type WithoutConnectionId<T> = Omit<T, 'connectionId'>;
 
+function capabilitiesAreEqual(
+  a: CachedActiveSession['capabilities'],
+  b: CachedActiveSession['capabilities']
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return a.attachments === b.attachments;
+}
+
 function withEnrichmentAndConnectionId(
   row: WithoutConnectionId<IncomingWsSession>,
   current: CachedActiveSession | undefined,
@@ -245,6 +258,24 @@ function withEnrichmentAndConnectionId(
 ): CachedActiveSession {
   const enrichment = readEnrichment(current);
   const status = effectiveStatus(row.status, current?.status);
+  const title = current && isEnriched(current) ? current.title : row.title;
+  const capabilities = row.capabilities ?? current?.capabilities;
+  const statusUpdatedAt = status === current?.status ? current.statusUpdatedAt : undefined;
+  const scheduledAt = row.scheduledAt;
+  if (
+    current !== undefined &&
+    current.id === row.id &&
+    current.status === status &&
+    current.title === title &&
+    current.gitUrl === row.gitUrl &&
+    current.gitBranch === row.gitBranch &&
+    current.connectionId === connectionId &&
+    capabilitiesAreEqual(current.capabilities, capabilities) &&
+    current.statusUpdatedAt === statusUpdatedAt &&
+    current.scheduledAt === scheduledAt
+  ) {
+    return current;
+  }
   return {
     id: row.id,
     status,
@@ -258,13 +289,13 @@ function withEnrichmentAndConnectionId(
     gitUrl: row.gitUrl,
     gitBranch: row.gitBranch,
     connectionId,
-    capabilities: row.capabilities ?? current?.capabilities,
+    capabilities,
     ...enrichment,
     // Socket statuses are undated; a changed status cannot inherit the cached time.
-    statusUpdatedAt: status === current?.status ? current.statusUpdatedAt : undefined,
+    statusUpdatedAt,
     // Wire wins, including omission: a CLI that reports `scheduled` with no
     // wake time must show scheduled with no time, not a cached timestamp.
-    ...(row.scheduledAt === undefined ? {} : { scheduledAt: row.scheduledAt }),
+    ...(scheduledAt === undefined ? {} : { scheduledAt }),
   };
 }
 
@@ -337,6 +368,9 @@ export function mergeHeartbeatForActiveSessions(
     if (row.connectionId !== payload.connectionId && !payloadIds.has(row.id)) {
       result.push(row);
     }
+  }
+  if (result.length === current.length && result.every((row, index) => row === current[index])) {
+    return current as CachedActiveSession[];
   }
   return result;
 }

@@ -54,7 +54,11 @@ import {
   KILO_PASS_ORG_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
 } from '@kilocode/app-shared/commerce';
-import { AdminCreditTransactionSchema, OrganizationsApiGetResponseSchema } from '@/types/admin';
+import {
+  AdminCreditTransactionSchema,
+  OrganizationsApiGetResponseSchema,
+  organizationSortableFields,
+} from '@/types/admin';
 import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscription-statuses';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
@@ -70,7 +74,10 @@ import {
   markOrganizationAsDeleted,
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  OrganizationPlanSchema,
+  OrganizationRoleSchema,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
@@ -162,18 +169,7 @@ import {
 export const OrganizationListInputSchema = z.object({
   page: z.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
   limit: z.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
-  sortBy: z
-    .enum([
-      'name',
-      'microdollars_used',
-      'balance',
-      'member_count',
-      'plan',
-      'kilo_pass_tier',
-      'latest_stripe_status',
-      'subscription_amount_usd',
-    ])
-    .default('name'),
+  sortBy: z.enum(organizationSortableFields).default('name'),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
   search: z.string().optional().default(''),
   // mode controls which broad set of orgs to show (page-level, not user-facing)
@@ -185,7 +181,7 @@ export const OrganizationListInputSchema = z.object({
   // Filter by latest subscription_status value. Values match the canonical
   // Stripe status registry; '' clears the filter.
   stripe_status: z.union([z.enum(STRIPE_SUBSCRIPTION_STATUS_VALUES), z.literal('')]).optional(),
-  plan: z.enum(['enterprise', 'teams', '']).optional(),
+  plan: z.union([OrganizationPlanSchema, z.literal('')]).optional(),
   // Trial-tab filters: hide orgs with no recorded usage / a single member.
   has_usage: z.boolean().default(false),
   has_multiple_users: z.boolean().default(false),
@@ -2040,10 +2036,8 @@ export const organizationAdminRouter = createTRPCRouter({
         conditions.push(or(...searchConditions));
       }
 
-      if (plan === 'enterprise') {
-        conditions.push(eq(organizations.plan, 'enterprise'));
-      } else if (plan === 'teams') {
-        conditions.push(eq(organizations.plan, 'teams'));
+      if (plan) {
+        conditions.push(eq(organizations.plan, plan));
       }
 
       // Deleted filter: unless include_deleted is true, hide soft-deleted orgs

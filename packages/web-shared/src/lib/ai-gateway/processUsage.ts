@@ -660,7 +660,7 @@ export async function saveUsageRelatedDataLocally(
     async () => {
       // The insert statement itself decides `isFirstUsage`, so the events below are
       // only emitted once the insert has committed, and only by the delivery that
-      // inserted the row: a redelivery fails on the primary key and reports false.
+      // inserted the row: a redelivery no-ops on the primary key and reports false.
       const inserted = await insertUsageRecord(
         coreUsageFields,
         metadataFields,
@@ -823,6 +823,7 @@ ${metaDataKindName}_value AS (
   SELECT value
   FROM (VALUES (${value})) v(value)
   WHERE value IS NOT NULL
+    AND EXISTS (SELECT 1 FROM microdollar_usage_ins)
 ),
 ${metaDataKindName}_existing AS (
   SELECT ${metaDataKindName}_id
@@ -895,9 +896,9 @@ type UsageStatementResult = UsageRecordInsertResult & {
   autoTopUpUser?: UserForBalance | null;
 };
 
-type UsageTransactionResult = {
-  inserted: UsageStatementResult;
-};
+type UsageStatementInsertOutcome =
+  | { kind: 'inserted'; inserted: UsageStatementResult }
+  | { kind: 'duplicate' };
 
 export const USAGE_TRANSACTION_IDLE_TIMEOUT_MS = 60_000;
 
@@ -929,29 +930,31 @@ async function insertUsageTransaction(
   metadataFields: UsageMetaData,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null,
   priorMicrodollarUsage: number | null
-): Promise<UsageTransactionResult> {
+): Promise<UsageStatementInsertOutcome> {
   const requiresTransaction =
     bouncerUsageEvent !== null ||
     (coreUsageFields.organization_id != null && coreUsageFields.cost !== 0);
   if (!requiresTransaction) {
-    const inserted = await insertUsageAndMetadataWithBalanceUpdate(
+    return insertUsageAndMetadataWithBalanceUpdate(
       db,
       coreUsageFields,
       metadataFields,
       priorMicrodollarUsage
     );
-    return { inserted };
   }
   return db.transaction(async tx => {
-    const inserted = await insertUsageAndMetadataWithBalanceUpdate(
+    const outcome = await insertUsageAndMetadataWithBalanceUpdate(
       tx,
       coreUsageFields,
       metadataFields,
       priorMicrodollarUsage,
       true
     );
+    if (outcome.kind === 'duplicate') return outcome;
+    const { inserted } = outcome;
     // A spend-watched request's usage event commits with its billing row, so a Bouncer outage
-    // cannot lose the spend it reports. A PK collision rolls this back together with the usage.
+    // cannot lose the spend it reports. A duplicate usage id inserts nothing, so this skips the
+    // Bouncer enqueue and organization charge.
     if (bouncerUsageEvent) {
       await enqueueBouncerUsageEvent(tx, {
         requestId: bouncerUsageEvent.request_id,
@@ -976,7 +979,7 @@ async function insertUsageTransaction(
         inserted.organizationUsage = await mutateOrganizationUsage(tx, coreUsageFields);
       }
     }
-    return { inserted };
+    return outcome;
   });
 }
 
@@ -1136,15 +1139,16 @@ function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementR
  * no longer retries an attempt timeout — doing so was the dominant source of
  * collisions — but on timeout it falls back to writing locally with the same
  * `core.id` while the remote delivery may still be committing. The losing
- * transaction then collides on the `microdollar_usage` primary key and rolls back
- * in full, so the usage is billed exactly once. Reporting that as a failure would
- * make callers treat billed usage as unrecorded and skip dependent writes.
+ * statement inserts nothing (`ON CONFLICT (id) DO NOTHING`) and skips all
+ * downstream writes in the transaction, so the usage is billed exactly once. Reporting that as
+ * a failure would make callers treat billed usage as unrecorded and skip
+ * dependent writes.
  *
  * The row's presence under this user is the proof, not the PostgreSQL error code:
  * `id` is generated once per usage record, and the row can only be visible if a
- * delivery of this exact record committed its whole
- * transaction. A deadlock victim that is retried into the collision therefore
- * recovers the same way a plain primary-key violation does.
+ * delivery of this exact record committed its whole transaction. A metadata or
+ * v2 key violation still throws `23505` and recovers here, just as a primary-key
+ * collision that now resolves as a duplicate does.
  *
  * `newMicrodollarsUsed` is not reconstructable here and is only consumed by
  * best-effort PostHog attribution and the Kilo Pass threshold, both of which run
@@ -1175,6 +1179,57 @@ async function findAlreadyRecordedUsage(
     wasRedelivery: true,
     isFirstUsage: false,
   };
+}
+
+async function findRedeliveredUsage(
+  coreUsageFields: CoreUsage,
+  { bestEffort }: { bestEffort: boolean }
+): Promise<UsageRecordWriteOutcome | null> {
+  // In the catch path the lookup is best-effort so it never masks the original
+  // insert failure. In the explicit duplicate path there is no prior error, so
+  // transient lookup failures propagate to the outer handler and honor
+  // `throwOnDependencyUnavailable`.
+  const alreadyRecorded = bestEffort
+    ? await findAlreadyRecordedUsage(coreUsageFields).catch(() => null)
+    : await findAlreadyRecordedUsage(coreUsageFields);
+  if (alreadyRecorded) {
+    // Not an exception: this is the designed outcome of a redelivered write.
+    warnExceptInTest('insertUsageRecord received a redelivery of an already-recorded usage id', {
+      source: 'insertUsageRecord',
+      usageId: coreUsageFields.id,
+    });
+  }
+  return alreadyRecorded;
+}
+
+function reportInsertUsageFailure(coreUsageFields: CoreUsage, error: unknown): void {
+  // Report the redacted description rather than `error`, whose message carries
+  // the interpolated statement and its parameters. Only the original stack's
+  // frames are carried over: `error.stack` begins with `name: message`, so
+  // copying it verbatim would put the message straight back into the event.
+  const described = describeDatabaseError(error);
+  console.error('insertUsageRecord failed', { usageId: coreUsageFields.id, error: described });
+  const summary = `insertUsageRecord failed (code=${described.code ?? 'unknown'} constraint=${described.constraint ?? 'none'})`;
+  const redacted = new Error(summary);
+  redacted.stack = stackFramesUnderHeader(error, `Error: ${summary}`);
+  captureException(redacted, {
+    tags: {
+      source: 'insertUsageRecord',
+      spendCategory: 'variable',
+      spendSource: 'ai_gateway',
+      ownerType: coreUsageFields.organization_id ? 'organization' : 'user',
+      databaseErrorCode: described.code ?? 'unknown',
+    },
+    extra: { sourceRecordId: coreUsageFields.id, databaseError: described },
+  });
+}
+
+function duplicateUsageRecordConflict(): Error {
+  return Object.assign(new Error('microdollar_usage primary key already exists'), {
+    code: '23505',
+    table: 'microdollar_usage',
+    constraint: 'PK_a71b90d910e7882358c3defe8e2',
+  });
 }
 
 /**
@@ -1233,6 +1288,13 @@ export async function insertUsageRecord(
       }
     );
 
+    if (result.kind === 'duplicate') {
+      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields, { bestEffort: false });
+      if (alreadyRecorded) return alreadyRecorded;
+      reportInsertUsageFailure(coreUsageFields, duplicateUsageRecordConflict());
+      return null;
+    }
+    const { inserted } = result;
     try {
       options.onCommit?.();
     } catch (error) {
@@ -1244,54 +1306,24 @@ export async function insertUsageRecord(
         coreUsageFields.id
       );
     }
-    await runPostCommitUsageWork(coreUsageFields, result.inserted, bouncerUsageEvent, {
+    await runPostCommitUsageWork(coreUsageFields, inserted, bouncerUsageEvent, {
       onAutoTopUpCandidate: options.onAutoTopUpCandidate,
     });
-    scheduleKiloPassBonusIfNeeded(coreUsageFields, result.inserted);
+    scheduleKiloPassBonusIfNeeded(coreUsageFields, inserted);
     return {
-      usageId: result.inserted.usageId,
-      createdAt: result.inserted.createdAt,
-      newMicrodollarsUsed: result.inserted.newMicrodollarsUsed,
+      usageId: inserted.usageId,
+      createdAt: inserted.createdAt,
+      newMicrodollarsUsed: inserted.newMicrodollarsUsed,
       wasRedelivery: false,
-      isFirstUsage: result.inserted.isFirstUsage,
+      isFirstUsage: inserted.isFirstUsage,
     };
   } catch (error) {
     const dependencyUnavailable = isDependencyUnavailableError(error);
     if (!dependencyUnavailable) {
-      // The lookup itself is best-effort: it must never mask the original failure,
-      // and it throws for a malformed `id`, which is a genuine failed write.
-      const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
-      if (alreadyRecorded) {
-        // Not an exception: this is the designed outcome of a redelivered write.
-        warnExceptInTest(
-          'insertUsageRecord received a redelivery of an already-recorded usage id',
-          {
-            source: 'insertUsageRecord',
-            usageId: coreUsageFields.id,
-          }
-        );
-        return alreadyRecorded;
-      }
+      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields, { bestEffort: true });
+      if (alreadyRecorded) return alreadyRecorded;
     }
-    // Report the redacted description rather than `error`, whose message carries
-    // the interpolated statement and its parameters. Only the original stack's
-    // frames are carried over: `error.stack` begins with `name: message`, so
-    // copying it verbatim would put the message straight back into the event.
-    const described = describeDatabaseError(error);
-    console.error('insertUsageRecord failed', { usageId: coreUsageFields.id, error: described });
-    const summary = `insertUsageRecord failed (code=${described.code ?? 'unknown'} constraint=${described.constraint ?? 'none'})`;
-    const redacted = new Error(summary);
-    redacted.stack = stackFramesUnderHeader(error, `Error: ${summary}`);
-    captureException(redacted, {
-      tags: {
-        source: 'insertUsageRecord',
-        spendCategory: 'variable',
-        spendSource: 'ai_gateway',
-        ownerType: coreUsageFields.organization_id ? 'organization' : 'user',
-        databaseErrorCode: described.code ?? 'unknown',
-      },
-      extra: { sourceRecordId: coreUsageFields.id, databaseError: described },
-    });
+    reportInsertUsageFailure(coreUsageFields, error);
     if (dependencyUnavailable && options.throwOnDependencyUnavailable) throw error;
     return null;
   }
@@ -2272,7 +2304,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
   metadataFields: UsageMetaData,
   priorMicrodollarUsage: number | null,
   setTransactionIdleTimeout = false
-): Promise<UsageStatementResult> {
+): Promise<UsageStatementInsertOutcome> {
   const routingKeys = routingLookupFields(metadataFields);
   const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
     metadataFields.routing_candidates
@@ -2281,8 +2313,11 @@ async function insertUsageAndMetadataWithBalanceUpdate(
     ? sql`,
             ${usageTransactionIdleTimeoutExpression()} AS transaction_idle_timeout`
     : sql``;
+  const insertedUsageGate = sql`EXISTS (SELECT 1 FROM microdollar_usage_ins)`;
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
-  // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
+  // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together.
+  // A duplicate usage id no-ops the microdollar_usage insert and gates every downstream write on
+  // its RETURNING row, so the statement commits nothing and reports the duplicate to the caller.
   const result = await executor.execute<{
     usage_id: string;
     usage_created_at: string;
@@ -2313,6 +2348,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${coreUsageFields.inference_provider},
               ${coreUsageFields.project_id}
             )
+            ON CONFLICT (id) DO NOTHING
             RETURNING *
           )
           -- Append rather than locking a shared hour during a burst of redeliveries.
@@ -2337,9 +2373,9 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , ${createUpsertCTE(sql`reasoning_setting`, metadataFields.reasoning_setting)}
           , ${createUpsertCTE(sql`inference_region`, metadataFields.inference_region)}
           , ${createUpsertCTE(sql`system_prompt_kind`, metadataFields.system_prompt_kind)}
-          , ${routingLookupCTEs(sql`routing_model`, [routingKeys.picked_model, routingKeys.fresh_pick_model])}
-          , ${routingLookupCTEs(sql`routing_variant`, [routingKeys.picked_variant, routingKeys.fresh_pick_variant], [sql`routing_model`])}
-          , ${routingLookupCTEs(sql`routing_table_version`, [routingKeys.routing_table_version], [sql`routing_model`, sql`routing_variant`])}
+          , ${routingLookupCTEs(sql`routing_model`, [routingKeys.picked_model, routingKeys.fresh_pick_model], [], insertedUsageGate)}
+          , ${routingLookupCTEs(sql`routing_variant`, [routingKeys.picked_variant, routingKeys.fresh_pick_variant], [sql`routing_model`], insertedUsageGate)}
+          , ${routingLookupCTEs(sql`routing_table_version`, [routingKeys.routing_table_version], [sql`routing_model`, sql`routing_variant`], insertedUsageGate)}
           , metadata_ins AS (
             INSERT INTO microdollar_usage_metadata (
               id,
@@ -2452,10 +2488,11 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
               ${metadataFields.parent_session_id ?? null}
+            WHERE EXISTS (SELECT 1 FROM microdollar_usage_ins)
             RETURNING ${usageMetadataReturning}
           )
           , ${microdollarUsageV2CTEs}
-          -- Probes for earlier usage only until the user's flag is set. Every CTE reads the
+          -- Probes for earlier usage only until the user's flag is set. The NOT EXISTS reads the
           -- statement's snapshot, so this sees neither this insert nor the flag that balance_update
           -- sets below. Concurrent first writes with different usage ids can both report a first
           -- usage, as the separate pre-insert query could.
@@ -2468,6 +2505,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               AND ${coreUsageFields.organization_id}::uuid IS NULL
               AND ${priorMicrodollarUsage}::bigint = 0
               AND NOT has_usage
+              AND EXISTS (SELECT 1 FROM microdollar_usage_ins)
           )
           -- Also sets the first-usage flag: a row can only be updated once per statement, so the
           -- balance and the flag share one UPDATE. Its results stay null for zero-cost usage.
@@ -2478,6 +2516,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
                 has_usage = true
             WHERE id = ${coreUsageFields.kilo_user_id}
               AND ${coreUsageFields.organization_id}::uuid IS NULL
+              AND EXISTS (SELECT 1 FROM microdollar_usage_ins)
               AND (
                 ${coreUsageFields.cost}::bigint > 0
                 OR (${priorMicrodollarUsage}::bigint = 0 AND NOT has_usage)
@@ -2510,9 +2549,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
         `);
 
   const inserted = result.rows[0];
-  if (!inserted) {
-    throw new Error('microdollar_usage insert returned no identity');
-  }
+  if (!inserted) return { kind: 'duplicate' };
 
   // Missing balance update is expected for org usage and zero-cost rows, but
   // suspicious for positive-cost personal usage.
@@ -2535,12 +2572,15 @@ async function insertUsageAndMetadataWithBalanceUpdate(
     inserted.kilo_pass_threshold == null ? null : Number(inserted.kilo_pass_threshold);
 
   return {
-    usageId: inserted.usage_id,
-    createdAt: inserted.usage_created_at,
-    newMicrodollarsUsed,
-    isFirstUsage: inserted.is_first_usage,
-    kiloPassThreshold,
-    autoTopUpUser: inserted.auto_top_up_user,
+    kind: 'inserted',
+    inserted: {
+      usageId: inserted.usage_id,
+      createdAt: inserted.usage_created_at,
+      newMicrodollarsUsed,
+      isFirstUsage: inserted.is_first_usage,
+      kiloPassThreshold,
+      autoTopUpUser: inserted.auto_top_up_user,
+    },
   };
 }
 

@@ -833,7 +833,7 @@ describe('Analytics Engine data plane', () => {
       expect(result.status).toBe(200);
       expect(result.body).toMatchObject({
         status: 'ok',
-        // Memoized cells repeat the same redacted output; >256-char cells are not memoized.
+        // Memoized cells repeat the same redacted output.
         rows: [
           ['client [ip]', `${'a'.repeat(260)} [ip]`, shortDotOnly, longDotOnly, '[ip]'],
           ['client [ip]', `${'a'.repeat(260)} [ip]`, shortDotOnly, longDotOnly, '[ip]'],
@@ -842,10 +842,9 @@ describe('Analytics Engine data plane', () => {
     } finally {
       replaceSpy.mockRestore();
     }
-    // Three unique dot+digit strings each run one pass per uncached occurrence: the short and
-    // repeated strings hit the per-query memo on the second row, while the >256-char string
-    // bypasses the memo, and dot-only strings never invoke the IPv4 regex at all.
-    expect(ipv4Passes).toBe(4);
+    // All three unique dot+digit strings run one pass on the first row and hit the per-query memo
+    // on the second row, while dot-only strings never invoke the IPv4 regex at all.
+    expect(ipv4Passes).toBe(3);
   });
 
   it('rejects backslash escapes inside quoted tokens in Analytics Engine SQL', async () => {

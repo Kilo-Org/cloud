@@ -13,7 +13,7 @@ import {
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNotNull, isNull, max, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { isTransientRuntimeError } from '@/lib/session-trpc-errors';
@@ -45,6 +45,12 @@ import {
 import { validatedRootManifestEntries } from './worktree-session-manifest';
 
 const storedWorktreeSessionManifestSchema = z.array(worktreeSessionManifestEntrySchema);
+
+// Matches `workspace_${z.uuid()}` with the same RFC 9562, nil, and max UUID
+// grammar as `z.uuid()`, so the list semi-join agrees with
+// `workspaceSessionIdSchema.safeParse`.
+const WORKSPACE_SESSION_ID_SQL_PATTERN =
+  '^workspace_(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$';
 
 const folderInputSchema = z.object({ folderId: uuidSchema });
 const folderOutputSchema = z.object({
@@ -397,7 +403,6 @@ export const workspaceFoldersRouter = createTRPCRouter({
         .select({
           ...folderFields,
           worktreeId: cloud_agent_worktrees.worktree_id,
-          cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
         })
         .from(cloud_agent_workspace_folders)
         .leftJoin(
@@ -406,15 +411,21 @@ export const workspaceFoldersRouter = createTRPCRouter({
             eq(cloud_agent_worktrees.folder_id, cloud_agent_workspace_folders.id),
             ownerScopeCondition(cloud_agent_worktrees, ctx.sidebarScope),
             isNull(cloud_agent_worktrees.deletion_started_at),
-            isNull(cloud_agent_worktrees.deletion_completed_at)
-          )
-        )
-        .leftJoin(
-          cli_sessions_v2,
-          and(
-            eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
-            ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope),
-            isNull(cli_sessions_v2.parent_session_id)
+            isNull(cloud_agent_worktrees.deletion_completed_at),
+            exists(
+              ctx.sidebarDb
+                .select({ one: sql`1` })
+                .from(cli_sessions_v2)
+                .where(
+                  and(
+                    eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
+                    ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope),
+                    isNull(cli_sessions_v2.parent_session_id),
+                    isNotNull(cli_sessions_v2.cloud_agent_session_id),
+                    sql`${cli_sessions_v2.cloud_agent_session_id} ~ ${WORKSPACE_SESSION_ID_SQL_PATTERN}`
+                  )
+                )
+            )
           )
         )
         .where(ownerScopeCondition(cloud_agent_workspace_folders, ctx.sidebarScope))
@@ -444,10 +455,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
           folders.set(row.id, folder);
         }
         const worktreeId = cloudAgentWorktreeIdSchema.safeParse(row.worktreeId);
-        if (
-          worktreeId.success &&
-          workspaceSessionIdSchema.safeParse(row.cloudAgentSessionId).success
-        ) {
+        if (worktreeId.success) {
           folder.worktreeIds.add(worktreeId.data);
         }
       }

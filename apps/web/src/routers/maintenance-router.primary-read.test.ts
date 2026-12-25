@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { User } from '@kilocode/db/schema';
+import type { MaintenanceWindowAudience } from '@kilocode/db/schema-types';
 import type { createCallerFactory as CreateCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type {
   invalidateActiveMaintenanceWindowsCache as InvalidateActiveMaintenanceWindowsCache,
@@ -11,7 +12,7 @@ type WindowRow = {
   title: string;
   body: string;
   affected_services: string[];
-  audience: 'all' | 'enterprise';
+  audience: MaintenanceWindowAudience;
   starts_at: string;
   ends_at: string;
   notice_lead_hours: number;

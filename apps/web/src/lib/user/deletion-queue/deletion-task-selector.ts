@@ -14,8 +14,8 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   catalogEntryFor,
   catalogForVersion,
+  isCatalogEntryUnlocked,
   validateMaterializedStepKeys,
-  UserDeletionPhase,
 } from '@/lib/user/deletion-queue/deletion-catalog';
 import { USER_DELETION_ANONYMIZE_MIN_REMAINING_MS } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { SUCCESSFUL_TASK_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
@@ -153,9 +153,14 @@ async function pickNextTaskForRequest(
       if (params.excludeStepKeys?.includes(step.step_key)) return false;
       if (!isClaimableDeletionStep(step)) return false;
       const entry = catalogEntryFor(request.catalog_version, step.step_key);
-      if (request.status === UserDeletionRequestStatus.InProgress) {
-        if (entry.phase === UserDeletionPhase.Finalize) return false;
-      } else if (entry.phase !== UserDeletionPhase.Finalize) {
+      if (
+        !isCatalogEntryUnlocked({
+          entry,
+          requestStatus: request.status,
+          materializedStepKeys: materialized,
+          successfulStepKeys: successful,
+        })
+      ) {
         return false;
       }
       if (
@@ -164,7 +169,7 @@ async function pickNextTaskForRequest(
       ) {
         return false;
       }
-      return entry.dependsOn.filter(dep => materialized.has(dep)).every(dep => successful.has(dep));
+      return true;
     })
     .sort((left, right) => {
       const leftOrder = catalog.findIndex(entry => entry.stepKey === left.step_key);

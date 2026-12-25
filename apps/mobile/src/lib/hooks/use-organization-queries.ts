@@ -25,7 +25,7 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 function useOrgRole(organizationIdOverride?: string) {
   const { organizationId: contextOrganizationId } = useOrganization();
   const organizationId = organizationIdOverride ?? contextOrganizationId;
-  const { data: orgs, isLoading, isError, isFetching, refetch } = useOrganizationsList();
+  const { data: orgs, isLoading, isError, isFetching, isStale, refetch } = useOrganizationsList();
   const org = orgs?.find(entry => entry.organizationId === organizationId);
   return {
     organizationId,
@@ -33,6 +33,9 @@ function useOrgRole(organizationIdOverride?: string) {
     role: org?.role,
     org,
     orgs,
+    // Freshness of the shared list entry: a restored or expired entry still
+    // paints, but its `parentOrganizationId` may predate an admin change.
+    isListFresh: orgs != null && !isStale,
     isLoading,
     isError,
     isFetching,
@@ -67,6 +70,7 @@ export function useOrgBoundary(organizationIdOverride?: string) {
     role,
     org,
     orgs,
+    isListFresh,
     isLoading,
     isError,
     isFetching,
@@ -79,6 +83,7 @@ export function useOrgBoundary(organizationIdOverride?: string) {
     role,
     org,
     orgs,
+    isListFresh,
     isResolving,
     isLoading,
     isError,
@@ -87,13 +92,13 @@ export function useOrgBoundary(organizationIdOverride?: string) {
   };
 }
 
-export function useOrgWithMembers(organizationId: string | null) {
+export function useOrgWithMembers(organizationId: string | null, enabled = true) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.withMembers.queryOptions(
       { organizationId: organizationId ?? '' },
       {
-        enabled: organizationId != null,
+        enabled: enabled && organizationId != null,
         // A paused first read leaves the member list with no exit.
         ...SETTLE_WHILE_OFFLINE,
       }
@@ -119,9 +124,10 @@ export function useOrgWithMembers(organizationId: string | null) {
  */
 export function useOrgParentLink(
   organizationId: string | null,
-  listParentLink: string | null | undefined
+  listParentLink: string | null | undefined,
+  enabled = true
 ) {
-  const membership = useOrgWithMembers(organizationId);
+  const membership = useOrgWithMembers(organizationId, enabled);
   const membershipParentLink = membership.data?.parent_organization_id;
   const reportedParentLink = listParentLink ?? membershipParentLink;
   const topLevelConfirmed = membershipParentLink === null;
@@ -151,13 +157,13 @@ export function isInvitedOrgMember(member: OrgMember): member is InvitedOrgMembe
  * Parent organization's Kilo Pass for Orgs summary. The API is restricted to
  * the parent agreement owner (`organizationParentBillingProcedure` rejects
  * child orgs and non-billing roles), so `enabled` must only be true when the
- * user has a billing-capable role AND no payload reports a parent id AND the
- * membership payload confirmed this organization is top-level
- * (`parent_organization_id === null` on `withMembers`). A child organization —
- * from either payload — and one whose parent link is still unknown must never
- * fire this query. A `null` in an `organizations.list` entry is not
- * confirmation on its own: that entry can be a persisted value written before
- * an admin moved the organization under a parent.
+ * user has a billing-capable role AND no payload reports a parent id. Callers
+ * with a fresh `organizations.list` entry can trust its `null`
+ * `parentOrganizationId` and fire in parallel with the other billing reads;
+ * callers relying on a persisted or legacy list entry must wait for the
+ * membership payload to confirm the organization is top-level. A child
+ * organization — from either payload — and one whose parent link is still
+ * unknown must never fire this query.
  */
 export function useOrgKiloPassSummary(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

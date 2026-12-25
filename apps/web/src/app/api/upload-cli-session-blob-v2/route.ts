@@ -64,6 +64,7 @@ function isNonInteractiveCredential(authenticated: AuthenticatedRequest): boolea
     authenticated.botId !== undefined ||
     authenticated.cloudAgentAuthority !== undefined ||
     authenticated.internalApiUse === true ||
+    authenticated.credential === 'delegated_workload' ||
     authenticated.credential === 'service_assertion'
   );
 }

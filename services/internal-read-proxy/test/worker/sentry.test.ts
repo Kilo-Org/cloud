@@ -2,6 +2,10 @@ import {
   INTERNAL_READ_PROXY_PATHS as PATHS,
   INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxySentryResultSchema,
+  SentryEventProjectionSchema,
+  SentryIssueProjectionSchema,
+  SentryProjectProjectionSchema,
+  SentryReleaseProjectionSchema,
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
@@ -1570,6 +1574,81 @@ describe('Sentry internal read proxy', () => {
         projects: [{ slug: 'kilocode-web' }, { slug: 'other' }],
       }).lastCommit
     ).toBeUndefined();
+  });
+
+  it('derives every projected Sentry field from the shared response contracts', () => {
+    const contractKeys = (schema: { shape: object }) => Object.keys(schema.shape).sort();
+    const withUndefinedKeys = (
+      schema: { shape: object },
+      required: Record<string, unknown> = {}
+    ) => ({
+      ...Object.fromEntries(Object.keys(schema.shape).map(key => [key, undefined])),
+      ...required,
+    });
+    const projections = createSentryProjections();
+
+    const project = projections.Project.parse(
+      withUndefinedKeys(SentryProjectProjectionSchema, {
+        id: '5',
+        slug: 'kilocode-web',
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(project).sort()).toEqual(contractKeys(SentryProjectProjectionSchema));
+
+    const issueShape = SentryIssueProjectionSchema.shape;
+    const issueProjectShape = issueShape.project.unwrap();
+    const issueMetadataShape = issueShape.metadata.unwrap();
+    const issue = projections.Issue.parse(
+      withUndefinedKeys(SentryIssueProjectionSchema, {
+        id: '32',
+        shortId: 'WEB-1',
+        project: withUndefinedKeys(issueProjectShape, {
+          id: '5',
+          slug: 'kilocode-web',
+        }),
+        metadata: withUndefinedKeys(issueMetadataShape),
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(issue).sort()).toEqual(contractKeys(SentryIssueProjectionSchema));
+    expect(Object.keys(issue.project!).sort()).toEqual(contractKeys(issueProjectShape));
+    expect(Object.keys(issue.metadata!).sort()).toEqual(contractKeys(issueMetadataShape));
+
+    const releaseShape = SentryReleaseProjectionSchema.shape;
+    const releaseCommitShape = releaseShape.lastCommit.unwrap().unwrap();
+    const release = projections.Release.parse({
+      ...withUndefinedKeys(SentryReleaseProjectionSchema, {
+        version: 'v1',
+        lastCommit: withUndefinedKeys(releaseCommitShape, { id: 'abc123' }),
+        extra: 'drop-me',
+      }),
+      projects: [{ slug: 'kilocode-web' }],
+    });
+    expect(Object.keys(release).sort()).toEqual(
+      [...contractKeys(SentryReleaseProjectionSchema), 'inScope'].sort()
+    );
+    expect(Object.keys(release.lastCommit!).sort()).toEqual(contractKeys(releaseCommitShape));
+
+    const eventShape = SentryEventProjectionSchema.shape;
+    const stacktraceShape = eventShape.stacktrace.unwrap();
+    const frameShape = stacktraceShape.shape.frames.element;
+    const event = projections.Event.parse(
+      withUndefinedKeys(SentryEventProjectionSchema, {
+        eventID: EVENT_ID,
+        entries: [
+          {
+            type: 'stacktrace',
+            data: withUndefinedKeys(stacktraceShape, {
+              frames: [withUndefinedKeys(frameShape, { filename: 'a.ts' })],
+            }),
+          },
+        ],
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(event).sort()).toEqual(contractKeys(SentryEventProjectionSchema));
+    expect(Object.keys(event.stacktrace!.frames[0]!).sort()).toEqual(contractKeys(frameShape));
   });
 
   it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {

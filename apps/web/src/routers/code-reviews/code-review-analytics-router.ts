@@ -6,24 +6,29 @@ import { setReviewAnalyticsEnabled } from '@/lib/code-reviews/analytics/settings
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { timedUsageQuery } from '@/lib/usage-query';
-import { PERSONAL_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_ANALYTICS_PERIOD_DAYS,
+  CODE_REVIEW_ANALYTICS_PLATFORMS,
+} from '@kilocode/app-shared/code-review';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
-const AnalyticsPeriodDaysSchema = z.union([z.literal(7), z.literal(30), z.literal(90)]);
+const AnalyticsPeriodDaysSchema = z.union(
+  CODE_REVIEW_ANALYTICS_PERIOD_DAYS.map(days => z.literal(days))
+);
 
 const GetDashboardInputSchema = z.object({
   organizationId: z.uuid(),
-  platform: z.enum(PERSONAL_REVIEW_PLATFORMS),
+  platform: z.enum(CODE_REVIEW_ANALYTICS_PLATFORMS),
   periodDays: AnalyticsPeriodDaysSchema,
   repository: z.string().min(1).optional(),
 });
 
 const SetEnabledInputSchema = z.object({
   organizationId: z.uuid(),
-  platform: z.enum(PERSONAL_REVIEW_PLATFORMS),
+  platform: z.enum(CODE_REVIEW_ANALYTICS_PLATFORMS),
   enabled: z.boolean(),
 });
 

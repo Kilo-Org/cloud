@@ -1,6 +1,7 @@
 import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
 import { z } from 'zod';
 import { hasCanonicalEncryptedValueFormat } from './github-session-capability.js';
+import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 
 // Bitbucket session capabilities are always container-bound (there is no legacy
@@ -11,11 +12,7 @@ const BITBUCKET_CAPABILITY_PREFIX = CURRENT_CAPABILITY_PREFIX.bitbucket;
 const CAPABILITY_PURPOSE = 'bitbucket_scm_session';
 const MAX_BITBUCKET_SCM_SESSION_CAPABILITY_LIFETIME_MS = 4 * 60 * 60 * 1000;
 
-const WorkspaceSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9_.-]*$/);
+const WorkspaceSlugSchema = BitbucketWorkspaceSlugSchema;
 const RepositoryFullNameSchema = z
   .string()
   .min(3)

@@ -10,10 +10,6 @@ import type {
   RepositoryPlatform,
 } from './types';
 
-export function canonicalRepoFullName(repoFullName: string): string {
-  return repoFullName.trim().toLowerCase();
-}
-
 function buildBindingOwnerCondition(owner: ProfileOwner) {
   return owner.type === 'user'
     ? and(

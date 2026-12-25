@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "email_codes_sign_in_expires_idx" ON "uts"."email_codes" USING btree ("expires_at") WHERE (purpose = ANY (ARRAY['sign_in'::uts.email_code_purpose, 'mailbox_recovery'::uts.email_code_purpose]));

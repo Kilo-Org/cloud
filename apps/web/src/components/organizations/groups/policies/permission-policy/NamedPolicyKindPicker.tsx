@@ -3,24 +3,20 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronRight, Monitor, ShieldCheck } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { namedPolicyKindLabels, type NamedPolicyKind } from './named-policy-ui';
+import { NAMED_POLICY_KINDS, namedPolicyKindLabels, type NamedPolicyKind } from './named-policy-ui';
 
-const options: readonly {
-  kind: NamedPolicyKind;
-  Icon: typeof ShieldCheck;
-  description: string;
-}[] = [
-  {
-    kind: 'agent_permissions',
+const optionDetails = {
+  agent_permissions: {
     Icon: ShieldCheck,
     description: 'Control which tools agents may run.',
   },
-  {
-    kind: 'client_configuration',
+  client_configuration: {
     Icon: Monitor,
     description: 'Control auto-approval, telemetry, and cost display.',
   },
-];
+} satisfies Record<NamedPolicyKind, { Icon: typeof ShieldCheck; description: string }>;
+
+const options = NAMED_POLICY_KINDS.map(kind => ({ kind, ...optionDetails[kind] }));
 
 export function NamedPolicyKindPicker({
   trigger,

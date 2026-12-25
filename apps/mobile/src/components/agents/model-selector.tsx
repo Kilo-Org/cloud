@@ -513,7 +513,7 @@ export function ModelPickerOptionRow({
       <View className="flex-row items-center gap-3 pr-4">
         <Pressable
           hitSlop={{ top: 2, bottom: 2 }}
-          className="min-h-[42px] min-w-0 flex-1 flex-row items-center ps-4 py-3 active:bg-secondary"
+          className="min-h-12 min-w-0 flex-1 flex-row items-center ps-4 py-3 active:bg-secondary"
           onPress={() => {
             onSelectModel(option);
           }}

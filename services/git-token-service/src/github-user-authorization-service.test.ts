@@ -1804,6 +1804,23 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     expect(database.lockExecutions).toBe(0);
   });
 
+  it('does not refresh a credential that expires just beyond the five-minute safety margin', async () => {
+    const row = makeRow();
+    row.access_token_expires_at = new Date(Date.now() + 6 * 60 * 1000).toISOString();
+    database.rows = [row];
+    vi.stubGlobal('fetch', vi.fn());
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toMatchObject({
+      connected: true,
+      token: 'access-token',
+      credentialVersion: 1,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(database.lockExecutions).toBe(0);
+  });
+
   it('refreshes the credential when fetch finds the access token inside the expiry buffer', async () => {
     const row = makeRow();
     row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();

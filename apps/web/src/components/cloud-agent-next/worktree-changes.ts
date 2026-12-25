@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import {
   WORKTREE_CHANGES_SCHEMA_VERSION,
   getWorktreeChangesOutputSchema,
@@ -291,22 +292,12 @@ export function buildWorktreeChangesTree(
   return tree;
 }
 
-/**
- * The saved-changes endpoints accept only control-plane `workspace_*` session
- * ids. A historical session can still store a retired `agent_*` id, which the
- * server rejects, so no saved-changes request may start for one.
- */
-export function isControlPlaneSessionId(
-  cloudAgentSessionId: string | null | undefined
-): cloudAgentSessionId is `workspace_${string}` {
-  return cloudAgentSessionId?.startsWith('workspace_') === true;
-}
-
+/** Saved-changes requires a control-plane `workspace_*` id; retired `agent_*` ids are rejected. */
 export function canOpenWorktreeChanges(
   cloudAgentSessionId: string | null | undefined,
   isReadOnly: boolean
 ): boolean {
-  return !isReadOnly && isControlPlaneSessionId(cloudAgentSessionId);
+  return !isReadOnly && cloudAgentSessionId != null && isControlPlaneSessionId(cloudAgentSessionId);
 }
 
 /**

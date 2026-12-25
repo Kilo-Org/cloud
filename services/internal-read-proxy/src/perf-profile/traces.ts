@@ -1,4 +1,6 @@
 import {
+  PERF_PROFILE_MAX_DURATION_MS,
+  PERF_PROFILE_MAX_LINE,
   PERF_PROFILE_MAX_SPAN_ID_CHARS,
   PERF_PROFILE_MAX_SPANS,
   PERF_PROFILE_MAX_SYMBOL_CHARS,
@@ -10,6 +12,7 @@ import {
   type InternalReadProxyTraceWaterfall,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { createMemoizedRedactor } from '../upstream';
 import { normalizeRepositoryFile, truncate } from './paths';
 
 /**
@@ -21,10 +24,6 @@ import { normalizeRepositoryFile, truncate } from './paths';
  */
 
 const MAX_UPSTREAM_ROWS = 2_000;
-const MAX_DURATION_MS = 86_400_000;
-const MAX_LINE = 10_000_000;
-const MEMO_MAX_ENTRIES = 2_048;
-const MEMO_MAX_CHARS = 256;
 const SentrySpansResponseSchema = z.object({
   data: z.array(z.unknown()).max(MAX_UPSTREAM_ROWS),
 });
@@ -65,18 +64,6 @@ type SpanRedactors = {
   fileSegment: (text: string) => string;
 };
 
-function createBoundedRedactor(redact: (text: string) => string): (text: string) => string {
-  const memo = new Map<string, string>();
-  return text => {
-    if (text.length > MEMO_MAX_CHARS) return redact(text);
-    const hit = memo.get(text);
-    if (hit !== undefined) return hit;
-    const result = redact(text);
-    if (memo.size < MEMO_MAX_ENTRIES) memo.set(text, result);
-    return result;
-  };
-}
-
 function normalizeFile(value: string, redact: (text: string) => string): string | undefined {
   return normalizeRepositoryFile(value, redact, { maxChars: PERF_PROFILE_MAX_SYMBOL_CHARS });
 }
@@ -92,7 +79,7 @@ function projectSpan(
   if (traceId === undefined || rawSpanId === undefined || durationMs === undefined) {
     return 'incomplete';
   }
-  if (!(durationMs >= 0 && durationMs <= MAX_DURATION_MS)) return 'incomplete';
+  if (!(durationMs >= 0 && durationMs <= PERF_PROFILE_MAX_DURATION_MS)) return 'incomplete';
 
   const projectMarkers = ['project', 'project.name', 'project.slug']
     .map(key => {
@@ -151,7 +138,7 @@ function projectSpan(
     parsedLine !== undefined &&
     Number.isInteger(parsedLine) &&
     parsedLine > 0 &&
-    parsedLine <= MAX_LINE
+    parsedLine <= PERF_PROFILE_MAX_LINE
       ? parsedLine
       : undefined;
 
@@ -179,9 +166,9 @@ export function projectSentrySpans(
   redact: (text: string) => string
 ): InternalReadProxyTraceWaterfall | null {
   const redactors: SpanRedactors = {
-    field: createBoundedRedactor(redact),
-    spanId: createBoundedRedactor(redact),
-    fileSegment: createBoundedRedactor(redact),
+    field: createMemoizedRedactor(redact),
+    spanId: createMemoizedRedactor(redact),
+    fileSegment: createMemoizedRedactor(redact),
   };
   const traces = new Map<string, Map<string, InternalReadProxyTraceSpan>>();
   const traceOrder: string[] = [];

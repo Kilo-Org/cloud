@@ -26,6 +26,11 @@ export function annualTotal(plan: OrganizationPlan): number {
   return SEAT_PRICING[plan].annual * 12;
 }
 
+export function annualDiscountPercent(plan: OrganizationPlan): number {
+  const { monthly, annual } = SEAT_PRICING[plan];
+  return Math.round(((monthly - annual) / monthly) * 100);
+}
+
 // Legacy aliases — prefer seatPrice(plan, cycle) in new code
 export const TEAM_SEAT_PRICE_MONTHLY_BILLED_MONTHLY_USD = SEAT_PRICING.teams.monthly;
 export const TEAM_SEAT_PRICE_MONTHLY_BILLED_ANNUALLY_USD = SEAT_PRICING.teams.annual;

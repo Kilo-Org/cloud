@@ -2,7 +2,11 @@ import { describe, expect, test } from '@jest/globals';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
 import type { KiloPassSubscription } from './kiloPassSubscription';
-import { deriveKiloPassSubscriptionInfoView } from './kiloPassSubscriptionInfoView';
+import {
+  deriveKiloPassSubscriptionInfoView,
+  getKiloPassSubscriptionPaymentAlert,
+  getKiloPassSubscriptionStatusView,
+} from './kiloPassSubscriptionInfoView';
 
 function buildSubscription(overrides: Partial<KiloPassSubscription> = {}): KiloPassSubscription {
   return {
@@ -41,5 +45,30 @@ describe('deriveKiloPassSubscriptionInfoView cancel action', () => {
       buildSubscription({ status: 'active', cancelAtPeriodEnd: true })
     );
     expect(view.actions.cancel).toBeNull();
+  });
+});
+
+describe('getKiloPassSubscriptionStatusView', () => {
+  test.each(['canceled', 'unpaid', 'incomplete_expired'] as const)(
+    'classifies %s as ended',
+    status => {
+      expect(getKiloPassSubscriptionStatusView({ status, cancelAtPeriodEnd: false }).kind).toBe(
+        'ended'
+      );
+    }
+  );
+
+  test('classifies past_due and incomplete with payment alerts', () => {
+    const pastDue = getKiloPassSubscriptionStatusView({
+      status: 'past_due',
+      cancelAtPeriodEnd: false,
+    });
+    const incomplete = getKiloPassSubscriptionStatusView({
+      status: 'incomplete',
+      cancelAtPeriodEnd: false,
+    });
+
+    expect(getKiloPassSubscriptionPaymentAlert(pastDue)?.title).toBe('Payment problem');
+    expect(getKiloPassSubscriptionPaymentAlert(incomplete)?.title).toBe('Payment incomplete');
   });
 });

@@ -48,3 +48,58 @@ export function loadOrgKiloPassSelection(organizationId: string): OrgKiloPassSel
     return null;
   }
 }
+
+export function clearOrgKiloPassSelection(organizationId: string) {
+  sessionStorage.removeItem(storageKey(organizationId));
+}
+
+/**
+ * Reconciles a persisted checkout draft with live setup data so stale tiers,
+ * removed children, renamed organizations, and over-allocated child pass counts
+ * cannot leak into a new checkout.
+ */
+export function reconcileOrgKiloPassSelection(
+  selection: OrgKiloPassSelection,
+  setup: {
+    parent: { organizationId: string; organizationName: string };
+    terms: { tier: OrgKiloPassTier }[];
+    children: { id: string; name: string }[];
+    paidSeatCount: number;
+  }
+): OrgKiloPassSelection {
+  const offeredTiers = setup.terms.map(option => option.tier);
+  const tier = offeredTiers.includes(selection.tier)
+    ? selection.tier
+    : offeredTiers.includes('tier_19')
+      ? 'tier_19'
+      : (offeredTiers[0] ?? selection.tier);
+
+  const savedChildPassCounts = new Map(
+    selection.allocations
+      .filter(allocation => allocation.kind === 'child')
+      .map(allocation => [allocation.organizationId, allocation.passCount])
+  );
+  const carriedChildPassCount = setup.children.reduce(
+    (total, child) => total + (savedChildPassCounts.get(child.id) ?? 0),
+    0
+  );
+  const resetChildren = carriedChildPassCount > setup.paidSeatCount;
+
+  return {
+    tier,
+    allocations: [
+      {
+        organizationId: setup.parent.organizationId,
+        organizationName: setup.parent.organizationName,
+        kind: 'parent' as const,
+        passCount: 0,
+      },
+      ...setup.children.map(child => ({
+        organizationId: child.id,
+        organizationName: child.name,
+        kind: 'child' as const,
+        passCount: resetChildren ? 0 : (savedChildPassCounts.get(child.id) ?? 0),
+      })),
+    ],
+  };
+}

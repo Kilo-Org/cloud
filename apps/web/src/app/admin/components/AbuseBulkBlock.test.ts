@@ -173,3 +173,29 @@ it('resubmits only unconfirmed IDs and shows the already-blocked count', async (
     expect(container.textContent).toContain('Already blocked: 1.');
   });
 });
+
+it('keeps the submitted reason in the success confirmation after the input changes', async () => {
+  mockAdminFetch
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json({ success: true, updatedCount: 2, alreadyBlockedCount: 0, skippedCount: 0 })
+    );
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'user-1 user-2');
+      setInput(reason, '  submitted reason  ');
+    });
+    await clickAndFlush(button);
+    expect(container.textContent).toContain('reason “submitted reason”');
+    await act(async () => {
+      setInput(reason, 'edited after submit');
+    });
+    expect(container.textContent).toContain('reason “submitted reason”');
+    expect(container.textContent).not.toContain('edited after submit');
+  });
+});

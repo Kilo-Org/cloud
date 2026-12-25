@@ -1,5 +1,10 @@
 'use client';
 
+import { useMemo } from 'react';
+import type { OpenRouterPricing } from '@kilocode/db/schema-types';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getUndiscountedDisplayRates } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -13,6 +18,7 @@ import { useOrganizationAvailableModels } from '@/app/api/organizations/hooks';
 import { List } from 'lucide-react';
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
+import { formatModelPrices } from '@/components/models/util';
 
 type AvailableModelsDialogProps = {
   open: boolean;
@@ -30,6 +36,26 @@ export function AvailableModelsDialog({
     isLoading,
     error,
   } = useOrganizationAvailableModels(organizationId, { enabled: open });
+  const { providers: providerGroups } = useOpenRouterModelsAndProviders(open);
+
+  // Catalog pricing only carries token rates, so image, transcription, and
+  // flat-rate charges come from the provider listings' display rates.
+  const displayPricingByModelId = useMemo(() => {
+    const ratesByModelId = new Map<string, NonNullable<OpenRouterPricing['display_pricing']>>();
+    for (const provider of providerGroups) {
+      if (provider.byokOnly) continue;
+      for (const model of provider.models) {
+        if (!model.endpoint) continue;
+        const displayPricing = getUndiscountedDisplayRates(model.endpoint.pricing);
+        if (!displayPricing) continue;
+        const modelId = getSnapshotModelVariantId(model);
+        if (!ratesByModelId.has(modelId)) {
+          ratesByModelId.set(modelId, displayPricing);
+        }
+      }
+    }
+    return ratesByModelId;
+  }, [providerGroups]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -65,15 +91,15 @@ export function AvailableModelsDialog({
           {modelsData && (
             <div className="space-y-2">
               {modelsData.data.map(model => {
-                const promptPrice = parseFloat(model.pricing.prompt);
-                const completionPrice = parseFloat(model.pricing.completion);
-                const hasKnownPrice =
-                  Number.isFinite(promptPrice) &&
-                  promptPrice > 0 &&
-                  Number.isFinite(completionPrice) &&
-                  completionPrice > 0;
-                const promptPricePer1M = (promptPrice * 1000).toFixed(2);
-                const completionPricePer1M = (completionPrice * 1000).toFixed(2);
+                const displayPricing = displayPricingByModelId.get(model.id);
+                const pricing = displayPricing
+                  ? { ...model.pricing, display_pricing: displayPricing }
+                  : model.pricing;
+                const prices = formatModelPrices(
+                  pricing,
+                  model.architecture.output_modalities,
+                  '/1M'
+                );
 
                 return (
                   <div
@@ -82,11 +108,9 @@ export function AvailableModelsDialog({
                   >
                     <div className="flex items-center justify-between gap-4">
                       <code className="font-mono text-sm font-medium">{model.id}</code>
-                      {hasKnownPrice && (
-                        <span className="text-muted-foreground text-xs whitespace-nowrap">
-                          ${promptPricePer1M}/1M prompt, ${completionPricePer1M}/1M completion
-                        </span>
-                      )}
+                      <span className="text-muted-foreground text-xs whitespace-nowrap">
+                        {prices.promptPrice} prompt, {prices.completionPrice} completion
+                      </span>
                     </div>
                   </div>
                 );

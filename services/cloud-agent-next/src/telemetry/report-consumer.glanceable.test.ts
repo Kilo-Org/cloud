@@ -20,12 +20,17 @@ import type { ExpoPushMessage } from '../../../notifications/src/lib/expo-push';
 
 const database = vi.hoisted(() => ({ current: undefined as WorkerDb | undefined }));
 vi.mock('../db/pg.js', () => ({ getPgDb: () => database.current }));
-vi.mock('../../../../apps/web/node_modules/server-only/index.js', () => ({}));
+vi.mock('server-only', () => ({}));
 vi.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: undefined,
 }));
 
 vi.mock('@/lib/bounded-service-fetch', () => ({ fetchWithinBudget: vi.fn() }));
+vi.mock('@kilocode/web-shared/lib/worker-connect-retry', () => ({
+  createWorkerConnectRetryCall: vi.fn(),
+  logWorkerConnectProcedure: vi.fn(),
+  statusClassOf: vi.fn(),
+}));
 vi.mock('@/lib/auth/kilo-token-signing', () => ({ generateInternalServiceToken: vi.fn() }));
 vi.mock('@kilocode/web-shared/lib/drizzle', () => ({
   get db() {
@@ -372,7 +377,10 @@ describe('committed cloud eligibility refresh', () => {
     expect(await activeIds()).toEqual([cliSessionId]);
     expect(fixture.messages).toEqual([]);
     expect(vi.mocked(console.warn).mock.calls).toEqual([
-      ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId }],
+      [
+        'Cloud Agent glanceable refresh failed',
+        { stage: 'notification_refresh', cloudAgentSessionId, errorName: 'Error' },
+      ],
     ]);
     expect(vi.mocked(console.error).mock.calls).toEqual([]);
   });

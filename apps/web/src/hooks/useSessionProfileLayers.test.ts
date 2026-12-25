@@ -86,6 +86,32 @@ describe('useSessionProfileLayers repo bindings query', () => {
         repoFullName: '',
       },
     },
+    {
+      name: 'whitespace repoFullName',
+      props: {
+        organizationId: 'org-1',
+        selectedOverrideProfileId: null,
+        repoFullName: '   ',
+        platform: 'github',
+      },
+    },
+    {
+      name: 'missing platform',
+      props: {
+        organizationId: 'org-1',
+        selectedOverrideProfileId: null,
+        repoFullName: 'Org/Repo',
+      },
+    },
+    {
+      name: 'Bitbucket platform',
+      props: {
+        organizationId: 'org-1',
+        selectedOverrideProfileId: null,
+        repoFullName: 'Org/Repo',
+        platform: 'bitbucket',
+      },
+    },
   ])('disables the query and ignores cached bindings for $name', ({ props }) => {
     const { result, repoBindingsOptions } = renderHook(props);
 
@@ -106,5 +132,18 @@ describe('useSessionProfileLayers repo bindings query', () => {
     expect(result.layers.base).toEqual({ profileId: 'profile-bound', source: 'repo-binding' });
     expect(result.layers.top).toEqual({ profileId: 'profile-default', source: 'default' });
     expect(result.baseProfile?.id).toBe('profile-bound');
+  });
+
+  it('ignores a cached binding for a different platform', () => {
+    const { result, repoBindingsOptions } = renderHook({
+      organizationId: 'org-1',
+      selectedOverrideProfileId: null,
+      repoFullName: 'org/repo',
+      platform: 'gitlab',
+    });
+
+    expect(repoBindingsOptions).toEqual({ organizationId: 'org-1', enabled: true });
+    expect(result.layers.base).toBeNull();
+    expect(result.layers.top).toEqual({ profileId: 'profile-default', source: 'default' });
   });
 });

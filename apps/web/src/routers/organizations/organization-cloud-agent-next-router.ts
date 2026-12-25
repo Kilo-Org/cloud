@@ -122,7 +122,10 @@ import {
   releasePendingUploads,
 } from '@/lib/r2/cloud-agent-pending-uploads';
 import * as z from 'zod';
-import { PLATFORM } from '@/lib/integrations/core/constants';
+import {
+  GITHUB_INTEGRATION_UNAVAILABLE_REASONS,
+  PLATFORM,
+} from '@/lib/integrations/core/constants';
 
 async function createCloudAgentControlToken(
   user: User,
@@ -2167,9 +2170,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         integrationInstalled: z.boolean(),
         syncedAt: z.string().nullish(),
         errorMessage: z.string().optional(),
-        unavailableReason: z
-          .enum(['suspended', 'disconnected', 'reauth_required', 'not_configured'])
-          .optional(),
+        unavailableReason: z.enum(GITHUB_INTEGRATION_UNAVAILABLE_REASONS).optional(),
         partial: z.boolean().optional(),
       })
     )

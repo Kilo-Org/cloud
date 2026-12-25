@@ -198,6 +198,47 @@ describe('extractVercelEndpointRoutingInfo', () => {
     ]);
   });
 
+  it('excludes non-zone inference regions while keeping zone and legacy entries pinnable', () => {
+    const model = gatewayModel({
+      id: 'vendor/regional',
+      endpoints: [
+        {
+          provider_name: 'zone-only',
+          inference_regions: [
+            { scope: 'zone', geo_region: 'us' },
+            { geo_region: 'eu' },
+            { scope: 'specific', geo_region: 'jp', provider_region: 'ap-northeast-1' },
+            { scope: 'global', geo_region: 'au' },
+            { geo_region: 'eu', provider_region: 'eu-central-1' },
+          ],
+        },
+        {
+          provider_name: 'provider-specific-only',
+          inference_regions: [
+            { scope: 'specific', geo_region: 'us', provider_region: 'us-east-1' },
+            { scope: 'global', geo_region: 'eu' },
+            { provider_region: 'us-west-2', geo_region: 'us' },
+          ],
+        },
+      ],
+    });
+
+    expect(extractVercelEndpointRoutingInfo(model)).toEqual([
+      {
+        providerId: 'zone-only',
+        hasNoTraining: false,
+        hasZdr: false,
+        regions: new Set(['eu', 'us']),
+      },
+      {
+        providerId: 'provider-specific-only',
+        hasNoTraining: false,
+        hasZdr: false,
+        regions: new Set(),
+      },
+    ]);
+  });
+
   it('keeps multiple endpoints of one provider distinct so per-endpoint guarantees stay coupled', () => {
     const model = gatewayModel({
       id: 'vendor/regional',

@@ -31,6 +31,55 @@ const STATUS_FILTERS: readonly DataExportStatusFilter[] = USER_DATA_EXPORT_STATU
 const EMAIL_STATUS_FILTERS: readonly DataExportEmailStatusFilter[] =
   USER_DATA_EXPORT_EMAIL_STATUSES;
 
+const HEALTH_FILTER_LABELS: Record<DataExportHealthFilter, string> = {
+  needs_attention: 'Needs attention',
+  active: 'Active',
+  terminal: 'Terminal',
+  all: 'All exports',
+};
+
+const EMAIL_STATUS_FILTER_LABELS: Record<DataExportEmailStatusFilter, string> = {
+  pending: 'Pending',
+  sending: 'Sending',
+  sent: 'Sent',
+  failed: 'Failed',
+};
+
+export type DataExportFilterOption<T extends string> = {
+  value: T;
+  label: string;
+};
+
+export type DataExportOptionalFilterOption<T extends string> = {
+  value: T | 'any';
+  label: string;
+};
+
+export type DataExportHealthFilterOption = DataExportFilterOption<DataExportHealthFilter>;
+export type DataExportStatusFilterOption = DataExportOptionalFilterOption<DataExportStatusFilter>;
+export type DataExportEmailStatusFilterOption =
+  DataExportOptionalFilterOption<DataExportEmailStatusFilter>;
+
+export const HEALTH_FILTER_OPTIONS: readonly DataExportHealthFilterOption[] = HEALTH_FILTERS.map(
+  value => ({ value, label: HEALTH_FILTER_LABELS[value] })
+);
+
+export const STATUS_FILTER_OPTIONS: readonly DataExportStatusFilterOption[] = [
+  { value: 'any', label: 'Any status' },
+  ...STATUS_FILTERS.map(value => ({
+    value,
+    label: value.charAt(0).toUpperCase() + value.slice(1),
+  })),
+];
+
+export const EMAIL_STATUS_FILTER_OPTIONS: readonly DataExportEmailStatusFilterOption[] = [
+  { value: 'any', label: 'Any email status' },
+  ...EMAIL_STATUS_FILTERS.map(value => ({
+    value,
+    label: EMAIL_STATUS_FILTER_LABELS[value],
+  })),
+];
+
 export function parsePage(value: string | null): number {
   if (!value || !/^\d+$/.test(value)) return 1;
   const page = Number.parseInt(value, 10);

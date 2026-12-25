@@ -1,11 +1,13 @@
 import {
   brokerProofFromEnv,
+  SecretUnavailableError,
   workerSecretsFor,
   type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
+import { logExportEvent, safeError } from './logging';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -54,6 +56,21 @@ export async function readUserDataExportSecret(
 }
 
 /**
+ * Attribute a failed optional secret read without exposing raw messages, stacks, or values.
+ * Only contract-declared names are logged.
+ */
+function logOptionalSecretReadFailure(error: unknown, name: UserDataExportSecretName): void {
+  const secretName = Object.prototype.hasOwnProperty.call(BINDINGS, name) ? name : 'unknown';
+  logExportEvent('warn', 'export_optional_secret_read_failed', {
+    secretName,
+    ...safeError(error),
+    ...(error instanceof SecretUnavailableError
+      ? { reason: error.reason, failureCode: error.code, retryable: error.retryable }
+      : {}),
+  });
+}
+
+/**
  * A dedicated secret that is not provisioned yet reads as `undefined`, so its caller keeps the
  * legacy NEXTAUTH_SECRET behavior until the value lands in the bundle.
  */
@@ -62,8 +79,14 @@ export async function readOptionalUserDataExportSecret(
   name: UserDataExportSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string | undefined> {
-  const value = await readUserDataExportSecret(env, name, ctx).catch(() => undefined);
-  return value !== undefined && value.length > 0 ? value : undefined;
+  let value: string | undefined;
+  try {
+    value = await readUserDataExportSecret(env, name, ctx);
+  } catch (error) {
+    logOptionalSecretReadFailure(error, name);
+    return undefined;
+  }
+  return value.length > 0 ? value : undefined;
 }
 
 /**
@@ -81,7 +104,8 @@ export async function clientGeoHashKey(
   }
   try {
     return await readUserDataExportSecret(env, 'CLIENT_GEO_HASH_KEY', ctx);
-  } catch {
+  } catch (error) {
+    logOptionalSecretReadFailure(error, 'CLIENT_GEO_HASH_KEY');
     return undefined;
   }
 }

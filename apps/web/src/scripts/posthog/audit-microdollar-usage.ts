@@ -1,9 +1,8 @@
+import { POSTHOG_API_BASE, POSTHOG_PROJECT_ID } from '@/lib/web-config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { writeFile } from 'fs/promises';
 import * as z from 'zod';
 
-const POSTHOG_API_BASE = 'https://us.posthog.com';
-const PROJECT_ID = '141915';
 const SEARCH_TERM = 'microdollar_usage';
 const REPLACEMENT_TERM = 'microdollar_usage_view';
 const SEARCH_REGEX = new RegExp(`\\b${SEARCH_TERM}\\b`);
@@ -145,7 +144,7 @@ async function patchView(view: DataWarehouseSavedQuery): Promise<void> {
     query: view.query.query.replace(SEARCH_REGEX, REPLACEMENT_TERM),
   };
 
-  const url = `${POSTHOG_API_BASE}/api/environments/${PROJECT_ID}/warehouse_saved_queries/${view.id}`;
+  const url = `${POSTHOG_API_BASE}/api/environments/${POSTHOG_PROJECT_ID}/warehouse_saved_queries/${view.id}`;
   console.log(`\n🔄 Patching view "${view.name}" (ID: ${view.id})`);
   console.log(`   URL: ${url}`);
   console.log(`   History ID: ${view.latest_history_id}`);
@@ -168,7 +167,7 @@ async function patchView(view: DataWarehouseSavedQuery): Promise<void> {
 async function patchInsight(insight: Insight): Promise<void> {
   const updatedQuery = replaceInQuery(insight.query);
 
-  const url = `${POSTHOG_API_BASE}/api/environments/${PROJECT_ID}/insights/${insight.id}`;
+  const url = `${POSTHOG_API_BASE}/api/environments/${POSTHOG_PROJECT_ID}/insights/${insight.id}`;
   console.log(`\n🔄 Patching insight "${insight.name}" (ID: ${insight.id})`);
   console.log(`   URL: ${url}`);
   console.log(`   Old query:`, JSON.stringify(insight.query, null, 2));
@@ -209,7 +208,7 @@ export async function run(): Promise<void> {
   try {
     // 1. Fetch all Data Warehouse Saved Queries (aka views) via OpenAPI path
     // Spec: /api/environments/{project_id}/warehouse_saved_queries/
-    const viewsUrl = `${POSTHOG_API_BASE}/api/environments/${PROJECT_ID}/warehouse_saved_queries/`;
+    const viewsUrl = `${POSTHOG_API_BASE}/api/environments/${POSTHOG_PROJECT_ID}/warehouse_saved_queries/`;
     const views = await fetchAllPages<DataWarehouseSavedQuery>(viewsUrl);
     console.log(`\n✅ Retrieved ${views.length} data warehouse saved queries from: ${viewsUrl}\n`);
     const flaggedViews = views.filter(view => {
@@ -253,7 +252,7 @@ export async function run(): Promise<void> {
 
     // 2. Fetch all Insights via OpenAPI path
     // Spec: /api/environments/{project_id}/insights/
-    const insightsUrl = `${POSTHOG_API_BASE}/api/environments/${PROJECT_ID}/insights/`;
+    const insightsUrl = `${POSTHOG_API_BASE}/api/environments/${POSTHOG_PROJECT_ID}/insights/`;
     const insights: Insight[] = await fetchAllPages<Insight>(insightsUrl);
     console.log(`\n✅ Retrieved ${insights.length} insights from: ${insightsUrl}\n`);
 

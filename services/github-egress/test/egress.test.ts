@@ -687,11 +687,12 @@ describe('limits', () => {
     const { egress, lines } = setup({
       limits: { orgPerMinute: 1, callerPerMinute: 100, maxInFlightPerCaller: 32 },
     });
+    const org = '00000000-0000-4000-8000-00000000000a';
 
-    expect((await egress(request({ org: ORG }))).status).toBe(200);
-    const limited = await egress(request({ org: ORG.toUpperCase() }));
+    expect((await egress(request({ org }))).status).toBe(200);
+    const limited = await egress(request({ org: org.toUpperCase() }));
     expect(limited.status).toBe(503);
-    expect(lines.at(-1)).toMatchObject({ code: 'rate_limited_org', org: ORG });
+    expect(lines.at(-1)).toMatchObject({ code: 'rate_limited_org', org });
   });
 
   it('releases the in-flight slot when the caller aborts', async () => {

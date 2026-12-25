@@ -1,7 +1,7 @@
 import {
-  FORWARDED_UPSTREAM_HEADERS,
   SECURE_PROXY_BODY_KEY,
   SecureProxyRequestBodySchema,
+  buildUpstreamOutputHeaders,
   parseTraceContext,
   traceHeaders,
   traceLogFields,
@@ -18,25 +18,11 @@ import {
   type UpstreamUrlDecision,
 } from './upstream-url-policy';
 
-function getOutputHeaders(response: Response) {
-  const outputHeaders = new Headers();
-
-  for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
-    const value = response.headers.get(headerKey);
-    if (value) outputHeaders.set(headerKey, value);
-  }
-  // Vercel modifies encoding/compression, which breaks streamed responses.
-  outputHeaders.set('Content-Encoding', 'identity');
-  outputHeaders.set('Cache-Control', 'no-cache, no-transform');
-
-  return outputHeaders;
-}
-
 function wrapInSafeNextResponse(response: Response) {
   return new NextResponse(response.body, {
     status: response.status,
     statusText: response.statusText,
-    headers: getOutputHeaders(response),
+    headers: buildUpstreamOutputHeaders(response),
   });
 }
 

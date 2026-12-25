@@ -3,7 +3,13 @@ import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useBriefingInvalidation, useBriefings } from '@/lib/agent-briefing';
+import {
+  type BriefingReport,
+  useBriefingDismissals,
+  useBriefingInvalidation,
+  useBriefings,
+} from '@/lib/agent-briefing';
+import { BRIEFING_DISMISSALS_KEY } from '@/lib/agent-briefing-dismissals';
 import { readCacheScope } from '@/lib/persist/cache-scope';
 import { act, TestRenderer } from '@/test/renderer';
 
@@ -345,6 +351,264 @@ describe('useBriefingInvalidation', () => {
 function freshClient(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
 }
+
+type DismissalsHandle = ReturnType<typeof useBriefingDismissals>;
+const dismissalsHandles: DismissalsHandle[] = [];
+
+function DismissalsProbe({ index }: { index: number }) {
+  dismissalsHandles[index] = useBriefingDismissals();
+  return null;
+}
+
+async function mountDismissals(client: QueryClient): Promise<Mounted> {
+  const element = () =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(DismissalsProbe, { index: 0 }),
+      createElement(DismissalsProbe, { index: 1 })
+    );
+  const pending: { renderer: TestRenderer.ReactTestRenderer | undefined } = {
+    renderer: undefined,
+  };
+  await act(async () => {
+    pending.renderer = TestRenderer.create(element());
+    await Promise.resolve();
+  });
+  const renderer = pending.renderer;
+  if (!renderer) {
+    throw new Error('The dismissals probe did not mount');
+  }
+  return {
+    unmount: () => {
+      act(() => {
+        renderer.unmount();
+      });
+      client.clear();
+    },
+  };
+}
+
+function dismissibleReport(reportId: string): BriefingReport {
+  return {
+    id: reportId,
+    context: { organizationId: null },
+    morningEndAt: new Date(Date.now() + 3_600_000).toISOString(),
+  } as unknown as BriefingReport;
+}
+
+function dismissalsClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
+  });
+}
+
+describe('useBriefingDismissals write serialization', () => {
+  beforeEach(() => {
+    storage.values.clear();
+    vi.clearAllMocks();
+    storage.setItem.mockReset();
+    storage.setItem.mockImplementation(async (scope, key, value) => {
+      storage.values.set(`${scope}/${key}`, value);
+      await Promise.resolve();
+    });
+    dismissalsHandles.length = 0;
+  });
+
+  it('does not overwrite the persisted journal before it has loaded', async () => {
+    const client = dismissalsClient();
+    const existing = {
+      reportId: 'report-existing',
+      organizationId: null,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      synced: false,
+    };
+    const releaseRead: { current: (() => void) | undefined } = { current: undefined };
+    storage.getItem.mockImplementationOnce(
+      () =>
+        new Promise<string | null>(resolve => {
+          releaseRead.current = () => {
+            resolve(JSON.stringify([existing]));
+          };
+        })
+    );
+    const mounted = await mountDismissals(client);
+    const first = dismissalsHandles[0];
+    if (!first) {
+      throw new Error('The dismissals hook did not mount');
+    }
+    await vi.waitFor(() => {
+      expect(releaseRead.current).toBeDefined();
+    });
+
+    first.dismiss(dismissibleReport('report-new'));
+    await act(async () => {
+      for (let tick = 0; tick < 32; tick += 1) {
+        // eslint-disable-next-line no-await-in-loop -- let a skipped write settle
+        await Promise.resolve();
+      }
+    });
+    // The journal read is still in flight; a dismissal must not replace the
+    // stored journal with a lone optimistic entry.
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(client.getQueryData(['agent-briefing-dismissals', USER_ID])).toBeUndefined();
+
+    releaseRead.current?.();
+    await vi.waitFor(() => {
+      expect(
+        client.getQueryData<{ reportId: string }[]>(['agent-briefing-dismissals', USER_ID])
+      ).toEqual([existing]);
+    });
+    expect(storage.setItem).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('serializes writes across hook instances and applies each to the latest journal', async () => {
+    const client = dismissalsClient();
+    client.setQueryData(['agent-briefing-dismissals', USER_ID], []);
+    const releases: (() => void)[] = [];
+    storage.setItem.mockImplementation(async (scope, key, value) => {
+      await new Promise<void>(resolve => {
+        releases.push(() => {
+          storage.values.set(`${scope}/${key}`, value);
+          resolve();
+        });
+      });
+    });
+    const mounted = await mountDismissals(client);
+    const first = dismissalsHandles[0];
+    const second = dismissalsHandles[1];
+    if (!first || !second) {
+      throw new Error('The dismissals hooks did not mount');
+    }
+
+    first.dismiss(dismissibleReport('report-A'));
+    await vi.waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+    });
+    second.dismiss(dismissibleReport('report-B'));
+    await flushEffect();
+    // The second hook waits behind the first write for this account.
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+
+    releases.shift()?.();
+    await vi.waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(2);
+    });
+    releases.shift()?.();
+    await vi.waitFor(() => {
+      const stored = JSON.parse(
+        storage.values.get(`${readCacheScope(USER_ID)}/${BRIEFING_DISMISSALS_KEY}`) ?? '[]'
+      ) as { reportId: string }[];
+      expect(stored.map(entry => entry.reportId)).toEqual(['report-A', 'report-B']);
+    });
+    mounted.unmount();
+  });
+
+  it('does not persist a later optimistic dismissal from an older in-flight write', async () => {
+    const client = dismissalsClient();
+    client.setQueryData(['agent-briefing-dismissals', USER_ID], []);
+    const writes: string[] = [];
+    const releaseFirst: { current: (() => void) | undefined } = { current: undefined };
+    storage.setItem.mockImplementation(async (scope, key, value) => {
+      writes.push(value);
+      if (writes.length === 1) {
+        await new Promise<void>(resolve => {
+          releaseFirst.current = () => {
+            storage.values.set(`${scope}/${key}`, value);
+            resolve();
+          };
+        });
+        return;
+      }
+      if (writes.length === 2) {
+        throw new Error('second journal write failed');
+      }
+      storage.values.set(`${scope}/${key}`, value);
+    });
+    const mounted = await mountDismissals(client);
+    const first = dismissalsHandles[0];
+    const second = dismissalsHandles[1];
+    if (!first || !second) {
+      throw new Error('The dismissals hooks did not mount');
+    }
+
+    // Both dismissals are issued before either write settles.
+    first.dismiss(dismissibleReport('report-A'));
+    second.dismiss(dismissibleReport('report-B'));
+    await vi.waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+    });
+    // The second optimistic entry must not leak into the first write's snapshot.
+    expect(JSON.parse(writes[0] ?? '[]')).toHaveLength(1);
+
+    releaseFirst.current?.();
+    await vi.waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(2);
+    });
+    await vi.waitFor(() => {
+      const cached = client.getQueryData<{ reportId: string }[]>([
+        'agent-briefing-dismissals',
+        USER_ID,
+      ]);
+      expect(cached?.map(entry => entry.reportId)).toEqual(['report-A']);
+    });
+
+    // The second write failed and rolled back its optimistic entry; the disk
+    // journal must still contain only the durable first dismissal.
+    const stored = JSON.parse(
+      storage.values.get(`${readCacheScope(USER_ID)}/${BRIEFING_DISMISSALS_KEY}`) ?? '[]'
+    ) as { reportId: string }[];
+    expect(stored.map(entry => entry.reportId)).toEqual(['report-A']);
+    expect(
+      writes.map(value => (JSON.parse(value) as { reportId: string }[]).map(e => e.reportId))
+    ).toEqual([['report-A'], ['report-A', 'report-B']]);
+    mounted.unmount();
+  });
+
+  it('does not let a failed older write roll back a later dismissal', async () => {
+    const client = dismissalsClient();
+    client.setQueryData(['agent-briefing-dismissals', USER_ID], []);
+    const rejectFirst: { current: ((error: Error) => void) | undefined } = { current: undefined };
+    storage.setItem.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst.current = reject;
+        })
+    );
+    const mounted = await mountDismissals(client);
+    const first = dismissalsHandles[0];
+    const second = dismissalsHandles[1];
+    if (!first || !second) {
+      throw new Error('The dismissals hooks did not mount');
+    }
+
+    first.dismiss(dismissibleReport('report-A'));
+    await vi.waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+    });
+    second.dismiss(dismissibleReport('report-B'));
+    await flushEffect();
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+
+    rejectFirst.current?.(new Error('journal write failed'));
+    await vi.waitFor(() => {
+      expect(storage.setItem).toHaveBeenCalledTimes(2);
+    });
+    await vi.waitFor(() => {
+      const stored = JSON.parse(
+        storage.values.get(`${readCacheScope(USER_ID)}/${BRIEFING_DISMISSALS_KEY}`) ?? '[]'
+      ) as { reportId: string }[];
+      expect(stored.map(entry => entry.reportId)).toEqual(['report-B']);
+    });
+    const cached = client.getQueryData<{ reportId: string }[]>([
+      'agent-briefing-dismissals',
+      USER_ID,
+    ]);
+    expect(cached?.map(entry => entry.reportId)).toEqual(['report-B']);
+    mounted.unmount();
+  });
+});
 
 describe('useBriefings polling', () => {
   beforeEach(() => {

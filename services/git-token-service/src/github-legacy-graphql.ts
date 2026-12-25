@@ -10,6 +10,7 @@ import {
   type ValueNode,
 } from 'graphql';
 import { z } from 'zod';
+import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { decodePathnameIteratively } from './github-legacy-policy.js';
 import { parseGitHubGraphqlDocument } from './github-graphql-parse-cache.js';
 
@@ -23,8 +24,7 @@ export type LegacyGitHubGraphqlDecision =
   | { allowed: true; repositoryNodeIds: string[] }
   | { allowed: false; reason: LegacyGitHubGraphqlFailureReason };
 
-/** Matches MAX_GITHUB_LEGACY_GRAPHQL_BYTES in @kilocode/worker-utils/scm-capability-contract. */
-export const MAX_LEGACY_GRAPHQL_BODY_BYTES = 6 * 1024 * 1024;
+export const MAX_LEGACY_GRAPHQL_BODY_BYTES = MAX_GITHUB_LEGACY_GRAPHQL_BYTES;
 const MAX_GRAPHQL_QUERY_CHARS = 65_536;
 const MAX_SELECTION_DEPTH = 32;
 const MAX_SELECTION_FIELDS = 512;

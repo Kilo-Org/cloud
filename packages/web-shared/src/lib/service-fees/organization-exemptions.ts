@@ -4,10 +4,16 @@ import { randomUUID } from 'node:crypto';
 
 import { sql, type SQL } from 'drizzle-orm';
 
+import {
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH,
+} from '@kilocode/web-shared/lib/service-fees/constants';
 import { toIsoTimestamp } from '@kilocode/web-shared/lib/service-fees/values';
 
-export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH = 3;
-export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH = 500;
+export {
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
+  ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH,
+};
 export const ORGANIZATION_SERVICE_FEE_EXEMPTION_LOCK_PREFIX = 'service-fee-exemption:';
 
 export type OrganizationServiceFeeExemptionErrorCode = 'organization_not_found' | 'invalid_reason';

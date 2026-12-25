@@ -17,9 +17,12 @@ import {
   InternalReadProxyPprofFlamegraphSchema,
   InternalReadProxyPprofRequestSchema,
   InternalReadProxyPprofResultSchema,
+  InternalReadProxyTraceSpanSchema,
   InternalReadProxyTraceWaterfallRequestSchema,
   InternalReadProxyTraceWaterfallResultSchema,
+  PERF_PROFILE_MAX_DURATION_MS,
   PERF_PROFILE_MAX_FRAMES_PER_PROFILE,
+  PERF_PROFILE_MAX_LINE,
   PERF_PROFILE_MAX_PROFILES,
   PERF_PROFILE_MAX_SPANS,
   PERF_PROFILE_MAX_TRACE_RECORDS,
@@ -132,6 +135,30 @@ describe('perf-profile internal read proxy contracts', () => {
     ]) {
       expect(InternalReadProxyPprofRequestSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it('shares span line and duration limits with the exported contract constants', () => {
+    expect(PERF_PROFILE_MAX_LINE).toBeLessThan(Number.MAX_SAFE_INTEGER);
+    expect(PERF_PROFILE_MAX_DURATION_MS).toBeGreaterThan(0);
+    expect(
+      InternalReadProxyTraceSpanSchema.safeParse({
+        ...SPAN,
+        line: PERF_PROFILE_MAX_LINE,
+        p95Ms: PERF_PROFILE_MAX_DURATION_MS,
+      }).success
+    ).toBe(true);
+    expect(
+      InternalReadProxyTraceSpanSchema.safeParse({
+        ...SPAN,
+        line: PERF_PROFILE_MAX_LINE + 1,
+      }).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyTraceSpanSchema.safeParse({
+        ...SPAN,
+        p95Ms: PERF_PROFILE_MAX_DURATION_MS + 1,
+      }).success
+    ).toBe(false);
   });
 
   it('validates bounded flamegraph and waterfall response shapes', () => {

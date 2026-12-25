@@ -1092,3 +1092,132 @@ describe('UTS one-use live tickets', () => {
     expect(ipLimit).toHaveBeenCalledExactlyOnceWith({ key: 'ticket:198.51.100.12' });
   });
 });
+
+describe('live ticket dependency failure logging', () => {
+  const OPAQUE = 'B'.repeat(43);
+
+  function structuredLogs(log: { mock: { calls: unknown[][] } }, from = 0) {
+    const calls = log.mock.calls.slice(from);
+    expect(calls.length).toBeGreaterThan(0);
+    return calls.map(args => {
+      expect(args).toHaveLength(2);
+      const [message, fields] = args;
+      expect(message).toBe('Session sync live ticket dependency failure');
+      expect(Object.keys(fields as object).sort()).toEqual(['errorClass', 'event', 'operation']);
+      expect(fields).toMatchObject({ event: 'session_sync_live_ticket_dependency_failure' });
+      expect(typeof (fields as { errorClass: unknown }).errorClass).toBe('string');
+      return fields as { operation: string; errorClass: string };
+    });
+  }
+
+  function expectNoLeakage(log: { mock: { calls: unknown[][] } }, token: string) {
+    const raw = JSON.stringify(log.mock.calls);
+    expect(raw).not.toContain(SECRET);
+    expect(raw).not.toContain(token);
+    expect(raw).not.toContain(OPAQUE);
+  }
+
+  it('logs each dependency failure once with bounded fields and no leakage', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const secretEnv = {
+      ...env,
+      SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true',
+      SESSION_SYNC_SECRET: {
+        get: async () => {
+          throw new Error(`synthetic secret-store outage ${SECRET}`);
+        },
+      },
+    };
+    const token = await grant();
+
+    let mark = log.mock.calls.length;
+    await expect(
+      issueCommandTicket(
+        { ...env, ENVIRONMENT: undefined },
+        { principal, expiresAt: nowSeconds() + 60 },
+        'session-relay',
+        SESSION
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log, mark)).toEqual([
+      expect.objectContaining({ operation: 'ticket_claims', errorClass: 'ConfigurationError' }),
+    ]);
+    expectNoLeakage(log, token);
+
+    mark = log.mock.calls.length;
+    await expect(
+      mintTicket(
+        request(token),
+        { ...env, ENVIRONMENT: undefined },
+        principal,
+        'session-relay',
+        'viewer',
+        SESSION
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log, mark)).toEqual([
+      expect.objectContaining({ operation: 'mint_ticket', errorClass: 'ConfigurationError' }),
+    ]);
+    expectNoLeakage(log, token);
+
+    const signingKey = vi
+      .spyOn(auth, 'syncSigningKey')
+      .mockRejectedValue(new Error(`synthetic signing-key outage ${SECRET}`));
+    mark = log.mock.calls.length;
+    await expect(
+      mintTicket(request(token), env, principal, 'session-relay', 'viewer', SESSION)
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log, mark)).toEqual([
+      expect.objectContaining({ operation: 'sign_ticket', errorClass: 'Error' }),
+    ]);
+    expectNoLeakage(log, token);
+    signingKey.mockRestore();
+
+    mark = log.mock.calls.length;
+    await expect(
+      mintTicket(request(token), secretEnv, principal, 'session-relay', 'viewer', SESSION)
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(structuredLogs(log, mark)).toEqual([
+      expect.objectContaining({ operation: 'mint_ticket_verify_grant', errorClass: 'Error' }),
+    ]);
+    expectNoLeakage(log, token);
+
+    const expected = await verified(await sign(ticketClaims()));
+    mark = log.mock.calls.length;
+    expect(await verifyLiveTicket(await sign(ticketClaims()), secretEnv, expected)).toEqual({
+      ok: false,
+      retryable: true,
+    });
+    expect(structuredLogs(log, mark)).toEqual([
+      expect.objectContaining({
+        operation: 'verify_live_ticket_signing_key',
+        errorClass: 'Error',
+      }),
+    ]);
+    expectNoLeakage(log, token);
+
+    mark = log.mock.calls.length;
+    const result = await redeemLiveTicket(
+      {
+        ...env,
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: Object.assign(stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }), {
+          mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),
+        }),
+        UTS_TICKETS: {
+          redeem: vi.fn(async () => ({ status: 'unavailable' })),
+        },
+      },
+      OPAQUE,
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    expect(result).toEqual({ ok: false, retryable: true });
+    expect(structuredLogs(log, mark)).toEqual([
+      expect.objectContaining({ operation: 'redeem_live_ticket_feed_auth' }),
+    ]);
+    expectNoLeakage(log, token);
+  });
+});

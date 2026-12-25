@@ -1294,6 +1294,55 @@ export class TriggerDO extends DurableObject<Env> {
     };
   }
 
+  /**
+   * Claims a captured existing-chat request in one statement: only while the row is still
+   * `captured` does it move to `inprogress`, so a concurrent delivery that also read `captured`
+   * gets `lost` instead of overwriting the row or sending a duplicate message. Unlike
+   * `claimDispatch`, existing-chat deliveries carry no callback capability or work grant.
+   */
+  async claimExistingChatDelivery(
+    requestId: string,
+    claim: { startedAt: string; cloudAgentSessionId: string }
+  ): Promise<DispatchClaimResult> {
+    await this.ensureSchema();
+    const claimed = this.db
+      .update(requestsTable)
+      .set({
+        process_status: 'inprogress',
+        started_at: claim.startedAt,
+        cloud_agent_session_id: claim.cloudAgentSessionId,
+      })
+      .where(and(eq(requestsTable.id, requestId), eq(requestsTable.process_status, 'captured')))
+      .returning({ id: requestsTable.id })
+      .all();
+    if (claimed.length === 1) {
+      logger.info('Request updated', {
+        requestId,
+        updates: {
+          process_status: 'inprogress',
+          started_at: claim.startedAt,
+          cloud_agent_session_id: claim.cloudAgentSessionId,
+        },
+      });
+      return { outcome: 'claimed' };
+    }
+
+    const [row] = this.db
+      .select({
+        processStatus: requestsTable.process_status,
+        cloudAgentSessionId: requestsTable.cloud_agent_session_id,
+      })
+      .from(requestsTable)
+      .where(eq(requestsTable.id, requestId))
+      .all();
+    if (!row) return { outcome: 'missing' };
+    return {
+      outcome: 'lost',
+      processStatus: row.processStatus,
+      cloudAgentSessionId: row.cloudAgentSessionId,
+    };
+  }
+
   async authorizeAutomationDispatch(
     input: z.infer<typeof AutomationRuntimeAdmissionSchema>
   ): Promise<boolean> {

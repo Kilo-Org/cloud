@@ -584,6 +584,7 @@ describe('SystemSearchIndexSync', () => {
     const harness = await loadHarness(bridge);
     const queryClient = new QueryClient();
     const report = vi.fn<(error: unknown) => void>();
+    const apply = vi.fn(async () => undefined);
     const sync = new harness.SystemSearchIndexSync({
       queryClient,
       collect: async () => ({
@@ -595,14 +596,36 @@ describe('SystemSearchIndexSync', () => {
       fingerprints: async () => {
         throw new Error('The system search ledger did not respond.');
       },
-      apply: async () => undefined,
+      apply,
       report,
       isEnabled: () => true,
     });
 
     await expect(sync.syncNow()).resolves.toBe('failed');
     expect(report).toHaveBeenCalledOnce();
-    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed collection once and leaves the index untouched', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const report = vi.fn<(error: unknown) => void>();
+    const apply = vi.fn(async () => undefined);
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        throw new Error('The search collection did not settle.');
+      },
+      fingerprints: async () => ({}),
+      apply,
+      report,
+      isEnabled: () => true,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('failed');
+    expect(report).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it('resolves failed instead of rejecting when a dependency throws', async () => {

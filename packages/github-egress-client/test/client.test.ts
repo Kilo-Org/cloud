@@ -7,10 +7,12 @@ import {
 } from '@kilocode/service-token-client';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  GITHUB_EGRESS_AUDIENCES,
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_CLIENT_FAILED_EVENT,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_GIT_AUDIENCE,
+  GITHUB_EGRESS_HOSTS,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REASONS,
   GITHUB_EGRESS_REFUSAL_HEADER,
@@ -189,6 +191,16 @@ describe('audience mapping', () => {
   it('derives the egress audiences from the canonical STS service names', () => {
     expect(GITHUB_EGRESS_REST_AUDIENCE).toBe(STS_GITHUB_EGRESS_REST_AUDIENCE);
     expect(GITHUB_EGRESS_GIT_AUDIENCE).toBe(STS_GITHUB_EGRESS_GIT_AUDIENCE);
+    expect(GITHUB_EGRESS_AUDIENCES).toEqual([
+      STS_GITHUB_EGRESS_REST_AUDIENCE,
+      STS_GITHUB_EGRESS_GIT_AUDIENCE,
+    ]);
+  });
+
+  it('maps every egress host to a canonical audience and reaches every audience', () => {
+    const mapped = GITHUB_EGRESS_HOSTS.map(host => githubEgressAudience(host));
+    expect(mapped).not.toContain(null);
+    expect(new Set(mapped)).toEqual(new Set(GITHUB_EGRESS_AUDIENCES));
   });
 
   it('maps api.github.com to the REST audience and github.com to the git audience', () => {

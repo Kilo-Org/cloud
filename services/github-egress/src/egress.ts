@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import {
+  GITHUB_EGRESS_AUDIENCES,
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
@@ -11,8 +12,14 @@ import {
   type GitHubEgressAudience,
   type GitHubEgressReason,
 } from '@kilocode/github-egress-client/contract';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { failureResponse, type Verifier, type VerifyResult } from '@kilocode/verify';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  createVerifier,
+  failureResponse,
+  httpJwksSource,
+  type Verifier,
+  type VerifyResult,
+} from '@kilocode/verify';
 import { createLimits, type LimitConfig, type Limits } from './limits';
 import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream';
 
@@ -59,6 +66,28 @@ export type EgressVerifier = {
   audience: GitHubEgressAudience;
   verifier: Verifier<false>;
 };
+
+/** One verifier per STS environment and contract audience, derived from the shared audience list. */
+export function createEgressVerifiers(
+  environments: readonly StsEnvironment[],
+  publicUrl: string
+): EgressVerifier[] {
+  return environments.flatMap(environment =>
+    GITHUB_EGRESS_AUDIENCES.map(audience => ({
+      environment,
+      audience,
+      verifier: createVerifier({
+        audience,
+        environment,
+        resourceMetadataUrl: `${publicUrl}/.well-known/oauth-protected-resource`,
+        sts: {
+          issuer: STS_ISSUERS[environment],
+          jwks: httpJwksSource(STS_ISSUERS[environment]),
+        },
+      }),
+    }))
+  );
+}
 
 /** One line per request and, on a refusal, one more with the reason and the stable code. */
 export type EgressLogLine = {

@@ -1,13 +1,6 @@
-import {
-  GITHUB_EGRESS_GIT_AUDIENCE,
-  GITHUB_EGRESS_REST_AUDIENCE,
-  type GitHubEgressAudience,
-} from '@kilocode/github-egress-client/contract';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
-import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { ConfigurationError, readConfig, type EgressConfig } from './config';
 import { resolveDestination, systemLookup } from './destination';
-import { createEgress, type EgressVerifier } from './egress';
+import { createEgress, createEgressVerifiers } from './egress';
 import { createEgressServer } from './server';
 import { createUpstream } from './upstream';
 
@@ -15,11 +8,6 @@ import { createUpstream } from './upstream';
  * The egress process. It listens on a private instance port behind the load balancer, which
  * terminates TLS. Configuration is non-secret; the README lists every variable and its default.
  */
-
-const AUDIENCES: readonly GitHubEgressAudience[] = [
-  GITHUB_EGRESS_REST_AUDIENCE,
-  GITHUB_EGRESS_GIT_AUDIENCE,
-];
 
 function write(line: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
@@ -38,21 +26,7 @@ function main(): void {
     return;
   }
 
-  const verifiers: EgressVerifier[] = config.environments.flatMap(environment =>
-    AUDIENCES.map(audience => ({
-      environment,
-      audience,
-      verifier: createVerifier({
-        audience,
-        environment,
-        resourceMetadataUrl: `${config.publicUrl}/.well-known/oauth-protected-resource`,
-        sts: {
-          issuer: STS_ISSUERS[environment],
-          jwks: httpJwksSource(STS_ISSUERS[environment]),
-        },
-      }),
-    }))
-  );
+  const verifiers = createEgressVerifiers(config.environments, config.publicUrl);
 
   const upstream = createUpstream({
     resolve: hostname => resolveDestination(hostname, systemLookup),

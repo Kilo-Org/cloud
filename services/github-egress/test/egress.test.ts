@@ -3,6 +3,7 @@ import { createServer, request as httpRequest, type IncomingMessage } from 'node
 import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 import {
+  GITHUB_EGRESS_AUDIENCES,
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_GIT_AUDIENCE,
@@ -15,6 +16,7 @@ import {
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   createEgress,
+  createEgressVerifiers,
   type EgressLogLine,
   type EgressRequest,
   type EgressResponse,
@@ -497,6 +499,36 @@ describe('caller authentication', () => {
     const response = await egress(request({ token: foreign }));
 
     expect(response.status).toBe(401);
+  });
+});
+
+describe('verifier wiring', () => {
+  it('builds one verifier per contract audience for every environment', () => {
+    const environments = ['production', 'development'] as const;
+    const verifiers = createEgressVerifiers(environments, 'https://egress.example.com');
+
+    expect(verifiers.map(entry => [entry.environment, entry.audience])).toEqual(
+      environments.flatMap(environment =>
+        GITHUB_EGRESS_AUDIENCES.map(audience => [environment, audience])
+      )
+    );
+  });
+
+  it('refuses a destination whose audience has no verifier', async () => {
+    const { egress, lines } = setup({
+      verifiers: verifiersFor(issuer).filter(
+        entry => entry.audience === GITHUB_EGRESS_REST_AUDIENCE
+      ),
+    });
+    const response = await egress(
+      request({
+        token: gitToken,
+        target: `/${CALLER}/github.com/o/r.git/info/refs?service=git-upload-pack`,
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(lines[1]).toMatchObject({ reason: 'egress_unavailable', code: 'verifier_missing' });
   });
 });
 

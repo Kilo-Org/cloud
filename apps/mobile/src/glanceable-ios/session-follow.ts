@@ -138,7 +138,7 @@ export function endCard(
  * Stop following one session in this process: its card, its press state, and
  * the scope record it was followed under.
  */
-export function forgetFollow(sessionId: string): void {
+function forgetFollow(sessionId: string): void {
   clearSessionCardPress(sessionId);
   cardScopes.forgetSessionCardScopes([sessionId]);
   if (cards.delete(sessionId)) {

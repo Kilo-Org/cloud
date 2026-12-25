@@ -35,10 +35,6 @@ function createModeDO(
       for (const key of typeof keyOrKeys === 'string' ? [keyOrKeys] : keyOrKeys)
         entries.delete(key);
     }),
-    list: vi.fn(
-      async (options?: { limit?: number }) =>
-        new Map([...entries.entries()].slice(0, options?.limit ?? entries.size))
-    ),
     deleteAll: vi.fn(async () => {
       entries.clear();
     }),
@@ -88,12 +84,16 @@ describe('AutoRoutingModeConfigDO', () => {
     }
   );
 
-  it('returns the same unconfigured mode for repeated reads without writing', async () => {
-    const { modeDO, storage } = createModeDO({});
+  it('marks an unconfigured object once and returns null without further writes', async () => {
+    const { modeDO, storage, entries } = createModeDO({});
     await expect(modeDO.getMode()).resolves.toBeNull();
-    await expect(modeDO.getMode()).resolves.toBeNull();
-    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.put).toHaveBeenCalledExactlyOnceWith('persisted', true);
     expect(storage.delete).not.toHaveBeenCalled();
+
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    expect(storage.put).toHaveBeenCalledOnce();
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(entries.get('persisted')).toBe(true);
   });
 
   it('returns the same configured mode for repeated reads without writing', async () => {
@@ -104,13 +104,20 @@ describe('AutoRoutingModeConfigDO', () => {
     expect(storage.delete).not.toHaveBeenCalled();
   });
 
-  it('drops every stored row when a cleared object holds nothing else', async () => {
+  it('clears the mode while persisting the object marker', async () => {
     const { modeDO, storage, entries } = createModeDO({ mode: 'best_accuracy' });
 
     await modeDO.setMode(null);
 
-    expect(storage.deleteAll).toHaveBeenCalledOnce();
-    expect(entries.size).toBe(0);
+    expect(storage.delete).toHaveBeenCalledWith('mode');
+    expect(storage.put).toHaveBeenCalledExactlyOnceWith('persisted', true);
+    expect(storage.deleteAll).not.toHaveBeenCalled();
+    expect(entries.size).toBe(1);
+    expect(entries.get('persisted')).toBe(true);
+
+    storage.put.mockClear();
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    expect(storage.put).not.toHaveBeenCalled();
   });
 
   it('treats invalid saved modes as unconfigured', async () => {

@@ -137,6 +137,11 @@ export const SECURITY_INTENTS = [
   'start_analysis',
   'apply_auto_remediation',
 ] as const;
+export type SecurityLedgerIntent = (typeof SECURITY_INTENTS)[number];
+
+export function isSecurityLedgerIntent(value: string): value is SecurityLedgerIntent {
+  return (SECURITY_INTENTS as readonly string[]).includes(value);
+}
 
 /**
  * Ledger intent per security command type. The ledger intent names predate the

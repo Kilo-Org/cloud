@@ -39,6 +39,12 @@ import {
   type OperationLedgerRow,
 } from './schema';
 
+export {
+  SECURITY_INTENTS,
+  isSecurityLedgerIntent,
+  type SecurityLedgerIntent,
+} from '@kilocode/app-shared/analytics';
+
 // ----- constants -----------------------------------------------------------
 
 /** Default retention in days after admission (the dedupe window). */

@@ -38,6 +38,7 @@ import {
   SECURITY_COMMAND_SETTLED_EVENT,
   SECURITY_INTENT_FOR_COMMAND_TYPE,
   SECURITY_INTENTS,
+  isSecurityLedgerIntent,
   SESSION_CREATED_EVENT,
   SESSION_CREATE_SETTLED_EVENT,
   SESSION_VIEWED_EVENT,
@@ -354,6 +355,15 @@ describe('security intent map', () => {
       start_analysis: 'start_analysis',
       apply_auto_remediation: 'apply_auto_remediation',
     });
+  });
+
+  it('accepts exactly the SECURITY_INTENTS members and rejects other strings', () => {
+    for (const intent of SECURITY_INTENTS) {
+      expect(isSecurityLedgerIntent(intent)).toBe(true);
+    }
+    expect(isSecurityLedgerIntent('manual_sync ')).toBe(false);
+    expect(isSecurityLedgerIntent('unknown')).toBe(false);
+    expect(isSecurityLedgerIntent('')).toBe(false);
   });
 });
 

@@ -194,6 +194,61 @@ describe('get_workflow', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('reuses the by-id workflow cache across repeated watchable tool lookups after search', async () => {
+    const values = new Map<string, unknown>();
+    const workflow = {
+      createdAt: 100,
+      description: 'desc',
+      id: 'wf-1',
+      name: 'My WF',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      updatedAt: 200,
+    };
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [workflow]);
+    values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [
+        {
+          createdAt: 100,
+          description: 'desc',
+          id: 'wf-1',
+          name: 'My WF',
+          scopeOrigin: 'https://example.com',
+          updatedAt: 200,
+        },
+      ],
+      revision: 'revision-1',
+    });
+    values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
+    const getItem = vi.fn((key: string) => values.get(key));
+    const ctx = createBaseCtx({
+      storage: {
+        getItem: key => getItem(key),
+        removeItem: vi.fn().mockResolvedValue(undefined),
+        setItem: vi.fn().mockResolvedValue(undefined),
+        watch: () => () => {},
+      },
+    });
+
+    const search = await executeWorkflowToolCall(createToolCall('search_workflows'), ctx);
+    expect(search.ok).toBe(true);
+    const first = await executeWorkflowToolCall(
+      createToolCall('get_workflow', { workflowId: 'wf-1' }),
+      ctx
+    );
+    const second = await executeWorkflowToolCall(
+      createToolCall('get_workflow', { workflowId: 'wf-1' }),
+      ctx
+    );
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+
+    const canonicalReads = getItem.mock.calls.filter(
+      ([key]) => key === AGENT_WORKFLOWS_STORAGE_KEY
+    );
+    expect(canonicalReads).toHaveLength(1);
+  });
+
   it('returns error for not found', async () => {
     const ctx = createBaseCtx();
     (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([]);

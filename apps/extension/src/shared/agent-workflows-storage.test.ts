@@ -15,6 +15,7 @@ import type {
   PendingAgentWorkflowDraft,
 } from './agent-workflows';
 import {
+  AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE,
   AGENT_WORKFLOWS_CACHE_MAX_SIZE,
   AGENT_WORKFLOWS_CACHE_TTL_MS,
   AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
@@ -957,6 +958,148 @@ describe('workflow metadata index and cache', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it('caches watchable by-id lookups after a metadata read until invalidation or watch changes', async () => {
+    const values = new Map<string, unknown>();
+    const first: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-1',
+      name: 'First',
+      updatedAt: 1,
+    };
+    const second: AgentWorkflow = { ...first, id: 'wf-2', name: 'Second' };
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [first, second]);
+    values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [first, second].map(workflow => ({
+        createdAt: workflow.createdAt,
+        description: workflow.description,
+        id: workflow.id,
+        name: workflow.name,
+        scopeOrigin: workflow.scopeOrigin,
+        updatedAt: workflow.updatedAt,
+      })),
+      revision: 'revision-1',
+    });
+    values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
+    const { callbacks, getItem, storage } = createWatchableStorage(values);
+
+    await loadAgentWorkflowMetadata(storage);
+    getItem.mockClear();
+
+    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
+    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
+    await expect(loadAgentWorkflowById(storage, 'wf-2')).resolves.toMatchObject({ id: 'wf-2' });
+    // eslint-disable-next-line vitest/prefer-called-times -- Single canonical read across looked-up ids reads clearer as once.
+    expect(getItem).toHaveBeenCalledOnce();
+
+    callbacks.get(AGENT_WORKFLOWS_STORAGE_KEY)?.();
+    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
+    expect(getItem).toHaveBeenCalledTimes(2);
+
+    invalidateAgentWorkflowsCache(storage);
+    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
+    expect(getItem).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds cached by-id results with LRU eviction per storage entry', async () => {
+    const values = new Map<string, unknown>();
+    const workflow: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-0',
+      updatedAt: 1,
+    };
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [workflow]);
+    const { storage } = createWatchableStorage(values);
+
+    await loadAgentWorkflowById(storage, 'wf-0');
+    for (let index = 1; index <= AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- LRU fill order depends on sequential distinct lookups.
+      await expect(loadAgentWorkflowById(storage, `missing-${index}`)).resolves.toBeUndefined();
+    }
+    const safeParse = vi.spyOn(storedAgentWorkflowsSchema, 'safeParse');
+    try {
+      // The oldest id was evicted, so resolving it again reparses the cached raw collection.
+      await loadAgentWorkflowById(storage, 'wf-0');
+      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
+      expect(safeParse).toHaveBeenCalledOnce();
+      // The most recent id is still cached and does not reparse.
+      await loadAgentWorkflowById(storage, `missing-${AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE}`);
+      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
+      expect(safeParse).toHaveBeenCalledOnce();
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
+
+  it('reuses non-watchable by-id entries only while the raw reference is unchanged', async () => {
+    const storage = createStorage();
+    const saved: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-1',
+      name: 'First',
+      updatedAt: 1,
+    };
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [saved]);
+    const safeParse = vi.spyOn(storedAgentWorkflowsSchema, 'safeParse');
+    try {
+      await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({
+        name: 'First',
+      });
+      await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({
+        name: 'First',
+      });
+      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
+      expect(safeParse).toHaveBeenCalledOnce();
+
+      storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [{ ...saved, name: 'Second' }]);
+      await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({
+        name: 'Second',
+      });
+      expect(safeParse).toHaveBeenCalledTimes(2);
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
+
+  it('does not commit a superseded in-flight by-id read after invalidation', async () => {
+    const values = new Map<string, unknown>();
+    const stale: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-1',
+      name: 'Stale',
+      updatedAt: 1,
+    };
+    const fresh: AgentWorkflow = { ...stale, name: 'Fresh' };
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const getItem = vi.fn(() => {
+      reads += 1;
+      return reads === 1 ? promise : values.get(AGENT_WORKFLOWS_STORAGE_KEY);
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: () => getItem(),
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+      watch: () => () => {},
+    };
+
+    const pending = loadAgentWorkflowById(storage, 'wf-1');
+    invalidateAgentWorkflowsCache(storage);
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [fresh]);
+    resolve([stale]);
+
+    await expect(pending).resolves.toMatchObject({ name: 'Stale' });
+    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ name: 'Fresh' });
+    expect(getItem).toHaveBeenCalledTimes(2);
   });
 
   it('bounds the number of cached storage areas and unwatches evicted entries', async () => {

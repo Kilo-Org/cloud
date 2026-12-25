@@ -34,6 +34,7 @@ export interface WorkflowToolContext {
     getItem(key: string): MaybePromise<unknown>;
     setItem(key: string, value: unknown): void | Promise<void>;
     removeItem(key: string): void | Promise<void>;
+    watch?(key: string, callback: () => void): () => void;
   };
   readonly signal: AbortSignal;
   readonly requestApproval: (kind: ApprovalKind, draft: ApprovalDraft) => Promise<ApprovalOutcome>;

@@ -20,6 +20,7 @@ import {
 } from '../grants/personal-domain-sso-mode';
 import {
   noPersonalGrantSso,
+  observePersonalDomainSso,
   resolvePersonalGrantSso,
   type PersonalGrantSso,
 } from '../grants/personal-sso';
@@ -217,7 +218,10 @@ export type WebSessionAccess = <Result>(
   work: (store: WebSessionStore) => Promise<Result>
 ) => Promise<Result>;
 
-export type WebSessionStoreOptions = { personalDomainSsoMode?: PersonalDomainSsoMode };
+export type WebSessionStoreOptions = {
+  personalDomainSsoMode?: PersonalDomainSsoMode;
+  waitUntil?: WaitUntil;
+};
 
 export function webSessionAccess(
   connectionString: string,
@@ -236,7 +240,12 @@ export function webSessionAccess(
       ) => session.access(inner => inner.transaction(work, options)),
     } as unknown as IdentityStore;
     return session.scope(() =>
-      work(identityStoreWebSessions(store, ports, () => session.release(), options))
+      work(
+        identityStoreWebSessions(store, ports, () => session.release(), {
+          ...options,
+          waitUntil: { waitUntil: promise => context.waitUntil(promise) },
+        })
+      )
     );
   };
 }
@@ -377,6 +386,36 @@ export function identityStoreWebSessions(
 
     async mint(input) {
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (input.orgId === null && personalMode === 'observe' && target !== null) {
+        if (target.connection !== null) release?.();
+        const sessionSso = await sessionSsoOf(ports, target);
+        const result = await store.transaction(tx =>
+          mintBrowserToken(tx, input, null, sessionSso, {
+            mode: 'observe',
+            sessionSso,
+            domainSso: undefined,
+          })
+        );
+        if (result.outcome === 'issued' && target.primaryEmail != null) {
+          const probe = observePersonalDomainSso(ports, {
+            primaryEmail: target.primaryEmail,
+            sessionSso,
+            proof: { connection: target.connection, organization: target.organization },
+            meta: {
+              flow: 'browser_token',
+              clientKind: 'first_party',
+              grantId: result.sessionId,
+            },
+          });
+          if (options.waitUntil !== undefined) {
+            options.waitUntil.waitUntil(probe.catch(() => undefined));
+          } else {
+            release?.();
+            await probe;
+          }
+        }
+        return result;
+      }
       const { authority, sessionSso, personal } = await resolveHandleAuthority(input.orgId, target);
       return store.transaction(tx => mintBrowserToken(tx, input, authority, sessionSso, personal));
     },

@@ -165,6 +165,15 @@ describe('KiloCommandRowView template preview', () => {
     expect(Math.max(...sessionLive.inputLengths)).toBeLessThanOrEqual(256);
   });
 
+  it('stops widening once a prefix normalizes past the preview limit', () => {
+    const template = `${'a'.repeat(41)}${'\u200B'.repeat(50_000)}`;
+    const root = renderRow({ template });
+
+    expect(previewNodes(root)[0]?.children).toEqual([`${'a'.repeat(39)}…`]);
+    expect(sessionLive.inputLengths.length).toBeGreaterThan(0);
+    expect(Math.max(...sessionLive.inputLengths)).toBeLessThanOrEqual(256);
+  });
+
   it('widens the prefix past leading whitespace and format controls', () => {
     const visible = 'Review the diff then explain the failing login test';
     const template = `${' '.repeat(200)}\u202E${'\u200B'.repeat(200)}${visible}`;

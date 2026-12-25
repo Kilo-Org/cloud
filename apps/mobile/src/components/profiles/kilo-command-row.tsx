@@ -64,7 +64,7 @@ function templatePreview(template: string): string | null {
     if (
       lineBreak !== -1 ||
       prefixLength >= template.length ||
-      (normalized !== null && normalized.length >= TEMPLATE_PREVIEW_LIMIT + 2)
+      (normalized !== null && normalized.length >= TEMPLATE_PREVIEW_LIMIT + 1)
     ) {
       return sessionLiveText(line, TEMPLATE_PREVIEW_LIMIT);
     }

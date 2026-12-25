@@ -140,6 +140,15 @@ function authorizeGit(
   return deny('operation_not_allowed');
 }
 
+function isAllowedBranchReadPath(path: string): boolean {
+  if (path === 'branches') return true;
+  if (!path.startsWith('branches/')) return false;
+  const segments = path.slice('branches/'.length).split('/');
+  if (segments.some(segment => segment.length === 0)) return false;
+  // A slash-containing branch name is ambiguous with nested protection routes.
+  return segments.length === 1 || segments.every(segment => segment.toLowerCase() !== 'protection');
+}
+
 function authorizeRest(
   request: GitHubTaskRequest,
   url: URL,
@@ -188,7 +197,8 @@ function authorizeRest(
     if (getGitHubTaskArchive(archiveUrl)) return download();
     const allowed =
       path === '' ||
-      /^(?:contents(?:\/.*)?|readme|branches(?:\/[^/]+)?|tags|languages)$/.test(path) ||
+      isAllowedBranchReadPath(path) ||
+      /^(?:contents(?:\/.*)?|readme|tags|languages)$/.test(path) ||
       /^(?:commits(?:\/[^/]+(?:\/(?:status|statuses|check-runs))?)?|compare\/[^/]+|git\/(?:ref|refs|matching-refs)\/.*|git\/(?:blobs|trees|commits)\/[a-f0-9]{40})$/.test(
         path
       ) ||

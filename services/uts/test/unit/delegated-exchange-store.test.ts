@@ -390,8 +390,8 @@ describe('delegated exchange organization fence', () => {
     });
   });
 
-  it('refuses a live MCP family with a newer subject operation as retryable 40001', async () => {
-    const { db } = database(query =>
+  it('refuses a version-fenced MCP family with retryable 40001 without a browser probe', async () => {
+    const { db, queries } = database(query =>
       isMcpGateFamilySelect(query)
         ? [
             [
@@ -426,10 +426,11 @@ describe('delegated exchange organization fence', () => {
       failure: 'retryable',
       sqlState: '40001',
     });
+    expect(queries.some(isBrowserSession)).toBe(false);
   });
 
-  it('refuses a live MCP family while a prepared authority hold exists as retryable 40001', async () => {
-    const { db } = database(query =>
+  it('refuses a held MCP family with retryable 40001 without a browser probe', async () => {
+    const { db, queries } = database(query =>
       isMcpGateFamilySelect(query)
         ? [
             [
@@ -464,6 +465,7 @@ describe('delegated exchange organization fence', () => {
       failure: 'retryable',
       sqlState: '40001',
     });
+    expect(queries.some(isBrowserSession)).toBe(false);
   });
 
   it('returns invalid_grant for a missing or non-live MCP family', async () => {
@@ -622,12 +624,48 @@ describe('familyOrgAuthorityIsCurrent', () => {
         {
           versionFenceChecked: true,
           lockedBrowserSession: {
+            browserSessionId: 'session-1',
             ssoConnectionId: 'conn-1',
             ssoOrganizationId: 'workos-org-1',
           },
         }
       )
     ).resolves.toBe(true);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('rejects a locked browser proof from another session', async () => {
+    const requiredAuthority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { ...organization, ssoEnforcement: 'required' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: ORG,
+        orgName: 'Target',
+        workosOrganizationId: 'workos-org-1',
+        workosConnectionIds: ['conn-1'],
+        workosConnectionId: 'conn-1',
+        verifiedDomains: ['example.com'],
+        enforcement: 'required',
+      },
+      authorityVersion: 7,
+    };
+    const { db, queries } = database();
+    await expect(
+      familyOrgAuthorityIsCurrent(
+        db,
+        { ...family, amr: ['device_grant'], browserSessionId: 'session-1' },
+        requiredAuthority,
+        {
+          versionFenceChecked: true,
+          lockedBrowserSession: {
+            browserSessionId: 'session-2',
+            ssoConnectionId: 'conn-1',
+            ssoOrganizationId: 'workos-org-1',
+          },
+        }
+      )
+    ).resolves.toBe(false);
     expect(queries).toHaveLength(0);
   });
 

@@ -206,7 +206,8 @@ export async function exchangeDelegated(
         accountId,
         grantId,
         input.clientId,
-        input.orgId
+        input.orgId,
+        { skipBrowserProofWhenFenced: true }
       );
       if (lockedMcpGrant === null) mcpGateRefused = true;
     }

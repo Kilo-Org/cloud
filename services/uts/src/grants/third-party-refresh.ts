@@ -74,6 +74,7 @@ export type LockedSelectedOrgMcpGrant = {
   authorityHeld: boolean;
   versionFenced: boolean;
   browserSession: {
+    browserSessionId: string;
     ssoConnectionId: string | null;
     ssoOrganizationId: string | null;
   };
@@ -83,7 +84,9 @@ export type LockedSelectedOrgMcpGrant = {
  * Locks the live selected-organization MCP grant family exclusively (the client stays shared),
  * verifies the live browser-session SSO proof under a shared lock, and returns the family state
  * together with the verified browser session proof. The caller holds the shared subject lock
- * before this row lock.
+ * before this row lock. A caller that refuses the grant on a prepared authority hold or a newer
+ * authority version can pass `skipBrowserProofWhenFenced` to refuse those transient fences without
+ * touching the browser session row.
  */
 export async function lockCurrentSelectedOrgMcpGrant(
   tx: UtsDb,
@@ -91,7 +94,8 @@ export async function lockCurrentSelectedOrgMcpGrant(
   accountId: string,
   grantId: string,
   clientId: string,
-  orgId: string | null
+  orgId: string | null,
+  options?: { skipBrowserProofWhenFenced?: boolean }
 ): Promise<LockedSelectedOrgMcpGrant | null> {
   if (orgId === null) return null;
   const family = alias(thirdPartyGrantFamilies, 'family');
@@ -141,6 +145,24 @@ export async function lockCurrentSelectedOrgMcpGrant(
     )
     .for('update', { of: [family] });
   if (!source || source.browserId === null) return null;
+  if (
+    options?.skipBrowserProofWhenFenced === true &&
+    (source.authorityHeld || source.versionFenced)
+  ) {
+    return {
+      amr: source.amr,
+      browserSessionId: source.browserId,
+      connection: source.connection,
+      organization: source.organization,
+      authorityHeld: source.authorityHeld,
+      versionFenced: source.versionFenced,
+      browserSession: {
+        browserSessionId: source.browserId,
+        ssoConnectionId: null,
+        ssoOrganizationId: null,
+      },
+    };
+  }
   const browserProof = await selectedOrgSsoFromBrowser(
     tx,
     authority,
@@ -164,6 +186,7 @@ export async function lockCurrentSelectedOrgMcpGrant(
     authorityHeld: source.authorityHeld,
     versionFenced: source.versionFenced,
     browserSession: {
+      browserSessionId: source.browserId,
       ssoConnectionId: browserProof.connection,
       ssoOrganizationId: browserProof.organization,
     },
@@ -298,6 +321,7 @@ export async function familyOrgAuthorityIsCurrent(
   options?: {
     versionFenceChecked?: boolean;
     lockedBrowserSession?: {
+      browserSessionId?: string;
       ssoConnectionId: string | null;
       ssoOrganizationId: string | null;
     };
@@ -315,7 +339,13 @@ export async function familyOrgAuthorityIsCurrent(
     if (requirement !== 'required') return true;
     if (family.browserSessionId === null) return false;
     if (options?.lockedBrowserSession !== undefined) {
-      return browserSessionSatisfiesOrgSsoLocked(authority, options.lockedBrowserSession);
+      const locked = options.lockedBrowserSession;
+      if (
+        locked.browserSessionId !== undefined &&
+        locked.browserSessionId !== family.browserSessionId
+      )
+        return false;
+      return browserSessionSatisfiesOrgSsoLocked(authority, locked);
     }
     return await browserSessionSatisfiesOrgSsoById(
       tx,

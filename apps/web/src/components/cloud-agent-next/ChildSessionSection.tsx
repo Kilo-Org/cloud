@@ -19,6 +19,7 @@ import {
   type ToolPartCountSnapshot,
 } from './child-session-status';
 import type { SessionStatus } from '@kilocode/cloud-agent-sdk/schemas';
+import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 
 const MAX_NESTING_DEPTH = 5;
 const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
@@ -335,10 +336,6 @@ function getTaskModel(toolPart?: ToolPart): string | undefined {
   return formatModelRefName({ providerID, modelID });
 }
 
-function isKiloSessionId(sessionId: string | undefined): sessionId is KiloSessionId {
-  return sessionId !== undefined && sessionId.startsWith('ses_') && sessionId.length === 30;
-}
-
 /**
  * Extract the child session ID from a task tool part.
  * The session ID is stored in state.metadata.sessionId.
@@ -349,7 +346,7 @@ export function getTaskToolSessionId(toolPart: ToolPart): KiloSessionId | undefi
   if (state.status === 'running' || state.status === 'completed') {
     const metadata = state.metadata;
     const sessionId = getStringProperty(metadata, 'sessionId');
-    return isKiloSessionId(sessionId) ? sessionId : undefined;
+    return sessionIdSchema.safeParse(sessionId).success ? (sessionId as KiloSessionId) : undefined;
   }
   return undefined;
 }

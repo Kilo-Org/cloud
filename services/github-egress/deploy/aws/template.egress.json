@@ -107,7 +107,8 @@
     "DenialEventName": {
       "Type": "String",
       "Default": "github_egress_denied",
-      "Description": "Structured log event name counted by the denial metric filter."
+      "AllowedValues": ["github_egress_denied"],
+      "Description": "Structured log event name counted by the denial metric filter. Fixed to the event the service emits."
     },
     "DenialMetricNamespace": {
       "Type": "String",

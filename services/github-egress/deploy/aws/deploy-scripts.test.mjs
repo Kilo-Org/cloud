@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const deployDir = fileURLToPath(new URL('.', import.meta.url));
 const bakeScript = join(deployDir, 'bake-ami.sh');
+const workspaceRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const deployScript = join(deployDir, 'deploy.sh');
 const verifyMainAncestorScript = join(deployDir, 'verify-main-ancestor.sh');
 const stackPolicy = readFileSync(join(deployDir, 'stack-policy.json'), 'utf8');
@@ -96,6 +97,10 @@ test('bake-ami.sh reuses matching BuildKey AMI without launching a builder', () 
     const { binDir, readCalls } = makeFakeBin(
       dir,
       `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
 if (args[0] === 'ssm' && args[1] === 'get-parameter') {
   console.log('ami-0ba5e1234567890');
   process.exit(0);
@@ -124,7 +129,159 @@ process.exit(1);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), 'ami-0ee151111111111');
     const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
-    assert.deepEqual(commands, ['ssm get-parameter', 'ec2 describe-images']);
+    assert.deepEqual(commands, [
+      'cloudformation describe-stacks',
+      'ssm get-parameter',
+      'ec2 describe-images',
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh bakes the effective stack EgressLogGroupName override instead of the template default', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-stack-log-group-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("stack-log-group");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.log(JSON.stringify({
+    Parameters: [
+      { ParameterKey: 'EgressLogGroupName', ParameterValue: '/kilo/github-egress-override' },
+    ],
+    Outputs: [
+      { OutputKey: 'LogGroupName', OutputValue: '/kilo/github-egress-override' },
+    ],
+  }));
+  process.exit(0);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  const udIdx = args.indexOf('--user-data');
+  if (udIdx >= 0 && args[udIdx + 1]?.startsWith('file://')) {
+    writeFileSync(${JSON.stringify(join(dir, 'captured-userdata.sh'))}, readFileSync(args[udIdx + 1].slice('file://'.length), 'utf8'));
+  }
+  save();
+  console.log('i-0cafe00000000002');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  console.log('booting...\\nKILO-BAKE-OK:' + state.buildKey);
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'create-image') {
+  console.log('ami-0de0ba5ed123457');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'wait' || args[1] === 'terminate-instances')) {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        STACK_NAME: 'custom-egress-stack',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /logGroup=\/kilo\/github-egress-override/);
+    const describeCalls = readCalls().filter(
+      c => c[0] === 'cloudformation' && c[1] === 'describe-stacks'
+    );
+    assert.equal(describeCalls.length, 1);
+    assert.equal(
+      describeCalls[0][describeCalls[0].indexOf('--stack-name') + 1],
+      'custom-egress-stack'
+    );
+    const renderedUserData = readFileSync(join(dir, 'captured-userdata.sh'), 'utf8');
+    assert.match(renderedUserData, /"log_group_name": "\/kilo\/github-egress-override"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh resolves the candidate template from the workspace when run from .ci-helpers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-template-path-'));
+  try {
+    const scriptsDir = join(dir, 'scripts');
+    mkdirSync(scriptsDir, { recursive: true });
+    const copiedScript = join(scriptsDir, 'bake-ami.sh');
+    writeFileSync(copiedScript, readFileSync(bakeScript));
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("workspace-template");\n';
+    writeFileSync(bundle, body);
+    const { binDir } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('ami-0ee151111111111');
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [copiedScript], {
+      cwd: workspaceRoot,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /logGroup=\/kilo\/github-egress/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -139,6 +296,10 @@ test('bake-ami.sh refuses to snapshot when console marker is KILO-BAKE-FAILED an
     const { binDir, readCalls } = makeFakeBin(
       dir,
       `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
 if (args[0] === 'ssm' && args[1] === 'get-parameter') {
   console.log('ami-0ba5e1234567890');
   process.exit(0);
@@ -214,6 +375,10 @@ test('bake-ami.sh happy path creates tagged AMI after verifying KILO-BAKE-OK and
     const { binDir, readCalls } = makeFakeBin(
       dir,
       `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
 if (args[0] === 'ssm' && args[1] === 'get-parameter') {
   console.log('ami-0ba5e1234567890');
   process.exit(0);

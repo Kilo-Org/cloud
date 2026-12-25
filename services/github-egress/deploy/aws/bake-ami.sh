@@ -6,7 +6,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/bake-ami.sh"
-TEMPLATE_PATH="${TEMPLATE_PATH:-${SCRIPT_DIR}/template.egress.json}"
+TEMPLATE_PATH="${TEMPLATE_PATH:-}"
+STACK_NAME="${STACK_NAME:-github-egress}"
+EGRESS_LOG_GROUP_NAME="${EGRESS_LOG_GROUP_NAME:-}"
 
 AWS_REGION="${AWS_REGION:-us-east-1}"
 BUNDLE_PATH="${BUNDLE_PATH:-services/github-egress/dist/server.mjs}"
@@ -60,29 +62,71 @@ if [[ ! -f "$BUNDLE_PATH" ]]; then
   die "bundle not found at ${BUNDLE_PATH}"
 fi
 
+# CI runs the scripts from a sparse checkout that omits the candidate template, which is checked
+# out at the workspace root. Fall back to the repository-relative candidate path when the sibling
+# template is not present.
+if [[ -z "$TEMPLATE_PATH" ]]; then
+  if [[ -f "${SCRIPT_DIR}/template.egress.json" ]]; then
+    TEMPLATE_PATH="${SCRIPT_DIR}/template.egress.json"
+  elif [[ -f "services/github-egress/deploy/aws/template.egress.json" ]]; then
+    TEMPLATE_PATH="services/github-egress/deploy/aws/template.egress.json"
+  else
+    TEMPLATE_PATH="${SCRIPT_DIR}/template.egress.json"
+  fi
+fi
 if [[ ! -f "$TEMPLATE_PATH" ]]; then
   die "template not found at ${TEMPLATE_PATH}"
-fi
-
-EGRESS_LOG_GROUP_NAME="$(
-  jq -r '
-    if (.Parameters.EgressLogGroupName.Default? | type) == "string"
-      and (.Parameters.EgressLogGroupName.Default | length) > 0
-    then .Parameters.EgressLogGroupName.Default
-    elif (.Resources.EgressLogGroup.Properties.LogGroupName? | type) == "string"
-      and (.Resources.EgressLogGroup.Properties.LogGroupName | length) > 0
-    then .Resources.EgressLogGroup.Properties.LogGroupName
-    else empty
-    end
-  ' "$TEMPLATE_PATH"
-)"
-if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
-  die "failed to resolve EgressLogGroupName from ${TEMPLATE_PATH}"
 fi
 
 ACTUAL_BUNDLE_SHA256="$(sha256_file "$BUNDLE_PATH")"
 if [[ "$ACTUAL_BUNDLE_SHA256" != "$EXPECTED_BUNDLE_SHA256" ]]; then
   die "bundle SHA-256 mismatch: expected ${EXPECTED_BUNDLE_SHA256}, got ${ACTUAL_BUNDLE_SHA256}"
+fi
+
+# deploy.sh preserves existing stack parameter values, so an existing stack's effective
+# EgressLogGroupName wins over the template default. On the first deploy (no stack yet) or when
+# no override is set, fall back to the template default.
+if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
+  if STACK_JSON="$(aws cloudformation describe-stacks \
+    --region "$AWS_REGION" \
+    --stack-name "$STACK_NAME" \
+    --query 'Stacks[0].{Parameters:Parameters,Outputs:Outputs}' \
+    --output json 2>&1)"; then
+    EGRESS_LOG_GROUP_NAME="$(
+      printf '%s' "$STACK_JSON" | jq -r '
+        ([.Parameters[]? | select(.ParameterKey == "EgressLogGroupName") | .ParameterValue][0] // "")
+        as $parameter
+        | if ($parameter | type) == "string" and ($parameter | length) > 0
+          then $parameter
+          else ([.Outputs[]? | select(.OutputKey == "LogGroupName") | .OutputValue][0] // "")
+          end
+      '
+    )"
+    if [[ "$EGRESS_LOG_GROUP_NAME" == "null" ]]; then
+      EGRESS_LOG_GROUP_NAME=""
+    fi
+  elif [[ "$STACK_JSON" == *"does not exist"* ]]; then
+    log "stack ${STACK_NAME} does not exist yet; using template default for EgressLogGroupName"
+  else
+    die "failed to read stack ${STACK_NAME} for EgressLogGroupName: ${STACK_JSON}"
+  fi
+fi
+if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
+  EGRESS_LOG_GROUP_NAME="$(
+    jq -r '
+      if (.Parameters.EgressLogGroupName.Default? | type) == "string"
+        and (.Parameters.EgressLogGroupName.Default | length) > 0
+      then .Parameters.EgressLogGroupName.Default
+      elif (.Resources.EgressLogGroup.Properties.LogGroupName? | type) == "string"
+        and (.Resources.EgressLogGroup.Properties.LogGroupName | length) > 0
+      then .Resources.EgressLogGroup.Properties.LogGroupName
+      else empty
+      end
+    ' "$TEMPLATE_PATH"
+  )"
+fi
+if [[ -z "$EGRESS_LOG_GROUP_NAME" ]]; then
+  die "failed to resolve EgressLogGroupName from stack ${STACK_NAME} or ${TEMPLATE_PATH}"
 fi
 
 BASE_AMI_ID="$(

@@ -420,6 +420,7 @@ test('the denial filter selects a collector denial and not a normal request', ()
   assert.equal(serviceLine(collected('request')).event, GITHUB_EGRESS_REQUEST_EVENT);
   assert.equal(template.Metadata.KiloEventPrefix, GITHUB_EGRESS_EVENT_PREFIX);
   assert.equal(template.Parameters.DenialEventName.Default, GITHUB_EGRESS_DENIED_EVENT);
+  assert.deepEqual(template.Parameters.DenialEventName.AllowedValues, [GITHUB_EGRESS_DENIED_EVENT]);
   assert.ok(template.Parameters.DenialEventName.Default.startsWith(GITHUB_EGRESS_EVENT_PREFIX));
 
   // The template uses a JSON field equality with an asterisk wildcard on each side. The helper

@@ -7,6 +7,7 @@ import { Pressable, View } from 'react-native';
 
 import { RadioGroup, radioItemA11y } from '@/components/ui/radio-group';
 import { Text } from '@/components/ui/text';
+import { COMPACT_H11_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
 import { type ReviewEvent } from '@/lib/pr-review/build-submit-review-input';
 import { cn } from '@/lib/utils';
 
@@ -32,6 +33,7 @@ export function ReviewEventChips(props: {
             <Pressable
               key={option.value}
               disabled={props.disabled}
+              hitSlop={COMPACT_H11_HIT_SLOP_DP}
               onPress={() => {
                 selectionHaptic();
                 props.onChange(option.value);

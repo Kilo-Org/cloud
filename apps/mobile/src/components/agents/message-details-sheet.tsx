@@ -201,6 +201,7 @@ function MessageDetailsSheetBody({
 
               {visible && message && onCancelQueued && (canCancelQueued || isCancelingQueued) ? (
                 <Pressable
+                  hitSlop={1}
                   onPress={() => {
                     if (canCancelQueued && !isCancelingQueued) {
                       void onCancelQueued(message);

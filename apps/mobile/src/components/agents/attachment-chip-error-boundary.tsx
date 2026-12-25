@@ -62,6 +62,7 @@ export class AttachmentChipErrorBoundary extends Component<Props, State> {
       return (
         <View className="relative mr-2">
           <Pressable
+            hitSlop={1}
             className="h-12 w-48 items-center justify-center rounded-md border border-danger-tile-border bg-danger-tile-bg px-2 active:opacity-70"
             accessibilityRole="button"
             accessibilityLabel={i18n.t('chat.attachment.attachFailed')}

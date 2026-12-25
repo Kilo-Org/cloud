@@ -28,6 +28,7 @@ import {
 import { RadioGroup, radioItemA11y } from '@/components/ui/radio-group';
 import { useFeedbackPromptRequest } from '@/components/use-feedback-prompt';
 import { useLatestRef } from '@/components/agents/use-latest-ref';
+import { COMPACT_H11_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 
 import {
@@ -128,6 +129,7 @@ function CapabilityReviewEventChips(props: {
             <Pressable
               key={providerEvent}
               disabled={props.disabled}
+              hitSlop={COMPACT_H11_HIT_SLOP_DP}
               onPress={() => {
                 selectionHaptic();
                 props.onChange(event);

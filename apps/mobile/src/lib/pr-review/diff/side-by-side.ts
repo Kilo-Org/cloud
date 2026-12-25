@@ -102,3 +102,87 @@ export function buildSideBySideRows(hunk: ParsedHunk): SideBySideRow[] {
 
   return rows;
 }
+
+export const SIDE_BY_SIDE_ROWS_CACHE_TTL_MS = 5 * 60 * 1000;
+export const SIDE_BY_SIDE_ROWS_CACHE_MAX_ENTRIES = 512;
+export const SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS = 10_000;
+
+type SideBySideRowsCacheEntry = {
+  rows: SideBySideRow[];
+  rowCount: number;
+  expiresAt: number;
+};
+
+const rowsCache = new Map<ParsedHunk, SideBySideRowsCacheEntry>();
+let retainedRowCount = 0;
+// Lower bound on the earliest expiration in the cache. It may be stale after an
+// explicit eviction, which only causes one extra prune scan.
+let nextExpiryAt = Number.POSITIVE_INFINITY;
+
+function deleteEntry(hunk: ParsedHunk): void {
+  const entry = rowsCache.get(hunk);
+  if (!entry) {
+    return;
+  }
+  rowsCache.delete(hunk);
+  retainedRowCount -= entry.rowCount;
+}
+
+function pruneExpiredEntries(now: number): void {
+  if (now < nextExpiryAt) {
+    return;
+  }
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const [hunk, entry] of rowsCache) {
+    if (entry.expiresAt <= now) {
+      deleteEntry(hunk);
+    } else if (entry.expiresAt < earliest) {
+      earliest = entry.expiresAt;
+    }
+  }
+  nextExpiryAt = earliest;
+}
+
+export function clearSideBySideRowsCache(): void {
+  rowsCache.clear();
+  retainedRowCount = 0;
+  nextExpiryAt = Number.POSITIVE_INFINITY;
+}
+
+export function sideBySideRowsFor(hunk: ParsedHunk, now: number): SideBySideRow[] {
+  pruneExpiredEntries(now);
+  const cached = rowsCache.get(hunk);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      // Refresh the entry's LRU position on every hit.
+      rowsCache.delete(hunk);
+      rowsCache.set(hunk, cached);
+      return cached.rows;
+    }
+    deleteEntry(hunk);
+  }
+
+  const rows = buildSideBySideRows(hunk);
+  // A single hunk over the whole row budget is returned uncached so it cannot
+  // evict every other hunk's rows.
+  if (rows.length > SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS) {
+    return rows;
+  }
+
+  while (
+    rowsCache.size >= SIDE_BY_SIDE_ROWS_CACHE_MAX_ENTRIES ||
+    retainedRowCount + rows.length > SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS
+  ) {
+    const oldestHunk = rowsCache.keys().next().value;
+    if (oldestHunk === undefined) {
+      break;
+    }
+    deleteEntry(oldestHunk);
+  }
+
+  const expiresAt = now + SIDE_BY_SIDE_ROWS_CACHE_TTL_MS;
+  rowsCache.set(hunk, { rows, rowCount: rows.length, expiresAt });
+  retainedRowCount += rows.length;
+  nextExpiryAt = Math.min(nextExpiryAt, expiresAt);
+  return rows;
+}

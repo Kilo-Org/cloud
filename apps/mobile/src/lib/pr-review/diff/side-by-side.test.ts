@@ -1,7 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
-import { type ParsedHunk, parsePatch } from '@/lib/pr-review/diff/parse-patch';
-import { buildSideBySideRows, type SideBySideRow } from '@/lib/pr-review/diff/side-by-side';
+import { type ParsedDiffLine, type ParsedHunk, parsePatch } from '@/lib/pr-review/diff/parse-patch';
+import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
+import {
+  buildSideBySideRows,
+  clearSideBySideRowsCache,
+  SIDE_BY_SIDE_ROWS_CACHE_MAX_ENTRIES,
+  SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS,
+  SIDE_BY_SIDE_ROWS_CACHE_TTL_MS,
+  type SideBySideRow,
+  sideBySideRowsFor,
+} from '@/lib/pr-review/diff/side-by-side';
 
 function firstHunk(patch: string): ParsedHunk {
   const result = parsePatch(patch);
@@ -10,6 +19,24 @@ function firstHunk(patch: string): ParsedHunk {
     throw new Error('expected at least one hunk');
   }
   return hunk;
+}
+
+function syntheticHunk(rowCount: number, tag: string): ParsedHunk {
+  const lines: ParsedDiffLine[] = Array.from({ length: rowCount }, (_, index) => ({
+    type: 'context',
+    oldLine: index + 1,
+    newLine: index + 1,
+    text: `${tag}-${index}`,
+    noNewlineAtEndOfFile: false,
+  }));
+  return {
+    header: `@@ -1,${rowCount} +1,${rowCount} @@`,
+    oldStart: 1,
+    oldLines: rowCount,
+    newStart: 1,
+    newLines: rowCount,
+    lines,
+  };
 }
 
 function typesOf(rows: SideBySideRow[]): string[] {
@@ -134,5 +161,92 @@ describe('buildSideBySideRows', () => {
     expect(rows[1]?.right).toBeNull();
     expect(rows[2]?.left?.line.text).toBe('end');
     expect(rows[2]?.right?.line.text).toBe('end');
+  });
+});
+
+describe('sideBySideRowsFor', () => {
+  beforeEach(() => {
+    clearSideBySideRowsCache();
+  });
+
+  const patch = ['diff --git a/foo.ts b/foo.ts', '@@ -1,1 +1,1 @@', ' same'].join('\n');
+
+  it('reuses rows for the same hunk and isolates distinct hunk instances', () => {
+    const hunk = firstHunk(patch);
+    const other = firstHunk(patch);
+    const now = 1_000_000;
+    const rows = sideBySideRowsFor(hunk, now);
+    expect(sideBySideRowsFor(hunk, now + 1)).toBe(rows);
+    expect(rows).toEqual(buildSideBySideRows(hunk));
+    const otherRows = sideBySideRowsFor(other, now + 1);
+    expect(otherRows).not.toBe(rows);
+    expect(otherRows).toEqual(rows);
+  });
+
+  it('expires entries at the fixed TTL', () => {
+    const hunk = firstHunk(patch);
+    const now = 1_000_000;
+    const rows = sideBySideRowsFor(hunk, now);
+    expect(sideBySideRowsFor(hunk, now + SIDE_BY_SIDE_ROWS_CACHE_TTL_MS - 1)).toBe(rows);
+    expect(sideBySideRowsFor(hunk, now + SIDE_BY_SIDE_ROWS_CACHE_TTL_MS)).not.toBe(rows);
+  });
+
+  it('prunes expired entries even when the requested entry is still live', () => {
+    const now = 1_000_000;
+    const expiredHunk = syntheticHunk(1, 'expired');
+    const liveHunk = syntheticHunk(1, 'live');
+    const expiredRows = sideBySideRowsFor(expiredHunk, now);
+    const liveAt = now + SIDE_BY_SIDE_ROWS_CACHE_TTL_MS - 1;
+    const liveRows = sideBySideRowsFor(liveHunk, liveAt);
+    expect(sideBySideRowsFor(liveHunk, liveAt + 1)).toBe(liveRows);
+    expect(sideBySideRowsFor(expiredHunk, liveAt + 1)).not.toBe(expiredRows);
+  });
+
+  it('evicts the least recently used entry at the entry cap', () => {
+    const now = 1_000_000;
+    const hunks = Array.from({ length: SIDE_BY_SIDE_ROWS_CACHE_MAX_ENTRIES }, (_, index) =>
+      syntheticHunk(1, `entry-${index}`)
+    );
+    const storedRows = hunks.map(hunk => sideBySideRowsFor(hunk, now));
+    const firstHunkEntry = hunks[0];
+    const secondHunkEntry = hunks[1];
+    const firstRows = storedRows[0];
+    const secondRows = storedRows[1];
+    if (!firstHunkEntry || !secondHunkEntry || !firstRows || !secondRows) {
+      throw new Error('Expected cached hunks');
+    }
+    expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRows);
+    sideBySideRowsFor(syntheticHunk(1, 'new-entry'), now);
+    expect(sideBySideRowsFor(secondHunkEntry, now)).not.toBe(secondRows);
+    expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRows);
+  });
+
+  it('bounds retained rows and keeps oversized hunks out of the cache', () => {
+    const now = 1_000_000;
+    const half = Math.floor(SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS / 2) + 100;
+    const firstHunkEntry = syntheticHunk(half, 'first');
+    const secondHunkEntry = syntheticHunk(half, 'second');
+    const firstRows = sideBySideRowsFor(firstHunkEntry, now);
+    const secondRows = sideBySideRowsFor(secondHunkEntry, now);
+    expect(secondRows).toHaveLength(half);
+    const firstRecomputed = sideBySideRowsFor(firstHunkEntry, now);
+    expect(firstRecomputed).not.toBe(firstRows);
+    expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRecomputed);
+
+    const oversized = syntheticHunk(SIDE_BY_SIDE_ROWS_CACHE_MAX_ROWS + 1, 'oversized');
+    const oversizedRows = sideBySideRowsFor(oversized, now);
+    expect(sideBySideRowsFor(oversized, now)).not.toBe(oversizedRows);
+    expect(sideBySideRowsFor(firstHunkEntry, now)).toBe(firstRecomputed);
+  });
+
+  it('clears all entries on explicit invalidation or diff slice cache clear', () => {
+    const hunk = firstHunk(patch);
+    const now = 1_000_000;
+    const rows = sideBySideRowsFor(hunk, now);
+    clearSideBySideRowsCache();
+    const afterClear = sideBySideRowsFor(hunk, now);
+    expect(afterClear).not.toBe(rows);
+    clearDiffFileSliceCache();
+    expect(sideBySideRowsFor(hunk, now)).not.toBe(afterClear);
   });
 });

@@ -19,7 +19,7 @@ import {
   truncationBannerCopy,
 } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { buildPaginationItem } from '@/lib/pr-review/diff/pr-diff-pagination-items';
-import { buildSideBySideRows } from '@/lib/pr-review/diff/side-by-side';
+import { sideBySideRowsFor } from '@/lib/pr-review/diff/side-by-side';
 
 type ParsedFile = ParsedPatch;
 
@@ -29,8 +29,9 @@ function pushSideBySideHunk(args: {
   hunk: ParsedHunk;
   hunkIndex: number;
   language: string | null;
+  now: number;
 }): void {
-  const { items, file, hunk, hunkIndex, language } = args;
+  const { items, file, hunk, hunkIndex, language, now } = args;
   items.push({
     kind: 'hunk-side-by-side',
     key: `hunk-sbs:${file.path}:${hunkIndex}`,
@@ -38,7 +39,7 @@ function pushSideBySideHunk(args: {
     hunkIndex,
     language,
   });
-  const rows = buildSideBySideRows(hunk);
+  const rows = sideBySideRowsFor(hunk, now);
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex];
     if (!row) {
@@ -110,11 +111,13 @@ function pushPatchMissingItems(
   });
 }
 
-function pushExpandedFileItems(
-  items: ListItem[],
-  file: DiffFileItemsArgs['files'][number],
-  args: DiffFileItemsArgs
-): void {
+function pushExpandedFileItems(params: {
+  items: ListItem[];
+  file: DiffFileItemsArgs['files'][number];
+  args: DiffFileItemsArgs;
+  now: number;
+}): void {
+  const { items, file, args, now } = params;
   const parsed: ParsedFile = parsedPatchFor(file);
   const hunks = parsed.hunks;
 
@@ -181,7 +184,7 @@ function pushExpandedFileItems(
     }
 
     if (viewMode === 'side-by-side') {
-      pushSideBySideHunk({ items, file, hunk, hunkIndex, language });
+      pushSideBySideHunk({ items, file, hunk, hunkIndex, language, now });
     } else {
       pushUnifiedHunk({ items, file, hunk, hunkIndex, parsed, language });
     }
@@ -210,8 +213,9 @@ function buildFileSlice(input: {
   expanded: boolean;
   viewed: boolean | null;
   args: DiffFileItemsArgs;
+  now: number;
 }): ListItem[] {
-  const { file, expanded, viewed, args } = input;
+  const { file, expanded, viewed, args, now } = input;
   const items: ListItem[] = [
     {
       kind: 'file-header',
@@ -223,7 +227,7 @@ function buildFileSlice(input: {
     },
   ];
   if (expanded) {
-    pushExpandedFileItems(items, file, args);
+    pushExpandedFileItems({ items, file, args, now });
   }
   return items;
 }
@@ -245,7 +249,7 @@ export function buildFileItems(args: DiffFileItemsArgs): ListItem[] {
       viewMode,
       source: args.source,
       now,
-      build: () => buildFileSlice({ file, expanded, viewed, args }),
+      build: () => buildFileSlice({ file, expanded, viewed, args, now }),
     });
     slices.push(slice);
     totalLength += slice.length;

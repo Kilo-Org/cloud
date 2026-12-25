@@ -99,4 +99,19 @@ describe('buildItems side-by-side gaps', () => {
     );
     expect(separatorFor(items, -1)).toMatchObject({ kind: 'expand-separator' });
   });
+
+  it('reuses SideBySideRow references when a file slice rebuilds for a viewed toggle', () => {
+    const file = makeFile(singleHunkPatch);
+    const expanded = { 'a.ts': true };
+    const first = buildItems(baseArgs({ files: [file], expanded, viewed: () => false }));
+    const firstRows = sideBySideRows(first);
+    expect(firstRows.length).toBeGreaterThan(1);
+
+    const second = buildItems(baseArgs({ files: [file], expanded, viewed: () => true }));
+    const secondRows = sideBySideRows(second);
+    expect(secondRows).toHaveLength(firstRows.length);
+    for (const [index, item] of secondRows.entries()) {
+      expect(item.row).toBe(firstRows[index]?.row);
+    }
+  });
 });

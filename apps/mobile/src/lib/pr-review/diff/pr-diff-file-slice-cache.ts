@@ -4,6 +4,7 @@
 // identity plus every input that affects that file's slice.
 
 import { parsePatch } from '@/lib/pr-review/diff/parse-patch';
+import { clearSideBySideRowsCache } from '@/lib/pr-review/diff/side-by-side';
 import {
   type DiffFileSource,
   type DiffViewMode,
@@ -245,6 +246,7 @@ export function clearDiffFileSliceCache(): void {
   retainedItemCount = 0;
   retainedCharacterCount = 0;
   nextExpiryAt = Number.POSITIVE_INFINITY;
+  clearSideBySideRowsCache();
 }
 
 export type DiffFileSliceCacheStats = {

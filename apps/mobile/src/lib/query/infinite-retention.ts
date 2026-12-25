@@ -73,6 +73,33 @@ export function stoppedAtRetentionBound(
  */
 const FIRST_PAGE_ONLY = { pages: 1 };
 
+/**
+ * Which page param produced a rejected infinite-query fetch.
+ *
+ * `infiniteQueryBehavior` refetches every retained page and rejects the whole
+ * fetch when any page fails, without saying which page failed. A WeakMap keeps
+ * the page tag off the error's own shape and lets it be collected with the
+ * error.
+ */
+const failedPageParams = new WeakMap<object, unknown>();
+
+/** Remember the page a rejected fetch came from before rethrowing it. */
+export function tagInfiniteQueryPageError<T>(error: T, pageParam: unknown): T {
+  if (error instanceof Object) {
+    failedPageParams.set(error, pageParam);
+  }
+  return error;
+}
+
+/** Whether a tagged failure came from a page after the first page. */
+export function isLaterInfinitePageError(error: unknown, firstPageParam: unknown): boolean {
+  return (
+    error instanceof Object &&
+    failedPageParams.has(error) &&
+    failedPageParams.get(error) !== firstPageParam
+  );
+}
+
 /** The options of an infinite query, as much as the reconcile reads back. */
 const infiniteQueryOptionsSchema = z.looseObject({ initialPageParam: z.unknown() });
 

@@ -4,6 +4,7 @@ import {
   isPersonalSecurityScope,
 } from '@kilocode/app-shared/security-agent';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useMemo } from 'react';
 
 import { trackSecurityAgentCommand } from '@/lib/hooks/use-security-agent-commands';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
@@ -14,7 +15,11 @@ import {
   securityRetainsOperationKey,
 } from '@/lib/security-agent-ledger';
 import { useHoistedOperationKey } from '@/lib/operation-key';
-import { reconcileFirstPage, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import {
+  reconcileFirstPage,
+  tagInfiniteQueryPageError,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { usePausedReadRetry } from '@/lib/query/retry-paused-read';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
@@ -30,6 +35,18 @@ export type ListFindingsFilters = Parameters<typeof trpcClient.securityAgent.lis
 
 type SecurityFindingsPage = Awaited<ReturnType<typeof trpcClient.securityAgent.listFindings.query>>;
 
+export function buildSecurityFindingsQueryKey(
+  trpc: ReturnType<typeof useTRPC>,
+  scope: string,
+  filters: ListFindingsFilters
+) {
+  const isPersonal = isPersonalSecurityScope(scope);
+  const baseQueryKey = isPersonal
+    ? trpc.securityAgent.listFindings.queryKey()
+    : trpc.organizations.securityAgent.listFindings.queryKey({ organizationId: scope });
+  return [...baseQueryKey, filters];
+}
+
 /**
  * Build the findings-list infinite-query options. Kept as a pure builder so
  * the retention bound is testable without mounting the hook.
@@ -40,22 +57,23 @@ export function buildSecurityFindingsQueryOptions(
   filters: ListFindingsFilters
 ) {
   const isPersonal = isPersonalSecurityScope(scope);
-  const baseQueryKey = isPersonal
-    ? trpc.securityAgent.listFindings.queryKey()
-    : trpc.organizations.securityAgent.listFindings.queryKey({ organizationId: scope });
 
   return withInfiniteRetention({
-    queryKey: [...baseQueryKey, filters],
+    queryKey: buildSecurityFindingsQueryKey(trpc, scope, filters),
     initialPageParam: filters.offset ?? 0,
-    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-    queryFn: ({ pageParam }: { pageParam: number }) =>
-      isPersonal
-        ? trpcClient.securityAgent.listFindings.query({ ...filters, offset: pageParam })
-        : trpcClient.organizations.securityAgent.listFindings.query({
-            organizationId: scope,
-            ...filters,
-            offset: pageParam,
-          }),
+    queryFn: async ({ pageParam }: { pageParam: number }) => {
+      try {
+        return isPersonal
+          ? await trpcClient.securityAgent.listFindings.query({ ...filters, offset: pageParam })
+          : await trpcClient.organizations.securityAgent.listFindings.query({
+              organizationId: scope,
+              ...filters,
+              offset: pageParam,
+            });
+      } catch (error) {
+        throw tagInfiniteQueryPageError(error, pageParam);
+      }
+    },
     // Derive the next offset from the last page's own offset, not by summing
     // the retained `pages` array. `maxPages` trims the oldest page once the
     // bound is exceeded, so summing `pages` undercounts and would repeat the
@@ -73,6 +91,20 @@ export function useSecurityFindings(scope: string, filters: ListFindingsFilters)
   const trpc = useTRPC();
 
   return useInfiniteQuery(buildSecurityFindingsQueryOptions(trpc, scope, filters));
+}
+
+/**
+ * Refresh only page one of this list through the shared reconcile path, keeping
+ * the retained pages on screen until page one arrives.
+ */
+export function useSecurityFindingsFirstPageRefetch(scope: string, filters: ListFindingsFilters) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(
+    () => buildSecurityFindingsQueryKey(trpc, scope, filters),
+    [trpc, scope, filters]
+  );
+  return useCallback(() => reconcileFirstPage(queryClient, queryKey), [queryClient, queryKey]);
 }
 
 export function useSecurityFinding(scope: string, id: string) {

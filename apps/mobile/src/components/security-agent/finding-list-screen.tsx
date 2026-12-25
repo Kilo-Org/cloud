@@ -32,7 +32,6 @@ import {
   useSecurityAgentConfig,
   useSecurityAgentRepositories,
 } from '@/lib/hooks/use-security-agent';
-import { getSecurityAnalysisCapacityState } from '@/lib/security-analysis-capacity';
 import { useSecurityFindings } from '@/lib/hooks/use-security-findings';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { classifyListBody } from '@/lib/query/list-body-state';
@@ -47,6 +46,7 @@ import { isSecurityFindingAnalyzable, type SecurityFinding } from '@/lib/securit
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useFindingAnalysisStarts } from '@/components/security-agent/use-finding-analysis-starts';
+import { useFindingListCapacity } from '@/components/security-agent/use-finding-list-capacity';
 
 type FindingListScreenProps = {
   scope: string;
@@ -114,21 +114,16 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
   );
   // The capacity notice explains a blocked action, so it only appears when a
   // rendered row actually offers one — never over a list of already-analyzed
-  // findings. Every listFindings page carries the same concurrency counters the
-  // dedicated capacity probe fetched, so derive the state from the latest
-  // delivered page instead of issuing a duplicate read.
+  // findings.
   const hasAnalyzableRow = useMemo(
     () => items.some(item => isSecurityFindingAnalyzable(item)),
     [items]
   );
-  const latestPage = findings.data?.pages.at(-1);
-  const capacityState = getSecurityAnalysisCapacityState({
-    runningCount: latestPage?.runningCount,
-    concurrencyLimit: latestPage?.concurrencyLimit,
-    isLoading: findings.isLoading,
-    // A pagination failure must not clobber the counters the delivered pages
-    // already carry; only a page-one failure leaves the capacity unknown.
-    isError: findings.isError && !findings.isFetchNextPageError,
+  const { state: capacityState, retry: retryCapacity } = useFindingListCapacity({
+    scope,
+    hasAnalyzableRow,
+    findings,
+    filters: query,
   });
   // An org scope stores its findings under the `organizations.securityAgent`
   // tRPC prefix, so the personal prefix alone matches nothing and the screen
@@ -333,7 +328,7 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
               {hasAnalyzableRow ? (
                 <AnalysisCapacityNotice
                   state={capacityState}
-                  onRetry={() => void findings.refetch()}
+                  onRetry={() => void retryCapacity()}
                 />
               ) : null}
             </View>

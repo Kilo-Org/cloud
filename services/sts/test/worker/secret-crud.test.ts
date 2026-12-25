@@ -78,6 +78,7 @@ import {
 } from '../../src/secret-crud/gates';
 import {
   BUNDLE_DELIVERED_EVENT_TYPE,
+  bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   stsSource,
 } from '../../src/audit/events';
@@ -1028,6 +1029,14 @@ describe('axiom delete gate', () => {
     expect(development).toContain(`['kilo-audit-development']`);
     expect(development).toContain(`source == 'kilo:sts:development'`);
     expect(relaySignalsApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
+    // Deletion-gate filters stay aligned with the bundle streams producers emit.
+    for (const environment of ['development', 'production'] as const) {
+      const prefix = bundleAuditStreamPrefix(environment);
+      expect(prefix).toBe(`sts:${environment}:bundle:`);
+      const apl = relaySignalsApl(environment);
+      expect(apl).toContain(`contains_cs(raw_message, '${prefix}')`);
+      expect(apl).toContain(`tostring(event.stream) startswith '${prefix}'`);
+    }
     expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
     expect(relaySweepApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(watermarkApl('development')).toContain(`['kilo-audit-development']`);

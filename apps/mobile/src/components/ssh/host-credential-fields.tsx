@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { type SshKey } from '@/lib/ssh/keys';
+import { type SshKeyMetadata } from '@/lib/ssh/keys';
 import { SSH_KEY_IMPORT_ROUTE, SSH_KEY_NEW_ROUTE } from '@/lib/ssh/routes';
 import { cn } from '@/lib/utils';
 
@@ -56,8 +56,8 @@ export function HostPasswordFields({
 }
 
 type HostKeyFieldsProps = Readonly<{
-  keys: readonly SshKey[];
-  selectedKey: SshKey | null;
+  keys: readonly SshKeyMetadata[];
+  selectedKey: SshKeyMetadata | null;
   disabled: boolean;
   error?: string;
   onChoose: () => void;

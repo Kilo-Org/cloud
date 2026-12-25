@@ -125,6 +125,7 @@ describe('createWorktreeChat', () => {
     expect(where.sql).toContain('"cli_sessions_v2"."organization_id" is null');
     expect(where.sql).toContain('"deletion_started_at" is not null');
     expect(where.sql).toContain('"deletion_completed_at" is not null');
+    expect(where.sql).not.toContain('jsonb_array_length');
     expect(where.params).toContain(SOURCE_KILO_SESSION_ID);
     expect(where.params).toContain(user.id);
     expect(mockWorkerCreateWorktreeChat).toHaveBeenCalledWith({

@@ -87,6 +87,22 @@ describe('personal preview worktree access', () => {
     expect(fake.limit).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps a legacy root visible when the manifest has one malformed entry', async () => {
+    const fake = fakeDb([
+      [
+        {
+          sessionManifest: [{ sessionId: 'ses_12345678901234567890123456' }],
+          deletionStartedAt: null,
+          deletionCompletedAt: null,
+        },
+      ],
+      [{ worktreeId: WORKTREE_ID }],
+    ]);
+
+    await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(true);
+    expect(fake.limit).toHaveBeenCalledTimes(2);
+  });
+
   it('falls back to the legacy root row when the workspace row predates the registry', async () => {
     const fake = fakeDb([[], [{ worktreeId: WORKTREE_ID }]]);
 
@@ -135,6 +151,6 @@ describe('organization preview worktree access', () => {
     expect(sql).toContain('"active_member_membership"."organization_id"');
     expect(sql).toContain('"deletion_started_at" is not null');
     expect(sql).toContain('"deletion_completed_at" is not null');
-    expect(sql).toContain('jsonb_array_length');
+    expect(sql).not.toContain('jsonb_array_length');
   });
 });

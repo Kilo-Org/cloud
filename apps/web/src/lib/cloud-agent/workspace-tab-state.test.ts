@@ -46,7 +46,10 @@ beforeAll(async () => {
 
 async function workspace(count = 4, organizationId: string | null = null) {
   const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
-  const sessionIds = Array.from({ length: count }, () => `ses_${randomUUID()}`);
+  const sessionIds = Array.from(
+    { length: count },
+    () => `ses_${randomUUID().replaceAll('-', '').slice(0, 26)}`
+  );
   await db.insert(cloud_agent_worktrees).values({
     worktree_id: worktreeId,
     kilo_user_id: scope.userId,
@@ -303,11 +306,12 @@ describe('workspace tab persistence', () => {
     expect(await state(second.worktreeId)).toEqual({ closed: [], order: second.sessionIds });
   });
 
-  it('does not treat legacy rows outside a non-empty manifest as workspace members', async () => {
+  it('keeps pre-manifest chats mutable and ordered in a partially backfilled workspace', async () => {
     const {
       worktreeId,
       sessionIds: [a, b],
     } = await workspace(2);
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, a));
     await db
       .update(cloud_agent_worktrees)
       .set({
@@ -320,11 +324,77 @@ describe('workspace tab persistence', () => {
         ],
       })
       .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
-    await expect(closeWorkspaceTab(scope, input(worktreeId, b))).rejects.toMatchObject({
-      code: 'NOT_FOUND',
-    });
+    await closeWorkspaceTab(scope, input(worktreeId, b));
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [] });
+    await reopenWorkspaceTab(scope, input(worktreeId, b));
+    expect(await state(worktreeId)).toEqual({ closed: [], order: [a, b] });
+    await reorderWorkspaceTab(scope, { ...input(worktreeId, b), beforeSessionId: a });
+    expect((await state(worktreeId)).order).toEqual([b, a]);
     await closeWorkspaceTab(scope, input(worktreeId, a));
     expect((await state(worktreeId)).closed).toEqual([a]);
+  });
+
+  it('imports pre-manifest chat state beside a non-empty manifest', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b],
+    } = await workspace(2);
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, a));
+    await db
+      .update(cloud_agent_worktrees)
+      .set({
+        session_manifest: [
+          {
+            sessionId: a,
+            cloudAgentSessionId: `workspace_${randomUUID()}`,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      })
+      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    await importWorkspaceTabs(scope, {
+      organizationId: null,
+      closedSessionIds: [b],
+      sessionOrderByWorktree: { [worktreeId]: [b, a] },
+    });
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [a] });
+  });
+
+  it('ignores unencodable ids during import without raising a database error', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b],
+    } = await workspace(2);
+    await importWorkspaceTabs(scope, {
+      organizationId: null,
+      closedSessionIds: ['bad\0id', b],
+      sessionOrderByWorktree: { [worktreeId]: ['bad\0id', a] },
+    });
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [a] });
+  });
+
+  it('does not treat an invalid manifest entry as workspace membership', async () => {
+    const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
+    const sessionId = `ses_${randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: scope.userId,
+      organization_id: null,
+      session_manifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: `workspace_${randomUUID()}`,
+          createdAt: '2026-01-01T00:00:00+02:00',
+        },
+      ],
+    });
+    await expect(closeWorkspaceTab(scope, input(worktreeId, sessionId))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(reopenWorkspaceTab(scope, input(worktreeId, sessionId))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(await state(worktreeId)).toEqual({ closed: [], order: [] });
   });
 
   it('rejects manifest-only mutations after workspace deletion starts', async () => {
@@ -550,5 +620,7 @@ describe('workspace tab access boundaries', () => {
     const validId = 's'.repeat(workspaceTabSessionIdMaxLength);
     expect(workspaceTabSessionIdSchema.safeParse(validId).success).toBe(true);
     expect(workspaceTabSessionIdSchema.safeParse(`${validId}s`).success).toBe(false);
+    expect(workspaceTabSessionIdSchema.safeParse('bad\0id').success).toBe(false);
+    expect(workspaceTabSessionIdSchema.safeParse('\uD800').success).toBe(false);
   });
 });

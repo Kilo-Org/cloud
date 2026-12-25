@@ -58,8 +58,8 @@ describe('assertSessionWorktree', () => {
     expect(sql).toContain('"active_member_membership"."organization_id"');
   });
 
-  it('rejects a non-member of a non-empty manifest without consulting legacy rows', async () => {
-    const fake = fakeDb([[{ sessionManifest: manifest }], [{ sessionId: KILO_SESSION_ID }]]);
+  it('rejects a non-member when neither the manifest nor legacy rows carry the chat', async () => {
+    const fake = fakeDb([[{ sessionManifest: manifest }], []]);
 
     await expect(
       assertSessionWorktree(fake.db, {
@@ -67,20 +67,43 @@ describe('assertSessionWorktree', () => {
         cloudAgentSessionId: 'workspace_22222222-2222-4222-8222-222222222222',
       })
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-    expect(fake.limit).toHaveBeenCalledTimes(1);
+    expect(fake.limit).toHaveBeenCalledTimes(2);
   });
 
-  it('falls back to legacy rows only for an empty manifest under live-workspace guards', async () => {
-    const fake = fakeDb([[{ sessionManifest: [] }], [{ sessionId: KILO_SESSION_ID }]]);
+  it('accepts a pre-manifest legacy member of a partially backfilled workspace', async () => {
+    const legacyInput = {
+      kiloSessionId: 'ses_22222222222222222222222222',
+      cloudAgentSessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+      expectedWorktreeId: WORKTREE_ID,
+    };
+    const fake = fakeDb([
+      [{ sessionManifest: manifest }],
+      [{ sessionId: legacyInput.kiloSessionId }],
+    ]);
 
-    await expect(assertSessionWorktree(fake.db, input)).resolves.toBeUndefined();
+    await expect(assertSessionWorktree(fake.db, legacyInput)).resolves.toBeUndefined();
     expect(fake.limit).toHaveBeenCalledTimes(2);
     const { sql } = compileCondition(fake.wheres[1]?.condition);
     expect(sql).toContain('"cli_sessions_v2"."cloud_agent_worktree_id" =');
     expect(sql).toContain('"deletion_started_at" is not null');
     expect(sql).toContain('"deletion_completed_at" is not null');
-    expect(sql).toContain('jsonb_array_length');
+    expect(sql).not.toContain('jsonb_array_length');
     expect(sql).toContain('"active_member_membership"."organization_id"');
+  });
+
+  it('keeps an invalid manifest entry from hiding a valid legacy member', async () => {
+    const legacyInput = {
+      kiloSessionId: 'ses_22222222222222222222222222',
+      cloudAgentSessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+      expectedWorktreeId: WORKTREE_ID,
+    };
+    const fake = fakeDb([
+      [{ sessionManifest: [{ sessionId: KILO_SESSION_ID }, ...manifest] }],
+      [{ sessionId: legacyInput.kiloSessionId }],
+    ]);
+
+    await expect(assertSessionWorktree(fake.db, legacyInput)).resolves.toBeUndefined();
+    expect(fake.limit).toHaveBeenCalledTimes(2);
   });
 
   it('rejects when the workspace is missing and no legacy row matches', async () => {

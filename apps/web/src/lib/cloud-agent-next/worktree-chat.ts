@@ -122,8 +122,8 @@ export async function createWorktreeChat({
   }
 
   // The workspace manifest names the source chat and its workspace without the retired row. A
-  // chat that is not in any manifest of this scope falls back to the legacy row only for a
-  // workspace whose manifest is still empty, under the shared owner/org/live scope predicates.
+  // chat that is not in any manifest of this scope falls back to the legacy row, under the shared
+  // owner/org/live scope predicates, so partially backfilled workspaces keep their older chats.
   const scope = { userId: user.id, organizationId: organizationId ?? null };
   const placement =
     sourceKiloSessionId !== undefined

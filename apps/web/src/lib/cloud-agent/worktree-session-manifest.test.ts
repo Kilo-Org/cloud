@@ -7,6 +7,8 @@ import {
   legacyWorkspaceSessionScopeSql,
   readManifestWorkspacesForSessions,
   readWorkspacePullRequests,
+  readWorkspaceRootMemberships,
+  readWorktreeSessionManifest,
   workspaceOpenTabOrderSql,
   workspaceRootMembershipSql,
   workspaceScopeSql,
@@ -109,10 +111,95 @@ describe('readManifestWorkspacesForSessions', () => {
       },
     ]);
   });
+
+  it('chunks manifest probes so a large import stays below parameter limits', async () => {
+    const select = jest.fn(() => ({
+      from: () => ({
+        where: () => ({
+          orderBy: async () => [],
+        }),
+      }),
+    }));
+    const database = { select } as never;
+    const ids = Array.from({ length: 601 }, (_, index) => `ses_${String(index).padStart(34, '0')}`);
+
+    await expect(
+      readManifestWorkspacesForSessions(database, { userId: USER_ID, organizationId: null }, ids, {
+        keys: ['sessionId'],
+      })
+    ).resolves.toEqual([]);
+    expect(select).toHaveBeenCalledTimes(4);
+  });
+
+  it('probes only session ids when resolving imported root memberships', async () => {
+    let predicate: SQL | undefined;
+    const database = {
+      select: () => ({
+        from: () => ({
+          where: (where: SQL) => {
+            predicate = where;
+            return {
+              orderBy: async () => [
+                {
+                  worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+                  gitUrl: GIT_URL,
+                  gitBranch: GIT_BRANCH,
+                  sessionManifest: [
+                    {
+                      sessionId: SESSION_ID,
+                      cloudAgentSessionId: CLOUD_SESSION_ID,
+                      createdAt: '2026-01-01T00:00:00.000Z',
+                    },
+                  ],
+                },
+              ],
+            };
+          },
+        }),
+      }),
+    } as never;
+
+    const memberships = await readWorkspaceRootMemberships(
+      database,
+      { userId: USER_ID, organizationId: null },
+      [SESSION_ID]
+    );
+
+    if (predicate === undefined) throw new Error('expected a manifest query');
+    const query = new PgDialect().sqlToQuery(predicate);
+    expect(query.params).toContain(JSON.stringify([{ sessionId: SESSION_ID }]));
+    expect(query.params).not.toContain(JSON.stringify([{ cloudAgentSessionId: SESSION_ID }]));
+    expect(memberships.get(SESSION_ID)).toBe('worktree_11111111-1111-4111-8111-111111111111');
+  });
+
+  it('drops ids PostgreSQL cannot bind before querying memberships', async () => {
+    const select = jest.fn();
+    const database = { select } as never;
+
+    await expect(
+      readWorkspaceRootMemberships(database, { userId: USER_ID, organizationId: null }, [
+        '',
+        '\uD800',
+        'bad\0id',
+      ])
+    ).resolves.toEqual(new Map());
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('parses manifest entries individually so one bad entry keeps the valid chats', () => {
+    const valid = {
+      sessionId: SESSION_ID,
+      cloudAgentSessionId: CLOUD_SESSION_ID,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    expect(
+      readWorktreeSessionManifest([valid, { sessionId: 'broken', extra: true }, null])
+    ).toEqual([valid]);
+  });
 });
 
 describe('workspace membership helpers', () => {
-  it('keeps the manifest authoritative behind owner, organization, and deletion guards', () => {
+  it('accepts manifest and legacy root membership behind owner, organization, and deletion guards', () => {
     const query = new PgDialect().sqlToQuery(
       workspaceRootMembershipSql({ userId: USER_ID, organizationId: ORGANIZATION_ID }, SESSION_ID)
     );
@@ -121,13 +208,13 @@ describe('workspace membership helpers', () => {
     expect(query.sql).toContain('"active_member_membership"."organization_id"');
     expect(query.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
     expect(query.sql).toContain('"cloud_agent_worktrees"."deletion_completed_at" is null');
-    expect(query.sql).toContain('jsonb_array_length');
+    expect(query.sql).not.toContain('jsonb_array_length');
     expect(query.sql).toContain('manifest_entry');
     expect(query.sql).toContain('"cli_sessions_v2"."session_id"');
     expect(query.params).toContain(SESSION_ID);
   });
 
-  it('blocks legacy fallback for deleting, foreign-owner, and non-empty-manifest workspaces', () => {
+  it('guards legacy fallback without blocking partially backfilled workspaces', () => {
     const query = new PgDialect().sqlToQuery(
       legacyWorkspaceSessionScopeSql({ userId: USER_ID, organizationId: ORGANIZATION_ID })
     );
@@ -135,15 +222,23 @@ describe('workspace membership helpers', () => {
     expect(query.sql).toContain('"active_member_membership"."organization_id"');
     expect(query.sql).toContain('"deletion_started_at" is not null');
     expect(query.sql).toContain('"deletion_completed_at" is not null');
-    expect(query.sql).toContain('jsonb_array_length');
+    expect(query.sql).not.toContain('jsonb_array_length');
   });
 
-  it('orders open tabs from a non-empty manifest and falls back only when it is empty', () => {
+  it('does not bind ids PostgreSQL rejects in membership predicates', () => {
+    const query = new PgDialect().sqlToQuery(
+      workspaceRootMembershipSql({ userId: USER_ID, organizationId: null }, 'bad\0id')
+    );
+    expect(query.sql).toContain('false');
+    expect(query.params).not.toContain('bad\0id');
+  });
+
+  it('unions manifest entries and pre-manifest legacy chats in open tab order', () => {
     const query = new PgDialect().sqlToQuery(
       workspaceOpenTabOrderSql({ userId: USER_ID, organizationId: null })
     );
-    expect(query.sql).toContain('jsonb_array_length');
     expect(query.sql).toContain('manifest_entry');
+    expect(query.sql).toContain('union all');
     expect(query.sql).toContain('array_position');
     expect(query.sql).toContain('"cli_sessions_v2"."created_at"');
     expect(query.sql).toContain('"closed_session_ids"');

@@ -185,6 +185,64 @@ describe('readSessionComputeCharges', () => {
     });
   });
 
+  it('resolves a pre-manifest legacy chat beside a partially backfilled manifest', async () => {
+    await db.insert(cli_sessions_v2).values({
+      session_id: SIBLING_SESSION,
+      cloud_agent_session_id: SIBLING_CLOUD,
+      cloud_agent_worktree_id: WORKTREE_ID,
+      kilo_user_id: USER_ID,
+      organization_id: null,
+      created_on_platform: 'cloud-agent-web',
+    });
+    await db.insert(container_usage_interval).values({
+      id: SIBLING_INTERVAL_ID,
+      service: 'cloud-agent',
+      instance_id: 'instance-legacy-sibling',
+      start_epoch_ms: 1,
+      cloud_billing_sku_id: SKU_ID,
+      context_fingerprint: 'f'.repeat(64),
+      subject_type: 'user',
+      subject_id: USER_ID,
+      actor_type: 'user',
+      actor_id: USER_ID,
+      session_id: SIBLING_CLOUD,
+      started_at: '2026-01-01T00:02:00.000Z',
+      last_seen_at: '2026-01-01T00:03:00.000Z',
+      billing_mode: 'paid',
+      rate_cents_per_unit: '1',
+    });
+    await db.insert(container_usage_segment).values({
+      interval_id: SIBLING_INTERVAL_ID,
+      seq: 1,
+      idempotency_key: SIBLING_SEGMENT_KEY,
+      reported_seconds: 60,
+      usage_seconds: 60,
+      received_at: '2026-01-01T00:03:00.000Z',
+    });
+    await db.insert(compute_usage_charge).values({
+      usage_source: 'container_usage_segment',
+      usage_source_id: SIBLING_SEGMENT_KEY,
+      user_id: USER_ID,
+      cloud_billing_sku_id: SKU_ID,
+      quantity: '60',
+      rate_cents_per_unit: '1',
+      amount_microdollars: 2000,
+      created_at: new Date().toISOString(),
+    });
+
+    await expect(
+      readSessionComputeCharges(db, {
+        kiloSessionId: SIBLING_SESSION,
+        userId: USER_ID,
+        organizationId: null,
+      })
+    ).resolves.toMatchObject({
+      amountMicrodollars: 3000,
+      seconds: 120,
+      scope: 'workspace',
+    });
+  });
+
   it('reconciles earlierRuns in one query without a transaction', async () => {
     const stats = { transactions: 0, selects: 0 };
     const instrumented = new Proxy(db, {

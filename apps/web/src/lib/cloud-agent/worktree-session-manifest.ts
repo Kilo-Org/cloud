@@ -16,6 +16,8 @@ import {
 } from '@kilocode/db/schema';
 import {
   classifyLatestRunFailureKind,
+  KILO_SESSION_ID_LENGTH,
+  KILO_SESSION_ID_PREFIX,
   worktreeSessionManifestEntrySchema,
   type LatestRunFailureKind,
   type WorktreeSessionManifestEntry,
@@ -29,13 +31,12 @@ import {
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
-import { z } from 'zod';
 
 /**
  * The workspace registry half of the Cloud Agent read model: a workspace is a
- * `cloud_agent_worktrees` row and its complete chat membership is `session_manifest`. Titles,
- * statuses and activity come from Session Sync's summary index; nothing here reads
- * `cli_sessions_v2`.
+ * `cloud_agent_worktrees` row and its manifest names its chats. A workspace the backfill has only
+ * partly reached also keeps pre-manifest root rows that exist only in `cli_sessions_v2`. Titles,
+ * statuses and activity come from Session Sync's summary index.
  */
 
 type Database = Pick<WorkerDb, 'select' | 'selectDistinctOn'>;
@@ -43,12 +44,28 @@ type SelectDatabase = Pick<WorkerDb, 'select'>;
 
 export type WorkspaceScope = { userId: string; organizationId: string | null };
 
-const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
-
-/** A stored manifest this code did not write is treated as empty rather than failing the read. */
+/**
+ * Parse entries one by one: a single malformed entry must not void the rest of the membership.
+ * A stored manifest value that is not an array is treated as empty rather than failing the read.
+ */
 export function readWorktreeSessionManifest(value: unknown): WorktreeSessionManifestEntry[] {
-  const parsed = manifestSchema.safeParse(value);
-  return parsed.success ? parsed.data : [];
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(entry => {
+    const parsed = worktreeSessionManifestEntrySchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+const MANIFEST_PROBE_CHUNK_SIZE = 200;
+// Mirrors `z.iso.datetime()` in `worktreeSessionManifestEntrySchema`: UTC `Z` only, and real
+// calendar dates (including leap days) so the SQL validity test agrees with the reader.
+const MANIFEST_ENTRY_CREATED_AT_PATTERN =
+  '^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$';
+
+export type ManifestProbeKey = 'sessionId' | 'cloudAgentSessionId';
+
+function isBindableSessionId(value: string): boolean {
+  return value !== '' && value.isWellFormed() && !value.includes('\0');
 }
 
 export type WorkspaceRegistryRow = {
@@ -73,9 +90,35 @@ function manifestContainsSessionValue(key: string, value: string): SQL {
   // that is empty or not an array does not contain the probe and evaluates to false.
   // PostgreSQL rejects lone UTF-16 surrogates and NUL escapes when casting to jsonb; no stored
   // manifest value can carry either, so such an id matches nothing instead of raising a DB error.
-  if (!value.isWellFormed() || value.includes('\0')) return sql`false`;
+  if (!isBindableSessionId(value)) return sql`false`;
   const probe = JSON.stringify([{ [key]: value }]);
   return sql`${cloud_agent_worktrees.session_manifest} @> ${probe}::jsonb`;
+}
+
+/**
+ * SQL mirror of the entry-by-entry validation in `readWorktreeSessionManifest`: entries the reader
+ * drops never count as membership or tab order.
+ */
+function manifestEntryIsValidSql(entry: SQL): SQL {
+  return sql`(
+    jsonb_typeof(${entry}) = 'object'
+    and jsonb_typeof(${entry}->'sessionId') = 'string'
+    and length(${entry}->>'sessionId') = ${KILO_SESSION_ID_LENGTH}
+    and left(${entry}->>'sessionId', ${KILO_SESSION_ID_PREFIX.length}) = ${KILO_SESSION_ID_PREFIX}
+    and jsonb_typeof(${entry}->'cloudAgentSessionId') = 'string'
+    and ${entry}->>'cloudAgentSessionId' <> ''
+    and jsonb_typeof(${entry}->'createdAt') = 'string'
+    and ${entry}->>'createdAt' ~ ${MANIFEST_ENTRY_CREATED_AT_PATTERN}
+    and (${entry} - 'sessionId' - 'cloudAgentSessionId' - 'createdAt') = '{}'::jsonb
+  )`;
+}
+
+function manifestEntriesSql(): SQL {
+  return sql`case
+    when jsonb_typeof(${cloud_agent_worktrees.session_manifest}) = 'array'
+      then ${cloud_agent_worktrees.session_manifest}
+    else '[]'::jsonb
+  end`;
 }
 
 function organizationScopeSql(
@@ -124,31 +167,20 @@ function scopeConditions(scope: WorkspaceScope): SQL[] {
   ];
 }
 
-function workspaceManifestIsNonEmptySql(): SQL {
-  return sql`(case
-    when jsonb_typeof(${cloud_agent_worktrees.session_manifest}) = 'array'
-      then jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0
-    else false
-  end)`;
-}
-
-/** True when the workspace manifest holds an entry for the given Kilo session id. */
+/** True when a valid manifest entry matches the given Kilo session id. */
 export function workspaceManifestHasSessionSql(sessionId: string | SQL): SQL {
+  if (typeof sessionId === 'string' && !isBindableSessionId(sessionId)) return sql`false`;
   return sql<boolean>`exists (
-    select 1 from jsonb_array_elements(
-      case
-        when jsonb_typeof(${cloud_agent_worktrees.session_manifest}) = 'array'
-          then ${cloud_agent_worktrees.session_manifest}
-        else '[]'::jsonb
-      end
-    ) as manifest_entry
+    select 1 from jsonb_array_elements(${manifestEntriesSql()}) as manifest_entry
     where manifest_entry->>'sessionId' = ${sessionId}
+      and ${manifestEntryIsValidSql(sql`manifest_entry`)}
   )`;
 }
 
 /**
- * Legacy rows may prove workspace membership only while the workspace registry row is absent or
- * its manifest is empty, and only when the registry row is live and agrees on owner and tenant.
+ * Legacy rows may prove workspace membership for a live workspace whose registry row is absent or
+ * agrees on owner, tenant, and active organization access. A partially backfilled workspace keeps
+ * its pre-manifest chats, so a non-empty manifest does not block the legacy rows.
  */
 export function legacyWorkspaceFallbackAllowedSql(): SQL {
   return sql`(
@@ -161,11 +193,6 @@ export function legacyWorkspaceFallbackAllowedSql(): SQL {
           or ${cloud_agent_worktrees.deletion_completed_at} is not null
           or ${cloud_agent_worktrees.kilo_user_id} is distinct from ${cli_sessions_v2.kilo_user_id}
           or ${cloud_agent_worktrees.organization_id} is distinct from ${cli_sessions_v2.organization_id}
-          or (case
-            when jsonb_typeof(${cloud_agent_worktrees.session_manifest}) = 'array'
-              then jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0
-            else false
-          end)
           or not ${
             activeOrganizationAccessSql(
               cloud_agent_worktrees.organization_id,
@@ -177,12 +204,13 @@ export function legacyWorkspaceFallbackAllowedSql(): SQL {
   )`;
 }
 
-/** Scope predicates for a legacy chat row where the manifest-first rule still allows fallback. */
+/** Scope predicates for a legacy chat row, including the live-workspace deletion guard. */
 export function legacyWorkspaceSessionScopeSql(scope: WorkspaceScope): SQL {
   return and(ownerScopeSql(cli_sessions_v2, scope), legacyWorkspaceFallbackAllowedSql()) as SQL;
 }
 
 function legacyRootExistsSql(scope: WorkspaceScope, sessionId: string | SQL): SQL {
+  if (typeof sessionId === 'string' && !isBindableSessionId(sessionId)) return sql`false`;
   return sql`exists (
     select 1 from ${cli_sessions_v2}
     where ${cli_sessions_v2.session_id} = ${sessionId}
@@ -193,44 +221,49 @@ function legacyRootExistsSql(scope: WorkspaceScope, sessionId: string | SQL): SQ
 }
 
 /**
- * Root chat membership of the workspace row in scope: a non-empty manifest is authoritative and
- * the legacy session rows are consulted only for a workspace whose manifest is still empty.
+ * Root chat membership of the workspace row in scope: a valid manifest entry or a legacy root row
+ * in the same live workspace. Unioning both keeps pre-manifest chats mutable in a partially
+ * backfilled workspace.
  */
 export function workspaceRootMembershipSql(scope: WorkspaceScope, sessionId: string | SQL): SQL {
   return sql`(
     ${workspaceScopeSql(scope)}
-    and case
-      when ${workspaceManifestIsNonEmptySql()}
-        then ${workspaceManifestHasSessionSql(sessionId)}
-      else ${legacyRootExistsSql(scope, sessionId)}
-    end
+    and (${workspaceManifestHasSessionSql(sessionId)} or ${legacyRootExistsSql(scope, sessionId)})
   )`;
 }
 
 /**
- * The open tab order of the workspace row in scope. A non-empty manifest is ordered by the stored
- * tab order, then manifest creation time and session id; an empty manifest keeps the legacy order.
+ * The open tab order of the workspace row in scope: valid manifest entries unioned with legacy
+ * root chats outside the manifest, ordered by the stored tab order, then creation time and id.
  */
 export function workspaceOpenTabOrderSql(scope: WorkspaceScope): SQL<string[]> {
-  return sql<string[]>`case
-    when ${workspaceManifestIsNonEmptySql()} then array(
-      select manifest_entry->>'sessionId'
-      from jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) as manifest_entry
-      where manifest_entry->>'sessionId' is not null
-        and not ((manifest_entry->>'sessionId') = any(${cloud_agent_worktrees.closed_session_ids}))
-      order by array_position(${cloud_agent_worktrees.tab_order}, manifest_entry->>'sessionId') nulls last,
-        coalesce(manifest_entry->>'createdAt', ''), manifest_entry->>'sessionId'
-    )
-    else array(
-      select ${cli_sessions_v2.session_id} from ${cli_sessions_v2}
+  return sql<string[]>`array(
+    select tab.session_id
+    from (
+      select manifest_entry->>'sessionId' as session_id,
+        manifest_entry->>'createdAt' as created_at
+      from jsonb_array_elements(${manifestEntriesSql()}) as manifest_entry
+      where ${manifestEntryIsValidSql(sql`manifest_entry`)}
+      union all
+      select ${cli_sessions_v2.session_id},
+        to_char(
+          ${cli_sessions_v2.created_at} at time zone 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+        ) as created_at
+      from ${cli_sessions_v2}
       where ${ownerScopeSql(cli_sessions_v2, scope)}
         and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
         and ${cli_sessions_v2.parent_session_id} is null
-        and not (${cli_sessions_v2.session_id} = any(${cloud_agent_worktrees.closed_session_ids}))
-      order by array_position(${cloud_agent_worktrees.tab_order}, ${cli_sessions_v2.session_id}) nulls last,
-        ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}
-    )
-  end`;
+        and not exists (
+          select 1 from jsonb_array_elements(${manifestEntriesSql()}) as manifest_entry
+          where manifest_entry->>'sessionId' = ${cli_sessions_v2.session_id}
+            and ${manifestEntryIsValidSql(sql`manifest_entry`)}
+        )
+    ) as tab
+    where not (tab.session_id = any(${cloud_agent_worktrees.closed_session_ids}))
+    order by array_position(${cloud_agent_worktrees.tab_order}, tab.session_id) nulls last,
+      tab.created_at nulls last, tab.session_id
+  )`;
 }
 
 /**
@@ -321,45 +354,50 @@ export type ManifestWorkspaceRow = Pick<
 
 /**
  * Live workspaces of one scope whose manifest contains any of the given session or runtime ids.
- * Probes JSONB containment so the partial manifest GIN index serves the lookup, and projects only
- * the workspace placement fields.
+ * Probes JSONB containment so the partial manifest GIN index serves the lookup, chunking the
+ * probes so a large import stays well under the driver and PostgreSQL parameter limits, and
+ * projects only the workspace placement fields.
  */
 export async function readManifestWorkspacesForSessions(
   database: SelectDatabase,
   scope: WorkspaceScope,
-  ids: readonly string[]
+  ids: readonly string[],
+  options: { keys?: readonly ManifestProbeKey[] } = {}
 ): Promise<ManifestWorkspaceRow[]> {
-  const probes = [
-    ...new Set(ids.filter(id => id !== '' && id.isWellFormed() && !id.includes('\0'))),
-  ];
-  if (probes.length === 0) return [];
-  const rows = await database
-    .select({
-      worktreeId: cloud_agent_worktrees.worktree_id,
-      gitUrl: cloud_agent_worktrees.git_url,
-      gitBranch: cloud_agent_worktrees.git_branch,
-      sessionManifest: cloud_agent_worktrees.session_manifest,
-    })
-    .from(cloud_agent_worktrees)
-    .where(
-      and(
-        ...scopeConditions(scope),
-        or(
-          ...probes.flatMap(value => [
-            manifestContainsSessionValue('sessionId', value),
-            manifestContainsSessionValue('cloudAgentSessionId', value),
-          ])
+  const keys = options.keys ?? ['sessionId', 'cloudAgentSessionId'];
+  const probes = [...new Set(ids.filter(isBindableSessionId))];
+  if (probes.length === 0 || keys.length === 0) return [];
+  const byWorktree = new Map<string, ManifestWorkspaceRow>();
+  for (let offset = 0; offset < probes.length; offset += MANIFEST_PROBE_CHUNK_SIZE) {
+    const chunk = probes.slice(offset, offset + MANIFEST_PROBE_CHUNK_SIZE);
+    const rows = await database
+      .select({
+        worktreeId: cloud_agent_worktrees.worktree_id,
+        gitUrl: cloud_agent_worktrees.git_url,
+        gitBranch: cloud_agent_worktrees.git_branch,
+        sessionManifest: cloud_agent_worktrees.session_manifest,
+      })
+      .from(cloud_agent_worktrees)
+      .where(
+        and(
+          ...scopeConditions(scope),
+          or(...chunk.flatMap(value => keys.map(key => manifestContainsSessionValue(key, value))))
         )
       )
-    )
-    .orderBy(asc(cloud_agent_worktrees.worktree_id));
-
-  return rows.map(row => ({
-    worktreeId: row.worktreeId,
-    gitUrl: row.gitUrl,
-    gitBranch: row.gitBranch,
-    manifest: readWorktreeSessionManifest(row.sessionManifest),
-  }));
+      .orderBy(asc(cloud_agent_worktrees.worktree_id));
+    for (const row of rows) {
+      if (byWorktree.has(row.worktreeId)) continue;
+      byWorktree.set(row.worktreeId, {
+        worktreeId: row.worktreeId,
+        gitUrl: row.gitUrl,
+        gitBranch: row.gitBranch,
+        manifest: readWorktreeSessionManifest(row.sessionManifest),
+      });
+    }
+  }
+  return [...byWorktree.values()].sort((left, right) =>
+    left.worktreeId < right.worktreeId ? -1 : left.worktreeId > right.worktreeId ? 1 : 0
+  );
 }
 
 export type WorkspacePullRequest = {
@@ -558,6 +596,8 @@ async function findLegacyWorkspaceChatSource(
   scope: WorkspaceScope,
   match: { sessionId: string } | { cloudAgentSessionId: string }
 ): Promise<WorkspaceChatSource | null> {
+  const matchId = 'sessionId' in match ? match.sessionId : match.cloudAgentSessionId;
+  if (!isBindableSessionId(matchId)) return null;
   const [row] = await database
     .select({
       kiloSessionId: cli_sessions_v2.session_id,
@@ -577,7 +617,10 @@ async function findLegacyWorkspaceChatSource(
   return row === undefined ? null : { ...row, manifest: null };
 }
 
-/** Manifest-first lookup of a chat by Kilo session id, with legacy fallback for empty manifests. */
+/**
+ * Manifest-first lookup of a chat by Kilo session id, with legacy fallback for pre-manifest chats
+ * that still live only in `cli_sessions_v2`.
+ */
 export async function findWorkspaceChatForSession(
   database: Database,
   scope: WorkspaceScope,
@@ -617,17 +660,22 @@ export async function findWorkspaceChatForCloudAgentSession(
   return findLegacyWorkspaceChatSource(database, scope, { cloudAgentSessionId });
 }
 
-/** Map each requested root session id to its workspace using manifest-first membership. */
+/**
+ * Map each requested root session id to its workspace using manifest membership plus legacy root
+ * rows outside the manifest. Session ids only: the caller never has runtime ids to probe.
+ */
 export async function readWorkspaceRootMemberships(
   database: SelectDatabase,
   scope: WorkspaceScope,
   sessionIds: readonly string[]
 ): Promise<Map<string, string>> {
-  const ids = [...new Set(sessionIds)];
+  const ids = [...new Set(sessionIds.filter(isBindableSessionId))];
   if (ids.length === 0) return new Map();
   const wanted = new Set(ids);
   const memberships = new Map<string, string>();
-  const manifestWorkspaces = await readManifestWorkspacesForSessions(database, scope, ids);
+  const manifestWorkspaces = await readManifestWorkspacesForSessions(database, scope, ids, {
+    keys: ['sessionId'],
+  });
   for (const workspace of manifestWorkspaces) {
     for (const entry of workspace.manifest) {
       if (wanted.has(entry.sessionId)) memberships.set(entry.sessionId, workspace.worktreeId);

@@ -45,23 +45,21 @@ export async function assertSessionWorktree(
   ) {
     return;
   }
-  // A non-empty manifest is the complete membership authority; only an unbackfilled workspace
-  // reaches the legacy session-row proof below.
-  if (manifest.length === 0) {
-    const [session] = await fromDb
-      .select({ sessionId: cli_sessions_v2.session_id })
-      .from(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.session_id, input.kiloSessionId),
-          eq(cli_sessions_v2.cloud_agent_session_id, input.cloudAgentSessionId),
-          eq(cli_sessions_v2.cloud_agent_worktree_id, input.expectedWorktreeId),
-          legacyWorkspaceFallbackAllowedSql()
-        )
+  // A pre-manifest chat in a partially backfilled workspace still lives outside a non-empty
+  // manifest, so the legacy row remains a valid member under the live-workspace guards.
+  const [session] = await fromDb
+    .select({ sessionId: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, input.kiloSessionId),
+        eq(cli_sessions_v2.cloud_agent_session_id, input.cloudAgentSessionId),
+        eq(cli_sessions_v2.cloud_agent_worktree_id, input.expectedWorktreeId),
+        legacyWorkspaceFallbackAllowedSql()
       )
-      .limit(1);
-    if (session) return;
-  }
+    )
+    .limit(1);
+  if (session) return;
 
   throw new TRPCError({
     code: 'PRECONDITION_FAILED',

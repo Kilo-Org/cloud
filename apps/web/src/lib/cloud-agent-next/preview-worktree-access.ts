@@ -41,9 +41,9 @@ async function verifyWorktreeAccess(
     if (readWorktreeSessionManifest(worktree.sessionManifest).length > 0) return true;
   }
 
-  // No workspace row, or a manifest the backfill has not reached: a root chat row in the same
-  // workspace still proves the caller owns a chat there. A deleting or non-empty-manifest
-  // workspace keeps the legacy rows from standing in for the registry.
+  // No workspace row, or a manifest with no valid entries: a root chat row in the same workspace
+  // still proves the caller owns a chat there. A deleting workspace keeps legacy rows from
+  // standing in for the registry.
   const [root] = await fromDb
     .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
     .from(cli_sessions_v2)

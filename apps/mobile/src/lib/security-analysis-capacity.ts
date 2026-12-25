@@ -83,3 +83,29 @@ export function getSecurityFindingsPagesCapacityState({
     isError: isError && !isFetchNextPageError,
   });
 }
+
+export type SecurityFindingsPagesPollInput = {
+  pages?: SecurityFindingsPagesCapacityInput['pages'];
+  hasError: boolean;
+};
+
+/**
+ * How often the findings list refetches its own pages while the owner is at the
+ * limit. The list derives the capacity notice from those pages, so it also
+ * carries the bounded refresh the removed capacity probe used to provide: poll
+ * only while the latest delivered page reports `full`, and stop on a failed
+ * read so the notice's explicit Retry owns recovery instead of a silent loop.
+ */
+export function getSecurityFindingsPagesRefetchInterval({
+  pages,
+  hasError,
+}: SecurityFindingsPagesPollInput): number | false {
+  return getSecurityFindingsPagesCapacityState({
+    pages,
+    isLoading: false,
+    isError: hasError,
+    isFetchNextPageError: false,
+  }) === 'full'
+    ? SECURITY_ANALYSIS_CAPACITY_POLL_MS
+    : false;
+}

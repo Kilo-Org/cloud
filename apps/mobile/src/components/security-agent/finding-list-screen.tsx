@@ -114,7 +114,8 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
   // rendered row actually offers one — never over a list of already-analyzed
   // findings. Every `listFindings` page already carries the owner's counters,
   // so the list derives capacity from its own pages instead of issuing a
-  // duplicate read.
+  // duplicate read; the findings query itself polls while that capacity is
+  // full, so a finished analysis re-enables the blocked actions.
   const hasAnalyzableRow = useMemo(
     () => items.some(item => isSecurityFindingAnalyzable(item)),
     [items]

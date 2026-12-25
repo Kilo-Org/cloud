@@ -19,6 +19,7 @@ import { usePausedReadRetry } from '@/lib/query/retry-paused-read';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { type SecurityAnalysis } from '@/lib/security-agent';
+import { getSecurityFindingsPagesRefetchInterval } from '@/lib/security-analysis-capacity';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -66,6 +67,17 @@ export function buildSecurityFindingsQueryOptions(
       lastPageParam: number
     ) =>
       getNextSecurityFindingsOffset(lastPageParam, lastPage.findings.length, lastPage.totalCount),
+    // The capacity notice is derived from these pages, so the list itself must
+    // refresh the counters while the owner is at the analysis limit; otherwise
+    // a finished analysis leaves every Analyze action blocked until a manual
+    // refresh or a lifecycle push that may never arrive.
+    refetchInterval: (query: {
+      state: { data?: { pages?: SecurityFindingsPage[] }; error?: unknown };
+    }) =>
+      getSecurityFindingsPagesRefetchInterval({
+        pages: query.state.data?.pages,
+        hasError: Boolean(query.state.error),
+      }),
   });
 }
 

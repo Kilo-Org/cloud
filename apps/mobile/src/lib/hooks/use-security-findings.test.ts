@@ -18,6 +18,7 @@ import type * as ReactI18nextModule from 'react-i18next';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import { INFINITE_QUERY_MAX_PAGES } from '@/lib/query/infinite-retention';
 import { i18n } from '@/i18n';
+import { SECURITY_ANALYSIS_CAPACITY_POLL_MS } from '@/lib/security-analysis-capacity';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { SECURITY_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/security-agent-ledger';
 import {
@@ -466,6 +467,65 @@ describe('buildSecurityFindingsQueryOptions (retention-safe pagination)', () => 
 
     // Page 6 was fetched with offset 250; the next offset must be 300, not 250.
     expect(getNextPageParam(makeFindingsPage(50), trimmedPages, 250)).toBe(300);
+  });
+});
+
+describe('buildSecurityFindingsQueryOptions (capacity polling)', () => {
+  type CapacityPollQuery = {
+    state: {
+      data?: {
+        pages: { runningCount?: number; concurrencyLimit?: number }[];
+      };
+      error?: unknown;
+    };
+  };
+
+  function refetchIntervalFor(options: ReturnType<typeof buildSecurityFindingsQueryOptions>) {
+    return options.refetchInterval as unknown as (query: CapacityPollQuery) => number | false;
+  }
+
+  it('polls the findings pages while the latest page reports full capacity', () => {
+    const refetchInterval = refetchIntervalFor(
+      buildSecurityFindingsQueryOptions(createFindingsTrpcStub(), 'personal', {})
+    );
+
+    expect(
+      refetchInterval({
+        state: {
+          data: { pages: [{ runningCount: 3, concurrencyLimit: 3 }] },
+        },
+      })
+    ).toBe(SECURITY_ANALYSIS_CAPACITY_POLL_MS);
+  });
+
+  it('stops polling when capacity frees up or no page has delivered counters', () => {
+    const refetchInterval = refetchIntervalFor(
+      buildSecurityFindingsQueryOptions(createFindingsTrpcStub(), 'personal', {})
+    );
+
+    expect(
+      refetchInterval({
+        state: {
+          data: { pages: [{ runningCount: 2, concurrencyLimit: 3 }] },
+        },
+      })
+    ).toBe(false);
+    expect(refetchInterval({ state: {} })).toBe(false);
+  });
+
+  it('stops polling after a failed read so the capacity notice Retry owns recovery', () => {
+    const refetchInterval = refetchIntervalFor(
+      buildSecurityFindingsQueryOptions(createFindingsTrpcStub(), 'personal', {})
+    );
+
+    expect(
+      refetchInterval({
+        state: {
+          data: { pages: [{ runningCount: 3, concurrencyLimit: 3 }] },
+          error: new Error('read failed'),
+        },
+      })
+    ).toBe(false);
   });
 });
 

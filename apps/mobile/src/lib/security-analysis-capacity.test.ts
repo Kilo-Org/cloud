@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getSecurityAnalysisCapacityState,
   getSecurityFindingsPagesCapacityState,
+  getSecurityFindingsPagesRefetchInterval,
   SECURITY_ANALYSIS_CAPACITY_POLL_MS,
 } from '@/lib/security-analysis-capacity';
 
@@ -141,5 +142,38 @@ describe('getSecurityFindingsPagesCapacityState', () => {
         isFetchNextPageError: true,
       })
     ).toBe('full');
+  });
+});
+
+describe('getSecurityFindingsPagesRefetchInterval', () => {
+  it('polls the findings pages while capacity is full', () => {
+    expect(
+      getSecurityFindingsPagesRefetchInterval({
+        pages: [{ runningCount: 3, concurrencyLimit: 3 }],
+        hasError: false,
+      })
+    ).toBe(SECURITY_ANALYSIS_CAPACITY_POLL_MS);
+  });
+
+  it('does not poll while capacity is available or unknown', () => {
+    expect(
+      getSecurityFindingsPagesRefetchInterval({
+        pages: [{ runningCount: 2, concurrencyLimit: 3 }],
+        hasError: false,
+      })
+    ).toBe(false);
+    expect(getSecurityFindingsPagesRefetchInterval({ pages: undefined, hasError: false })).toBe(
+      false
+    );
+    expect(getSecurityFindingsPagesRefetchInterval({ pages: [], hasError: false })).toBe(false);
+  });
+
+  it('stops polling when the read failed so Retry owns recovery', () => {
+    expect(
+      getSecurityFindingsPagesRefetchInterval({
+        pages: [{ runningCount: 3, concurrencyLimit: 3 }],
+        hasError: true,
+      })
+    ).toBe(false);
   });
 });

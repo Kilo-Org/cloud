@@ -5,7 +5,10 @@ import {
   KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
 } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import {
+  classifyKiloPassSubscriptionStatus,
+  KILO_PASS_PAYMENT_ISSUE_ALERTS,
+} from '@/lib/kilo-pass/subscription-status';
 
 import { formatIsoDateLabel, getNextBonusCreditsDateInlineLabel } from './nextBonusCreditsLabels';
 import type { KiloPassSubscription } from './kiloPassSubscription';
@@ -92,13 +95,13 @@ type KiloPassSubscriptionAlertView =
       kind: 'past_due';
       variant: 'warning';
       title: 'Payment problem';
-      description: "We couldn't process your latest Kilo Pass payment. Update your payment method in Stripe to keep your subscription active.";
+      description: string;
     }
   | {
       kind: 'incomplete';
       variant: 'warning';
       title: 'Payment incomplete';
-      description: "Your Kilo Pass subscription was created, but the payment wasn't completed. Finish payment in Stripe to activate your subscription.";
+      description: string;
     };
 
 export type KiloPassSubscriptionInfoView = {
@@ -174,93 +177,86 @@ function getCadenceLabel(cadence: KiloPassCadence): 'Monthly' | 'Yearly' {
 }
 
 function getStatusView(subscription: KiloPassSubscription): KiloPassSubscriptionStatusView {
-  const isEnded = isStripeSubscriptionEnded(subscription.status);
+  const kind = classifyKiloPassSubscriptionStatus(subscription);
 
-  if (subscription.cancelAtPeriodEnd) {
-    return {
-      kind: 'pending_cancellation',
-      label: 'Cancellation scheduled',
-      badgeVariant: 'secondary',
-      needsPaymentFix: false,
-      isEnded: false,
-      isPendingCancellation: true,
-    };
+  switch (kind) {
+    case 'pending_cancellation':
+      return {
+        kind,
+        label: 'Cancellation scheduled',
+        badgeVariant: 'secondary',
+        needsPaymentFix: false,
+        isEnded: false,
+        isPendingCancellation: true,
+      };
+    case 'ended':
+      return {
+        kind,
+        label: 'Ended',
+        badgeVariant: 'secondary',
+        needsPaymentFix: false,
+        isEnded: true,
+        isPendingCancellation: false,
+      };
+    case 'active':
+      return {
+        kind,
+        label: 'Active',
+        badgeVariant: 'default',
+        needsPaymentFix: false,
+        isEnded: false,
+        isPendingCancellation: false,
+      };
+    case 'trialing':
+      return {
+        kind,
+        label: 'Trialing',
+        badgeVariant: 'default',
+        needsPaymentFix: false,
+        isEnded: false,
+        isPendingCancellation: false,
+      };
+    case 'past_due':
+      return {
+        kind,
+        label: 'Payment past due',
+        badgeVariant: 'destructive',
+        needsPaymentFix: true,
+        isEnded: false,
+        isPendingCancellation: false,
+      };
+    case 'incomplete':
+      return {
+        kind,
+        label: 'Payment incomplete',
+        badgeVariant: 'destructive',
+        needsPaymentFix: true,
+        isEnded: false,
+        isPendingCancellation: false,
+      };
+    case 'paused':
+      return {
+        kind,
+        label: 'Paused',
+        badgeVariant: 'secondary',
+        needsPaymentFix: false,
+        isEnded: false,
+        isPendingCancellation: false,
+      };
+    case 'unknown':
+      return {
+        kind,
+        label: 'Active',
+        badgeVariant: 'secondary',
+        needsPaymentFix: false,
+        isEnded: false,
+        isPendingCancellation: false,
+      };
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
   }
-
-  if (isEnded) {
-    return {
-      kind: 'ended',
-      label: 'Ended',
-      badgeVariant: 'secondary',
-      needsPaymentFix: false,
-      isEnded: true,
-      isPendingCancellation: false,
-    };
-  }
-
-  if (subscription.status === 'active') {
-    return {
-      kind: 'active',
-      label: 'Active',
-      badgeVariant: 'default',
-      needsPaymentFix: false,
-      isEnded: false,
-      isPendingCancellation: false,
-    };
-  }
-
-  if (subscription.status === 'trialing') {
-    return {
-      kind: 'trialing',
-      label: 'Trialing',
-      badgeVariant: 'default',
-      needsPaymentFix: false,
-      isEnded: false,
-      isPendingCancellation: false,
-    };
-  }
-
-  if (subscription.status === 'past_due') {
-    return {
-      kind: 'past_due',
-      label: 'Payment past due',
-      badgeVariant: 'destructive',
-      needsPaymentFix: true,
-      isEnded: false,
-      isPendingCancellation: false,
-    };
-  }
-
-  if (subscription.status === 'incomplete') {
-    return {
-      kind: 'incomplete',
-      label: 'Payment incomplete',
-      badgeVariant: 'destructive',
-      needsPaymentFix: true,
-      isEnded: false,
-      isPendingCancellation: false,
-    };
-  }
-
-  if (subscription.status === 'paused') {
-    return {
-      kind: 'paused',
-      label: 'Paused',
-      badgeVariant: 'secondary',
-      needsPaymentFix: false,
-      isEnded: false,
-      isPendingCancellation: false,
-    };
-  }
-
-  return {
-    kind: 'unknown',
-    label: 'Active',
-    badgeVariant: 'secondary',
-    needsPaymentFix: false,
-    isEnded: false,
-    isPendingCancellation: false,
-  };
 }
 
 export function deriveKiloPassSubscriptionInfoView(
@@ -302,18 +298,14 @@ export function deriveKiloPassSubscriptionInfoView(
     alerts.push({
       kind: 'past_due',
       variant: 'warning',
-      title: 'Payment problem',
-      description:
-        "We couldn't process your latest Kilo Pass payment. Update your payment method in Stripe to keep your subscription active.",
+      ...KILO_PASS_PAYMENT_ISSUE_ALERTS.past_due,
     });
   }
   if (status.kind === 'incomplete') {
     alerts.push({
       kind: 'incomplete',
       variant: 'warning',
-      title: 'Payment incomplete',
-      description:
-        "Your Kilo Pass subscription was created, but the payment wasn't completed. Finish payment in Stripe to activate your subscription.",
+      ...KILO_PASS_PAYMENT_ISSUE_ALERTS.incomplete,
     });
   }
 

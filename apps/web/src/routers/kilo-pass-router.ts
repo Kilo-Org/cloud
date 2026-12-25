@@ -103,6 +103,7 @@ import * as z from 'zod';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
+import { getKiloPassPlanChangeBlockedReason } from '@/lib/kilo-pass/plan-change';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
@@ -2715,21 +2716,12 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      // Only allow scheduling changes for active subscriptions.
-      if (subscription.status !== 'active') {
+      // Share the client's plan-change gating rules and rejection copy.
+      const planChangeBlockedReason = getKiloPassPlanChangeBlockedReason(subscription);
+      if (planChangeBlockedReason) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: `Kilo Pass subscription is not active (status=${subscription.status}).`,
-        });
-      }
-
-      // A subscription set to cancel at period end ends instead of switching plans, so the
-      // user has to resume it before changing plans.
-      if (subscription.cancelAtPeriodEnd) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message:
-            'Your Kilo Pass is set to cancel. Resume your subscription before changing plans.',
+          message: planChangeBlockedReason,
         });
       }
 

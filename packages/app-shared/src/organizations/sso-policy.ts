@@ -80,18 +80,20 @@ export type DomainAuthorityMatch =
  * domain. A domain that several organizations claim, or that belongs to a child
  * organization, is a misconfiguration; the remaining match is authoritative
  * only for the organization it was read from, when the caller names one.
+ * Several rows an organization holds for equivalent spellings of one domain are
+ * a single organization's claim.
  */
 export function decideDomainAuthority(
   matches: readonly Pick<SsoAuthorityRow, 'id' | 'parentOrganizationId' | 'workosOrganizationId'>[],
   expectedSourceOrganizationId?: string
 ): DomainAuthorityMatch {
-  if (matches.length > 1) {
-    return { status: 'ambiguous' };
-  }
-
   const [match] = matches;
   if (!match) {
     return { status: 'unmatched' };
+  }
+
+  if (matches.some(other => other.id !== match.id)) {
+    return { status: 'ambiguous' };
   }
 
   if (match.parentOrganizationId) {
@@ -152,6 +154,7 @@ export function resolveSourcePolicy(
   workosOrganizationId?: string | null
 ): EffectiveOrganizationSsoPolicy {
   const domains: string[] = [];
+  const seenDomains = new Set<string>();
   let effectiveWorkosOrganizationId: string | null = workosOrganizationId ?? null;
   let workosSnapshotDisagreed = false;
 
@@ -176,7 +179,10 @@ export function resolveSourcePolicy(
       case 'ambiguous':
         return { status: 'misconfigured', organizationId, reason: 'ambiguous_domain' };
       case 'authoritative':
-        domains.push(domain);
+        if (!seenDomains.has(domain)) {
+          seenDomains.add(domain);
+          domains.push(domain);
+        }
         // When both the initial organization read and the live domain-authority read carry a
         // WorkOS binding (or explicit null), a disagreement means the binding rotated or was
         // removed between queries; fail closed by clearing the WorkOS binding so no stale proof

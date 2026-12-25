@@ -20,6 +20,7 @@ import {
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   generateUserCode,
   generateDeviceSecret,
@@ -368,6 +369,47 @@ describe('Device Auth', () => {
         try {
           await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
             status: testCase.status,
+            userId: testUserId,
+          });
+        } finally {
+          await db.delete(organizations).where(eq(organizations.id, organization.id));
+        }
+      });
+
+      test.each([
+        {
+          label: 'compatibility-spelled',
+          raw: (suffix: string) => `sso-canon-${suffix}-ｅｘａｍｐｌｅ.com`,
+          canonical: (suffix: string) => `sso-canon-${suffix}-example.com`,
+        },
+        {
+          label: 'Unicode',
+          raw: (suffix: string) => `sso-canon-${suffix}-münchen.example`,
+          canonical: (suffix: string) =>
+            normalizeSsoDomain(`sso-canon-${suffix}-münchen.example`) ?? '',
+        },
+      ])('applies a $label SSO claim to an account with the canonical address', async testCase => {
+        const suffix = crypto.randomUUID();
+        const claimDomain = testCase.raw(suffix);
+        const accountDomain = testCase.canonical(suffix);
+        const created = await initiate();
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: `redeem@${accountDomain}` })
+          .where(eq(kilocode_users.id, testUserId));
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        const [organization] = await db
+          .insert(organizations)
+          .values({ name: 'Canonical Address SSO redemption' })
+          .returning({ id: organizations.id });
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: claimDomain,
+          created_at: new Date(Date.now() + 60_000).toISOString(),
+        });
+        try {
+          await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+            status: 'denied',
             userId: testUserId,
           });
         } finally {

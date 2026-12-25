@@ -19,6 +19,7 @@ import {
   resolveOrganizationSsoSnapshotByWorkosOrganizationId,
   resolveSsoAuthoritiesForDomains,
   resolveSsoAuthorityForDomain,
+  resolveSsoAuthoritySnapshotForDomain,
 } from './organization-sso-policy';
 
 const EDGE_SNAPSHOT_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000021';
@@ -736,12 +737,66 @@ describe('organization SSO policy', () => {
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
+    await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual({
+      status: 'required',
+      domain: canonicalDomain,
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
+    await expect(resolveSsoAuthoritySnapshotForDomain(canonicalDomain)).resolves.toMatchObject({
+      status: 'required',
+      domain: canonicalDomain,
+      sourceOrganizationId: organization.id,
+    });
     await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
       status: 'required',
       organizationId: organization.id,
       source: 'self',
       sourceOrganizationId: organization.id,
       domains: [canonicalDomain],
+    });
+  });
+
+  test('detects an equivalent claim held under another spelling across organizations', async () => {
+    const suffix = randomUUID();
+    const rawDomain = `idn-${suffix}-ｅｘａｍｐｌｅ.com`;
+    const canonicalDomain = `idn-${suffix}-example.com`;
+    const canonicalOrganization = await createOrganization(
+      { name: 'Canonical Spelling Organization' },
+      [canonicalDomain]
+    );
+    const compatibilityOrganization = await createOrganization(
+      { name: 'Compatibility Spelling Organization' },
+      [rawDomain]
+    );
+
+    await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual({
+      status: 'misconfigured',
+      domain: canonicalDomain,
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveSsoAuthoritySnapshotForDomain(canonicalDomain)).resolves.toEqual({
+      status: 'misconfigured',
+      domain: canonicalDomain,
+      reason: 'ambiguous_domain',
+    });
+    const expected = {
+      status: 'misconfigured',
+      organizationId: canonicalOrganization.id,
+      reason: 'ambiguous_domain',
+    };
+    await expect(resolveEffectiveOrganizationSsoPolicy(canonicalOrganization.id)).resolves.toEqual(
+      expected
+    );
+    const policies = await resolveEffectiveOrganizationSsoPolicies([
+      canonicalOrganization.id,
+      compatibilityOrganization.id,
+    ]);
+    expect(policies.get(canonicalOrganization.id)).toEqual(expected);
+    expect(policies.get(compatibilityOrganization.id)).toEqual({
+      status: 'misconfigured',
+      organizationId: compatibilityOrganization.id,
+      reason: 'ambiguous_domain',
     });
   });
 

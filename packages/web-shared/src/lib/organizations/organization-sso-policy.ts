@@ -35,10 +35,7 @@ import {
   type SsoDomainAuthority,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import {
-  hasNonAsciiCodePoint,
-  normalizeSsoDomain,
-} from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
   type DrizzleConnection,
@@ -49,6 +46,22 @@ export * from '@kilocode/app-shared/organizations/sso-policy';
 
 /** ASCII-only normalized domains whose PostgreSQL `lower()` matches JavaScript `toLowerCase()`. */
 export const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
+
+/**
+ * Live claim rows whose canonical domain matches `normalizedDomain`, with `matchedDomain`
+ * normalized so compatibility spellings and their ASCII form compare equal.
+ */
+export function normalizedAuthorityClaimsForDomain(
+  normalizedDomain: string,
+  claims: readonly SsoAuthorityRow[] = []
+): SsoAuthorityRow[] {
+  return claims
+    .map(claim => ({
+      ...claim,
+      matchedDomain: normalizeSsoDomain(claim.matchedDomain) ?? claim.matchedDomain,
+    }))
+    .filter(claim => claim.matchedDomain === normalizedDomain);
+}
 
 /** Maps live organization claim rows for `normalizedDomain` into one `SsoDomainAuthority`. */
 export function domainAuthorityFromClaims(
@@ -87,25 +100,18 @@ function organizationStreamVersionJoin(
   return and(eq(table.stream, 'organization'), sql`${table.subject} = ${organizationId}::text`);
 }
 
-export type SsoAuthorityLookupOptions = {
-  /** Also read stored non-ASCII rows when a canonical ASCII domain may match a legacy spelling. */
-  includeNonAsciiLegacy?: boolean;
-};
-
 async function resolveAuthorityForNormalizedDomain(
   domain: string,
-  dbOrTx: DrizzleConnection,
-  options?: SsoAuthorityLookupOptions
+  dbOrTx: DrizzleConnection
 ): Promise<SsoDomainAuthority> {
-  const authority = (await resolveSsoAuthoritiesForDomains([domain], dbOrTx, options)).get(domain);
+  const authority = (await resolveSsoAuthoritiesForDomains([domain], dbOrTx)).get(domain);
   if (authority === undefined) throw new Error('Missing SSO domain authority');
   return authority;
 }
 
 export async function resolveSsoAuthorityForDomain(
   domain: string,
-  tx?: DrizzleTransaction,
-  options?: SsoAuthorityLookupOptions
+  tx?: DrizzleTransaction
 ): Promise<SsoDomainAuthority> {
   const normalizedDomain = normalizeSsoDomain(domain);
   if (!normalizedDomain) {
@@ -116,9 +122,7 @@ export async function resolveSsoAuthorityForDomain(
     };
   }
 
-  return resolveAuthorityForNormalizedDomain(normalizedDomain, tx ?? db, {
-    includeNonAsciiLegacy: options?.includeNonAsciiLegacy || hasNonAsciiCodePoint(domain),
-  });
+  return resolveAuthorityForNormalizedDomain(normalizedDomain, tx ?? db);
 }
 
 export type OrganizationSsoAuthoritySnapshot =
@@ -191,11 +195,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
       uts_web_authority_versions,
       organizationStreamVersionJoin(uts_web_authority_versions, organizations.id)
     )
-    .where(
-      liveSsoDomainClaimPredicate([normalizedDomain], {
-        includeNonAsciiLegacy: hasNonAsciiCodePoint(domain),
-      })
-    );
+    .where(liveSsoDomainClaimPredicate([normalizedDomain]));
 
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
@@ -204,8 +204,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));
-  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
-  const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
+  const matches = normalizedAuthorityClaimsForDomain(normalizedDomain, claims);
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {
     return { status: 'not_required', domain: normalizedDomain };
@@ -233,8 +232,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
  */
 export async function resolveSsoAuthoritiesForDomains(
   domains: readonly string[],
-  dbOrTx: DrizzleConnection = db,
-  options: SsoAuthorityLookupOptions = {}
+  dbOrTx: DrizzleConnection = db
 ): Promise<Map<string, SsoDomainAuthority>> {
   const authorities = new Map<string, SsoDomainAuthority>();
   const rawByNormalized = new Map<string, string[]>();
@@ -254,12 +252,9 @@ export async function resolveSsoAuthoritiesForDomains(
   }
   if (rawByNormalized.size === 0) return authorities;
 
-  const rows = await loadLiveDomainAuthorities(dbOrTx, [...rawByNormalized.keys()], {
-    includeNonAsciiLegacy: options.includeNonAsciiLegacy || domains.some(hasNonAsciiCodePoint),
-  });
-  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
-  // matched with, so a database case mapping that differs from the JavaScript one cannot split
-  // or merge authorities that this read answered for.
+  const rows = await loadLiveDomainAuthorities(dbOrTx, [...rawByNormalized.keys()]);
+  // Bucket by the canonical domain of each stored row so a compatibility spelling and its ASCII
+  // form decide one authority together.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
     const matches = matchesByDomain.get(row.matchedDomain) ?? [];
@@ -295,13 +290,11 @@ async function loadOrganizationSsoInput(
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
     .where(inArray(organizations.id, [...organizationIds]));
 
-  const { normalizedDomains, edgeNormalizedDomains, hasNonAsciiStoredDomain } =
+  const { normalizedDomains, edgeNormalizedDomains } =
     collectOrganizationSsoDomains(rawOrganizationRows);
   const fallbackRows =
     edgeNormalizedDomains.size > 0
-      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains], {
-          includeNonAsciiLegacy: hasNonAsciiStoredDomain,
-        })
+      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains])
       : [];
   const authoritiesByDomain = buildSsoAuthoritiesByDomain(
     rawOrganizationRows,
@@ -390,16 +383,13 @@ async function snapshotFromRow(
   }
 
   const rows = [row];
-  const { normalizedDomains, edgeNormalizedDomains, hasNonAsciiStoredDomain } =
-    collectOrganizationSsoDomains(rows);
+  const { normalizedDomains, edgeNormalizedDomains } = collectOrganizationSsoDomains(rows);
   if (edgeNormalizedDomains.size > 0 && !insideTransaction) {
     return RETRY_ORGANIZATION_SSO_SNAPSHOT;
   }
   const fallbackRows =
     edgeNormalizedDomains.size > 0
-      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains], {
-          includeNonAsciiLegacy: hasNonAsciiStoredDomain,
-        })
+      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains])
       : [];
   const policy = decideOrganizationSsoPolicy(
     {

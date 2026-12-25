@@ -260,6 +260,7 @@ describe('the shared organization SSO domain helpers', () => {
     const authoritySql = compiledSql(organizationSsoAuthorityRowsSql(organizations.id));
     expect(authoritySql).toMatch(/authority_org\."?deleted_at"?\s+is\s+null/i);
     expect(authoritySql).toMatch(/lower\(claimed\.domain\)/i);
+    expect(authoritySql).toMatch(/\[\^\[:ascii:\]\]/i);
 
     const projection = ssoDomainClaimProjection();
     expect(compiledSql(projection.matchedDomain)).toMatch(/lower\(/i);
@@ -292,7 +293,7 @@ describe('the shared organization SSO domain helpers', () => {
     ]);
   });
 
-  it('routes IDN A-labels through the canonical fallback and also selects stored U-label rows', () => {
+  it('reads stored non-ASCII rows for every requested domain', () => {
     const collected = collectOrganizationSsoDomains([
       {
         domains: ['münchen.de'],
@@ -304,13 +305,13 @@ describe('the shared organization SSO domain helpers', () => {
     expect([...collected.edgeNormalizedDomains]).toEqual([aLabel]);
 
     const asciiPredicate = compiledSql(liveSsoDomainClaimPredicate(['example.test'])!);
-    expect(asciiPredicate).not.toMatch(/ascii/i);
+    expect(asciiPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
 
     const idnPredicate = compiledSql(liveSsoDomainClaimPredicate([aLabel])!);
     expect(idnPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
   });
 
-  it('routes a non-ASCII request with an ASCII canonical form through stored non-ASCII rows', () => {
+  it('routes a compatibility spelling with an ASCII canonical form through stored non-ASCII rows', () => {
     const collected = collectOrganizationSsoDomains([
       {
         domains: ['idn-1-ｅｘａｍｐｌｅ.com'],
@@ -319,11 +320,8 @@ describe('the shared organization SSO domain helpers', () => {
     ]);
     expect([...collected.normalizedDomains]).toEqual(['idn-1-example.com']);
     expect([...collected.edgeNormalizedDomains]).toEqual(['idn-1-example.com']);
-    expect(collected.hasNonAsciiStoredDomain).toBe(true);
 
-    const asciiPredicate = compiledSql(
-      liveSsoDomainClaimPredicate(['idn-1-example.com'], { includeNonAsciiLegacy: true })!
-    );
+    const asciiPredicate = compiledSql(liveSsoDomainClaimPredicate(['idn-1-example.com'])!);
     expect(asciiPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
   });
 

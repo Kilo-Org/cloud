@@ -13,10 +13,7 @@ import {
   type SsoAuthorityRow,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import {
-  hasNonAsciiCodePoint,
-  normalizeSsoDomain,
-} from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -42,30 +39,17 @@ export function ssoDomainClaimProjection() {
   };
 }
 
-export type LiveSsoDomainClaimOptions = {
-  /**
-   * Also read stored non-ASCII rows when a raw request domain contains non-ASCII characters, so a
-   * legacy stored value whose canonical form is ASCII (for example a fullwidth spelling) is found.
-   */
-  includeNonAsciiLegacy?: boolean;
-};
-
 /**
  * Matches stored domains directly while excluding claims from soft-deleted organizations.
- * A query whose canonical domain is an A-label, or whose raw input contained non-ASCII characters,
- * also reads stored non-ASCII rows so a legacy U-label claim for the same domain is still found.
+ * Stored non-ASCII rows are always read as well, because a legacy compatibility spelling can
+ * normalize to a canonical ASCII domain the requested value names directly.
  */
-export function liveSsoDomainClaimPredicate(
-  domains: readonly string[],
-  options: LiveSsoDomainClaimOptions = {}
-) {
+export function liveSsoDomainClaimPredicate(domains: readonly string[]) {
   const requested = inArray(organization_sso_domains.domain, [...domains]);
-  const includeNonAscii =
-    options.includeNonAsciiLegacy || domains.some(domain => domain.toLowerCase().includes('xn--'));
-  const match = includeNonAscii
-    ? or(requested, sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`)
-    : requested;
-  return and(match, isNull(organizations.deleted_at));
+  return and(
+    or(requested, sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`),
+    isNull(organizations.deleted_at)
+  );
 }
 
 /**
@@ -74,8 +58,7 @@ export function liveSsoDomainClaimPredicate(
  */
 export async function loadLiveDomainAuthorities(
   db: OrganizationSsoDb,
-  domains: readonly string[],
-  options: LiveSsoDomainClaimOptions = {}
+  domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
 
@@ -83,7 +66,7 @@ export async function loadLiveDomainAuthorities(
     .select(ssoDomainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(liveSsoDomainClaimPredicate(domains, options));
+    .where(liveSsoDomainClaimPredicate(domains));
   return rows.map(row => ({
     ...row,
     matchedDomain: normalizeSsoDomain(row.matchedDomain) ?? row.matchedDomain,
@@ -98,10 +81,10 @@ export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
 
 /**
  * The live authorities of every domain claimed by the organization or its direct
- * parent, aggregated in the same query as the organization row. The requested
- * domains are matched against the stored unique `domain` values directly, so the
- * lookup uses the domain unique index and skips the authority scan when the
- * organization has no claimed domains.
+ * parent, aggregated in the same query as the organization row. Stored domains are
+ * matched directly, so the lookup uses the domain unique index, and stored
+ * non-ASCII rows are included once the organization has any claimed domain so a
+ * legacy compatibility spelling of another organization's claim is read too.
  */
 export function organizationSsoAuthorityRowsSql(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -112,19 +95,34 @@ export function organizationSsoAuthorityRowsSql(organizationId: SQLWrapper) {
       'parentOrganizationId', authority_org.parent_organization_id,
       'workosOrganizationId', authority_org.external_org_id
     ))
-    FROM (
-      SELECT DISTINCT requested_domain.domain
-      FROM ${organization_sso_domains} requested_domain
-      WHERE requested_domain.organization_id = ${organizationId}
-        OR requested_domain.organization_id = (
-          SELECT requested_org.parent_organization_id
-          FROM ${organizations} requested_org
-          WHERE requested_org.id = ${organizationId}
-        )
-    ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    FROM ${organization_sso_domains} claimed
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
+      AND (
+        claimed.domain IN (
+          SELECT DISTINCT requested_domain.domain
+          FROM ${organization_sso_domains} requested_domain
+          WHERE requested_domain.organization_id = ${organizationId}
+            OR requested_domain.organization_id = (
+              SELECT requested_org.parent_organization_id
+              FROM ${organizations} requested_org
+              WHERE requested_org.id = ${organizationId}
+            )
+        )
+        OR (
+          claimed.domain ~ '[^[:ascii:]]'
+          AND EXISTS (
+            SELECT 1
+            FROM ${organization_sso_domains} requested_domain
+            WHERE requested_domain.organization_id = ${organizationId}
+              OR requested_domain.organization_id = (
+                SELECT requested_org.parent_organization_id
+                FROM ${organizations} requested_org
+                WHERE requested_org.id = ${organizationId}
+              )
+          )
+        )
+      )
   ), '[]'::jsonb)`;
 }
 
@@ -162,22 +160,18 @@ export function collectOrganizationSsoDomains(
 ) {
   const normalizedDomains = new Set<string>();
   const edgeNormalizedDomains = new Set<string>();
-  let hasNonAsciiStoredDomain = false;
   for (const organization of rows) {
     for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
-      if (hasNonAsciiCodePoint(rawDomain)) hasNonAsciiStoredDomain = true;
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
       // The inline authority read matches stored domains, while the previous two-query
       // implementation matched JavaScript-normalized domains. A stored value whose
       // normalization changes it keeps the exact old lookup through the fallback.
-      // An A-label written inline matches only the exact stored value, so a legacy
-      // U-label row for the same IDN also needs the canonical fallback read.
-      if (domain !== rawDomain || domain.includes('xn--')) edgeNormalizedDomains.add(domain);
+      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
     }
   }
-  return { normalizedDomains, edgeNormalizedDomains, hasNonAsciiStoredDomain };
+  return { normalizedDomains, edgeNormalizedDomains };
 }
 
 /** Builds deduplicated authorities per matched domain from inline and fallback rows. */
@@ -222,15 +216,11 @@ async function effectivePolicyForRows(
   for (const organization of organizationRows) {
     if (organization.domainAuthorities === undefined) preloadedAuthorities = false;
   }
-  const { normalizedDomains, edgeNormalizedDomains, hasNonAsciiStoredDomain } =
+  const { normalizedDomains, edgeNormalizedDomains } =
     collectOrganizationSsoDomains(organizationRows);
   const fallbackDomains = preloadedAuthorities ? edgeNormalizedDomains : normalizedDomains;
   const fallbackRows =
-    fallbackDomains.size > 0
-      ? await loadLiveDomainAuthorities(db, [...fallbackDomains], {
-          includeNonAsciiLegacy: hasNonAsciiStoredDomain,
-        })
-      : [];
+    fallbackDomains.size > 0 ? await loadLiveDomainAuthorities(db, [...fallbackDomains]) : [];
   const authoritiesByDomain = buildSsoAuthoritiesByDomain(
     preloadedAuthorities ? organizationRows : [],
     normalizedDomains,

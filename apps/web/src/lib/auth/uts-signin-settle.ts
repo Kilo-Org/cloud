@@ -18,6 +18,7 @@ import {
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  normalizedAuthorityClaimsForDomain,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -155,7 +156,10 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+          WHERE (
+            ${organization_sso_domains.domain} = (${ownerDomainSql})
+            OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+          )
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -182,7 +186,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
         !normalizedDomain.includes('xn--')
           ? domainAuthorityFromClaims(
               normalizedDomain,
-              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+              normalizedAuthorityClaimsForDomain(normalizedDomain, owner.sso_claims ?? [])
             ).status === 'required'
           : await ssoRequiredForEmail(owner.google_user_email);
       if (ssoRequired) return { outcome: 'sso_required' };
@@ -326,7 +330,10 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                WHERE (
+                  ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+                )
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims
@@ -363,7 +370,7 @@ export async function deliverSnapshot(
       inlineSsoDomain !== null
         ? domainAuthorityFromClaims(
             inlineSsoDomain,
-            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+            normalizedAuthorityClaimsForDomain(inlineSsoDomain, row.sso_claims ?? [])
           )
         : await resolveSsoAuthorityForDomain(domain, txForFallback);
     if (snapshot.sso_authority === null)

@@ -31,10 +31,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import {
-  hasNonAsciiCodePoint,
-  normalizeSsoDomain,
-} from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { createHash, randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -386,15 +383,10 @@ async function adoptDirectoryOrganization(
   const domains = dnsVerifiedDomains(workosOrganization);
   if (domains.length === 0) return null;
   const canonicalDomains = new Set(domains);
-  const includeNonAsciiLegacy =
-    domains.some(domain => domain.includes('xn--')) ||
-    (workosOrganization.domains ?? []).some(domain => hasNonAsciiCodePoint(domain.domain));
-  const storedDomainMatch = includeNonAsciiLegacy
-    ? or(
-        inArray(organization_sso_domains.domain, [...canonicalDomains]),
-        sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`
-      )
-    : inArray(organization_sso_domains.domain, [...canonicalDomains]);
+  const storedDomainMatch = or(
+    inArray(organization_sso_domains.domain, [...canonicalDomains]),
+    sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`
+  );
 
   const matchingRows = await db
     .select({ id: organizations.id, domain: organization_sso_domains.domain })
@@ -698,9 +690,7 @@ async function captureDirectoryDomain(
     }
 
     for (const domain of candidates) {
-      const authority = await resolveSsoAuthorityForDomain(domain, tx, {
-        includeNonAsciiLegacy: true,
-      });
+      const authority = await resolveSsoAuthorityForDomain(domain, tx);
       if (authority.status === 'required' && authority.sourceOrganizationId !== organization.id) {
         continue;
       }

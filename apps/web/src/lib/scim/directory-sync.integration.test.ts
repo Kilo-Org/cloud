@@ -515,6 +515,65 @@ describe('upsertDirectoryOrganization', () => {
     expect(row).toEqual({ external_org_id: workOSOrganizationId, directory_id: directoryId });
   });
 
+  test('adopts an unbound root whose compatibility-spelled claim matches a verified ASCII domain', async () => {
+    const claimDomain = `adopt-compat-${suffix}-ｅｘａｍｐｌｅ.com`;
+    const verifiedDomain = `adopt-compat-${suffix}-example.com`;
+    const existing = await createOrganization(`Compatibility Adopted ${suffix}`, null);
+    trackOrganization(existing.id);
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: existing.id, domain: claimDomain });
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        {
+          domain: verifiedDomain,
+          state: 'verified',
+          verificationStrategy: 'dns',
+        },
+      ],
+    });
+
+    const adopted = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Ignored ${suffix}`,
+    });
+
+    expect(adopted).toEqual({ id: existing.id, created: false });
+  });
+
+  test('refuses adoption when a compatibility spelling and another root claim the verified domain', async () => {
+    const claimDomain = `adopt-both-${suffix}-ｅｘａｍｐｌｅ.com`;
+    const verifiedDomain = `adopt-both-${suffix}-example.com`;
+    const compatibilityRoot = await createOrganization(`Compatibility Root ${suffix}`, null);
+    const canonicalRoot = await createOrganization(`Canonical Root ${suffix}`, null);
+    trackOrganization(compatibilityRoot.id);
+    trackOrganization(canonicalRoot.id);
+    await db.insert(organization_sso_domains).values([
+      { organization_id: compatibilityRoot.id, domain: claimDomain },
+      { organization_id: canonicalRoot.id, domain: verifiedDomain },
+    ]);
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        {
+          domain: verifiedDomain,
+          state: 'verified',
+          verificationStrategy: 'dns',
+        },
+      ],
+    });
+
+    await expect(
+      upsertDirectoryOrganization(directoryId, {
+        workOSOrganizationId,
+        name: `Ignored ${suffix}`,
+      })
+    ).rejects.toMatchObject({ code: 'directory_organization_ambiguous' });
+  });
+
   test('adopts an unbound root whose legacy IDN claim matches a verified canonical domain', async () => {
     const rawDomain = `adopt-idn-${suffix}-münchen.example`;
     const canonicalDomain = normalizeSsoDomain(rawDomain);

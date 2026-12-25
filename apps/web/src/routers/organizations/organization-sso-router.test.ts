@@ -1056,6 +1056,36 @@ describe('organization SSO router', () => {
       });
       await expect(readSsoDomains(target.id)).resolves.toEqual([]);
     });
+
+    test('removes every stored spelling equivalent to the requested domain', async () => {
+      const suffix = crypto.randomUUID();
+      const rawDomain = `both-${suffix}-ｅｘａｍｐｌｅ.com`;
+      const canonicalDomain = `both-${suffix}-example.com`;
+      const owner = await createEligibleDomainAdmin(canonicalDomain);
+      const target = await createSsoOrganization(
+        'Equivalent Domain Organization',
+        rawDomain,
+        false
+      );
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: target.id, domain: canonicalDomain });
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSessionCallerForUser(owner.id, {
+        browserSso: { ssoOrganizationId: target.id },
+      });
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
   });
 
   describe('addSsoDomain limits and ownership', () => {

@@ -463,9 +463,7 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         await lockSsoDomainAuthorities(tx, [domain]);
-        const existingAuthority = await resolveSsoAuthorityForDomain(domain, tx, {
-          includeNonAsciiLegacy: true,
-        });
+        const existingAuthority = await resolveSsoAuthorityForDomain(domain, tx);
         if (
           existingAuthority.status === 'misconfigured' ||
           (existingAuthority.status === 'required' &&
@@ -605,13 +603,9 @@ export const organizationSsoRouter = createTRPCRouter({
         await lockSsoDomainAuthorities(tx, [domain]);
         const claimedDomains = await readSsoDomains(tx, organizationId);
         const domainKey = normalizeSsoDomain(domain) ?? domain;
-        const exactMatches = claimedDomains.filter(claimed => claimed === domain);
-        const removedDomains =
-          exactMatches.length > 0
-            ? exactMatches
-            : claimedDomains.filter(
-                claimed => (normalizeSsoDomain(claimed) ?? claimed) === domainKey
-              );
+        const removedDomains = claimedDomains.filter(
+          claimed => (normalizeSsoDomain(claimed) ?? claimed) === domainKey
+        );
         const remainingDomains = claimedDomains.filter(
           claimed => !removedDomains.includes(claimed)
         );

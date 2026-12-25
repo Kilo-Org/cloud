@@ -71,6 +71,7 @@ import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizati
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  normalizedAuthorityClaimsForDomain,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -80,10 +81,7 @@ import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
-import {
-  hasNonAsciiCodePoint,
-  normalizeSsoDomain,
-} from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -577,9 +575,7 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
   const emailDomain = rawEmailDomain === null ? null : normalizeSsoDomain(rawEmailDomain);
   const inputDomain = normalizeSsoDomain(input.domain);
   if (emailDomain === null || inputDomain === null || emailDomain !== inputDomain) return null;
-  const policy = await resolveSsoAuthorityForDomain(input.domain, undefined, {
-    includeNonAsciiLegacy: rawEmailDomain !== null && hasNonAsciiCodePoint(rawEmailDomain),
-  });
+  const policy = await resolveSsoAuthorityForDomain(input.domain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
   const workos = await lookupWorkosConnection(input.appOrganizationId, input.connection);
@@ -739,8 +735,6 @@ async function reconcileWorkosSignIn(
   | typeof emailInUse
 > {
   const deliveredEmail = getDeliveredEmailAddress(input.email);
-  const rawEmailDomain = getLowerDomainFromEmail(deliveredEmail);
-  const includeNonAsciiLegacy = rawEmailDomain !== null && hasNonAsciiCodePoint(rawEmailDomain);
   let accountId: string;
   if (exactId !== undefined) {
     const existing = await db.query.kilocode_users.findFirst({
@@ -805,7 +799,6 @@ async function reconcileWorkosSignIn(
         const authorityOn = webAuthorityEnabled();
         const normalizedInputDomain = normalizeSsoDomain(input.domain);
         const inlineSsoDomain =
-          !includeNonAsciiLegacy &&
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
           ASCII_SSO_DOMAIN.test(normalizedInputDomain) &&
@@ -901,7 +894,10 @@ async function reconcileWorkosSignIn(
                   FROM ${organization_sso_domains}
                   INNER JOIN ${organizations}
                     ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                  WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  WHERE (
+                    ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                    OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+                  )
                     AND ${organizations.deleted_at} IS NULL
                 )`
           } AS sso_claims
@@ -912,9 +908,9 @@ async function reconcileWorkosSignIn(
           inlineSsoDomain !== null
             ? domainAuthorityFromClaims(
                 inlineSsoDomain,
-                (check.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+                normalizedAuthorityClaimsForDomain(inlineSsoDomain, check.sso_claims ?? [])
               )
-            : await resolveSsoAuthorityForDomain(input.domain, tx, { includeNonAsciiLegacy });
+            : await resolveSsoAuthorityForDomain(input.domain, tx);
         if (
           authority.status !== 'required' ||
           authority.sourceOrganizationId !== input.appOrganizationId

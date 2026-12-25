@@ -18,10 +18,7 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
-import {
-  hasNonAsciiCodePoint,
-  normalizeSsoDomain,
-} from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { liveSsoDomainClaimPredicate } from '@kilocode/worker-utils/organization-sso';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -708,9 +705,7 @@ async function ssoEnforcedSinceApproval(
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        liveSsoDomainClaimPredicate([domain], {
-          includeNonAsciiLegacy: rawDomain !== null && hasNonAsciiCodePoint(rawDomain),
-        }),
+        liveSsoDomainClaimPredicate([domain]),
         approvedAt === null ? undefined : gte(organization_sso_domains.created_at, approvedAt)
       )
     );

@@ -377,6 +377,124 @@ export const BenchmarkModelTotalsSchema = z.object({
 });
 export type BenchmarkModelTotals = z.infer<typeof BenchmarkModelTotalsSchema>;
 
+/** Input tallies for one (model, variant) pair, before rounding and cost null rules. */
+export type BenchmarkModelTotalsInput = {
+  model: string;
+  variant?: string | null | undefined;
+  scoreSum: number;
+  cases: number;
+  routeHits?: number | null;
+  routeGraded?: number | null;
+  costSum: number | null;
+  costedCases: number;
+  errors: number;
+  timeouts: number;
+};
+
+/** Most accurate first, then cheaper per case (unknown cost last), then pair name. */
+export function compareBenchmarkModelTotals(
+  a: BenchmarkModelTotals,
+  b: BenchmarkModelTotals
+): number {
+  if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+  const costA = a.costPerCaseUsd ?? Number.POSITIVE_INFINITY;
+  const costB = b.costPerCaseUsd ?? Number.POSITIVE_INFINITY;
+  if (costA !== costB) return costA - costB;
+  return `${a.model} ${a.variant ?? ''}`.localeCompare(`${b.model} ${b.variant ?? ''}`);
+}
+
+/** Build one pair's rounded totals, keeping an unknown cost null rather than zero. */
+export function buildBenchmarkModelTotals(input: BenchmarkModelTotalsInput): BenchmarkModelTotals {
+  const costTotal = input.costSum !== null && input.costedCases > 0 ? input.costSum : null;
+  return {
+    model: input.model,
+    variant: input.variant,
+    accuracy: input.cases > 0 ? Number((input.scoreSum / input.cases).toFixed(4)) : 0,
+    routeAccuracy:
+      input.routeGraded != null && input.routeGraded > 0
+        ? Number(((input.routeHits ?? 0) / input.routeGraded).toFixed(4))
+        : null,
+    costPerCaseUsd: costTotal !== null ? Number((costTotal / input.costedCases).toFixed(8)) : null,
+    totalCostUsd: costTotal !== null ? Number(costTotal.toFixed(8)) : null,
+    cases: input.cases,
+    uncostedCases: input.costSum === null ? input.cases : input.cases - input.costedCases,
+    errors: input.errors,
+    timeouts: input.timeouts,
+  };
+}
+
+/** Fold route summaries into one rounded total per measured (model, variant) pair. */
+export function modelTotalsFromSummaries(
+  summaries: readonly BenchmarkModelSummary[]
+): BenchmarkModelTotals[] {
+  const groups = new Map<
+    string,
+    {
+      model: string;
+      variant: BenchmarkModelSummary['variant'];
+      scoreSum: number;
+      costSum: number;
+      costedCases: number;
+      costedKnown: boolean;
+      cases: number;
+      errors: number;
+      timeouts: number;
+    }
+  >();
+  for (const summary of summaries) {
+    const key = JSON.stringify([summary.model, summary.variant ?? null]);
+    const group = groups.get(key);
+    // `avgCostUsd` is the route's mean over the cases that reported a cost, so
+    // the route's total is that mean times its costed count — never times
+    // `cases`, which also counts the errored and timed-out rows it left out.
+    // A route whose own count is unknown (a row written before the count was
+    // captured) has no denominator, so the pair's cost stays unknown rather
+    // than being charged at the route's mean. A route that reported no cost at
+    // all has a known count of zero: it contributes nothing and its cases are
+    // counted as uncosted.
+    const routeCosted = summary.costedCases ?? null;
+    // A count of zero is known (nothing was priced); a positive count needs the
+    // mean it belongs to. Anything else is a row older than the count.
+    const costKnown = routeCosted === 0 || (routeCosted !== null && summary.avgCostUsd !== null);
+    const costed = costKnown ? (summary.avgCostUsd ?? 0) * (routeCosted ?? 0) : 0;
+    if (group) {
+      group.scoreSum += summary.accuracy * summary.cases;
+      group.costSum += costed;
+      group.costedCases += costKnown ? (routeCosted ?? 0) : 0;
+      group.costedKnown = group.costedKnown && costKnown;
+      group.cases += summary.cases;
+      group.errors += summary.errors;
+      group.timeouts += summary.timeouts;
+    } else {
+      groups.set(key, {
+        model: summary.model,
+        variant: summary.variant,
+        scoreSum: summary.accuracy * summary.cases,
+        costSum: costed,
+        costedCases: costKnown ? (routeCosted ?? 0) : 0,
+        costedKnown: costKnown,
+        cases: summary.cases,
+        errors: summary.errors,
+        timeouts: summary.timeouts,
+      });
+    }
+  }
+  return [...groups.values()]
+    .map(group =>
+      buildBenchmarkModelTotals({
+        model: group.model,
+        variant: group.variant,
+        scoreSum: group.scoreSum,
+        cases: group.cases,
+        costSum: group.costedKnown ? group.costSum : null,
+        costedCases: group.costedCases,
+        errors: group.errors,
+        timeouts: group.timeouts,
+      })
+    )
+    .toSorted(compareBenchmarkModelTotals);
+}
+
 export const BenchmarkRunSummariesResponseSchema = z.object({
   summaries: z.array(BenchmarkModelSummarySchema),
   // Optional: absent from workers that predate it, and the route rows still

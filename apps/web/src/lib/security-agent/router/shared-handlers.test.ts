@@ -3154,6 +3154,27 @@ describe('findings list DTO narrowing', () => {
     expect(row.remediationSummary?.latestAttempt).toBeDefined();
   });
 
+  it('returns the active analysis finding ids with the capacity counters', async () => {
+    const decoratedFinding = makeFullDecoratedFinding();
+    mockListSecurityFindings.mockResolvedValue({ findings: [decoratedFinding], totalCount: 1 });
+    mockDecorateFindingsWithRemediation.mockResolvedValue([decoratedFinding]);
+    mockCanStartAnalysis.mockResolvedValue({
+      allowed: true,
+      currentCount: 1,
+      limit: 3,
+      activeAnalysisFindingIds: [decoratedFinding.id],
+    });
+
+    const result = await createHandlers().listFindings.handler({
+      ctx: context,
+      input: { sortBy: 'severity_desc', limit: 10, offset: 0 },
+    });
+
+    expect(result.runningCount).toBe(1);
+    expect(result.concurrencyLimit).toBe(3);
+    expect(result.activeAnalysisFindingIds).toEqual([decoratedFinding.id]);
+  });
+
   it('fails closed when the list query returns a finding owned by another organization', async () => {
     const ownFinding = makeFullDecoratedFinding();
     const foreignFinding = {

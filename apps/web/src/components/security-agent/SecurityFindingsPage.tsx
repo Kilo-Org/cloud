@@ -19,7 +19,10 @@ import { FindingDetailDialog } from './FindingDetailDialog';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { useSecurityAgent } from './SecurityAgentContext';
-import { tryReserveManualAnalysisCapacity } from './manual-analysis-admission-copy';
+import {
+  countOptimisticAdditionalAnalyses,
+  tryReserveManualAnalysisCapacity,
+} from './manual-analysis-admission-copy';
 import {
   getActiveVisibleFindingIds,
   useScopedFindingStatusPolling,
@@ -278,16 +281,13 @@ export function SecurityFindingsPage() {
   const findingsById = new Map(findings.map(finding => [finding.id, finding]));
   const mainRunningCount = findingsData?.runningCount ?? 0;
   const mainConcurrencyLimit = findingsData?.concurrencyLimit ?? 3;
-  let optimisticAdditional = 0;
-  for (const id of startingAnalysisIds) {
-    const finding = findingsById.get(id);
-    if (finding && finding.analysis_status !== 'pending' && finding.analysis_status !== 'running') {
-      optimisticAdditional += 1;
-    }
-  }
+  const mainOptimisticAdditional = countOptimisticAdditionalAnalyses({
+    startingAnalysisIds,
+    findingsById,
+  });
   // Keep owner-wide analysis capacity fresh with a one-row read while any
   // analysis is running, without polling the visible findings page itself.
-  const capacityQueryEnabled = findingsEnabled && mainRunningCount + optimisticAdditional > 0;
+  const capacityQueryEnabled = findingsEnabled && mainRunningCount + mainOptimisticAdditional > 0;
   const { data: capacityData, dataUpdatedAt: capacityUpdatedAt } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.listFindings.queryOptions({
@@ -303,11 +303,24 @@ export function SecurityFindingsPage() {
     },
   });
   const authoritativeCapacityData =
-    capacityQueryEnabled && capacityData !== undefined && capacityUpdatedAt >= findingsUpdatedAt
+    capacityQueryEnabled &&
+    capacityData !== undefined &&
+    Array.isArray(capacityData.activeAnalysisFindingIds) &&
+    capacityUpdatedAt >= findingsUpdatedAt
       ? capacityData
       : undefined;
   const serverRunningCount = authoritativeCapacityData?.runningCount ?? mainRunningCount;
   const concurrencyLimit = authoritativeCapacityData?.concurrencyLimit ?? mainConcurrencyLimit;
+  const authoritativeActiveFindingIds = authoritativeCapacityData
+    ? authoritativeCapacityData.activeAnalysisFindingIds
+    : Array.isArray(findingsData?.activeAnalysisFindingIds)
+      ? findingsData.activeAnalysisFindingIds
+      : undefined;
+  const optimisticAdditional = countOptimisticAdditionalAnalyses({
+    startingAnalysisIds,
+    findingsById,
+    authoritativeActiveFindingIds,
+  });
   const runningCount = serverRunningCount + optimisticAdditional;
   const analysisAtCapacity = runningCount >= concurrencyLimit;
 

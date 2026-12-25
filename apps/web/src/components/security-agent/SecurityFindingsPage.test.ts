@@ -197,6 +197,8 @@ beforeEach(() => {
   }
   mockInvalidateQueries.mockClear();
   mockRefetch.mockClear();
+  mockSecurityAgentState.startingAnalysisIds = new Set<string>();
+  mockSecurityAgentState.handleStartAnalysis = jest.fn();
   mockQueryDataByLabel.getFinding = undefined;
   mockQueryDataByLabel.getStats = undefined;
   mockQueryDataByLabel.getLastSyncTime = undefined;
@@ -278,6 +280,49 @@ describe('SecurityFindingsPage scoped status polling', () => {
     );
   });
 
+  it('counts a page-started analysis once across pre- and post-reservation capacity snapshots', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [makeFinding({ id: FINDING_ID, analysis_status: null })],
+      totalCount: 1,
+      runningCount: 1,
+      concurrencyLimit: 3,
+      activeAnalysisFindingIds: [SECOND_FINDING_ID],
+    };
+    mockSecurityAgentState.handleStartAnalysis = jest.fn((...args: unknown[]) => {
+      const findingId = args[0];
+      if (typeof findingId === 'string') {
+        mockSecurityAgentState.startingAnalysisIds.add(findingId);
+      }
+    });
+
+    renderPage();
+    const startAnalysis = mockFindingsCardProps.value.onStartAnalysis as (
+      findingId: string
+    ) => void;
+    startAnalysis(FINDING_ID);
+    expect(mockSecurityAgentState.handleStartAnalysis).toHaveBeenCalledWith(FINDING_ID, undefined);
+
+    mockQueryDataByLabel.listFindingsCapacity = {
+      findings: [],
+      totalCount: 0,
+      runningCount: 1,
+      concurrencyLimit: 3,
+      activeAnalysisFindingIds: [SECOND_FINDING_ID],
+    };
+    renderPage();
+    expect(mockFindingsCardProps.value.runningCount).toBe(2);
+
+    mockQueryDataByLabel.listFindingsCapacity = {
+      findings: [],
+      totalCount: 0,
+      runningCount: 2,
+      concurrencyLimit: 3,
+      activeAnalysisFindingIds: [FINDING_ID, SECOND_FINDING_ID],
+    };
+    renderPage();
+    expect(mockFindingsCardProps.value.runningCount).toBe(2);
+  });
+
   it('uses fresh capacity counters so actions unlock as soon as a slot frees up', () => {
     mockQueryDataByLabel.listFindings = {
       findings: [
@@ -295,6 +340,7 @@ describe('SecurityFindingsPage scoped status polling', () => {
       totalCount: 0,
       runningCount: 0,
       concurrencyLimit: 3,
+      activeAnalysisFindingIds: [],
     };
 
     renderPage();

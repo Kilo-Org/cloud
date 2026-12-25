@@ -72,27 +72,53 @@ Engineer steps:
 1. Open a PR that edits `infra/self-serve/resources.auto.tfvars.json` only. Additions only: CI rejects a removed or changed entry, an unknown top-level key, a duplicate JSON key, a wrong or missing field, a duplicate KV name, and a new entry whose name is already used by any existing resource in `infra/*.tf` (names must be unique across all resource types).
 2. The `infra-plan.yml` validate job runs on pull requests, including forks, with no secrets or OIDC. Its self-serve steps compare the base and head file, list additions, run `tofu test` against a mocked Cloudflare provider, and write both results to the job summary.
 3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval.
-4. After the merge, start `infra-self-serve-apply.yml` on `main`. A reviewer of the `production-infra-apply` environment approves the run. The run creates every merged request that does not exist yet.
+4. After the merge, start `infra-self-serve-apply.yml` on `main`. The `plan` job lists the type and name of each resource that the run creates: every merged request that is not in the state. A reviewer of the `production-infra-apply` environment reads that list in the run summary and approves the `create` job.
 5. Add the binding to the worker's `wrangler.jsonc` in a second PR, only after step 4 succeeds: D1 `d1_databases[].database_id`, KV `kv_namespaces[].id`, R2 `r2_buckets[].bucket_name`, or Queue `queues.producers[].queue` / `queues.consumers[].queue`. Read the D1 and KV IDs with `wrangler d1 list` and `wrangler kv namespace list`.
 
 What a run does, in this order:
 
-1. It plans the request file against the state (`cloud-self-serve/v1`) without a Cloudflare token.
-2. `check-plan-create-only.mjs` stops the run unless each change is `no-op`, `read`, or `create` of a D1 database, R2 bucket, KV namespace or Queue. It refuses delete, replace, update, forget, import, move and every other type.
-3. It gets a 15-minute token from the STS policy `ci-cloud-self-serve-create`.
-4. It compares the SHA-256 of the saved plan with the digest of the checked plan, applies that saved plan, and revokes the token. OpenTofu also refuses the saved plan if the state changed after the plan.
+1. `plan` compares the request file with the state (`cloud-self-serve/v1`), with a read-only Google account and no Cloudflare token.
+2. `check-plan-no-destroy.mjs --create-only` stops the run unless each change is `no-op`, `read`, or `create` of a D1 database, R2 bucket, KV namespace or Queue. It refuses delete, replace, update, forget, import, move and every other type. It then prints the list, and the job stores the digest of the list. An empty list ends the run without an approval request.
+3. After the approval, `create` plans and checks again, and stops if its list has another digest.
+4. It gets a 15-minute token from the STS policy `ci-cloud-self-serve-create`.
+5. It compares the SHA-256 of the saved plan with the digest of the checked plan, applies that saved plan, and revokes the token. OpenTofu also refuses the saved plan if the state changed after the plan.
 
-Cloudflare has no create-only permission, so this token can also delete. These controls prevent that: the token goes only to this workflow file on protected `main` in the approved environment, only the apply step receives it, that step applies only the checked plan, and the token ends after the run. `prevent_destroy = true` on every resource also makes OpenTofu refuse to plan a deletion. No control at Cloudflare itself limits the token to creation.
+The run does not read Cloudflare. To compare the state with Cloudflare, run `infra-apply.yml` with root `infra/self-serve` and mode `plan`.
+
+### A resource exists but is not in the state
+
+This can happen when Cloudflare created the resource but its answer or the state write was lost. Each later run then fails on that request; the log names it. To repair it:
+
+1. Start `infra-self-serve-apply.yml` again, until only that request fails.
+2. Find the ID in Cloudflare and make sure that the resource is the requested one.
+3. Add an import block in a new file `infra/self-serve/imports.tf` in a reviewed PR. The ID is `<account_id>/<resource_id>`, and for R2 `<account_id>/<bucket_name>/<jurisdiction>`:
+
+   ```hcl
+   import {
+     to = cloudflare_queue.self_serve["my-jobs"]
+     id = "<account_id>/<queue_id>"
+   }
+   ```
+
+4. Run `infra-apply.yml` with root `infra/self-serve` and mode `plan`, then `apply`. It uses a read-only Cloudflare token and refuses every change except imports.
+5. Delete `imports.tf` in a PR.
+
+While `imports.tf` exists and the import is not applied, `infra-self-serve-apply.yml` fails, because an import must read Cloudflare. If another request merges in that time, the import is refused: delete the file, create that request, and start again.
+
+Cloudflare has no create-only permission, so this token can also delete. These controls prevent that: the token goes only to this workflow file on protected `main` in the approved environment, only the apply step receives it, that step applies only the checked plan with the approved list, and the token ends after the run. `prevent_destroy = true` on every resource also makes OpenTofu refuse to plan a deletion. No control at Cloudflare itself limits the token to creation.
 
 ### Switch on
 
 Do these steps in order. Only the last one switches creation on.
 
 1. Create the GitHub environment `production-infra-apply`: required reviewers, no self-review, no administrator bypass, deployment branch `main` only. Do this before `infra-self-serve-apply.yml` is on `main`: GitHub creates a missing environment without protection when a workflow names it.
-2. Deploy the STS policy `ci-cloud-self-serve-create`, then merge the workflow.
-3. **Switch:** allow the environment `production-infra-apply` with the workflow `infra-self-serve-apply.yml` in the attribute condition of the Google sign-in provider `opentofu-cloud-iac/github-actions`. Until then, each run stops at the Google sign-in step, before the plan and before any Cloudflare token exists.
+2. Deploy the STS policy `ci-cloud-self-serve-create`. Read the live condition of the Google sign-in provider `opentofu-cloud-iac/github-actions` and make sure that it refuses `infra-self-serve-apply.yml`. Then merge the workflow.
+3. Run `infra-apply.yml` with root `infra/self-serve` and mode `plan`. This first run writes an empty state, which the read-only account of the `plan` job cannot do.
+4. Allow the `plan` job in the condition of the read-only provider `opentofu-cloud-iac/github-actions-drift`: this repository, `infra-self-serve-apply.yml` on `main`, event `workflow_dispatch`, environment `production`. A run now lists requests but cannot create them.
+5. Read the environment `production-infra-apply` back: it must still have the four settings of step 1.
+6. **Switch:** allow this repository with the environment `production-infra-apply`, the workflow `infra-self-serve-apply.yml` on `main` and the event `workflow_dispatch` in the condition of `opentofu-cloud-iac/github-actions`. Until then, each `create` job stops at the Google sign-in step, before any Cloudflare token exists.
 
-To switch creation off, remove that clause from the condition. Resources that already exist stay.
+To switch creation off, remove the clause of step 6 from the condition. Resources that already exist stay.
 
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 

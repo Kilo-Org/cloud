@@ -3,6 +3,8 @@
  * Fails closed if an OpenTofu JSON plan (`tofu show -json <planfile>`) contains
  * any `delete` action (including `replace` = `["delete", "create"]` or `["create", "delete"]`).
  * With `--import-only`, it also rejects creates and in-place updates, so apply can only import.
+ * With `--create-only`, it rejects everything except creates of the self-serve types, imports and
+ * moves included, and prints only the sorted list of creates.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -24,7 +26,7 @@ export function collectHclKeys(root) {
         visit(path);
         continue;
       }
-      if (!entry.isFile() || !entry.name.endsWith('.tf')) continue;
+      if (!entry.isFile() || !/\.(?:tf|auto\.tfvars\.json)$/.test(entry.name)) continue;
       const text = readFileSync(path, 'utf8');
       for (const match of text.matchAll(/"((?:\\.|[^"\\])*)"/g)) {
         keys.add(match[1]);
@@ -76,7 +78,21 @@ export function areKnownActions(actions) {
   );
 }
 
-export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
+const refusedKind = ({ importOnly, createOnly }) =>
+  createOnly
+    ? 'changes other than creates'
+    : importOnly
+      ? 'resource changes'
+      : 'destructive actions';
+
+const CREATABLE = new Set([
+  'cloudflare_d1_database',
+  'cloudflare_queue',
+  'cloudflare_r2_bucket',
+  'cloudflare_workers_kv_namespace',
+]);
+
+export function checkPlanNoDestroy(plan, { importOnly = false, createOnly = false } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     return {
       ok: false,
@@ -105,7 +121,16 @@ export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
       };
     }
     const harmless = actions.length === 1 && (actions[0] === 'no-op' || actions[0] === 'read');
-    if (importOnly ? !harmless : actions.includes('delete')) {
+    if (createOnly) {
+      // An import or a move keeps the action `no-op`, but it changes what the state owns.
+      const labels = [...actions];
+      if (rc.change.importing) labels.push('import');
+      if (rc.previous_address) labels.push('move');
+      const create = labels.length === 1 && labels[0] === 'create' && CREATABLE.has(rc.type);
+      if (!create && !(harmless && labels.length === 1)) {
+        violations.push({ address: rc.address, actions: labels });
+      }
+    } else if (importOnly ? !harmless : actions.includes('delete')) {
       violations.push({
         address: rc.address,
         actions,
@@ -117,7 +142,7 @@ export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
     return {
       ok: false,
       violations,
-      error: `Refusing plan with ${importOnly ? 'resource changes' : 'destructive actions'}: ${violations
+      error: `Refusing plan with ${refusedKind({ importOnly, createOnly })}: ${violations
         .map(v => `${v.address} (${v.actions.join(',')})`)
         .join('; ')}`,
     };
@@ -128,7 +153,7 @@ export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
 
 function usage() {
   console.error(
-    'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only] [--root <dir>]'
+    'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only | --create-only] [--root <dir>]'
   );
   process.exit(2);
 }
@@ -136,18 +161,20 @@ function usage() {
 function main() {
   const args = process.argv.slice(2);
   let importOnly = false;
+  let createOnly = false;
   let root = process.env.TF_ROOT;
   let planPath;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--import-only') importOnly = true;
+    else if (arg === '--create-only') createOnly = true;
     else if (arg === '--root') {
       root = args[++index];
       if (!root || root.startsWith('--')) usage();
     } else if (arg.startsWith('--') || planPath) usage();
     else planPath = arg;
   }
-  if (!planPath) usage();
+  if (!planPath || (importOnly && createOnly)) usage();
 
   let parsed;
   try {
@@ -158,7 +185,7 @@ function main() {
     process.exit(1);
   }
 
-  const result = checkPlanNoDestroy(parsed, { importOnly });
+  const result = checkPlanNoDestroy(parsed, { importOnly, createOnly });
   if (!result.ok) {
     if (typeof result.error === 'string' && result.error.startsWith('Invalid plan JSON')) {
       console.error(`::error::${result.error}`);
@@ -171,11 +198,19 @@ function main() {
       )
       .join('; ');
     console.error(
-      `::error::Refusing plan with ${importOnly ? 'resource changes' : 'destructive actions'}: ${detail}`
+      `::error::Refusing plan with ${refusedKind({ importOnly, createOnly })}: ${detail}`
     );
     process.exit(1);
   }
 
+  if (createOnly) {
+    const keys = collectHclKeys(root);
+    const creates = (parsed.resource_changes ?? [])
+      .filter(({ change }) => change.actions[0] === 'create')
+      .map(({ address }) => `create ${sanitizeAddress(address, keys)}`);
+    if (creates.length) console.log(creates.sort().join('\n'));
+    return;
+  }
   console.log('OpenTofu plan guard passed: zero delete or replace actions.');
 }
 

@@ -12,6 +12,7 @@ import {
   agentNotificationKindForPushData,
   ANDROID_NOTIFICATION_CHANNELS,
   type AndroidNotificationChannelId,
+  isRetiredPushType,
   type PushData,
   pushDataSchema,
 } from '@kilocode/notifications/schemas';
@@ -84,7 +85,6 @@ import {
 } from './notification-actions';
 import { isAgentProgressAllowedInActiveFocus } from './notification-focus-filter';
 import { notificationPathForData } from './notification-path';
-import { isRetiredPushType } from './retired-push-types';
 import {
   isAppOwnedNeedsInputNotification,
   readNeedsInputPresentation,

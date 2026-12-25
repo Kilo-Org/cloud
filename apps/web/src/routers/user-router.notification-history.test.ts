@@ -15,13 +15,13 @@ async function insertHistory(
     .insert(user_notification_history)
     .values({
       user_id: userId,
-      category: 'chatMessages',
-      push_type: 'chat.message',
-      payload: { type: 'chat.message', sandboxId: 'sb', conversationId: 'c', messageId: 'm' },
-      i18n_key: 'chat.message',
-      i18n_params: { conversationTitle: 'Hello' },
-      fallback_title: 'Kilo',
-      fallback_body: 'New message',
+      category: 'balanceAlerts',
+      push_type: 'low_balance',
+      payload: { type: 'low_balance', organizationId: 'org' },
+      i18n_key: 'internal.lowBalance',
+      i18n_params: { organizationName: 'Acme', minimumBalanceUsd: '5' },
+      fallback_title: 'Low balance alert',
+      fallback_body: 'Acme balance fell below $5',
       idempotency_key: `idem-${crypto.randomUUID()}`,
       dedupe_bucket: Math.floor(Date.now() / 3_600_000),
       ...over,
@@ -54,13 +54,13 @@ describe('user.getNotificationHistory', () => {
     expect(first.items.map(item => item.id)).toEqual([newest.id, middle.id]);
     expect(first.nextCursor).not.toBeNull();
     expect(first.items[0]).toMatchObject({
-      category: 'chatMessages',
-      pushType: 'chat.message',
-      i18nKey: 'chat.message',
-      i18nParams: { conversationTitle: 'Hello' },
-      title: 'Kilo',
-      body: 'New message',
-      payload: { type: 'chat.message', sandboxId: 'sb', conversationId: 'c', messageId: 'm' },
+      category: 'balanceAlerts',
+      pushType: 'low_balance',
+      i18nKey: 'internal.lowBalance',
+      i18nParams: { organizationName: 'Acme', minimumBalanceUsd: '5' },
+      title: 'Low balance alert',
+      body: 'Acme balance fell below $5',
+      payload: { type: 'low_balance', organizationId: 'org' },
     });
     expect(new Date(first.items[0].createdAt).toISOString()).toBe(first.items[0].createdAt);
 
@@ -138,9 +138,113 @@ describe('user.getNotificationHistory', () => {
     expect(page2.items.map(item => item.id)).not.toContain(middle.id);
   });
 
+  it('excludes retired push types before applying the page limit', async () => {
+    const user = await insertTestUser();
+    const active = await insertHistory(user.id, {
+      created_at: iso(10 * 60 * 1000),
+      idempotency_key: 'retired-active',
+    });
+    for (const [index, pushType] of (
+      ['chat.message', 'instance-lifecycle', 'scheduled-action'] as const
+    ).entries()) {
+      await insertHistory(user.id, {
+        push_type: pushType,
+        payload: { type: pushType },
+        created_at: iso((index + 1) * 60 * 1000),
+        idempotency_key: `retired-${pushType}`,
+      });
+    }
+
+    const caller = await createCallerForUser(user.id);
+    const page = await caller.user.getNotificationHistory({ limit: 1 });
+
+    expect(page.items.map(item => item.id)).toEqual([active.id]);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('returns an empty first page for an account with only retired rows', async () => {
+    const user = await insertTestUser();
+    await insertHistory(user.id, {
+      push_type: 'chat.message',
+      payload: { type: 'chat.message' },
+      created_at: iso(60 * 1000),
+      idempotency_key: 'only-retired-chat',
+    });
+    await insertHistory(user.id, {
+      push_type: 'instance-lifecycle',
+      payload: { type: 'instance-lifecycle' },
+      created_at: iso(2 * 60 * 1000),
+      idempotency_key: 'only-retired-lifecycle',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    expect(await caller.user.getNotificationHistory({})).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+  });
+
+  it('skips retired rows interleaved between active rows without gaps or duplicates', async () => {
+    const user = await insertTestUser();
+    const newest = await insertHistory(user.id, {
+      created_at: iso(1 * 60 * 1000),
+      idempotency_key: 'interleaved-active-1',
+    });
+    await insertHistory(user.id, {
+      push_type: 'scheduled-action',
+      payload: { type: 'scheduled-action' },
+      created_at: iso(2 * 60 * 1000),
+      idempotency_key: 'interleaved-retired-1',
+    });
+    const middle = await insertHistory(user.id, {
+      created_at: iso(3 * 60 * 1000),
+      idempotency_key: 'interleaved-active-2',
+    });
+    await insertHistory(user.id, {
+      push_type: 'instance-lifecycle',
+      payload: { type: 'instance-lifecycle' },
+      created_at: iso(4 * 60 * 1000),
+      idempotency_key: 'interleaved-retired-2',
+    });
+    const oldest = await insertHistory(user.id, {
+      created_at: iso(5 * 60 * 1000),
+      idempotency_key: 'interleaved-active-3',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const seen: string[] = [];
+    let cursor: string | undefined = undefined;
+    for (let request = 0; request < 5; request += 1) {
+      const page = await caller.user.getNotificationHistory({ limit: 1, cursor });
+      seen.push(...page.items.map(item => item.id));
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+
+    expect(seen).toEqual([newest.id, middle.id, oldest.id]);
+  });
+
+  it('keeps an unknown future push type recorded during a rolling deploy', async () => {
+    const user = await insertTestUser();
+    const future = await insertHistory(user.id, {
+      push_type: 'future_kind',
+      payload: { type: 'future_kind' },
+      created_at: iso(60 * 1000),
+      idempotency_key: 'future-kind',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const page = await caller.user.getNotificationHistory({});
+    expect(page.items.map(item => item.id)).toEqual([future.id]);
+  });
+
   it('filters by category and returns an empty page for a category with no rows', async () => {
     const user = await insertTestUser();
-    await insertHistory(user.id, { category: 'chatMessages', created_at: iso(60 * 1000) });
+    await insertHistory(user.id, {
+      category: 'sessionStatus',
+      push_type: 'cloud_agent_session',
+      created_at: iso(60 * 1000),
+    });
     const balance = await insertHistory(user.id, {
       category: 'balanceAlerts',
       push_type: 'low_balance',

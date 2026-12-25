@@ -2,12 +2,15 @@
 import { FlashList } from '@shopify/flash-list';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View, type ViewStyle } from 'react-native';
 import { toast } from 'sonner-native';
 
-import { NOTIFICATION_HISTORY_RETENTION_DAYS } from '@kilocode/notifications/schemas';
+import {
+  isRetiredPushType,
+  NOTIFICATION_HISTORY_RETENTION_DAYS,
+} from '@kilocode/notifications/schemas';
 
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -32,7 +35,6 @@ import {
   notificationHistoryTarget,
 } from '@/lib/notification-history';
 import { useNotificationMasterGate } from '@/lib/hooks/use-notification-master-gate';
-import { isRetiredPushType } from '@/lib/retired-push-types';
 import { type HistoryRow, HistoryRowView } from '@/components/notification-history-row';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useTabBarBottomPadding } from '@/components/tab-screen';
@@ -126,35 +128,8 @@ export function NotificationHistoryScreen() {
     () => flatItems.filter(row => !isRetiredPushType(row.pushType)),
     [flatItems]
   );
-  // A page can be nothing but retired rows. Rather than report an account with
-  // no notifications, the list reads on until it has a row to show or the
-  // retention window ends.
-  const { fetchNextPage, hasNextPage, isFetchNextPageError, isFetchingNextPage } = query;
-  const readingOn = items.length === 0 && (hasNextPage || isFetchingNextPage);
-  const hasListContent = items.length > 0 || readingOn || isFetchNextPageError;
-  useEffect(() => {
-    // A failed next page keeps the cursor and clears the fetching flag, so an
-    // unguarded read-on would re-request the same page for as long as the list
-    // stays empty; the footer's Retry is the single recovery, as `onEndReached`
-    // already assumes.
-    if (
-      !hasSession ||
-      items.length > 0 ||
-      !hasNextPage ||
-      isFetchingNextPage ||
-      isFetchNextPageError
-    ) {
-      return;
-    }
-    void fetchNextPage();
-  }, [
-    hasSession,
-    fetchNextPage,
-    hasNextPage,
-    isFetchNextPageError,
-    isFetchingNextPage,
-    items.length,
-  ]);
+  const { isFetchNextPageError } = query;
+  const hasListContent = items.length > 0 || isFetchNextPageError;
   // A query that is disabled never leaves `pending`; only a signed-in read can.
   // The push banner and the filter chips both sit above the list, so the list
   // waits for the same reads they do: a row that settles first is pushed down

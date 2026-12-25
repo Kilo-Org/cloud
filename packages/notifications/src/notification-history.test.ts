@@ -4,6 +4,8 @@ import { NOTIFICATION_CATEGORY_KEYS } from './notification-categories';
 import {
   NOTIFICATION_HISTORY_CATEGORIES,
   RECORDED_NOTIFICATION_PUSH_TYPES,
+  RETIRED_NOTIFICATION_PUSH_TYPES,
+  isRetiredPushType,
   notificationHistoryEntryForPushData,
 } from './notification-history';
 import { pushDataSchema, type PushData } from './push-data';
@@ -33,6 +35,28 @@ describe('NOTIFICATION_HISTORY_CATEGORIES', () => {
     for (const category of NOTIFICATION_HISTORY_CATEGORIES) {
       expect(NOTIFICATION_CATEGORY_KEYS).toContain(category);
     }
+  });
+});
+
+describe('RETIRED_NOTIFICATION_PUSH_TYPES', () => {
+  it('names the retired kinds and keeps them disjoint from recorded kinds', () => {
+    expect([...RETIRED_NOTIFICATION_PUSH_TYPES]).toEqual([
+      'chat.message',
+      'instance-lifecycle',
+      'scheduled-action',
+    ]);
+    for (const pushType of RETIRED_NOTIFICATION_PUSH_TYPES) {
+      expect(isRetiredPushType(pushType)).toBe(true);
+      expect(RECORDED_NOTIFICATION_PUSH_TYPES as readonly string[]).not.toContain(pushType);
+    }
+  });
+
+  it('does not retire recorded, unknown, or inherited property names', () => {
+    for (const pushType of RECORDED_NOTIFICATION_PUSH_TYPES) {
+      expect(isRetiredPushType(pushType)).toBe(false);
+    }
+    expect(isRetiredPushType('future_kind')).toBe(false);
+    expect(isRetiredPushType('toString')).toBe(false);
   });
 });
 

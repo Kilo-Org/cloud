@@ -112,6 +112,22 @@ function isRecordedNotificationPush(type: string): type is RecordedNotificationP
 export const RECORDED_NOTIFICATION_PUSH_TYPES: readonly RecordedNotificationPushType[] =
   Object.keys(PUSH_HISTORY_DECISIONS).filter(isRecordedNotificationPush);
 
+/**
+ * Push kinds the apps no longer have a product for and whose recorded rows are
+ * hidden from notification history. Kept as an explicit denylist so a kind
+ * introduced by a newer server during a rolling deploy is still preserved.
+ */
+export const RETIRED_NOTIFICATION_PUSH_TYPES = [
+  'chat.message',
+  'instance-lifecycle',
+  'scheduled-action',
+] as const;
+
+/** Whether a push or a recorded row belongs to a kind the apps retired. */
+export function isRetiredPushType(pushType: string): boolean {
+  return (RETIRED_NOTIFICATION_PUSH_TYPES as readonly string[]).includes(pushType);
+}
+
 /** One history row's content, derived from the push it came from. */
 export type NotificationHistoryEntry = {
   pushType: RecordedNotificationPushType;

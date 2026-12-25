@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+import { isRetiredPushType } from '@kilocode/notifications/schemas';
+
 import {
   NOTIFICATION_HISTORY_FILTERS,
   notificationHistoryCopy,
   notificationHistoryFilters,
   notificationHistoryTarget,
 } from '@/lib/notification-history';
-import { isRetiredPushType } from '@/lib/retired-push-types';
 
 const LOW_BALANCE_PARAMS = { organizationName: 'Acme', minimumBalanceUsd: '5' };
 

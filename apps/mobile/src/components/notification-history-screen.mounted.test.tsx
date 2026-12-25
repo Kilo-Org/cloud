@@ -361,7 +361,7 @@ describe('NotificationHistoryScreen', () => {
     expect(byType('Pressable')).toHaveLength(1);
   });
 
-  it('reads past a page of retired rows instead of reporting an empty account', async () => {
+  it('hides a cached page of retired rows without requesting the next page', async () => {
     state.rows = [
       row({
         id: 'retired',
@@ -373,8 +373,8 @@ describe('NotificationHistoryScreen', () => {
     state.pageSize = 1;
     await mount();
 
-    await waitFor(() => byType('Cell').length === 1);
-    expect(byType('EmptyState')).toHaveLength(0);
+    expect(byType('Cell')).toHaveLength(0);
+    expect(state.pageRequests).toBe(0);
   });
 
   it('states the retention window when the account has no rows', async () => {
@@ -601,21 +601,17 @@ describe('NotificationHistoryScreen', () => {
   });
 
   it('stops reading on after a failed next page instead of retrying without bound', async () => {
-    // Page one is nothing but a retired row, so the list reads on: the failed
-    // second page keeps the cursor and clears the fetching flag, and only the
-    // footer's Retry may request it again.
+    // The failed next page keeps the cursor and clears the fetching flag, so
+    // an unguarded read-on would re-request the same page; only the footer's
+    // Retry may request it again.
     state.pageSize = 1;
     state.pageError = new Error('paging failed');
-    state.rows = [
-      row({
-        id: 'retired',
-        pushType: 'chat.message',
-        payload: { type: 'chat.message', conversationId: 'c1' },
-      }),
-      row({ id: 'kept' }),
-    ];
+    state.rows = [row({ id: 'row-1' }), row({ id: 'row-2' })];
     await mount();
 
+    act(() => {
+      state.listProps?.onEndReached?.();
+    });
     await waitFor(() => withText(byType('Button'), 'Retry loading more') !== undefined);
     expect(state.pageRequests).toBe(1);
   });

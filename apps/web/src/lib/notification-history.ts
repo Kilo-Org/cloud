@@ -16,13 +16,16 @@ import { user_notification_history } from '@kilocode/db/schema';
 import {
   NOTIFICATION_HISTORY_DEFAULT_PAGE_SIZE,
   NOTIFICATION_HISTORY_RETENTION_MS,
+  RETIRED_NOTIFICATION_PUSH_TYPES,
   type NotificationHistoryCategory,
 } from '@kilocode/notifications/schemas';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, gte, lt, or } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, notInArray, or } from 'drizzle-orm';
 
 export const NOTIFICATION_HISTORY_MAX_PAGE_SIZE = 100;
+
+const RETIRED_PUSH_TYPES = [...RETIRED_NOTIFICATION_PUSH_TYPES];
 
 export type NotificationHistoryItem = {
   id: string;
@@ -81,6 +84,7 @@ export async function listNotificationHistory(input: {
   const conditions = [
     eq(user_notification_history.user_id, input.userId),
     gte(user_notification_history.created_at, windowStart),
+    notInArray(user_notification_history.push_type, RETIRED_PUSH_TYPES),
   ];
   if (input.category !== undefined) {
     conditions.push(eq(user_notification_history.category, input.category));

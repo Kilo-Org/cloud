@@ -503,6 +503,8 @@ describe('network error reporting', () => {
     const observedFetch = await loadObservedFetch();
 
     const response = await observedFetch('https://api.example.com/api/trpc/session.list');
+    const { flushPendingNetworkErrorReports } = await import('@/lib/telemetry/network-errors');
+    await flushPendingNetworkErrorReports();
 
     expect(response.status).toBe(503);
     expect(events).toHaveLength(1);
@@ -529,6 +531,8 @@ describe('network error reporting', () => {
     const observedFetch = await loadObservedFetch();
 
     const response = await observedFetch('https://api.example.com/api/trpc/session.list?batch=1');
+    const { flushPendingNetworkErrorReports } = await import('@/lib/telemetry/network-errors');
+    await flushPendingNetworkErrorReports();
 
     expect(response.status).toBe(207);
     expect(events).toHaveLength(1);

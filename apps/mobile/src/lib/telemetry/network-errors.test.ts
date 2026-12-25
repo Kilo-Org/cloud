@@ -10,6 +10,7 @@ import {
 } from '@/lib/telemetry/error-sink';
 import {
   createNetworkErrorFetch,
+  flushPendingNetworkErrorReports,
   isAbortError,
   isTransportFailure,
   type NetworkErrorContext,
@@ -571,6 +572,7 @@ describe('createNetworkErrorFetch', () => {
     });
 
     const result = await wrapped('https://example.com/api/trpc/user.getMe');
+    await flushPendingNetworkErrorReports();
 
     expect(result).toBe(response);
     expect(events).toHaveLength(0);
@@ -592,6 +594,7 @@ describe('createNetworkErrorFetch', () => {
     });
 
     await wrapped('https://example.com/api/trpc/session.list');
+    await flushPendingNetworkErrorReports();
 
     expect(events).toHaveLength(1);
     expect(breadcrumbs).toHaveLength(0);
@@ -601,6 +604,205 @@ describe('createNetworkErrorFetch', () => {
       'session.list',
       'http.403',
     ]);
+  });
+
+  it('(d7) returns the response before a pending readResponseError resolves', async () => {
+    const response = new Response('server error', { status: 500 });
+    let resolveRead: (value: undefined) => void = () => undefined;
+    const pendingRead = new Promise<undefined>(resolve => {
+      resolveRead = resolve;
+    });
+    const readResponseError = vi.fn(() => pendingRead);
+    const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
+      source: 'trpc',
+      readResponseError,
+    });
+
+    const result = await wrapped('https://example.com/api/trpc/session.list');
+
+    expect(result).toBe(response);
+    expect(readResponseError).toHaveBeenCalledWith(response);
+    expect(response.bodyUsed).toBe(false);
+    expect(events).toHaveLength(0);
+
+    resolveRead(undefined);
+    await flushPendingNetworkErrorReports();
+
+    expect(events).toHaveLength(1);
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('(d8) lets the caller consume the response immediately while telemetry parses its clone', async () => {
+    const body = [
+      { result: { data: 'ok' } },
+      {
+        error: {
+          message: 'boom',
+          code: -32_600,
+          data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500, path: 'session.list' },
+        },
+      },
+    ];
+    const response = Response.json(body, { status: 207, statusText: 'Multi-Status' });
+    const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
+      source: 'trpc',
+      isResponseError: status => status >= 400 || status === 207,
+      readResponseError: readTrpcResponseError,
+    });
+
+    const result = await wrapped('https://example.com/api/trpc/session.list?batch=1');
+
+    expect(result).toBe(response);
+    expect(response.bodyUsed).toBe(false);
+    await expect(result.json()).resolves.toEqual(body);
+
+    await flushPendingNetworkErrorReports();
+    expect(events).toHaveLength(1);
+    expect(errorMessageOf(reportedEvent())).toBe('GET /api/trpc/session.list -> 500');
+  });
+
+  it('(d9) ignores synchronous throws and rejections from readResponseError', async () => {
+    const response1 = new Response('server error', { status: 500 });
+    const throwing = createNetworkErrorFetch(resolvingFetch(response1), {
+      source: 'trpc',
+      readResponseError: () => {
+        throw new Error('reader failed');
+      },
+    });
+    await expect(throwing('https://example.com/api/trpc/a.b')).resolves.toBe(response1);
+    await flushPendingNetworkErrorReports();
+    expect(events).toHaveLength(1);
+
+    resetNetworkErrorReports();
+    const response2 = new Response('server error', { status: 500 });
+    const rejecting = createNetworkErrorFetch(resolvingFetch(response2), {
+      source: 'trpc',
+      readResponseError: () => Promise.reject(new Error('reader failed')),
+    });
+    await expect(rejecting('https://example.com/api/trpc/c.d')).resolves.toBe(response2);
+    await flushPendingNetworkErrorReports();
+    expect(events).toHaveLength(2);
+  });
+
+  it('(d10) captures durationMs when the response arrives, not after deferred telemetry', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const response = new Response('server error', { status: 500 });
+      let resolveRead: (value: undefined) => void = () => undefined;
+      const pendingRead = new Promise<undefined>(resolve => {
+        resolveRead = resolve;
+      });
+      const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
+        source: 'trpc',
+        readResponseError: () => pendingRead,
+      });
+
+      await wrapped('https://example.com/api/trpc/session.list');
+      now.mockReturnValue(9000);
+      resolveRead(undefined);
+      await flushPendingNetworkErrorReports();
+
+      expect(reportedEvent()?.contexts?.network).toMatchObject({ durationMs: 0 });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('(d11) resetNetworkErrorReports drops an in-flight observation from before the reset', async () => {
+    const response = new Response('server error', { status: 500 });
+    let resolveRead: (value: undefined) => void = () => undefined;
+    const pendingRead = new Promise<undefined>(resolve => {
+      resolveRead = resolve;
+    });
+    const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
+      source: 'trpc',
+      readResponseError: () => pendingRead,
+    });
+
+    await wrapped('https://example.com/api/trpc/session.list');
+    resetNetworkErrorReports();
+    resolveRead(undefined);
+    await flushPendingNetworkErrorReports();
+
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('(d12) bounds pending observations by abandoning the oldest past the cap', async () => {
+    const response = new Response('server error', { status: 500 });
+    let resolveRead: (value: undefined) => void = () => undefined;
+    const pendingRead = new Promise<undefined>(resolve => {
+      resolveRead = resolve;
+    });
+    const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
+      source: 'trpc',
+      readResponseError: () => pendingRead,
+    });
+    const count = 100;
+    for (let index = 0; index < count; index += 1) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- the observation order under test is the call order
+      await wrapped(`https://example.com/api/trpc/proc${index}`);
+    }
+
+    resolveRead(undefined);
+    await flushPendingNetworkErrorReports();
+
+    const procedures = events.map(event => event.fingerprint?.[2]);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.length).toBeLessThan(count);
+    expect(procedures).not.toContain('proc0');
+    expect(procedures).toContain(`proc${count - 1}`);
+  });
+
+  it('(d13) abandons a stalled observation after its TTL and records nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      const response = new Response('server error', { status: 500 });
+      let resolveRead: (value: undefined) => void = () => undefined;
+      const pendingRead = new Promise<undefined>(resolve => {
+        resolveRead = resolve;
+      });
+      const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
+        source: 'trpc',
+        readResponseError: () => pendingRead,
+      });
+
+      await wrapped('https://example.com/api/trpc/session.list');
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      // Resolve the reader after the TTL so a missing abandonment timer records
+      // the observation and fails immediately instead of stalling the flush.
+      resolveRead(undefined);
+      await flushPendingNetworkErrorReports();
+      expect(events).toHaveLength(0);
+      expect(breadcrumbs).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('(d14) records an observation that settles before the TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      const response = new Response('server error', { status: 500 });
+      let resolveRead: (value: undefined) => void = () => undefined;
+      const pendingRead = new Promise<undefined>(resolve => {
+        resolveRead = resolve;
+      });
+      const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
+        source: 'trpc',
+        readResponseError: () => pendingRead,
+      });
+
+      await wrapped('https://example.com/api/trpc/session.list');
+      await vi.advanceTimersByTimeAsync(29_999);
+
+      resolveRead(undefined);
+      await flushPendingNetworkErrorReports();
+      expect(events).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('(e) does not report a 200 response', async () => {
@@ -669,6 +871,7 @@ describe('createNetworkErrorFetch', () => {
     });
 
     const result = await wrapped('https://example.com/api/trpc/session.list?batch=1');
+    await flushPendingNetworkErrorReports();
 
     expect(result).toBe(response);
     expect(events).toHaveLength(1);
@@ -737,6 +940,7 @@ describe('createNetworkErrorFetch', () => {
     });
 
     await wrapped('https://example.com/api/trpc/organizations.cloudAgentNext.getSession?batch=1');
+    await flushPendingNetworkErrorReports();
 
     const event = reportedEvent();
     expect(event?.contexts?.[NETWORK_BODY_CONTEXT]).toEqual({
@@ -782,6 +986,7 @@ describe('createNetworkErrorFetch', () => {
       });
 
       await wrapped('https://example.com/api/trpc/session.list?batch=1');
+      await flushPendingNetworkErrorReports();
       return reportedEvent();
     };
 
@@ -824,6 +1029,7 @@ describe('createNetworkErrorFetch', () => {
         readResponseError: readTrpcResponseError,
       });
       await wrapped(`https://example.com/api/trpc/${procedures}?batch=1`, { method: 'POST' });
+      await flushPendingNetworkErrorReports();
       return reportedEvent();
     };
 
@@ -854,6 +1060,7 @@ describe('createNetworkErrorFetch', () => {
         readResponseError: readTrpcResponseError,
       });
       await wrapped(`https://example.com/api/trpc/${procedures}?batch=1`, { method: 'POST' });
+      await flushPendingNetworkErrorReports();
       return reportedEvent();
     };
 
@@ -895,6 +1102,7 @@ describe('createNetworkErrorFetch', () => {
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), trpcBatchOptions);
 
     const result = await wrapped('https://example.com/api/trpc/session.list?batch=1');
+    await flushPendingNetworkErrorReports();
 
     expect(result).toBe(response);
     expect(events).toHaveLength(0);
@@ -906,6 +1114,7 @@ describe('createNetworkErrorFetch', () => {
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), trpcBatchOptions);
 
     const result = await wrapped('https://example.com/api/trpc/session.list?batch=1');
+    await flushPendingNetworkErrorReports();
 
     expect(result).toBe(response);
     expect(events).toHaveLength(0);
@@ -918,6 +1127,7 @@ describe('createNetworkErrorFetch', () => {
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), trpcBatchOptions);
 
     await wrapped('https://example.com/api/trpc/session.list?batch=1');
+    await flushPendingNetworkErrorReports();
 
     expect(events).toHaveLength(0);
     expect(breadcrumbs).toHaveLength(0);
@@ -940,6 +1150,7 @@ describe('createNetworkErrorFetch', () => {
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), trpcBatchOptions);
 
     await wrapped('https://example.com/api/trpc/session.list?batch=1');
+    await flushPendingNetworkErrorReports();
 
     const event = reportedEvent();
     expect(events).toHaveLength(1);
@@ -968,6 +1179,7 @@ describe('createNetworkErrorFetch', () => {
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), trpcBatchOptions);
 
     await wrapped('https://example.com/api/trpc/a.b,c.d?batch=1', { method: 'POST' });
+    await flushPendingNetworkErrorReports();
 
     const event = reportedEvent();
     expect(events).toHaveLength(1);
@@ -992,6 +1204,7 @@ describe('createNetworkErrorFetch status policy', () => {
   async function respond(url: string, response: Response, trpc = true): Promise<void> {
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), trpc ? trpcOptions : {});
     await wrapped(url, { method: 'POST' });
+    await flushPendingNetworkErrorReports();
   }
 
   it.each([401, 402, 403, 404, 409, 429])(
@@ -2050,6 +2263,7 @@ describe('network error telemetry egress', () => {
     });
 
     await wrapped('https://example.com/api/trpc/session.list?batch=1');
+    await flushPendingNetworkErrorReports();
 
     const event = reportedEvent();
     if (event === undefined) {

@@ -32,6 +32,7 @@ import {
   type SystemSearchDocument,
   systemSearchSourceKey,
 } from '@/lib/system-search-entries';
+import { parseTimestamp } from '@/lib/utils';
 
 // ── cache decoding ─────────────────────────────────────────────────────────
 // The cache holds `unknown` payloads, so each known query shape is decoded at
@@ -70,18 +71,16 @@ function readSessionTimestamp(value: z.infer<typeof sessionTimestampInputSchema>
   if (!text.success) {
     return null;
   }
-  const iso = Date.parse(text.data);
+  const iso = parseTimestamp(text.data).getTime();
   if (!Number.isNaN(iso)) {
     return iso;
   }
   // Postgres renders `YYYY-MM-DD HH:MM:SS[.fff][+TZ]`, which is not the ISO form
-  // every engine parses. Normalise the separator, the offset's hours-only form
-  // and the UTC suffix once, and give up if it still does not read.
-  const normalised = text.data
-    .replace(' ', 'T')
-    .replace(/\s+UTC$/, 'Z')
-    .replace(/([+-]\d{2})$/, '$1:00');
-  const parsed = Date.parse(normalised);
+  // every engine parses. Normalise the UTC suffix once, then let parseTimestamp
+  // rewrite the separator and the offset's hours-only form, and give up if it
+  // still does not read.
+  const normalised = text.data.replace(/\s+UTC$/, 'Z');
+  const parsed = parseTimestamp(normalised).getTime();
   return Number.isNaN(parsed) ? null : parsed;
 }
 

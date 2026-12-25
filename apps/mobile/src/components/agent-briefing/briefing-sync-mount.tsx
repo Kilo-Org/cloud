@@ -24,6 +24,7 @@ import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useTRPC } from '@/lib/trpc';
+import { parseTimestamp } from '@/lib/utils';
 
 /** The dismissal drain could not finish a step; the ladder owns the retry. */
 type DrainFailure = { readonly kind: 'sync-failed' };
@@ -99,7 +100,9 @@ export function BriefingSyncMount() {
     ) {
       return undefined;
     }
-    const pending = data.filter(item => !item.synced && Date.parse(item.expiresAt) > Date.now());
+    const pending = data.filter(
+      item => !item.synced && parseTimestamp(item.expiresAt).getTime() > Date.now()
+    );
     const delay = briefingSyncDelayMs(failures);
     if (pending.length === 0 || delay === null) {
       return undefined;
@@ -116,7 +119,9 @@ export function BriefingSyncMount() {
     > {
       const latest =
         client.getQueryData<BriefingDismissal[]>(['agent-briefing-dismissals', userId]) ?? [];
-      const item = latest.find(entry => !entry.synced && Date.parse(entry.expiresAt) > Date.now());
+      const item = latest.find(
+        entry => !entry.synced && parseTimestamp(entry.expiresAt).getTime() > Date.now()
+      );
       if (!item || !isCurrentAuthEpoch(authEpoch)) {
         return 'neutral';
       }

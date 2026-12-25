@@ -10,6 +10,7 @@ import {
   homeWidgetDataSchema,
   type HomeWidgetDetails,
 } from '@kilocode/app-shared/home-widget';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 import {
   type GatedSecureStore,
@@ -258,7 +259,8 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   }
   if (
     lastData?.snapshot.scopeKey === snapshot.scopeKey &&
-    Date.parse(snapshot.updatedAt) < Date.parse(lastData.snapshot.updatedAt)
+    parseTimestamp(snapshot.updatedAt).getTime() <
+      parseTimestamp(lastData.snapshot.updatedAt).getTime()
   ) {
     return false;
   }
@@ -318,7 +320,8 @@ export function getHomeWidgetDataForSnapshot(snapshot: GlanceableAgentsSnapshot)
     }
     if (
       snapshot.status === 'waiting' ||
-      Date.parse(snapshot.updatedAt) <= Date.parse(retained.snapshot.updatedAt)
+      parseTimestamp(snapshot.updatedAt).getTime() <=
+        parseTimestamp(retained.snapshot.updatedAt).getTime()
     ) {
       return retained;
     }

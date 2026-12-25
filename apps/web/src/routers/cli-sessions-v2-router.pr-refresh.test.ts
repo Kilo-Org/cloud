@@ -1250,6 +1250,92 @@ describe('cliSessionsV2.refreshAssociatedPullRequests', () => {
     await expect(refreshMany(sessionIds)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockSelect).not.toHaveBeenCalled();
   });
+
+  it('isolates a session whose PR URL exceeds the PostgreSQL integer range', async () => {
+    const huge = makeRow({
+      session: {
+        session_id: 'ses_huge',
+        pr_url: `${GIT_URL}/pull/2147483648`,
+        pr_number: null,
+      },
+    });
+    const valid = makeRow({
+      session: { session_id: 'ses_valid', pr_url: `${GIT_URL}/pull/7`, pr_number: 7 },
+    });
+    mockLimit.mockResolvedValueOnce([huge, valid]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockResolvedValue(makeFetched());
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    const result = await refreshMany(['ses_huge', 'ses_valid']);
+
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(1);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 7 })
+    );
+    expect(result.results[0]).toEqual({
+      sessionId: 'ses_huge',
+      associatedPr: null,
+      error: null,
+    });
+    expect(result.results[1]?.error).toBeNull();
+    expect(result.results[1]?.associatedPr).not.toBeNull();
+  });
+
+  it('refreshes and batch-loads fallback caches for a valid PR URL with no stored pr_number', async () => {
+    const first = makeRow({
+      session: { session_id: 'ses_null_1', pr_url: `${GIT_URL}/pull/7`, pr_number: null },
+    });
+    const second = makeRow({
+      session: { session_id: 'ses_null_2', pr_url: `${GIT_URL}/pull/8`, pr_number: null },
+    });
+    mockLimit.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockImplementation(async ({ number }: { number: number }) =>
+      makeFetched({ number, htmlUrl: `${GIT_URL}/pull/${number}` })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    const result = await refreshMany(['ses_null_1', 'ses_null_2']);
+
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(2);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 7 })
+    );
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 8 })
+    );
+    expect(result.results.every(item => item.error === null)).toBe(true);
+    expect(result.results.every(item => item.associatedPr !== null)).toBe(true);
+  });
+
+  it('does not query the cache or GitHub when pr_number disagrees with the PR URL', async () => {
+    const mismatch = makeRow({
+      session: {
+        session_id: 'ses_mismatch',
+        pr_url: `${GIT_URL}/pull/8`,
+        pr_number: 7,
+      },
+    });
+    mockLimit.mockResolvedValueOnce([mismatch]);
+
+    const result = await refreshMany(['ses_mismatch']);
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockGetIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(result.results).toEqual([
+      { sessionId: 'ses_mismatch', associatedPr: null, error: null },
+    ]);
+  });
 });
 
 describe('cliSessionsV2.list review-decision refresh', () => {

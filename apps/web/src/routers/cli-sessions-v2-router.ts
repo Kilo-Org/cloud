@@ -338,6 +338,20 @@ const MAX_SESSION_SEARCH_OFFSET = 20 * RECENT_DAYS_LIMIT;
 /** Upper bound of PostgreSQL `integer`; a larger needle cannot be a `pr_number`. */
 const PG_MAX_INTEGER = 2_147_483_647;
 
+function isValidPostgresPrNumber(value: number | null): value is number {
+  return value !== null && Number.isInteger(value) && value > 0 && value <= PG_MAX_INTEGER;
+}
+
+function sessionPrNumberMatchesParsed(
+  session: Pick<CliSessionV2, 'pr_number'>,
+  parsedNumber: number
+): boolean {
+  return (
+    isValidPostgresPrNumber(parsedNumber) &&
+    (session.pr_number === null || session.pr_number === parsedNumber)
+  );
+}
+
 /**
  * If a refresh was performed within this window, the mutation short-circuits
  * and returns the persisted row without hitting the GitHub API. The hover
@@ -1684,6 +1698,15 @@ async function refreshAssociatedPullRequestForSession(
     return { associatedPr: null };
   }
 
+  // A number outside PostgreSQL `integer` or disagreeing with the stored
+  // session link cannot be queried against `pr_number`.
+  if (
+    !isValidPostgresPrNumber(parsed.number) ||
+    (!fromWorkspace && !sessionPrNumberMatchesParsed(session, parsed.number))
+  ) {
+    return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
+  }
+
   const cacheIdentity = associatedPrCacheIdentity(session, ctx.user.id, gitUrl, parsed.number);
   // An unverified session is excluded from the join even if another session cached this PR.
   if (cacheUpdatedAt === null) {
@@ -2069,7 +2092,8 @@ async function loadBatchFallbackCaches(
     if (session.platform !== 'github') continue;
     if (!session.pr_url || session.git_url == null || session.git_branch == null) continue;
     const parsed = parseGitHubPrUrl(session.pr_url);
-    if (!parsed) continue;
+    if (!parsed || !isValidPostgresPrNumber(parsed.number)) continue;
+    if (!sessionPrNumberMatchesParsed(session, parsed.number)) continue;
     if (!pullRequestUrlMatchesRepo(session.pr_url, session.git_url)) continue;
     const key = associatedPrCacheIdentityKey(
       session.git_url,

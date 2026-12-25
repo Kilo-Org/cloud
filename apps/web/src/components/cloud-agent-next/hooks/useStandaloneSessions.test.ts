@@ -1,14 +1,84 @@
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { createRequire } from 'node:module';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
+import { sidebarListInput, sidebarUserQueryKey } from './sidebar-queries';
 import {
   getSessionActivityRefetchInterval,
   getStandaloneSessionRefetchInterval,
+  isRetryablePrLinkError,
   nextPrLinkVerification,
   nextPrLinkVerificationBatch,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
   PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
+  releasePrLinkVerificationForRetry,
+  resumeDeferredPrLinkVerifications,
   shouldRetryPrLinkVerification,
+  useStandaloneSessions,
 } from './useStandaloneSessions';
+
+const mockListSessions = jest.fn();
+const mockSearchSessions = jest.fn();
+const mockRefreshAssociatedPullRequests = jest.fn();
+const mockTrpc = {
+  cliSessionsV2: {
+    list: {
+      queryOptions: (input: unknown) => ({
+        queryKey: [['cliSessionsV2', 'list'], { input, type: 'query' }],
+        queryFn: () => mockListSessions(input),
+      }),
+    },
+    search: {
+      queryOptions: (input: unknown) => ({
+        queryKey: [['cliSessionsV2', 'search'], { input, type: 'query' }],
+        queryFn: () => mockSearchSessions(input),
+      }),
+    },
+    refreshAssociatedPullRequests: {
+      mutationOptions: () => ({
+        mutationFn: (input: { sessionIds: string[] }) => mockRefreshAssociatedPullRequests(input),
+      }),
+    },
+  },
+};
+jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
+jest.mock('../store/db-session-atoms', () => ({
+  apiSessionToDbSession: (row: unknown) => row,
+}));
+jest.mock('./sidebar-session-model', () => ({
+  dbSessionToStoredSession: (row: unknown) => row,
+}));
+
+function installDom() {
+  const { parseHTML } = createRequire(__filename)('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis };
+  };
+  const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const previous = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+      .IS_REACT_ACT_ENVIRONMENT,
+  };
+  Object.assign(globalThis, {
+    React,
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  return {
+    container: window.document.getElementById('root') as HTMLElement,
+    cleanup: () => Object.assign(globalThis, previous),
+  };
+}
 
 describe('standalone polling', () => {
   const now = Date.parse('2026-11-10T12:00:00Z');
@@ -109,9 +179,43 @@ describe('PR verification', () => {
   });
   it('retries transport failures only once', () => {
     const error = TRPCClientError.from(new TypeError('Failed to fetch'));
+    expect(isRetryablePrLinkError(error)).toBe(true);
     expect(shouldRetryPrLinkVerification(0, error)).toBe(true);
     expect(shouldRetryPrLinkVerification(1, error)).toBe(false);
     expect(shouldRetryPrLinkVerification(0, new Error('Unknown failure'))).toBe(false);
+    expect(
+      shouldRetryPrLinkVerification(0, {
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Temporarily unavailable',
+      })
+    ).toBe(true);
+    expect(shouldRetryPrLinkVerification(0, { code: 'BAD_REQUEST', message: 'Rejected' })).toBe(
+      false
+    );
+  });
+  it('retries a retryable batch failure once, then defers it until rows change', () => {
+    const attempted = new Map([['ses_1', 'key_1']]);
+    const retried = new Map<string, string>();
+    const deferred = new Map<string, string>();
+    const sessions = [{ session_id: 'ses_1', prLinkVerificationKey: 'key_1' }];
+
+    expect(releasePrLinkVerificationForRetry(attempted, retried, deferred, 'ses_1')).toBe(true);
+    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([
+      { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
+    ]);
+
+    recordPrLinkVerificationAttempt(attempted, 'ses_1', 'key_1');
+    expect(releasePrLinkVerificationForRetry(attempted, retried, deferred, 'ses_1')).toBe(false);
+    expect(attempted.get('ses_1')).toBe('key_1');
+    expect(deferred.get('ses_1')).toBe('key_1');
+    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([]);
+
+    resumeDeferredPrLinkVerifications(attempted, retried, deferred);
+    expect(attempted.has('ses_1')).toBe(false);
+    expect(retried.has('ses_1')).toBe(false);
+    expect(nextPrLinkVerificationBatch(sessions, attempted)).toEqual([
+      { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
+    ]);
   });
   it('collects up to the bounded batch size of unverified sessions, skipping attempted keys', () => {
     const sessions = Array.from({ length: 25 }, (_, index) => ({
@@ -137,5 +241,136 @@ describe('PR verification', () => {
       { session_id: 'ses_1', prLinkVerificationKey: 'key_1' },
     ]);
     expect(nextPrLinkVerificationBatch(sessions, attempted, 0)).toEqual([]);
+  });
+});
+
+describe('useStandaloneSessions PR verification', () => {
+  let dom: ReturnType<typeof installDom>;
+  let root: Root;
+  let queryClient: QueryClient;
+
+  async function flush(ticks = 1) {
+    for (let index = 0; index < ticks; index++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  async function waitFor(predicate: () => boolean) {
+    const deadline = Date.now() + 1_000;
+    while (!predicate()) {
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for hook state');
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 1));
+      });
+    }
+  }
+
+  beforeAll(() => {
+    dom = installDom();
+  });
+  beforeEach(() => {
+    mockListSessions.mockReset();
+    mockSearchSessions.mockReset();
+    mockRefreshAssociatedPullRequests.mockReset();
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { retry: false } },
+    });
+    root = createRoot(dom.container);
+  });
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+      await queryClient.cancelQueries();
+      queryClient.clear();
+    });
+  });
+  afterAll(async () => {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    dom.cleanup();
+  });
+
+  it('resumes a deferred retryable failure after a refetch with structurally shared rows', async () => {
+    const rows = [
+      {
+        session_id: 'ses_a',
+        prLinkVerificationKey: 'key_1',
+        status: 'idle',
+        updated_at: '2026-11-10T12:00:00Z',
+      },
+    ];
+    const retryableError = { code: 'SERVICE_UNAVAILABLE', message: 'Temporarily unavailable' };
+    const retryableResult = {
+      results: [{ sessionId: 'ses_a', associatedPr: null, error: retryableError }],
+    };
+    const first = Promise.withResolvers<typeof retryableResult>();
+    const second = Promise.withResolvers<typeof retryableResult>();
+    const third = Promise.withResolvers<{ results: unknown[] }>();
+    mockListSessions.mockImplementation(async () => ({
+      cliSessions: rows.map(row => ({ ...row })),
+    }));
+    mockRefreshAssociatedPullRequests
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+      .mockImplementationOnce(() => third.promise);
+    const listInput = sidebarListInput({
+      updatedSince: '2026-11-05T00:00:00.000Z',
+      organizationId: null,
+      createdOnPlatform: ['cloud-agent-web'],
+      gitUrl: ['https://github.com/acme/widgets'],
+    });
+    const searchInput = { search_string: '', organizationId: null };
+    function Probe() {
+      useStandaloneSessions({
+        listInput,
+        searchInput,
+        isSearchActive: false,
+        onPrChanged: () => {},
+        userId: 'user-1',
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+      );
+    });
+    await waitFor(() => mockRefreshAssociatedPullRequests.mock.calls.length === 1);
+    await flush(2);
+
+    await act(async () => {
+      first.resolve(retryableResult);
+    });
+    await waitFor(() => mockRefreshAssociatedPullRequests.mock.calls.length === 2);
+    await flush(2);
+
+    await act(async () => {
+      second.resolve(retryableResult);
+    });
+    await flush(3);
+    expect(mockRefreshAssociatedPullRequests).toHaveBeenCalledTimes(2);
+
+    const listKey = sidebarUserQueryKey(
+      mockTrpc.cliSessionsV2.list.queryOptions(listInput).queryKey,
+      'user-1'
+    );
+    const before = queryClient.getQueryData(listKey) as { cliSessions: unknown[] };
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await queryClient.refetchQueries({ queryKey: listKey, stale: false });
+    });
+    await waitFor(() => mockRefreshAssociatedPullRequests.mock.calls.length === 3);
+
+    await act(async () => {
+      third.resolve({ results: [{ sessionId: 'ses_a', associatedPr: null, error: null }] });
+    });
+    await flush(2);
+
+    const after = queryClient.getQueryData(listKey) as { cliSessions: unknown[] };
+    expect(after.cliSessions).toBe(before.cliSessions);
   });
 });

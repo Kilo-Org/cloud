@@ -19,32 +19,93 @@ import {
 
 export const PR_LINK_ATTEMPT_HISTORY_LIMIT = 1000;
 
+const RETRYABLE_PR_LINK_ERROR_CODES = new Set([
+  'INTERNAL_SERVER_ERROR',
+  'BAD_GATEWAY',
+  'SERVICE_UNAVAILABLE',
+  'GATEWAY_TIMEOUT',
+  'TIMEOUT',
+]);
+
+function rememberPrLinkEntry(
+  entries: Map<string, string>,
+  sessionId: string,
+  verificationKey: string
+) {
+  entries.delete(sessionId);
+  entries.set(sessionId, verificationKey);
+  if (entries.size > PR_LINK_ATTEMPT_HISTORY_LIMIT) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
+}
+
 export function recordPrLinkVerificationAttempt(
   attempted: Map<string, string>,
   sessionId: string,
   verificationKey: string
 ) {
-  attempted.delete(sessionId);
-  attempted.set(sessionId, verificationKey);
-  if (attempted.size > PR_LINK_ATTEMPT_HISTORY_LIMIT) {
-    const oldest = attempted.keys().next().value;
-    if (oldest !== undefined) attempted.delete(oldest);
+  rememberPrLinkEntry(attempted, sessionId, verificationKey);
+}
+
+export function isRetryablePrLinkError(error: unknown): boolean {
+  if (error instanceof TRPCClientError) {
+    const code: unknown = error.data?.code;
+    return (
+      (typeof code === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(code)) ||
+      (code === undefined && error.cause instanceof TypeError)
+    );
   }
+  if (error !== null && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(code)) return true;
+    const data = (error as { data?: unknown }).data;
+    if (data !== null && typeof data === 'object') {
+      const dataCode = (data as { code?: unknown }).code;
+      return typeof dataCode === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(dataCode);
+    }
+  }
+  return false;
 }
 
 export function shouldRetryPrLinkVerification(failureCount: number, error: unknown): boolean {
-  if (failureCount >= 1 || !(error instanceof TRPCClientError)) return false;
-  const code: unknown = error.data?.code;
-  return (
-    [
-      'INTERNAL_SERVER_ERROR',
-      'BAD_GATEWAY',
-      'SERVICE_UNAVAILABLE',
-      'GATEWAY_TIMEOUT',
-      'TIMEOUT',
-    ].includes(typeof code === 'string' ? code : '') ||
-    (code === undefined && error.cause instanceof TypeError)
-  );
+  return failureCount < 1 && isRetryablePrLinkError(error);
+}
+
+/**
+ * Releases a retryable failure once for an immediate retry. A second failure
+ * for the same verification key is deferred until the next rows update so a
+ * persistent outage cannot spin in a tight retry loop.
+ */
+export function releasePrLinkVerificationForRetry(
+  attempted: Map<string, string>,
+  retried: Map<string, string>,
+  deferred: Map<string, string>,
+  sessionId: string
+): boolean {
+  const verificationKey = attempted.get(sessionId);
+  if (verificationKey === undefined) return false;
+  if (retried.get(sessionId) === verificationKey) {
+    rememberPrLinkEntry(deferred, sessionId, verificationKey);
+    return false;
+  }
+  rememberPrLinkEntry(retried, sessionId, verificationKey);
+  attempted.delete(sessionId);
+  return true;
+}
+
+export function resumeDeferredPrLinkVerifications(
+  attempted: Map<string, string>,
+  retried: Map<string, string>,
+  deferred: Map<string, string>
+) {
+  for (const [sessionId, verificationKey] of deferred) {
+    if (attempted.get(sessionId) === verificationKey) {
+      attempted.delete(sessionId);
+      if (retried.get(sessionId) === verificationKey) retried.delete(sessionId);
+    }
+  }
+  deferred.clear();
 }
 
 export const PR_LINK_VERIFICATION_BATCH_LIMIT = 20;
@@ -158,16 +219,46 @@ export function useStandaloneSessions({
     refetchInterval: query => getSessionActivityRefetchInterval(query.state.data?.results ?? []),
   });
   const attempted = useRef(new Map<string, string>());
+  const retried = useRef(new Map<string, string>());
+  const deferred = useRef(new Map<string, string>());
   const { mutate: verifyPrLinks, isPending } = useMutation({
     ...trpc.cliSessionsV2.refreshAssociatedPullRequests.mutationOptions(),
-    retry: shouldRetryPrLinkVerification,
+    retry: false,
     onSuccess: result => {
       if (result.results.some(item => item.associatedPr)) onPrChanged();
+      for (const item of result.results) {
+        if (item.error && isRetryablePrLinkError(item.error)) {
+          releasePrLinkVerificationForRetry(
+            attempted.current,
+            retried.current,
+            deferred.current,
+            item.sessionId
+          );
+        }
+      }
+    },
+    onError: (error, variables) => {
+      if (!isRetryablePrLinkError(error)) return;
+      for (const sessionId of variables.sessionIds) {
+        releasePrLinkVerificationForRetry(
+          attempted.current,
+          retried.current,
+          deferred.current,
+          sessionId
+        );
+      }
     },
   });
   const rows = isSearchActive ? search.data?.results : list.data?.cliSessions;
+  const dataUpdatedAt = isSearchActive ? search.dataUpdatedAt : list.dataUpdatedAt;
+  const lastDataUpdatedAt = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (isPending || !rows) return;
+    if (!rows) return;
+    if (dataUpdatedAt !== lastDataUpdatedAt.current) {
+      lastDataUpdatedAt.current = dataUpdatedAt;
+      resumeDeferredPrLinkVerifications(attempted.current, retried.current, deferred.current);
+    }
+    if (isPending) return;
     const batch = nextPrLinkVerificationBatch(rows, attempted.current);
     if (batch.length === 0) return;
     for (const candidate of batch) {
@@ -178,7 +269,7 @@ export function useStandaloneSessions({
       );
     }
     verifyPrLinks({ sessionIds: batch.map(candidate => candidate.session_id) });
-  }, [isPending, rows, verifyPrLinks]);
+  }, [dataUpdatedAt, isPending, rows, verifyPrLinks]);
   const standaloneSessions = useMemo(
     () =>
       list.data?.cliSessions.map(row => dbSessionToStoredSession(apiSessionToDbSession(row))) ?? [],

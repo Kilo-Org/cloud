@@ -165,9 +165,11 @@ describe('worktree review IndexedDB persistence', () => {
           cleared = true;
         }),
       } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+      const firstScopeKey = JSON.stringify(['user-one', null, 'first-scope']);
+      const otherScopeKey = JSON.stringify(['user-one', null, 'other-scope']);
       store.set(valuesAtom, {
-        'first-scope': emptyDraft,
-        'other-scope': emptyDraft,
+        [firstScopeKey]: emptyDraft,
+        [otherScopeKey]: emptyDraft,
       });
       const now = 1_800_000_000_000;
       const persistence = createWorktreeReviewPersistence({
@@ -175,19 +177,20 @@ describe('worktree review IndexedDB persistence', () => {
         createDb: () => fakeDatabase,
         now: () => now,
       });
-      await persistence.clear('first-scope');
-      assert.deepEqual(deleted, ['first-scope']);
+      await persistence.clear(firstScopeKey);
+      assert.deepEqual(deleted, [firstScopeKey]);
       assert.equal(cleared, false);
-      assert.equal(store.get(valuesAtom)['first-scope'], undefined);
-      assert.deepEqual(store.get(valuesAtom)['other-scope'], { ...emptyDraft, savedAt: now });
+      assert.equal(store.get(valuesAtom)[firstScopeKey], undefined);
+      assert.deepEqual(store.get(valuesAtom)[otherScopeKey], { ...emptyDraft, savedAt: now });
 
+      const configurationOnlyKey = JSON.stringify(['user-one', null, 'configuration-only']);
       const configurationOnly = {
         ...emptyDraft,
         destinationKiloSessionId: 'destination-only',
         allowOlderCapture: true,
       };
-      await persistence.save('configuration-only', configurationOnly);
-      assert.deepEqual(store.get(valuesAtom)['configuration-only'], {
+      await persistence.save(configurationOnlyKey, configurationOnly);
+      assert.deepEqual(store.get(valuesAtom)[configurationOnlyKey], {
         ...configurationOnly,
         savedAt: now,
       });
@@ -388,6 +391,104 @@ describe('worktree review IndexedDB persistence', () => {
       } finally {
         console.error = previousError;
       }
+    });
+  });
+
+  it('keeps persistence usable when one sweep cleanup fails', async () => {
+    await withBrowser(async () => {
+      const canary = 'synthetic-canary-review-draft-00000002';
+      const { createWorktreeReviewPersistence, WORKTREE_REVIEW_DRAFT_RETENTION_MS } =
+        persistenceModule();
+      const now = 1_800_000_000_000;
+      const otherKey = JSON.stringify(['user-one', null, 'worktree-two']);
+      const expiredBase = draftWithCanary(canary);
+      const expiredDraft = {
+        ...expiredBase,
+        comments: expiredBase.comments.map(comment => ({
+          ...comment,
+          anchor: {
+            ...comment.anchor,
+            capture: { ...comment.anchor.capture, workspaceScope: 'worktree-two' },
+          },
+        })),
+        savedAt: now - WORKTREE_REVIEW_DRAFT_RETENTION_MS,
+      };
+      const healthyDraft = draftWithCanary('healthy-canary-marker');
+      const valuesAtom = atom<Record<string, unknown>>({
+        [otherKey]: expiredDraft,
+        [scopeKey]: { ...healthyDraft, savedAt: now },
+      });
+      const store = createStore();
+      const fakeDatabase = {
+        items: valuesAtom,
+        item: (key: string) => atom(get => get(valuesAtom)[key]),
+        set: atom(null, (get, set, key: string, value: unknown) => {
+          set(valuesAtom, { ...get(valuesAtom), [key]: value });
+        }),
+        delete: atom(null, (get, set, key: string) => {
+          if (key === otherKey) throw new Error(`delete rejected ${canary}`);
+          const next = { ...get(valuesAtom) };
+          delete next[key];
+          set(valuesAtom, next);
+        }),
+        clear: atom(null, () => {}),
+      } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
+
+      const previousError = console.error;
+      const logged: unknown[][] = [];
+      console.error = (...args: unknown[]) => {
+        logged.push(args);
+      };
+      try {
+        const persistence = createWorktreeReviewPersistence({
+          store,
+          createDb: () => fakeDatabase,
+          now: () => now,
+        });
+        assert.deepEqual(await persistence.load(scopeKey), healthyDraft);
+
+        const updatedDraft = draftWithCanary('updated-after-failed-sweep');
+        await persistence.save(scopeKey, updatedDraft);
+        assert.deepEqual(store.get(valuesAtom)[scopeKey], { ...updatedDraft, savedAt: now });
+        assert.deepEqual(await persistence.load(scopeKey), updatedDraft);
+        assert.equal(logged.length, 1);
+        assert.equal(String(logged[0][0]).includes(canary), false);
+      } finally {
+        console.error = previousError;
+      }
+    });
+  });
+
+  it('deletes semantically invalid legacy drafts during the sweep instead of stamping them', async () => {
+    await withBrowser(async () => {
+      const { createWorktreeReviewPersistence } = persistenceModule();
+      const now = 1_800_000_000_000;
+      const badScopeKey = 'not-a-scope-key';
+      const mismatched = draftWithCanary('legacy-invalid-canary');
+      const invalidLegacyDraft = {
+        ...mismatched,
+        comments: mismatched.comments.map(comment => ({
+          ...comment,
+          anchor: {
+            ...comment.anchor,
+            capture: { ...comment.anchor.capture, workspaceScope: 'worktree-two' },
+          },
+        })),
+      };
+      const { valuesAtom, store, deleted, fakeDatabase } = createFakeDatabase({
+        [badScopeKey]: draftWithCanary('legacy-bad-scope-canary'),
+        [scopeKey]: invalidLegacyDraft,
+      });
+      const persistence = createWorktreeReviewPersistence({
+        store,
+        createDb: () => fakeDatabase,
+        now: () => now,
+      });
+
+      assert.equal(await persistence.load('unrelated-scope'), null);
+      assert.deepEqual([...deleted].sort(), [badScopeKey, scopeKey].sort());
+      assert.equal(store.get(valuesAtom)[badScopeKey], undefined);
+      assert.equal(store.get(valuesAtom)[scopeKey], undefined);
     });
   });
 });

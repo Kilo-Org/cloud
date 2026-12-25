@@ -18,6 +18,7 @@ import {
   type WorktreeReviewResult,
 } from './worktree-review';
 import type { WorktreeReviewEditor } from './worktree-review-bindings';
+import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
 import type {
   WorktreeReviewConfiguration,
   WorktreeReviewSendResult,
@@ -67,7 +68,7 @@ export type WorktreeReviewPersistence = {
 
 export type WorktreeReviewHydrationStatus = 'pending' | 'ready' | 'failed';
 
-export const WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS = 3_000;
+export { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS };
 export const WORKTREE_REVIEW_PERSISTENCE_DEBOUNCE_MS = 250;
 
 type WorktreeReviewHydrationOverlay = {

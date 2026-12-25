@@ -13,12 +13,12 @@ import {
   sameWorktreeReviewScope,
   type WorktreeReviewAnchor,
 } from '@kilocode/app-shared/worktree-review';
-import {
-  WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS,
-  type PersistedWorktreeReviewDraft,
-  type WorktreeReviewPersistence,
-  type WorktreeReviewScope,
+import type {
+  PersistedWorktreeReviewDraft,
+  WorktreeReviewPersistence,
+  WorktreeReviewScope,
 } from './worktree-review-state';
+import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
 
 const persistedEditorSchema = z
   .object({
@@ -86,6 +86,26 @@ function normalizeDraft(draft: z.infer<typeof persistedDraftSchema>): PersistedW
     destinationKiloSessionId: draft.destinationKiloSessionId,
     allowOlderCapture: draft.allowOlderCapture,
   };
+}
+
+function validateStoredDraft(
+  key: string,
+  draft: z.infer<typeof persistedDraftSchema>
+): PersistedWorktreeReviewDraft | null {
+  const normalized = normalizeDraft(draft);
+  const scope = parsePersistenceScopeKey(key);
+  if (
+    !scope ||
+    getWorktreeReviewCommentsError(normalized.comments) ||
+    normalized.comments.some(comment => !sameWorktreeReviewScope(scope, comment.anchor.capture)) ||
+    (normalized.editor && !sameWorktreeReviewScope(scope, normalized.editor.anchor.capture)) ||
+    (normalized.editor && getWorktreeReviewAnchorError(normalized.editor.anchor)) ||
+    (normalized.editor?.commentId !== undefined &&
+      !normalized.comments.some(comment => comment.id === normalized.editor?.commentId))
+  ) {
+    return null;
+  }
+  return normalized;
 }
 
 export type WorktreeReviewPersistenceOptions = {
@@ -198,12 +218,19 @@ export function createWorktreeReviewPersistence(
 
   const initialization = initialized.then(async ready => {
     if (!ready) return false;
+    let entries: Record<string, unknown>;
+    let nowMs: number;
     try {
-      const entries = atomStore.get(database.items) ?? {};
-      const nowMs = now();
-      for (const [key, value] of Object.entries(entries)) {
+      entries = atomStore.get(database.items) ?? {};
+      nowMs = now();
+    } catch {
+      fail();
+      return false;
+    }
+    for (const [key, value] of Object.entries(entries)) {
+      try {
         const parsed = persistedDraftSchema.safeParse(value);
-        if (!parsed.success) {
+        if (!parsed.success || !validateStoredDraft(key, parsed.data)) {
           await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
           continue;
         }
@@ -221,12 +248,12 @@ export function createWorktreeReviewPersistence(
         if (nowMs - parsed.data.savedAt >= WORKTREE_REVIEW_DRAFT_RETENTION_MS) {
           await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
         }
+      } catch {
+        // A failed cleanup must not disable persistence for healthy drafts.
+        logFailure();
       }
-      return true;
-    } catch {
-      fail();
-      return false;
     }
+    return true;
   });
 
   async function run<T>(operation: () => PromiseLike<T> | T): Promise<T | undefined> {
@@ -255,19 +282,8 @@ export function createWorktreeReviewPersistence(
         await run(() => atomStore.set(database.delete, key));
         return null;
       }
-      const normalized = normalizeDraft(parsed.data);
-      const scope = parsePersistenceScopeKey(key);
-      if (
-        !scope ||
-        getWorktreeReviewCommentsError(normalized.comments) ||
-        normalized.comments.some(
-          comment => !sameWorktreeReviewScope(scope, comment.anchor.capture)
-        ) ||
-        (normalized.editor && !sameWorktreeReviewScope(scope, normalized.editor.anchor.capture)) ||
-        (normalized.editor && getWorktreeReviewAnchorError(normalized.editor.anchor)) ||
-        (normalized.editor?.commentId !== undefined &&
-          !normalized.comments.some(comment => comment.id === normalized.editor?.commentId))
-      ) {
+      const normalized = validateStoredDraft(key, parsed.data);
+      if (!normalized) {
         await run(() => atomStore.set(database.delete, key));
         return null;
       }

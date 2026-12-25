@@ -152,6 +152,12 @@ export function OrganizationProvidersAndModelsScreen() {
   // do not need: the organization's own models and both saved lists come from
   // the membership and available-models payloads. When it fails, the form still
   // opens on what the phone already has and offers a retry for the rest.
+  //
+  // v5 runs a no-data refetch as pending and clears the error while isFetched
+  // stays true from the failed attempt, so the failure has to survive the
+  // retry the form offers. Derive both flags before narrowing on `data`.
+  const catalogFailed = catalog.isError || (catalog.isPending && catalog.isFetched);
+  const catalogInitialPending = catalog.isPending && !catalog.isFetched;
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t(TITLE_KEY)} />
@@ -162,8 +168,8 @@ export function OrganizationProvidersAndModelsScreen() {
         canManageBilling={isMoneyRole(role)}
         models={models.data.data}
         catalog={catalog.data ?? []}
-        catalogUnavailable={catalog.data == null && catalog.isError}
-        catalogIsPending={catalog.isPending}
+        catalogUnavailable={catalog.data == null && catalogFailed}
+        catalogIsPending={catalogInitialPending}
         catalogIsFetching={catalog.isFetching}
         onRetryCatalog={() => void catalog.refetch()}
         providerAllowList={membership.data.settings.provider_allow_list}

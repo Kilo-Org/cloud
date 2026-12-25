@@ -42,6 +42,7 @@ const harness = vi.hoisted(() => ({
     isPending: true,
     isError: false,
     isFetching: true,
+    isFetched: false,
     refetch: vi.fn(),
   },
   providerNames: {
@@ -123,6 +124,7 @@ beforeEach(() => {
   harness.catalog.isPending = true;
   harness.catalog.isError = false;
   harness.catalog.isFetching = true;
+  harness.catalog.isFetched = false;
   harness.models.isPending = false;
   harness.providerNames.isPending = false;
 });
@@ -159,8 +161,31 @@ describe('OrganizationProvidersAndModelsScreen first paint', () => {
     harness.catalog.isPending = false;
     harness.catalog.isFetching = false;
     harness.catalog.isError = true;
+    harness.catalog.isFetched = true;
     harness.catalog.data = undefined;
 
+    const updated = rerender();
+
+    const form = updated.findByType('ModelAccessForm' as never);
+    expect(form.props.catalogIsPending).toBe(false);
+    expect(form.props.catalogUnavailable).toBe(true);
+    expect(root.findAllByType('ModelAccessForm' as never)).toHaveLength(1);
+  });
+
+  it('keeps the failed catalog state through a no-data retry', () => {
+    const root = render();
+    harness.catalog.isPending = false;
+    harness.catalog.isFetching = false;
+    harness.catalog.isError = true;
+    harness.catalog.isFetched = true;
+    harness.catalog.data = undefined;
+    rerender();
+
+    // TanStack Query v5 runs a retry as pending with the error cleared, while
+    // isFetched stays true from the failed attempt.
+    harness.catalog.isPending = true;
+    harness.catalog.isFetching = true;
+    harness.catalog.isError = false;
     const updated = rerender();
 
     const form = updated.findByType('ModelAccessForm' as never);

@@ -414,8 +414,11 @@ export function ModelAccessForm({
         <View className="flex-1">
           {/* The refusal under the tabs carries this sentence only while no
               failure owns that line: a failed save shows its own message, so the
-              caption stays to keep the read-only explanation on screen. */}
+              caption stays to keep the read-only explanation on screen. The
+              initial catalog request has no Retry control yet, so its caption
+              would point at a missing button and is left off. */}
           {providerRowsIncomplete &&
+          !catalogIsPending &&
           !(savePayload.kind === 'provider-catalog-unavailable' && feedback.status !== 'failed') ? (
             // The inset rides on this wrapper: an inline padding on the text
             // would replace the page gutter its class draws.

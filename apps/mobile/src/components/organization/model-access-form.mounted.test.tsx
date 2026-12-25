@@ -617,6 +617,21 @@ describe('ModelAccessForm without the catalog', () => {
     );
   });
 
+  it('omits the catalog retry caption while the initial catalog request is pending', () => {
+    const root = render(['anthropic'], {
+      catalog: [],
+      catalogIsPending: true,
+      catalogIsFetching: true,
+    });
+
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props.disabled).toBe(true);
+    expect(root.findAllByType('Text' as never).map(node => node.props.children)).not.toContain(
+      i18n.t('organizationModelAccess.providersNeedCatalog')
+    );
+  });
+
   it('keeps the providers read-only and omits the provider list while the catalog is pending', async () => {
     const models = [
       availableModel('anthropic/claude', ['anthropic']),

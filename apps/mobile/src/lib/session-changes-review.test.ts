@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- pure review contract, stale-comment classification and verification cases share one suite. */
 import { describe, expect, it, vi } from 'vitest';
 
+import { parsePatch } from '@/lib/pr-review/diff/parse-patch';
 import {
   addSessionChangesComment,
   buildSessionChangesReviewPrompt,
@@ -13,12 +14,17 @@ import {
   sessionChangesFileKey,
   sessionChangesFilePatch,
   type SessionChangesFileResult,
+  sessionChangesQuoteLineFromParsedLine,
+  sessionChangesQuoteLineIndexFromPatch,
+  sessionChangesQuoteLinesForParsedPatch,
   sessionChangesReviewSend,
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
   updateSessionChangesComment,
   verifySessionChangesComments,
 } from '@/lib/session-changes-review';
+import { createWorktreeReviewAnchorFromPatch } from '@kilocode/app-shared/worktree-review';
+import type * as AppSharedWorktreeReview from '@kilocode/app-shared/worktree-review';
 
 const PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
 
@@ -613,6 +619,260 @@ describe('verifySessionChangesComments', () => {
       vi.doUnmock('@kilocode/app-shared/worktree-review');
       vi.resetModules();
     }
+  });
+});
+
+describe('sessionChangesAnchorForLine', () => {
+  const noNewline = String.raw`\ No newline at end of file`;
+  const NO_NEWLINE_PATCH = ['@@ -1,1 +1,1 @@', '-old', noNewline, '+new', noNewline, ''].join('\n');
+  const NO_NEWLINE_CONTEXT_PATCH = ['@@ -1,1 +1,1 @@', ' same', noNewline, ''].join('\n');
+  const CRLF_PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\r\n');
+  const STALE_PATCH = PATCH.replace('+three', '+other');
+
+  it('matches shared patch anchors for parsed rows and EOF lines', () => {
+    const patches = [PATCH, NO_NEWLINE_PATCH, NO_NEWLINE_CONTEXT_PATCH];
+    for (const patch of patches) {
+      const parsed = parsePatch(patch);
+      for (const hunk of parsed.hunks) {
+        for (const parsedLine of hunk.lines) {
+          const quoteLine = sessionChangesQuoteLineFromParsedLine(parsedLine);
+          expect(quoteLine).not.toBeNull();
+          if (quoteLine === null) {
+            throw new Error('expected a quote line');
+          }
+          const line =
+            parsedLine.type === 'del'
+              ? { side: 'deletions' as const, lineNumber: parsedLine.oldLine ?? 0 }
+              : {
+                  side: 'additions' as const,
+                  lineNumber: parsedLine.newLine ?? parsedLine.oldLine ?? 0,
+                };
+          const actual = sessionChangesAnchorForLine({
+            capture: capture(),
+            path: file.path,
+            patch,
+            line,
+            quoteLine: { patch, line: quoteLine },
+          });
+          const expected = createWorktreeReviewAnchorFromPatch({
+            capture: capture(),
+            path: file.path,
+            patch,
+            line,
+          });
+          expect(actual).toEqual(expected.ok ? { ok: true, anchor: expected.value } : expected);
+        }
+      }
+    }
+  });
+
+  it('builds the same quote lines as the raw patch index and skips CRLF parsed rows', () => {
+    const parsedIndex = sessionChangesQuoteLinesForParsedPatch(PATCH, parsePatch(PATCH));
+    const rawIndex = sessionChangesQuoteLineIndexFromPatch(PATCH);
+    expect([...parsedIndex.keys()].sort()).toEqual([...rawIndex.keys()].sort());
+    for (const [key, raw] of rawIndex) {
+      expect(parsedIndex.get(key)).toEqual({ patch: PATCH, line: raw });
+    }
+
+    const crlfIndex = sessionChangesQuoteLinesForParsedPatch(CRLF_PATCH, parsePatch(CRLF_PATCH));
+    expect(crlfIndex.size).toBe(0);
+    const crlfRaw = sessionChangesQuoteLineIndexFromPatch(CRLF_PATCH).get('additions:2');
+    expect(crlfRaw?.text).toBe('three\r\n');
+    const line = { side: 'additions' as const, lineNumber: 2 };
+    const crlfExpected = createWorktreeReviewAnchorFromPatch({
+      capture: capture(),
+      path: file.path,
+      patch: CRLF_PATCH,
+      line,
+    });
+    const crlfRawActual = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: CRLF_PATCH,
+      line,
+      quoteLine: crlfRaw === undefined ? undefined : { patch: CRLF_PATCH, line: crlfRaw },
+    });
+    expect(crlfRawActual).toEqual(
+      crlfExpected.ok ? { ok: true, anchor: crlfExpected.value } : crlfExpected
+    );
+    const parsedCrlfLine = parsePatch(CRLF_PATCH).hunks[0]?.lines.find(
+      parsedLine => parsedLine.newLine === 2
+    );
+    const parsedCrlfQuote =
+      parsedCrlfLine === undefined ? null : sessionChangesQuoteLineFromParsedLine(parsedCrlfLine);
+    expect(parsedCrlfQuote?.text).toBe('three\n');
+    const crlfParsedActual = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: CRLF_PATCH,
+      line,
+      quoteLine:
+        parsedCrlfQuote === null ? undefined : { patch: CRLF_PATCH, line: parsedCrlfQuote },
+    });
+    expect(crlfParsedActual).toEqual(
+      crlfExpected.ok ? { ok: true, anchor: crlfExpected.value } : crlfExpected
+    );
+  });
+
+  it('anchors from a pre-parsed quote line without reparsing the patch', async () => {
+    vi.resetModules();
+    const parseSpy = vi.fn();
+    vi.doMock('@kilocode/app-shared/worktree-review', async importOriginal => {
+      const original = await importOriginal<typeof AppSharedWorktreeReview>();
+      return {
+        ...original,
+        createWorktreeReviewAnchorFromPatch: (
+          input: Parameters<typeof original.createWorktreeReviewAnchorFromPatch>[0]
+        ) => {
+          parseSpy(input);
+          return original.createWorktreeReviewAnchorFromPatch(input);
+        },
+      };
+    });
+    try {
+      const mobileReview = await import('@/lib/session-changes-review');
+      const line = { side: 'additions' as const, lineNumber: 2 };
+      const quoteLine = {
+        patch: PATCH,
+        line: { lineNumber: 2, kind: 'addition' as const, text: 'three\n' },
+      };
+      const anchored = mobileReview.sessionChangesAnchorForLine({
+        capture: capture(),
+        path: file.path,
+        patch: PATCH,
+        line,
+        quoteLine,
+      });
+      expect(anchored.ok).toBe(true);
+      if (!anchored.ok) {
+        return;
+      }
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      const fallback = mobileReview.sessionChangesAnchorForLine({
+        capture: capture(),
+        path: file.path,
+        patch: PATCH,
+        line,
+      });
+      expect(fallback.ok).toBe(true);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const stale = mobileReview.sessionChangesAnchorForLine({
+        capture: capture(),
+        path: file.path,
+        patch: PATCH,
+        line,
+        quoteLine: {
+          patch: STALE_PATCH,
+          line: { lineNumber: 2, kind: 'addition' as const, text: 'stale\n' },
+        },
+      });
+      expect(stale).toEqual({ ok: true, anchor: anchored.anchor });
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/worktree-review');
+      vi.resetModules();
+    }
+  });
+
+  it('keeps validation errors identical for pre-parsed quote lines', () => {
+    const line = { side: 'additions' as const, lineNumber: 2 };
+    const quoteLine = {
+      patch: PATCH,
+      line: { lineNumber: 2, kind: 'addition' as const, text: 'three\n' },
+    };
+    const invalidCapture = { ...capture(), userId: '' };
+    const invalidPath = '';
+    const invalidLine = { side: 'additions' as const, lineNumber: 0 };
+
+    const captureResult = sessionChangesAnchorForLine({
+      capture: invalidCapture,
+      path: file.path,
+      patch: PATCH,
+      line,
+      quoteLine,
+    });
+    const expectedCapture = createWorktreeReviewAnchorFromPatch({
+      capture: invalidCapture,
+      path: file.path,
+      patch: PATCH,
+      line,
+    });
+    expect(captureResult).toEqual(
+      expectedCapture.ok ? { ok: true, anchor: expectedCapture.value } : expectedCapture
+    );
+
+    const pathResult = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: invalidPath,
+      patch: PATCH,
+      line,
+      quoteLine,
+    });
+    const expectedPath = createWorktreeReviewAnchorFromPatch({
+      capture: capture(),
+      path: invalidPath,
+      patch: PATCH,
+      line,
+    });
+    expect(pathResult).toEqual(
+      expectedPath.ok ? { ok: true, anchor: expectedPath.value } : expectedPath
+    );
+
+    const lineResult = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: PATCH,
+      line: invalidLine,
+      quoteLine: { ...quoteLine, line: { ...quoteLine.line, lineNumber: 0 } },
+    });
+    const expectedLine = createWorktreeReviewAnchorFromPatch({
+      capture: capture(),
+      path: file.path,
+      patch: PATCH,
+      line: invalidLine,
+    });
+    expect(lineResult).toEqual(
+      expectedLine.ok ? { ok: true, anchor: expectedLine.value } : expectedLine
+    );
+
+    expect(
+      sessionChangesAnchorForLine({
+        capture: capture(),
+        path: file.path,
+        patch: PATCH,
+        line,
+        quoteLine: { patch: PATCH, line: { lineNumber: 2, kind: 'deletion', text: 'two\n' } },
+      })
+    ).toEqual({
+      ok: false,
+      error: 'The selected lines are not fully available in this saved diff.',
+    });
+    expect(
+      sessionChangesAnchorForLine({
+        capture: capture(),
+        path: file.path,
+        patch: PATCH,
+        line: { side: 'deletions', lineNumber: 2 },
+        quoteLine: { patch: PATCH, line: { lineNumber: 2, kind: 'addition', text: 'three\n' } },
+      })
+    ).toEqual({
+      ok: false,
+      error: 'The selected lines are not fully available in this saved diff.',
+    });
+    expect(
+      sessionChangesAnchorForLine({
+        capture: capture(),
+        path: file.path,
+        patch: PATCH,
+        line,
+        quoteLine: { patch: PATCH, line: { lineNumber: 2, kind: 'addition', text: 'bad\nline\n' } },
+      })
+    ).toEqual({
+      ok: false,
+      error: 'The selected lines are not fully available in this saved diff.',
+    });
   });
 });
 

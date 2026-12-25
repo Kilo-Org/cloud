@@ -22,6 +22,9 @@ import {
   type SessionChangesDraft,
   type SessionChangesFile,
   type SessionChangesFilePatch,
+  sessionChangesQuoteLineIndexFromPatch,
+  type SessionChangesResolvedQuoteLine,
+  type SessionChangesReviewLine,
   type SessionChangesReviewSend,
   sessionChangesReviewSend,
   type SessionChangesSnapshot,
@@ -35,9 +38,8 @@ import {
   type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
+  type WorktreeReviewQuoteLine,
 } from '@kilocode/app-shared/worktree-review';
-
-type ReviewLine = { side: 'deletions' | 'additions'; lineNumber: number };
 
 type CommentTarget = { anchor: WorktreeReviewAnchor; existingId: string | undefined };
 
@@ -86,6 +88,16 @@ export function useSessionChangesReview({
   const [retryNonce, setRetryNonce] = useState(0);
   const [sendingVerification, setSendingVerification] = useState(false);
   const sendRef = useRef<SessionChangesReviewSend | null>(null);
+  const patchLineIndexRef = useRef<{
+    patch: string;
+    index: ReadonlyMap<string, WorktreeReviewQuoteLine>;
+  } | null>(null);
+  if (
+    patchLineIndexRef.current !== null &&
+    (patchState?.status !== 'available' || patchLineIndexRef.current.patch !== patchState.patch)
+  ) {
+    patchLineIndexRef.current = null;
+  }
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -502,15 +514,27 @@ export function useSessionChangesReview({
     });
   };
 
-  const openComment = (line: ReviewLine) => {
+  const openComment = (line: SessionChangesReviewLine) => {
     if (openFile === null || capture === null || patchState?.status !== 'available') {
       return;
+    }
+    const patch = patchState.patch;
+    let quoteLine: SessionChangesResolvedQuoteLine | undefined = line.quoteLine;
+    if (quoteLine === undefined || quoteLine.patch !== patch) {
+      let cached = patchLineIndexRef.current;
+      if (cached === null || cached.patch !== patch) {
+        cached = { patch, index: sessionChangesQuoteLineIndexFromPatch(patch) };
+        patchLineIndexRef.current = cached;
+      }
+      const resolved = cached.index.get(`${line.side}:${line.lineNumber}`);
+      quoteLine = resolved === undefined ? undefined : { patch, line: resolved };
     }
     const anchored = sessionChangesAnchorForLine({
       capture,
       path: openFile.path,
-      patch: patchState.patch,
-      line,
+      patch,
+      line: { side: line.side, lineNumber: line.lineNumber },
+      ...(quoteLine === undefined ? {} : { quoteLine }),
     });
     if (!anchored.ok) {
       setCommentError(anchored.error);

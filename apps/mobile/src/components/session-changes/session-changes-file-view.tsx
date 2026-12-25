@@ -25,7 +25,12 @@ import {
   parsePatch,
 } from '@/lib/pr-review/diff/parse-patch';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
-import { type SessionChangesFilePatch } from '@/lib/session-changes-review';
+import {
+  type SessionChangesFilePatch,
+  sessionChangesQuoteLinesForParsedPatch,
+  type SessionChangesResolvedQuoteLine,
+  type SessionChangesReviewLine,
+} from '@/lib/session-changes-review';
 import { type WorktreeReviewComment } from '@kilocode/app-shared/worktree-review';
 
 type FileRow =
@@ -137,7 +142,7 @@ export function SessionChangesFileView({
   refreshing: boolean;
   onRefresh: () => void;
   onRetry: () => void;
-  onTapLine: (line: { side: 'deletions' | 'additions'; lineNumber: number }) => void;
+  onTapLine: (line: SessionChangesReviewLine) => void;
   commentsDisabledReason: string | undefined;
 }>) {
   const { t } = useTranslation();
@@ -151,11 +156,21 @@ export function SessionChangesFileView({
   );
   const bottomPadding = useDetailScreenBottomPadding();
   const language = useMemo(() => languageForPath(path), [path]);
-  const parsed = useMemo(
-    () => (patchState?.status === 'available' ? parsePatch(patchState.patch) : null),
-    [patchState]
-  );
-  const rows = useMemo(() => (parsed === null ? [] : buildFileRows(parsed)), [parsed]);
+  const patch = patchState?.status === 'available' ? patchState.patch : null;
+  const parsed = useMemo(() => (patch === null ? null : parsePatch(patch)), [patch]);
+  const parsedView = useMemo(() => {
+    if (parsed === null || patch === null) {
+      return {
+        rows: [] as FileRow[],
+        quoteLines: new Map<string, SessionChangesResolvedQuoteLine>(),
+      };
+    }
+    return {
+      rows: buildFileRows(parsed),
+      quoteLines: sessionChangesQuoteLinesForParsedPatch(patch, parsed),
+    };
+  }, [parsed, patch]);
+  const rows = parsedView.rows;
   const commentedLines = useMemo(
     () =>
       new Set(
@@ -170,6 +185,8 @@ export function SessionChangesFileView({
   // prop through a ref. Otherwise every state change re-renders every row.
   const tapLineRef = useRef(onTapLine);
   tapLineRef.current = onTapLine;
+  const quoteLinesRef = useRef(parsedView.quoteLines);
+  quoteLinesRef.current = parsedView.quoteLines;
   const tapHandlers = useRef(new Map<string, () => void>());
   const tapHandlerFor = (side: 'deletions' | 'additions', lineNumber: number): (() => void) => {
     const key = `${side}:${lineNumber}`;
@@ -178,7 +195,12 @@ export function SessionChangesFileView({
       return existing;
     }
     const handler = () => {
-      tapLineRef.current({ side, lineNumber });
+      const quoteLine = quoteLinesRef.current.get(key);
+      tapLineRef.current({
+        side,
+        lineNumber,
+        ...(quoteLine === undefined ? {} : { quoteLine }),
+      });
     };
     tapHandlers.current.set(key, handler);
     return handler;

@@ -6,17 +6,33 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
 import {
+  EMPTY_SESSION_CHANGES_DRAFT,
   sessionChangesAnchorForLine,
   sessionChangesCaptureForFile,
   type SessionChangesDraft,
+  type SessionChangesFilePatch,
   type SessionChangesFileResult,
   type SessionChangesSnapshot,
 } from '@/lib/session-changes-review';
+import type * as SessionChangesReviewModule from '@/lib/session-changes-review';
 
 const requests = vi.hoisted(() => ({
   getWorktreeFile: vi.fn(),
   sendMessage: vi.fn(),
 }));
+
+const quoteIndex = vi.hoisted(() => ({ calls: vi.fn() }));
+
+vi.mock('@/lib/session-changes-review', async importOriginal => {
+  const original = await importOriginal<typeof SessionChangesReviewModule>();
+  return {
+    ...original,
+    sessionChangesQuoteLineIndexFromPatch: (patch: string) => {
+      quoteIndex.calls(patch);
+      return original.sessionChangesQuoteLineIndexFromPatch(patch);
+    },
+  };
+});
 
 vi.mock('@/lib/trpc', () => {
   const cloud = {
@@ -142,22 +158,34 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 type HookResult = ReturnType<typeof useSessionChangesReview>;
+type ReviewContext = {
+  openFile: SessionChangesSnapshot['files'][number] | null;
+  patchState: SessionChangesFilePatch | null;
+  capture: ReturnType<typeof oldCapture> | null;
+};
 type Holder = {
   current: HookResult | null;
   draft: SessionChangesDraft | null;
   setDraft: (draft: SessionChangesDraft) => void;
   setSnapshot: (snapshot: SessionChangesSnapshot) => void;
   setOrganizationId: (organizationId: string | undefined) => void;
+  setReviewContext: (context: ReviewContext) => void;
 };
 
 function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: SessionChangesDraft }) {
   const [draft, setDraft] = useState(initialDraft);
   const [snapshot, setSnapshot] = useState<SessionChangesSnapshot | null>(OLD_SNAPSHOT);
   const [organizationId, setOrganizationId] = useState<string | undefined>(undefined);
+  const [reviewContext, setReviewContextState] = useState<ReviewContext>({
+    openFile: null,
+    patchState: null,
+    capture: null,
+  });
   holder.draft = draft;
   holder.setDraft = setDraft;
   holder.setSnapshot = setSnapshot;
   holder.setOrganizationId = setOrganizationId;
+  holder.setReviewContext = setReviewContextState;
   holder.current = useSessionChangesReview({
     draft,
     setDraft,
@@ -169,9 +197,9 @@ function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: Session
     mode: 'code',
     model: 'kilo/model',
     variant: undefined,
-    openFile: null,
-    patchState: null,
-    capture: null,
+    openFile: reviewContext.openFile,
+    patchState: reviewContext.patchState,
+    capture: reviewContext.capture,
     commentsForFile: [],
   });
   return null;
@@ -200,6 +228,7 @@ async function mount(initialDraft: SessionChangesDraft) {
     setDraft: () => undefined,
     setSnapshot: () => undefined,
     setOrganizationId: () => undefined,
+    setReviewContext: () => undefined,
   };
   const mounted = await renderWithProviders(createElement(Probe, { holder, initialDraft }));
   return { holder, ...mounted };
@@ -211,11 +240,119 @@ function refreshSnapshot(holder: Holder, snapshot: SessionChangesSnapshot): void
   });
 }
 
+function reviewContextFor(patch: string): ReviewContext {
+  const openFile = OLD_SNAPSHOT.files[0];
+  if (openFile === undefined) {
+    throw new Error('expected a snapshot file');
+  }
+  return { openFile, patchState: { status: 'available', patch }, capture: oldCapture() };
+}
+
+function setReviewContext(holder: Holder, context: ReviewContext): void {
+  act(() => {
+    holder.setReviewContext(context);
+  });
+}
+
 beforeEach(() => {
   requests.getWorktreeFile.mockReset();
   requests.sendMessage.mockReset();
   requests.sendMessage.mockResolvedValue({});
   dialogs.confirm.mockReset();
+  quoteIndex.calls.mockReset();
+});
+
+function openWithPreparsedQuote(
+  holder: Holder,
+  quoteLine: NonNullable<Parameters<HookResult['openComment']>[0]['quoteLine']>
+): void {
+  act(() => {
+    current(holder).openComment({ side: 'additions', lineNumber: 2, quoteLine });
+  });
+}
+
+describe('useSessionChangesReview comment anchoring', () => {
+  it('uses a pre-parsed quote line from the current patch when tapping a line', async () => {
+    const { holder, unmount } = await mount(EMPTY_SESSION_CHANGES_DRAFT);
+    try {
+      setReviewContext(holder, reviewContextFor(PATCH));
+      openWithPreparsedQuote(holder, {
+        patch: PATCH,
+        line: { lineNumber: 2, kind: 'addition', text: 'three\n' },
+      });
+      expect(current(holder).commentTarget?.anchor.quote.lines).toEqual([
+        { lineNumber: 2, kind: 'addition', text: 'three\n' },
+      ]);
+      expect(quoteIndex.calls).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('ignores a quote line from another patch and resolves the current one', async () => {
+    const { holder, unmount } = await mount(EMPTY_SESSION_CHANGES_DRAFT);
+    try {
+      setReviewContext(holder, reviewContextFor(PATCH));
+      openWithPreparsedQuote(holder, {
+        patch: CHANGED_PATCH,
+        line: { lineNumber: 2, kind: 'addition', text: 'other\n' },
+      });
+      expect(current(holder).commentTarget?.anchor.quote.lines[0]?.text).toBe('three\n');
+      expect(quoteIndex.calls).toHaveBeenCalledTimes(1);
+      expect(quoteIndex.calls).toHaveBeenCalledWith(PATCH);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('caches the patch quote index and invalidates it for new or unavailable patches', async () => {
+    const { holder, unmount } = await mount(EMPTY_SESSION_CHANGES_DRAFT);
+    try {
+      setReviewContext(holder, reviewContextFor(PATCH));
+      act(() => {
+        current(holder).openComment({ side: 'additions', lineNumber: 2 });
+      });
+      expect(current(holder).commentTarget?.anchor.quote.lines[0]?.text).toBe('three\n');
+      expect(quoteIndex.calls).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        current(holder).openComment({ side: 'additions', lineNumber: 2 });
+      });
+      expect(quoteIndex.calls).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        current(holder).cancelComment();
+      });
+      setReviewContext(holder, {
+        ...reviewContextFor(PATCH),
+        patchState: { status: 'unavailable', reason: 'binary' },
+      });
+      act(() => {
+        current(holder).openComment({ side: 'additions', lineNumber: 2 });
+      });
+      expect(current(holder).commentTarget).toBeNull();
+      expect(quoteIndex.calls).toHaveBeenCalledTimes(1);
+
+      setReviewContext(holder, reviewContextFor(PATCH));
+      act(() => {
+        current(holder).openComment({ side: 'additions', lineNumber: 2 });
+      });
+      expect(current(holder).commentTarget?.anchor.quote.lines[0]?.text).toBe('three\n');
+      expect(quoteIndex.calls).toHaveBeenCalledTimes(2);
+
+      setReviewContext(holder, reviewContextFor(CHANGED_PATCH));
+      act(() => {
+        current(holder).openComment({ side: 'additions', lineNumber: 2 });
+      });
+      expect(current(holder).commentTarget?.anchor.quote.lines[0]?.text).toBe('other\n');
+      expect(quoteIndex.calls).toHaveBeenCalledTimes(3);
+      expect(quoteIndex.calls).toHaveBeenNthCalledWith(1, PATCH);
+      expect(quoteIndex.calls).toHaveBeenNthCalledWith(2, PATCH);
+      expect(quoteIndex.calls).toHaveBeenNthCalledWith(3, CHANGED_PATCH);
+    } finally {
+      unmount();
+    }
+  });
 });
 
 describe('useSessionChangesReview verification', () => {

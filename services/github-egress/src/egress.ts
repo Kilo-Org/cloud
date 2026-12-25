@@ -55,7 +55,6 @@ const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
 const ENCODED_SEPARATOR = /%2f|%5c/i;
 
 export type EgressVerifier = {
-  issuer: string;
   environment: StsEnvironment;
   audience: GitHubEgressAudience;
   verifier: Verifier<false>;
@@ -104,23 +103,6 @@ export type EgressDeps = {
   requestId?: () => string;
 };
 
-/** The unverified `iss` of a bearer JWT, only to pick a verifier, which checks it again. */
-export function bearerIssuer(authorization: string | null): string | null {
-  const token = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*$/.exec(
-    authorization ?? ''
-  );
-  if (token === null) return null;
-  try {
-    // atob is forgiving-base64: padding is optional.
-    const payload: unknown = JSON.parse(atob(token[2].replace(/-/g, '+').replace(/_/g, '/')));
-    if (typeof payload !== 'object' || payload === null) return null;
-    const iss: unknown = Reflect.get(payload, 'iss');
-    return typeof iss === 'string' ? iss : null;
-  } catch {
-    return null;
-  }
-}
-
 type ParsedTarget =
   | { ok: true; caller: string; host: string; audience: GitHubEgressAudience; path: string }
   | { ok: false; status: number; reason: GitHubEgressReason; code: string };
@@ -155,15 +137,6 @@ function parseTarget(target: string): ParsedTarget {
     return { ok: false, status: 403, reason: 'egress_host_denied', code: 'host_not_allowed' };
   }
   return { ok: true, caller, host, audience, path: `/${segments.slice(2).join('/')}${search}` };
-}
-
-function pickVerifier(
-  verifiers: readonly EgressVerifier[],
-  audience: GitHubEgressAudience,
-  issuer: string | null
-): EgressVerifier | undefined {
-  const forAudience = verifiers.filter(entry => entry.audience === audience);
-  return forAudience.find(entry => entry.issuer === issuer) ?? forAudience[0];
 }
 
 function jsonResponse(status: number, body: unknown, headers: Headers): EgressResponse {
@@ -404,7 +377,7 @@ export function createEgress(
     }
 
     const authorization = request.headers.get(GITHUB_EGRESS_AUTHORIZATION_HEADER);
-    const verifier = pickVerifier(deps.verifiers, target.audience, bearerIssuer(authorization));
+    const verifier = deps.verifiers.find(entry => entry.audience === target.audience);
     if (verifier === undefined) {
       return refuse(503, 'egress_unavailable', 'verifier_missing');
     }

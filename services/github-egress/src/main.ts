@@ -40,7 +40,6 @@ function main(): void {
 
   const verifiers: EgressVerifier[] = config.environments.flatMap(environment =>
     AUDIENCES.map(audience => ({
-      issuer: STS_ISSUERS[environment],
       environment,
       audience,
       verifier: createVerifier({

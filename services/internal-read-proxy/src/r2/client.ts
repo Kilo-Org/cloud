@@ -4,6 +4,7 @@ import { withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
   isInternalReadProxyR2RestrictedBucket,
   type InternalReadProxyR2Bucket,
   type InternalReadProxyR2GetRequest,
@@ -32,7 +33,6 @@ const ORIGINS = {
 };
 const MAX_UPSTREAM_TIMEOUT_MS = 15_000;
 export const MAX_R2_LIST_BYTES = 2 * 1024 * 1024;
-export const DEFAULT_R2_LIST_LIMIT = 1000;
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 const RANGE_NOT_SATISFIABLE = {
   status: 'invalid_request',
@@ -199,7 +199,7 @@ export class R2Client {
     }
     const start = Date.now();
     const url = new URL(this.bucketUrl);
-    const limit = body.limit ?? DEFAULT_R2_LIST_LIMIT;
+    const limit = body.limit ?? INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT;
     url.searchParams.set('list-type', '2');
     url.searchParams.set('max-keys', String(limit));
     if (body.prefix !== undefined) url.searchParams.set('prefix', body.prefix);

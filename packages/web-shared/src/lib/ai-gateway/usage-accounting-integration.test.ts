@@ -2079,6 +2079,61 @@ describe('usage write commit callback', () => {
     expect(onCommit).not.toHaveBeenCalled();
   });
 
+  test('a no-op single-record insert reports a redelivery without onCommit', async () => {
+    const { core, metadata } = usageFixture();
+    const onCommit = jest.fn();
+    transactionExecute.mockResolvedValueOnce({ rows: [] });
+    db.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [{ id: core.id }] }) }),
+    });
+
+    const redelivered = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(redelivered).toEqual({
+      usageId: core.id,
+      createdAt: core.created_at,
+      newMicrodollarsUsed: null,
+      wasRedelivery: true,
+      isFirstUsage: false,
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
+  });
+
+  test('a no-op single-record insert owned by another user reports and returns null', async () => {
+    const { core, metadata } = usageFixture();
+    const onCommit = jest.fn();
+    transactionExecute.mockResolvedValueOnce({ rows: [] });
+    db.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [] }) }),
+    });
+
+    const outcome = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(outcome).toBeNull();
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(outbox.enqueueBouncerUsageEvent).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith('insertUsageRecord failed', {
+      usageId: core.id,
+      error: {
+        name: 'Error',
+        code: '23505',
+        constraint: 'PK_a71b90d910e7882358c3defe8e2',
+        table: 'microdollar_usage',
+        routine: null,
+      },
+    });
+    expect(sentry.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'insertUsageRecord failed (code=23505 constraint=PK_a71b90d910e7882358c3defe8e2)',
+      }),
+      expect.objectContaining({
+        tags: expect.objectContaining({
+          source: 'insertUsageRecord',
+          databaseErrorCode: '23505',
+        }),
+      })
+    );
+  });
+
   test('isolates a throwing onCommit callback and still runs post-commit work', async () => {
     const { core, metadata } = usageFixture();
     const lifecycle = requestLifetime();

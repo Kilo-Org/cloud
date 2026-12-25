@@ -206,7 +206,7 @@ describe('o11y worker', () => {
       '0',
       'openai',
       '0',
-      'user_123',
+      '80fba0ae1c48e3978e43e4efc365e14e12ea0c830ba8ba5b9a2dafc7e3f2ab8b',
       '',
       'org_456',
       'kilo-auto/frontier',
@@ -317,7 +317,7 @@ describe('o11y worker', () => {
       '0',
       'openai',
       '0',
-      'user_123',
+      '80fba0ae1c48e3978e43e4efc365e14e12ea0c830ba8ba5b9a2dafc7e3f2ab8b',
       '',
       '',
       'kilo-auto/frontier',
@@ -404,6 +404,39 @@ describe('o11y worker', () => {
     expect(call.blobs[5]).toBe('0');
   });
 
+  it.each([
+    ['normalizes mixed-case and padded inferenceProvider', '  OpenAI  ', 'openai'],
+    ['maps a provider display name to its canonical key', 'Amazon Bedrock', 'bedrock'],
+    ['normalizes internal whitespace in an unknown provider', 'open router', 'open-router'],
+    ['collapses an overlong inferenceProvider to empty', 'a'.repeat(65), ''],
+    ['collapses disallowed inferenceProvider characters to empty', 'bad/provider?secret=1', ''],
+  ])('%s in AE and Pipeline records', async (_label, inferenceProvider, expected) => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(makeValidApiMetricsBody({ inferenceProvider })),
+    });
+
+    const ctx = createExecutionContext();
+    const response = await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(204);
+    expect(aeSpy.writeDataPoint).toHaveBeenCalledOnce();
+    expect(aeSpy.writeDataPoint.mock.calls[0][0].blobs[4]).toBe(expected);
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    expect(pipelineSpy.send.mock.calls[0][0][0].inference_provider).toBe(expected);
+  });
+
   it('marks errors correctly in AE data point (statusCode >= 400)', async () => {
     const aeSpy = makeWriteDataPointSpy();
     const env = makeTestEnv({ O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset });
@@ -448,7 +481,7 @@ describe('o11y worker', () => {
       '1',
       'openai',
       '0',
-      'user_123',
+      '80fba0ae1c48e3978e43e4efc365e14e12ea0c830ba8ba5b9a2dafc7e3f2ab8b',
       'upstream_error',
       'org_456',
       'kilo-auto/frontier',

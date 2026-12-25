@@ -12,6 +12,7 @@ vi.mock('@kilocode/worker-utils/organization-sso', () => ({ readInteractiveOrgan
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
 
 import { admitVerifiedUtsUser } from './uts-user-admission';
+import { reportDbFailureOnce } from '../util/db-failure';
 
 const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
 const NOW = new Date('2026-01-01T00:00:00.000Z');
@@ -111,6 +112,75 @@ describe('admitVerifiedUtsUser', () => {
     readKiloUserPepper.mockResolvedValue({ pepper: null, blocked: false });
     readInteractiveOrganizationAccess.mockRejectedValue(new Error('sso unavailable'));
     expect(await admit()).toEqual({ kind: 'unavailable' });
+  });
+
+  it('logs bounded attribution for unmarked account and organization lookup failures', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const accountFailure = Object.assign(new Error('secret account detail'), { code: '08006' });
+      readKiloUserPepper.mockRejectedValue(accountFailure);
+      expect(await admit()).toEqual({ kind: 'unavailable' });
+      expect(consoleError).toHaveBeenCalledWith({
+        event: 'uts_user_admission_unavailable',
+        stage: 'account_read',
+        errorClass: 'Error',
+        sqlState: '08006',
+        reason: 'connection_lost',
+      });
+
+      consoleError.mockClear();
+      readKiloUserPepper.mockResolvedValue({ pepper: null, blocked: false });
+      const organizationFailure = Object.assign(new Error('secret org detail'), {
+        code: '57014',
+      });
+      readInteractiveOrganizationAccess.mockRejectedValue(organizationFailure);
+      expect(await admit()).toEqual({ kind: 'unavailable' });
+      expect(consoleError).toHaveBeenCalledWith({
+        event: 'uts_user_admission_unavailable',
+        stage: 'organization_access_read',
+        errorClass: 'Error',
+        sqlState: '57014',
+        reason: 'statement_timeout',
+      });
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('does not repeat an account failure already reported by the database layer', async () => {
+    const failure = Object.assign(new Error('secret account detail'), { code: '08006' });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      reportDbFailureOnce('kilo_user_pepper_read', failure);
+      consoleError.mockClear();
+      readKiloUserPepper.mockRejectedValue(failure);
+      expect(await admit()).toEqual({ kind: 'unavailable' });
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('reports a synchronous organization lookup setup failure with bounded fields', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = Object.assign(new Error('secret setup detail'), { code: '53300' });
+    getWorkerDb.mockImplementationOnce(() => {
+      throw failure;
+    });
+    try {
+      expect(await admit()).toEqual({ kind: 'unavailable' });
+      expect(consoleError).toHaveBeenCalledWith({
+        event: 'uts_user_admission_unavailable',
+        stage: 'organization_access_read',
+        errorClass: 'Error',
+        sqlState: '53300',
+        reason: 'connection_limit',
+      });
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret');
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('refuses an expired token at the exact boundary', async () => {

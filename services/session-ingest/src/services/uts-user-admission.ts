@@ -4,6 +4,7 @@ import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organi
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 
 import { readKiloUserPepper } from './kilo-user-pepper';
+import { describeDbFailure, isDbFailureReported } from '../util/db-failure';
 
 /** The outcome of the shared verified-UTS admission policy. */
 export type UtsUserAdmission =
@@ -33,6 +34,17 @@ type VerifiedUtsAdmissionClaims = {
 
 type OrganizationAccess = 'admitted' | 'not_member' | 'sso_required';
 
+type AdmissionFailureStage = 'account_read' | 'organization_access_read';
+
+function reportAdmissionFailure(stage: AdmissionFailureStage, error: unknown): void {
+  if (isDbFailureReported(error)) return;
+  console.error({
+    event: 'uts_user_admission_unavailable',
+    stage,
+    ...describeDbFailure(error),
+  });
+}
+
 /**
  * The one admission policy for a verified UTS user grant: the account must exist and not be
  * blocked, an organization-scoped grant must still hold live access to its organization, and
@@ -42,7 +54,8 @@ type OrganizationAccess = 'admitted' | 'not_member' | 'sso_required';
  * The account read and the organization check are independent, so they overlap; the account
  * answer always decides first, and a rejected organization check is kept observed so an early
  * account refusal can never surface it as an unhandled rejection. Unavailability of either read
- * is reported once as `unavailable`.
+ * is reported once as `unavailable`, with a bounded structured log for failures not already
+ * attributed by the database layer.
  */
 export async function admitVerifiedUtsUser(params: {
   connectionString: string;
@@ -72,16 +85,19 @@ export async function admitVerifiedUtsUser(params: {
             kiloUserId: userId,
             organizationId,
           }).then(admitted => (admitted ? 'admitted' : 'not_member'));
-    } catch {
-      organizationPromise = Promise.reject(new Error('organization access lookup unavailable'));
+    } catch (error) {
+      organizationPromise = Promise.reject(error);
     }
-    void organizationPromise.catch(() => {});
+    void organizationPromise.catch(error => {
+      reportAdmissionFailure('organization_access_read', error);
+    });
   }
 
   let account;
   try {
     account = await accountPromise;
-  } catch {
+  } catch (error) {
+    reportAdmissionFailure('account_read', error);
     return { kind: 'unavailable' };
   }
   if (!account || account.blocked) return { kind: 'account_refused' };

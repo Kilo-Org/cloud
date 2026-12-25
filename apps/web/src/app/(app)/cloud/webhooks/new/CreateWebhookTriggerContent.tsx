@@ -1,6 +1,5 @@
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -8,7 +7,6 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 
 import { Button } from '@/components/ui/button';
 import { LinkButton } from '@/components/Button';
@@ -17,6 +15,7 @@ import { TriggerForm, type TriggerFormData } from '@/components/webhook-triggers
 import type { GitHubRepository } from '@/components/webhook-triggers/types';
 import type { RepositoryOption } from '@/components/shared/RepositoryCombobox';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { ArrowLeft, Webhook, AlertCircle } from 'lucide-react';
 
@@ -90,15 +89,7 @@ export function CreateWebhookTriggerContent({ organizationId }: CreateWebhookTri
 
   // Transform models to ModelOption format
   const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data || []).map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: findModelVariantKeys(model.opencode, model.id),
-      })),
+    () => (modelsData?.data || []).map(catalogModelToOption),
     [modelsData?.data]
   );
 

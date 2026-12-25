@@ -4,17 +4,17 @@ import { useQuery } from '@tanstack/react-query';
 import { Server } from 'lucide-react';
 import {
   sandboxAllocationSchema,
-  getSandboxAllocation,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import {
-  formatSandboxCapacity,
-  formatSandboxProviderName,
-} from '@/components/cloud-agent-next/sandbox-selection';
 import { computePolicyLabel, formatHourlyRate } from '@/lib/cloud-agent/compute-price';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  findReviewComputeOption,
+  reviewComputeOptionLabel,
+  reviewComputeOptionReason,
+} from './review-compute-offers';
 
 export type ReviewComputeNoticeKind =
   | { kind: 'default' }
@@ -33,17 +33,17 @@ export function reviewComputeNoticeKind(
 ): ReviewComputeNoticeKind | undefined {
   if (allocation === null) return { kind: 'default' };
   if (capabilities === undefined) return undefined;
-  const option = capabilities.options.find(
-    candidate => getSandboxAllocation(candidate.allocation) === allocation
-  );
-  const reason = option?.unavailableReason ?? option?.repositoryUnavailableReason;
-  if (option === undefined || reason !== undefined) {
-    return { kind: 'fallback', ...(reason === undefined ? {} : { reason }) };
+  if (!capabilities.enabled) {
+    return {
+      kind: 'fallback',
+      reason: 'Compute selection is not enabled for this organization',
+    };
   }
-  return {
-    kind: 'byoc',
-    label: `${formatSandboxProviderName(option.allocation.provider)} · ${formatSandboxCapacity(option.allocation)}`,
-  };
+  const option = findReviewComputeOption(capabilities, allocation);
+  if (option === undefined) return { kind: 'fallback' };
+  const reason = reviewComputeOptionReason(option);
+  if (reason !== undefined) return { kind: 'fallback', reason };
+  return { kind: 'byoc', label: reviewComputeOptionLabel(option) };
 }
 
 export type ReviewComputeRatePlan = {

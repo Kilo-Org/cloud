@@ -915,7 +915,7 @@ describe('workspaceFolders authorization', () => {
         folders: [organization],
       });
       expect(transaction).not.toHaveBeenCalled();
-      expect(select).toHaveBeenCalledTimes(4);
+      expect(select).toHaveBeenCalledTimes(6);
       expect(statements).toHaveLength(4);
       expect(
         statements.filter(text => /\bfor\s+(?:key\s+)?(?:share|update)\b/i.test(text))
@@ -1190,6 +1190,42 @@ describe('workspaceFolders worktree membership', () => {
         .from(cloud_agent_worktrees)
         .where(eq(cloud_agent_worktrees.folder_id, folder.id))
     ).toEqual(stored);
+  });
+
+  it('lists each valid worktree once and excludes legacy-only root sessions', async () => {
+    const folder = await createFolder();
+    const emptyFolder = await createFolder(null, 'Empty');
+    const legacyOnly = newWorktreeId();
+    const mixed = newWorktreeId();
+    const validOnly = newWorktreeId();
+    await db.insert(cloud_agent_worktrees).values(
+      [legacyOnly, mixed, validOnly].map(worktreeId => ({
+        worktree_id: worktreeId,
+        kilo_user_id: USER_ID,
+        folder_id: folder.id,
+      }))
+    );
+    await insertSession({
+      cloud_agent_worktree_id: legacyOnly,
+      cloud_agent_session_id: 'agent_legacy_only',
+    });
+    await insertSession({
+      cloud_agent_worktree_id: mixed,
+      cloud_agent_session_id: 'agent_legacy_mixed',
+    });
+    await insertSession({
+      cloud_agent_worktree_id: mixed,
+      cloud_agent_session_id: newWorkspaceId(),
+    });
+    await insertSession({
+      cloud_agent_worktree_id: validOnly,
+      cloud_agent_session_id: newWorkspaceId(),
+    });
+    const { folders } = await callerFor().list({ organizationId: null });
+    expect(folders.map(item => ({ ...item, worktreeIds: [...item.worktreeIds].sort() }))).toEqual([
+      { ...folder, worktreeIds: [mixed, validOnly].sort() },
+      emptyFolder,
+    ]);
   });
 
   it.each([false, true])('rejects moves on deletion fences with completed=%p', async completed => {

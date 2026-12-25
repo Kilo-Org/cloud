@@ -15,7 +15,7 @@ import {
 } from '../workspace-folders';
 import { positionBetween } from '@/lib/todos/position';
 import { workspaceFoldersQueryKey } from './sidebar-queries';
-import { sidebarQueryInput } from './sidebar-query-scope';
+import { invalidateSidebarWorkspaceQueries } from './sidebar-query-scope';
 import type { useSidebarPreferences } from './useSidebarPreferences';
 
 type CollapsedFolders = Pick<
@@ -89,50 +89,24 @@ export function useWorkspaceFolders(
     setCollapsedFolderIds(ids => [...new Set([...ids, ...unseen.map(folder => folder.id)])]);
   }, [currentUserId, foldersQuery.data?.folders, organizationId, setCollapsedFolderIds]);
 
-  const matchesSidebarScope = useCallback(
-    (candidateKey: readonly unknown[]) => {
-      const input = sidebarQueryInput(candidateKey);
-      return (
-        !!input &&
-        input.organizationId === (organizationId ?? null) &&
-        input.userId === currentUserId
-      );
-    },
-    [currentUserId, organizationId]
-  );
-
   const invalidateFolderList = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey });
   }, [queryClient, queryKey]);
 
   const invalidateWorkspaceQueries = useCallback(
     async (includeSessionLists = false) => {
-      const invalidations = [
+      await Promise.all([
         queryClient.invalidateQueries({ queryKey }),
-        queryClient.invalidateQueries({
-          ...trpc.cliSessionsV2.listWorkspaces.pathFilter(),
-          predicate: query => matchesSidebarScope(query.queryKey),
+        invalidateSidebarWorkspaceQueries({
+          queryClient,
+          trpc: trpc.cliSessionsV2,
+          organizationId: organizationId ?? null,
+          userId: currentUserId,
+          includeSessionLists,
         }),
-        queryClient.invalidateQueries({
-          ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-          predicate: query => matchesSidebarScope(query.queryKey),
-        }),
-      ];
-      if (includeSessionLists) {
-        invalidations.push(
-          queryClient.invalidateQueries({
-            ...trpc.cliSessionsV2.list.pathFilter(),
-            predicate: query => matchesSidebarScope(query.queryKey),
-          }),
-          queryClient.invalidateQueries({
-            ...trpc.cliSessionsV2.search.pathFilter(),
-            predicate: query => matchesSidebarScope(query.queryKey),
-          })
-        );
-      }
-      await Promise.all(invalidations);
+      ]);
     },
-    [matchesSidebarScope, queryClient, queryKey, trpc]
+    [currentUserId, organizationId, queryClient, queryKey, trpc]
   );
 
   const refresh = useCallback(() => invalidateWorkspaceQueries(), [invalidateWorkspaceQueries]);
@@ -235,10 +209,9 @@ export function useWorkspaceFolders(
     (folderIds: string[]) =>
       run(
         () => reorder({ folderIds, organizationId: organizationId ?? null }),
-        'Folder order updated',
-        invalidateFolderList
+        'Folder order updated'
       ),
-    [invalidateFolderList, organizationId, reorder, run]
+    [organizationId, reorder, run]
   );
 
   const reorderSmartFolderWorktrees = useCallback(
@@ -256,11 +229,10 @@ export function useWorkspaceFolders(
             worktreeIds: worktreeIds.map(id => cloudAgentWorktreeIdSchema.parse(id)),
             organizationId: organizationId ?? null,
           }),
-        'Workspace order saved',
-        invalidateFolderList
+        'Workspace order saved'
       );
     },
-    [invalidateFolderList, organizationId, reorderWorktrees, run]
+    [organizationId, reorderWorktrees, run]
   );
 
   /**

@@ -17,6 +17,7 @@ import {
   buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
+  BitbucketWorkspaceSlugSchema,
   hasBitbucketAccessTokenFamilyPrefix,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
@@ -121,7 +122,7 @@ function normalizeOrganizationId(value: string): string | null {
 }
 
 function isCanonicalWorkspaceSlug(value: string): boolean {
-  return value.length <= 255 && /^[A-Za-z0-9_.-]+$/.test(value) && value !== '.' && value !== '..';
+  return BitbucketWorkspaceSlugSchema.safeParse(value).success;
 }
 
 function isValidTimestamp(value: string): boolean {

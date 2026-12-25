@@ -10,7 +10,7 @@ const useBlacksmithTestSelection =
 const config: Config = {
   testEnvironment: 'node',
   transform: {
-    '^.+\\.(t|j|mj)sx?$': [
+    '^.+\\.[cm]?[jt]sx?$': [
       '@swc/jest',
       {
         jsc: {
@@ -61,6 +61,7 @@ const config: Config = {
   testMatch: [
     '**/src/**/*.test.ts',
     '**/src/**/*.test.tsx',
+    '**/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
     '<rootDir>/../ai-gateway/**/*.test.mjs',
     // The workspace-tests job runs the other packages/db suites without a database.
     '!**/packages/db/src/**',
@@ -85,7 +86,7 @@ const config: Config = {
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
   transformIgnorePatterns: [
-    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
+    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@pierre\\+diffs|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
   ],
 
   // Parallel execution configuration

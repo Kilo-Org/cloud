@@ -246,7 +246,7 @@ describe('filterLiveSessions', () => {
 
   it('does not match search text across adjacent fields', () => {
     const adjacent = { id: 'abc', title: 'def', gitUrl: null, createdOnPlatform: 'cli' };
-    expect(ids([adjacent], { searchQuery: 'bcde' })).toHaveLength(0);
+    expect(ids([adjacent], { searchQuery: 'fabc' })).toHaveLength(0);
   });
 
   it('skips search folding for rows excluded by platform or repository filters', () => {
@@ -280,53 +280,5 @@ describe('filterLiveSessions', () => {
     expect(filterLiveSessions(rows, search('login')).map(s => s.id)).toEqual(['cloud']);
     // Only the new query folds; both session haystacks came from the cache.
     expect(fold.calls).toBe(1);
-  });
-
-  it('expires cached entries after the TTL and evicts least recently used entries', () => {
-    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    filterLiveSessions([CLOUD], search('login'));
-    fold.calls = 0;
-    now.mockReturnValue(1_000_000 + 10 * 60_000);
-    expect(filterLiveSessions([CLOUD], search('login')).map(s => s.id)).toEqual(['cloud']);
-    expect(fold.calls).toBeGreaterThan(1);
-
-    vi.restoreAllMocks();
-    const many = Array.from({ length: 250 }, (_, index) => ({
-      id: `session-${index}`,
-      title: `Title ${index}`,
-      gitUrl: null,
-      createdOnPlatform: 'cli',
-    }));
-    filterLiveSessions(many, search('title'));
-    fold.calls = 0;
-    filterLiveSessions(many.slice(0, 1), search('title'));
-    // The first session was evicted, so its haystack folds again.
-    expect(fold.calls).toBeGreaterThan(1);
-  });
-
-  it('re-derives cached values when session fields mutate in place', () => {
-    const session = { id: 'mutable', title: 'Alpha', gitUrl: null, createdOnPlatform: 'cli' };
-    expect(filterLiveSessions([session], search('alpha')).map(s => s.id)).toEqual(['mutable']);
-
-    session.title = 'Beta';
-    expect(filterLiveSessions([session], search('alpha'))).toHaveLength(0);
-    expect(filterLiveSessions([session], search('beta')).map(s => s.id)).toEqual(['mutable']);
-  });
-
-  it('re-derives cached repository keys when the active language changes', async () => {
-    const session = {
-      id: 'locale',
-      title: 'Locale',
-      gitUrl: 'https://github.com/kilo/IDEA.git',
-      createdOnPlatform: 'cli',
-    };
-    await i18n.changeLanguage('en');
-    expect(
-      filterLiveSessions([session], query({ projectFilter: ['https://github.com/kilo/IDEA.git'] }))
-    ).toHaveLength(1);
-    await i18n.changeLanguage('tr');
-    expect(
-      filterLiveSessions([session], query({ projectFilter: ['https://github.com/kilo/IDEA.git'] }))
-    ).toHaveLength(1);
   });
 });

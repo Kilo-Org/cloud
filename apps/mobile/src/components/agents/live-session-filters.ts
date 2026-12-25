@@ -82,8 +82,17 @@ export function buildLiveFilterOptions(sessions: readonly LiveFilterSession[]): 
   };
 }
 
-const LIVE_SESSION_FILTER_CACHE_MAX_SIZE = 200;
+// The live list can hold up to 500 cloud-agent candidates plus live CLI rows,
+// so the cap leaves room for that full set: a smaller cache thrashes, because
+// on a list longer than the cache each keystroke inserts row 0 and evicts row
+// 1, then inserts row 1 and evicts row 2, and so on, turning every lookup into
+// a miss and re-folding every haystack.
+const LIVE_SESSION_FILTER_CACHE_MAX_SIZE = 1000;
 const LIVE_SESSION_FILTER_CACHE_TTL_MS = 5 * 60_000;
+// Sweeping the whole cache is cheap at its bound, but there is no reason to do
+// it on every keystroke; the interval also bounds how long an expired entry
+// for a row that left the live list can occupy a slot.
+const LIVE_SESSION_FILTER_CACHE_SWEEP_INTERVAL_MS = 30_000;
 
 type LiveSessionFieldSnapshot = {
   id: string | undefined;
@@ -94,25 +103,33 @@ type LiveSessionFieldSnapshot = {
   prNumber: number | undefined;
 };
 
-type LiveSessionCacheEntry = {
-  snapshot: LiveSessionFieldSnapshot;
+type LiveSessionDerivedValues = {
   haystack?: string[];
   projectKey?: string;
   projectLanguage?: string;
+};
+
+type LiveSessionCacheEntry = LiveSessionDerivedValues & {
+  snapshot: LiveSessionFieldSnapshot;
   expiresAt: number;
 };
 
-type LiveSessionCacheKey = LiveFilterSession | string;
-
-const liveSessionFilterCache = new Map<LiveSessionCacheKey, LiveSessionCacheEntry>();
+const liveSessionFilterCache = new Map<string, LiveSessionCacheEntry>();
+let nextLiveSessionFilterCacheSweepAt = 0;
 
 /** Drop every cached session search haystack and repository key. */
 export function clearLiveSessionFilterCache(): void {
   liveSessionFilterCache.clear();
+  nextLiveSessionFilterCacheSweepAt = 0;
 }
 
-function cacheKeyFor(session: LiveFilterSession): LiveSessionCacheKey {
-  return session.id === undefined ? session : `id:${session.id}`;
+function sweepExpiredCacheEntries(now: number): void {
+  for (const [key, entry] of liveSessionFilterCache) {
+    if (entry.expiresAt <= now) {
+      liveSessionFilterCache.delete(key);
+    }
+  }
+  nextLiveSessionFilterCacheSweepAt = now + LIVE_SESSION_FILTER_CACHE_SWEEP_INTERVAL_MS;
 }
 
 function snapshotSessionFields(session: LiveFilterSession): LiveSessionFieldSnapshot {
@@ -137,8 +154,8 @@ function snapshotsMatch(a: LiveSessionFieldSnapshot, b: LiveSessionFieldSnapshot
   );
 }
 
-function cacheEntryFor(session: LiveFilterSession, now: number): LiveSessionCacheEntry {
-  const key = cacheKeyFor(session);
+function cacheEntryFor(session: LiveFilterSession, id: string, now: number): LiveSessionCacheEntry {
+  const key = `id:${id}`;
   const snapshot = snapshotSessionFields(session);
   const existing = liveSessionFilterCache.get(key);
   if (existing && existing.expiresAt > now && snapshotsMatch(existing.snapshot, snapshot)) {
@@ -176,7 +193,7 @@ function cacheEntryFor(session: LiveFilterSession, now: number): LiveSessionCach
  */
 function searchHaystackFor(
   session: LiveFilterSession,
-  entry: LiveSessionCacheEntry
+  entry: LiveSessionDerivedValues
 ): readonly string[] {
   // Every compared value folds case and diacritics, the same as the query, so
   // an unaccented query finds `Revisão do fluxo` and an accented query still
@@ -199,7 +216,7 @@ function searchHaystackFor(
 
 function projectKeyFor(
   session: LiveFilterSession,
-  entry: LiveSessionCacheEntry
+  entry: LiveSessionDerivedValues
 ): string | undefined {
   if (session.gitUrl == null) {
     return undefined;
@@ -223,6 +240,10 @@ export function filterLiveSessions<T extends LiveFilterSession>(
   query: LiveSessionQuery
 ): T[] {
   const { platformFilter, projectFilter } = query;
+  const now = Date.now();
+  if (now >= nextLiveSessionFilterCacheSweepAt) {
+    sweepExpiredCacheEntries(now);
+  }
   // Fold the query exactly as `matchesSearch` folds every compared value, so a
   // match the plain lowercase comparison found is never lost.
   const needle = foldForSearch(query.searchQuery.trim());
@@ -239,7 +260,9 @@ export function filterLiveSessions<T extends LiveFilterSession>(
   const projectKeys = new Set(projectFilter.map(gitUrl => projectOptionKey(gitUrl)));
   const needsProject = projectFilter.length > 0;
   const needsSearch = needle.length > 0;
-  const now = Date.now();
+  // A list that cannot fit the cache would rotate every entry out on each
+  // pass; derive haystacks for this pass only instead of churning the map.
+  const cacheable = sessions.length <= LIVE_SESSION_FILTER_CACHE_MAX_SIZE;
   return sessions.filter(session => {
     if (platformBuckets.size > 0) {
       const bucket = liveSessionPlatformBucket(session.createdOnPlatform);
@@ -253,7 +276,11 @@ export function filterLiveSessions<T extends LiveFilterSession>(
     if (needsProject && session.gitUrl == null) {
       return false;
     }
-    const entry = cacheEntryFor(session, now);
+    // Without an id there is no stable key, so never retain the session
+    // object itself; derive its values for this pass only.
+    const id = session.id;
+    const entry: LiveSessionDerivedValues =
+      cacheable && id !== undefined ? cacheEntryFor(session, id, now) : {};
     if (needsProject) {
       const key = projectKeyFor(session, entry);
       if (key === undefined || !projectKeys.has(key)) {

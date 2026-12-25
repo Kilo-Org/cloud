@@ -18,6 +18,45 @@ function summary(...lines) {
   return lines.join('\n');
 }
 
+test('outside the test mode, only the exact Slack webhook host is accepted', async () => {
+  // The preload replaces fetch, so no request leaves this process.
+  const preload = `data:text/javascript,${encodeURIComponent(
+    "globalThis.fetch = async url => { process.stdout.write('posted ' + url); return new Response('ok'); };"
+  )}`;
+  const send = url =>
+    run(
+      [
+        '--label',
+        'cloud',
+        '--roots',
+        'infra/gcp',
+        '--summary',
+        '',
+        '--result',
+        'failure',
+        '--webhook-env',
+        'HOOK',
+      ],
+      { DRIFT_NOTIFY_TEST: '', HOOK: url, NODE_OPTIONS: `--import=${preload}` }
+    );
+  for (const url of [
+    'https://evilhooks.slack.com/services/a',
+    'https://hooks.slack.com.example.com/services/a',
+    'http://hooks.slack.com/services/a',
+    'https://hooks.slack.com:8443/services/a',
+    'https://user@hooks.slack.com/services/a',
+    'https://hooks.slack.com/other/a',
+  ]) {
+    const refused = await send(url);
+    assert.equal(refused.status, 1, url);
+    assert.equal(refused.stdout, '', url);
+    assert.match(refused.stderr, /webhook_unprovisioned/u);
+  }
+  const accepted = await send('https://HOOKS.slack.com/services/a');
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stdout, 'posted https://hooks.slack.com/services/a');
+});
+
 async function withServer(handler, fn) {
   const requests = [];
   const server = createServer(async (req, res) => {

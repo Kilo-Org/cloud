@@ -65,10 +65,181 @@ test('import-only mode allows imports and rejects every resource change', () => 
   assert.equal(checkPlanNoDestroy(plan(), importOnly).ok, false);
 });
 
+const selfServe = (type, actions, extra = {}, name = 'a') => ({
+  address: `${type}.self_serve["${name}"]`,
+  type,
+  change: { actions, ...extra },
+});
+const createOnly = (...changes) =>
+  checkPlanNoDestroy({ format_version: '1.2', resource_changes: changes }, { createOnly: true });
+
+test('create-only mode allows creates of the four types, no-op and read', () => {
+  const result = createOnly(
+    selfServe('cloudflare_d1_database', ['create']),
+    selfServe('cloudflare_queue', ['create']),
+    selfServe('cloudflare_r2_bucket', ['create']),
+    selfServe('cloudflare_workers_kv_namespace', ['create']),
+    selfServe('cloudflare_queue', ['no-op']),
+    selfServe('cloudflare_queue', ['read'])
+  );
+  assert.equal(result.ok, true);
+});
+
+test('create-only mode refuses every other change next to an allowed create', () => {
+  const queue = 'cloudflare_queue';
+  for (const [change, actions] of [
+    ...[['delete'], ['delete', 'create'], ['create', 'delete'], ['update'], ['forget']].map(
+      list => [selfServe(queue, list), list]
+    ),
+    [selfServe(queue, ['no-op'], { importing: { id: 'x' } }), ['no-op', 'import']],
+    [selfServe(queue, ['create'], { importing: {} }), ['create', 'import']],
+    [{ ...selfServe(queue, ['no-op']), previous_address: 'cloudflare_queue.b' }, ['no-op', 'move']],
+    [selfServe('cloudflare_workers_script', ['create']), ['create']],
+    [selfServe('null_resource', ['create']), ['create']],
+    [{ ...selfServe(queue, ['create']), type: undefined }, ['create']],
+  ]) {
+    const result = createOnly(selfServe(queue, ['create']), change);
+    assert.equal(result.ok, false, actions.join());
+    assert.deepEqual(result.violations, [{ address: change.address, actions }]);
+  }
+  assert.equal(createOnly(selfServe(queue, ['conjure'])).ok, false);
+});
+
+test('CLI create-only mode prints the sorted creates with their request names', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-create-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  const run = (args, ...changes) => {
+    writeFileSync(
+      join(root, 'plan.json'),
+      JSON.stringify({ format_version: '1.2', resource_changes: changes })
+    );
+    return spawnSync(
+      process.execPath,
+      [script, join(root, 'plan.json'), '--root', root, '--create-only', ...args],
+      { encoding: 'utf8' }
+    );
+  };
+  try {
+    writeFileSync(join(root, 'resources.auto.tfvars.json'), '{"queues":{"b":{},"a":{}}}');
+    const queue = name => selfServe('cloudflare_queue', ['create'], {}, name);
+    assert.equal(
+      run([], queue('b'), selfServe('cloudflare_queue', ['no-op'], {}, 'c'), queue('a')).stdout,
+      'create cloudflare_queue.self_serve["a"]\ncreate cloudflare_queue.self_serve["b"]\n'
+    );
+    assert.equal(run([]).stdout, '');
+    const refused = run([], queue('b'), selfServe('cloudflare_queue', ['delete']));
+    assert.equal(refused.status, 1);
+    assert.equal(refused.stdout, '');
+    assert.match(
+      refused.stderr,
+      /other than creates: cloudflare_queue\.self_serve\["a"\] \(delete\)/
+    );
+    assert.equal(run(['--import-only'], queue('b')).status, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI create-only mode includes the validated request fields', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-create-fields-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    writeFileSync(
+      join(root, 'resources.auto.tfvars.json'),
+      JSON.stringify({
+        d1_databases: { db: { jurisdiction: 'eu', primary_location_hint: 'weur' } },
+        kv_namespaces: ['cache'],
+        queues: { jobs: { jurisdiction: 'us', message_retention_seconds: 345600 } },
+        r2_buckets: { bucket: { jurisdiction: null, location: 'weur' } },
+      })
+    );
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        format_version: '1.2',
+        resource_changes: [
+          selfServe('cloudflare_workers_kv_namespace', ['create'], {}, 'cache'),
+          selfServe('cloudflare_r2_bucket', ['create'], {}, 'bucket'),
+          selfServe('cloudflare_queue', ['create'], {}, 'jobs'),
+          selfServe('cloudflare_d1_database', ['create'], {}, 'db'),
+        ],
+      })
+    );
+    const result = spawnSync(
+      process.execPath,
+      [script, planPath, '--root', root, '--create-only'],
+      {
+        encoding: 'utf8',
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      result.stdout,
+      [
+        'create cloudflare_d1_database.self_serve["db"] jurisdiction="eu" primary_location_hint="weur"',
+        'create cloudflare_queue.self_serve["jobs"] jurisdiction="us" message_retention_seconds=345600',
+        'create cloudflare_r2_bucket.self_serve["bucket"] jurisdiction=null location="weur"',
+        'create cloudflare_workers_kv_namespace.self_serve["cache"]',
+        '',
+      ].join('\n')
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI create-only output excludes provider values', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-create-values-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    writeFileSync(join(root, 'resources.auto.tfvars.json'), '{"queues":{"my-queue":{}}}');
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        format_version: '1.2',
+        resource_changes: [
+          selfServe(
+            'cloudflare_queue',
+            ['create'],
+            {
+              after: {
+                id: 'provider-value-id',
+                queue_name: 'my-queue',
+                settings: { message_retention_period: 345600 },
+              },
+            },
+            'my-queue'
+          ),
+        ],
+      })
+    );
+    const result = spawnSync(
+      process.execPath,
+      [script, planPath, '--root', root, '--create-only'],
+      { encoding: 'utf8' }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'create cloudflare_queue.self_serve["my-queue"]\n');
+    for (const value of ['provider-value-id', '345600']) {
+      assert.ok(!(result.stdout + result.stderr).includes(value), `output holds ${value}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('fails closed on malformed plan objects', () => {
   assert.equal(checkPlanNoDestroy(null).ok, false);
   assert.equal(checkPlanNoDestroy([]).ok, false);
   assert.equal(checkPlanNoDestroy({ resource_changes: 'bad' }).ok, false);
+  assert.equal(checkPlanNoDestroy({ errored: true }).ok, false);
+  assert.equal(checkPlanNoDestroy({ resource_changes: [] }, { createOnly: true }).ok, false);
+  assert.equal(
+    checkPlanNoDestroy({ format_version: '1.2', errored: true }, { createOnly: true }).ok,
+    false
+  );
   assert.equal(checkPlanNoDestroy({ resource_changes: [{ address: 'x', change: {} }] }).ok, false);
 });
 

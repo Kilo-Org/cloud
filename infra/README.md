@@ -6,7 +6,7 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 
 1. **No production deletions:** Every stateful resource (`cloudflare_d1_database`, `cloudflare_r2_bucket`, `vercel_project`, etc.) must include `lifecycle { prevent_destroy = true }`.
 2. **CI no-destroy plan gate:** `infra/scripts/check-plan-no-destroy.mjs` inspects `tofu show -json tfplan` and fails closed on any `delete` action, including replacements (`["delete", "create"]` or `["create", "delete"]`).
-3. **CODEOWNERS + protected `main`:** `/infra/` is owned by `@Kilo-Org/cloud-codeowners`. `infra-apply.yml` runs only on `Kilo-Org/cloud` `refs/heads/main`.
+3. **CODEOWNERS + protected `main`:** `/infra/` is owned by `@Kilo-Org/cloud-codeowners`. `infra-apply.yml` and `infra-self-serve-apply.yml` run only on `Kilo-Org/cloud` `refs/heads/main`.
 4. **Remote state:** Private, versioned GCS bucket `gs://kilo-cloud-opentofu-state` (`US-CENTRAL1`, uniform bucket-level access, public access prevented), authenticated via keyless GCP Workload Identity Federation (`opentofu-cloud-iac@kilocode.iam.gserviceaccount.com`).
 5. **Masked plan/apply output:** `infra/scripts/plan-report.mjs` captures `tofu init`, `tofu plan`, `tofu show` and `tofu apply` output in private `$RUNNER_TEMP` files removed at the end; raw output and values never print.
    It prints `clean`, `drift` or `unchecked`, action counts, changed attribute names, and sanitized addresses; failures print only stage, strict-shape status/permission/address, `not_enabled` for a Vercel feature that the API does not show as enabled, and the real exit code. Any other error prints `title=<hash>`, the first 12 characters of the SHA-256 of its title; compare it with the hashes of the titles in the provider source.
@@ -66,26 +66,62 @@ Engineers request a new D1 database, R2 bucket, KV namespace or Queue by editing
 }
 ```
 
-**Creation on `main` is not switched on yet.** A merged entry creates nothing until the write path below is approved and deployed.
+**Creation is switched off.** A merged request creates nothing until the step in "Switch on" is done.
 
 Engineer steps:
 
 1. Open a PR that edits `infra/self-serve/resources.auto.tfvars.json` only. Additions only: CI rejects a removed or changed entry, an unknown top-level key, a duplicate JSON key, a wrong or missing field, a duplicate KV name, and a new entry whose name is already used by any existing resource in `infra/*.tf` (names must be unique across all resource types).
 2. The `infra-plan.yml` validate job runs on pull requests, including forks, with no secrets or OIDC. Its self-serve steps compare the base and head file, list additions, run `tofu test` against a mocked Cloudflare provider, and write both results to the job summary.
-3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval. Once creation is enabled, a second approval from the `infra-create` environment reviewers is required before creation.
-4. Once creation is switched on (it is not switched on yet), after merge the main run plans and pauses for the `infra-create` approval, then creates the resources and prints the new D1 database and KV namespace IDs. Do not merge a second PR that binds the resource before this step succeeds.
-5. Add the binding to the worker's `wrangler.jsonc`: D1 `d1_databases[].database_id` (from step 4), KV `kv_namespaces[].id` (from step 4), R2 `r2_buckets[].bucket_name`, or Queue `queues.producers[].queue` / `queues.consumers[].queue`. D1 and KV require explicit IDs.
+3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval.
+4. After the merge, start `infra-self-serve-apply.yml` on `main`. The `plan` job lists the type, name and requested settings (region and retention) of each resource that the run creates: every merged request that is not in the state. A reviewer of the `production-infra-apply` environment reads that list in the run summary and approves the `create` job.
+5. Add the binding to the worker's `wrangler.jsonc` in a second PR, only after step 4 succeeds: D1 `d1_databases[].database_id`, KV `kv_namespaces[].id`, R2 `r2_buckets[].bucket_name`, or Queue `queues.producers[].queue` / `queues.consumers[].queue`. Read the D1 and KV IDs locally with `wrangler d1 list` and `wrangler kv namespace list`. Never paste a provider ID, attribute or token into a public pull request or log.
 
-Write path still needed (awaits approval):
+What a run does, in this order:
 
-- Add a `push` event to the `ci-infra-cloud-apply` read policy alongside `workflow_dispatch`, so a `main` push can mint the read-only plan token.
-- Deploy STS policy `ci-infra-cloud-create`: identity `Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main`, environment `infra-create`, event `push`; account permissions D1 Write, Workers R2 Storage Write, Workers KV Storage Write and Queues Write; `ttlSeconds: 900`, `maxActive: 1`. The Workers KV Storage Write group ID must be copied from the live Cloudflare account list into `services/sts/src/constants.ts`, `DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING` must rise from 100 to 110, and `pnpm --filter cloudflare-sts compile:policies` must regenerate the compiled file.
-- Create the GitHub `infra-create` environment: required reviewers, deployment branch `main` only, no admin bypass.
-- Allow the `infra-create` environment for `Kilo-Org/cloud` in the live Google WIF provider condition (`opentofu-cloud-iac/github-actions`) and its private-root HCL.
-- Extend `infra-apply.yml`: a `push` trigger for `infra/self-serve/**` on `main` runs the read-only plan plus a create-only plan guard (landing with the write path); a `create` job in the `infra-create` environment mints the write token, plans again, stops unless the addresses equal the approved list, applies the saved plan, requires a clean follow-up plan, prints only new D1 and KV IDs, and revokes the token.
-- Remove the other creators before enabling: add `kilo-mcp`'s existing KV ID to `wrangler.jsonc` and pass `--experimental-provision=false` on production deploys, remove the create branch from `services/usage-ingest/scripts/provision-queues.mjs`, declare the E2E queue once through self-serve, replace the README and `wrangler.jsonc` create commands, and add `infra/scripts/check-worker-bindings.mjs` for D1/R2/queue declarations and explicit D1/KV IDs.
+1. `plan` compares the request file with the state (`cloud-self-serve/v1`), with a read-only Google account and no Cloudflare token.
+2. `check-plan-no-destroy.mjs --create-only` stops the run unless each change is `no-op`, `read`, or `create` of a D1 database, R2 bucket, KV namespace or Queue. It refuses delete, replace, update, forget, import, move and every other type. It then prints the list, and the job stores the digest of the list. An empty list ends the run without an approval request.
+3. After the approval, `create` plans and checks again, and stops if its list has another digest.
+4. It gets a 15-minute token from the STS policy `ci-cloud-self-serve-create`.
+5. It compares the SHA-256 of the saved plan with the digest of the checked plan, applies that saved plan, and revokes the token. OpenTofu also refuses the saved plan if the state changed after the plan.
 
-Cloudflare issues no create-only token: the write token can delete a resource if both the guard and review fail. The short lifetime, `main`-only workflow, environment approval and pinned provider reduce that risk but do not remove it.
+ The run does not read Cloudflare. To compare the state with Cloudflare, run `infra-apply.yml` with root `infra/self-serve` and mode `plan`. The job summary lists only resource type, name and the settings from the request file (region and retention); the workflow never prints provider values (IDs, attributes or tokens).
+
+### A resource exists but is not in the state
+
+This can happen when Cloudflare created the resource but its answer or the state write was lost. Each later run then fails on that request; the log names it. To repair it:
+
+1. Start `infra-self-serve-apply.yml` again, until only that request fails.
+2. Find the ID in Cloudflare and make sure that the resource is the requested one.
+3. Add an import block in a new file `infra/self-serve/imports.tf` in a reviewed PR. The ID is `<account_id>/<resource_id>`, and for R2 `<account_id>/<bucket_name>/<jurisdiction>`:
+
+   ```hcl
+   import {
+     to = cloudflare_queue.self_serve["my-jobs"]
+     id = "<account_id>/<queue_id>"
+   }
+   ```
+
+4. Run `infra-apply.yml` with root `infra/self-serve` and mode `plan`, then `apply`. It uses a read-only Cloudflare token and refuses every change except imports.
+5. Delete `imports.tf` in a PR.
+
+While `imports.tf` exists and the import is not applied, `infra-self-serve-apply.yml` fails, because an import must read Cloudflare. If another request merges in that time, the import is refused: delete the file, create that request, and start again.
+
+Cloudflare has no create-only permission, so this token can also delete. These controls prevent that: the token goes only to this workflow file on protected `main` in the approved environment, only the apply step receives it, that step applies only the checked plan with the approved list, and the token ends after the run. `prevent_destroy = true` on every resource also makes OpenTofu refuse to plan a deletion. No control at Cloudflare itself limits the token to creation.
+
+### Switch on
+
+Do these steps in order. The `github-actions` change in step 4 switches creation on.
+
+1. Deploy the STS policy `ci-cloud-self-serve-create`.
+2. Merge `infra-self-serve-apply.yml`. Creation stays off because neither Google sign-in provider accepts it yet.
+3. Create the GitHub environment `production-infra-apply` before the first run: required reviewers are the team `@Kilo-Org/cloud-codeowners`, self-review is off, administrator bypass is off, and the deployment branch policy allows only `main` (protected branches off, custom branch policies on, one `main` branch policy). GitHub creates a missing environment without protection when a workflow names it.
+4. Apply the sign-in changes in the `Kilo-Org/bouncer` root `infra/gcp-private/wif_providers.tf`, keeping the condition text identical:
+   - `github-actions-drift`: add this repository with workflow `infra-self-serve-apply.yml` on `refs/heads/main`, event `workflow_dispatch`, environment `production`. Existing scheduled runs of `infra-apply.yml` stay schedule-only. This lets the `plan` job list requests. The read-only account cannot write the first empty state, so run `infra-apply.yml` with root `infra/self-serve` and mode `plan` once first; that uses the existing writing account and creates the empty state.
+   - `github-actions`: add this repository with workflow `infra-self-serve-apply.yml` on `refs/heads/main`, event `workflow_dispatch`, environment `production-infra-apply`. Keep the `workflow_dispatch` requirement on every clause, so a scheduled run can never reach the writing account. Read the environment back after applying: it must still have the four settings of step 3.
+5. Test with one empty KV namespace (`infra/self-serve/resources.auto.tfvars.json`), approve the `production-infra-apply` run, and verify the namespace in Cloudflare. Then remove it by hand: delete the namespace in Cloudflare, run `tofu state rm` for its address, and merge a PR that removes the request entry. The additions-only check of that PR is red by design. It is not a required check, so the PR merges in the normal way after a code owner review. Do not print a provider value in a public log.
+
+To switch creation off, remove the `production-infra-apply` clause from the `github-actions` condition (step 4); keep the environment and existing resources.
+
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 
 Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONMENT.md`, and `services/*/wrangler.jsonc`:

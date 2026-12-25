@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { checkSelfServeDiff, collectDeclaredNames } from './check-self-serve-diff.mjs';
@@ -289,7 +289,7 @@ test('tofu test reads resources.auto.tfvars.json via -var-file', t => {
     const dest = join(root, 'self-serve');
     cpSync(fileURLToPath(new URL('../self-serve/', import.meta.url)), dest, {
       recursive: true,
-      filter: src => !src.split(sep).includes('.terraform'),
+      filter: src => !/[\\/](?:\.terraform|imports\.tf)$/.test(src),
     });
     writeFileSync(
       join(dest, 'resources.auto.tfvars.json'),

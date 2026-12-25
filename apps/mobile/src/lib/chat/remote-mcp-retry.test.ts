@@ -96,3 +96,52 @@ describe('admitting a Retry after it waited on a running pass', () => {
     expect(world.calls).toHaveLength(4);
   });
 });
+
+describe('a scoped server action', () => {
+  it('retries only the server it names', async () => {
+    world.servers = [server({ id: 'alpha' }), server({ id: 'beta' })];
+    discovery.answer = target =>
+      Effect.fail(new RemoteMcpError({ serverId: target.id, kind: 'unreachable', cause: 'gone' }));
+    await ensureRemoteMcp(place);
+    const before = world.calls.length;
+
+    discovery.answer = target => Effect.succeed([tool(`mcp_${target.id}_read`)]);
+    await ensureRemoteMcp(place, { retry: true, serverId: 'beta' });
+
+    expect(world.calls.slice(before).map(call => call.server.id)).toEqual(['beta']);
+  });
+
+  it('does not wait on an unrelated server still in flight', async () => {
+    world.servers = [server({ id: 'alpha' }), server({ id: 'beta' })];
+    const alphaGate = Promise.withResolvers<undefined>();
+    let alphaCalls = 0;
+    discovery.answer = target => {
+      if (target.id === 'alpha') {
+        alphaCalls += 1;
+        return alphaCalls === 1
+          ? whenReleased(alphaGate.promise, [tool('mcp_alpha_read')])
+          : Effect.succeed([tool('mcp_alpha_read')]);
+      }
+      return Effect.fail(
+        new RemoteMcpError({ serverId: 'beta', kind: 'unreachable', cause: 'gone' })
+      );
+    };
+
+    const automatic = ensureRemoteMcp(place);
+    await flush();
+    const before = world.calls.length;
+
+    discovery.answer = target => Effect.succeed([tool(`mcp_${target.id}_read`)]);
+    const retried = ensureRemoteMcp(place, { retry: true, serverId: 'beta' });
+    const outcome = await Promise.race([
+      retried.then(() => 'settled' as const),
+      flush().then(() => 'pending' as const),
+    ]);
+
+    expect(outcome).toBe('settled');
+    expect(world.calls.slice(before).map(call => call.server.id)).toEqual(['beta']);
+
+    alphaGate.resolve(undefined);
+    await automatic;
+  });
+});

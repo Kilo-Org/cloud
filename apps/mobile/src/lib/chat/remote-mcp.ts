@@ -80,6 +80,11 @@ import { type ChatPlace } from './scope';
  */
 export type RemoteMcpRequest = {
   readonly retry?: boolean;
+  /**
+   * The one server a person acted on. When set, only that enabled server is
+   * discovered or waited on; when omitted, every enabled server is.
+   */
+  readonly serverId?: string;
 };
 
 const AUTOMATIC_TIMEOUT_MS = 4000;
@@ -106,8 +111,14 @@ let discovered = new Map<string, RemoteMcpDiscovery>();
 /** The account and place the current `discovered` map and every recorded config belong to. */
 let scopeKey: string | undefined = undefined;
 
-/** The discovery already running for one key, so two callers do not both connect. */
-let inFlight: { readonly key: string; readonly promise: Promise<void> } | undefined = undefined;
+type InFlightDiscovery = {
+  readonly key: string;
+  readonly scoped: boolean;
+  readonly promise: Promise<void>;
+};
+
+/** The discovery already running for each server id, so two callers do not both connect. */
+const inFlight = new Map<string, InFlightDiscovery>();
 
 /** The open MCP App bridges, keyed by server id, so revocation can close them. */
 const openApps = new Map<string, Set<RemoteMcpApp>>();
@@ -268,6 +279,7 @@ function publish(): void {
 function dropStaleAnswers(): void {
   for (const id of reconcile(listRemoteMcpServers())) {
     discovered.delete(id);
+    inFlight.delete(id);
     closeAppsFor(id);
   }
 }
@@ -359,8 +371,18 @@ async function ensurePass(
   key: string,
   request: RemoteMcpRequest
 ): Promise<readonly RemoteMcpServerState[]> {
-  if (inFlight?.key === key) {
-    await inFlight.promise;
+  /* An automatic ask joins a whole pass, never a scoped discovery for one
+     server: the other servers still need their own attempt. A Retry waits
+     for every running discovery before it asks again. */
+  const candidates =
+    request.serverId === undefined
+      ? [...inFlight.values()].filter(
+          entry => entry.key === key && (request.retry === true || !entry.scoped)
+        )
+      : [inFlight.get(request.serverId)];
+  const waiting = candidates.filter((entry): entry is InFlightDiscovery => entry !== undefined);
+  if (waiting.length > 0) {
+    await Promise.all(waiting.map(entry => entry.promise));
     if (scope !== scopeKey) {
       return snapshot;
     }
@@ -368,6 +390,7 @@ async function ensurePass(
   }
   const missing = listRemoteMcpServers()
     .filter(server => server.enabled)
+    .filter(server => request.serverId === undefined || server.id === request.serverId)
     .filter(server => !reusable(discovered.get(server.id)))
     .filter(server => !attempts.has(server.id));
   if (missing.length === 0) {
@@ -383,22 +406,22 @@ async function ensurePass(
     attempts.set(server.id, attempt);
     return { server, attempt };
   });
+  const entries = planned.map(({ server, attempt }) => {
+    const promise = discover(server, deadlineFor(request), attempt);
+    const entry = { key, scoped: request.serverId !== undefined, promise };
+    inFlight.set(server.id, entry);
+    return { id: server.id, entry };
+  });
   publish();
-  const discoveries = planned.map(({ server, attempt }) =>
-    discover(server, deadlineFor(request), attempt)
+  await Promise.all(
+    entries.map(({ id, entry }) =>
+      entry.promise.finally(() => {
+        if (inFlight.get(id)?.promise === entry.promise) {
+          inFlight.delete(id);
+        }
+      })
+    )
   );
-  const promise = (async () => {
-    await Promise.all(discoveries);
-  })();
-  const entry = { key, promise };
-  inFlight = entry;
-  try {
-    await promise;
-  } finally {
-    if (inFlight === entry) {
-      inFlight = undefined;
-    }
-  }
   return snapshot;
 }
 
@@ -443,7 +466,7 @@ export async function ensureRemoteMcp(
     forgetCache();
     discovered = new Map();
     forgetCallResults();
-    inFlight = undefined;
+    inFlight.clear();
     closeAllApps();
     publish();
   }
@@ -550,7 +573,7 @@ export function forgetRemoteMcp(): void {
   forgetCache();
   discovered = new Map();
   forgetCallResults();
-  inFlight = undefined;
+  inFlight.clear();
   closeAllApps();
   publish();
 }

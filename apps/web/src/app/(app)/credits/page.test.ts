@@ -30,9 +30,10 @@ let queryResults: Record<string, QueryResult> = {};
 let mockUseRealQueries = false;
 let mockSearchParams = new URLSearchParams();
 let mockQueryOptions: { queryKey: readonly unknown[]; refetchInterval?: unknown }[] = [];
+let mockCreditDeductionPages: Record<string, unknown> = {};
 const mockRouterReplace = jest.fn();
 
-function mockQueryResponse(key: string): unknown {
+function mockQueryResponse(key: string, input?: unknown): unknown {
   switch (key) {
     case 'creditBlocks':
       return {
@@ -42,6 +43,16 @@ function mockQueryResponse(key: string): unknown {
         isFirstPurchase: false,
         autoTopUpEnabled: false,
       };
+    case 'creditDeductions': {
+      const cursor =
+        input && typeof input === 'object' && 'cursor' in input
+          ? (input as { cursor?: string }).cursor
+          : undefined;
+      if (cursor && mockCreditDeductionPages[cursor] !== undefined) {
+        return mockCreditDeductionPages[cursor];
+      }
+      return { deductions, nextCursor: null };
+    }
     case 'purchaseHistory':
       return { entries: [], previousCursor: null, nextCursor: null };
     case 'creditGrants':
@@ -53,7 +64,9 @@ function mockQueryResponse(key: string): unknown {
   }
 }
 
-const mockQueryFetch = jest.fn(async (key: string) => mockQueryResponse(key));
+const mockQueryFetch = jest.fn(async (key: string, input?: unknown) =>
+  mockQueryResponse(key, input)
+);
 
 jest.mock('@tanstack/react-query', () => {
   const actual = jest.requireActual('@tanstack/react-query') as typeof TanStackQuery;
@@ -83,11 +96,12 @@ jest.mock('@/lib/trpc/utils', () => ({
     const queryOptions = (key: string) => (input?: unknown, options?: Record<string, unknown>) => ({
       ...options,
       queryKey: [key, input],
-      queryFn: () => mockQueryFetch(key),
+      queryFn: () => mockQueryFetch(key, input),
     });
     return {
       user: {
         getCreditBlocks: { queryOptions: queryOptions('creditBlocks') },
+        getCreditDeductions: { queryOptions: queryOptions('creditDeductions') },
         getCreditPurchaseHistory: { queryOptions: queryOptions('purchaseHistory') },
         getCreditGrantHistory: { queryOptions: queryOptions('creditGrants') },
         getCreditPurchaseConfirmation: { queryOptions: queryOptions('confirmation') },
@@ -162,6 +176,7 @@ const deductions = [
 
 type PageOverrides = {
   creditBlocks?: Partial<QueryResult>;
+  creditDeductions?: Partial<QueryResult>;
   purchaseHistory?: Partial<QueryResult>;
   creditGrants?: Partial<QueryResult>;
   policy?: Partial<QueryResult>;
@@ -185,6 +200,14 @@ function renderPage(
       error: undefined,
       refetch: () => {},
       ...overrides.creditBlocks,
+    },
+    creditDeductions: {
+      data: { deductions, nextCursor: null },
+      isLoading: false,
+      isError: false,
+      error: undefined,
+      refetch: () => {},
+      ...overrides.creditDeductions,
     },
     purchaseHistory: {
       data: { entries: [], previousCursor: null, nextCursor: null },
@@ -319,6 +342,10 @@ async function flush() {
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
+    // React Query batches notifications with setTimeout(0), and React may
+    // schedule the resulting render on another timer tick.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
 }
 
@@ -328,6 +355,7 @@ function buildHydratedState(
 ): DehydratedState {
   const server = new QueryClient();
   server.setQueryData(['creditBlocks', {}], mockQueryResponse('creditBlocks'));
+  server.setQueryData(['creditDeductions', {}], mockQueryResponse('creditDeductions'));
   server.setQueryData(['purchaseHistory', { cursor: 0 }], mockQueryResponse('purchaseHistory'));
   server.setQueryData(['creditGrants', {}], mockQueryResponse('creditGrants'));
   server.setQueryData(['policy', undefined], mockQueryResponse('policy'));
@@ -362,6 +390,7 @@ afterEach(() => {
   mockSearchParams = new URLSearchParams();
   mockQueryFetch.mockClear();
   mockQueryOptions = [];
+  mockCreditDeductionPages = {};
   mockRouterReplace.mockClear();
 });
 
@@ -447,6 +476,64 @@ describe('CreditsPage top-up return', () => {
     expect(fetchedKeys()).toContain('creditBlocks');
     expect(fetchedKeys()).toContain('purchaseHistory');
   });
+
+  it('paginates deductions with keyset cursors without refetching the balance', async () => {
+    mockUseRealQueries = true;
+    const secondPage = {
+      deductions: [
+        {
+          id: 'usage-2',
+          date: '2026-08-01T00:00:00Z',
+          description: 'Older usage charge',
+          amount_mUsd: -2_000_000,
+          kind: 'deduction',
+          purchase: null,
+        },
+      ],
+      nextCursor: null,
+    };
+    mockCreditDeductionPages['cursor-1'] = secondPage;
+    const entry = mountCreditsPage(
+      '',
+      createQueryClient(),
+      buildHydratedState([
+        {
+          key: ['creditDeductions', {}],
+          data: { deductions, nextCursor: 'cursor-1' },
+        },
+      ])
+    );
+    await flush();
+
+    expect(entry.container.textContent).toContain('Expired: Promotional credits');
+    expect(fetchedKeys()).not.toContain('creditBlocks');
+
+    const nextButton = Array.from(entry.container.querySelectorAll('button')).find(
+      button => button.textContent === 'Next'
+    );
+    expect(nextButton).toBeDefined();
+    act(() => {
+      nextButton?.click();
+    });
+    await flush();
+
+    expect(mockQueryFetch).toHaveBeenCalledWith('creditDeductions', { cursor: 'cursor-1' });
+    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(entry.container.textContent).toContain('Older usage charge');
+    expect(entry.container.textContent).not.toContain('Expired: Promotional credits');
+
+    const previousButton = Array.from(entry.container.querySelectorAll('button')).find(
+      button => button.textContent === 'Previous'
+    );
+    expect(previousButton?.disabled).toBe(false);
+    act(() => {
+      previousButton?.click();
+    });
+    await flush();
+
+    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(entry.container.textContent).toContain('Expired: Promotional credits');
+  });
 });
 
 describe('CreditsPage', () => {
@@ -517,6 +604,7 @@ describe('CreditsPage', () => {
             autoTopUpEnabled: false,
           },
         },
+        creditDeductions: { data: { deductions: [], nextCursor: null } },
       }
     );
 
@@ -598,6 +686,7 @@ describe('CreditsPage', () => {
             autoTopUpEnabled: false,
           },
         },
+        creditDeductions: { data: { deductions: [], nextCursor: null } },
         purchaseHistory: {
           data: {
             entries: [
@@ -641,6 +730,7 @@ describe('CreditsPage', () => {
             autoTopUpEnabled: false,
           },
         },
+        creditDeductions: { data: { deductions: [], nextCursor: null } },
         purchaseHistory: {
           data: undefined,
           isError: true,

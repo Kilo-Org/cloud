@@ -31,6 +31,7 @@ export default async function CreditsPage() {
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.user.getCreditBlocks.queryOptions({})),
+        queryClient.query(trpc.user.getCreditDeductions.queryOptions({})),
         queryClient.query(trpc.user.getCreditPurchaseHistory.queryOptions({ cursor: 0 })),
         queryClient.query(trpc.user.getCreditGrantHistory.queryOptions({})),
         queryClient.query(trpc.user.getPaidCreditPolicy.queryOptions()),

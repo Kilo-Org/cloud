@@ -193,14 +193,22 @@ import {
   DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
-  getCreditBlocks,
+  buildCreditDeductions,
   computeExpiringCreditGroups,
   creditGrantReasonOf,
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
 import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
-import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
+import {
+  computeCreditBlocksFromOpenLots,
+  isPersonalFirstCreditPurchase,
+  loadOpenPositivePersonalCreditTransactions,
+  loadPersonalCreditDeductionsPage,
+  MAX_PERSONAL_CREDIT_BLOCK_DEDUCTIONS,
+  PERSONAL_CREDIT_DEDUCTIONS_DEFAULT_PAGE_SIZE,
+  PERSONAL_CREDIT_DEDUCTIONS_MAX_PAGE_SIZE,
+} from '@/lib/credits/personal-credit-queries';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
@@ -476,6 +484,21 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+});
+
+const GetCreditDeductionsInputSchema = z.object({
+  cursor: z.string().optional(),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(PERSONAL_CREDIT_DEDUCTIONS_MAX_PAGE_SIZE)
+    .default(PERSONAL_CREDIT_DEDUCTIONS_DEFAULT_PAGE_SIZE),
+});
+
+const GetCreditDeductionsOutputSchema = z.object({
+  deductions: z.array(CreditDeductionSchema),
+  nextCursor: z.string().nullable(),
 });
 
 const ExpiringCreditGroupSchema = z.object({
@@ -1841,52 +1864,62 @@ export const userRouter = createTRPCRouter({
     .query(async ({ ctx }) => {
       const now = new Date();
 
-      const transactions = await db.query.credit_transactions.findMany({
-        columns: {
-          id: true,
-          amount_microdollars: true,
-          expiration_baseline_microdollars_used: true,
-          consumed_microdollars: true,
-          retired_microdollars: true,
-          paid_credit_policy: true,
-          credit_source: true,
-          source_transaction_id: true,
-          expiry_date: true,
-          description: true,
-          is_free: true,
-          credit_category: true,
-          original_transaction_id: true,
-          created_at: true,
-        } satisfies Record<keyof CreditTransactionForBlocks, true>,
-        where: and(
-          eq(credit_transactions.kilo_user_id, ctx.user.id),
-          isNull(credit_transactions.organization_id)
-        ),
-      });
+      const [openLots, deductionPage] = await Promise.all([
+        loadOpenPositivePersonalCreditTransactions(ctx.user.id),
+        loadPersonalCreditDeductionsPage(ctx.user.id, {
+          limit: MAX_PERSONAL_CREDIT_BLOCK_DEDUCTIONS,
+        }),
+      ]);
 
-      const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
-        ctx.user.id,
-        transactions
-      );
-
-      const result = await getCreditBlocks(
-        transactions,
+      const { creditBlocks, totalBalance_mUsd } = computeCreditBlocksFromOpenLots(
+        openLots,
         now,
         ctx.user,
+        ctx.user.id
+      );
+      const isFirstPurchase = await isPersonalFirstCreditPurchase(openLots, ctx.user.id);
+      const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
         ctx.user.id,
+        deductionPage.rows
+      );
+      const deductions = await buildCreditDeductions(
+        [...deductionPage.rows, ...deductionPage.sourceTransactions],
         codingPlanNamesBySubscription
       );
 
       // Enrich KiloClaw deduction descriptions with instance names.
-      const enrichedDeductions = await enrichDeductionsWithInstanceNames(
-        ctx.user.id,
-        result.deductions
-      );
+      const enrichedDeductions = await enrichDeductionsWithInstanceNames(ctx.user.id, deductions);
 
       return {
-        ...result,
+        creditBlocks,
         deductions: enrichedDeductions,
+        totalBalance_mUsd,
+        isFirstPurchase,
         autoTopUpEnabled: ctx.user.auto_top_up_enabled,
+      };
+    }),
+
+  getCreditDeductions: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(GetCreditDeductionsInputSchema)
+    .output(GetCreditDeductionsOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const page = await loadPersonalCreditDeductionsPage(ctx.user.id, {
+        cursor: input.cursor,
+        limit: input.limit,
+      });
+      const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
+        ctx.user.id,
+        page.rows
+      );
+      const deductions = await buildCreditDeductions(
+        [...page.rows, ...page.sourceTransactions],
+        codingPlanNamesBySubscription
+      );
+      const enrichedDeductions = await enrichDeductionsWithInstanceNames(ctx.user.id, deductions);
+      return {
+        deductions: enrichedDeductions,
+        nextCursor: page.nextCursor,
       };
     }),
 

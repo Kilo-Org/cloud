@@ -206,7 +206,24 @@ export async function getCreditBlocks(
 
   const creditBlocks = [...expiredWithBalance, ...nonExpiring];
 
-  // Extract deduction transactions (negative amounts) for display.
+  return {
+    creditBlocks,
+    deductions: await buildCreditDeductions(transactions, codingPlanNamesBySubscription),
+    totalBalance_mUsd,
+    isFirstPurchase,
+  };
+}
+
+/**
+ * Builds the deduction rows a credit-block read shows from the negative rows
+ * and any referenced source grants. Callers paginating deductions pass only
+ * the page's negative rows and the source grants they reference; a full-history
+ * read passes every row. Sorting is newest-first, matching the ledger order.
+ */
+export async function buildCreditDeductions(
+  transactions: CreditTransactionForBlocks[],
+  codingPlanNamesBySubscription: ReadonlyMap<string, string> = new Map()
+) {
   // These include KiloClaw subscription charges and settlement deductions.
   // An expiry row points at the grant it closed through
   // `original_transaction_id`, so the row can show the purchase it ended.
@@ -261,12 +278,7 @@ export async function getCreditBlocks(
       };
     });
 
-  return {
-    creditBlocks,
-    deductions: await Promise.all(deductions),
-    totalBalance_mUsd,
-    isFirstPurchase,
-  };
+  return await Promise.all(deductions);
 }
 
 /**

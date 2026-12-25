@@ -173,7 +173,7 @@ export type CreditTransactionsPage = {
  * `created_at` is read in `mode: 'string'`, so the value keeps the full
  * Postgres microsecond precision a JS `Date` would round away.
  */
-function encodeLedgerCursor(row: { created_at: string; id: string }): string {
+export function encodeCreditTransactionsCursor(row: { created_at: string; id: string }): string {
   return `${row.created_at}|${row.id}`;
 }
 
@@ -218,7 +218,9 @@ function isLedgerTimestamp(value: string): boolean {
   );
 }
 
-function decodeLedgerCursor(cursor: string): { createdAt: string; id: string } | null {
+export function decodeCreditTransactionsCursor(
+  cursor: string
+): { createdAt: string; id: string } | null {
   const separator = cursor.indexOf('|');
   if (separator <= 0 || separator === cursor.length - 1) {
     return null;
@@ -232,7 +234,7 @@ function decodeLedgerCursor(cursor: string): { createdAt: string; id: string } |
 }
 
 export function isValidCreditTransactionsCursor(cursor: string): boolean {
-  return decodeLedgerCursor(cursor) !== null;
+  return decodeCreditTransactionsCursor(cursor) !== null;
 }
 
 export async function getCreditTransactionsForOrganizationPage(
@@ -241,7 +243,7 @@ export async function getCreditTransactionsForOrganizationPage(
 ): Promise<CreditTransactionsPage> {
   // A malformed cursor reads as "start from the top" rather than throwing: the
   // value is opaque to the client and a stale one must not break the screen.
-  const decoded = cursor ? decodeLedgerCursor(cursor) : null;
+  const decoded = cursor ? decodeCreditTransactionsCursor(cursor) : null;
   const [transactions, summary] = await Promise.all([
     db
       .select({
@@ -307,7 +309,7 @@ export async function getCreditTransactionsForOrganizationPage(
       created_at: new Date(entry.created_at).toISOString(),
       expiry_date: entry.expiry_date ? new Date(entry.expiry_date).toISOString() : null,
     })),
-    nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
+    nextCursor: hasMore && lastEntry ? encodeCreditTransactionsCursor(lastEntry) : null,
     hasMore,
     summary,
   };
@@ -350,7 +352,7 @@ export async function getAdminCreditTransactionsForUserPage(
   options: { cursor?: string | null; limit?: number } = {}
 ): Promise<AdminCreditTransactionsPage> {
   const pageSize = options.limit ?? ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE;
-  const decoded = options.cursor ? decodeLedgerCursor(options.cursor) : null;
+  const decoded = options.cursor ? decodeCreditTransactionsCursor(options.cursor) : null;
 
   // Bound the base table scan first, then join the creator only for the
   // selected page rows so join work stays O(page) instead of O(history).
@@ -430,7 +432,7 @@ export async function getAdminCreditTransactionsForUserPage(
       created_at: new Date(entry.created_at).toISOString(),
       expiry_date: entry.expiry_date ? new Date(entry.expiry_date).toISOString() : null,
     })),
-    nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
+    nextCursor: hasMore && lastEntry ? encodeCreditTransactionsCursor(lastEntry) : null,
     hasMore,
     summary: {
       total_count: Number(summaryRow?.total_count ?? 0),

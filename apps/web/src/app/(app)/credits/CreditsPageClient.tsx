@@ -107,6 +107,9 @@ function CreditsPageContent() {
   const trpc = useTRPC();
   const searchParams = useSearchParams();
   const [historyCursor, setHistoryCursor] = useState(0);
+  const [deductionCursors, setDeductionCursors] = useState<(string | null)[]>([null]);
+  const [deductionPageIndex, setDeductionPageIndex] = useState(0);
+  const deductionCursor = deductionCursors[deductionPageIndex] ?? null;
   const [paymentPendingDismissed, setPaymentPendingDismissed] = useState(false);
 
   const transactionIdParam = searchParams.get(TOPUP_TRANSACTION_QUERY_STRING_KEY);
@@ -127,6 +130,17 @@ function CreditsPageContent() {
         refetchOnMount: true,
       }
     )
+  );
+  const {
+    data: deductionData,
+    isLoading: isDeductionLoading,
+    isError: isDeductionError,
+    refetch: refetchDeductions,
+  } = useQuery(
+    trpc.user.getCreditDeductions.queryOptions(deductionCursor ? { cursor: deductionCursor } : {}, {
+      refetchInterval: shouldPollPendingPayment ? 5000 : false,
+      refetchOnMount: true,
+    })
   );
   const {
     data: purchaseHistoryData,
@@ -332,7 +346,9 @@ function CreditsPageContent() {
   // New paid credits follow the live policy; a claim shown before the policy
   // loads, or after it fails, would repeat the old non-expiration promise.
   const purchasedCreditTerms = purchasedCreditTermsText(paidCreditPolicy, isPaidCreditPolicyError);
-  const deductionGroups = buildDeductionGroups(creditData.deductions);
+  const deductionGroups = buildDeductionGroups(deductionData?.deductions ?? []);
+  const showDeductionsTable =
+    !isDeductionError && (isDeductionLoading || deductionGroups.length > 0);
   const showPurchaseHistoryTable =
     !isPurchaseHistoryError &&
     (isPurchaseHistoryLoading || (purchaseHistoryData?.entries.length ?? 0) > 0);
@@ -752,7 +768,7 @@ function CreditsPageContent() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            {deductionGroups.length > 0 ? (
+            {showDeductionsTable && (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[36rem]">
                   <thead>
@@ -763,12 +779,77 @@ function CreditsPageContent() {
                       <TableHeaderCell align="right">Amount</TableHeaderCell>
                     </tr>
                   </thead>
-                  <CreditsDeductionRows groups={deductionGroups} />
+                  {isDeductionLoading && deductionGroups.length === 0 && (
+                    <tbody>
+                      <tr>
+                        <TableCell>
+                          <Skeleton className="h-4 w-20" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-40" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-16" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-16" />
+                        </TableCell>
+                      </tr>
+                    </tbody>
+                  )}
+                  {deductionGroups.length > 0 && <CreditsDeductionRows groups={deductionGroups} />}
                 </table>
               </div>
-            ) : (
+            )}
+            {isDeductionError && (
+              <div className="flex flex-col items-center gap-3 px-6 py-8 text-center" role="alert">
+                <p className="type-body text-destructive">
+                  Could not load credit deductions and adjustments.
+                </p>
+                <Button
+                  variant="outline"
+                  className="min-h-control-touch"
+                  onClick={() => refetchDeductions()}
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
+            {!isDeductionError && !isDeductionLoading && deductionGroups.length === 0 && (
               <div className="type-body text-muted-foreground px-6 py-12 text-center">
                 No credit deductions or adjustments yet.
+              </div>
+            )}
+            {!isDeductionError && (deductionPageIndex > 0 || deductionData?.nextCursor) && (
+              <div className="border-border flex items-center justify-end gap-2 border-t px-6 py-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-control-touch sm:min-h-0"
+                  disabled={deductionPageIndex === 0}
+                  onClick={() => setDeductionPageIndex(index => Math.max(0, index - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-control-touch sm:min-h-0"
+                  disabled={!deductionData?.nextCursor}
+                  onClick={() => {
+                    const nextCursor = deductionData?.nextCursor;
+                    if (!nextCursor) return;
+                    setDeductionCursors(cursors => {
+                      if (cursors[deductionPageIndex + 1] === nextCursor) return cursors;
+                      const next = cursors.slice(0, deductionPageIndex + 1);
+                      next.push(nextCursor);
+                      return next;
+                    });
+                    setDeductionPageIndex(index => index + 1);
+                  }}
+                >
+                  Next
+                </Button>
               </div>
             )}
           </CardContent>

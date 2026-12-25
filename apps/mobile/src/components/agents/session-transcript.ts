@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Condensing, cache boundaries, and carried-key identity share one transcript builder. */
 import { isNoOpCompletedPreparationAttempt } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import {
   type MessageDeliveryState,
@@ -9,7 +10,14 @@ import {
 
 import { isSameLocalDay, isValidTranscriptTime } from './message-time-label';
 import { messageRendersContent, partRendersContent } from './message-visibility';
-import { memoizedMessageItem, memoizedPreparationItem } from './session-transcript-memo';
+import {
+  memoizedMessageFragment,
+  memoizedMessageItem,
+  memoizedPreparationItem,
+  memoizedToolRunItem,
+  memoizedToolRunItemWithId,
+  memoizedVisibleParts,
+} from './session-transcript-memo';
 import {
   type SessionTranscriptItem,
   type SessionTranscriptTimeMarker,
@@ -73,12 +81,13 @@ export function collectTranscriptItemKeysByPart(
       const parts =
         item.type === 'tool-run'
           ? item.parts
-          : (item.parts ?? item.message.parts).filter(part => partRendersContent(part));
+          : memoizedVisibleParts(item.parts ?? item.message.parts);
       for (const part of parts) {
         keysByPart.set(part.id, key);
       }
     }
   }
+  transcriptKeysMapSource.set(keysByPart, items);
   return keysByPart;
 }
 
@@ -238,6 +247,191 @@ export function mergeSessionTranscript(
   return items;
 }
 
+type CondenseCheckpoint = {
+  /** Number of input items consumed at a state boundary independent of the suffix. */
+  inputCount: number;
+  /** Number of condensed output items emitted by those input items. */
+  outputCount: number;
+};
+
+type CondenseCacheEntry = {
+  inputItems: readonly SessionTranscriptItem[];
+  baseOutput: readonly SessionTranscriptItem[];
+  checkpoints: readonly CondenseCheckpoint[];
+  /** The array returned to the caller last time, for carried-map provenance. */
+  lastOutput: SessionTranscriptItem[] | undefined;
+  expiresAt: number;
+};
+
+const CONDENSE_CACHE_MAX_ENTRIES = 8;
+/** TTL for a cached prefix; streaming deltas arrive well inside this window. */
+export const CONDENSE_TRANSCRIPT_CACHE_TTL_MS = 30_000;
+
+const condenseCache = new Map<number, CondenseCacheEntry>();
+let nextCondenseCacheId = 1;
+const transcriptKeysMapSource = new WeakMap<
+  TranscriptItemKeysByPart,
+  readonly SessionTranscriptItem[]
+>();
+
+/** Drop every cached transcript prefix. */
+export function clearCondenseTranscriptCache(): void {
+  condenseCache.clear();
+}
+
+function applyCarriedRunIds({
+  baseCondensed,
+  carriedKeysByPart,
+  prefixOutput,
+  prefixCount,
+}: {
+  baseCondensed: readonly SessionTranscriptItem[];
+  carriedKeysByPart: TranscriptItemKeysByPart;
+  prefixOutput: readonly SessionTranscriptItem[] | undefined;
+  prefixCount: number;
+}): SessionTranscriptItem[] {
+  const result = [...baseCondensed];
+  if (prefixOutput !== undefined) {
+    for (let index = 0; index < prefixCount; index += 1) {
+      const adopted = prefixOutput[index];
+      if (adopted !== undefined) {
+        result[index] = adopted;
+      }
+    }
+  }
+  // Reserve every current row's key before reusing old ones. A run can carry a
+  // later message's id (or another run's fallback key) after a prepend, then
+  // split away from that row on the next build.
+  const reservedKeys = new Set(baseCondensed.map(item => getSessionTranscriptItemKey(item)));
+  const emittedKeys = new Set<string>();
+  if (prefixOutput !== undefined) {
+    for (let index = 0; index < prefixCount; index += 1) {
+      const item = prefixOutput[index];
+      if (item?.type === 'tool-run') {
+        emittedKeys.add(item.id);
+      }
+    }
+  }
+  for (let index = prefixCount; index < result.length; index += 1) {
+    const item = result[index];
+    if (item?.type === 'tool-run') {
+      const carriedKey = item.parts
+        .map(part => carriedKeysByPart.get(part.id))
+        .find(
+          key =>
+            key !== undefined &&
+            !emittedKeys.has(key) &&
+            (!reservedKeys.has(key) || key === item.id)
+        );
+      const id = carriedKey ?? item.id;
+      emittedKeys.add(id);
+      if (id !== item.id) {
+        result[index] = memoizedToolRunItemWithId(item, id);
+      }
+    }
+  }
+  return result;
+}
+
+function commonPrefixLength(
+  left: readonly SessionTranscriptItem[],
+  right: readonly SessionTranscriptItem[],
+  limit: number
+): number {
+  let common = 0;
+  while (common < limit && left[common] === right[common]) {
+    common += 1;
+  }
+  return common;
+}
+
+function findReusableCheckpoint(
+  checkpoints: readonly CondenseCheckpoint[],
+  common: number
+): CondenseCheckpoint | undefined {
+  for (let index = checkpoints.length - 1; index >= 0; index -= 1) {
+    const checkpoint = checkpoints[index];
+    if (checkpoint !== undefined && checkpoint.inputCount <= common) {
+      return checkpoint;
+    }
+  }
+  return undefined;
+}
+
+type CondenseCacheMatch = {
+  matchedId: number | undefined;
+  matched: CondenseCacheEntry | undefined;
+  reuseInputCount: number;
+  reuseOutputCount: number;
+};
+
+function findCondenseCacheMatch(items: readonly SessionTranscriptItem[]): CondenseCacheMatch {
+  let matchedId: number | undefined = undefined;
+  let matched: CondenseCacheEntry | undefined = undefined;
+  let reuseInputCount = 0;
+  let reuseOutputCount = 0;
+  for (const [id, entry] of condenseCache) {
+    const maxInput = entry.checkpoints.at(-1)?.inputCount ?? 0;
+    if (maxInput > 0) {
+      const limit = Math.min(items.length, maxInput);
+      const common = commonPrefixLength(items, entry.inputItems, limit);
+      const checkpoint = findReusableCheckpoint(entry.checkpoints, common);
+      if (checkpoint !== undefined && checkpoint.inputCount > reuseInputCount) {
+        matchedId = id;
+        matched = entry;
+        reuseInputCount = checkpoint.inputCount;
+        reuseOutputCount = checkpoint.outputCount;
+      }
+    }
+  }
+  return { matchedId, matched, reuseInputCount, reuseOutputCount };
+}
+
+function prefixOutputForCarriedKeys({
+  baseCondensed,
+  carriedKeysByPart,
+  matched,
+  reuseOutputCount,
+}: {
+  baseCondensed: readonly SessionTranscriptItem[];
+  carriedKeysByPart: TranscriptItemKeysByPart;
+  matched: CondenseCacheEntry | undefined;
+  reuseOutputCount: number;
+}): readonly SessionTranscriptItem[] | undefined {
+  const priorOutput = matched?.lastOutput;
+  if (
+    matched === undefined ||
+    reuseOutputCount === 0 ||
+    priorOutput === undefined ||
+    transcriptKeysMapSource.get(carriedKeysByPart) !== priorOutput
+  ) {
+    return undefined;
+  }
+  const suffixKeys = new Set<string>();
+  for (let index = reuseOutputCount; index < baseCondensed.length; index += 1) {
+    const suffixItem = baseCondensed[index];
+    if (suffixItem !== undefined) {
+      suffixKeys.add(getSessionTranscriptItemKey(suffixItem));
+    }
+  }
+  for (let index = 0; index < reuseOutputCount; index += 1) {
+    const baseItem = baseCondensed[index];
+    const priorItem = priorOutput[index];
+    if (baseItem === undefined || priorItem === undefined || baseItem.type !== priorItem.type) {
+      return undefined;
+    }
+    if (
+      baseItem.type === 'tool-run' &&
+      priorItem.type === 'tool-run' &&
+      priorItem.id !== baseItem.id &&
+      suffixKeys.has(priorItem.id)
+    ) {
+      return undefined;
+    }
+  }
+  return priorOutput;
+}
+
 /**
  * Merges consecutive condensable tool parts across the ordered visible part
  * stream into one `tool-run` item. Walking parts rather than whole messages means
@@ -271,7 +465,32 @@ export function condenseTranscriptToolRuns(
   items: readonly SessionTranscriptItem[],
   carriedKeysByPart?: TranscriptItemKeysByPart
 ): SessionTranscriptItem[] {
-  const condensed: SessionTranscriptItem[] = [];
+  const now = Date.now();
+  for (const [id, entry] of condenseCache) {
+    if (now >= entry.expiresAt) {
+      condenseCache.delete(id);
+    }
+  }
+
+  // Find the longest cached prefix matching this input by item identity. Cached
+  // entries are keyed by a state boundary where no run or fragment is open, so
+  // the suffix can be condensed independently and concatenated.
+  const { matchedId, matched, reuseInputCount, reuseOutputCount } = findCondenseCacheMatch(items);
+  if (matchedId !== undefined) {
+    condenseCache.delete(matchedId);
+  }
+
+  const condensed: SessionTranscriptItem[] =
+    matched === undefined ? [] : matched.baseOutput.slice(0, reuseOutputCount);
+  const checkpoints: CondenseCheckpoint[] =
+    matched === undefined
+      ? []
+      : matched.checkpoints.filter(checkpoint => checkpoint.inputCount <= reuseInputCount);
+
+  const sourceItemsByMessage = new WeakMap<
+    StoredMessage,
+    Extract<SessionTranscriptItem, { type: 'message' }>
+  >();
 
   const emit = (item: SessionTranscriptItem) => {
     condensed.push(item);
@@ -311,18 +530,15 @@ export function condenseTranscriptToolRuns(
     if (parts.length === 0) {
       return;
     }
-    // A fragment holding every visible part is the unchanged message: emit it
-    // without `parts` so its item key and render path stay identical.
-    if (parts.length === visibleCount) {
-      emit({ type: 'message', message, ...(marker ? { timeMarker: marker } : {}) });
-    } else {
-      emit({
-        type: 'message',
+    emit(
+      memoizedMessageFragment({
         message,
         parts,
-        ...(marker ? { timeMarker: marker } : {}),
-      });
-    }
+        visibleCount,
+        marker,
+        sourceItem: sourceItemsByMessage.get(message),
+      })
+    );
   };
 
   const appendPlain = (message: StoredMessage, part: Part, visibleCount: number) => {
@@ -349,13 +565,13 @@ export function condenseTranscriptToolRuns(
     if (run.length >= 2) {
       flushFragment();
       const first = run[0];
-      emit({
-        type: 'tool-run',
-        id: `tool-run:${first?.part.id ?? ''}`,
-        messageId: first?.message.info.id ?? '',
-        parts: run.map(entry => entry.part),
-        ...(runMarker ? { timeMarker: runMarker } : {}),
-      });
+      emit(
+        memoizedToolRunItem(
+          first?.message.info.id ?? '',
+          run.map(entry => entry.part),
+          runMarker
+        )
+      );
     } else {
       const only = run[0];
       if (only) {
@@ -376,8 +592,9 @@ export function condenseTranscriptToolRuns(
 
   const appendVisibleParts = (item: Extract<SessionTranscriptItem, { type: 'message' }>) => {
     const { message } = item;
+    sourceItemsByMessage.set(message, item);
     pendingMarker = item.timeMarker;
-    const visible = message.parts.filter(part => partRendersContent(part));
+    const visible = memoizedVisibleParts(message.parts);
     if (visible.length === 0) {
       const marker = pendingMarker;
       pendingMarker = undefined;
@@ -402,52 +619,78 @@ export function condenseTranscriptToolRuns(
     }
   };
 
-  for (const item of items) {
-    if (
-      item.type === 'message' &&
-      item.message.info.role === 'assistant' &&
-      !item.message.info.error
-    ) {
-      // A marker opens a burst, so it ends the previous run before its own
-      // message can join one — the split the standalone marker item forced.
-      if (item.timeMarker) {
+  const isAtBoundary = () => run.length === 0 && fragment === null;
+
+  for (let index = reuseInputCount; index < items.length; index += 1) {
+    const item = items[index];
+    if (item !== undefined) {
+      if (
+        item.type === 'message' &&
+        item.message.info.role === 'assistant' &&
+        !item.message.info.error
+      ) {
+        // A marker opens a burst, so it ends the previous run before its own
+        // message can join one — the split the standalone marker item forced.
+        if (item.timeMarker) {
+          flushRun();
+          flushFragment();
+        }
+        appendVisibleParts(item);
+        // With no open run a plain stretch belongs only to its own message, so
+        // flushing it now yields the same output and makes this a safe boundary
+        // the next streaming delta can reuse.
+        if (run.length === 0 && !isAtBoundary()) {
+          flushFragment();
+        }
+      } else {
         flushRun();
         flushFragment();
+        emit(item);
       }
-      appendVisibleParts(item);
-    } else {
-      flushRun();
-      flushFragment();
-      emit(item);
+      if (isAtBoundary()) {
+        checkpoints.push({ inputCount: index + 1, outputCount: condensed.length });
+      }
     }
   }
   flushRun();
   flushFragment();
-  if (!carriedKeysByPart) {
-    return condensed;
+  const baseCondensed = condensed;
+  let result = baseCondensed;
+
+  if (carriedKeysByPart) {
+    const prefixOutput = prefixOutputForCarriedKeys({
+      baseCondensed,
+      carriedKeysByPart,
+      matched,
+      reuseOutputCount,
+    });
+    result = applyCarriedRunIds({
+      baseCondensed,
+      carriedKeysByPart,
+      prefixOutput,
+      prefixCount: prefixOutput === undefined ? 0 : reuseOutputCount,
+    });
   }
 
-  // Reserve every current row's key before reusing old ones. A run can carry a
-  // later message's id (or another run's fallback key) after a prepend, then
-  // split away from that row on the next build.
-  const reservedKeys = new Set(condensed.map(item => getSessionTranscriptItemKey(item)));
-  const emittedKeys = new Set<string>();
-  for (const [index, item] of condensed.entries()) {
-    if (item.type === 'tool-run') {
-      const carriedKey = item.parts
-        .map(part => carriedKeysByPart.get(part.id))
-        .find(
-          key =>
-            key !== undefined &&
-            !emittedKeys.has(key) &&
-            (!reservedKeys.has(key) || key === item.id)
-        );
-      const id = carriedKey ?? item.id;
-      emittedKeys.add(id);
-      if (id !== item.id) {
-        condensed[index] = { ...item, id };
+  const lastCheckpoint = checkpoints.at(-1);
+  if (lastCheckpoint !== undefined && lastCheckpoint.inputCount > 0) {
+    const entry: CondenseCacheEntry = {
+      inputItems: items.slice(0, lastCheckpoint.inputCount),
+      baseOutput: baseCondensed.slice(0, lastCheckpoint.outputCount),
+      checkpoints,
+      lastOutput: result,
+      expiresAt: now + CONDENSE_TRANSCRIPT_CACHE_TTL_MS,
+    };
+    const id = nextCondenseCacheId;
+    nextCondenseCacheId += 1;
+    condenseCache.set(id, entry);
+    while (condenseCache.size > CONDENSE_CACHE_MAX_ENTRIES) {
+      const oldest = condenseCache.keys().next().value;
+      if (oldest === undefined) {
+        break;
       }
+      condenseCache.delete(oldest);
     }
   }
-  return condensed;
+  return result;
 }

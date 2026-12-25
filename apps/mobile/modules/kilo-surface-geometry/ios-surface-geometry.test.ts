@@ -97,3 +97,36 @@ describe('the iOS presented-surface origin read', () => {
     expect(READ).toContain('observeSurface');
   });
 });
+
+const MEASURE = functionBody(SOURCE, 'measure');
+
+describe('the iOS surface-geometry snapshot clip walk', () => {
+  it('maps each clipping ancestor through the composed transform, not a fresh chain walk', () => {
+    expect(MEASURE, 'the measure walk was found in the Swift source').not.toBe('');
+    // Applying the composed root transform to the original ancestor bounds
+    // keeps the bounding box that UIKit's own conversion returns, while each
+    // clipping ancestor costs one matrix multiply instead of a chain walk.
+    expect(MEASURE, 'clip bounds use the composed transform').toContain(
+      'view.bounds.applying(toRoot)'
+    );
+    // Direct conversion is the fallback for non-affine or singular chains only.
+    expect(MEASURE.match(/root\.convert\(view\.bounds, from: view\)/g)).toHaveLength(1);
+    expect(MEASURE).toMatch(
+      /if let toRoot \{\s*visible = visible\.intersection\(view\.bounds\.applying\(toRoot\)\)\s*\} else \{\s*visible = visible\.intersection\(root\.convert\(view\.bounds, from: view\)\)\s*\}/
+    );
+  });
+
+  it('composes one child-to-parent step per level without inverting a singular step', () => {
+    // The per-level affine step comes from UIKit's own conversion of three
+    // points, which carries position, anchorPoint, scroll offset and the
+    // parent's sublayerTransform.
+    expect(MEASURE).toContain('view.convert(CGPoint.zero, to: parent)');
+    expect(MEASURE).toContain('view.convert(CGPoint(x: 1, y: 0), to: parent)');
+    expect(MEASURE).toContain('view.convert(CGPoint(x: 0, y: 1), to: parent)');
+    expect(MEASURE).toContain('CATransform3DIsAffine(view.layer.transform)');
+    expect(MEASURE).toContain('CATransform3DIsAffine(parent.layer.sublayerTransform)');
+    expect(MEASURE).toContain('toRoot = step.inverted().concatenating(current)');
+    // A zero determinant disables the composed path before inversion.
+    expect(MEASURE).toMatch(/guard a \* d - b \* c != 0 else \{[\s\S]*?toRoot = nil/);
+  });
+});

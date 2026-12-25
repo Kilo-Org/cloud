@@ -734,6 +734,33 @@ describe('handleLatencyIngest bearer admission', () => {
 
     expect(response.status).toBe(503);
   });
+
+  it('attributes a thrown signing-secret read error without logging the raw message', async () => {
+    const { deps, lines } = makeDeps({
+      readNextAuthSecret: async () => {
+        throw new TypeError(`read failed for ${NEXTAUTH_SECRET}`);
+      },
+    });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+    expect(lines).toContainEqual({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'TypeError',
+    });
+    expect(durationLines(lines)).toEqual([
+      expect.objectContaining({
+        route: '/v1/latency',
+        status: 503,
+        outcome: 'auth_unavailable',
+      }),
+    ]);
+    const serialized = JSON.stringify(lines);
+    expect(serialized).not.toContain(NEXTAUTH_SECRET);
+    expect(serialized).not.toContain('read failed');
+  });
 });
 
 const TEST_CTX = {
@@ -868,6 +895,37 @@ describe('worker entrypoint', () => {
     );
 
     expect(response.status).toBe(503);
+  });
+
+  it('attributes an STS denial and keeps the auth_unavailable duration line', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const sts = stsBinding(async () => ({ status: 'denied', reason: 'unknown_workload' }));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+    const lines = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(lines).toContainEqual({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'SecretUnavailableError',
+      secretReason: 'denied',
+      retryable: false,
+      errorCode: 'denied',
+    });
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        route: '/v1/latency',
+        method: 'POST',
+        status: 503,
+        outcome: 'auth_unavailable',
+      })
+    );
+    expect(JSON.stringify(lines)).not.toContain(NEXTAUTH_SECRET);
   });
 
   it('reads the plain development secret without consulting STS', async () => {

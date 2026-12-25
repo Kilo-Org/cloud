@@ -25,9 +25,9 @@ the recorded exclusions.
   one of `surface` or `mode`, so it rejects an empty payload;
   `conversation_created` accepts `{}` on its extension arm because `mode` is
   optional.
-- New event names are snake_case. Existing names are grandfathered verbatim in
-  `LEGACY_EVENT_NAMES` (frozen, no additions) — the kebab-case KiloClaw
-  onboarding names are locked to AppsFlyer dashboards.
+- New event names are snake_case. `LEGACY_EVENT_NAMES` is frozen with exactly
+  two members: `claw_weather_location_selected` and
+  `claw_weather_location_skipped`.
 
 ## Identity
 
@@ -112,7 +112,6 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | `permission_responded` | Mobile app | How do users answer permission requests? | Client: response submitted | Enums only (`surface`, `response`) | Best-effort (SDK) |
 | `question_answered` | Mobile app | How often do users answer vs skip questions? | Client: answer/reject submitted | Enum + boolean (`surface`, `skipped`) | Best-effort (SDK) |
 | `conversation_created` | Mobile app + browser extension | How often are KiloClaw and extension conversations started? | Client: conversation created (mobile); extension conversation or agent session created (extension) | One-of: mobile literal enum (`surface`); extension optional enum (`mode`) | Best-effort (SDK) |
-| `instance_action` | Mobile app | Which instance lifecycle actions do users take? | Client: action issued | Enums only (`surface`, `action`) | Best-effort (SDK) |
 | `feedback_submitted` | Mobile app | What is the feedback sentiment mix? | Client: feedback submitted | Enum only (`sentiment`) | Best-effort (SDK) |
 | `organization_member_invited` | Mobile app | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK) |
 | `kilo_pass_purchase_started` | Mobile app | How often do purchase flows start? | Client: purchase request issued | None (`{}`) | Best-effort (SDK) |
@@ -125,6 +124,8 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | Event | Owner | Business question | Source boundary | Privacy class | Delivery |
 |---|---|---|---|---|---|
 | `ux_failure` | Web app | Which user-facing error toasts/dead ends occur, by bounded code? | Client: `showErrorToast` shown (`apps/web/src/lib/observability/error-toast.ts`) | Enums only (`surface`, `code`, optional `flow`/`step` enums) — no message text or PII | Best-effort (`posthog-js` via `showErrorToast`) |
+| `claw_weather_location_selected` | KiloClaw onboarding (web) | Which weather location source is chosen in onboarding? | Client: identity step continued with a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | Catalog schema is `{}`; the producer also sends `source` (`browser`, `text`), which is not validated against the schema; the location itself is not sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
+| `claw_weather_location_skipped` | KiloClaw onboarding (web) | How often do users continue onboarding without a weather location? | Client: identity step continued without a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | None (`{}`) — no properties sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
 
 ### Browser extension events
 
@@ -136,23 +137,6 @@ shared typed `captureEvent` helper. All are best-effort client SDK captures.
 | `extension_signed_in` | Browser extension | Which sign-in paths activate an analytics session? | Client: signed-in transition with an email after analytics init | Enum only (`source`) | Best-effort (SDK) |
 | `extension_signed_out` | Browser extension | Why do extension analytics sessions end? | Client: explicit sign-out or session-expiry reset before client reset | Enum only (`reason`) | Best-effort (SDK), sent instantly |
 | `extension_active` | Browser extension | How many signed-in users open the extension per day? | Client: signed-in panel activation, at most once per user per local day | None (`{}`) | Best-effort (SDK), sent instantly |
-
-### KiloClaw onboarding events (legacy kebab-case, AppsFlyer-locked)
-
-Names are locked because they feed AppsFlyer dashboards; do not rename.
-Captured through the AppsFlyer SDK and mirrored into PostHog via the uncataloged
-`captureEvent` overload in `apps/mobile/src/lib/analytics/posthog.ts`.
-
-| Event | Owner | Business question | Source boundary | Privacy class | Delivery |
-|---|---|---|---|---|---|
-| `onboarding-entered` | KiloClaw onboarding | Onboarding starts | Client: onboarding screen | None (`{}`) | AppsFlyer + best-effort mirror |
-| `provision-requested` | KiloClaw onboarding | Provision requests | Client: provision issued | None (`{}`) | AppsFlyer + best-effort mirror |
-| `provision-succeeded` | KiloClaw onboarding | Successful provisions | Client: provision success | None (`{}`) | AppsFlyer + best-effort mirror |
-| `provision-failed` | KiloClaw onboarding | Provision failures by category | Client: provision failure | Enum only (`category`) | AppsFlyer + best-effort mirror |
-| `access-required-shown` | KiloClaw onboarding | Access-blocked screens by subcase | Client: access-required UI shown | Enum only (`subcase`) | AppsFlyer + best-effort mirror |
-| `completion-reached` | KiloClaw onboarding | Onboarding completion | Client: completion screen | None (`{}`) | AppsFlyer + best-effort mirror |
-| `claw_weather_location_selected` | KiloClaw onboarding | Weather location selection | Client: location chosen | None (`{}`) | AppsFlyer + best-effort mirror |
-| `claw_weather_location_skipped` | KiloClaw onboarding | Weather location skip | Client: location skipped | None (`{}`) | AppsFlyer + best-effort mirror |
 
 ### AppsFlyer mirror
 
@@ -224,20 +208,17 @@ receipt.
   enum + numeric timing marks); its keys are checked against the deny-list at
   runtime capture.
 - The uncataloged mobile `captureEvent` overload is sanctioned for the
-  AppsFlyer mirror path only. `appsflyer.ts` `trackEvent` forwards the locked
-  funnel names through consent, generation, and privacy checks.
-- KiloClaw component call sites keep calling the typed `captureEvent`; their
-  event names have exact map entries and compile unedited. KiloClaw files are
-  never edited by the analytics contract.
+  AppsFlyer mirror path only. The app sends only `login` through `trackEvent`,
+  deferred until the consent decision.
+- The web KiloClaw components call `posthog.capture` directly, not the typed
+  helper. Apart from the two weather names, their `claw_*` names have no map
+  entry and get no schema validation.
 - `login` is a raw string at the auth call site (AppsFlyer-mirrored); it is
   cataloged with an empty schema because the mirror values are dynamic and
   runtime-redacted.
 - Mobile screen tracking never reports the redirect-only routes `(app)` and
-  `(app)/index` (`apps/mobile/src/lib/hooks/screen-tracking-decision.ts:15`).
-- Mobile screen tracking never reports a route whose segments contain
-  `kiloclaw` (same file, line 72). `$screen` volume steps down at the release
-  that ships this, and any dashboard that counts KiloClaw screens loses those
-  rows.
+  `(app)/index` (`REDIRECT_ONLY_SCREENS` in
+  `apps/mobile/src/lib/hooks/screen-tracking-decision.ts`).
 - `interrupted` and `superseded` outcomes are structurally unused for the
   Security domain in this package; the shared enum reserves them for other
   domains.

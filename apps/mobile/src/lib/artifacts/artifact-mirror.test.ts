@@ -1,9 +1,11 @@
 /* eslint-disable max-lines -- the atomic-index invariant lives in this suite's fake filesystem, and splitting the harness into a second file would duplicate it */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyArtifactSnapshot,
   ARTIFACT_MIRROR_MANIFEST_FILE_NAME,
+  ARTIFACT_MIRROR_REPAIR_INTERVAL_MS,
+  ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL,
   ARTIFACT_MIRROR_SESSIONS_DIR_NAME,
   clearArtifactMirror,
   mirrorSessionDir,
@@ -46,6 +48,7 @@ type FakeNode = { kind: 'directory' } | { kind: 'file'; content: string };
 const fakeFs = vi.hoisted(() => {
   const nodes = new Map<string, FakeNode>();
   const operations: string[] = [];
+  const listCalls: string[] = [];
   // The document the mirror must replace rather than write in place, and what
   // it did to it. A case seeds fixtures through `seedFile`, which bypasses the
   // guard; `beforeEach` arms the guard for the mirror's own writes.
@@ -121,6 +124,7 @@ const fakeFs = vi.hoisted(() => {
         createDirectory(uri, options);
       },
       list() {
+        listCalls.push(uri);
         if (nodes.get(uri)?.kind !== 'directory') {
           throw new Error(`not a directory: ${uri}`);
         }
@@ -199,6 +203,7 @@ const fakeFs = vi.hoisted(() => {
     Paths: paths,
     appGroup,
     operations,
+    listCalls,
     directIndexWrites,
     indexReplacements,
     setAppGroup: (available: boolean) => {
@@ -245,6 +250,7 @@ const fakeFs = vi.hoisted(() => {
     reset: () => {
       nodes.clear();
       operations.length = 0;
+      listCalls.length = 0;
       directIndexWrites.length = 0;
       indexReplacements.length = 0;
       refusedDeletes.clear();
@@ -295,6 +301,11 @@ beforeEach(() => {
   fakeFs.reset();
   fakeFs.setAppGroup(true);
   fakeFs.protectIndex(MANIFEST_URI);
+  clearArtifactMirror();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('mirror entry names', () => {
@@ -341,7 +352,7 @@ describe('applyArtifactSnapshot', () => {
     fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale.txt`, 'stale');
     fakeFs.seedFile(`${SESSIONS_DIR}/s1/keep`, 'bytes');
 
-    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(true);
 
     expect(fakeFs.has(`${SESSIONS_DIR}/gone`)).toBe(false);
     expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale.txt`)).toBe(false);
@@ -392,7 +403,7 @@ describe('applyArtifactSnapshot', () => {
     const index = fakeFs.readFile(MANIFEST_URI);
     fakeFs.remove(`${SESSIONS_DIR}/s2`);
 
-    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(true);
 
     expect(fakeFs.has(`${SESSIONS_DIR}/s2`)).toBe(true);
     expect(fakeFs.readFile(MANIFEST_URI)).toBe(index);
@@ -455,6 +466,104 @@ describe('applyArtifactSnapshot', () => {
         .snapshot()
         .some(entry => entry.includes('..') || entry.includes('a/b') || entry.includes('%2e'))
     ).toBe(false);
+  });
+
+  it('skips directory walks for unchanged snapshots within the repair window', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
+    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    const tree = fakeFs.snapshot();
+    const operations = [...fakeFs.operations];
+    fakeFs.listCalls.length = 0;
+
+    // Every top-level mirror entry is present and the snapshot is unchanged, so
+    // this run must not walk sessions or their files.
+    expect(applyArtifactSnapshot(snapshot)).toBe(false);
+
+    expect(fakeFs.listCalls).toEqual([]);
+    expect(fakeFs.snapshot()).toEqual(tree);
+    expect(fakeFs.operations).toEqual(operations);
+  });
+
+  it('walks again when the snapshot changes, the top-level mirror is missing, or repair is forced', () => {
+    const snapshot = snapshotOf([{ id: 's1' }]);
+    applyArtifactSnapshot(snapshot);
+
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(snapshotOf([{ id: 's1' }, { id: 's2' }]))).toBe(true);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+
+    const current = snapshotOf([{ id: 's1' }, { id: 's2' }]);
+    applyArtifactSnapshot(current, { forceRepair: true });
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(current, { forceRepair: true })).toBe(true);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale`)).toBe(false);
+
+    fakeFs.remove(MANIFEST_URI);
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(current)).toBe(false);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+    expect(fakeFs.has(MANIFEST_URI)).toBe(true);
+
+    fakeFs.remove(SESSIONS_DIR);
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(current)).toBe(true);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+  });
+
+  it('repairs after the time window, the run-count threshold, or a backwards clock jump', () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const snapshot = snapshotOf([{ id: 's1' }]);
+    applyArtifactSnapshot(snapshot);
+
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale-time`, 'stale');
+    fakeFs.listCalls.length = 0;
+    now += ARTIFACT_MIRROR_REPAIR_INTERVAL_MS;
+    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale-time`)).toBe(false);
+
+    for (let run = 0; run < ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL; run += 1) {
+      expect(applyArtifactSnapshot(snapshot)).toBe(false);
+    }
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale-runs`, 'stale');
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale-runs`)).toBe(false);
+
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale-clock`, 'stale');
+    fakeFs.listCalls.length = 0;
+    now -= 1;
+    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale-clock`)).toBe(false);
+  });
+
+  it('invalidates the verification cache after a refused delete or clear', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['keep'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    fakeFs.refuseDelete(`${SESSIONS_DIR}/s1/stale`);
+
+    expect(applyArtifactSnapshot(snapshotOf([{ id: 's1', files: [] }]))).toBe(false);
+    expect(applyArtifactSnapshot(snapshotOf([{ id: 's1', files: [] }]))).toBe(false);
+
+    fakeFs.restoreDelete(`${SESSIONS_DIR}/s1/stale`);
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(snapshotOf([{ id: 's1', files: [] }]))).toBe(true);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1/stale`)).toBe(false);
+
+    const empty = snapshotOf([{ id: 's1', files: [] }]);
+    fakeFs.setAppGroup(false);
+    clearArtifactMirror();
+    fakeFs.setAppGroup(true);
+    fakeFs.listCalls.length = 0;
+    expect(applyArtifactSnapshot(empty)).toBe(false);
+    expect(fakeFs.listCalls.length).toBeGreaterThan(0);
   });
 
   it('is idempotent: a second identical snapshot touches nothing', () => {

@@ -26,6 +26,10 @@
     {
       "name": "no-destructive-alert",
       "specifier": "../../tools/oxlint/no-destructive-alert.mjs"
+    },
+    {
+      "name": "rn-pressable-target",
+      "specifier": "../../tools/oxlint/rn-pressable-target/index.mjs"
     }
   ],
   "options": {
@@ -361,6 +365,7 @@
     "anti-slop/no-unknown-returns": "error",
     "zod-utils/no-inline-zod-schema": "error",
     "rn-modal-backdrop/require-backdrop": "error",
+    "rn-pressable-target/min-touch-height": "error",
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
     // Prose lives in comments; code whitespace is still reported.

@@ -18,6 +18,7 @@ import {
 import { PrAvatar } from '@/components/pr-review/pr-review-overview-parts';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { type ThemeColors, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type PrOverviewDto } from '@/lib/pr-review/merge/merge-blocked-reasons';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
@@ -157,7 +158,7 @@ function PrLinkedIssues({ issues }: Readonly<{ issues: PrOverviewDto['linkedIssu
               onPress={() => {
                 void WebBrowser.openBrowserAsync(issue.url);
               }}
-              className="min-h-11 flex-row items-center gap-2 active:opacity-70"
+              className={cn(TOUCH_TARGET_CLASS, 'flex-row items-center gap-2 active:opacity-70')}
             >
               <Icon size={14} color={issue.closed ? colors.mutedForeground : colors.good} />
               <Text variant="mono" className="text-muted-foreground">

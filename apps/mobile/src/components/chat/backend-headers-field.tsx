@@ -5,7 +5,9 @@ import { Pressable, View } from 'react-native';
 import { FormField } from '@/components/ui/form-field';
 import { Eye, EyeOff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { cn } from '@/lib/utils';
 
 export function BackendHeadersField({
   defaultValue,
@@ -48,7 +50,10 @@ export function BackendHeadersField({
         </View>
       )}
       <Pressable
-        className="min-h-11 flex-row items-center gap-2 self-start px-1 active:opacity-70"
+        className={cn(
+          TOUCH_TARGET_CLASS,
+          'flex-row items-center gap-2 self-start px-1 active:opacity-70'
+        )}
         accessibilityRole="button"
         accessibilityLabel={revealLabel}
         accessibilityState={{ disabled: busy }}

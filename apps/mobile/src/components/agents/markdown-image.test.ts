@@ -628,7 +628,7 @@ describe('MarkdownImage inert-until-load', () => {
     if (!load) {
       throw new Error('load button not found');
     }
-    expect(load.props.className).toContain('min-h-11');
+    expect(load.props.className).toContain(TOUCH_TARGET_CLASS);
     expect(load.props.className).toContain('min-w-11');
     expect(load.props.accessibilityLabel).toBe('A chart and Load example.com');
 

@@ -16,6 +16,7 @@ import { Text } from '@/components/ui/text';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { useSheetHost } from '@/components/ui/use-sheet-host';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -213,7 +214,10 @@ function MessageDetailsSheetBody({
                     disabled: !canCancelQueued || isCancelingQueued,
                     busy: isCancelingQueued,
                   }}
-                  className="mb-6 min-h-12 flex-row items-center justify-center gap-2 rounded-md border border-destructive px-4 py-3 active:opacity-70 disabled:opacity-50"
+                  className={cn(
+                    TOUCH_TARGET_CLASS,
+                    'mb-6 flex-row items-center justify-center gap-2 rounded-md border border-destructive px-4 py-3 active:opacity-70 disabled:opacity-50'
+                  )}
                   testID="message-details-cancel-queued"
                 >
                   {isCancelingQueued ? (

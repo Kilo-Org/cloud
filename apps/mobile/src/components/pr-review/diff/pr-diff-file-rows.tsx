@@ -13,6 +13,7 @@ import {
   COMPACT_CONTROL_BOX_CLASS,
   COMPACT_CONTROL_HIT_SLOP,
   ROW_FRAME_CONTENT_PRESS_CLASS,
+  ROW_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { openExternalUrl } from '@/lib/external-link';
@@ -180,7 +181,8 @@ export function FileHeaderRow({
           // the whole row height (the path lines alone measured 33.1 dp).
           className={cn(
             ROW_FRAME_CONTENT_PRESS_CLASS,
-            'min-h-9 flex-1 flex-row items-center gap-2 active:opacity-70'
+            ROW_TARGET_CLASS,
+            'flex-1 flex-row items-center gap-2 active:opacity-70'
           )}
         >
           <View className="h-7 w-7 items-center justify-center">

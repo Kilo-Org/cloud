@@ -7,6 +7,7 @@ import { Pressable, View } from 'react-native';
 
 import { RadioGroup, radioItemA11y } from '@/components/ui/radio-group';
 import { Text } from '@/components/ui/text';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { type ReviewEvent } from '@/lib/pr-review/build-submit-review-input';
 import { cn } from '@/lib/utils';
 
@@ -42,7 +43,8 @@ export function ReviewEventChips(props: {
                 disabled: props.disabled,
               })}
               className={cn(
-                'min-h-11 items-center justify-center rounded-full border px-4 py-2 active:opacity-70',
+                TOUCH_TARGET_CLASS,
+                'items-center justify-center rounded-full border px-4 py-2 active:opacity-70',
                 active ? 'border-primary bg-primary' : 'bg-secondary',
                 !active && (props.disabled ? 'border-hair-soft' : 'border-border')
               )}

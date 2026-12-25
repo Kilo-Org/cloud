@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "rn-pressable-target", "specifier": "../index.mjs" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "rn-pressable-target/min-touch-height": "error"
+  }
+}

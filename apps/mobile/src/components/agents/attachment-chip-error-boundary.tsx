@@ -3,8 +3,10 @@ import { Pressable, View } from 'react-native';
 
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
+import { cn } from '@/lib/utils';
 
 type Props = {
   attachmentId: string;
@@ -62,7 +64,10 @@ export class AttachmentChipErrorBoundary extends Component<Props, State> {
       return (
         <View className="relative mr-2">
           <Pressable
-            className="h-12 w-48 items-center justify-center rounded-md border border-danger-tile-border bg-danger-tile-bg px-2 active:opacity-70"
+            className={cn(
+              TOUCH_TARGET_CLASS,
+              'w-48 items-center justify-center rounded-md border border-danger-tile-border bg-danger-tile-bg px-2 active:opacity-70'
+            )}
             accessibilityRole="button"
             accessibilityLabel={i18n.t('chat.attachment.attachFailed')}
             accessibilityHint={i18n.t('agentChat.attachmentPreview.removeAttachment', {

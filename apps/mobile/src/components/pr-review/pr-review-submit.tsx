@@ -41,6 +41,7 @@ import { Card } from '@/components/ui/card';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Text } from '@/components/ui/text';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -138,7 +139,8 @@ function CapabilityReviewEventChips(props: {
                 disabled: props.disabled,
               })}
               className={cn(
-                'min-h-11 items-center justify-center rounded-full border px-4 py-2 active:opacity-70',
+                TOUCH_TARGET_CLASS,
+                'items-center justify-center rounded-full border px-4 py-2 active:opacity-70',
                 active ? 'border-primary bg-primary' : 'bg-secondary',
                 !active && (props.disabled ? 'border-hair-soft' : 'border-border')
               )}

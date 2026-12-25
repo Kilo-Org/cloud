@@ -8,7 +8,7 @@ import { Trash2 } from '@/components/ui/icons';
 import { Pressable, TextInput, View } from 'react-native';
 
 import { announceForA11y, requestA11yFocus } from '@/lib/a11y/announce';
-import { COMPACT_CONTROL_BOX_CLASS } from '@/lib/a11y/tap-target';
+import { COMPACT_CONTROL_BOX_CLASS, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useFormSheetKeyboardVisible } from '@/components/pr-review/pr-form-sheet-chrome';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
@@ -47,7 +47,7 @@ export function PrReviewPendingCommentRow({
             ? t('prReview.pendingComment.editOutdatedA11y', { location })
             : t('prReview.pendingComment.editA11y', { location })
         }
-        className="min-h-9 flex-1 gap-0.5 active:opacity-70"
+        className={cn(ROW_TARGET_CLASS, 'flex-1 gap-0.5 active:opacity-70')}
       >
         <Text className="font-mono-medium text-xs text-muted-foreground" numberOfLines={1}>
           {location}

@@ -149,7 +149,10 @@ export function UnconfirmedImageChip({
             onShowLinkActions?.();
           }
         }}
-        className="min-h-11 min-w-11 shrink-0 flex-row items-center justify-center gap-1 px-2 active:opacity-70"
+        className={cn(
+          TOUCH_TARGET_CLASS,
+          'min-w-11 shrink-0 flex-row items-center justify-center gap-1 px-2 active:opacity-70'
+        )}
       >
         <Download size={16} color={colors.mutedForeground} />
         <Text className="text-xs font-medium text-foreground">

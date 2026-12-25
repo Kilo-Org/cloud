@@ -1,7 +1,6 @@
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
   hasActiveSecurityFindingFilters,
-  isPersonalSecurityScope,
   parseSecurityFindingFilters,
   type SecurityFindingRouteParams,
   toSecurityFindingParams,
@@ -40,7 +39,7 @@ import {
   readFailureKindIsRetryable,
   readFailureKindVariant,
 } from '@/lib/query/read-failure-variant';
-import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { useSecurityRouteForegroundRefresh } from '@/lib/hooks/use-security-route-foreground-refresh';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { isSecurityFindingAnalyzable, type SecurityFinding } from '@/lib/security-agent';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -128,9 +127,7 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
   // An org scope stores its findings under the `organizations.securityAgent`
   // tRPC prefix, so the personal prefix alone matches nothing and the screen
   // never refreshes on focus.
-  useRouteForegroundRefresh(
-    isPersonalSecurityScope(scope) ? [[['securityAgent']]] : [[['organizations', 'securityAgent']]]
-  );
+  useSecurityRouteForegroundRefresh(scope);
 
   // Only a delivered page may claim there are no open findings: a read that is
   // paused, never started, or whose pages were cleared has not answered. An

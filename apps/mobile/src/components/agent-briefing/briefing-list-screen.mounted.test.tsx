@@ -188,7 +188,9 @@ afterEach(() => {
   preferences.enabled = false;
   network.offline = false;
   routeFocus.focused = true;
-  vi.clearAllTimers();
+  if (vi.isFakeTimers()) {
+    vi.clearAllTimers();
+  }
   vi.useRealTimers();
   environmentManager.setIsServer(() => isServerAtImport);
 });

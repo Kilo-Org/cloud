@@ -1634,7 +1634,7 @@ export const AgentChatPanel = ({
   const abortConversationRun = useCallback(
     (conversationId: string): void => {
       runStatesRef.current.get(conversationId)?.abort.abort();
-      // StartTurn's finally still detects the owed lease via runOwesTabLease (a missing run
+      // The finally in startTurn still detects the owed lease via runOwesTabLease (a missing run
       // Counts as owed), but release eagerly so a stopped turn does not keep the tab until its
       // Last command unwinds; another conversation would queue on it with no timeout.
       void releaseBrowserCaller({ conversationId, kind: 'panel', panelId });

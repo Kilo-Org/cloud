@@ -2,6 +2,8 @@ import {
   AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   InternalReadProxyPosthogResultSchema,
+  POSTHOG_MAX_OFFSET,
+  PosthogFlagStatusValueSchema,
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
@@ -559,18 +561,18 @@ describe('PostHog internal read proxy', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('normalizes status values, sanitizes and caps flag names, and clamps nextOffset past 10_000', async () => {
+  it('normalizes status values, sanitizes and caps flag names, and clamps nextOffset at the contract bound', async () => {
     const longName = `Contact alice@example.com about ${'x'.repeat(200)}`;
     const fetchUpstream = stubFetch(
       Response.json({
-        count: 10_050,
+        count: POSTHOG_MAX_OFFSET + 50,
         results: [{ id: 1, key: 'k', name: longName, active: true, status: 'custom-status' }],
       }),
       Response.json({ status: 'active', rollout: null }),
       Response.json({ status: 'unexpected', rollout: null })
     );
     const proxy = await setup(fetchUpstream);
-    const list = await proxy.post(PATHS.posthogFlagsList, { limit: 1, offset: 10_000 });
+    const list = await proxy.post(PATHS.posthogFlagsList, { limit: 1, offset: POSTHOG_MAX_OFFSET });
     expect(list.status).toBe(200);
     expect(list.body).toMatchObject({
       nextOffset: null,
@@ -586,6 +588,21 @@ describe('PostHog internal read proxy', () => {
 
     const unknownStatus = await proxy.post(PATHS.posthogFlagsStatus, { flagId: 1 });
     expect(unknownStatus.body).toMatchObject({ flagStatus: { status: 'UNKNOWN', rollout: null } });
+  });
+
+  it('normalizes every contract status value after trimming and uppercasing', async () => {
+    const statuses = PosthogFlagStatusValueSchema.options;
+    const fetchUpstream = stubFetch(
+      ...statuses.map(status =>
+        Response.json({ status: ` ${status.toLowerCase()} `, rollout: null })
+      )
+    );
+    const proxy = await setup(fetchUpstream);
+    for (const status of statuses) {
+      const result = await proxy.post(PATHS.posthogFlagsStatus, { flagId: 1 });
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ flagStatus: { status, rollout: null } });
+    }
   });
 
   it('caps audit rowCount at 1000 for large dependent lists and redacts phx_ keys in names', async () => {

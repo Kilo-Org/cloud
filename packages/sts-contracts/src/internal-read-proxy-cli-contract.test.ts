@@ -41,7 +41,12 @@ import {
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
   INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH,
 } from './internal-read-proxy-r2';
-import { PosthogFlagIdSchema, PosthogFlagsListRequestSchema } from './internal-read-proxy-posthog';
+import {
+  POSTHOG_MAX_OFFSET,
+  PosthogFlagIdSchema,
+  PosthogFlagStatusValueSchema,
+  PosthogFlagsListRequestSchema,
+} from './internal-read-proxy-posthog';
 
 const { bounds, cursors } = internalReadProxyCliContract;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -176,6 +181,8 @@ describe('internal-read-proxy CLI shared contract', () => {
   });
 
   it('enforces the shared PostHog flag id and list bounds', () => {
+    expect(POSTHOG_MAX_OFFSET).toBe(bounds.posthog.maxOffset);
+    expect(PosthogFlagStatusValueSchema.options).toEqual(['ACTIVE', 'STALE', 'DELETED', 'UNKNOWN']);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.maxFlagId).success).toBe(true);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.maxFlagId + 1).success).toBe(false);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.minFlagId - 1).success).toBe(false);

@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "bounded-body-read", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "bounded-body-read/require-bounded-body-read": "error"
+  }
+}

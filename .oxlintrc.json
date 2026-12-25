@@ -3,7 +3,8 @@
   "plugins": ["typescript", "nextjs"],
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
-    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" }
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
+    { "name": "bounded-body-read", "specifier": "./tools/oxlint/bounded-body-read/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -173,6 +174,25 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // Services must read request and response bodies through bounded helpers.
+      // Pre-existing unbounded call sites are surfaced as warnings so lint stays
+      // green while new code adopts the rule; tests and fixtures stay exempt.
+      "files": ["services/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "bounded-body-read/require-bounded-body-read": "warn"
       }
     },
     {

@@ -106,7 +106,7 @@ export function useAgentSessionListData(options: {
   }, [activeIsError, isSearching, refetch, search]);
   const handleRefetch = useCallback(async () => {
     if (isSearching) {
-      await Promise.all([search.refetch(), refetch()]);
+      await search.refetch();
       return;
     }
     await refetch();

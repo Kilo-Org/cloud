@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { HfRequestError } from './hf-request';
 import {
   clearSmallestDownloadCache,
   invalidateSmallestDownload,
+  loadHfModelDetail,
+  loadRepoGgufFiles,
   loadSmallestDownloads,
-  seedSmallestDownloadCache,
   SMALLEST_CACHE_MAX_ENTRIES,
   SMALLEST_CACHE_TTL_MS,
   SMALLEST_CONCURRENCY,
@@ -14,6 +16,9 @@ import {
 const fetchMock = vi.hoisted(() => vi.fn<typeof fetch>());
 vi.stubGlobal('fetch', fetchMock);
 
+const REPO = 'acme/Tiny-Chat-GGUF';
+const REVISION = 'b'.repeat(40);
+const OTHER_REVISION = 'c'.repeat(40);
 // 1 GB clears the Q4_K_M parameter-size filter for both 500M and 2B parameter repos.
 const SIZE = 1_000_000_000;
 const TREE = [
@@ -25,20 +30,52 @@ const TREE = [
   },
 ];
 
+const REPO_INFO = {
+  id: REPO,
+  sha: REVISION,
+  gated: false,
+  downloads: 1_200,
+  likes: 30,
+  pipeline_tag: 'text-generation',
+  cardData: { license: 'apache-2.0' },
+  gguf: { total: 1_000_000_000, context_length: 32_768 },
+};
+
 const okResponse = () => Response.json(TREE);
-const request = (id: string, parameters?: number) => ({ id, parameters });
+const request = (id: string, parameters?: number, sha?: string) => ({
+  id,
+  parameters,
+  ...(sha === undefined ? {} : { sha }),
+});
+const treeUrl = (id: string, revision: string) =>
+  `https://huggingface.co/api/models/${id}/tree/${revision}?recursive=true`;
+const repoUrl = (id: string) => `https://huggingface.co/api/models/${id}`;
+const treeRequestUrls = () =>
+  fetchMock.mock.calls.map(([input]) => fetchUrl(input)).filter(url => url.includes('/tree/'));
+
+const mockRepoAndTree = (tree: () => Promise<Response> = () => Promise.resolve(okResponse())) =>
+  fetchMock.mockImplementation(input => {
+    const url = fetchUrl(input);
+    if (url === repoUrl(REPO)) {
+      return Promise.resolve(Response.json(REPO_INFO));
+    }
+    if (url === treeUrl(REPO, REVISION)) {
+      return tree();
+    }
+    return Promise.reject(new Error(`unexpected request: ${url}`));
+  });
 
 const rejectOnAbort = (init: RequestInit | undefined, reject: (reason: Error) => void): void =>
   init?.signal?.addEventListener('abort', () => {
     reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
   });
 
-const fetchUrl = (input: RequestInfo | URL): string => {
+function fetchUrl(input: RequestInfo | URL): string {
   if (typeof input === 'string') {
     return input;
   }
   return input instanceof URL ? input.href : input.url;
-};
+}
 
 beforeEach(() => {
   fetchMock.mockReset();
@@ -334,23 +371,174 @@ describe('the smallest-file cache', () => {
       request('acme/first', undefined),
       request('acme/second'),
     ]);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
 
     invalidateSmallestDownload('acme/first');
     await loadSmallestDownloads([request('acme/first', 1), request('acme/second')]);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     clearSmallestDownloadCache();
     await loadSmallestDownloads([request('acme/second')]);
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it('reuses a tree already seeded by a model detail query', async () => {
-    seedSmallestDownloadCache('acme/seeded', TREE, 500_000_000);
+  it('drops every cached revision when one repository is invalidated', async () => {
+    await loadSmallestDownloads([
+      request(REPO, 1_000_000_000, REVISION),
+      request(REPO, 2_000_000_000, OTHER_REVISION),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    const results = await loadSmallestDownloads([request('acme/seeded', 500_000_000)]);
+    invalidateSmallestDownload(REPO);
+    await loadSmallestDownloads([
+      request(REPO, 1_000_000_000, REVISION),
+      request(REPO, 2_000_000_000, OTHER_REVISION),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+});
 
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(results.get(smallestDownloadKey('acme/seeded', 500_000_000))).toBe(SIZE);
+describe('sharing repository trees across parameter counts and views', () => {
+  it('shares one tree across parameter counts for the same revision', async () => {
+    const tree = [
+      {
+        type: 'file',
+        path: 'Model-Q4_K_M.gguf',
+        size: 1_500_000_000,
+        lfs: { oid: 'a'.repeat(64) },
+      },
+      {
+        type: 'file',
+        path: 'Model-Q8_0.gguf',
+        size: 3_000_000_000,
+        lfs: { oid: 'b'.repeat(64) },
+      },
+    ];
+    fetchMock.mockResolvedValueOnce(Response.json(tree));
+
+    const smaller = request(REPO, 2_000_000_000, REVISION);
+    const larger = request(REPO, 4_000_000_000, REVISION);
+    const results = await loadSmallestDownloads([smaller, larger]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION)]);
+    expect(results.get(smallestDownloadKey(REPO, 2_000_000_000))).toBe(1_500_000_000);
+    expect(results.get(smallestDownloadKey(REPO, 4_000_000_000))).toBe(3_000_000_000);
+  });
+
+  it('reuses a cached tree for another parameter count and refetches a changed sha', async () => {
+    const changed = [
+      {
+        type: 'file',
+        path: 'Model-Q4_K_M.gguf',
+        size: 2_000_000_000,
+        lfs: { oid: 'd'.repeat(64) },
+      },
+    ];
+    fetchMock
+      .mockResolvedValueOnce(Response.json(TREE))
+      .mockResolvedValueOnce(Response.json(changed));
+
+    const first = await loadSmallestDownloads([request(REPO, 1_000_000_000, REVISION)]);
+    const cached = await loadSmallestDownloads([request(REPO, 2_000_000_000, REVISION)]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(first.get(smallestDownloadKey(REPO, 1_000_000_000))).toBe(SIZE);
+    expect(cached.get(smallestDownloadKey(REPO, 2_000_000_000))).toBe(SIZE);
+
+    const updated = await loadSmallestDownloads([request(REPO, 1_000_000_000, OTHER_REVISION)]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION), treeUrl(REPO, OTHER_REVISION)]);
+    expect(updated.get(smallestDownloadKey(REPO, 1_000_000_000))).toBe(2_000_000_000);
+  });
+
+  it('reuses a list tree when opening the model detail', async () => {
+    mockRepoAndTree();
+
+    const listed = await loadSmallestDownloads([request(REPO, 1_000_000_000, REVISION)]);
+    expect(listed.get(smallestDownloadKey(REPO, 1_000_000_000))).toBe(SIZE);
+    expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION)]);
+
+    const detail = await loadHfModelDetail(REPO, new AbortController().signal);
+
+    expect(detail.id).toBe(REPO);
+    expect(detail.revision).toBe(REVISION);
+    expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_K_M']);
+    expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION)]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses a detail tree when listing and returns the cached parsed files', async () => {
+    mockRepoAndTree();
+
+    const detail = await loadHfModelDetail(REPO, new AbortController().signal);
+    expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_K_M']);
+
+    const files = await loadRepoGgufFiles(REPO, REVISION, new AbortController().signal);
+    const again = await loadRepoGgufFiles(REPO, REVISION, new AbortController().signal);
+    expect(files).toBe(again);
+    expect(files.map(file => file.path)).toEqual(['Model-Q4_K_M.gguf']);
+
+    const listed = await loadSmallestDownloads([request(REPO, 1_000_000_000, REVISION)]);
+    expect(listed.get(smallestDownloadKey(REPO, 1_000_000_000))).toBe(SIZE);
+    expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION)]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces concurrent tree loads for the same repository revision', async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockImplementationOnce(() => pending.promise);
+    const signal = new AbortController().signal;
+
+    const first = loadRepoGgufFiles(REPO, REVISION, signal);
+    const second = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    pending.resolve(okResponse());
+    const [firstFiles, secondFiles] = await Promise.all([first, second]);
+
+    expect(firstFiles).toBe(secondFiles);
+    expect(secondFiles.map(file => file.path)).toEqual(['Model-Q4_K_M.gguf']);
+  });
+
+  it('rejects model detail with the original tree error without caching it', async () => {
+    let failTree = true;
+    mockRepoAndTree(() =>
+      failTree
+        ? Promise.resolve(Response.json({ error: 'busy' }, { status: 503 }))
+        : Promise.resolve(okResponse())
+    );
+
+    const failure = await loadHfModelDetail(REPO, new AbortController().signal).catch(
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(HfRequestError);
+    expect((failure as HfRequestError).status).toBe(503);
+    expect(treeRequestUrls()).toHaveLength(1);
+
+    failTree = false;
+    const detail = await loadHfModelDetail(REPO, new AbortController().signal);
+    expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_K_M']);
+    expect(treeRequestUrls()).toHaveLength(2);
+  });
+
+  it('rejects an aborted tree load with AbortError without caching it', async () => {
+    fetchMock.mockImplementationOnce(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          rejectOnAbort(init, reject);
+        })
+    );
+    const controller = new AbortController();
+
+    const pending = loadRepoGgufFiles(REPO, REVISION, controller.signal);
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION)]);
+
+    const files = await loadRepoGgufFiles(REPO, REVISION, new AbortController().signal);
+    expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION), treeUrl(REPO, REVISION)]);
+    expect(files.map(file => file.path)).toEqual(['Model-Q4_K_M.gguf']);
   });
 });

@@ -21,9 +21,11 @@ const AUXILIARY_FILE =
 
 const count = z.number().nonnegative().default(0);
 const entries = z.array(z.unknown());
+const commitSha = z.string().regex(REVISION);
 
 const listedModel = z.object({
   id: z.string().regex(REPO_ID),
+  sha: z.unknown().optional(),
   downloads: count,
   likes: count,
   pipeline_tag: z.string().optional(),
@@ -32,6 +34,8 @@ const listedModel = z.object({
 
 export type HfListedModel = {
   readonly id: string;
+  /** The commit this page was read at; entries without one fall back to main. */
+  readonly sha?: string;
   readonly downloads: number;
   readonly likes: number;
   readonly parameters: number | undefined;
@@ -64,6 +68,7 @@ export function hfListUrl(input: {
     ['expand[]', 'likes'],
     ['expand[]', 'pipeline_tag'],
     ['expand[]', 'gguf'],
+    ['expand[]', 'sha'],
   ]);
   const search = input.search.trim();
   if (search !== '') {
@@ -86,8 +91,10 @@ export function readModelPage(body: unknown, link: string | null): HfModelPage {
   for (const entry of entries.parse(body)) {
     const model = listedModel.safeParse(entry);
     if (model.success) {
+      const sha = commitSha.safeParse(model.data.sha);
       models.push({
         id: model.data.id,
+        ...(sha.success ? { sha: sha.data } : {}),
         downloads: model.data.downloads,
         likes: model.data.likes,
         parameters: model.data.gguf?.total,
@@ -100,7 +107,7 @@ export function readModelPage(body: unknown, link: string | null): HfModelPage {
 
 export const hfRepoInfo = z.object({
   id: z.string().regex(REPO_ID),
-  sha: z.string().regex(REVISION),
+  sha: commitSha,
   gated: z.union([z.boolean(), z.string()]).default(false),
   downloads: count,
   likes: count,
@@ -128,7 +135,7 @@ const treeEntry = z.object({
   lfs: z.object({ oid: z.string().regex(SHA256) }),
 });
 
-type HfFile = { readonly path: string; readonly sizeBytes: number; readonly sha256: string };
+export type HfFile = { readonly path: string; readonly sizeBytes: number; readonly sha256: string };
 
 /** One downloadable quantization: the file, its projector, and the pinned revision. */
 export type HfQuant = {
@@ -231,7 +238,7 @@ function isRunnableGguf(entry: unknown): boolean {
 }
 
 /** In tree order. */
-function ggufFiles(tree: unknown): readonly HfFile[] {
+export function readGgufFiles(tree: unknown): readonly HfFile[] {
   const files: HfFile[] = [];
   for (const entry of entries.parse(tree)) {
     if (isRunnableGguf(entry)) {
@@ -294,7 +301,14 @@ function quantFiles(files: readonly HfFile[], parameters: number | undefined): r
  * model the entry claims to be.
  */
 export function smallestDownloadBytes(tree: unknown, parameters?: number): number | undefined {
-  const files = ggufFiles(tree);
+  return smallestDownloadBytesFromFiles(readGgufFiles(tree), parameters);
+}
+
+/** The same size computation over an already parsed tree. */
+export function smallestDownloadBytesFromFiles(
+  files: readonly HfFile[],
+  parameters?: number
+): number | undefined {
   const smallest = smallestOf(quantFiles(files, parameters));
   if (smallest === undefined) {
     return undefined;
@@ -321,8 +335,16 @@ export function hfModelName(id: string): string {
  * file the pinned catalog already offers keeps the catalog's identity.
  */
 export function readModelDetail(info: HfRepoInfo, tree: unknown): HfModelDetail {
+  return readModelDetailFromFiles(info, readGgufFiles(tree));
+}
+
+/** The same detail computation over an already parsed tree. */
+export function readModelDetailFromFiles(
+  info: HfRepoInfo,
+  ggufFiles: readonly HfFile[]
+): HfModelDetail {
   // eslint-disable-next-line unicorn/no-array-sort -- Hermes ships no Array.prototype.toSorted; the list is local
-  const files = [...ggufFiles(tree)].sort((a, b) => a.sizeBytes - b.sizeBytes);
+  const files = [...ggufFiles].sort((a, b) => a.sizeBytes - b.sizeBytes);
   const projectors = files.filter(file => PROJECTOR_FILE.test(file.path));
   const license = licenseOf(info.cardData);
   const name = hfModelName(info.id);

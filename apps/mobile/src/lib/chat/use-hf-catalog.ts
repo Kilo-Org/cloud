@@ -4,11 +4,7 @@ import { Paths } from 'expo-file-system';
 import { useEffect, useMemo, useState } from 'react';
 
 import { hfGet, retryHfQuery } from './hf-request';
-import {
-  loadSmallestDownloads,
-  seedSmallestDownloadCache,
-  smallestDownloadKey,
-} from './hf-smallest-batch';
+import { loadHfModelDetail, loadSmallestDownloads, smallestDownloadKey } from './hf-smallest-batch';
 import { type DeviceBudget, maxParametersFor } from './device-fit';
 import { useGgufIsDownloading, useGgufModelRecords } from './gguf-models';
 import {
@@ -16,10 +12,6 @@ import {
   hfListUrl,
   type HfModelDetail,
   type HfModelPage,
-  hfRepoInfo,
-  hfRepoUrl,
-  hfTreeUrl,
-  readModelDetail,
   readModelPage,
 } from './hf-catalog';
 
@@ -60,15 +52,7 @@ export function useHfModelSearch(input: {
 export function useHfModelDetail(id: string) {
   return useQuery({
     queryKey: ['hf-catalog', 'model', id],
-    queryFn: async ({ signal }): Promise<HfModelDetail> => {
-      const repo = await hfGet(hfRepoUrl(id), signal);
-      const info = hfRepoInfo.parse(repo.body);
-      const tree = await hfGet(hfTreeUrl(info.id, info.sha), signal);
-      const detail = readModelDetail(info, tree.body);
-      seedSmallestDownloadCache(info.id, tree.body, info.gguf?.total);
-      seedSmallestDownloadCache(info.id, tree.body, undefined);
-      return detail;
-    },
+    queryFn: ({ signal }): Promise<HfModelDetail> => loadHfModelDetail(id, signal),
     retry: retryHfQuery,
   });
 }

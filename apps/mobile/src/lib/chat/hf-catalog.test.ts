@@ -39,6 +39,13 @@ describe('the Hugging Face model list', () => {
     expect(url.searchParams.getAll('filter')).toEqual(['gguf', 'conversational']);
     expect(url.searchParams.get('sort')).toBe('downloads');
     expect(url.searchParams.get('search')).toBe('qwen');
+    expect(url.searchParams.getAll('expand[]')).toEqual([
+      'downloads',
+      'likes',
+      'pipeline_tag',
+      'gguf',
+      'sha',
+    ]);
     expect(url.searchParams.get('num_parameters')).toBe('min:0,max:4500000000');
     expect(
       new URL(hfListUrl({ search: '', maxParameters: undefined })).searchParams.has('search')
@@ -47,15 +54,20 @@ describe('the Hugging Face model list', () => {
 
   it('keeps the valid entries and follows only a next link back to the listing', () => {
     const next = 'https://huggingface.co/api/models?filter=gguf&cursor=abc';
+    const revision = 'b'.repeat(40);
     const page = readModelPage(
       [
         {
           id: 'acme/Tiny-Chat-GGUF',
+          sha: revision,
           downloads: 10,
           likes: 2,
           pipeline_tag: 'image-text-to-text',
           gguf: { total: 1e9 },
         },
+        { id: 'acme/Branch-Sha-GGUF', sha: 'main', downloads: 8 },
+        { id: 'acme/Short-Sha-GGUF', sha: 'abc123', downloads: 7 },
+        { id: 'acme/Numeric-Sha-GGUF', sha: 123, downloads: 6 },
         { id: '../../etc', downloads: 1 },
         { id: 'acme/Odd-GGUF', downloads: 'many' },
         { id: 'acme/Bare-GGUF' },
@@ -63,7 +75,17 @@ describe('the Hugging Face model list', () => {
       `<${next}>; rel="next"`
     );
     expect(page.models).toEqual([
-      { id: 'acme/Tiny-Chat-GGUF', downloads: 10, likes: 2, parameters: 1e9, vision: true },
+      {
+        id: 'acme/Tiny-Chat-GGUF',
+        sha: revision,
+        downloads: 10,
+        likes: 2,
+        parameters: 1e9,
+        vision: true,
+      },
+      { id: 'acme/Branch-Sha-GGUF', downloads: 8, likes: 0, parameters: undefined, vision: false },
+      { id: 'acme/Short-Sha-GGUF', downloads: 7, likes: 0, parameters: undefined, vision: false },
+      { id: 'acme/Numeric-Sha-GGUF', downloads: 6, likes: 0, parameters: undefined, vision: false },
       { id: 'acme/Bare-GGUF', downloads: 0, likes: 0, parameters: undefined, vision: false },
     ]);
     expect(page.next).toBe(next);

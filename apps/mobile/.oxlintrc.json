@@ -604,6 +604,22 @@
       }
     },
     {
+      // The catalog owns the listing contract and the shared parsed-tree helpers
+      // kept beside the detail and size computations that consume them.
+      "files": ["src/lib/chat/hf-catalog.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The catalog list and detail cache suites share repository tree fixtures
+      // across progressive loading, cache reuse, and error/abort scenarios.
+      "files": ["src/lib/chat/hf-catalog.test.ts", "src/lib/chat/hf-smallest-batch.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 550, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

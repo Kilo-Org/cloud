@@ -1,14 +1,13 @@
 const mockSignOut = jest.fn(async (_options: { callbackUrl: string }) => undefined);
 const mockToastError = jest.fn();
 const mockPosthogReset = jest.fn();
+const mockPosthog = {
+  __loaded: true,
+  reset: (...args: unknown[]) => mockPosthogReset(...args),
+};
 
 jest.mock('next-auth/react', () => ({
   signOut: (options: { callbackUrl: string }) => mockSignOut(options),
-}));
-
-jest.mock('posthog-js', () => ({
-  __esModule: true,
-  default: { __loaded: true, reset: (...args: unknown[]) => mockPosthogReset(...args) },
 }));
 
 jest.mock('sonner', () => ({
@@ -17,7 +16,6 @@ jest.mock('sonner', () => ({
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { createElement } from 'react';
-import posthog from 'posthog-js';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   BrowserSessionModeContext,
@@ -73,12 +71,13 @@ beforeEach(() => {
   mockToastError.mockClear();
   assign.mockClear();
   mockPosthogReset.mockReset();
+  mockPosthog.__loaded = true;
   setItem.mockReset();
   fetchSpy = jest.spyOn(globalThis, 'fetch');
   // Any request a test did not plan is a defect, not a real network call.
   fetchSpy.mockRejectedValue(new Error('Unexpected fetch'));
   Object.assign(globalThis, {
-    window: { location: { assign }, localStorage: { setItem } },
+    window: { location: { assign }, localStorage: { setItem }, posthog: mockPosthog },
   });
 });
 
@@ -486,15 +485,22 @@ describe('UTS mode signs out only what the server confirmed', () => {
   });
 
   test('a loaded PostHog client is not reset while it is still initializing', async () => {
-    const client = posthog as unknown as { __loaded: boolean };
-    client.__loaded = false;
+    mockPosthog.__loaded = false;
     try {
       fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
       await signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true });
       expect(mockPosthogReset).not.toHaveBeenCalled();
     } finally {
-      client.__loaded = true;
+      mockPosthog.__loaded = true;
     }
+  });
+
+  test('a confirmed sign-out finishes when no browser analytics client is exposed', async () => {
+    delete (globalThis.window as { posthog?: unknown }).posthog;
+    fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
+    await signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true });
+    expect(mockPosthogReset).not.toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith('/');
   });
   test('an analytics reset failure never blocks a confirmed sign-out', async () => {
     mockPosthogReset.mockImplementationOnce(() => {

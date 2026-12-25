@@ -2,7 +2,6 @@
 
 import { createContext, useCallback, useContext, useRef } from 'react';
 import { signOut } from 'next-auth/react';
-import posthog from 'posthog-js';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
@@ -200,7 +199,9 @@ async function finishBrowserEnd(
  */
 function resetBrowserAnalyticsIdentity(): void {
   try {
-    if (posthog.__loaded) posthog.reset();
+    const client: typeof window.posthog | undefined =
+      typeof window === 'undefined' ? undefined : window.posthog;
+    if (client?.__loaded) client.reset();
   } catch {
     // Analytics is best-effort; the confirmed sign-out still leaves the page.
   }

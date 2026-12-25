@@ -1048,7 +1048,6 @@ describe('workflow metadata index and cache', () => {
       // Re-accessed ids stay cached in their own entry despite the other entry filling its cap.
       await loadAgentWorkflowById(storage, 'wf-0');
       await loadAgentWorkflowById(secondStorage, 'wf-other');
-      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
       expect(safeParse).not.toHaveBeenCalled();
 
       // The oldest id in each entry was evicted, so resolving it reparses the cached raw collection.
@@ -1056,13 +1055,11 @@ describe('workflow metadata index and cache', () => {
       // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
       expect(safeParse).toHaveBeenCalledOnce();
       await loadAgentWorkflowById(secondStorage, 'missing-1');
-      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
       expect(safeParse).toHaveBeenCalledTimes(2);
 
       // The most recent ids are still cached and do not reparse.
       await loadAgentWorkflowById(storage, `missing-${AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE}`);
       await loadAgentWorkflowById(secondStorage, `missing-${AGENT_WORKFLOWS_BY_ID_CACHE_MAX_SIZE}`);
-      // eslint-disable-next-line vitest/prefer-called-times -- count matching the global rule's expectation
       expect(safeParse).toHaveBeenCalledTimes(2);
     } finally {
       safeParse.mockRestore();

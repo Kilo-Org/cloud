@@ -67,7 +67,7 @@ test('reports throwing schema parses and unguarded atob calls', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 9);
+  assert.equal(expected.length, 11);
   assert.equal(exitCode, 1);
 });
 

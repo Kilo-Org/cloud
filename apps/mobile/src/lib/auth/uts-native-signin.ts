@@ -241,11 +241,12 @@ export async function completeNativeSignIn(
     dpop_jkt: jkt,
     state,
   };
-  const request = nativeTokenRequest(proof, challenge, common);
   let session: MobileUtsSession | null = null;
   try {
-    // The issuer's refusal is answered inside the guarded region too: a token request it turns
-    // down must not leave the signing key it never bound on the device.
+    // Proof validation and the issuer's refusal are answered inside the guarded region too: a
+    // request that never becomes a session must not leave the signing key it never bound on the
+    // device.
+    const request = nativeTokenRequest(proof, challenge, common);
     const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value => {
       const parsed = UtsNativeTokenResponseSchema.safeParse(value);
       if (!parsed.success) {

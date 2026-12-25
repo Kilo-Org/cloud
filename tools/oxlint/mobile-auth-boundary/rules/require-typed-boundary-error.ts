@@ -44,13 +44,20 @@ function isSchemaName(name: string): boolean {
   return name.endsWith('Schema') || name.endsWith('schema');
 }
 
-function schemaObjectName(expression: ESTree.Expression): string | null {
+function schemaRootName(expression: ESTree.Expression): string | null {
   const target = unwrap(expression);
   if (target.type === 'Identifier') {
     return target.name;
   }
   if (target.type === 'MemberExpression') {
-    return memberPropertyName(target);
+    const property = memberPropertyName(target);
+    if (property !== null && isSchemaName(property)) {
+      return property;
+    }
+    return schemaRootName(target.object as ESTree.Expression);
+  }
+  if (target.type === 'CallExpression') {
+    return schemaRootName(target.callee);
   }
   return null;
 }
@@ -80,8 +87,8 @@ function isSchemaParseCallee(callee: ESTree.Expression): boolean {
   if (isBuiltinParserObject(object)) {
     return false;
   }
-  const name = schemaObjectName(object);
-  return name !== null && isSchemaName(name);
+  const name = schemaRootName(object);
+  return name !== null && (isSchemaName(name) || name === 'z');
 }
 
 function isAtobCallee(callee: ESTree.Expression): boolean {

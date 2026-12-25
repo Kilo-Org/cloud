@@ -33,6 +33,11 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import {
+  getCachedCreditCategoryStats,
+  invalidateCreditCategoryStatsCache,
+  type CreditCategoryAggregateStats,
+} from '@/lib/admin/credit-category-stats';
 
 const mockAfterResponse = jest.fn(async (_work: () => void | Promise<void>) => {});
 const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
@@ -84,6 +89,29 @@ async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
   mockAfterResponse.mockClear();
   await Promise.all(callbacks.map(callback => callback()));
+}
+
+type CreditStatsSummary = {
+  credit_count: number;
+  total_dollars: number;
+};
+
+function summarizeCreditStats(stats: CreditCategoryAggregateStats[]): CreditStatsSummary {
+  return stats.reduce(
+    (summary, entry) => ({
+      credit_count: summary.credit_count + entry.credit_count,
+      total_dollars: summary.total_dollars + entry.total_dollars,
+    }),
+    { credit_count: 0, total_dollars: 0 }
+  );
+}
+
+function summarizeCategoryStats(stats: CreditCategoryAggregateStats[]): CreditStatsSummary {
+  const entry = stats.find(row => row.credit_category === 'organization_custom');
+  return {
+    credit_count: entry?.credit_count ?? 0,
+    total_dollars: entry?.total_dollars ?? 0,
+  };
 }
 
 async function waitForLockWaiter(holderPid: number): Promise<void> {
@@ -691,6 +719,46 @@ describe('organization admin router', () => {
       expect(creditTransaction.description).toBe('Admin credit nullification');
     });
 
+    it('invalidates warmed credit category stats caches after nullifying credits', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const unrelatedLoader = jest.fn(async () => []);
+
+      invalidateCreditCategoryStatsCache();
+      try {
+        const beforeOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const beforeAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+
+        await caller.organizations.admin.nullifyCredits({
+          organizationId: testOrganization.id,
+        });
+
+        const afterOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const afterAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+
+        expect(afterOrg.credit_count - beforeOrg.credit_count).toBe(1);
+        expect(afterOrg.total_dollars - beforeOrg.total_dollars).toBeCloseTo(-5, 6);
+        expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+        expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(-5, 6);
+
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+      } finally {
+        invalidateCreditCategoryStatsCache();
+      }
+    });
+
     it('should reject admins without credit management access', async () => {
       const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
 
@@ -863,6 +931,89 @@ describe('organization admin router', () => {
         'organization_custom',
         'organization_custom',
       ]);
+    });
+
+    it('invalidates warmed credit category stats caches after a positive grant', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const unrelatedLoader = jest.fn(async () => []);
+
+      invalidateCreditCategoryStatsCache();
+      try {
+        const beforeOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const beforeAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+
+        await caller.organizations.admin.grantCredit({
+          organizationId: testOrganization.id,
+          amount_usd: 10,
+        });
+
+        const afterOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const afterAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+
+        expect(afterOrg.credit_count - beforeOrg.credit_count).toBe(1);
+        expect(afterOrg.total_dollars - beforeOrg.total_dollars).toBeCloseTo(10, 6);
+        expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+        expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(10, 6);
+
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+      } finally {
+        invalidateCreditCategoryStatsCache();
+      }
+    });
+
+    it('invalidates warmed credit category stats caches after a negative grant debit', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const unrelatedLoader = jest.fn(async () => []);
+
+      invalidateCreditCategoryStatsCache();
+      try {
+        const beforeOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const beforeAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+
+        await caller.organizations.admin.grantCredit({
+          organizationId: testOrganization.id,
+          amount_usd: -5,
+          description: 'Cache invalidation debit',
+        });
+
+        const afterOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const afterAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+
+        expect(afterOrg.credit_count - beforeOrg.credit_count).toBe(1);
+        expect(afterOrg.total_dollars - beforeOrg.total_dollars).toBeCloseTo(-5, 6);
+        expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+        expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(-5, 6);
+
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+      } finally {
+        invalidateCreditCategoryStatsCache();
+      }
     });
 
     it('should fail to grant negative credits without description', async () => {

@@ -10,10 +10,16 @@ import {
 } from './db';
 import type { DataExportDb } from './db';
 
+jest.mock('@vercel/functions', () => ({
+  ...jest.requireActual<object>('@vercel/functions'),
+  attachDatabasePool: jest.fn(),
+}));
+
 /** The exported reader surface these tests load freshly, without a runtime import of the module. */
 type DataExportModule = {
   isDataExportDbConfigured(): Promise<boolean>;
   getDataExportDb(): Promise<DataExportDb>;
+  closeDataExportDbConnection(): Promise<void>;
 };
 
 const VALID_EXPORT_URL = 'postgresql://user:password@127.0.0.1:5432/data_export';
@@ -32,11 +38,19 @@ function restoreEnv(key: string, value: string | undefined): void {
 const originalVercel = process.env.VERCEL;
 const originalNextPhase = process.env.NEXT_PHASE;
 const originalExportUrl = process.env.DATA_EXPORT_POSTGRES_URL;
+const originalNodeEnv = process.env.NODE_ENV;
+const originalUseProductionDb = process.env.USE_PRODUCTION_DB;
+const originalDatabaseCa = process.env.DATABASE_CA;
+const originalDataExportDatabaseCa = process.env.DATA_EXPORT_DATABASE_CA;
 
 afterEach(() => {
   restoreEnv('VERCEL', originalVercel);
   restoreEnv('NEXT_PHASE', originalNextPhase);
   restoreEnv('DATA_EXPORT_POSTGRES_URL', originalExportUrl);
+  restoreEnv('NODE_ENV', originalNodeEnv);
+  restoreEnv('USE_PRODUCTION_DB', originalUseProductionDb);
+  restoreEnv('DATABASE_CA', originalDatabaseCa);
+  restoreEnv('DATA_EXPORT_DATABASE_CA', originalDataExportDatabaseCa);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
 
@@ -318,5 +332,76 @@ describe('when the process reads its environment', () => {
 
     await expect(db.isDataExportDbConfigured()).resolves.toBe(false);
     await expect(db.getDataExportDb()).rejects.toThrow('DATA_EXPORT_POSTGRES_URL not configured');
+  });
+
+  describe('with production TLS policy', () => {
+    const remoteExportUrl = (sslmode?: 'disable' | 'require') =>
+      `postgresql://db.example.com:5432/data_export${sslmode ? `?sslmode=${sslmode}` : ''}`;
+
+    const remoteUrls = [
+      ['no sslmode', remoteExportUrl()],
+      ['sslmode=disable', remoteExportUrl('disable')],
+      ['sslmode=require', remoteExportUrl('require')],
+    ] as const;
+
+    function clearCaAndProductionDbOverride(): void {
+      delete process.env.DATABASE_CA;
+      delete process.env.DATA_EXPORT_DATABASE_CA;
+      delete process.env.USE_PRODUCTION_DB;
+    }
+
+    it.each(remoteUrls)(
+      'keeps verified TLS for a remote URL with %s under NODE_ENV=production',
+      async (_label, url) => {
+        process.env.DATA_EXPORT_POSTGRES_URL = url;
+        await loadFromEnvironment();
+        Reflect.set(process.env, 'NODE_ENV', 'production');
+        clearCaAndProductionDbOverride();
+
+        expect(() => dataExportClientConfig(url)).not.toThrow();
+        expect(dataExportClientConfig(url).ssl).toEqual({
+          minVersion: 'TLSv1.3',
+          rejectUnauthorized: true,
+        });
+      }
+    );
+
+    it.each(remoteUrls)(
+      'keeps verified TLS for a remote URL with %s under USE_PRODUCTION_DB=true',
+      async (_label, url) => {
+        process.env.DATA_EXPORT_POSTGRES_URL = url;
+        await loadFromEnvironment();
+        Reflect.set(process.env, 'NODE_ENV', 'test');
+        Reflect.set(process.env, 'USE_PRODUCTION_DB', 'true');
+        delete process.env.DATABASE_CA;
+        delete process.env.DATA_EXPORT_DATABASE_CA;
+
+        expect(() => dataExportClientConfig(url)).not.toThrow();
+        expect(dataExportClientConfig(url).ssl).toEqual({
+          minVersion: 'TLSv1.3',
+          rejectUnauthorized: true,
+        });
+      }
+    );
+
+    it.each(remoteUrls)(
+      'builds a pool with verified TLS for a remote URL with %s in production',
+      async (_label, url) => {
+        process.env.DATA_EXPORT_POSTGRES_URL = url;
+        const dbModule = await loadFromEnvironment();
+        Reflect.set(process.env, 'NODE_ENV', 'production');
+        clearCaAndProductionDbOverride();
+
+        try {
+          const db = await dbModule.getDataExportDb();
+          expect(db.$client.options.ssl).toEqual({
+            minVersion: 'TLSv1.3',
+            rejectUnauthorized: true,
+          });
+        } finally {
+          await dbModule.closeDataExportDbConnection();
+        }
+      }
+    );
   });
 });

@@ -1,6 +1,10 @@
 import { createRequire } from 'node:module';
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  getKiloPassHostingRecoveryCopy,
+  isKiloPassHostingRecoveryRetryable,
+} from '@/lib/kilo-pass/hosting-recovery';
 
 const mockUseQuery = jest.fn();
 const mockUseMutation = jest.fn();
@@ -53,6 +57,30 @@ function makeQuery(overrides: Partial<PollQuery['state']> = {}): PollQuery {
     },
   };
 }
+
+describe('Kilo Pass hosting recovery copy', () => {
+  it.each([
+    ['credits_not_settled', true, null, null],
+    ['enrollment_failed', true, '/claw/subscription', 'Choose hosting plan'],
+    ['requires_reprovision', false, null, null],
+    ['signup_unavailable', false, '/profile', 'Go to profile'],
+    ['hosting_ended', false, '/profile', 'Go to profile'],
+    ['missing_instance', false, null, null],
+    ['destroyed_instance', false, null, null],
+    ['stale_intent', false, '/claw/subscription', 'Choose hosting plan'],
+    ['invalid_intent', false, '/claw/subscription', 'Choose hosting plan'],
+    ['insufficient_credits', false, '/claw/subscription', 'Review hosting options'],
+    ['expired_commit', false, '/claw/subscription', 'Choose Standard hosting'],
+    ['unexpected_error', false, null, null],
+  ] as const)(
+    'maps %s to the canonical recovery policy',
+    (reason, canRetry, destination, destinationLabel) => {
+      const copy = getKiloPassHostingRecoveryCopy(reason);
+      expect(copy).toEqual(expect.objectContaining({ canRetry, destination, destinationLabel }));
+      expect(copy.canRetry).toBe(isKiloPassHostingRecoveryRetryable(reason));
+    }
+  );
+});
 
 describe('KiloPassAwardingCreditsClient polling', () => {
   async function loadClient() {

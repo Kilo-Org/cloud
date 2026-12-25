@@ -1,5 +1,10 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
+  KILO_PASS_HOSTING_ACTION_REQUIRED_REASONS,
+  KILO_PASS_HOSTING_RETRYABLE_REASONS,
+  type KiloPassHostingActionRequiredReason,
+} from '@/lib/kilo-pass/hosting-recovery';
+import {
   baseProcedure,
   createTRPCRouter,
   type TRPCContext,
@@ -1250,35 +1255,18 @@ const ActivateCheckoutHostingOutputSchema = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('retryable_failure'),
     hostingIntent: KiloClawHostingPlanSchema,
-    reason: z.enum(['credits_not_settled', 'enrollment_failed']),
+    reason: z.enum(KILO_PASS_HOSTING_RETRYABLE_REASONS),
   }),
   z.object({
     outcome: z.literal('action_required'),
     hostingIntent: z.enum(['standard', 'commit', 'expired_commit']),
-    reason: z.enum([
-      'invalid_intent',
-      'stale_intent',
-      'missing_instance',
-      'destroyed_instance',
-      'requires_reprovision',
-      'signup_unavailable',
-      'hosting_ended',
-      'insufficient_credits',
-      'expired_commit',
-      'unexpected_error',
-    ]),
+    reason: z.enum(KILO_PASS_HOSTING_ACTION_REQUIRED_REASONS),
   }),
 ]);
 
-type ActivateCheckoutHostingOutput = z.infer<typeof ActivateCheckoutHostingOutputSchema>;
-type HostingActivationActionRequiredReason = Extract<
-  ActivateCheckoutHostingOutput,
-  { outcome: 'action_required' }
->['reason'];
-
 type CreditEnrollmentDisposition = {
   idempotentConflict: boolean;
-  actionRequiredReason: HostingActivationActionRequiredReason;
+  actionRequiredReason: KiloPassHostingActionRequiredReason;
 };
 
 const CREDIT_ENROLLMENT_DISPOSITIONS = {

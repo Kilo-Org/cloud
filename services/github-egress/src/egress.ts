@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import {
+  GITHUB_EGRESS_AUDIENCES,
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
@@ -11,8 +12,14 @@ import {
   type GitHubEgressAudience,
   type GitHubEgressReason,
 } from '@kilocode/github-egress-client/contract';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { failureResponse, type Verifier, type VerifyResult } from '@kilocode/verify';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  createVerifier,
+  failureResponse,
+  httpJwksSource,
+  type Verifier,
+  type VerifyResult,
+} from '@kilocode/verify';
 import { createLimits, type LimitConfig, type Limits } from './limits';
 import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream';
 
@@ -53,6 +60,29 @@ const FORWARDED_RESPONSE_HEADERS = [
 const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
 /** An encoded slash or backslash can become a path separator at the origin. */
 const ENCODED_SEPARATOR = /%2f|%5c/i;
+
+/** Builds one verifier per configured environment and canonical audience. */
+export function createEgressVerifiers(options: {
+  environments: readonly StsEnvironment[];
+  publicUrl: string;
+}): EgressVerifier[] {
+  return options.environments.flatMap(environment =>
+    GITHUB_EGRESS_AUDIENCES.map(audience => ({
+      issuer: STS_ISSUERS[environment],
+      environment,
+      audience,
+      verifier: createVerifier({
+        audience,
+        environment,
+        resourceMetadataUrl: `${options.publicUrl}/.well-known/oauth-protected-resource`,
+        sts: {
+          issuer: STS_ISSUERS[environment],
+          jwks: httpJwksSource(STS_ISSUERS[environment]),
+        },
+      }),
+    }))
+  );
+}
 
 export type EgressVerifier = {
   issuer: string;

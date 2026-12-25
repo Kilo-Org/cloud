@@ -3,6 +3,7 @@ import { createServer, request as httpRequest, type IncomingMessage } from 'node
 import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 import {
+  GITHUB_EGRESS_AUDIENCES,
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_GIT_AUDIENCE,
@@ -12,9 +13,11 @@ import {
   GITHUB_EGRESS_REQUEST_ID_HEADER,
   GITHUB_EGRESS_REST_AUDIENCE,
 } from '@kilocode/github-egress-client/contract';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   createEgress,
+  createEgressVerifiers,
   type EgressLogLine,
   type EgressRequest,
   type EgressResponse,
@@ -1258,6 +1261,28 @@ describe('upstream failures', () => {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+  });
+});
+
+describe('verifiers', () => {
+  it('creates one verifier per configured environment and canonical audience', () => {
+    const environments: StsEnvironment[] = ['production', 'development'];
+
+    const verifiers = createEgressVerifiers({
+      environments,
+      publicUrl: 'https://egress.example.com',
+    });
+
+    expect(verifiers.map(({ environment, audience }) => ({ environment, audience }))).toEqual(
+      environments.flatMap(environment =>
+        GITHUB_EGRESS_AUDIENCES.map(audience => ({ environment, audience }))
+      )
+    );
+    expect(verifiers.map(verifier => verifier.issuer)).toEqual(
+      environments.flatMap(environment =>
+        GITHUB_EGRESS_AUDIENCES.map(() => STS_ISSUERS[environment])
+      )
+    );
   });
 });
 

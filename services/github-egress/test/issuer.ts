@@ -1,6 +1,5 @@
 import {
-  GITHUB_EGRESS_GIT_AUDIENCE,
-  GITHUB_EGRESS_REST_AUDIENCE,
+  GITHUB_EGRESS_AUDIENCES,
   type GitHubEgressAudience,
 } from '@kilocode/github-egress-client/contract';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
@@ -38,11 +37,7 @@ export async function testIssuer(
 
 /** One verifier per audience, as the process builds them. */
 export function verifiersFor(issuer: TestIssuer): EgressVerifier[] {
-  const audiences: GitHubEgressAudience[] = [
-    GITHUB_EGRESS_REST_AUDIENCE,
-    GITHUB_EGRESS_GIT_AUDIENCE,
-  ];
-  return audiences.map(audience => ({
+  return GITHUB_EGRESS_AUDIENCES.map(audience => ({
     issuer: issuer.issuer,
     environment: issuer.environment,
     audience,

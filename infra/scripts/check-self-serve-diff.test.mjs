@@ -240,10 +240,14 @@ test('tofu test reads resources.auto.tfvars.json via -var-file', t => {
       join(dest, 'resources.auto.tfvars.json'),
       '{"queues":{"my_jobs":{"jurisdiction":null,"message_retention_seconds":345600}}}'
     );
-    const init = spawnSync('tofu', ['init', '-backend=false', '-input=false', '-lockfile=readonly'], {
-      cwd: dest,
-      encoding: 'utf8',
-    });
+    const init = spawnSync(
+      'tofu',
+      ['init', '-backend=false', '-input=false', '-lockfile=readonly'],
+      {
+        cwd: dest,
+        encoding: 'utf8',
+      }
+    );
     assert.equal(init.status, 0, `${init.stdout}${init.stderr}`);
     const run = spawnSync('tofu', ['test', '-no-color', '-var-file=resources.auto.tfvars.json'], {
       cwd: dest,

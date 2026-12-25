@@ -150,14 +150,21 @@ export function isInvitedOrgMember(member: OrgMember): member is InvitedOrgMembe
 /**
  * Parent organization's Kilo Pass for Orgs summary. The API is restricted to
  * the parent agreement owner (`organizationParentBillingProcedure` rejects
- * child orgs and non-billing roles), so `enabled` must only be true when the
- * user has a billing-capable role AND no payload reports a parent id AND the
- * membership payload confirmed this organization is top-level
- * (`parent_organization_id === null` on `withMembers`). A child organization —
- * from either payload — and one whose parent link is still unknown must never
- * fire this query. A `null` in an `organizations.list` entry is not
- * confirmation on its own: that entry can be a persisted value written before
- * an admin moved the organization under a parent.
+ * child orgs and non-billing roles), so callers enable it only with a
+ * billing-capable role and a top-level organization signal. A child
+ * organization — from either payload — and one whose parent link is still
+ * unknown must never fire this query.
+ *
+ * The two callers rely on different top-level guarantees:
+ * - The organization hub waits for the freshly fetched membership payload
+ *   (`parent_organization_id === null` on `withMembers`): a `null` in an
+ *   `organizations.list` entry is not confirmation on its own there, because
+ *   that entry can be a persisted value written before an admin moved the
+ *   organization under a parent.
+ * - The billing screen skips the member-roster fetch and enables on the list
+ *   entry's own `parentOrganizationId === null`; if that cached entry is stale,
+ *   the summary's permission refusal hides the section and refetches the
+ *   organization list.
  */
 export function useOrgKiloPassSummary(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

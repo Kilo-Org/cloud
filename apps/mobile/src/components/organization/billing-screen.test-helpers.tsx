@@ -51,6 +51,7 @@ const boundary = vi.hoisted(() => ({
   trialEndsAt: null as string | null,
   role: 'owner',
   parentOrganizationId: null as string | null | undefined,
+  refetch: vi.fn(),
 }));
 
 /** The id each billing read was keyed on. */
@@ -89,6 +90,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
       },
       role: boundary.role,
       isResolving: boundary.isResolving,
+      refetch: boundary.refetch,
     };
   },
   useOrgParentLink: () => {
@@ -165,7 +167,7 @@ vi.mock('@/components/organization/org-kilo-pass-row-state', () => ({
   getOrgKiloPassRowState: (params: { data?: unknown; isError: boolean }) => {
     if (params.data != null) {
       return {
-        subtitle: 'subscribed',
+        subtitle: i18n.t('organization.kiloPass.notSubscribed'),
         tone: 'default',
         action: 'none',
         actionLabel: null,
@@ -176,17 +178,17 @@ vi.mock('@/components/organization/org-kilo-pass-row-state', () => ({
     }
     if (params.isError) {
       return {
-        subtitle: 'Could not load',
+        subtitle: i18n.t('organization.kiloPass.couldNotLoadStatus'),
         tone: 'warn',
         action: 'retry',
-        actionLabel: 'Retry',
-        accessibilityHint: null,
+        actionLabel: i18n.t('common.retry'),
+        accessibilityHint: i18n.t('organization.kiloPass.retryHint'),
         attention: true,
         loading: false,
       };
     }
     return {
-      subtitle: 'Loading',
+      subtitle: i18n.t('common.loading'),
       tone: 'default',
       action: 'none',
       actionLabel: null,
@@ -340,6 +342,7 @@ export function resetBillingQueries() {
   reads.kiloPass = { organizationId: undefined, enabled: false };
   boundary.role = 'owner';
   boundary.parentOrganizationId = null;
+  boundary.refetch.mockClear();
   platform.linkAllowed = true;
   queries.seats.data = { usedSeats: 3, totalSeats: 3 };
   queries.autoTopUp.data = { enabled: true, amountCents: 5000, thresholdCents: 1000 };

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- The billing readout composes the plan, seats, auto top-up and Kilo Pass blocks on one screen. */
-import { type ReactNode } from 'react';
+import { type ReactNode, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -83,16 +83,30 @@ export function OrganizationBillingScreen({
   organizationIdOverride,
 }: OrganizationBillingScreenProps = {}) {
   const { t } = useTranslation();
-  const { organizationId, role, org, isResolving } = useOrgBoundary(organizationIdOverride);
+  const {
+    organizationId,
+    role,
+    org,
+    isResolving,
+    refetch: refetchOrganizations,
+  } = useOrgBoundary(organizationIdOverride);
   const hasBillingRole = isMoneyRole(role);
   const subscription = useOrgSeatSubscription(organizationId, hasBillingRole);
   const seats = useOrgSeats(organizationId);
   const autoTopUp = useOrgAutoTopUpConfig(organizationId, hasBillingRole);
   const parentOrganizationId = org?.parentOrganizationId;
-  const kiloPassSummary = useOrgKiloPassSummary(
-    organizationId,
-    hasBillingRole && parentOrganizationId === null
-  );
+  const kiloPassEnabled = hasBillingRole && parentOrganizationId === null;
+  const kiloPassSummary = useOrgKiloPassSummary(organizationId, kiloPassEnabled);
+  // A refusal on an enabled read means the cached list entry is stale (the
+  // organization moved under a parent), so the section below hides and the
+  // list is asked to refresh instead of the read offering a dead Retry.
+  const kiloPassPermissionDenied =
+    kiloPassEnabled && kiloPassSummary.isError && isPermissionDeniedError(kiloPassSummary.error);
+  useEffect(() => {
+    if (kiloPassPermissionDenied) {
+      void refetchOrganizations();
+    }
+  }, [kiloPassPermissionDenied, refetchOrganizations]);
   // The storefront rule that decides whether the lapsed-plan banner may link to
   // the web billing page. Read with the other hooks, before the boundary's
   // early returns.
@@ -156,11 +170,8 @@ export function OrganizationBillingScreen({
   const autoTopUpReadout = autoTopUp.data ? getAutoTopUpReadout(autoTopUp.data) : null;
 
   // A child organization has no Kilo Pass of its own; an unknown parent link
-  // keeps the row, which renders its loading state. A permission refusal means
-  // the cached list entry is stale (the organization moved under a parent), so
-  // the section hides while the list refreshes instead of offering a dead Retry.
-  const kiloPassPermissionDenied =
-    kiloPassSummary.isError && isPermissionDeniedError(kiloPassSummary.error);
+  // keeps the row, which renders its loading state. A permission refusal hides
+  // the section while the list refreshes, as handled above.
   const kiloPassRowState =
     parentOrganizationId != null || kiloPassPermissionDenied
       ? null

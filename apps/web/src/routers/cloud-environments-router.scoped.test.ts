@@ -151,6 +151,7 @@ describe('signed organization scope enforcement', () => {
         () => caller.update({ environmentId: ENVIRONMENT_ID, name: 'omitted' }),
         () => caller.delete({ environmentId: ENVIRONMENT_ID }),
         () => caller.buildStatus({ environmentId: ENVIRONMENT_ID }),
+        () => caller.buildStatuses({ environmentIds: [ENVIRONMENT_ID] }),
         () =>
           caller.build({
             environmentId: ENVIRONMENT_ID,

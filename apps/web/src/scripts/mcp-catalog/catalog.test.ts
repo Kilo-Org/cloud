@@ -175,6 +175,9 @@ describe('mcp-catalog catalog', () => {
       // Bulk profile variable writes stay out of MCP; the single-variable path is already exposed.
       expect(isDenylistedPath('agentProfiles.setVars')).toBe(true);
       expect(isDenylistedPath('agentProfiles.setVar')).toBe(false);
+      // Native new-session batching stays out of MCP; the single-environment read remains exposed.
+      expect(isDenylistedPath('cloudEnvironments.buildStatuses')).toBe(true);
+      expect(isDenylistedPath('cloudEnvironments.buildStatus')).toBe(false);
       // Org admins set browser control in the app only: an agent must not widen its own access.
       expect(isDenylistedPath('organizations.settings.updateBrowserControl')).toBe(true);
       expect(isDenylistedPath('organizations.settings.updateLocalSessionSync')).toBe(true);

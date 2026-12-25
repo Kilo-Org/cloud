@@ -1,4 +1,5 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings } from '@kilocode/db/schema';
 import type { NewSecurityFinding } from '@kilocode/db/schema';
@@ -178,6 +179,50 @@ describe('getDashboardStats', () => {
       title: 'Finding needing analysis',
       analysisStatus: null,
     });
+  });
+
+  it('extracts analysis JSONB fields once in the shared base CTE instead of re-reading them downstream', async () => {
+    const user = await insertTestUser();
+    await db.insert(security_findings).values([
+      finding(user.id, 'dashboard-jsonb-complete', {
+        analysis_status: 'completed',
+        analysis: analysis({ isExploitable: true, suggestedAction: 'open_pr' }),
+      }),
+      finding(user.id, 'dashboard-jsonb-pending', {
+        analysis_status: 'pending',
+      }),
+    ]);
+
+    const executeSpy = jest.spyOn(readDb, 'execute');
+    try {
+      await getDashboardStats({
+        owner: { userId: user.id },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const { sql: text } = new PgDialect().sqlToQuery(executeSpy.mock.calls[0]?.[0] as never);
+      const baseStart = text.indexOf('WITH base AS (');
+      const openAggStart = text.indexOf('open_agg AS (');
+      expect(baseStart).toBeGreaterThanOrEqual(0);
+      expect(openAggStart).toBeGreaterThan(baseStart);
+
+      const baseSelect = text.slice(baseStart, openAggStart);
+      expect(baseSelect).toContain("->'sandboxAnalysis'->>'isExploitable' AS is_exploitable");
+      expect(baseSelect).toContain("->'triage'->>'suggestedAction' AS triage_suggested_action");
+      expect(baseSelect).toMatch(
+        /COALESCE\([\s\S]*->'sandboxAnalysis'->>'suggestedAction'[\s\S]*\)\s+AS effective_suggested_action/
+      );
+      expect(baseSelect).not.toMatch(/\bAS analysis\b/);
+
+      const downstream = text.slice(openAggStart);
+      expect(downstream).not.toMatch(/analysis\s*->/);
+      expect(downstream).toContain('effective_suggested_action');
+      expect(downstream).toContain('triage_suggested_action');
+    } finally {
+      executeSpy.mockRestore();
+    }
   });
 
   it('reads dashboard aggregates and lists in a single database round trip', async () => {

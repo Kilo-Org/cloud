@@ -10132,6 +10132,14 @@ export const security_findings = pgTable(
       .where(
         sql`${table.status} = 'fixed' AND ${table.fixed_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
       ),
+    index('idx_security_findings_org_status_repo')
+      .on(table.owned_by_organization_id, table.status, table.repo_full_name)
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_security_findings_user_status_repo')
+      .on(table.owned_by_user_id, table.status, table.repo_full_name)
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),

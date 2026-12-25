@@ -1,8 +1,12 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
+  PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+  collectPrivateWorkspaceDirectories,
+  createPublicShareTextProjector,
   decodeKiloSdkMessagesCursor,
   getSessionShareExpiresAt,
+  projectPrivateWorkspaceObject,
   sessionIdSchema,
   sessionShareDurationSchema,
   sessionLiveSummarySchema,
@@ -117,6 +121,7 @@ import {
   type SessionLiveSummaryState,
 } from './session-live-summary';
 import {
+  MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES,
   createPreviousPartLayoutChecker,
   personalDiffVersion,
   readKiloSdkMessages,
@@ -139,6 +144,7 @@ import {
   type BriefingExcerpt,
 } from '../ingest/briefing-excerpt';
 import { laterLastActivityAt } from '../ingest/last-activity';
+import { enqueueProjectedR2Stream } from './public-share-stream';
 import { higherTotalCostMicrodollars } from '../ingest/total-cost';
 import {
   SHARE_INFO_KEY_PREFIX,
@@ -2416,7 +2422,11 @@ export class SessionIngestDO extends DurableObject<Env> {
     const snapshot = await readKiloSdkSessionSnapshot(this.db, this.env.SESSION_INGEST_R2);
     // Session details are optional for reading an existing transcript.
     const shareInfo = snapshot.kind === 'value' ? projectSharedSessionInfo(snapshot.info) : '{}';
-    return this.buildSessionExportStream({ includeSessionDiff: false, shareInfo });
+    return this.buildSessionExportStream({
+      includeSessionDiff: false,
+      shareInfo,
+      publicShareDirectory: PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+    });
   }
 
   /**
@@ -2490,6 +2500,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       ingestedBeforeMs: params.ingestedBeforeMs,
       includeSessionDiff: false,
       shareInfo: this.readShareInfo(params.publicId),
+      publicShareDirectory: PUBLIC_SHARED_WORKSPACE_DIRECTORY,
     });
   }
 
@@ -2507,11 +2518,13 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestedBeforeMs?: number;
     includeSessionDiff?: boolean;
     shareInfo?: string | null;
+    publicShareDirectory?: string;
   }): ReadableStream<Uint8Array> {
     const db = this.db;
     const r2 = this.env.SESSION_INGEST_R2;
     const encoder = new TextEncoder();
     const upToMessageId = options.upToMessageId;
+    const publicShareDirectory = options.publicShareDirectory;
     const ingestedBeforeCondition =
       options.ingestedBeforeMs === undefined
         ? undefined
@@ -2556,9 +2569,130 @@ export class SessionIngestDO extends DurableObject<Env> {
       },
       async start(controller) {
         try {
+          const MAX_STREAM_COLLECTED_DIRECTORIES = 64;
+          const privateDirectories = new Set<string>();
+          let replacePublicText: ((text: string) => string) | null = null;
+          const collectPublicMetadataOnly = (value: unknown): boolean => {
+            if (privateDirectories.size >= MAX_STREAM_COLLECTED_DIRECTORIES) return false;
+            const before = privateDirectories.size;
+            collectPrivateWorkspaceDirectories([value], privateDirectories);
+            return privateDirectories.size > before;
+          };
+          const collectPublicMetadata = (value: unknown): void => {
+            if (publicShareDirectory === undefined) return;
+            if (collectPublicMetadataOnly(value)) {
+              replacePublicText = createPublicShareTextProjector(
+                [...privateDirectories],
+                publicShareDirectory
+              );
+            }
+          };
+          const collectJsonMetadataOnly = (raw: string): void => {
+            try {
+              collectPublicMetadataOnly(JSON.parse(raw));
+            } catch {
+              // Ignore malformed JSON during metadata pre-scan.
+            }
+          };
+          const projectPublicJson = (raw: string, collectMetadata: boolean): string => {
+            if (replacePublicText === null) return raw;
+            // Fast path: skip JSON parse/serialize when no private workspace marker appears
+            // and no metadata collection is required.
+            if (!collectMetadata && !/workspace|worktree_|sessions|%/i.test(raw)) return raw;
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              return replacePublicText(raw);
+            }
+            if (collectMetadata) collectPublicMetadata(parsed);
+            if (typeof parsed === 'object' && parsed !== null) {
+              return JSON.stringify(projectPrivateWorkspaceObject(parsed, replacePublicText));
+            }
+            if (typeof parsed === 'string') {
+              return JSON.stringify(replacePublicText(parsed));
+            }
+            return raw;
+          };
+
+          if (publicShareDirectory !== undefined) {
+            if (options.shareInfo) collectJsonMetadataOnly(options.shareInfo);
+            const sessionRow = db
+              .select({
+                item_data: ingestItems.item_data,
+                item_data_r2_key: ingestItems.item_data_r2_key,
+              })
+              .from(ingestItems)
+              .where(eq(ingestItems.item_type, 'session'))
+              .limit(1)
+              .get();
+            if (sessionRow) {
+              if (sessionRow.item_data_r2_key) {
+                try {
+                  const resolvedSession = await resolveExportItemData(sessionRow, r2);
+                  if (resolvedSession?.kind === 'r2') {
+                    if (resolvedSession.obj.size <= MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES) {
+                      collectJsonMetadataOnly(await resolvedSession.obj.text());
+                    } else {
+                      await cancelResolvedR2Body(resolvedSession);
+                    }
+                  } else if (resolvedSession?.kind === 'inline') {
+                    collectJsonMetadataOnly(resolvedSession.data);
+                  }
+                } catch {
+                  // Session metadata pre-scan is optional; embedded Cloud Agent root
+                  // redaction still applies without it.
+                }
+              } else {
+                collectJsonMetadataOnly(sessionRow.item_data);
+              }
+            }
+            // Extract only small path metadata fields in SQLite instead of hydrating full
+            // inline message bodies (which may carry multi-MiB summary.diffs).
+            const inlineMessagePaths = db
+              .selectDistinct({
+                directory: sql<
+                  string | null
+                >`json_extract(${ingestItems.item_data}, '$.directory')`,
+                role: sql<string | null>`json_extract(${ingestItems.item_data}, '$.role')`,
+                cwd: sql<string | null>`json_extract(${ingestItems.item_data}, '$.path.cwd')`,
+                root: sql<string | null>`json_extract(${ingestItems.item_data}, '$.path.root')`,
+              })
+              .from(ingestItems)
+              .where(
+                and(
+                  eq(ingestItems.item_type, 'message'),
+                  isNull(ingestItems.item_data_r2_key),
+                  ingestedBeforeCondition
+                )
+              )
+              .limit(512)
+              .all();
+            for (const row of inlineMessagePaths) {
+              collectPublicMetadataOnly({
+                ...(row.directory !== null ? { directory: row.directory } : {}),
+                ...(row.role !== null ? { role: row.role } : {}),
+                ...(row.cwd !== null || row.root !== null
+                  ? {
+                      path: {
+                        ...(row.cwd !== null ? { cwd: row.cwd } : {}),
+                        ...(row.root !== null ? { root: row.root } : {}),
+                      },
+                    }
+                  : {}),
+              });
+            }
+            // Build the matcher once after the pre-scan completes.
+            replacePublicText = createPublicShareTextProjector(
+              [...privateDirectories],
+              publicShareDirectory
+            );
+            if (cancelled) return;
+          }
+
           controller.enqueue(encoder.encode('{"info":'));
           if (options.shareInfo !== undefined) {
-            controller.enqueue(encoder.encode(options.shareInfo ?? '{}'));
+            controller.enqueue(encoder.encode(projectPublicJson(options.shareInfo ?? '{}', false)));
           } else {
             const sessionRow = db
               .select({
@@ -2714,7 +2848,25 @@ export class SessionIngestDO extends DurableObject<Env> {
                   firstMsg = false;
                   controller.enqueue(encoder.encode('{"info":'));
                   streamed = true;
-                  await enqueueResolvedItemData(controller, resolved, encoder);
+                  if (replacePublicText !== null) {
+                    if (
+                      resolved.kind === 'r2' &&
+                      resolved.obj.size > MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES
+                    ) {
+                      await enqueueProjectedR2Stream(
+                        controller,
+                        resolved.obj,
+                        encoder,
+                        replacePublicText
+                      );
+                    } else {
+                      const rawMessage =
+                        resolved.kind === 'inline' ? resolved.data : await resolved.obj.text();
+                      controller.enqueue(encoder.encode(projectPublicJson(rawMessage, true)));
+                    }
+                  } else {
+                    await enqueueResolvedItemData(controller, resolved, encoder);
+                  }
                   controller.enqueue(encoder.encode(',"parts":['));
                   firstPart = true;
                 } finally {
@@ -2736,7 +2888,25 @@ export class SessionIngestDO extends DurableObject<Env> {
                 if (!firstPart) controller.enqueue(encoder.encode(','));
                 firstPart = false;
                 streamed = true;
-                await enqueueResolvedItemData(controller, resolved, encoder);
+                if (replacePublicText !== null) {
+                  if (
+                    resolved.kind === 'r2' &&
+                    resolved.obj.size > MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES
+                  ) {
+                    await enqueueProjectedR2Stream(
+                      controller,
+                      resolved.obj,
+                      encoder,
+                      replacePublicText
+                    );
+                  } else {
+                    const rawPart =
+                      resolved.kind === 'inline' ? resolved.data : await resolved.obj.text();
+                    controller.enqueue(encoder.encode(projectPublicJson(rawPart, false)));
+                  }
+                } else {
+                  await enqueueResolvedItemData(controller, resolved, encoder);
+                }
               } finally {
                 if (!streamed) {
                   await cancelResolvedR2Body(resolved);

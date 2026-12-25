@@ -13,6 +13,8 @@ const KNOWN_PATH_ROOT_PATTERN = new RegExp(
     String.raw`[^/]+|app)(?=\/|$)`
 );
 
+export const PUBLIC_SHARED_WORKSPACE_DIRECTORY = '/cloud-agent/workspace';
+
 export function projectKnownCloudAgentPath(
   path: string,
   publicDirectory: string
@@ -22,16 +24,43 @@ export function projectKnownCloudAgentPath(
   return publicDirectory + path.slice(root.length);
 }
 
-const PRIVATE_DIRECTORY_PATTERN = new RegExp(
-  String.raw`^\/.*\/worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}$`,
+const PRIVATE_WORKTREE_DIRECTORY_PATTERN = new RegExp(
+  String.raw`^\/(?!workspace\/app\/).*\/worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}$`,
+  'i'
+);
+const PRIVATE_CLOUD_AGENT_DIRECTORY_PATTERN = new RegExp(
+  String.raw`^\/workspace\/(?!app\/)(?:(?!\.\.?\/)[^/]+\/){1,2}(?:sessions\/(?!\.\.?$)[A-Za-z0-9._-]+|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}(?!\.\.?$)[A-Za-z0-9._-]+)$`,
   'i'
 );
 const WORKTREE_MARKER_PATTERN = new RegExp(
   String.raw`\/worktrees\/${WORKTREE_ID_PREFIX_PATTERN}`,
   'i'
 );
+const SESSION_MARKER_PATTERN = /\/sessions\//i;
+const BOTH_MARKERS_PATTERN = new RegExp(
+  `${WORKTREE_MARKER_PATTERN.source}|${SESSION_MARKER_PATTERN.source}`,
+  'i'
+);
 
 const WORKTREE_NAME_PATTERN = /worktree_/i;
+const SESSION_NAME_PATTERN = /sessions/i;
+const BOTH_NAMES_PATTERN = /worktree_|sessions/i;
+const WORKSPACE_NAME_PATTERN = /workspace/i;
+const EMBEDDED_WORKSPACE_SEGMENTS =
+  String.raw`\/workspace\/(?!app\/)(?:(?!\.\.?\/)[^/\s"'` + '`' + String.raw`<>&?#\\]+\/){1,2}`;
+const EMBEDDED_UUID_ROOT_BRANCH =
+  EMBEDDED_WORKSPACE_SEGMENTS +
+  String.raw`(?:sessions\/${CLOUD_AGENT_PATH_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN})`;
+const EMBEDDED_PREFIXED_ROOT_BRANCH =
+  String.raw`(?<=^|[\s"'` +
+  '`' +
+  String.raw`<>&?#=,;:(\[{|*\x1b]|file:\/\/|\/\/)` +
+  EMBEDDED_WORKSPACE_SEGMENTS +
+  String.raw`(?:sessions\/(?:${CLOUD_AGENT_PATH_ID_PREFIX_PATTERN}[A-Za-z0-9._-]+|${LOWERCASE_UUID_PATTERN})|worktrees\/${WORKTREE_ID_PREFIX_PATTERN}[A-Za-z0-9._-]+)`;
+const EMBEDDED_CLOUD_AGENT_ROOT_PATTERN = new RegExp(
+  `${EMBEDDED_UUID_ROOT_BRANCH}|${EMBEDDED_PREFIXED_ROOT_BRANCH}`,
+  'gi'
+);
 const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
 // Ends at a URI delimiter too, so plain paths never swallow query or fragment suffixes.
 const PATH_TOKEN_PATTERN = /\/[^\s"'`<>&?#]*/g;
@@ -99,10 +128,10 @@ function safeDecodePercent(token: string): string {
   });
 }
 
-/** Whether text names a worktree, including a percent-encoded spelling of the prefix. */
-function hasWorktreeName(text: string): boolean {
-  if (WORKTREE_NAME_PATTERN.test(text)) return true;
-  return text.includes('%') && WORKTREE_NAME_PATTERN.test(safeDecodePercent(text));
+/** Whether text names a private workspace marker, including a percent-encoded spelling. */
+function hasPrivateMarker(text: string, pattern: RegExp): boolean {
+  if (pattern.test(text)) return true;
+  return text.includes('%') && pattern.test(safeDecodePercent(text));
 }
 
 /** Resolves `//`, `/./` and `/../` in one path. Leading slashes stay: they may end a URI scheme. */
@@ -117,8 +146,12 @@ function canonicalPath(path: string): string {
   return leading + segments.join('/');
 }
 
-function isPrivateWorktreeDirectory(directory: unknown): directory is string {
-  return typeof directory === 'string' && PRIVATE_DIRECTORY_PATTERN.test(directory);
+function isPrivateWorkspaceDirectory(directory: unknown): directory is string {
+  return (
+    typeof directory === 'string' &&
+    (PRIVATE_WORKTREE_DIRECTORY_PATTERN.test(directory) ||
+      PRIVATE_CLOUD_AGENT_DIRECTORY_PATTERN.test(directory))
+  );
 }
 
 function foldCodeUnit(code: number): number {
@@ -282,7 +315,7 @@ function createPrivateWorktreeMatcher(
 }
 
 /** Projects one string: the path as written, then its URI-encoded and non-canonical spellings. */
-function createTextProjector(
+export function createPrivateWorkspaceTextProjector(
   directories: readonly string[],
   publicDirectory: string
 ): (text: string) => string {
@@ -292,19 +325,35 @@ function createTextProjector(
     publicDirectory.replaceAll('/', '%2F')
   );
   let minimumLength = Number.POSITIVE_INFINITY;
+  let hasWorktree = false;
+  let hasSession = false;
   for (const directory of directories) {
     if (directory.length < minimumLength) minimumLength = directory.length;
+    if (WORKTREE_MARKER_PATTERN.test(directory)) hasWorktree = true;
+    if (SESSION_MARKER_PATTERN.test(directory)) hasSession = true;
   }
+  const namePattern =
+    hasWorktree && hasSession
+      ? BOTH_NAMES_PATTERN
+      : hasSession
+        ? SESSION_NAME_PATTERN
+        : WORKTREE_NAME_PATTERN;
+  const markerPattern =
+    hasWorktree && hasSession
+      ? BOTH_MARKERS_PATTERN
+      : hasSession
+        ? SESSION_MARKER_PATTERN
+        : WORKTREE_MARKER_PATTERN;
 
   return text => {
-    // Every spelling is at least as long as the directory and names its worktree.
-    if (text.length < minimumLength || !hasWorktreeName(text)) return text;
-    let projected = WORKTREE_MARKER_PATTERN.test(text) ? replace(text) : text;
+    // Every spelling is at least as long as the directory and names its workspace kind.
+    if (text.length < minimumLength || !hasPrivateMarker(text, namePattern)) return text;
+    let projected = markerPattern.test(text) ? replace(text) : text;
     if (projected.includes('%')) projected = replaceEncoded(projected);
-    if (!hasWorktreeName(projected)) return projected;
+    if (!hasPrivateMarker(projected, namePattern)) return projected;
     if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
       projected = projected.replace(PATH_TOKEN_PATTERN, token => {
-        if (!hasWorktreeName(token)) return token;
+        if (!hasPrivateMarker(token, namePattern)) return token;
         const canonical = canonicalPath(token);
         const replaced = replace(canonical);
         return replaced === canonical ? token : replaced;
@@ -319,8 +368,9 @@ function createTextProjector(
       const replaced = replace(canonical);
       if (replaced === canonical) return token;
       if (isMixed) {
-        // Preserve original percent-encoding on a clean suffix after the matched worktree segment.
-        const rawMatch = /worktree_[0-9a-f-]+((?:\/[^/]*)*)$/i.exec(token);
+        // Preserve original percent-encoding on a clean suffix after the matched workspace segment.
+        const rawMatch =
+          /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i.exec(token);
         const rawSuffix = rawMatch?.[1];
         if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
           const decodedSuffix = safeDecodePercent(rawSuffix);
@@ -396,14 +446,12 @@ function projectStrings(target: object, replace: (text: string) => string): void
   renameKeys(target, keys, replace);
 }
 
-export function projectPrivateWorktreePaths<T extends object>(
-  value: T,
+export function collectPrivateWorkspaceDirectories(
   metadata: readonly unknown[],
-  publicDirectory: string
-): T {
-  const privateDirectories = new Set<string>();
+  target: Set<string> = new Set<string>()
+): Set<string> {
   const addDirectory = (directory: unknown) => {
-    if (isPrivateWorktreeDirectory(directory)) privateDirectories.add(directory);
+    if (isPrivateWorkspaceDirectory(directory)) target.add(directory);
   };
 
   for (const info of metadata) {
@@ -421,11 +469,131 @@ export function projectPrivateWorktreePaths<T extends object>(
     }
   }
 
+  return target;
+}
+
+export function projectPrivateWorkspaceObject<T extends object>(
+  value: T,
+  replace: (text: string) => string
+): T {
+  const projected = structuredClone(value);
+  projectStrings(projected, replace);
+  return projected;
+}
+
+export function projectPrivateWorktreePaths<T extends object>(
+  value: T,
+  metadata: readonly unknown[],
+  publicDirectory: string
+): T {
+  const privateDirectories = collectPrivateWorkspaceDirectories(metadata);
   const projected = structuredClone(value);
   if (privateDirectories.size === 0) return projected;
 
   // The directory set is complete before the walk: build the matcher once and
   // reuse it while projecting every candidate string.
-  projectStrings(projected, createTextProjector([...privateDirectories], publicDirectory));
+  projectStrings(
+    projected,
+    createPrivateWorkspaceTextProjector([...privateDirectories], publicDirectory)
+  );
+  return projected;
+}
+
+/**
+ * Statelessly scrubs recognized private Cloud Agent workspace roots
+ * (`/workspace/<user>/...` and `/workspace/<org>/<user>/...` for `sessions` and
+ * `worktrees`) from one public-share string, including non-canonical and
+ * percent-encoded spellings. Leaves `/workspace/app` and non-Cloud-Agent paths
+ * unchanged.
+ */
+function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: string): string {
+  if (
+    !hasPrivateMarker(text, WORKSPACE_NAME_PATTERN) ||
+    !hasPrivateMarker(text, BOTH_NAMES_PATTERN)
+  ) {
+    return text;
+  }
+  let projected = text.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, publicDirectory);
+  if (
+    !hasPrivateMarker(projected, WORKSPACE_NAME_PATTERN) ||
+    !hasPrivateMarker(projected, BOTH_NAMES_PATTERN)
+  ) {
+    return projected;
+  }
+  if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
+    projected = projected.replace(PATH_TOKEN_PATTERN, token => {
+      if (
+        !hasPrivateMarker(token, WORKSPACE_NAME_PATTERN) ||
+        !hasPrivateMarker(token, BOTH_NAMES_PATTERN)
+      ) {
+        return token;
+      }
+      const canonical = canonicalPath(token);
+      const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, publicDirectory);
+      return replaced === canonical ? token : replaced;
+    });
+  }
+  if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
+  return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
+    if (!ENCODED_PATH_PATTERN.test(token)) return token;
+    const isMixed = token.includes('/');
+    const decoded = safeDecodePercent(token);
+    const canonical = canonicalPath(decoded);
+    const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, publicDirectory);
+    if (replaced === canonical) return token;
+    if (isMixed) {
+      const rawMatch =
+        /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i.exec(token);
+      const rawSuffix = rawMatch?.[1];
+      if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
+        const decodedSuffix = safeDecodePercent(rawSuffix);
+        if (replaced.endsWith(decodedSuffix)) {
+          return replaced.slice(0, replaced.length - decodedSuffix.length) + rawSuffix;
+        }
+      }
+      return replaced;
+    }
+    return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+  });
+}
+
+/**
+ * Builds a public-share text projector that redacts both metadata-discovered
+ * private directories and any embedded Cloud Agent workspace root regardless of
+ * item arrival order.
+ */
+export function createPublicShareTextProjector(
+  directories: readonly string[],
+  publicDirectory: string = PUBLIC_SHARED_WORKSPACE_DIRECTORY
+): (text: string) => string {
+  const replaceCollected =
+    directories.length > 0
+      ? createPrivateWorkspaceTextProjector(directories, publicDirectory)
+      : undefined;
+  return text => {
+    const afterCollected = replaceCollected ? replaceCollected(text) : text;
+    return redactEmbeddedCloudAgentSharePaths(afterCollected, publicDirectory);
+  };
+}
+
+/**
+ * A share is public, so private Cloud Agent workspace directories (both worktree
+ * and per-session paths) are replaced with a fixed public path everywhere the
+ * snapshot names them.
+ */
+export function projectPublicSharedSnapshot<
+  T extends { info?: unknown; messages?: ReadonlyArray<{ info?: unknown }> },
+>(snapshot: T, extraMetadata: readonly unknown[] = []): T {
+  const metadata: unknown[] = [
+    snapshot.info,
+    ...extraMetadata,
+    ...(snapshot.messages ?? []).map(message => message.info),
+  ];
+  const privateDirectories = collectPrivateWorkspaceDirectories(metadata);
+  const projected = structuredClone(snapshot);
+  projectStrings(
+    projected,
+    createPublicShareTextProjector([...privateDirectories], PUBLIC_SHARED_WORKSPACE_DIRECTORY)
+  );
   return projected;
 }

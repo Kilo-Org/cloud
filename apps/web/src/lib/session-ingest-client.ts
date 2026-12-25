@@ -43,8 +43,9 @@ import {
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
 } from '@kilocode/sts-contracts';
 import {
+  createPublicShareTextProjector,
   kiloSdkMessageHistorySchema,
-  projectPrivateWorktreePaths,
+  projectPublicSharedSnapshot,
   sessionDiffReadSchema,
   sessionShareOptionsSchema,
   SessionSnapshotSchema,
@@ -695,11 +696,13 @@ const LegacySharedSessionTranscriptUnavailableResponseSchema = z
   })
   .strict();
 
+const projectPublicMetadataText = createPublicShareTextProjector([]);
+
 function toSharedSessionMetadata(
   metadata: z.infer<typeof SharedSessionMetadataResponseSchema>
 ): SharedSessionMetadata {
   return {
-    title: metadata.title,
+    title: metadata.title === null ? null : projectPublicMetadataText(metadata.title),
     ownerName: metadata.owner_name,
     gitUrl: metadata.git_url ?? null,
     gitBranch: metadata.git_branch ?? null,
@@ -897,19 +900,7 @@ export async function fetchSharedSessionSnapshot(
     throw error;
   }
 
-  return toPublicSharedSnapshot(parsed.data);
-}
-
-/**
- * A share is public, so the private directory of a Cloud Agent worktree is replaced
- * with a fixed one everywhere the transcript names it.
- */
-function toPublicSharedSnapshot(snapshot: SessionSnapshot): SessionSnapshot {
-  return projectPrivateWorktreePaths(
-    snapshot,
-    [snapshot.info, ...snapshot.messages.map(message => message.info)],
-    '/cloud-agent/workspace'
-  );
+  return projectPublicSharedSnapshot(parsed.data);
 }
 
 export type SharedSessionWithMetadata = {
@@ -1036,7 +1027,7 @@ export async function fetchSharedSessionWithMetadata(
     }
     return {
       metadata: toSharedSessionMetadata(parsed.data.metadata),
-      snapshot: toPublicSharedSnapshot(parsed.data.snapshot),
+      snapshot: projectPublicSharedSnapshot(parsed.data.snapshot),
       transcriptUnavailable: false,
     };
   }
@@ -1056,7 +1047,7 @@ export async function fetchSharedSessionWithMetadata(
   if (!metadata) return null;
   return {
     metadata,
-    snapshot: toPublicSharedSnapshot(parsedSnapshot.data),
+    snapshot: projectPublicSharedSnapshot(parsedSnapshot.data),
     transcriptUnavailable: false,
   };
 }

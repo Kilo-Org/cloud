@@ -946,6 +946,193 @@ describe('SessionIngestDO integration', () => {
     );
 
     it.each([
+      [
+        'worktree',
+        '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e',
+      ],
+      [
+        'code-review session',
+        '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e',
+      ],
+    ])(
+      'redacts private %s directory from both frozen and live legacy share streams including R2 parts while preserving owner export',
+      async (_kind, privateDir) => {
+        const sessionId = `ses_share_redact_${crypto.randomUUID()}`;
+        const publicId = crypto.randomUUID();
+        const r2PartKey = `items/${kiloUserId}/${sessionId}/part/part_r2`;
+        const stub = getStub(kiloUserId, sessionId);
+        try {
+          await env.SESSION_INGEST_R2.put(
+            r2PartKey,
+            JSON.stringify({
+              id: 'part_r2',
+              messageID: 'msg_1',
+              type: 'text',
+              text: `R2 tool output at ${privateDir}/src/r2.ts`,
+            })
+          );
+          await stub.ingest(
+            [
+              { type: 'session', data: { title: 'Cloud Agent share', directory: privateDir } },
+              {
+                type: 'message',
+                data: {
+                  id: 'msg_1',
+                  role: 'assistant',
+                  path: { cwd: privateDir, root: privateDir },
+                },
+              },
+              {
+                type: 'part',
+                data: {
+                  id: 'part_inline',
+                  messageID: 'msg_1',
+                  type: 'text',
+                  text: `Edited ${privateDir}/src/inline.ts`,
+                },
+              },
+              {
+                type: 'part',
+                data: { id: 'part_r2', messageID: 'msg_1', type: 'text', text: '' },
+              },
+            ],
+            kiloUserId,
+            sessionId,
+            1,
+            1000,
+            { 'part/msg_1/part_r2': r2PartKey }
+          );
+          await stub.captureShareInfo(publicId);
+
+          for (const raw of [
+            await stub
+              .getSharedSessionStream({ publicId, ingestedBeforeMs: 2000 })
+              .then(stream => new Response(stream).text()),
+            await stub.getLiveSharedSessionStream().then(stream => new Response(stream).text()),
+          ]) {
+            expect(raw).not.toContain(privateDir);
+            expect(raw).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+            expect(raw).not.toContain('oauth-google-1234');
+            expect(raw).not.toContain('bot-code-review-');
+            const parsed = JSON.parse(raw) as {
+              info: { directory: string };
+              messages: Array<{
+                info: { path: { cwd: string; root: string } };
+                parts: Array<{ text: string }>;
+              }>;
+            };
+            expect(parsed.info.directory).toBe('/cloud-agent/workspace');
+            expect(parsed.messages[0]?.info.path).toEqual({
+              cwd: '/cloud-agent/workspace',
+              root: '/cloud-agent/workspace',
+            });
+            expect(parsed.messages[0]?.parts.map(p => p.text)).toContain(
+              'Edited /cloud-agent/workspace/src/inline.ts'
+            );
+            expect(parsed.messages[0]?.parts.map(p => p.text)).toContain(
+              'R2 tool output at /cloud-agent/workspace/src/r2.ts'
+            );
+          }
+
+          // Owner export keeps the original directory intact.
+          const ownerExport = await stub.getAllStream().then(stream => new Response(stream).text());
+          expect(ownerExport).toContain(privateDir);
+        } finally {
+          await stub.clear();
+          await env.SESSION_INGEST_R2.delete(r2PartKey);
+        }
+      }
+    );
+
+    it('redacts embedded Cloud Agent paths in early messages even when no session row exists and a later R2 message declares the directory', async () => {
+      const sessionId = `ses_share_r2_order_${crypto.randomUUID()}`;
+      const r2MsgKey = `items/${kiloUserId}/${sessionId}/message/msg_2`;
+      const privateDir =
+        '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+      const stub = getStub(kiloUserId, sessionId);
+      try {
+        await env.SESSION_INGEST_R2.put(
+          r2MsgKey,
+          JSON.stringify({
+            id: 'msg_2',
+            role: 'assistant',
+            path: { cwd: privateDir, root: privateDir },
+          })
+        );
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_1', role: 'user' } },
+            {
+              type: 'part',
+              data: {
+                id: 'part_1',
+                messageID: 'msg_1',
+                type: 'text',
+                text: `Inspect ${privateDir}/src/early.ts`,
+              },
+            },
+            { type: 'message', data: { id: 'msg_2', role: 'assistant' } },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { 'message/msg_2': r2MsgKey }
+        );
+
+        const raw = await stub
+          .getLiveSharedSessionStream()
+          .then(stream => new Response(stream).text());
+        expect(raw).not.toContain(privateDir);
+        expect(raw).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+        expect(raw).not.toContain('bot-code-review-');
+        expect(raw).toContain('/cloud-agent/workspace/src/early.ts');
+      } finally {
+        await stub.clear();
+        await env.SESSION_INGEST_R2.delete(r2MsgKey);
+      }
+    });
+
+    it('keeps non-cloud-agent local CLI directories unchanged in legacy share streams', async () => {
+      const sessionId = `ses_share_local_${crypto.randomUUID()}`;
+      const stub = getStub(kiloUserId, sessionId);
+      const localDir = '/Users/alice/projects/demo';
+      try {
+        await stub.ingest(
+          [
+            { type: 'session', data: { title: 'Local CLI', directory: localDir } },
+            {
+              type: 'message',
+              data: { id: 'msg_1', role: 'assistant', path: { cwd: localDir, root: localDir } },
+            },
+            {
+              type: 'part',
+              data: {
+                id: 'part_1',
+                messageID: 'msg_1',
+                type: 'text',
+                text: `Read ${localDir}/a.ts`,
+              },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000
+        );
+
+        const shared = JSON.parse(
+          await stub.getLiveSharedSessionStream().then(stream => new Response(stream).text())
+        );
+        expect(shared.info.directory).toBe(localDir);
+        expect(shared.messages[0].info.path).toEqual({ cwd: localDir, root: localDir });
+        expect(shared.messages[0].parts[0].text).toBe(`Read ${localDir}/a.ts`);
+      } finally {
+        await stub.clear();
+      }
+    });
+
+    it.each([
       ['missing', 'retryable_failure'],
       ['oversized', 'too_large'],
       ['invalid', 'invalid_data'],

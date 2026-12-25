@@ -1,0 +1,184 @@
+import { createPublicShareTextProjector } from '@kilocode/session-ingest-contracts';
+import { describe, expect, it } from 'vitest';
+import { pipeProjectedJsonByteStream } from './public-share-stream';
+
+function chunkedStream(bytes: Uint8Array, chunkSize: number): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        controller.enqueue(bytes.subarray(offset, offset + chunkSize));
+      }
+      controller.close();
+    },
+  });
+}
+
+async function runStreamProjection(
+  rawJson: string,
+  replace: (text: string) => string,
+  options: { chunkSize: number; flushThresholdChars?: number; carryChars?: number }
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  await pipeProjectedJsonByteStream(
+    chunkedStream(encoder.encode(rawJson), options.chunkSize),
+    chunk => chunks.push(chunk),
+    encoder,
+    replace,
+    {
+      flushThresholdChars: options.flushThresholdChars,
+      carryChars: options.carryChars,
+    }
+  );
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+describe('pipeProjectedJsonByteStream', () => {
+  const orgId = '33c8c114-791f-463c-9f7f-fe74b284cfcf';
+  const userId = `bot-code-review-${orgId}`;
+  const sessionId = 'agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+  const privateDir = `/workspace/${orgId}/${userId}/sessions/${sessionId}`;
+  const worktreeDir = `/workspace/${orgId}/oauth-google-1234/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e`;
+
+  it('produces identical output regardless of chunk boundary offset across private IDs', async () => {
+    const replace = createPublicShareTextProjector([privateDir, worktreeDir]);
+    const padding = 'word '.repeat(200);
+    const payload = JSON.stringify({
+      id: 'part_big',
+      text: `${padding}Edited ${privateDir}/src/a.ts and ${worktreeDir}/src/b.ts ${padding}`,
+    });
+
+    for (const chunkSize of [64, 127, 256, 513]) {
+      const output = await runStreamProjection(payload, replace, {
+        chunkSize,
+        flushThresholdChars: 600,
+        carryChars: 256,
+      });
+      expect(output).not.toContain(orgId);
+      expect(output).not.toContain(sessionId);
+      expect(output).not.toContain('worktree_420ae020');
+      const parsed = JSON.parse(output) as { text: string };
+      expect(parsed.text).toContain(
+        'Edited /cloud-agent/workspace/src/a.ts and /cloud-agent/workspace/src/b.ts'
+      );
+    }
+  });
+
+  it('keeps JSON valid when mixed-encoded paths decode quotes, newlines, or backslashes', async () => {
+    const replace = createPublicShareTextProjector([privateDir]);
+    const cases = [
+      `/workspace/${orgId}%2F${userId}/sessions/${sessionId}%22quoted`,
+      `/workspace/${orgId}%2F${userId}/sessions/${sessionId}%0Anewline`,
+      `/workspace/${orgId}%2F${userId}/sessions/${sessionId}%5Cslash`,
+    ];
+    for (const mixed of cases) {
+      const payload = JSON.stringify({
+        id: 'part_encoded',
+        text: `${'prefix '.repeat(40)}See ${mixed} end`,
+      });
+      const output = await runStreamProjection(payload, replace, {
+        chunkSize: 32,
+        flushThresholdChars: 384,
+        carryChars: 256,
+      });
+      expect(output).not.toContain(orgId);
+      expect(() => JSON.parse(output)).not.toThrow();
+      const parsed = JSON.parse(output) as { text: string };
+      expect(parsed.text).toContain('/cloud-agent/workspace');
+    }
+  });
+
+  it('never splits UTF-16 surrogate pairs (emoji) across flush or chunk boundaries', async () => {
+    const replace = createPublicShareTextProjector([]);
+    const emojiText = '😀😀x '.repeat(300);
+    const payload = JSON.stringify({ id: 'part_emoji', text: emojiText });
+
+    for (const chunkSize of [64, 128, 255]) {
+      const output = await runStreamProjection(payload, replace, {
+        chunkSize,
+        flushThresholdChars: 256,
+        carryChars: 64,
+      });
+      expect(output).not.toContain('\uFFFD');
+      const parsed = JSON.parse(output) as { text: string };
+      expect(parsed.text).toBe(emojiText);
+    }
+  });
+
+  it('redacts JSON-escaped forward slashes in workspace paths', async () => {
+    const replace = createPublicShareTextProjector([]);
+    const escapedPath = privateDir.replaceAll('/', '\\/');
+    const payload = `{"text":"Read ${escapedPath}\\/src\\/index.ts"}`;
+    const output = await runStreamProjection(payload, replace, { chunkSize: 37 });
+    expect(output).not.toContain(orgId);
+    expect(JSON.parse(output)).toEqual({ text: 'Read /cloud-agent/workspace/src/index.ts' });
+  });
+
+  it.each([
+    ['colon-separated PATH list', `${privateDir}/bin:${worktreeDir}/bin:`],
+    ['encoded query list', `&f=${encodeURIComponent(`${privateDir}/a.ts`)}`],
+    ['quote-separated list', `"${privateDir}/a.ts"`],
+    ['delimiter-free concatenation', `xx${privateDir}/a.ts`],
+    [
+      'pipe-bearing Auth0 userId',
+      `/workspace/${orgId}/google-oauth2|1234567890/sessions/${sessionId}/a.ts `,
+    ],
+  ])('never leaks ID fragments across flush boundaries in %s', async (_label, unit) => {
+    const replace = createPublicShareTextProjector([privateDir, worktreeDir]);
+    const repeated = unit.repeat(20);
+    const payload = JSON.stringify({ id: 'part_delim', text: repeated });
+    const expected = replace(repeated);
+
+    for (const chunkSize of [113, 257, 509]) {
+      const encoder = new TextEncoder();
+      const chunks: Uint8Array[] = [];
+      await pipeProjectedJsonByteStream(
+        chunkedStream(encoder.encode(payload), chunkSize),
+        chunk => chunks.push(chunk),
+        encoder,
+        replace,
+        { flushThresholdChars: 600, carryChars: 256 }
+      );
+      // Confirm incremental emission before the closing quote (bounded memory).
+      expect(chunks.length).toBeGreaterThan(3);
+      const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const output = new TextDecoder().decode(merged);
+      expect(output).not.toContain(orgId);
+      expect(output).not.toContain(sessionId);
+      expect(output).not.toContain('worktree_420ae020');
+      const parsed = JSON.parse(output) as { text: string };
+      expect(parsed.text).toBe(expected);
+    }
+  });
+
+  it('preserves local paths with a workspace subdirectory across stream flush boundaries', async () => {
+    const replace = createPublicShareTextProjector([]);
+    const line =
+      '/Users/alice/workspace/proj/sessions/420ae020-e3c4-4e67-878b-66672c3d997e.json:42 ';
+    const repeated = line.repeat(20);
+    const payload = JSON.stringify({ id: 'part_local', text: repeated });
+
+    for (const chunkSize of [64, 113, 257]) {
+      const output = await runStreamProjection(payload, replace, {
+        chunkSize,
+        flushThresholdChars: 400,
+        carryChars: 128,
+      });
+      const parsed = JSON.parse(output) as { text: string };
+      expect(parsed.text).toBe(repeated);
+    }
+  });
+});

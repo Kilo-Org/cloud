@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  PUBLIC_SHARED_WORKSPACE_DIRECTORY,
   projectKnownCloudAgentPath,
   projectPrivateWorktreePaths,
+  projectPublicSharedSnapshot,
 } from '@kilocode/session-ingest-contracts';
 import type { KiloSdkStoredMessage } from '../session-ingest-binding.js';
 
@@ -479,6 +481,137 @@ describe('projectPrivateWorktreePaths', () => {
       source: `${publicDirectory}/src/file.ts`,
     });
     expect(JSON.stringify(projected)).not.toContain('worktrees/worktree_');
+  });
+
+  it.each([
+    [
+      'org code-review session',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    [
+      'org shared session',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/sessions/workspace_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    ['personal session', '/workspace/oauth-google-1234/sessions/ses_1234567890abcdef'],
+    [
+      'org worktree',
+      `/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/worktrees/worktree_${generatedUuid(4)}`,
+    ],
+    ['personal worktree', `/workspace/oauth-google-1234/worktrees/worktree_${generatedUuid(5)}`],
+  ])(
+    'projects %s directory across metadata, plain, encoded, and non-canonical strings',
+    (_kind, dir) => {
+      const encoded = encodeURIComponent(`${dir}/src/a b.ts`);
+      const nonCanonical = dir.replace('/workspace/', '/workspace//other/../');
+      const mixedCase = dir.toUpperCase();
+      const input = {
+        info: { directory: dir },
+        messages: [
+          {
+            info: { role: 'assistant', path: { cwd: dir, root: dir } },
+            parts: [
+              { text: `Read ${dir}/src/a.ts` },
+              { text: `Mixed ${mixedCase}/src/b.ts` },
+              { text: `Non-canonical ${nonCanonical}/src/c.ts` },
+              { text: `?path=${encoded}` },
+            ],
+          },
+        ],
+      };
+
+      const projected = projectPublicSharedSnapshot(input);
+
+      expect(projected.info.directory).toBe(PUBLIC_SHARED_WORKSPACE_DIRECTORY);
+      expect(projected.messages[0]?.info.path).toEqual({
+        cwd: PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+        root: PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+      });
+      expect(projected.messages[0]?.parts).toEqual([
+        { text: `Read ${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/src/a.ts` },
+        { text: `Mixed ${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/src/b.ts` },
+        { text: `Non-canonical ${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/src/c.ts` },
+        { text: `?path=${encodeURIComponent(`${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/src/a b.ts`)}` },
+      ]);
+      const serialized = JSON.stringify(projected);
+      expect(serialized).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+      expect(serialized).not.toContain('oauth-google-1234');
+      expect(serialized).not.toContain('bot-code-review-');
+    }
+  );
+
+  it('keeps isolated /workspace/app directory untouched and projects extraMetadata when info has no directory', () => {
+    const isolated = {
+      info: { directory: '/workspace/app' },
+      messages: [
+        {
+          info: { role: 'assistant', path: { cwd: '/workspace/app', root: '/workspace/app' } },
+          parts: [
+            { text: 'Check /workspace/app/sessions/ses_fixture/a.ts' },
+            { text: 'Local /Users/alice/workspace/proj/sessions/ses_123/a.ts' },
+            {
+              text: 'Local /Users/alice/workspace/proj/sessions/420ae020-e3c4-4e67-878b-66672c3d997e.json',
+            },
+            { text: 'Local /home/bob/workspace/kilo/worktrees/worktree_foo/x' },
+            { text: 'URL https://github.com/acme/workspace/blob/sessions/ses_1.ts' },
+          ],
+        },
+      ],
+    };
+    expect(projectPublicSharedSnapshot(isolated)).toEqual(isolated);
+
+    const bareUuidSessionDir =
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/sessions/420ae020-e3c4-4e67-878b-66672c3d997e';
+    const bareUuidSnapshot = {
+      info: { id: 'ses_uuid' },
+      messages: [
+        {
+          info: { role: 'user' },
+          parts: [{ text: `Read file://${bareUuidSessionDir}/src/a.ts` }],
+        },
+      ],
+    };
+    expect(projectPublicSharedSnapshot(bareUuidSnapshot).messages[0]?.parts).toEqual([
+      { text: `Read file://${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/src/a.ts` },
+    ]);
+
+    const uuidSessionDir =
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const embeddedForms = {
+      info: { id: 'ses_forms' },
+      messages: [
+        {
+          info: { role: 'user' },
+          parts: [
+            { text: `diff --git a${uuidSessionDir}/a.ts b${uuidSessionDir}/a.ts` },
+            { text: `-I${uuidSessionDir}/include` },
+            { text: `**${uuidSessionDir}/a.ts**` },
+            { text: `|${uuidSessionDir}/a.ts|` },
+            { text: `\u001b[32m${uuidSessionDir}/a.ts\u001b[0m` },
+            { text: `vscode://file${uuidSessionDir}/a.ts` },
+            { text: `file://localhost${uuidSessionDir}/a.ts` },
+            { text: `file://${uuidSessionDir.replace('/workspace/', '/workspace//')}/a.ts` },
+            { text: encodeURIComponent(`file://${uuidSessionDir}/a.ts`) },
+            { text: `https://host/${encodeURIComponent(`${uuidSessionDir}/a.ts`)}` },
+          ],
+        },
+      ],
+    };
+    const projectedForms = projectPublicSharedSnapshot(embeddedForms);
+    const serializedForms = JSON.stringify(projectedForms);
+    expect(serializedForms).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+    expect(serializedForms).not.toContain('oauth-google-1234');
+    expect(serializedForms).not.toContain('agent_420ae020-e3c4-4e67-878b-66672c3d997e');
+
+    const sessionDir =
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const userOnly = {
+      info: { id: 'ses_1' },
+      messages: [{ info: { role: 'user' }, parts: [{ text: `Check ${sessionDir}/README.md` }] }],
+    };
+    const projected = projectPublicSharedSnapshot(userOnly, [{ directory: sessionDir }]);
+    expect(projected.messages[0]?.parts).toEqual([
+      { text: `Check ${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/README.md` },
+    ]);
   });
 
   it('leaves non-candidate strings untouched while projecting candidate strings for any directory count', () => {

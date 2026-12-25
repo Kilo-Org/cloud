@@ -110,6 +110,51 @@ describe('oauth provider creation', () => {
     ]);
   });
 
+  it('omits clientMetadataUrl when not configured', () => {
+    setupMocks();
+    const provider = createRemoteMcpOAuthProvider({
+      server: baseServer(),
+      storageArea: createStorage(baseServer()),
+    });
+
+    expect(provider.clientMetadataUrl).toBeUndefined();
+    expect(Object.hasOwn(provider, 'clientMetadataUrl')).toBe(false);
+    expect(provider.clientMetadata.token_endpoint_auth_method).toBe('none');
+  });
+
+  it('exposes a valid clientMetadataUrl alongside DCR client metadata', () => {
+    setupMocks();
+    const provider = createRemoteMcpOAuthProvider({
+      server: baseServer(),
+      storageArea: createStorage(baseServer()),
+      clientMetadataUrl: 'https://client.example.com/oauth/client.json',
+    });
+
+    expect(provider.clientMetadataUrl).toBe('https://client.example.com/oauth/client.json');
+    expect(Object.hasOwn(provider, 'clientMetadataUrl')).toBe(true);
+    expect(provider.clientMetadata.redirect_uris).toStrictEqual([
+      'https://abc.chromiumapp.org/remote-mcp',
+    ]);
+  });
+
+  it('rejects an invalid clientMetadataUrl', () => {
+    setupMocks();
+    expect(() =>
+      createRemoteMcpOAuthProvider({
+        server: baseServer(),
+        storageArea: createStorage(baseServer()),
+        clientMetadataUrl: 'http://client.example.com/client.json',
+      })
+    ).toThrow(/https/iu);
+    expect(() =>
+      createRemoteMcpOAuthProvider({
+        server: baseServer(),
+        storageArea: createStorage(baseServer()),
+        clientMetadataUrl: 'https://client.example.com/',
+      })
+    ).toThrow(/path/iu);
+  });
+
   it('persists client information and reads it back', async () => {
     setupMocks();
     const storage = createStorage(baseServer());

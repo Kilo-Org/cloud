@@ -62,6 +62,61 @@ export const parseAuthorizationRedirect = (redirectUrl: string, expectedState: s
   return code;
 };
 
+/**
+ * Validates and normalizes an OAuth 2.0 Client ID Metadata Document URL
+ * (`draft-ietf-oauth-client-id-metadata-document`). The value must use HTTPS,
+ * carry a non-root path, omit userinfo and fragments, and avoid dot-segment
+ * traversal.
+ */
+export const validateClientMetadataUrl = (value: string): string => {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('Client metadata URL must be a valid URL.');
+  }
+
+  if (url.protocol !== 'https:') {
+    throw new Error('Client metadata URL must use the https scheme.');
+  }
+  if (value.includes('#')) {
+    throw new Error('Client metadata URL must not include a fragment.');
+  }
+
+  const schemeSeparator = value.indexOf('://');
+  if (schemeSeparator === -1) {
+    throw new Error('Client metadata URL must be an absolute URL.');
+  }
+  const afterScheme = value.slice(schemeSeparator + 3);
+  const queryStart = afterScheme.indexOf('?');
+  const withoutQuery = queryStart === -1 ? afterScheme : afterScheme.slice(0, queryStart);
+  const authorityEnd = withoutQuery.search(/[\\/]/u);
+  const authority = authorityEnd === -1 ? withoutQuery : withoutQuery.slice(0, authorityEnd);
+  if (authority.includes('@')) {
+    throw new Error('Client metadata URL must not include userinfo.');
+  }
+  if (url.pathname === '/' || url.pathname === '') {
+    throw new Error('Client metadata URL must include a non-root path.');
+  }
+
+  const pathDelimiter = /[\\/]/u.exec(withoutQuery);
+  if (pathDelimiter !== null) {
+    for (const segment of withoutQuery.slice(pathDelimiter.index).split(/[\\/]/u)) {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(segment);
+      } catch {
+        throw new Error('Client metadata URL must not contain invalid path encoding.');
+      }
+      if (decoded === '.' || decoded === '..') {
+        throw new Error('Client metadata URL must not contain dot-segment path traversal.');
+      }
+    }
+  }
+
+  return url.toString();
+};
+
 /** Builds public-client (no secret) PKCE registration metadata. */
 export const buildPublicClientMetadata = (redirectUrl: string): OAuthClientMetadata => ({
   client_name: 'Kilo Extension',

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isAllowedArtifactUrl,
   isPublicHttpsUrl,
+  parseHttpUrlAuthority,
   resolveAllowedRedirectTarget,
 } from './url-authority';
 
@@ -19,6 +20,28 @@ const THIRD_PARTY_R2_URL = `https://${THIRD_PARTY_R2_HOST}`;
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+describe('parseHttpUrlAuthority', () => {
+  it('rejects backslashes in the authority', () => {
+    const backslash = String.fromCodePoint(92);
+    expect(parseHttpUrlAuthority(`https://example.com${backslash}@example.org/a.png`)).toBeNull();
+    expect(parseHttpUrlAuthority(`https://example.com${backslash}x@example.org/a.png`)).toBeNull();
+    expect(parseHttpUrlAuthority(`https://${R2_HOST}${backslash}@example.org/a.png`)).toBeNull();
+  });
+
+  it('keeps the authority when a backslash appears only after /, ?, or #', () => {
+    const backslash = String.fromCodePoint(92);
+    expect(parseHttpUrlAuthority(`https://example.com/a${backslash}b.png`)?.hostname).toBe(
+      'example.com'
+    );
+    expect(parseHttpUrlAuthority(`https://example.com?a=${backslash}`)?.hostname).toBe(
+      'example.com'
+    );
+    expect(parseHttpUrlAuthority(`https://example.com#a${backslash}`)?.hostname).toBe(
+      'example.com'
+    );
+  });
 });
 
 describe('isPublicHttpsUrl', () => {
@@ -68,12 +91,24 @@ describe('isPublicHttpsUrl', () => {
     'https://169.254.169.254\u1806/a',
     'https://nas.lo\uFE0Fcal/a',
     'https://nas.lo\u{E0001}cal/a',
+    `https://example.com${String.fromCodePoint(92)}@example.org/a`,
+    `https://example.com${String.fromCodePoint(92)}x@example.org/a`,
   ])('refuses %j', url => {
     expect(isPublicHttpsUrl(url)).toBe(false);
   });
 });
 
 describe('resolveAllowedRedirectTarget', () => {
+  it('refuses redirects whose authority carries a backslash', () => {
+    const backslash = String.fromCodePoint(92);
+    expect(
+      resolveAllowedRedirectTarget(
+        `${R2_URL}/a.bin`,
+        `https://${R2_HOST}${backslash}@example.org/b.bin`
+      )
+    ).toBeNull();
+  });
+
   it('resolves a relative redirect on an allowed origin', () => {
     expect(resolveAllowedRedirectTarget(`${R2_URL}/attachments/a.bin`, 'b.bin')).toBe(
       `${R2_URL}/attachments/b.bin`
@@ -134,6 +169,14 @@ describe('isAllowedArtifactUrl storage origin', () => {
     ['cleartext http', `http://${R2_HOST}/a.png`],
     ['a non-default port', `https://${R2_HOST}:8443/a.png`],
     ['userinfo', `https://user@${R2_HOST}/a.png`],
+    [
+      'a backslash before userinfo',
+      `https://${R2_HOST}${String.fromCodePoint(92)}@example.org/a.png`,
+    ],
+    [
+      'a backslash after a lookalike host',
+      `https://example.com${String.fromCodePoint(92)}x@${R2_HOST}/a.png`,
+    ],
   ])('rejects %s', (_label, url) => {
     expect(isAllowedArtifactUrl(url)).toBe(false);
   });

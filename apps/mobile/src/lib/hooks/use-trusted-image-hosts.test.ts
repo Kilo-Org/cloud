@@ -46,11 +46,17 @@ describe('formatTrustedImageHost', () => {
     expect(formatTrustedImageHost('https://attacker.com/x@trusted.com/p.png')).toBe('attacker.com');
   });
 
-  it('treats a backslash as the end of the authority', () => {
+  it('rejects a backslash in the authority', () => {
     const backslash = String.fromCodePoint(92);
-    expect(formatTrustedImageHost(`https://attacker.com${backslash}x@trusted.com/p.png`)).toBe(
-      'attacker.com'
-    );
+    expect(formatTrustedImageHost(`https://example.com${backslash}x@example.org/p.png`)).toBeNull();
+    expect(formatTrustedImageHost(`https://example.com${backslash}@example.org/p.png`)).toBeNull();
+  });
+
+  it('keeps the host when a backslash appears only after the path, query, or fragment', () => {
+    const backslash = String.fromCodePoint(92);
+    expect(formatTrustedImageHost(`https://example.com/a${backslash}b.png`)).toBe('example.com');
+    expect(formatTrustedImageHost(`https://example.com?a=${backslash}`)).toBe('example.com');
+    expect(formatTrustedImageHost(`https://example.com#a${backslash}`)).toBe('example.com');
   });
 
   it('keeps a bracketed IPv6 host and its port', () => {

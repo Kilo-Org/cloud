@@ -115,9 +115,10 @@ export function DistributeFundsPage({ organizationId }: Props) {
           </AlertDescription>
         </Alert>
       ) : (
-        // Locked (non-interactive) for read-only orgs whose trial has expired,
-        // matching the lock UI used across organization settings. The transfer
-        // mutation also enforces an active subscription/trial server-side.
+        // Non-interactive while the trial is soft- or hard-expired, matching the
+        // lock UI used across organization settings. The UI lock is stricter
+        // than the server: the transfer mutation rejects only hard-expired
+        // trials that have no entitlement bypass.
         <LockableContainer>
           <Card>
             <CardHeader>

@@ -131,5 +131,9 @@ describe('metrics stream schema contracts', () => {
     assertConformsToSchema(record, SESSION_METRICS_STREAM_SCHEMA);
     expect(record.total_tokens).toBe(30);
     expect(record.time_to_first_response_ms).toBe(-1);
+    expect(record.kilo_user_id).toBe('');
+    const serialized = JSON.stringify(record);
+    expect(serialized).not.toContain('user-1');
+    expect(serialized).not.toContain('session-1');
   });
 });

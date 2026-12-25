@@ -239,6 +239,24 @@ describe('cloud agent stacked workspace schema', () => {
   });
 });
 
+it('migration 0567 builds the segment interval received index with retry safety', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0567_container_usage_segment_interval_received_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_container_usage_segment_interval_received";',
+    'CREATE INDEX CONCURRENTLY "IDX_container_usage_segment_interval_received" ON "container_usage_segment" USING btree ("interval_id","received_at");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+});
+
 it('migration 0345 preserves retry safety around its concurrent indexes', () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),

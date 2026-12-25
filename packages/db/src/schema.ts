@@ -7856,6 +7856,16 @@ export const cloud_agent_code_reviews = pgTable(
     // Indexes for ownership lookups
     index('idx_cloud_agent_code_reviews_owned_by_org_id').on(table.owned_by_organization_id),
     index('idx_cloud_agent_code_reviews_owned_by_user_id').on(table.owned_by_user_id),
+    // Owner-scoped analytics filters by owner and created_at and lists newest
+    // reviews first, so scan each owner's range in created_at order.
+    index('idx_cloud_agent_code_reviews_org_created_at')
+      .on(table.owned_by_organization_id, table.created_at.desc())
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_user_created_at')
+      .on(table.owned_by_user_id, table.created_at.desc())
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Partial in-flight owner indexes: review dispatch counts active work and
     // selects reconsiderable candidates per owner while holding an advisory
     // lock, so scan only the owner's pending/queued/running rows instead of

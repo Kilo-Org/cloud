@@ -282,8 +282,8 @@ shard that does not confirm logs `uts.keys.revoke_kid.evict_failed` and makes th
 `uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
 `uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint (including one batched `lists(hashes)` call for a sharded refresh's changed shard
-lists), which answers only the feed Worker's `props.caller` and gives each head object call
-1.1 s and each list object call 800 ms.
+lists), which answers only the feed Worker's `props.caller`, gives each head call 1.35 s and
+each list or lists call 950 ms in total, admission and DO RPC bundle mint included.
 Without an `IDENTITY_STORE` binding no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
 

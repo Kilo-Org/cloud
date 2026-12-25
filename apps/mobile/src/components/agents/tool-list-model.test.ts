@@ -247,6 +247,62 @@ describe('buildResultRowsModel — caps', () => {
   });
 });
 
+describe('buildResultRowsModel — bounded scan', () => {
+  it('stops reading lines once the row cap is reached without splitting the output', () => {
+    const many = Array.from({ length: RESULT_ROW_CAP * 10 }, (_, i) => `row${i}`).join('\n');
+    let model: ReturnType<typeof buildResultRowsModel> = buildResultRowsModel('', 'list');
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const trimSpy = vi.spyOn(String.prototype, 'trim');
+    let splitCalls = 0;
+    let trimCalls = 0;
+    try {
+      model = buildResultRowsModel(many, 'list');
+      splitCalls = splitSpy.mock.calls.length;
+      trimCalls = trimSpy.mock.calls.length;
+    } finally {
+      splitSpy.mockRestore();
+      trimSpy.mockRestore();
+    }
+
+    expect(splitCalls).toBe(0);
+    expect(trimCalls).toBeLessThanOrEqual(RESULT_ROW_CAP + 1);
+    expect(model.rows).toHaveLength(RESULT_ROW_CAP);
+    expect(model.truncated).toBe(true);
+  });
+
+  it('lifts a Found caption after leading blank lines', () => {
+    const model = buildResultRowsModel('\n  \nFound 2 matches\nsrc/a.ts:', 'grep');
+    expect(model.caption).toBe('Found 2 matches');
+    expect(model.rows).toEqual([{ text: 'src/a.ts:', emphasis: true }]);
+    expect(model.truncated).toBe(false);
+  });
+
+  it('ignores a trailing newline', () => {
+    const model = buildResultRowsModel('a\nb\n', 'list');
+    expect(model.rows).toEqual([
+      { text: 'a', emphasis: false },
+      { text: 'b', emphasis: false },
+    ]);
+    expect(model.truncated).toBe(false);
+  });
+
+  it('is not truncated when exactly the cap is followed only by blank lines, separator and a note', () => {
+    const paths = Array.from({ length: RESULT_ROW_CAP }, (_, i) => `src/${i}.ts`);
+    const output = [...paths, '', '---', '(Some discovered files could not be read.)'].join('\n');
+    const model = buildResultRowsModel(output, 'glob');
+    expect(model.rows).toHaveLength(RESULT_ROW_CAP);
+    expect(model.truncated).toBe(false);
+  });
+
+  it('is truncated when a truncation marker follows exactly the cap', () => {
+    const paths = Array.from({ length: RESULT_ROW_CAP }, (_, i) => `src/${i}.ts`);
+    const output = [...paths, '[3 files truncated]'].join('\n');
+    const model = buildResultRowsModel(output, 'glob');
+    expect(model.rows).toHaveLength(RESULT_ROW_CAP);
+    expect(model.truncated).toBe(true);
+  });
+});
+
 describe('buildTodoListModel — source priority', () => {
   it('prefers metadata.todos over input and output', () => {
     const part = makeCompletedTodoPart({

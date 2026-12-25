@@ -65,18 +65,27 @@ const STATUS_NOTE_PATTERN = /^\(.*\)$/;
  * caption and the truncation flag (never throws).
  */
 export function buildResultRowsModel(output: string, kind: ResultRowsKind): ResultRowsModel {
-  const lines = output.split('\n').filter(line => line.trim().length > 0);
-
   let caption: string | undefined = undefined;
-  const first = lines[0];
-  if (first !== undefined && CAPTION_PATTERN.test(first)) {
-    caption = first.slice(0, RESULT_ROW_CHARACTER_CAP);
-  }
-
+  let truncated = false;
+  let seenFirstLine = false;
   const rows: ResultRow[] = [];
-  let truncated = caption !== undefined && caption.length < (first?.length ?? 0);
 
-  for (const line of lines.slice(caption === undefined ? 0 : 1)) {
+  const applyLine = (line: string): boolean => {
+    if (line.trim().length === 0) {
+      return false;
+    }
+
+    if (!seenFirstLine) {
+      seenFirstLine = true;
+      if (CAPTION_PATTERN.test(line)) {
+        caption = line.slice(0, RESULT_ROW_CHARACTER_CAP);
+        if (caption.length < line.length) {
+          truncated = true;
+        }
+        return false;
+      }
+    }
+
     const isGlobSeparator = kind === 'glob' && line === '---';
     const isGlobTruncation = kind === 'glob' && TRUNCATED_LINE_PATTERN.test(line);
 
@@ -96,24 +105,39 @@ export function buildResultRowsModel(output: string, kind: ResultRowsKind): Resu
       truncated = true;
     }
 
-    if (!isGlobSeparator && !isGlobTruncation && !isEmptyResult && !isStatusNote) {
-      if (rows.length >= RESULT_ROW_CAP) {
-        truncated = true;
-        break;
-      }
+    if (isGlobSeparator || isGlobTruncation || isEmptyResult || isStatusNote) {
+      return false;
+    }
 
-      let text = line;
-      let emphasis = false;
-      if (kind === 'grep') {
-        emphasis = !/^\s/.test(line) && line.endsWith(':');
-        text = emphasis ? line : line.trimStart();
-      }
+    if (rows.length >= RESULT_ROW_CAP) {
+      truncated = true;
+      return true;
+    }
 
-      if (text.length > RESULT_ROW_CHARACTER_CAP) {
-        text = text.slice(0, RESULT_ROW_CHARACTER_CAP);
-        truncated = true;
-      }
-      rows.push({ text, emphasis });
+    let text = line;
+    let emphasis = false;
+    if (kind === 'grep') {
+      emphasis = !/^\s/.test(line) && line.endsWith(':');
+      text = emphasis ? line : line.trimStart();
+    }
+
+    if (text.length > RESULT_ROW_CHARACTER_CAP) {
+      text = text.slice(0, RESULT_ROW_CHARACTER_CAP);
+      truncated = true;
+    }
+    rows.push({ text, emphasis });
+    return false;
+  };
+
+  let start = 0;
+  while (start < output.length) {
+    const end = output.indexOf('\n', start);
+    const lineEnd = end === -1 ? output.length : end;
+    const line = output.slice(start, lineEnd);
+    start = lineEnd + 1;
+
+    if (applyLine(line)) {
+      break;
     }
   }
 

@@ -14,10 +14,12 @@ import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
 import {
-  matchesSearch,
+  matchesPreparedSearch,
   type ModelAccessDraft,
   type ModelRow,
   modelRowNote,
+  prepareSearchFields,
+  prepareSearchQuery,
   setModelsAllowed,
   setProvidersAllowed,
   toggleModel,
@@ -117,7 +119,22 @@ export function ProviderAllowList({
   const { frameStyle, measureFrame } = useTabScreenFrame();
   // A row is searchable by its slug and by the name it shows, so a query typed
   // from either answer finds it.
-  const shown = providers.filter(provider => matchesSearch([provider, names[provider]], search));
+  const searchableProviders = useMemo(
+    () =>
+      providers.map(provider => ({
+        provider,
+        fields: prepareSearchFields([provider, names[provider]]),
+      })),
+    [names, providers]
+  );
+  const searchQuery = useMemo(() => prepareSearchQuery(search), [search]);
+  const shown = useMemo(
+    () =>
+      searchableProviders
+        .filter(row => matchesPreparedSearch(row.fields, searchQuery))
+        .map(row => row.provider),
+    [searchQuery, searchableProviders]
+  );
   // With no row at all there is nothing to search and nothing to act on in
   // bulk, so the intro line and the empty state are the whole tab. A query
   // typed over a non-empty list keeps the controls, so its no-match state can
@@ -233,10 +250,21 @@ export function ModelAllowList({
   const [deniedOnly, setDeniedOnly] = useState(false);
   const { frameStyle, measureFrame } = useTabScreenFrame();
   const enabled = useMemo(() => new Set(draft.modelAllowList), [draft.modelAllowList]);
-  const shown = models.filter(
-    model =>
-      matchesSearch([model.name, model.id], search) &&
-      (!deniedOnly || (!model.exempt && !enabled.has(model.id)))
+  const searchableModels = useMemo(
+    () => models.map(model => ({ model, fields: prepareSearchFields([model.name, model.id]) })),
+    [models]
+  );
+  const searchQuery = useMemo(() => prepareSearchQuery(search), [search]);
+  const shown = useMemo(
+    () =>
+      searchableModels
+        .filter(
+          ({ model, fields }) =>
+            matchesPreparedSearch(fields, searchQuery) &&
+            (!deniedOnly || (!model.exempt && !enabled.has(model.id)))
+        )
+        .map(({ model }) => model),
+    [deniedOnly, enabled, searchQuery, searchableModels]
   );
   const shownIds = shown.filter(model => !model.exempt).map(model => model.id);
 

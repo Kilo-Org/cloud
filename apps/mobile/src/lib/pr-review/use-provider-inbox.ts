@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the three provider gates, row merge, and retry decisions stay in one module so source enablement and pagination actions share one contract */
 // The provider-aware review inbox: one list, three providers.
 //
 // Each provider paginates on its own cursor and its own identity — GitHub
@@ -7,8 +8,10 @@
 // cursor its own provider handed back, and a source that has run out simply
 // stops contributing rows.
 //
-// A provider the user has not connected is never queried: each source stays
-// disabled until its connection status says so.
+// A provider known to be disconnected is never queried. While its connection
+// status is still pending, its first inbox page starts in parallel so a cold
+// open costs one network round trip instead of two; rows and errors stay
+// gated on the status verdict.
 //
 // `mergeProviderInboxSources` is pure so the merge, the sort and the
 // partial-failure rules are testable without mounting the hook.
@@ -52,6 +55,8 @@ export type ProviderInboxRow = {
   readonly title: string;
   readonly isDraft: boolean;
   readonly updatedAt: string;
+  /** Precomputed sort key; optional for callers building row literals directly. */
+  readonly updatedAtMs?: number;
 };
 
 /** What one provider's infinite query contributes to the merged list. */
@@ -79,6 +84,11 @@ export type MergedProviderInbox = {
   readonly isFetchingNextPage: boolean;
 };
 
+function timestampMs(value: string): number {
+  const parsed = parseTimestamp(value).getTime();
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
 function toRow(ref: ProviderPrRef, item: { title: string; isDraft: boolean; updatedAt: string }) {
   return {
     ref,
@@ -86,6 +96,7 @@ function toRow(ref: ProviderPrRef, item: { title: string; isDraft: boolean; upda
     title: item.title,
     isDraft: item.isDraft,
     updatedAt: item.updatedAt,
+    updatedAtMs: timestampMs(item.updatedAt),
   };
 }
 
@@ -112,13 +123,52 @@ function providerPageItems(pages: readonly ProviderInboxPage[] | undefined): Pro
   return (pages ?? []).flatMap(page => page.items);
 }
 
-function updatedAtMs(row: ProviderInboxRow): number {
-  const parsed = parseTimestamp(row.updatedAt).getTime();
-  return Number.isNaN(parsed) ? 0 : parsed;
+function rowUpdatedAtMs(row: ProviderInboxRow): number {
+  return row.updatedAtMs ?? timestampMs(row.updatedAt);
 }
 
 /** A source's failure: react-query carries an Error or null/undefined here. */
 const hasError = (source: Pick<ProviderInboxSource, 'error'>) => source.error != null;
+
+/**
+ * Merge and sort the enabled providers' rows newest-first. Rows built by the
+ * `to*InboxRows` helpers already carry a numeric `updatedAtMs`; hand-built rows
+ * fall back to one parse each.
+ */
+type InboxRowSource = Pick<ProviderInboxSource, 'enabled' | 'rows'> & {
+  readonly platform?: ProviderPrPlatform;
+};
+
+export function mergeProviderInboxRows(sources: readonly InboxRowSource[]): ProviderInboxRow[] {
+  const active = sources.filter(source => source.enabled);
+  // Decorate once, then sort on the precomputed milliseconds: a plain
+  // comparator would re-parse BOTH timestamps on every comparison, turning a
+  // few hundred rows into thousands of `parseTimestamp` calls per merge.
+  const decorated = active.flatMap(source =>
+    source.rows.map(row => ({ row, ms: rowUpdatedAtMs(row) }))
+  );
+  // eslint-disable-next-line unicorn/no-array-sort -- Hermes does not implement Array.prototype.toSorted; flatMap already copies so nothing shared is mutated
+  decorated.sort((left, right) => right.ms - left.ms);
+  return decorated.map(entry => entry.row);
+}
+
+function deriveMergedInboxState(
+  sources: readonly ProviderInboxSource[],
+  items: readonly ProviderInboxRow[]
+): MergedProviderInbox {
+  const active = sources.filter(source => source.enabled);
+  const firstPageFailures = active.filter(source => hasError(source) && !source.hasLoadedPages);
+  const allFailed = active.length > 0 && firstPageFailures.length === active.length;
+  return {
+    items,
+    isPending: items.length === 0 && active.some(source => source.isPending),
+    firstPageErrorState: allFailed ? classifyPrReviewQueryState(firstPageFailures[0]?.error) : null,
+    firstPageErrorPlatform: allFailed ? (firstPageFailures[0]?.platform ?? null) : null,
+    laterPageError: !allFailed && active.some(source => hasError(source)),
+    hasNextPage: active.some(source => source.hasNextPage),
+    isFetchingNextPage: active.some(source => source.isFetchingNextPage),
+  };
+}
 
 /**
  * Merge the per-provider results into one list.
@@ -142,27 +192,52 @@ const hasError = (source: Pick<ProviderInboxSource, 'error'>) => source.error !=
 export function mergeProviderInboxSources(
   sources: readonly ProviderInboxSource[]
 ): MergedProviderInbox {
-  const active = sources.filter(source => source.enabled);
-  // Decorate once, then sort on the precomputed milliseconds: a plain
-  // comparator would re-parse BOTH timestamps on every comparison, turning a
-  // few hundred rows into thousands of `parseTimestamp` calls per merge.
-  const decorated = active.flatMap(source =>
-    source.rows.map(row => ({ row, ms: updatedAtMs(row) }))
+  return deriveMergedInboxState(sources, mergeProviderInboxRows(sources));
+}
+
+type InboxConnectionStatus = {
+  readonly data?: { readonly connected?: boolean; readonly revoked?: boolean } | null;
+  readonly isPending?: boolean;
+  readonly isError?: boolean;
+  readonly error?: unknown;
+};
+
+/**
+ * Whether a provider's inbox query should be started now. A provider known to
+ * be disconnected (including revoked) or whose status read failed before it
+ * answered is skipped; a pending status does not block the first page, so it
+ * loads in parallel.
+ */
+export function shouldStartInboxFirstPage(
+  enabled: boolean,
+  status: InboxConnectionStatus
+): boolean {
+  return enabled && status.data?.connected !== false && !statusReadFailed(status);
+}
+
+function statusHasError(status: InboxConnectionStatus): boolean {
+  return Boolean(status.isError) || status.error != null;
+}
+
+/**
+ * A status read failed only when it failed before answering. A background
+ * refetch error over cached data still leaves the cached connection answer in
+ * charge, matching `providerReadFailed` on the review list.
+ */
+function statusReadFailed(status: InboxConnectionStatus): boolean {
+  return status.data === undefined && statusHasError(status);
+}
+
+function statusErrorOrFallback(status: InboxConnectionStatus, fallback: string): Error {
+  return status.error instanceof Error ? status.error : new Error(fallback);
+}
+
+function isStatusPending(status: InboxConnectionStatus): boolean {
+  return (
+    status.data?.connected !== false &&
+    (status.isPending === true ||
+      (status.data === undefined && status.isError !== true && status.error == null))
   );
-  // eslint-disable-next-line unicorn/no-array-sort -- Hermes does not implement Array.prototype.toSorted; flatMap already copies so nothing shared is mutated
-  decorated.sort((left, right) => right.ms - left.ms);
-  const items = decorated.map(entry => entry.row);
-  const firstPageFailures = active.filter(source => hasError(source) && !source.hasLoadedPages);
-  const allFailed = active.length > 0 && firstPageFailures.length === active.length;
-  return {
-    items,
-    isPending: items.length === 0 && active.some(source => source.isPending),
-    firstPageErrorState: allFailed ? classifyPrReviewQueryState(firstPageFailures[0]?.error) : null,
-    firstPageErrorPlatform: allFailed ? (firstPageFailures[0]?.platform ?? null) : null,
-    laterPageError: !allFailed && active.some(source => hasError(source)),
-    hasNextPage: active.some(source => source.hasNextPage),
-    isFetchingNextPage: active.some(source => source.isFetchingNextPage),
-  };
 }
 
 /**
@@ -206,18 +281,37 @@ function runInboxRetry(source: ProviderInboxSource, query: RetryableQuery): void
   }
 }
 
+/**
+ * A speculative first page runs with `retry: false` while its connection
+ * status is pending. Retrying the inbox must restart it when it failed or
+ * never settled, because the query stays enabled once the status resolves and
+ * would otherwise keep reporting its old error until a second retry.
+ */
+type SpeculativeFirstPageQuery = {
+  readonly data: unknown;
+  readonly isFetching: boolean;
+  refetch: () => void;
+};
+
+function restartSpeculativeFirstPage(query: SpeculativeFirstPageQuery): void {
+  if (query.data === undefined && !query.isFetching) {
+    query.refetch();
+  }
+}
+
 type Trpc = ReturnType<typeof useTRPC>;
 
 /** GitLab's inbox input: the personal scope sends no organization. */
 export function buildGitLabInboxQueryOptions(
   trpc: Trpc,
-  args: { enabled: boolean; organizationId: string | null }
+  args: { enabled: boolean; organizationId: string | null; retry?: boolean }
 ) {
   return trpc.providerReview.listInbox.infiniteQueryOptions(
     { platform: 'gitlab', ...(args.organizationId ? { organizationId: args.organizationId } : {}) },
     {
       enabled: args.enabled,
       staleTime: 30_000,
+      ...(args.retry === false ? { retry: false } : {}),
       getNextPageParam: nextProviderCursor,
       maxPages: INBOX_MAX_PAGES,
     }
@@ -227,13 +321,14 @@ export function buildGitLabInboxQueryOptions(
 /** Bitbucket Cloud is organization-only, so no organization means no query. */
 export function buildBitbucketInboxQueryOptions(
   trpc: Trpc,
-  args: { enabled: boolean; organizationId: string | null }
+  args: { enabled: boolean; organizationId: string | null; retry?: boolean }
 ) {
   return trpc.providerReview.listInbox.infiniteQueryOptions(
     { platform: 'bitbucket', organizationId: args.organizationId ?? '' },
     {
       enabled: args.enabled && args.organizationId !== null,
       staleTime: 30_000,
+      ...(args.retry === false ? { retry: false } : {}),
       getNextPageParam: nextProviderCursor,
       maxPages: INBOX_MAX_PAGES,
     }
@@ -241,8 +336,9 @@ export function buildBitbucketInboxQueryOptions(
 }
 
 /**
- * The merged inbox. Each source is gated on its connection status so an
- * unconnected provider is never called.
+ * The merged inbox. Each source is gated on its connection status: a known
+ * disconnected provider is never called, while a pending status starts the
+ * first page speculatively so cold opens load providers in parallel.
  */
 export function useProviderInbox(enabled: boolean) {
   const trpc = useTRPC();
@@ -257,15 +353,52 @@ export function useProviderInbox(enabled: boolean) {
     enabled,
   });
 
-  const githubEnabled = enabled && githubAuthorization.data?.connected === true;
-  const github = usePrInbox(githubEnabled);
-  const gitlabEnabled = enabled && gitlabStatus.data?.connected === true;
-  const bitbucketEnabled = enabled && bitbucketReadiness.data?.connected === true;
+  const bitbucketAvailable = organizationId !== null;
+  const githubStatusError = enabled && statusReadFailed(githubAuthorization);
+  const gitlabStatusError = enabled && statusReadFailed(gitlabStatus);
+  const bitbucketStatusError =
+    enabled && bitbucketAvailable && statusReadFailed(bitbucketReadiness);
+  const githubConnected =
+    enabled && !githubStatusError && githubAuthorization.data?.connected === true;
+  const gitlabConnected = enabled && !gitlabStatusError && gitlabStatus.data?.connected === true;
+  const bitbucketConnected =
+    enabled &&
+    bitbucketAvailable &&
+    !bitbucketStatusError &&
+    bitbucketReadiness.data?.connected === true;
+
+  const githubPending =
+    enabled && !githubConnected && !githubStatusError && isStatusPending(githubAuthorization);
+  const gitlabPending =
+    enabled && !gitlabConnected && !gitlabStatusError && isStatusPending(gitlabStatus);
+  const bitbucketPending =
+    enabled &&
+    bitbucketAvailable &&
+    !bitbucketConnected &&
+    !bitbucketStatusError &&
+    isStatusPending(bitbucketReadiness);
+
+  const githubQueryEnabled = shouldStartInboxFirstPage(enabled, githubAuthorization);
+  const gitlabQueryEnabled = shouldStartInboxFirstPage(enabled, gitlabStatus);
+  const bitbucketQueryEnabled =
+    bitbucketAvailable && shouldStartInboxFirstPage(enabled, bitbucketReadiness);
+
+  // A speculative first page runs while its status is still pending; it must
+  // not retry a refusal an unconnected provider answers after the verdict lands.
+  const github = usePrInbox(githubQueryEnabled, { retry: !githubPending });
   const gitlab = useInfiniteQuery(
-    buildGitLabInboxQueryOptions(trpc, { enabled: gitlabEnabled, organizationId })
+    buildGitLabInboxQueryOptions(trpc, {
+      enabled: gitlabQueryEnabled,
+      organizationId,
+      retry: !gitlabPending,
+    })
   );
   const bitbucket = useInfiniteQuery(
-    buildBitbucketInboxQueryOptions(trpc, { enabled: bitbucketEnabled, organizationId })
+    buildBitbucketInboxQueryOptions(trpc, {
+      enabled: bitbucketQueryEnabled,
+      organizationId,
+      retry: !bitbucketPending,
+    })
   );
 
   const githubRows = useMemo(() => toGitHubInboxRows(github.items), [github.items]);
@@ -280,87 +413,71 @@ export function useProviderInbox(enabled: boolean) {
     [bitbucketPages]
   );
 
+  const githubSourceError = githubStatusError
+    ? statusErrorOrFallback(githubAuthorization, 'GitHub connection status unavailable')
+    : null;
+  const gitlabSourceError = gitlabStatusError
+    ? statusErrorOrFallback(gitlabStatus, 'GitLab connection status unavailable')
+    : null;
+  const bitbucketSourceError = bitbucketStatusError
+    ? statusErrorOrFallback(bitbucketReadiness, 'Bitbucket connection status unavailable')
+    : null;
+
   const githubSource: ProviderInboxSource = {
     platform: 'github',
-    // Status loading/failure participates in the existing inbox states, but
-    // only a connected source can expose cached pages or issue inbox reads.
-    enabled:
-      enabled && (githubEnabled || githubAuthorization.isPending || githubAuthorization.isError),
-    rows: githubEnabled ? githubRows : [],
-    isPending: githubEnabled ? github.query.isPending : githubAuthorization.isPending,
-    hasLoadedPages: githubEnabled && (github.query.data?.pages.length ?? 0) > 0,
-    error: githubEnabled ? github.query.error : githubAuthorization.error,
-    hasNextPage: githubEnabled && github.query.hasNextPage,
-    isFetchingNextPage: githubEnabled && github.query.isFetchingNextPage,
+    enabled: enabled && (githubConnected || githubPending || githubStatusError),
+    rows: githubConnected ? githubRows : [],
+    isPending: githubConnected ? github.query.isPending : githubPending,
+    hasLoadedPages: githubConnected && (github.query.data?.pages.length ?? 0) > 0,
+    error: githubConnected ? github.query.error : githubSourceError,
+    hasNextPage: githubConnected && github.query.hasNextPage,
+    isFetchingNextPage: githubConnected && github.query.isFetchingNextPage,
   };
   const gitlabSource: ProviderInboxSource = {
     platform: 'gitlab',
-    enabled: gitlabEnabled,
-    rows: gitlabRows,
-    isPending: gitlab.isPending,
-    hasLoadedPages: (gitlabPages?.length ?? 0) > 0,
-    error: gitlab.error,
-    hasNextPage: gitlab.hasNextPage,
-    isFetchingNextPage: gitlab.isFetchingNextPage,
+    enabled: enabled && (gitlabConnected || gitlabPending || gitlabStatusError),
+    rows: gitlabConnected ? gitlabRows : [],
+    isPending: gitlabConnected ? gitlab.isPending : gitlabPending,
+    hasLoadedPages: gitlabConnected && (gitlabPages?.length ?? 0) > 0,
+    error: gitlabConnected ? gitlab.error : gitlabSourceError,
+    hasNextPage: gitlabConnected && gitlab.hasNextPage,
+    isFetchingNextPage: gitlabConnected && gitlab.isFetchingNextPage,
   };
   const bitbucketSource: ProviderInboxSource = {
     platform: 'bitbucket',
-    enabled: bitbucketEnabled,
-    rows: bitbucketRows,
-    isPending: bitbucket.isPending,
-    hasLoadedPages: (bitbucketPages?.length ?? 0) > 0,
-    error: bitbucket.error,
-    hasNextPage: bitbucket.hasNextPage,
-    isFetchingNextPage: bitbucket.isFetchingNextPage,
+    enabled: enabled && (bitbucketConnected || bitbucketPending || bitbucketStatusError),
+    rows: bitbucketConnected ? bitbucketRows : [],
+    isPending: bitbucketConnected ? bitbucket.isPending : bitbucketPending,
+    hasLoadedPages: bitbucketConnected && (bitbucketPages?.length ?? 0) > 0,
+    error: bitbucketConnected ? bitbucket.error : bitbucketSourceError,
+    hasNextPage: bitbucketConnected && bitbucket.hasNextPage,
+    isFetchingNextPage: bitbucketConnected && bitbucket.isFetchingNextPage,
   };
-  // Memoized on every value the merge reads, so the merge (and its sort) only
-  // re-runs when an input actually moved. Keying on the source values rather
-  // than the per-render `*Source` objects keeps the merge off the render path
-  // while `retryFailedPages` below still reads the fresh objects it needs.
-  const merged = useMemo(
-    () => mergeProviderInboxSources([githubSource, gitlabSource, bitbucketSource]),
-    // eslint-disable-next-line react/exhaustive-deps -- the deps below are exactly the values the three sources read, so the freshly built *Source objects add nothing to compare
-    [
-      githubRows,
-      gitlabRows,
-      bitbucketRows,
-      enabled,
-      githubEnabled,
-      gitlabEnabled,
-      bitbucketEnabled,
-      githubAuthorization.isPending,
-      githubAuthorization.isError,
-      githubAuthorization.error,
-      github.query.isPending,
-      github.query.data,
-      github.query.error,
-      github.query.hasNextPage,
-      github.query.isFetchingNextPage,
-      gitlab.isPending,
-      gitlab.error,
-      gitlab.hasNextPage,
-      gitlab.isFetchingNextPage,
-      gitlabPages,
-      bitbucket.isPending,
-      bitbucket.error,
-      bitbucket.hasNextPage,
-      bitbucket.isFetchingNextPage,
-      bitbucketPages,
-    ]
+  // Rows depend only on the connected flags and per-provider row arrays, so
+  // fetch-state churn never re-merges or re-sorts the list.
+  const items = useMemo(
+    () =>
+      mergeProviderInboxRows([
+        { platform: 'github', enabled: githubConnected, rows: githubRows },
+        { platform: 'gitlab', enabled: gitlabConnected, rows: gitlabRows },
+        { platform: 'bitbucket', enabled: bitbucketConnected, rows: bitbucketRows },
+      ]),
+    [githubConnected, gitlabConnected, bitbucketConnected, githubRows, gitlabRows, bitbucketRows]
   );
+  const merged = deriveMergedInboxState([githubSource, gitlabSource, bitbucketSource], items);
 
   // Every source advances on ITS OWN cursor; nothing is shared or merged.
   const fetchNextPage = useCallback(() => {
-    if (githubEnabled && github.query.hasNextPage && !github.query.isFetchingNextPage) {
+    if (githubConnected && github.query.hasNextPage && !github.query.isFetchingNextPage) {
       void github.query.fetchNextPage();
     }
-    if (gitlabEnabled && gitlab.hasNextPage && !gitlab.isFetchingNextPage) {
+    if (gitlabConnected && gitlab.hasNextPage && !gitlab.isFetchingNextPage) {
       void gitlab.fetchNextPage();
     }
-    if (bitbucketEnabled && bitbucket.hasNextPage && !bitbucket.isFetchingNextPage) {
+    if (bitbucketConnected && bitbucket.hasNextPage && !bitbucket.isFetchingNextPage) {
       void bitbucket.fetchNextPage();
     }
-  }, [github.query, gitlab, bitbucket, githubEnabled, gitlabEnabled, bitbucketEnabled]);
+  }, [github.query, gitlab, bitbucket, githubConnected, gitlabConnected, bitbucketConnected]);
 
   // The "couldn't load more" retry: it must load the page that FAILED, not
   // re-run the whole inbox. Each failed provider gets exactly the call its
@@ -369,13 +486,21 @@ export function useProviderInbox(enabled: boolean) {
   // a memo keyed on the query results would fire the previous render's
   // decision whenever only an `enabled` flag moved.
   const retryFailedPages = () => {
-    if (!githubEnabled && enabled && githubAuthorization.isError) {
+    if (githubStatusError) {
       void githubAuthorization.refetch();
-    } else {
+    } else if (githubConnected) {
       runInboxRetry(githubSource, github.query);
     }
-    runInboxRetry(gitlabSource, gitlab);
-    runInboxRetry(bitbucketSource, bitbucket);
+    if (gitlabStatusError) {
+      void gitlabStatus.refetch();
+    } else if (gitlabConnected) {
+      runInboxRetry(gitlabSource, gitlab);
+    }
+    if (bitbucketStatusError) {
+      void bitbucketReadiness.refetch();
+    } else if (bitbucketConnected) {
+      runInboxRetry(bitbucketSource, bitbucket);
+    }
   };
 
   // A lost organization outranks whatever the providers report; the pure
@@ -393,24 +518,39 @@ export function useProviderInbox(enabled: boolean) {
     githubNeedsReconnect: enabled && githubAuthorization.data?.revoked === true,
     isFetching:
       (enabled && githubAuthorization.isFetching) ||
-      (githubEnabled && github.query.isFetching) ||
-      (gitlabEnabled && gitlab.isFetching) ||
-      (bitbucketEnabled && bitbucket.isFetching),
+      (enabled && gitlabStatus.isFetching) ||
+      (enabled && bitbucketAvailable && bitbucketReadiness.isFetching) ||
+      ((githubConnected || githubPending) && github.query.isFetching) ||
+      ((gitlabConnected || gitlabPending) && gitlab.isFetching) ||
+      ((bitbucketConnected || bitbucketPending) && bitbucket.isFetching),
     fetchNextPage,
     retryFailedPages,
     // The empty-state "start over" retry: reload every enabled provider from
     // its first page. The same callback a provider reconnect re-check lands on.
     refetch: () => {
-      if (githubEnabled) {
+      if (githubConnected) {
         void github.query.refetch();
-      } else if (enabled) {
+      } else if (githubStatusError) {
         void githubAuthorization.refetch();
+      } else if (githubPending) {
+        void githubAuthorization.refetch();
+        restartSpeculativeFirstPage(github.query);
       }
-      if (gitlabEnabled) {
+      if (gitlabConnected) {
         void gitlab.refetch();
+      } else if (gitlabStatusError) {
+        void gitlabStatus.refetch();
+      } else if (gitlabPending) {
+        void gitlabStatus.refetch();
+        restartSpeculativeFirstPage(gitlab);
       }
-      if (bitbucketEnabled) {
+      if (bitbucketConnected) {
         void bitbucket.refetch();
+      } else if (bitbucketStatusError) {
+        void bitbucketReadiness.refetch();
+      } else if (bitbucketPending) {
+        void bitbucketReadiness.refetch();
+        restartSpeculativeFirstPage(bitbucket);
       }
     },
   };

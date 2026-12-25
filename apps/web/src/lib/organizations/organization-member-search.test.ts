@@ -277,6 +277,97 @@ describe('findOrganizationMembers', () => {
     });
   });
 
+  describe('concurrent failures', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    function stubSelect(membership: Promise<unknown>, rows: Promise<unknown>) {
+      type QueryChain = {
+        from: () => QueryChain;
+        innerJoin: () => QueryChain;
+        where: () => QueryChain;
+        orderBy: () => QueryChain;
+        limit: () => Promise<unknown>;
+      };
+      const chain = (result: Promise<unknown>): QueryChain => {
+        const query: QueryChain = {
+          from: () => query,
+          innerJoin: () => query,
+          where: () => query,
+          orderBy: () => query,
+          limit: () => result,
+        };
+        return query;
+      };
+      jest
+        .spyOn(db, 'select')
+        .mockImplementationOnce((() => chain(membership)) as never)
+        .mockImplementationOnce((() => chain(rows)) as never);
+    }
+
+    it('resolves to null when a non-member search races a failing member query', async () => {
+      const rowsError = new Error('member query failed');
+      stubSelect(Promise.resolve([]), Promise.reject(rowsError));
+
+      await expect(
+        findOrganizationMembers(
+          '00000000-0000-4000-8000-000000000001',
+          '00000000-0000-4000-8000-000000000002',
+          { query: 'ol' }
+        )
+      ).resolves.toBe(null);
+    });
+
+    it('rejects with the membership error when both queries fail, even if the member query fails first', async () => {
+      const membershipError = new Error('membership query failed');
+      const rowsError = new Error('member query failed');
+      const rows = Promise.reject(rowsError);
+      const membership = rows.then(
+        () => false,
+        () => Promise.reject(membershipError)
+      );
+      stubSelect(membership, rows);
+
+      await expect(
+        findOrganizationMembers(
+          '00000000-0000-4000-8000-000000000001',
+          '00000000-0000-4000-8000-000000000002',
+          { query: 'ol' }
+        )
+      ).rejects.toBe(membershipError);
+    });
+
+    it('rejects with the membership error when only the membership query fails', async () => {
+      const membershipError = new Error('membership query failed');
+      stubSelect(Promise.reject(membershipError), Promise.resolve([]));
+
+      await expect(
+        findOrganizationMembers(
+          '00000000-0000-4000-8000-000000000001',
+          '00000000-0000-4000-8000-000000000002',
+          { query: 'ol' }
+        )
+      ).rejects.toBe(membershipError);
+    });
+
+    it('rejects with the member query error when a direct member search fails', async () => {
+      const rowsError = new Error('member query failed');
+      stubSelect(
+        Promise.resolve([{ id: '00000000-0000-4000-8000-000000000003' }]),
+        Promise.reject(rowsError)
+      );
+
+      await expect(
+        findOrganizationMembers(
+          '00000000-0000-4000-8000-000000000001',
+          '00000000-0000-4000-8000-000000000002',
+          { query: 'ol' }
+        )
+      ).rejects.toBe(rowsError);
+    });
+  });
+
   describe('resolve by id', () => {
     it('confirms an active member and nobody else', async () => {
       const { organization, owner } = await organizationWithOwner();

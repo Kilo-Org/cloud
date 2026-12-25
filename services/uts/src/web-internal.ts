@@ -3,6 +3,7 @@ import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { UtsConfig } from './env';
+import { currentTraceContext, parseTraceContext, traceHeaders } from './trace';
 
 /**
  * The one UTS→Web call of a route that needs a Web answer: the STS token of the call's scope, the
@@ -72,6 +73,16 @@ export async function postWeb(
     };
   }
   const headers = new Headers(call.headers);
+  if (headers.has('traceparent') || headers.has('tracestate')) {
+    const explicit = parseTraceContext(headers);
+    headers.delete('traceparent');
+    headers.delete('tracestate');
+    for (const [name, value] of Object.entries(traceHeaders(explicit))) headers.set(name, value);
+  } else {
+    for (const [name, value] of Object.entries(traceHeaders(currentTraceContext()))) {
+      headers.set(name, value);
+    }
+  }
   headers.set('authorization', `Bearer ${read.token}`);
   headers.set('content-type', 'application/json');
   try {

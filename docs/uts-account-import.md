@@ -20,9 +20,12 @@ provider observation needed to prove a mailbox recovery, are described in
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists.
 
-Live account creation, sign-in, membership reconciliation and account deletion mark the account for
-a mirror snapshot when account import is enabled. A confirmed
-deletion erases the raw queue ID if a row exists and leaves a keyed fence.
+Live account creation, sign-in and membership reconciliation mark the account for a mirror
+snapshot when account import is enabled. Account deletion does not queue a snapshot: it fences
+the import row as deleted, scrubs the raw account ID, and the drain only claims pending rows, so
+it skips that row. A deleted-status snapshot can still be sent through the snapshot builder if a
+row is pending while the account is being deleted. A confirmed deletion erases the raw queue ID
+if a row exists and leaves a keyed fence.
 
 ## Receiver behavior
 

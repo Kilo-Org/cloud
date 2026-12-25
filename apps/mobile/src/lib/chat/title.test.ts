@@ -16,7 +16,7 @@ import {
 // are hoisted above this file's imports, so the recorder lives in a hoisted
 // object the factory can reach.
 const lexedLengths = vi.hoisted(() => [] as number[]);
-const activeLanguage = vi.hoisted(() => ({ value: 'en' }));
+const activeLanguage = vi.hoisted(() => ({ value: 'en' as string }));
 
 vi.mock('@/i18n', () => ({
   i18n: {
@@ -148,7 +148,7 @@ describe('derivedChatText cache', () => {
 
   it('evicts the least recently used label once the character bound is reached', () => {
     const entryWeight =
-      'en\0'.length + DERIVED_CHAT_TEXT_SOURCE_WINDOW + DERIVED_CHAT_TEXT_MAX_LENGTH;
+      'en\u0000'.length + DERIVED_CHAT_TEXT_SOURCE_WINDOW + DERIVED_CHAT_TEXT_MAX_LENGTH;
     const count = Math.floor(DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS / entryWeight) + 1;
     expect(count).toBeLessThan(DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES);
     const source = (index: number) =>

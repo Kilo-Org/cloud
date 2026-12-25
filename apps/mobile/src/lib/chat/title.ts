@@ -206,11 +206,11 @@ function writeDerivedChatTextCache(key: string, value: string, now: number): voi
     (derivedChatTextCache.size > DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES ||
       derivedChatTextCacheWeight > DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS)
   ) {
-    const oldest = derivedChatTextCache.keys().next().value;
-    if (oldest === undefined) {
+    const oldest = derivedChatTextCache.keys().next();
+    if (oldest.done === true) {
       break;
     }
-    removeDerivedChatTextEntry(oldest);
+    removeDerivedChatTextEntry(oldest.value);
   }
 }
 

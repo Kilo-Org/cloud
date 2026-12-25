@@ -38,8 +38,8 @@ function retryDelayMs(random: () => number): number {
  * is safe to retry.
  */
 export class SessionDeleteRaceError extends Error {
-  constructor() {
-    super('Session delete lost four consecutive tree races');
+  constructor(message = 'Session delete lost a concurrent tree race') {
+    super(message);
     this.name = 'SessionDeleteRaceError';
   }
 }
@@ -79,9 +79,15 @@ export async function runSessionDeleteTransaction<T>(
       return await db.transaction(run, { isolationLevel: 'repeatable read' });
     } catch (error) {
       if (!isRetryableDeleteConflict(error)) throw error;
-      if (attempt === MAX_DELETE_ATTEMPTS) throw new SessionDeleteRaceError();
+      if (attempt === MAX_DELETE_ATTEMPTS) {
+        throw new SessionDeleteRaceError(
+          `Session delete lost ${MAX_DELETE_ATTEMPTS} consecutive tree races`
+        );
+      }
       await sleep(retryDelayMs(random));
     }
   }
-  throw new SessionDeleteRaceError();
+  throw new SessionDeleteRaceError(
+    `Session delete lost ${MAX_DELETE_ATTEMPTS} consecutive tree races`
+  );
 }

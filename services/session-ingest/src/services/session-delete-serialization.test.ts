@@ -119,7 +119,7 @@ describe('session delete transaction retries', () => {
       runSessionDeleteTransaction(db, async () => 'ok', recordingOptions(events, [0, 0.5, 1]))
     ).rejects.toMatchObject({
       name: SessionDeleteRaceError.name,
-      message: 'Session delete lost four consecutive tree races',
+      message: 'Session delete lost 4 consecutive tree races',
     });
 
     expect(attempts()).toBe(4);

@@ -12,54 +12,61 @@ import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/pro
 
 import { PrReviewDiscussionTab } from './pr-review-discussion-tab';
 
-const hoisted = vi.hoisted(() => ({
-  insetsState: { top: 0, bottom: 0, left: 0, right: 0 },
-  pushMock: vi.fn(),
-  // The tab's own-comment delete confirmation (s4). Plain array so a test can
-  // read the request `useConfirmDialog().confirm` was handed.
-  confirmRequests: [] as {
+const hoisted = vi.hoisted(() => {
+  type ConfirmRequest = {
     title: string;
     message: string;
     confirmLabel: string;
     cancelLabel?: string;
     onConfirm: () => void;
-  }[],
-  deleteMutate: vi.fn(),
-  // The delete confirmation's submit gate reads the committed connectivity
-  // (ux2): 'online' by default, flipped per test. The real module pulls in
-  // NetInfo + the probe store, which the node environment cannot resolve.
-  connectivity: { value: 'online' as 'online' | 'offline' | 'unknown' },
-  // The delete gate's visible failure feedback (ux2). The real adapter wraps
-  // sonner-native, which the node environment cannot resolve.
-  toastError: vi.fn(),
-  // The tab's screen focus drives the CTA bar's keyboard lift (a foreign
-  // surface's keyboard must not lift the bar behind it — uxs3, e4-confirm-
-  // discard). Flippable so the suite can mount the tab unfocused.
-  focusState: { value: true },
-  replyScrollFns: {
-    markFocus: vi.fn(),
-    onViewportLayout: vi.fn(),
-    invalidate: vi.fn(),
-  },
-  discussionState: {
-    query: {
-      isPending: false,
-      isFetching: false,
-      isPaused: false,
-      hasNextPage: false,
-      isFetchingNextPage: false,
-      fetchNextPage: vi.fn(),
-      refetch: vi.fn(),
+  };
+  const confirmRequests: ConfirmRequest[] = [];
+  return {
+    insetsState: { top: 0, bottom: 0, left: 0, right: 0 },
+    pushMock: vi.fn(),
+    // The tab's own-comment delete confirmation (s4). Plain array so a test can
+    // read the request `useConfirmDialog().confirm` was handed.
+    confirmRequests,
+    confirm: (request: ConfirmRequest) => {
+      confirmRequests.push(request);
     },
-    threads: [] as unknown[],
-    conversation: [] as unknown[],
-    conversationTruncated: false,
-    threadCommentsTruncated: false,
-    threadsTruncated: false,
-    firstPageErrorState: null as { kind: string } | null,
-    laterPageError: false,
-  },
-}));
+    deleteMutate: vi.fn(),
+    // The delete confirmation's submit gate reads the committed connectivity
+    // (ux2): 'online' by default, flipped per test. The real module pulls in
+    // NetInfo + the probe store, which the node environment cannot resolve.
+    connectivity: { value: 'online' as 'online' | 'offline' | 'unknown' },
+    // The delete gate's visible failure feedback (ux2). The real adapter wraps
+    // sonner-native, which the node environment cannot resolve.
+    toastError: vi.fn(),
+    // The tab's screen focus drives the CTA bar's keyboard lift (a foreign
+    // surface's keyboard must not lift the bar behind it — uxs3, e4-confirm-
+    // discard). Flippable so the suite can mount the tab unfocused.
+    focusState: { value: true },
+    replyScrollFns: {
+      markFocus: vi.fn(),
+      onViewportLayout: vi.fn(),
+      invalidate: vi.fn(),
+    },
+    discussionState: {
+      query: {
+        isPending: false,
+        isFetching: false,
+        isPaused: false,
+        hasNextPage: false,
+        isFetchingNextPage: false,
+        fetchNextPage: vi.fn(),
+        refetch: vi.fn(),
+      },
+      threads: [] as unknown[],
+      conversation: [] as unknown[],
+      conversationTruncated: false,
+      threadCommentsTruncated: false,
+      threadsTruncated: false,
+      firstPageErrorState: null as { kind: string } | null,
+      laterPageError: false,
+    },
+  };
+});
 
 export const insetsState = hoisted.insetsState;
 export const pushMock = hoisted.pushMock;
@@ -80,9 +87,7 @@ vi.mock('react-native', () => ({
 // test reads the request it was handed and drives its confirm.
 vi.mock('@/components/ui/dialog', () => ({
   useConfirmDialog: () => ({
-    confirm: (request: (typeof hoisted.confirmRequests)[number]) => {
-      hoisted.confirmRequests.push(request);
-    },
+    confirm: hoisted.confirm,
     dialog: null,
   }),
 }));
@@ -135,6 +140,12 @@ vi.mock('@/components/pr-review/discussion/pr-review-discussion-list', () => ({
 // behaviour is covered by comment-row.test.tsx, which mounts the real one).
 vi.mock('@/components/pr-review/discussion/comment-moderation', () => ({
   CommentModerationProvider: 'CommentModerationProvider',
+}));
+// The tab mounts the shared discussion mutations provider around the list; as a
+// plain host node here so the tab suite can assert the nesting (the provider's
+// own behaviour is covered by discussion-thread.test.tsx).
+vi.mock('@/components/pr-review/discussion/discussion-mutations', () => ({
+  DiscussionMutationsProvider: 'DiscussionMutationsProvider',
 }));
 vi.mock('@/components/pr-review/discussion/pr-comment-cta', () => ({
   PrCommentCta: 'PrCommentCta',

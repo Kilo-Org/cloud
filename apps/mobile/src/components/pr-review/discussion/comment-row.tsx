@@ -29,6 +29,7 @@
 // and renders nothing when the comment has no addressable URL.
 
 import { useActionSheet } from '@expo/react-native-action-sheet';
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { MarkdownText } from '@/components/agents/markdown-text';
@@ -89,7 +90,7 @@ type CommentRowProps = {
   readonly onDeleteComment?: () => void;
 };
 
-export function CommentRow({
+function CommentRowImpl({
   comment,
   onToggleReaction,
   owner,
@@ -254,3 +255,8 @@ export function CommentRow({
     </View>
   );
 }
+
+// Rows are memoized: an expanded thread passes comment-scoped pending state and
+// stable callbacks, so a thread state change only re-renders the affected row
+// instead of every Markdown body in the thread.
+export const CommentRow = memo(CommentRowImpl);

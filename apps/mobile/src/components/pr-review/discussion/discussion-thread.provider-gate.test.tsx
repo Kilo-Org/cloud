@@ -1,10 +1,11 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ReviewThread } from '@/lib/pr-review/discussion/review-discussion-types';
 import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 
+import { DiscussionMutationsProvider } from './discussion-mutations';
 import { DiscussionThread } from './discussion-thread';
 
 // The s6 write arm of the provider discussion surface. The reply and resolve
@@ -81,15 +82,42 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#6F6A61', good: '#22C55E' }),
 }));
-const { resolveMutate } = vi.hoisted(() => ({ resolveMutate: vi.fn<() => void>() }));
+const { resolveMutate, hookCounts } = vi.hoisted(() => ({
+  resolveMutate: vi.fn<() => void>(),
+  hookCounts: { addReaction: 0, removeReaction: 0, reply: 0, resolve: 0, unresolve: 0 },
+}));
 
 vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
-  useAddReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useRemoveReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useReplyToCommentMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useResolveThreadMutation: () => ({ mutate: resolveMutate, isPending: false }),
-  useUnresolveThreadMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useAddReactionMutation: () => {
+    hookCounts.addReaction += 1;
+    return { mutate: vi.fn(), isPending: false };
+  },
+  useRemoveReactionMutation: () => {
+    hookCounts.removeReaction += 1;
+    return { mutate: vi.fn(), isPending: false };
+  },
+  useReplyToCommentMutation: () => {
+    hookCounts.reply += 1;
+    return { mutate: vi.fn(), isPending: false };
+  },
+  useResolveThreadMutation: () => {
+    hookCounts.resolve += 1;
+    return { mutate: resolveMutate, isPending: false };
+  },
+  useUnresolveThreadMutation: () => {
+    hookCounts.unresolve += 1;
+    return { mutate: vi.fn(), isPending: false };
+  },
 }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  hookCounts.addReaction = 0;
+  hookCounts.removeReaction = 0;
+  hookCounts.reply = 0;
+  hookCounts.resolve = 0;
+  hookCounts.unresolve = 0;
+});
 
 function countByType(
   root: TestRenderer.ReactTestInstance,
@@ -109,7 +137,11 @@ async function renderThread(
   expanded: boolean,
   thread: ReviewThread
 ): Promise<TestRenderer.ReactTestRenderer> {
-  const card = createElement(DiscussionThread, { ...baseProps, thread, expanded });
+  const card = createElement(
+    DiscussionMutationsProvider,
+    null,
+    createElement(DiscussionThread, { ...baseProps, thread, expanded })
+  );
   const tree = ref ? (
     <ProviderPrScopeProvider value={{ ref, organizationId: null }}>{card}</ProviderPrScopeProvider>
   ) : (
@@ -147,7 +179,9 @@ function pressResolve(root: TestRenderer.ReactTestInstance): void {
   if (!resolveToggle) {
     throw new Error('Resolve toggle not found');
   }
-  (resolveToggle.props as { onPress?: () => void }).onPress?.();
+  act(() => {
+    (resolveToggle.props as { onPress?: () => void }).onPress?.();
+  });
 }
 
 describe('DiscussionThread provider write arm (s6)', () => {
@@ -235,6 +269,32 @@ describe('DiscussionThread provider write arm (s6)', () => {
       // through the seam, and the read-only Resolved badge stays.
       expect(pressableCount(renderer.root, 'Unresolve thread')).toBe(1);
       expect(countByType(renderer.root, 'Text', props => props.children === 'Resolved')).toBe(1);
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it.each<[string, ProviderPrRef]>([
+    ['gitlab', GITLAB_REF],
+    ['bitbucket', BITBUCKET_REF],
+  ])('mounts zero reaction hooks on an expanded %s thread', async (_platform, ref) => {
+    const renderer = await renderThread(ref, true, makeThread());
+    try {
+      expect(hookCounts.addReaction).toBe(0);
+      expect(hookCounts.removeReaction).toBe(0);
+      expect(hookCounts.resolve).toBe(1);
+      expect(hookCounts.unresolve).toBe(1);
+      expect(hookCounts.reply).toBe(1);
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('mounts one pair of reaction hooks for an expanded GitHub thread', async () => {
+    const renderer = await renderThread(null, true, makeThread());
+    try {
+      expect(hookCounts.addReaction).toBe(1);
+      expect(hookCounts.removeReaction).toBe(1);
     } finally {
       renderer.unmount();
     }

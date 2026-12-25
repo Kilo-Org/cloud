@@ -525,12 +525,15 @@ describe('PrReviewDiscussionTab merged list memoization (Fix 11)', () => {
     renderer.unmount();
   });
 
-  it('mounts the happy list inside the shared comment-moderation provider', () => {
+  it('mounts the happy list inside the shared comment-moderation and discussion-mutation providers', () => {
     discussionState.conversation = [{ nodeId: 'c1', createdAt: null }];
     const renderer = mountTab();
 
-    const provider = renderer.root.find(node => String(node.type) === 'CommentModerationProvider');
-    expect(provider.find(node => String(node.type) === 'PrReviewDiscussionList')).toBeDefined();
+    const moderation = renderer.root.find(
+      node => String(node.type) === 'CommentModerationProvider'
+    );
+    const mutations = moderation.find(node => String(node.type) === 'DiscussionMutationsProvider');
+    expect(mutations.find(node => String(node.type) === 'PrReviewDiscussionList')).toBeDefined();
 
     renderer.unmount();
   });
@@ -643,6 +646,21 @@ describe('PrReviewDiscussionTab own-comment actions (s4)', () => {
 
     expect(list.props.onEditComment).toBeUndefined();
     expect(list.props.onDeleteComment).toBeUndefined();
+
+    renderer.unmount();
+  });
+
+  it('keeps the edit and delete callbacks identity-stable across tab re-renders', () => {
+    const renderer = happyList();
+    const first = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    const firstEdit = first.props.onEditComment;
+    const firstDelete = first.props.onDeleteComment;
+
+    rerenderTab(renderer);
+
+    const second = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    expect(second.props.onEditComment).toBe(firstEdit);
+    expect(second.props.onDeleteComment).toBe(firstDelete);
 
     renderer.unmount();
   });

@@ -21,7 +21,7 @@ import { clearDraft, clearDraftIfStill, prReplyDraftKey, saveDraft } from '@/lib
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
-import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
+import { type ReplyMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
 import { trpcClient } from '@/lib/trpc';
@@ -145,7 +145,7 @@ type ReplyInputProps = {
   readonly repo: string;
   readonly number: number;
   readonly commentId: number;
-  readonly reply: ReturnType<typeof useReplyToCommentMutation>;
+  readonly reply: ReplyMutation;
   /**
    * The provider arm (s6). Present on a GitLab MR / Bitbucket PR thread:
    * the reply posts `{ threadId, commentNodeId, body }` through the

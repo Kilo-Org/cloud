@@ -34,6 +34,7 @@ import {
 } from './audit-outbox';
 import { verifyDoRpcAuth, type DoRpcAuthResult } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
+import { DB_MAX_HARD_BUDGET_MS } from './db/query';
 import * as schema from './token-ledger/sqlite-schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -53,10 +54,18 @@ const MAX_HISTORY_SCAN_ROWS = INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY * 4;
 // (`ledger:<service>`), so a limit set here only ever bounds that service's own executions:
 // Axiom queries are one bounded HTTPS fetch each and never touch the pool, so the Axiom ledger
 // admits more of them at once without exposing any database connection.
-// 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
 const MAX_IN_FLIGHT_PER_SUBJECT = 2;
 const MAX_AXIOM_IN_FLIGHT_PER_SUBJECT = 8;
-const IN_FLIGHT_LEASE_TTL_MS = 45_000;
+// The hard transport deadline fires this long before lease expiry so an in-flight query always
+// has time to tear down and release its concurrency slot while the lease is still live.
+export const LEASE_HARD_DEADLINE_MARGIN_MS = 2_000;
+// Headroom above the worst-case DB hard budget + deadline margin so an active max-timeout query
+// can never outlive its concurrency lease.
+const LEASE_TTL_HEADROOM_MS = 5_000;
+// Derived from max DB connect + statement timeout + driver teardown + deadline margin + headroom
+// (45s under current contract defaults).
+export const IN_FLIGHT_LEASE_TTL_MS =
+  DB_MAX_HARD_BUDGET_MS + LEASE_HARD_DEADLINE_MARGIN_MS + LEASE_TTL_HEADROOM_MS;
 // Strictly below UTS's 70-minute `revoked_before` feed retention window so any unobserved coverage
 // gap fails closed instead of letting an aged-out UTS cutoff resurrect a dormant token.
 export const MAX_FEED_COVERAGE_GAP_MS = 60 * 60 * 1000;

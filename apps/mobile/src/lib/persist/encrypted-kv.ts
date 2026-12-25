@@ -1141,3 +1141,15 @@ export async function listValues(scope: string): Promise<string[]> {
     .all()
     .map(row => row.v);
 }
+
+/** Reads one scope's entries oldest-first with their values, for cache hydration. */
+export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt))
+    .all();
+}

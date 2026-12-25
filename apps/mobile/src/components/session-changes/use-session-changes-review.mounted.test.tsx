@@ -2,7 +2,7 @@
 import { createElement, useState } from 'react';
 import { act } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
 import {
@@ -170,12 +170,15 @@ type Holder = {
   setSnapshot: (snapshot: SessionChangesSnapshot) => void;
   setOrganizationId: (organizationId: string | undefined) => void;
   setReviewContext: (context: ReviewContext) => void;
+  setRestoreNonce: (updater: (nonce: number) => number) => void;
+  clearPersistedDraft: Mock<() => void>;
 };
 
 function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: SessionChangesDraft }) {
   const [draft, setDraft] = useState(initialDraft);
   const [snapshot, setSnapshot] = useState<SessionChangesSnapshot | null>(OLD_SNAPSHOT);
   const [organizationId, setOrganizationId] = useState<string | undefined>(undefined);
+  const [restoreNonce, setRestoreNonce] = useState(0);
   const [reviewContext, setReviewContextState] = useState<ReviewContext>({
     openFile: null,
     patchState: null,
@@ -185,6 +188,7 @@ function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: Session
   holder.setDraft = setDraft;
   holder.setSnapshot = setSnapshot;
   holder.setOrganizationId = setOrganizationId;
+  holder.setRestoreNonce = setRestoreNonce;
   holder.setReviewContext = setReviewContextState;
   holder.current = useSessionChangesReview({
     draft,
@@ -201,6 +205,8 @@ function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: Session
     patchState: reviewContext.patchState,
     capture: reviewContext.capture,
     commentsForFile: [],
+    clearPersistedDraft: holder.clearPersistedDraft,
+    draftRestoreNonce: restoreNonce,
   });
   return null;
 }
@@ -229,6 +235,8 @@ async function mount(initialDraft: SessionChangesDraft) {
     setSnapshot: () => undefined,
     setOrganizationId: () => undefined,
     setReviewContext: () => undefined,
+    setRestoreNonce: () => undefined,
+    clearPersistedDraft: vi.fn(),
   };
   const mounted = await renderWithProviders(createElement(Probe, { holder, initialDraft }));
   return { holder, ...mounted };
@@ -626,6 +634,75 @@ describe('useSessionChangesReview verification', () => {
       });
       await waitFor(() => currentDraft(holder).comments.length === 0);
       expect(current(holder).commentStatuses.size).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('verifies comments restored after the snapshot has already loaded', async () => {
+    requests.getWorktreeFile.mockResolvedValue(fileResult(BUMPED_PATCH));
+    const { holder, unmount } = await mount(EMPTY_SESSION_CHANGES_DRAFT);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await flushMicrotasks();
+      expect(requests.getWorktreeFile).not.toHaveBeenCalled();
+
+      act(() => {
+        holder.setDraft(oldDraft());
+        holder.setRestoreNonce(nonce => nonce + 1);
+      });
+      await waitFor(() =>
+        currentDraft(holder).comments.every(comment => comment.anchor.capture.revision === 5)
+      );
+      expect(requests.getWorktreeFile).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe('useSessionChangesReview draft persistence', () => {
+  it('clears the persisted draft when discarding or removing the final comment', async () => {
+    dialogs.confirm.mockImplementation((options: { onConfirm: () => void }) => {
+      options.onConfirm();
+    });
+    const removed = await mount(oldDraft());
+    try {
+      act(() => {
+        current(removed.holder).removeComment('comment-one');
+      });
+      expect(removed.holder.clearPersistedDraft).not.toHaveBeenCalled();
+
+      act(() => {
+        current(removed.holder).removeComment('comment-two');
+      });
+      expect(removed.holder.clearPersistedDraft).toHaveBeenCalledTimes(1);
+      expect(currentDraft(removed.holder).comments).toHaveLength(0);
+    } finally {
+      removed.unmount();
+    }
+
+    const discarded = await mount(oldDraft());
+    try {
+      act(() => {
+        current(discarded.holder).discardReview();
+      });
+      expect(discarded.holder.clearPersistedDraft).toHaveBeenCalledTimes(1);
+      expect(currentDraft(discarded.holder).comments).toHaveLength(0);
+    } finally {
+      discarded.unmount();
+    }
+  });
+
+  it('clears the persisted draft after sending the review', async () => {
+    const { holder, unmount } = await mount(oldDraft());
+    try {
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 1);
+      await waitFor(() => currentDraft(holder).comments.length === 0);
+      expect(holder.clearPersistedDraft).toHaveBeenCalledTimes(1);
     } finally {
       unmount();
     }

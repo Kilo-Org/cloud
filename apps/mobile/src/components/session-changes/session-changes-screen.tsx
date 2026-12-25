@@ -15,6 +15,7 @@ import { SessionChangesBody } from '@/components/session-changes/session-changes
 import { SessionChangesCommentDialog } from '@/components/session-changes/session-changes-comment-dialog';
 import { SessionChangesReviewSheet } from '@/components/session-changes/session-changes-review-sheet';
 import { useSessionChangesData } from '@/components/session-changes/use-session-changes-data';
+import { useSessionChangesDraft } from '@/components/session-changes/use-session-changes-draft';
 import { useSessionChangesFile } from '@/components/session-changes/use-session-changes-file';
 import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
 import { Button } from '@/components/ui/button';
@@ -43,6 +44,14 @@ function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string
   const data = useSessionChangesData(sessionId);
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
   const [draft, setDraft] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
+  const draftPersistence = useSessionChangesDraft({
+    draft,
+    setDraft,
+    userId: data.cloudSession?.userId,
+    organizationId: data.organizationId,
+    worktreeId: data.cloudSession?.worktreeId,
+    cloudAgentSessionId: data.cloudAgentSessionId,
+  });
   const file = useSessionChangesFile({
     openFile,
     snapshot: data.snapshot,
@@ -68,6 +77,8 @@ function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string
     patchState: file.patchState,
     capture: file.capture,
     commentsForFile: file.commentsForFile,
+    clearPersistedDraft: draftPersistence.clearPersistedDraft,
+    draftRestoreNonce: draftPersistence.restoreNonce,
   });
 
   const {
@@ -87,8 +98,7 @@ function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string
     failure,
     refresh,
   } = data;
-  const sessionPending = sessionQuery.isPending;
-  const sessionFailed = sessionQuery.isError;
+  const { isPending: sessionPending, isError: sessionFailed } = sessionQuery;
   const refreshing = feedback.status === 'pending';
   const {
     dialog,

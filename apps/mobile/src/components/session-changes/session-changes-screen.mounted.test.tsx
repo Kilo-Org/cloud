@@ -14,20 +14,38 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScreenHeader } from '@/components/screen-header';
 import { SessionChangesScreen } from '@/components/session-changes/session-changes-screen';
 
-const state = vi.hoisted(() => ({
-  data: {} satisfies Record<string, unknown>,
-  file: {} satisfies Record<string, unknown>,
-  review: {} satisfies Record<string, unknown>,
-}));
+const state = vi.hoisted(() => {
+  const data: Record<string, unknown> = {};
+  const file: Record<string, unknown> = {};
+  const review: Record<string, unknown> = {};
+  const reviewInput: Record<string, unknown> = {};
+  return {
+    data,
+    file,
+    review,
+    reviewInput,
+    persistence: {
+      hydrated: true,
+      restoreNonce: 0,
+      clearPersistedDraft: () => undefined,
+    },
+  };
+});
 
 vi.mock('@/components/session-changes/use-session-changes-data', () => ({
   useSessionChangesData: () => state.data,
+}));
+vi.mock('@/components/session-changes/use-session-changes-draft', () => ({
+  useSessionChangesDraft: () => state.persistence,
 }));
 vi.mock('@/components/session-changes/use-session-changes-file', () => ({
   useSessionChangesFile: () => state.file,
 }));
 vi.mock('@/components/session-changes/use-session-changes-review', () => ({
-  useSessionChangesReview: () => state.review,
+  useSessionChangesReview: (input: Record<string, unknown>) => {
+    state.reviewInput = input;
+    return state.review;
+  },
 }));
 vi.mock('@/components/session-changes/session-changes-body', () => ({
   SessionChangesBody: 'SessionChangesBody',
@@ -151,6 +169,12 @@ function changesData({
 
 beforeEach(() => {
   state.data = changesData({});
+  state.reviewInput = {};
+  state.persistence = {
+    hydrated: true,
+    restoreNonce: 0,
+    clearPersistedDraft: vi.fn(),
+  };
   state.file = {
     capture: null,
     fileQuery: { isPending: false, isError: false, refetch: vi.fn() },
@@ -342,6 +366,21 @@ describe('session changes review verification wiring', () => {
         renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-2' }));
       });
       expect(headerProps(renderer).title).toBe('common.changes');
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('wires draft persistence clear and restore into the review hook', () => {
+    state.persistence = {
+      hydrated: true,
+      restoreNonce: 3,
+      clearPersistedDraft: vi.fn(),
+    };
+    const renderer = renderScreen();
+    try {
+      expect(state.reviewInput.clearPersistedDraft).toBe(state.persistence.clearPersistedDraft);
+      expect(state.reviewInput.draftRestoreNonce).toBe(3);
     } finally {
       renderer.unmount();
     }

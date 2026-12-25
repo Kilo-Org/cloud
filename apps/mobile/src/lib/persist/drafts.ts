@@ -87,6 +87,18 @@ export function newSessionRepositoryDraftKey(organizationId: string | null): str
   return `agent-composer:new:repository:${organizationId ?? 'personal'}`;
 }
 
+/**
+ * Session Changes review draft entity key, scoped to the organization (or
+ * personal scope) and the worktree or session workspace the review belongs to.
+ */
+export function sessionChangesReviewDraftKey(
+  organizationId: string | undefined,
+  workspaceScope: string
+): string {
+  const accountScope = organizationId ? `org:${organizationId}` : 'personal';
+  return `session-changes-review:${accountScope}:${workspaceScope}`;
+}
+
 /** Durable pending share-intent payloads (map + insertion order) entity key. */
 export const SHARE_PAYLOADS_DRAFT_KEY = 'share-payloads';
 

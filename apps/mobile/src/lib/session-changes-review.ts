@@ -12,7 +12,9 @@ import {
   deriveWorktreeReviewRange,
   getWorktreeReviewAnchorError,
   getWorktreeReviewCaptureError,
+  getWorktreeReviewCommentsError,
   isValidWorktreeReviewPath,
+  MAX_WORKTREE_REVIEW_COMMENTS,
   removeWorktreeReviewComment,
   sameWorktreeReviewCapture,
   sameWorktreeReviewContent,
@@ -22,9 +24,11 @@ import {
   type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
+  worktreeReviewCommentSchema,
   type WorktreeReviewQuoteLine,
 } from '@kilocode/app-shared/worktree-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import * as z from 'zod';
 
 import { type ParsedDiffLine, type ParsedPatch } from './pr-review/diff/parse-patch';
 
@@ -54,6 +58,103 @@ export type SessionChangesReviewLine = {
 };
 
 export const EMPTY_SESSION_CHANGES_DRAFT: SessionChangesDraft = { comments: [] };
+
+export const SESSION_CHANGES_REVIEW_DRAFT_VERSION = 1;
+export const SESSION_CHANGES_REVIEW_DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+const persistedSessionChangesReviewDraftSchema = z.object({
+  version: z.literal(SESSION_CHANGES_REVIEW_DRAFT_VERSION),
+  savedAt: z.number().positive(),
+  comments: z.array(worktreeReviewCommentSchema).min(1).max(MAX_WORKTREE_REVIEW_COMMENTS),
+});
+
+/** The stored shape of one review draft, with the time its comments were saved. */
+export type PersistedSessionChangesReviewDraft = {
+  version: typeof SESSION_CHANGES_REVIEW_DRAFT_VERSION;
+  savedAt: number;
+  comments: WorktreeReviewComment[];
+};
+
+/** The account and workspace a restored review draft must belong to. */
+export type SessionChangesReviewDraftScope = {
+  userId: string;
+  organizationId: string | undefined;
+  workspaceScope: string;
+};
+
+/** The persisted workspace key: a worktree when known, otherwise the session. */
+export function sessionChangesReviewWorkspaceScope({
+  worktreeId,
+  cloudAgentSessionId,
+}: {
+  worktreeId: string | null | undefined;
+  cloudAgentSessionId: string | null | undefined;
+}): string | undefined {
+  if (worktreeId !== null && worktreeId !== undefined && worktreeId.length > 0) {
+    return `worktree:${worktreeId}`;
+  }
+  if (
+    cloudAgentSessionId !== null &&
+    cloudAgentSessionId !== undefined &&
+    cloudAgentSessionId.length > 0
+  ) {
+    return `session:${cloudAgentSessionId}`;
+  }
+  return undefined;
+}
+
+export function createPersistedSessionChangesReviewDraft(
+  draft: SessionChangesDraft,
+  savedAt: number
+): PersistedSessionChangesReviewDraft {
+  return {
+    version: SESSION_CHANGES_REVIEW_DRAFT_VERSION,
+    savedAt,
+    comments: draft.comments,
+  };
+}
+
+/**
+ * Reads a persisted review draft back into the screen's draft. Returns null for
+ * anything this build cannot restore: a missing or malformed shape, an expired
+ * saved time, an empty comment list, comments outside the current account or
+ * workspace scope, or comments that break the shared review invariants.
+ */
+export function parsePersistedSessionChangesReviewDraft(
+  value: unknown,
+  scope: SessionChangesReviewDraftScope,
+  now: number
+): SessionChangesDraft | null {
+  const parsedDraft = persistedSessionChangesReviewDraftSchema.safeParse(value);
+  if (!parsedDraft.success) {
+    return null;
+  }
+  const { savedAt } = parsedDraft.data;
+  if (!Number.isFinite(savedAt) || !Number.isFinite(now)) {
+    return null;
+  }
+  if (now - savedAt > SESSION_CHANGES_REVIEW_DRAFT_RETENTION_MS) {
+    return null;
+  }
+  const comments: WorktreeReviewComment[] = [];
+  for (const parsed of parsedDraft.data.comments) {
+    const capture = parsed.anchor.capture;
+    if (!sameWorktreeReviewScope(scope, capture)) {
+      return null;
+    }
+    comments.push({
+      ...parsed,
+      anchor: {
+        ...parsed.anchor,
+        capture: { ...capture, organizationId: capture.organizationId },
+      },
+    });
+  }
+  if (getWorktreeReviewCommentsError(comments) !== undefined) {
+    return null;
+  }
+  return { comments };
+}
 
 /** A file's identity inside one snapshot: the same path may be listed twice, once per scope. */
 export function sessionChangesFileKey(file: { path: string; scope?: string }): string {

@@ -5,9 +5,13 @@ import { parsePatch } from '@/lib/pr-review/diff/parse-patch';
 import {
   addSessionChangesComment,
   buildSessionChangesReviewPrompt,
+  createPersistedSessionChangesReviewDraft,
   EMPTY_SESSION_CHANGES_DRAFT,
   getSessionChangesReviewBlock,
+  parsePersistedSessionChangesReviewDraft,
   removeSessionChangesComment,
+  SESSION_CHANGES_REVIEW_DRAFT_RETENTION_MS,
+  SESSION_CHANGES_REVIEW_DRAFT_VERSION,
   sessionChangesAnchorForLine,
   sessionChangesCaptureForFile,
   sessionChangesCommentsForFile,
@@ -18,6 +22,7 @@ import {
   sessionChangesQuoteLineIndexFromPatch,
   sessionChangesQuoteLinesForParsedPatch,
   sessionChangesReviewSend,
+  sessionChangesReviewWorkspaceScope,
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
   updateSessionChangesComment,
@@ -164,6 +169,124 @@ describe('session changes draft', () => {
     }
     expect(built.prompt).toContain('"id": "comment-one"');
     expect(built.prompt).toContain('"contextStatus": "current-saved-capture"');
+  });
+});
+
+describe('persisted session changes review draft', () => {
+  const now = 1_700_000_000_000;
+
+  function scope() {
+    const current = anchor().capture;
+    return {
+      userId: current.userId,
+      organizationId: current.organizationId,
+      workspaceScope: current.workspaceScope,
+    };
+  }
+
+  function persisted(
+    comments = [{ id: 'comment-one', anchor: anchor(), text: 'rename this' }],
+    savedAt = now
+  ) {
+    return {
+      version: SESSION_CHANGES_REVIEW_DRAFT_VERSION,
+      savedAt,
+      comments,
+    };
+  }
+
+  it('uses the worktree when present and falls back to the session workspace', () => {
+    expect(
+      sessionChangesReviewWorkspaceScope({
+        worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+      })
+    ).toBe('worktree:worktree_11111111-1111-4111-8111-111111111111');
+    expect(
+      sessionChangesReviewWorkspaceScope({
+        worktreeId: null,
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+      })
+    ).toBe('session:workspace_00000000-0000-4000-8000-000000000000');
+    expect(
+      sessionChangesReviewWorkspaceScope({ worktreeId: undefined, cloudAgentSessionId: null })
+    ).toBeUndefined();
+  });
+
+  it('round-trips a fresh persisted draft and rejects it once expired', () => {
+    const comments = [{ id: 'comment-one', anchor: anchor(), text: 'rename this' }];
+    const stored = createPersistedSessionChangesReviewDraft({ comments }, now);
+    expect(stored).toEqual({
+      version: SESSION_CHANGES_REVIEW_DRAFT_VERSION,
+      savedAt: now,
+      comments,
+    });
+    expect(parsePersistedSessionChangesReviewDraft(stored, scope(), now)).toEqual({ comments });
+
+    const nearlyExpired = persisted(comments, now - SESSION_CHANGES_REVIEW_DRAFT_RETENTION_MS + 1);
+    expect(parsePersistedSessionChangesReviewDraft(nearlyExpired, scope(), now)).toEqual({
+      comments,
+    });
+
+    const expired = persisted(comments, now - SESSION_CHANGES_REVIEW_DRAFT_RETENTION_MS - 1);
+    expect(parsePersistedSessionChangesReviewDraft(expired, scope(), now)).toBeNull();
+  });
+
+  it('rejects malformed, empty, oversized, and invalid comment lists', () => {
+    expect(parsePersistedSessionChangesReviewDraft(null, scope(), now)).toBeNull();
+    expect(parsePersistedSessionChangesReviewDraft([], scope(), now)).toBeNull();
+    expect(
+      parsePersistedSessionChangesReviewDraft(
+        { ...persisted(), version: SESSION_CHANGES_REVIEW_DRAFT_VERSION + 1 },
+        scope(),
+        now
+      )
+    ).toBeNull();
+    expect(parsePersistedSessionChangesReviewDraft(persisted([], now), scope(), now)).toBeNull();
+    expect(
+      parsePersistedSessionChangesReviewDraft(
+        persisted([{ id: 'comment-one', anchor: anchor(), text: '' }]),
+        scope(),
+        now
+      )
+    ).toBeNull();
+    const tooMany = Array.from({ length: 51 }, (_, index) => ({
+      id: `comment-${index}`,
+      anchor: anchor(),
+      text: 'feedback',
+    }));
+    expect(parsePersistedSessionChangesReviewDraft(persisted(tooMany), scope(), now)).toBeNull();
+    expect(
+      parsePersistedSessionChangesReviewDraft(
+        persisted([
+          { id: 'comment-one', anchor: anchor(), text: 'first' },
+          { id: 'comment-one', anchor: anchor(), text: 'second' },
+        ]),
+        scope(),
+        now
+      )
+    ).toBeNull();
+  });
+
+  it('rejects comments from another account, organization, or workspace scope', () => {
+    const stored = persisted();
+    expect(
+      parsePersistedSessionChangesReviewDraft(stored, { ...scope(), userId: 'user-two' }, now)
+    ).toBeNull();
+    expect(
+      parsePersistedSessionChangesReviewDraft(
+        stored,
+        { ...scope(), organizationId: 'org-one' },
+        now
+      )
+    ).toBeNull();
+    expect(
+      parsePersistedSessionChangesReviewDraft(
+        stored,
+        { ...scope(), workspaceScope: 'worktree:worktree_22222222-2222-4222-8222-222222222222' },
+        now
+      )
+    ).toBeNull();
   });
 });
 

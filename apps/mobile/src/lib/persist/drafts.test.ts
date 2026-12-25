@@ -93,6 +93,7 @@ import {
   resolvePrefillOverDraft,
   saveDraft,
   securityDismissDraftKey,
+  sessionChangesReviewDraftKey,
 } from './drafts';
 import { forgetShapeMismatchesForTests } from './draft-read-report';
 import { isMergeDraft } from './merge-draft';
@@ -212,6 +213,15 @@ describe('draft scope and entity keys', () => {
   it('scopes the new-session repository draft to the organization', () => {
     expect(newSessionRepositoryDraftKey(null)).toBe('agent-composer:new:repository:personal');
     expect(newSessionRepositoryDraftKey('org-1')).toBe('agent-composer:new:repository:org-1');
+  });
+
+  it('scopes the Session Changes review draft to account and workspace', () => {
+    expect(sessionChangesReviewDraftKey(undefined, 'worktree:worktree-1')).toBe(
+      'session-changes-review:personal:worktree:worktree-1'
+    );
+    expect(sessionChangesReviewDraftKey('org-1', 'session:session-1')).toBe(
+      'session-changes-review:org:org-1:session:session-1'
+    );
   });
 
   it('builds the merge, reply, and comment draft entity keys', () => {

@@ -58,6 +58,8 @@ export function useSessionChangesReview({
   patchState,
   capture,
   commentsForFile,
+  clearPersistedDraft,
+  draftRestoreNonce = 0,
 }: {
   draft: SessionChangesDraft;
   setDraft: (draft: SessionChangesDraft) => void;
@@ -73,6 +75,8 @@ export function useSessionChangesReview({
   patchState: SessionChangesFilePatch | null;
   capture: WorktreeReviewCapture | null;
   commentsForFile: WorktreeReviewComment[];
+  clearPersistedDraft?: () => void;
+  draftRestoreNonce?: number;
 }) {
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
@@ -336,15 +340,18 @@ export function useSessionChangesReview({
   const snapshotKeyRef = useRef<string | null>(null);
   const reviewOpenRef = useRef(false);
   const retryNonceRef = useRef(0);
+  const draftRestoreNonceRef = useRef(draftRestoreNonce);
 
   useEffect(() => {
     const snapshotChanged = snapshotKeyRef.current !== snapshotKey;
     const opened = reviewOpen && !reviewOpenRef.current;
     const retried = retryNonceRef.current !== retryNonce;
+    const restored = draftRestoreNonceRef.current !== draftRestoreNonce;
     snapshotKeyRef.current = snapshotKey;
     reviewOpenRef.current = reviewOpen;
     retryNonceRef.current = retryNonce;
-    if (!snapshotChanged && !opened && !retried) {
+    draftRestoreNonceRef.current = draftRestoreNonce;
+    if (!snapshotChanged && !opened && !retried && !restored) {
       return;
     }
     backgroundRunTokenRef.current += 1;
@@ -359,7 +366,15 @@ export function useSessionChangesReview({
       return;
     }
     void verifyComments(dispatched, 'background');
-  }, [snapshotKey, snapshot, reviewOpen, retryNonce, verificationIds, verifyComments]);
+  }, [
+    snapshotKey,
+    snapshot,
+    reviewOpen,
+    retryNonce,
+    draftRestoreNonce,
+    verificationIds,
+    verifyComments,
+  ]);
 
   const retryVerification = useCallback(() => {
     setRetryNonce(current => current + 1);
@@ -488,6 +503,7 @@ export function useSessionChangesReview({
           backgroundRunTokenRef.current += 1;
           sendRunTokenRef.current += 1;
           writeDraft(EMPTY_SESSION_CHANGES_DRAFT);
+          clearPersistedDraft?.();
           setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
           setReviewOpen(false);
           setSent(true);
@@ -508,6 +524,7 @@ export function useSessionChangesReview({
         backgroundRunTokenRef.current += 1;
         sendRunTokenRef.current += 1;
         writeDraft(EMPTY_SESSION_CHANGES_DRAFT);
+        clearPersistedDraft?.();
         setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
         setReviewOpen(false);
       },
@@ -613,7 +630,11 @@ export function useSessionChangesReview({
     sendReview,
     discardReview,
     removeComment: (id: string) => {
-      writeDraft(removeSessionChangesComment(draftRef.current, id));
+      const nextDraft = removeSessionChangesComment(draftRef.current, id);
+      writeDraft(nextDraft);
+      if (nextDraft.comments.length === 0) {
+        clearPersistedDraft?.();
+      }
     },
   };
 }

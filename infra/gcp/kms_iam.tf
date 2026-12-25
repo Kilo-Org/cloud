@@ -7,6 +7,11 @@ locals {
       role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
       member        = "serviceAccount:opentofu-cloud-iac@kilocode.iam.gserviceaccount.com"
     }
+    opentofu_drift_state = {
+      crypto_key_id = "projects/kilocode/locations/us-central1/keyRings/opentofu-iac/cryptoKeys/state"
+      role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+      member        = "serviceAccount:opentofu-drift@kilocode.iam.gserviceaccount.com"
+    }
     us_central1_pulumi_state_gs = {
       crypto_key_id = "projects/kilocode/locations/us-central1/keyRings/kilo-gcs-cmek/cryptoKeys/pulumi-state"
       role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"

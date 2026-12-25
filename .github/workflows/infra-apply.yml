@@ -79,11 +79,11 @@ jobs:
           rm -f /tmp/tofu.tar.gz
           tofu version
 
-      - name: Authenticate to Google Cloud (GCS state)
+      - name: Authenticate to Google Cloud (GCS state, read-only drift account)
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions
-          service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions-drift
+          service_account: opentofu-drift@kilocode.iam.gserviceaccount.com
 
       # Only the Vercel root needs this token, and only the plan step receives it.
       # A failed exchange marks only the Vercel root unchecked; other roots still plan.

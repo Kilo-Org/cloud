@@ -111,7 +111,7 @@ export function PlatformCard({ platform, githubIdentityStatus, onNavigate }: Pla
           <Button
             type="button"
             variant="outline"
-            className="group min-h-control-touch w-full sm:min-h-control-default"
+            className="group min-h-control-touch w-full sm:min-h-9"
             onClick={event => {
               event.stopPropagation();
               handleClick();

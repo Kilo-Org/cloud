@@ -131,6 +131,7 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
     'navigator',
     'requestAnimationFrame',
     'cancelAnimationFrame',
+    'IS_REACT_ACT_ENVIRONMENT',
   ];
   for (const name of names) previous.set(name, globals[name]);
   Object.assign(globals, {
@@ -238,7 +239,7 @@ describe('IntegrationsHub error state', () => {
     expect(html).toContain('Unable to load integrations');
     expect(html).toContain('Retry');
     expect(html).toContain('min-h-control-touch');
-    expect(html).toContain('sm:min-h-control-default');
+    expect(html).toContain('sm:min-h-9');
     expect(html).not.toContain('Not Installed');
     expect(html).not.toContain('Configure');
   });

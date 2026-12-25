@@ -119,7 +119,7 @@ function IntegrationsErrorState({
         <div>
           <Button
             type="button"
-            className="min-h-control-touch w-full sm:min-h-control-default sm:w-auto"
+            className="min-h-control-touch w-full sm:min-h-9 sm:w-auto"
             onClick={onRetry}
             disabled={isRetrying}
             aria-busy={isRetrying || undefined}

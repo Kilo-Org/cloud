@@ -1,3 +1,5 @@
+import { favoriteKeysForOption } from '@kilocode/app-shared/model-variants';
+
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { i18n } from '@/i18n';
 import { foldForSearch } from '@/i18n/fold-for-search';
@@ -44,67 +46,14 @@ export type ModelPickerCatalog = {
   groups: ReadonlyMap<string, PreparedModelGroup>;
 };
 
-export type FavoriteToggleAction =
-  | { type: 'add'; model: string }
-  | { type: 'remove'; models: string[] };
-
-// A CLI-catalog option is one with a CLI `modelRef` that is not a legacy
-// Gateway projection. A Gateway or legacy-gateway option is everything else,
-// including an option with no `modelRef`.
-function isCliCatalogOption(model: SessionModelOption): boolean {
-  return Boolean(model.modelRef) && model.overrideSource !== 'legacy-gateway';
-}
-
-// The stable write id. Favorites are persisted server-side by this key, so it
-// must be stable across sessions and catalog refreshes. CLI catalog options get
-// opaque order-based `id`s (`remote-model-N`), so favorite them by their CLI
-// model identity instead. Kilo CLI options share the Gateway model id; other
-// providers get a `remote:<provider>:<model>` key. Gateway and legacy-gateway
-// options keep `id` — the Gateway model id shared with regular Gateway
-// favorites.
-export function canonicalFavoriteId(model: SessionModelOption): string {
-  const modelRef = isCliCatalogOption(model) ? model.modelRef : undefined;
-  if (modelRef) {
-    return modelRef.providerID === 'kilo'
-      ? modelRef.modelID
-      : `remote:${modelRef.providerID}:${modelRef.modelID}`;
-  }
-  return model.id;
-}
-
-// Every stored string that marks this option starred. Gateway options accept
-// their Gateway id and the historical `remote:kilo:<id>` alias; kilo CLI options
-// accept the same pair; other-provider CLI options accept only their
-// `remote:<provider>:<model>` key.
-export function favoriteKeysForOption(model: SessionModelOption): string[] {
-  const modelRef = isCliCatalogOption(model) ? model.modelRef : undefined;
-  if (modelRef) {
-    if (modelRef.providerID === 'kilo') {
-      return [modelRef.modelID, `remote:kilo:${modelRef.modelID}`];
-    }
-    return [`remote:${modelRef.providerID}:${modelRef.modelID}`];
-  }
-  return [model.id, `remote:kilo:${model.id}`];
-}
-
-export function isFavoriteOption(
-  model: SessionModelOption,
-  favoriteIds: ReadonlySet<string>
-): boolean {
-  return favoriteKeysForOption(model).some(key => favoriteIds.has(key));
-}
-
-export function favoriteToggleAction(
-  option: SessionModelOption,
-  storedFavorites: readonly string[]
-): FavoriteToggleAction {
-  const stored = new Set(storedFavorites);
-  const matching = favoriteKeysForOption(option).filter(key => stored.has(key));
-  if (matching.length > 0) {
-    return { type: 'remove', models: matching };
-  }
-  return { type: 'add', model: canonicalFavoriteId(option) };
-}
+export {
+  canonicalFavoriteId,
+  favoriteKeysForOption,
+  favoriteToggleAction,
+  isFavoriteOption,
+  type FavoriteModelOption,
+  type FavoriteToggleAction,
+} from '@kilocode/app-shared/model-variants';
 
 // Precomputes everything that depends only on the catalog and active locale:
 // each model's folded search text, favorite identity keys and row key, plus each

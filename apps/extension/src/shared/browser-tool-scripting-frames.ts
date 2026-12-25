@@ -283,7 +283,7 @@ export const spliceScriptingFrames = async (
     const launchFrom = (start: number): void => {
       let claimed = 0;
 
-      for (let index = start; index < part.lines.length; index += 1) {
+      const launchAt = (index: number): boolean => {
         const placeholder = placeholders.get(index);
         const line = part.lines[index];
 
@@ -295,28 +295,42 @@ export const spliceScriptingFrames = async (
               claimed += readableDescendants(String(target.child.id));
             }
           }
-        } else {
-          if (
-            reads + claimed >= MAX_SCRIPTING_FRAME_READS ||
-            produced + (index - start) >= MAX_BROWSER_TOOL_SNAPSHOT_LINES
-          ) {
-            return;
-          }
 
-          if (placeholder !== undefined) {
-            if (activeReads >= MAX_SCRIPTING_FRAME_CONCURRENCY || deadline - Date.now() <= 0) {
-              return;
-            }
+          return true;
+        }
 
-            if (line !== undefined) {
-              const target = resolveTarget(line, placeholder);
+        if (
+          reads + claimed >= MAX_SCRIPTING_FRAME_READS ||
+          produced + (index - start) >= MAX_BROWSER_TOOL_SNAPSHOT_LINES
+        ) {
+          return false;
+        }
 
-              if (target.kind === 'read') {
-                launched.set(index, startRead(Number(target.child.id), target.remaining));
-                claimed += 1 + readableDescendants(String(target.child.id));
-              }
-            }
-          }
+        if (placeholder === undefined) {
+          return true;
+        }
+
+        if (activeReads >= MAX_SCRIPTING_FRAME_CONCURRENCY || deadline - Date.now() <= 0) {
+          return false;
+        }
+
+        if (line === undefined) {
+          return true;
+        }
+
+        const target = resolveTarget(line, placeholder);
+
+        if (target.kind === 'read') {
+          launched.set(index, startRead(Number(target.child.id), target.remaining));
+          claimed += 1 + readableDescendants(String(target.child.id));
+        }
+
+        return true;
+      };
+
+      for (let index = start; index < part.lines.length; index += 1) {
+        if (!launchAt(index)) {
+          return;
         }
       }
     };

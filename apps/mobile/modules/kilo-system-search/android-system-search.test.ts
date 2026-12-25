@@ -32,6 +32,16 @@ function asyncFunctionBody(name: string): string {
   return MODULE_SOURCE.slice(start, end + '\n    }'.length);
 }
 
+/** The body of the `OnDestroy { ... }` handler inside `definition`. */
+function onDestroyBody(): string {
+  const marker = 'OnDestroy {';
+  const start = MODULE_SOURCE.indexOf(marker);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const end = MODULE_SOURCE.indexOf('\n    }\n', start);
+  expect(end).toBeGreaterThan(start);
+  return MODULE_SOURCE.slice(start, end);
+}
+
 /** The body of a member `private fun name(...)`, up to the next member declaration. */
 function memberFunctionBody(name: string): string {
   const marker = `  private fun ${name}(`;
@@ -89,17 +99,48 @@ describe('indexed fingerprint ledger', () => {
     expect(body).toContain('ledgerCache.put');
   });
 
-  it('updates ledger only after mutations and records additions on partial failure', () => {
+  it('reconciles the persisted ledger with AppSearch before trusting it in a new process', () => {
+    const body = memberFunctionBody('indexedFingerprintsLocked');
+    const guardIndex = body.indexOf('if (ledgerReconciled)');
+    const parseIndex = body.indexOf('FingerprintLedger.parse');
+    const seedIndex = body.indexOf('backend.stored().associate { it.id to it.fingerprint }');
+    expect(guardIndex).toBeGreaterThanOrEqual(0);
+    expect(parseIndex).toBeGreaterThan(guardIndex);
+    expect(seedIndex).toBeGreaterThan(parseIndex);
+    expect(body).toContain('ledgerReconciled = true');
+  });
+
+  it('updates ledger only after mutations and discards it on ambiguous failure', () => {
     const body = memberFunctionBody('applyUpdateLocked');
     const putIndex = body.indexOf('backend.put(documents)');
     const removeIndex = body.indexOf('backend.remove(removeIds)');
-    const persistIndex = body.indexOf('persistLedger');
+    const catchIndex = body.indexOf('catch (error: Throwable)');
+    const updateIndex = body.indexOf('FingerprintLedger.of(existing.snapshot())');
+    const persistIndex = body.indexOf('persistLedger', updateIndex);
     expect(body).toContain('synchronized(indexLock)');
-    expect(body).toContain('putSucceeded');
     expect(body).toContain('ledgerCache.invalidate()');
     expect(putIndex).toBeGreaterThanOrEqual(0);
     expect(removeIndex).toBeGreaterThan(putIndex);
-    expect(persistIndex).toBeGreaterThan(removeIndex);
+    expect(catchIndex).toBeGreaterThan(removeIndex);
+    expect(updateIndex).toBeGreaterThan(catchIndex);
+    expect(persistIndex).toBeGreaterThan(updateIndex);
+    const failureBranch = body.slice(catchIndex, updateIndex);
+    expect(failureBranch).toContain('discardLedger(preferences)');
+    expect(failureBranch).not.toContain('persistLedger');
+  });
+
+  it('requires persistence preferences before mutating the index', () => {
+    const applyBody = memberFunctionBody('applyUpdateLocked');
+    const applyPreferences = applyBody.indexOf('requirePreferences()');
+    const applyMutation = applyBody.indexOf('backend.put(documents)');
+    expect(applyPreferences).toBeGreaterThanOrEqual(0);
+    expect(applyPreferences).toBeLessThan(applyMutation);
+
+    const clearBody = memberFunctionBody('clearLocked');
+    const clearPreferences = clearBody.indexOf('requirePreferences()');
+    const clearMutation = clearBody.indexOf('backend.clear()');
+    expect(clearPreferences).toBeGreaterThanOrEqual(0);
+    expect(clearPreferences).toBeLessThan(clearMutation);
   });
 
   it('keeps an uninitialized ledger uninitialized across applyUpdate', () => {
@@ -108,21 +149,27 @@ describe('indexed fingerprint ledger', () => {
     expect(body).not.toContain('indexedFingerprintsLocked');
   });
 
-  it('resets the ledger to empty only after clear succeeds', () => {
+  it('resets the ledger to empty only after clear succeeds and discards it on failure', () => {
     const body = memberFunctionBody('clearLocked');
     const clearIndex = body.indexOf('backend.clear()');
+    const catchIndex = body.indexOf('catch (error: Throwable)');
     const persistIndex = body.indexOf('persistLedger');
     expect(body).toContain('synchronized(indexLock)');
     expect(clearIndex).toBeGreaterThanOrEqual(0);
-    expect(persistIndex).toBeGreaterThan(clearIndex);
+    expect(catchIndex).toBeGreaterThan(clearIndex);
+    expect(persistIndex).toBeGreaterThan(catchIndex);
     expect(body).toContain('FingerprintLedger.empty()');
     expect(body).toContain('ledgerCache.invalidate()');
+    const failureBranch = body.slice(catchIndex, persistIndex);
+    expect(failureBranch).toContain('discardLedger(preferences)');
   });
 
   it('bounds the ledger cache and invalidates it on lifecycle events', () => {
     expect(MODULE_SOURCE).toContain('entries.size > maxEntries');
     expect(MODULE_SOURCE).toContain('now() - cachedAt > ttlMs');
-    expect(MODULE_SOURCE).toMatch(/OnDestroy[\s\S]*?ledgerCache\.invalidate\(\)/);
+    const destroyBody = onDestroyBody();
+    expect(destroyBody).toContain('ledgerCache.invalidate()');
+    expect(destroyBody).toContain('ledgerReconciled = false');
     expect(MODULE_SOURCE).toMatch(
       /private val ledgerCache = FingerprintLedgerCache\([\s\S]*?maxEntries = FINGERPRINT_CACHE_MAX_ENTRIES[\s\S]*?ttlMs = FINGERPRINT_CACHE_TTL_MS/
     );

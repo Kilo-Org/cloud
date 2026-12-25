@@ -223,6 +223,13 @@ class KiloSystemSearchModule : Module() {
     now = { SystemClock.elapsedRealtime() }
   )
 
+  // Whether this process has reconciled the persisted ledger against the
+  // AppSearch store. A restored backup, an external reset, or a process killed
+  // before `SharedPreferences.apply` flushed can leave the persisted copy
+  // disagreeing with the index, so it is trusted only after one authoritative
+  // seed from `backend.stored()` in this process.
+  private var ledgerReconciled = false
+
   // The launching Intent is the tap on a cold start, and it is delivered once:
   // every later delivery comes from `OnNewIntent` instead.
   private var launchIntentRead = false
@@ -274,6 +281,7 @@ class KiloSystemSearchModule : Module() {
       // A module that never opened the index has nothing to close.
       synchronized(indexLock) {
         ledgerCache.invalidate()
+        ledgerReconciled = false
         openedBackend?.close()
         openedBackend = null
       }
@@ -284,31 +292,37 @@ class KiloSystemSearchModule : Module() {
     appContext.reactContext?.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
   /**
+   * The shared preferences that back the maintained ledger.
+   *
+   * Obtain this before mutating AppSearch: without a context the ledger cannot
+   * be persisted, and silently skipping persistence would leave an older
+   * persisted ledger authoritative after a mutation that did happen.
+   */
+  private fun requirePreferences(): SharedPreferences =
+    preferences()
+      ?: throw CodedException("A React context is required to use the system search index.")
+
+  /**
    * Updates AppSearch and then the maintained ledger, both under `indexLock`.
    *
-   * The ledger is advanced only for mutations that actually reached the index:
-   * if `put` succeeds and `remove` later fails, the added documents are still
-   * recorded so the ledger matches AppSearch and a retry does not leave them
-   * orphaned. When the persisted ledger has never been initialized, it stays
-   * uninitialized here so the next `indexedFingerprints` seeds the full index.
+   * The batch APIs may apply part of a batch before reporting a failure, and a
+   * timeout does not cancel the submitted request, so any failure leaves the
+   * ledger's view ambiguous. In that case the persisted ledger and cache are
+   * discarded and the next `indexedFingerprints` seeds from `backend.stored()`,
+   * which is the only authoritative answer. When the ledger has not been
+   * reconciled in this process, a successful update still leaves it
+   * uninitialized so the next `indexedFingerprints` seeds the full index.
    */
   private fun applyUpdateLocked(add: List<SystemSearchRecord>, removeIds: List<String>) {
     val documents = add.map(::toIndexedDocument)
     synchronized(indexLock) {
-      val preferences = preferences()
+      val preferences = requirePreferences()
       val existing = readInitializedLedger(preferences)
-      var putSucceeded = false
       try {
         backend.put(documents)
-        putSucceeded = true
         backend.remove(removeIds)
       } catch (error: Throwable) {
-        if (putSucceeded && existing != null) {
-          val partial = FingerprintLedger.of(existing.snapshot())
-          documents.forEach { partial.put(it.id, it.fingerprint) }
-          persistLedger(preferences, partial)
-        }
-        ledgerCache.invalidate()
+        discardLedger(preferences)
         throw error
       }
       if (existing != null) {
@@ -324,53 +338,81 @@ class KiloSystemSearchModule : Module() {
   /**
    * Answers the synced id-to-fingerprint map from the maintained ledger.
    *
-   * The persisted ledger is authoritative once written. A missing or corrupt
-   * one is seeded once from the AppSearch index and persisted, so documents
-   * that predate the ledger (fresh upgrades) are never orphaned.
+   * The first call in a process reconciles from AppSearch and persists the
+   * result, so a restored backup, an externally reset index, or a process
+   * killed before the previous write flushed can never leave the persisted
+   * ledger authoritative over missing documents. Subsequent calls answer from
+   * the bounded cache and the ledger maintained by `applyUpdate` and `clear`.
    */
   private fun indexedFingerprintsLocked(): Map<String, String> {
-    ledgerCache.get()?.let { return it }
-    val preferences = preferences()
-    val serialized = preferences?.getString(INDEXED_FINGERPRINTS_KEY, null)
-    if (serialized != null) {
-      val parsed = FingerprintLedger.parse(serialized)
-      if (parsed != null) {
-        val snapshot = parsed.snapshot()
-        ledgerCache.put(snapshot)
-        return snapshot
+    val preferences = requirePreferences()
+    if (ledgerReconciled) {
+      ledgerCache.get()?.let { return it }
+      val serialized = preferences.getString(INDEXED_FINGERPRINTS_KEY, null)
+      if (serialized != null) {
+        val parsed = FingerprintLedger.parse(serialized)
+        if (parsed != null) {
+          val snapshot = parsed.snapshot()
+          ledgerCache.put(snapshot)
+          return snapshot
+        }
+        Log.w(TAG, "Discarding an unreadable indexed fingerprint ledger.")
       }
-      Log.w(TAG, "Discarding an unreadable indexed fingerprint ledger.")
     }
     val seeded = backend.stored().associate { it.id to it.fingerprint }
     persistLedger(preferences, FingerprintLedger.of(seeded))
     ledgerCache.put(seeded)
+    ledgerReconciled = true
     return seeded
   }
 
   /**
    * Resets the ledger to an initialized empty state only after the index wipe
-   * succeeds, so a failed clear leaves the previous ledger intact.
+   * succeeds. A failed or timed-out clear may still complete later and empty
+   * AppSearch, so its ledger is discarded instead of kept.
    */
   private fun clearLocked() {
     synchronized(indexLock) {
-      backend.clear()
-      persistLedger(preferences(), FingerprintLedger.empty())
+      val preferences = requirePreferences()
+      try {
+        backend.clear()
+      } catch (error: Throwable) {
+        discardLedger(preferences)
+        throw error
+      }
+      persistLedger(preferences, FingerprintLedger.empty())
       ledgerCache.invalidate()
     }
   }
 
-  /** Reads a previously persisted ledger without seeding one from the index. */
-  private fun readInitializedLedger(preferences: SharedPreferences?): FingerprintLedger? {
+  /**
+   * Reads the ledger this process has reconciled with AppSearch, without
+   * seeding one. Before reconciliation the persisted copy is not trusted, so
+   * an update leaves it uninitialized and the next read reseeds from the index.
+   */
+  private fun readInitializedLedger(preferences: SharedPreferences): FingerprintLedger? {
+    if (!ledgerReconciled) return null
     ledgerCache.get()?.let { return FingerprintLedger.of(it) }
-    val serialized = preferences?.getString(INDEXED_FINGERPRINTS_KEY, null) ?: return null
+    val serialized = preferences.getString(INDEXED_FINGERPRINTS_KEY, null) ?: return null
     return FingerprintLedger.parse(serialized)
   }
 
-  private fun persistLedger(preferences: SharedPreferences?, ledger: FingerprintLedger) {
-    if (preferences == null) return
+  private fun persistLedger(preferences: SharedPreferences, ledger: FingerprintLedger) {
     preferences.edit()
       .putString(INDEXED_FINGERPRINTS_KEY, ledger.serialize())
       .apply()
+  }
+
+  /**
+   * Forgets the ledger after an ambiguous index mutation so the next read
+   * reseeds it from `backend.stored()` instead of trusting a stale guess.
+   */
+  private fun discardLedger(preferences: SharedPreferences) {
+    preferences.edit()
+      .remove(INDEXED_FINGERPRINTS_KEY)
+      .apply()
+    ledgerCache.invalidate()
+    ledgerReconciled = false
   }
 
   /**

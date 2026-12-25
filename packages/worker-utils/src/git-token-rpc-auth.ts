@@ -37,6 +37,17 @@ type GitTokenRpcCredentialFailure =
   | 'token_denied'
   | 'token_unavailable';
 
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return SAFE_ERROR_NAME.test(error.name) ? error.name : 'Error';
+}
+
+function sanitizedReadErrorName(name: string): string {
+  return SAFE_ERROR_NAME.test(name) ? name : 'Error';
+}
+
 function warnUnavailable(
   route: GitTokenRpcRoute,
   reason: GitTokenRpcCredentialFailure,
@@ -44,7 +55,7 @@ function warnUnavailable(
 ): void {
   const target = GIT_TOKEN_RPC_SCOPES[route];
   // One line per failed credential, so a mint-failure monitor can count them by route and scope.
-  // The token, the broker key and the error message never appear.
+  // The token, the broker key and the error message never appear, and error names are bounded.
   console.warn(
     JSON.stringify({
       event: 'git_token_rpc_credential_unavailable',
@@ -77,7 +88,7 @@ export async function gitTokenRpcAuth(
     proof = brokerProof();
   } catch (error) {
     warnUnavailable(route, 'broker_proof_error', {
-      error_name: error instanceof Error ? error.name : typeof error,
+      error_name: sanitizedErrorName(error),
     });
     return undefined;
   }
@@ -101,14 +112,14 @@ export async function gitTokenRpcAuth(
           'token_unavailable',
           read.errorName === undefined
             ? { retry_after_seconds: read.retryAfterSeconds ?? 0 }
-            : { error_name: read.errorName }
+            : { error_name: sanitizedReadErrorName(read.errorName) }
         );
         break;
     }
     return undefined;
   } catch (error) {
     warnUnavailable(route, 'token_unavailable', {
-      error_name: error instanceof Error ? error.name : typeof error,
+      error_name: sanitizedErrorName(error),
     });
     return undefined;
   }

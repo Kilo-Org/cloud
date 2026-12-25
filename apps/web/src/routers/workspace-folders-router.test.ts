@@ -915,8 +915,10 @@ describe('workspaceFolders authorization', () => {
         folders: [organization],
       });
       expect(transaction).not.toHaveBeenCalled();
-      expect(select).toHaveBeenCalledTimes(4);
-      expect(statements).toHaveLength(4);
+      // The personal list reads the account and folders (2 statements). The organization list
+      // reads the live SSO policy, membership/account, and folders (3 statements).
+      expect(select).toHaveBeenCalledTimes(5);
+      expect(statements).toHaveLength(5);
       expect(
         statements.filter(text => /\bfor\s+(?:key\s+)?(?:share|update)\b/i.test(text))
       ).toEqual([]);

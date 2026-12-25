@@ -236,6 +236,35 @@ describe('gitTokenRpcAuth', () => {
     }
   });
 
+  it.each([
+    {
+      label: 'a malformed error name',
+      error: Object.assign(new Error('secret failure'), { name: 'bad name secret=value' }),
+      expected: 'Error',
+    },
+    { label: 'a non-Error throw', error: 'secret string throw', expected: 'NonError' },
+  ])('warns with a bounded error name for $label', async ({ error, expected }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const STS = issuingSts();
+    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+
+    try {
+      await expect(
+        gitTokenRpcAuth(env, 'tokens.read', undefined, () => {
+          throw error;
+        })
+      ).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        reason: 'broker_proof_error',
+        error_name: expected,
+      });
+      expect(String(warn.mock.calls[0]?.[0])).not.toContain('secret');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('is silent on a successful mint and when the deployment cannot mint', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const STS = issuingSts();

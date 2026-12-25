@@ -7,6 +7,7 @@ import { cloudCandidateQuery } from './active-sessions-list';
 
 type PlanNode = {
   'Node Type'?: string;
+  'Parent Relationship'?: string;
   'Relation Name'?: string;
   'Index Name'?: string;
   'Actual Rows'?: number;
@@ -515,10 +516,14 @@ describe('cloudCandidateQuery', () => {
 
     for (const compiled of [personalCompiled, orgCompiled]) {
       const nodes = collectPlanNodes(await explain(compiled));
-      expect(nodes.filter(node => node['Node Type'] === 'InitPlan')).toEqual([]);
-      expect(nodes.filter(node => node['Relation Name'] === 'cloud_agent_worktrees')).toHaveLength(
-        1
-      );
+      const worktreeNodes = nodes.filter(node => node['Relation Name'] === 'cloud_agent_worktrees');
+      expect(worktreeNodes).toHaveLength(1);
+      expect(
+        worktreeNodes.filter(
+          node =>
+            node['Parent Relationship'] === 'InitPlan' || node['Parent Relationship'] === 'SubPlan'
+        )
+      ).toEqual([]);
     }
   });
 

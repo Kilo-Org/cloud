@@ -6,11 +6,8 @@ import { Button } from '@/components/ui/button';
 import { NetworkSecretsEditor } from '@/components/cloud-agent-next/NetworkSecretsEditor';
 import {
   buildNetworkSecretChanges,
-  draftAfterFailedSave,
   emptyNetworkSecretForm,
   hasPendingNetworkSecret,
-  networkSecretSaveFailureMessage,
-  saveNetworkSecretChanges,
   type NetworkSecretDraft,
 } from '@/components/cloud-agent-next/network-secrets-form';
 import type {
@@ -24,7 +21,7 @@ type ProfileMutations =
   | ReturnType<typeof useCombinedProfileMutations>;
 
 type NetworkSecretMutations = {
-  [Key in 'deleteVar' | 'setVar']: Pick<ProfileMutations[Key], 'mutateAsync'>;
+  saveNetworkSecrets: Pick<ProfileMutations['saveNetworkSecrets'], 'mutateAsync'>;
 };
 
 export function ProfileNetworkSecrets({
@@ -53,37 +50,15 @@ export function ProfileNetworkSecrets({
   const save = async () => {
     setSaving(true);
     try {
-      const failures = await saveNetworkSecretChanges(changes, change =>
-        'delete' in change
-          ? mutations.deleteVar.mutateAsync({ profileId, organizationId, key: change.key })
-          : mutations.setVar.mutateAsync({
-              profileId,
-              organizationId,
-              key: change.key,
-              value: change.value,
-              isSecret: true,
-              networkSecret: { allowedHosts: change.allowedHosts, locations: change.locations },
-            })
-      );
-      if (failures.length === 0) {
-        setDraft(null);
-        toast.success('Network secrets saved');
-      } else {
-        const failedKeys = new Set(failures.map(failure => failure.key));
-        const deletedKeys = new Set(
-          changes.flatMap(change =>
-            'delete' in change && !failedKeys.has(change.key) ? [change.key] : []
-          )
-        );
-        setDraft(
-          current =>
-            current && {
-              baseline: current.baseline.filter(row => !deletedKeys.has(row.key)),
-              rows: draftAfterFailedSave(current.rows, failures),
-            }
-        );
-        toast.error(networkSecretSaveFailureMessage(failures, changes.length));
-      }
+      await mutations.saveNetworkSecrets.mutateAsync({
+        profileId,
+        organizationId,
+        changes,
+      });
+      setDraft(null);
+      toast.success('Network secrets saved');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not save network secrets.');
     } finally {
       setSaving(false);
     }

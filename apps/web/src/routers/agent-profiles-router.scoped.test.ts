@@ -34,6 +34,7 @@ const cases: ProcedureCase[] = [
   { name: 'setAsDefault', input: () => ({ profileId }) },
   { name: 'clearDefault', input: () => ({ profileId }) },
   { name: 'setVar', input: () => ({ profileId, key: 'KEY', value: 'value', isSecret: false }) },
+  { name: 'saveNetworkSecrets', input: () => ({ profileId, changes: [] }) },
   { name: 'deleteVar', input: () => ({ profileId, key: 'KEY' }) },
   { name: 'setCommands', input: () => ({ profileId, commands: [] }) },
   {

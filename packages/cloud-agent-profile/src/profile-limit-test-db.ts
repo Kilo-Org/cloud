@@ -142,6 +142,44 @@ function keyOf(row: unknown): string | undefined {
   return undefined;
 }
 
+function deliveryOf(row: unknown): 'env' | 'network' | undefined {
+  if (
+    typeof row === 'object' &&
+    row !== null &&
+    'delivery' in row &&
+    (row.delivery === 'env' || row.delivery === 'network')
+  ) {
+    return row.delivery;
+  }
+  return undefined;
+}
+
+/** Collects parameter values from a drizzle condition, including array-valued `inArray` params. */
+function conditionValues(condition: unknown): string[] {
+  const values: string[] = [];
+  const visit = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    if ('value' in node && 'encoder' in node) {
+      if (typeof node.value === 'string') {
+        values.push(node.value);
+      } else if (Array.isArray(node.value)) {
+        for (const entry of node.value) {
+          if (typeof entry === 'string') values.push(entry);
+        }
+      }
+    }
+    if ('queryChunks' in node && Array.isArray(node.queryChunks)) {
+      visit(node.queryChunks);
+    }
+  };
+  visit(condition);
+  return values;
+}
+
 /**
  * In-memory stand-in for the pool-backed `WorkerDb` used by the profile
  * create services.
@@ -175,7 +213,8 @@ export function createLimitTestDb(
   initialRowCount: number,
   initialVarKeys: readonly string[] = [],
   initialProfiles: readonly LimitTestProfileRow[] = [],
-  initialCommands: readonly string[] = []
+  initialCommands: readonly string[] = [],
+  initialNetworkVarKeys: readonly string[] = []
 ) {
   let rowCount = initialRowCount;
   let nextId = 0;
@@ -185,7 +224,9 @@ export function createLimitTestDb(
     command,
     sequence,
   }));
-  const varKeys = new Set(initialVarKeys);
+  const varDeliveries = new Map<string, 'env' | 'network'>();
+  for (const key of initialVarKeys) varDeliveries.set(key, 'env');
+  for (const key of initialNetworkVarKeys) varDeliveries.set(key, 'network');
   const profileRows: LimitTestProfileRow[] = initialProfiles.map(row => ({ ...row }));
   const defaultWrites: LimitTestDefaultWrite[] = [];
   const state = {
@@ -214,6 +255,8 @@ export function createLimitTestDb(
     lockCalls: 0,
     /** `execute`d statements, counted because the creation lock is one. */
     advisoryLocks: 0,
+    /** Variable `delete` statements this fake executed. */
+    varDeletes: 0,
     commandDeletes: 0,
     /** Command `insert`s this fake executed; a whole-list replace may run none. */
     commandInserts: 0,
@@ -226,7 +269,7 @@ export function createLimitTestDb(
       where: (condition?: unknown) => {
         const resolve = () => {
           if (table === agent_environment_profile_vars) {
-            return [...varKeys].map(key => ({ key, delivery: 'env' }));
+            return [...varDeliveries].map(([key, delivery]) => ({ key, delivery }));
           }
           // A profile read that names one id answers from the seeded rows, so
           // an ownership lookup can miss. Every other read, such as the owner
@@ -277,10 +320,13 @@ export function createLimitTestDb(
         }
         if (table === agent_environment_profile_vars) {
           upserts += 1;
-          const key = keyOf(row);
-          if (key !== undefined && !varKeys.has(key)) {
-            varKeys.add(key);
-            rowCount += 1;
+          const rows = Array.isArray(row) ? row : [row];
+          for (const item of rows) {
+            const key = keyOf(item);
+            if (key === undefined) continue;
+            const delivery = deliveryOf(item) ?? varDeliveries.get(key) ?? 'env';
+            if (!varDeliveries.has(key)) rowCount += 1;
+            varDeliveries.set(key, delivery);
           }
           return Promise.resolve();
         }
@@ -308,10 +354,17 @@ export function createLimitTestDb(
   });
 
   const remove = (table: unknown) => ({
-    where: (): Promise<void> => {
+    where: (condition?: unknown): Promise<void> => {
       if (table === agent_environment_profile_commands) {
         state.commandDeletes += 1;
         storedCommandRows = [];
+        return Promise.resolve();
+      }
+      if (table === agent_environment_profile_vars) {
+        state.varDeletes += 1;
+        for (const key of conditionValues(condition)) {
+          if (varDeliveries.delete(key)) rowCount -= 1;
+        }
         return Promise.resolve();
       }
       throw new Error('profile limit test db: unexpected delete');

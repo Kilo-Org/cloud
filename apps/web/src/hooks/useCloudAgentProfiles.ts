@@ -423,6 +423,14 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     })
   );
 
+  const saveNetworkSecrets = useMutation(
+    trpc.agentProfiles.saveNetworkSecrets.mutationOptions({
+      onSuccess: async (_data, variables) => {
+        await invalidateProfile(variables.profileId, ['vars']);
+      },
+    })
+  );
+
   const deleteVar = useMutation(
     trpc.agentProfiles.deleteVar.mutationOptions({
       onSuccess: async (_data, variables) => {
@@ -581,6 +589,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     setAsDefault,
     clearDefault,
     setVar,
+    saveNetworkSecrets,
     deleteVar,
     setCommands,
     createMcp,
@@ -824,6 +833,14 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     })
   );
 
+  const saveNetworkSecrets = useMutation(
+    trpc.agentProfiles.saveNetworkSecrets.mutationOptions({
+      onSuccess: async (_data, variables) => {
+        await invalidateProfile(variables.profileId, variables.organizationId, ['vars']);
+      },
+    })
+  );
+
   const deleteVar = useMutation(
     trpc.agentProfiles.deleteVar.mutationOptions({
       onSuccess: async (_data, variables) => {
@@ -986,6 +1003,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     setAsDefault,
     clearDefault,
     setVar,
+    saveNetworkSecrets,
     deleteVar,
     setCommands,
     createMcp,

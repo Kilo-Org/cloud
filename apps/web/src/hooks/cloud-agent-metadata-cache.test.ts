@@ -592,6 +592,73 @@ async function flushPendingMicrotasks() {
   await new Promise<void>(resolve => setTimeout(resolve, 0));
 }
 
+it.each(['personal', 'organization'] as const)(
+  'invalidates profile vars once when a batch of network secrets is saved in %s context',
+  async context => {
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const profileOrgId = context === 'organization' ? 'org-1' : undefined;
+    const expectedKeys = [
+      trpc.agentProfiles.get.queryKey({ profileId: 'profile-1', organizationId: profileOrgId }),
+      trpc.agentProfiles.overview.queryKey({
+        profileId: 'profile-1',
+        organizationId: profileOrgId,
+      }),
+      trpc.agentProfiles.vars.queryKey({ profileId: 'profile-1', organizationId: profileOrgId }),
+      ...(context === 'organization'
+        ? [
+            trpc.agentProfiles.listCombined.queryKey(),
+            trpc.agentProfiles.listCombinedMetadata.queryKey(),
+            trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
+            trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
+            trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
+            trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+          ]
+        : [
+            trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
+            trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
+            trpc.agentProfiles.listCombined.queryKey(),
+            trpc.agentProfiles.listCombinedMetadata.queryKey(),
+          ]),
+    ];
+    const { keys, resolvers } = captureInvalidations();
+    let run: (() => Promise<unknown>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'organization'
+          ? useCombinedProfileMutations({ organizationId: 'org-1' })
+          : useProfileMutations();
+      run = () =>
+        mutations.saveNetworkSecrets.mutateAsync({
+          profileId: 'profile-1',
+          organizationId: profileOrgId,
+          changes: [
+            { key: 'OLD_TOKEN', delete: true as const },
+            {
+              key: 'NEW_TOKEN',
+              value: 'synthetic-secret',
+              allowedHosts: ['example.com'],
+              locations: ['header' as const],
+            },
+          ],
+        });
+    });
+    if (!run) throw new Error('Profile mutation was not registered');
+
+    let settled = false;
+    const mutation = run().then(() => {
+      settled = true;
+    });
+    await flushPendingMicrotasks();
+    expect(keys).toHaveLength(expectedKeys.length);
+    expect(keys).toEqual(expect.arrayContaining(expectedKeys));
+    expect(settled).toBe(false);
+
+    for (const resolve of resolvers) resolve();
+    await mutation;
+    expect(settled).toBe(true);
+  }
+);
+
 it('starts every environment cache invalidation concurrently and awaits all of them', async () => {
   const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
   const expectedKeys = [

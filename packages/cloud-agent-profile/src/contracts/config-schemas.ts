@@ -240,6 +240,10 @@ export const profileVarInputSchema = z.object({
   networkSecret: networkSecretPolicySchema.optional(),
 });
 
+export const profileNetworkSecretChangesSchema = z
+  .array(networkSecretChangeSchema)
+  .max(2 * NETWORK_SECRET_LIMITS.MAX_SECRETS);
+
 /** The service drops whitespace-only rows before applying the cap; the schema counts those rows. */
 export const profileCommandsInputSchema = z
   .array(z.string().max(MAX_PROFILE_COMMAND_LENGTH))

@@ -2342,6 +2342,108 @@
     ],
     "searchBlob": "agentProfiles.reorderKiloCommands Change the display order of Kilo commands in an agent profile by passing the command IDs in the desired sequence. agentprofiles reorderkilocommands profileid organizationid orderedids profileId organizationId orderedIds"
   },
+  "agentProfiles.saveNetworkSecrets": {
+    "path": "agentProfiles.saveNetworkSecrets",
+    "kind": "mutation",
+    "summary": "Save a batch of network secret deletions and upserts on an agent profile in one transaction.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "changes": {
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "allowedHosts": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 254,
+                      "pattern": "^[A-Za-z0-9.-]+$"
+                    }
+                  },
+                  "locations": {
+                    "default": [
+                      "header"
+                    ],
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "const": "header"
+                    }
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8192
+                  }
+                },
+                "required": [
+                  "allowedHosts",
+                  "key",
+                  "value"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "delete": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                },
+                "required": [
+                  "key",
+                  "delete"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "profileId",
+        "changes"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "savenetworksecrets",
+      "profileid",
+      "organizationid",
+      "changes"
+    ],
+    "searchBlob": "agentProfiles.saveNetworkSecrets Save a batch of network secret deletions and upserts on an agent profile in one transaction. agentprofiles savenetworksecrets profileid organizationid changes profileId organizationId changes"
+  },
   "agentProfiles.setAsDefault": {
     "path": "agentProfiles.setAsDefault",
     "kind": "mutation",

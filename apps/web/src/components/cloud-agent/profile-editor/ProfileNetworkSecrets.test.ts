@@ -1,6 +1,7 @@
 import React, { act, createElement, type ComponentProps } from 'react';
 import { createRequire } from 'node:module';
 import type { Root } from 'react-dom/client';
+import { toast } from 'sonner';
 import type { ProfileVar } from '@/hooks/useCloudAgentProfiles';
 import type { ProfileNetworkSecrets as ProfileNetworkSecretsComponent } from './ProfileNetworkSecrets';
 
@@ -115,11 +116,10 @@ async function mountProfileNetworkSecrets(
 }
 
 it('only deletes the selected network secret when the profile refetches during an edit', async () => {
-  const deleteVar = jest.fn(async () => ({ success: true }));
+  const saveNetworkSecrets = jest.fn(async () => ({ success: true }));
   const mounted = await mountProfileNetworkSecrets(
     {
-      deleteVar: { mutateAsync: deleteVar },
-      setVar: { mutateAsync: jest.fn(async () => ({ success: true })) },
+      saveNetworkSecrets: { mutateAsync: saveNetworkSecrets },
     },
     []
   );
@@ -139,10 +139,147 @@ it('only deletes the selected network secret when the profile refetches during a
     await mounted.render([original, networkVar('NEW_TOKEN')]);
     await click('Save network secrets');
 
-    expect(deleteVar.mock.calls).toEqual([
-      [{ profileId: 'test-profile', organizationId: undefined, key: 'ORIGINAL_TOKEN' }],
+    expect(saveNetworkSecrets.mock.calls).toEqual([
+      [
+        {
+          profileId: 'test-profile',
+          organizationId: undefined,
+          changes: [{ key: 'ORIGINAL_TOKEN', delete: true }],
+        },
+      ],
     ]);
   } finally {
+    mounted.cleanup();
+  }
+});
+
+it('saves multiple network secret changes in a single mutation', async () => {
+  const saveNetworkSecrets = jest.fn(async () => ({ success: true }));
+  const mounted = await mountProfileNetworkSecrets(
+    {
+      saveNetworkSecrets: { mutateAsync: saveNetworkSecrets },
+    },
+    [networkVar('FIRST_TOKEN'), networkVar('SECOND_TOKEN')]
+  );
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const changeInput = (index: number, value: string) =>
+    act(async () => {
+      const input = mounted.container.querySelectorAll<HTMLInputElement>('input')[index];
+      if (!input) throw new Error(`Missing input at index ${index}`);
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      if (input.getAttribute('type') === null) input.setAttribute('type', 'text');
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+  try {
+    await click('Delete');
+    await click('Replace value');
+    await changeInput(1, 'synthetic-secret');
+    await click('Replace network secret');
+    await click('Save network secrets');
+
+    expect(saveNetworkSecrets).toHaveBeenCalledTimes(1);
+    expect(saveNetworkSecrets).toHaveBeenCalledWith({
+      profileId: 'test-profile',
+      organizationId: undefined,
+      changes: [
+        { key: 'FIRST_TOKEN', delete: true },
+        {
+          key: 'SECOND_TOKEN',
+          value: 'synthetic-secret',
+          allowedHosts: ['example.com'],
+          locations: ['header'],
+        },
+      ],
+    });
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('keeps the unsaved secret value and shows the error when the batch save fails', async () => {
+  const errorToast = jest.spyOn(toast, 'error').mockImplementation(() => '');
+  const saveNetworkSecrets = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('Synthetic save failure'))
+    .mockResolvedValueOnce({ success: true });
+  const mounted = await mountProfileNetworkSecrets(
+    {
+      saveNetworkSecrets: { mutateAsync: saveNetworkSecrets },
+    },
+    [networkVar('ORIGINAL_TOKEN')]
+  );
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const changeInput = (index: number, value: string) =>
+    act(async () => {
+      const input = mounted.container.querySelectorAll<HTMLInputElement>('input')[index];
+      if (!input) throw new Error(`Missing input at index ${index}`);
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      if (input.getAttribute('type') === null) input.setAttribute('type', 'text');
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+  try {
+    await click('Replace value');
+    await changeInput(1, 'synthetic-secret');
+    await click('Replace network secret');
+    await click('Save network secrets');
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(saveNetworkSecrets).toHaveBeenCalledTimes(1);
+    expect(errorToast).toHaveBeenCalledWith('Synthetic save failure');
+    const expectedChanges = [
+      {
+        key: 'ORIGINAL_TOKEN',
+        value: 'synthetic-secret',
+        allowedHosts: ['example.com'],
+        locations: ['header'],
+      },
+    ];
+    expect(saveNetworkSecrets.mock.calls[0]).toEqual([
+      { profileId: 'test-profile', organizationId: undefined, changes: expectedChanges },
+    ]);
+    expect(
+      Array.from(mounted.container.querySelectorAll('button')).some(
+        element => element.textContent === 'Save network secrets'
+      )
+    ).toBe(true);
+
+    await click('Save network secrets');
+    expect(saveNetworkSecrets).toHaveBeenCalledTimes(2);
+    expect(saveNetworkSecrets.mock.calls[1]).toEqual([
+      { profileId: 'test-profile', organizationId: undefined, changes: expectedChanges },
+    ]);
+  } finally {
+    errorToast.mockRestore();
     mounted.cleanup();
   }
 });
@@ -150,8 +287,7 @@ it('only deletes the selected network secret when the profile refetches during a
 it('shows human-readable validation errors when submitting an empty network secret form', async () => {
   const mounted = await mountProfileNetworkSecrets(
     {
-      deleteVar: { mutateAsync: jest.fn(async () => ({ success: true })) },
-      setVar: { mutateAsync: jest.fn(async () => ({ success: true })) },
+      saveNetworkSecrets: { mutateAsync: jest.fn(async () => ({ success: true })) },
     },
     []
   );

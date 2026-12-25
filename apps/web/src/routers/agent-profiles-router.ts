@@ -37,6 +37,7 @@ import {
   profileKiloCommandResponseSchema as ProfileKiloCommandResponseSchema,
   profileMcpServerResponseSchema as ProfileMcpServerResponseSchema,
   profileMetadataSchema as ProfileMetadataSchema,
+  profileNetworkSecretChangesSchema,
   profileOverviewSchema as ProfileOverviewSchema,
   profileResponseSchema as ProfileResponseSchema,
   profileSkillResponseSchema as ProfileSkillResponseSchema,
@@ -582,6 +583,30 @@ export const agentProfilesRouter = createTRPCRouter({
         input.isSecret,
         owner,
         input.networkSecret
+      );
+      return { success: true };
+    }),
+
+  /**
+   * Save a batch of network secret deletions and upserts in one transaction.
+   */
+  saveNetworkSecrets: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
+    .input(
+      ProfileIdSchema.extend({
+        organizationId: z.uuid().optional(),
+        changes: profileNetworkSecretChangesSchema,
+      })
+    )
+    .output(z.object({ success: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
+      await profileVarsService.applyNetworkSecretChanges(
+        db,
+        agentSecretEncryption(),
+        input.profileId,
+        input.changes,
+        owner
       );
       return { success: true };
     }),

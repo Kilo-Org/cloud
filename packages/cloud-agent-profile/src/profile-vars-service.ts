@@ -1,8 +1,12 @@
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profile_vars } from '@kilocode/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { buildAgentProfileNetworkSecretAad, buildAgentProfileVarAad } from '@kilocode/encryption';
+import {
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileVarAad,
+  mapWithKmsConcurrency,
+} from '@kilocode/encryption';
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import type { ProfileOwner, ProfileVarResponse } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
@@ -13,7 +17,10 @@ import {
   networkSecretColumns,
   validateNetworkSecretChanges,
 } from './network-secret-storage';
-import type { NetworkSecretInput } from '@kilocode/worker-utils/network-secrets';
+import type {
+  NetworkSecretChange,
+  NetworkSecretInput,
+} from '@kilocode/worker-utils/network-secrets';
 
 /**
  * A profile's variable cap, shared with the repository-environment variable cap
@@ -159,6 +166,118 @@ export async function setVar(
           updated_at: new Date().toISOString(),
         },
       });
+  });
+}
+
+/**
+ * Apply a batch of network-secret deletions and upserts to a profile in one
+ * row-locked transaction.
+ *
+ * Every change is validated before any Cloud KMS call or write. Upserts are
+ * sealed concurrently outside the transaction, then the post-delete and
+ * post-upsert key set is checked for delivery-mode immutability, env/network
+ * key-space disjointness, the network-secret cap, and the profile variable cap
+ * before a single batched delete and insert run.
+ */
+export async function applyNetworkSecretChanges(
+  db: WorkerDb,
+  encryption: SecretEncryption,
+  profileId: string,
+  changes: readonly NetworkSecretChange[],
+  owner: ProfileOwner
+): Promise<void> {
+  validateNetworkSecretChanges(changes);
+  const deleteKeys = changes.flatMap(change => ('delete' in change ? [change.key] : []));
+  const upserts = changes.flatMap(change => ('delete' in change ? [] : [change]));
+
+  // A caller that does not hold the profile is refused before any Cloud KMS call; the locked
+  // check below still decides the write.
+  if (sealsWithKms(encryption) && upserts.length > 0) {
+    await verifyProfileOwnership(db, profileId, owner);
+  }
+  // Sealed before the transaction, so no profile lock is held across Cloud KMS.
+  const columns = await mapWithKmsConcurrency(upserts, input =>
+    networkSecretColumns(encryption, input, () =>
+      buildAgentProfileNetworkSecretAad(profileId, input.key)
+    )
+  );
+
+  await db.transaction(async tx => {
+    await lockProfileOwnership(tx, profileId, owner);
+
+    const heldKeys = await tx
+      .select({
+        key: agent_environment_profile_vars.key,
+        delivery: agent_environment_profile_vars.delivery,
+      })
+      .from(agent_environment_profile_vars)
+      .where(eq(agent_environment_profile_vars.profile_id, profileId));
+    const heldByKey = new Map(heldKeys.map(row => [row.key, row]));
+    const deleteSet = new Set(deleteKeys);
+    for (const key of deleteKeys) {
+      const current = heldByKey.get(key);
+      if (current && current.delivery !== 'network') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `"${key}" is not a network secret`,
+        });
+      }
+    }
+    const remaining = heldKeys.filter(row => !deleteSet.has(row.key));
+
+    for (const input of upserts) {
+      const current = heldByKey.get(input.key);
+      if (current && current.delivery !== 'network') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `"${input.key}" cannot be both an environment variable and a network secret`,
+        });
+      }
+    }
+
+    const envKeys = remaining.filter(row => row.delivery === 'env').map(row => row.key);
+    const networkKeys = new Set(
+      remaining.filter(row => row.delivery === 'network').map(row => row.key)
+    );
+    for (const input of upserts) networkKeys.add(input.key);
+    assertNetworkSecretKeySpace(envKeys, networkKeys);
+
+    const addedKeys = upserts.filter(input => !heldByKey.has(input.key)).length;
+    if (addedKeys > 0 && remaining.length + addedKeys > MAX_PROFILE_VARS) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: `Profiles are limited to ${MAX_PROFILE_VARS} variables`,
+      });
+    }
+
+    if (deleteKeys.length > 0) {
+      await tx
+        .delete(agent_environment_profile_vars)
+        .where(
+          and(
+            eq(agent_environment_profile_vars.profile_id, profileId),
+            eq(agent_environment_profile_vars.delivery, 'network'),
+            inArray(agent_environment_profile_vars.key, deleteKeys)
+          )
+        );
+    }
+
+    if (columns.length > 0) {
+      await tx
+        .insert(agent_environment_profile_vars)
+        .values(columns.map(column => ({ profile_id: profileId, ...column })))
+        .onConflictDoUpdate({
+          target: [agent_environment_profile_vars.profile_id, agent_environment_profile_vars.key],
+          set: {
+            value: sql`excluded.value`,
+            is_secret: sql`excluded.is_secret`,
+            delivery: sql`excluded.delivery`,
+            allowed_hosts: sql`excluded.allowed_hosts`,
+            injection_locations: sql`excluded.injection_locations`,
+            updated_at: new Date().toISOString(),
+          },
+        });
+    }
   });
 }
 

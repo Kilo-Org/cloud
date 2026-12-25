@@ -1,3 +1,5 @@
+/* eslint-disable max-lines -- The changes screen composes the capture, file, review, and comment surfaces.
+ * The route scope props add a small wrapper around the content component. */
 // A session's changes, read from the session's saved worktree capture: the
 // changed-file list, one file's patch, and a review the reader builds by
 // commenting on diff lines and sends to the agent as one message. The capture
@@ -32,15 +34,41 @@ import {
   type SessionChangesFile,
 } from '@/lib/session-changes-review';
 
-export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
-  return <SessionChangesScreenContent key={sessionId} sessionId={sessionId} />;
+export function SessionChangesScreen({
+  sessionId,
+  cloudAgentSessionId,
+  organizationId,
+}: Readonly<{
+  sessionId: string;
+  cloudAgentSessionId?: string | null;
+  organizationId?: string;
+}>) {
+  return (
+    <SessionChangesScreenContent
+      key={sessionId}
+      sessionId={sessionId}
+      initialCloudAgentSessionId={cloudAgentSessionId}
+      initialOrganizationId={organizationId}
+    />
+  );
 }
 
-function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string }>) {
+function SessionChangesScreenContent({
+  sessionId,
+  initialCloudAgentSessionId,
+  initialOrganizationId,
+}: Readonly<{
+  sessionId: string;
+  initialCloudAgentSessionId?: string | null;
+  initialOrganizationId?: string;
+}>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 
-  const data = useSessionChangesData(sessionId);
+  const data = useSessionChangesData(sessionId, {
+    initialCloudAgentSessionId,
+    initialOrganizationId,
+  });
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
   const [draft, setDraft] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
   const file = useSessionChangesFile({

@@ -764,12 +764,23 @@ describe('SessionContextSheet copy row values', () => {
 
 it('opens the release changes route for the sheet session', async () => {
   holder.utsUserId = 'fixture-user';
-  const renderer = await mountSheet();
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+  const renderer = await mountSheet({
+    cloudAgentSessionId: 'workspace-fixture',
+    organizationId,
+  });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
   await act(async () => {
     await Promise.resolve();
   });
-  expect(routerPush).toHaveBeenCalledWith('/(app)/session-changes/ses-123');
+  expect(routerPush).toHaveBeenCalledWith({
+    pathname: '/(app)/session-changes/[session-id]',
+    params: {
+      'session-id': 'ses-123',
+      cloudAgentSessionId: 'workspace-fixture',
+      organizationId,
+    },
+  });
 });
 
 describe('SessionContextSheet view changes row touch target', () => {

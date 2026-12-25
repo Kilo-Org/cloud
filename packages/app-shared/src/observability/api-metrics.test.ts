@@ -31,6 +31,22 @@ describe('api metrics wire contract', () => {
     expect(ApiMetricsParamsSchema.parse(valid).inferenceProvider).toBe('');
   });
 
+  it.each([
+    ['  Fireworks  ', 'fireworks'],
+    ['Anthropic', 'anthropic'],
+    ['   ', ''],
+    ['', ''],
+    ['a'.repeat(65), ''],
+    ['open router', ''],
+    ['custom/public', ''],
+    ['-leading', ''],
+    ['bad\u0000name', ''],
+  ])('normalizes inferenceProvider %j to %j', (inferenceProvider, expected) => {
+    expect(ApiMetricsParamsSchema.parse({ ...valid, inferenceProvider }).inferenceProvider).toBe(
+      expected
+    );
+  });
+
   it('derives stream outcome schema values and order from STREAM_OUTCOMES', () => {
     expect(StreamOutcomeSchema.options).toEqual(STREAM_OUTCOMES);
     expect(StreamOutcomeSchema.safeParse('unknown').success).toBe(false);

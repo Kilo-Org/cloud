@@ -351,7 +351,7 @@ describe('emitApiMetricsForResponse', () => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token');
     const body = init?.body as string;
     expect(JSON.parse(body)).toMatchObject({
-      inferenceProvider: 'Fireworks',
+      inferenceProvider: 'fireworks',
       completeRequestMs: 225,
     });
     expect(JSON.parse(body)).not.toHaveProperty('clientSecret');
@@ -436,7 +436,7 @@ describe('emitApiMetricsForResponse', () => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token');
       const body = init?.body as string;
       expect(JSON.parse(body)).toMatchObject({
-        inferenceProvider,
+        inferenceProvider: inferenceProvider.toLowerCase(),
         completeRequestMs: 250,
       });
       expect(JSON.parse(body)).not.toHaveProperty('clientSecret');

@@ -16,6 +16,25 @@ export const ProviderNameSchema = z
   .max(PROVIDER_NAME_MAX_LENGTH)
   .regex(PROVIDER_NAME_PATTERN, 'contains characters that are not allowed in a provider name');
 
+/**
+ * Best-effort upstream inference provider label. Missing values default to an
+ * empty string, valid values are normalized to the canonical provider form, and
+ * malformed or oversized values collapse to an empty string instead of dropping
+ * the whole metric or emitting an unbounded telemetry dimension.
+ */
+export const InferenceProviderSchema = z
+  .string()
+  .optional()
+  .default('')
+  .transform(value => {
+    const normalized = value.trim().toLowerCase();
+    return normalized.length > 0 &&
+      normalized.length <= PROVIDER_NAME_MAX_LENGTH &&
+      PROVIDER_NAME_PATTERN.test(normalized)
+      ? normalized
+      : '';
+  });
+
 export const STREAM_OUTCOMES = [
   'completed',
   'error_finish',
@@ -45,7 +64,7 @@ export const ApiMetricsParamsSchema = z.object({
   userByok: z.boolean(),
   mode: z.string().min(1).optional(),
   provider: ProviderNameSchema,
-  inferenceProvider: z.string().optional().default(''),
+  inferenceProvider: InferenceProviderSchema,
   requestedModel: z.string().min(1),
   resolvedModel: z.string().min(1),
   toolsAvailable: z.array(z.string().min(1)),

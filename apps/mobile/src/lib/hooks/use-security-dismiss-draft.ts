@@ -57,6 +57,8 @@ type SecurityDismissDraftController = {
   hydrated: boolean;
   /** Writes the draft (debounced) and updates the in-memory copy. */
   persist: (draft: SecurityDismissDraft) => void;
+  /** Writes the draft (debounced) without re-rendering once hydrated. */
+  save: (draft: SecurityDismissDraft) => void;
   /** Removes the stored draft and clears the in-memory copy. */
   clear: () => void;
   /** Re-reads the stored draft, so a parent that stays mounted refreshes. */
@@ -122,6 +124,20 @@ export function useSecurityDismissDraft(
     }
   };
 
+  const save = (next: SecurityDismissDraft) => {
+    // A local edit supersedes any read still in flight for this target.
+    generationRef.current += 1;
+    // No rendered value depends on the in-memory copy once this target has
+    // hydrated, so skip setState to avoid re-rendering the sheet per keystroke.
+    // Before hydration settles, mark the target hydrated so the form cannot stall.
+    if (state.targetKey !== targetKey || !state.hydrated) {
+      setState({ targetKey, draft: next, hydrated: true });
+    }
+    if (userId) {
+      saveDraft(userId, entityKey, next);
+    }
+  };
+
   const clear = () => {
     // A local clear supersedes any read still in flight for this target.
     generationRef.current += 1;
@@ -138,6 +154,7 @@ export function useSecurityDismissDraft(
     draft: isCurrentTarget ? state.draft : null,
     hydrated: isCurrentTarget ? state.hydrated : false,
     persist,
+    save,
     clear,
     refresh,
   };

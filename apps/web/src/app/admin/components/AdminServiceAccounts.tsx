@@ -9,6 +9,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import {
+  SERVICE_ACCOUNT_DESCRIPTION_MAX_LENGTH,
+  SERVICE_ACCOUNT_MAX_DAILY_LIMIT_USD,
+  SERVICE_ACCOUNT_MAX_MONTHLY_LIMIT_USD,
+  SERVICE_ACCOUNT_MIN_LIMIT_USD,
+  SERVICE_ACCOUNT_NAME_MAX_LENGTH,
+} from '@/lib/service-accounts/limits';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,8 +31,11 @@ function parseOptionalLimit(
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: null };
   const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed < 0 || parsed > maxUsd) {
-    return { ok: false, error: `${label} must be between 0 and ${maxUsd}.` };
+  if (!Number.isFinite(parsed) || parsed < SERVICE_ACCOUNT_MIN_LIMIT_USD || parsed > maxUsd) {
+    return {
+      ok: false,
+      error: `${label} must be between ${SERVICE_ACCOUNT_MIN_LIMIT_USD} and ${maxUsd}.`,
+    };
   }
   return { ok: true, value: parsed };
 }
@@ -146,12 +156,20 @@ export function AdminServiceAccounts() {
       setFormError({ source: 'create', message: 'Name is required.' });
       return;
     }
-    const daily = parseOptionalLimit(dailyLimit, 2000, 'Daily limit');
+    const daily = parseOptionalLimit(
+      dailyLimit,
+      SERVICE_ACCOUNT_MAX_DAILY_LIMIT_USD,
+      'Daily limit'
+    );
     if (!daily.ok) {
       setFormError({ source: 'create', message: daily.error });
       return;
     }
-    const monthly = parseOptionalLimit(monthlyLimit, 100_000, 'Monthly limit');
+    const monthly = parseOptionalLimit(
+      monthlyLimit,
+      SERVICE_ACCOUNT_MAX_MONTHLY_LIMIT_USD,
+      'Monthly limit'
+    );
     if (!monthly.ok) {
       setFormError({ source: 'create', message: monthly.error });
       return;
@@ -234,7 +252,7 @@ export function AdminServiceAccounts() {
                         id="admin-sa-name"
                         value={name}
                         onChange={e => setName(e.target.value)}
-                        maxLength={100}
+                        maxLength={SERVICE_ACCOUNT_NAME_MAX_LENGTH}
                         required
                       />
                     </div>
@@ -244,7 +262,7 @@ export function AdminServiceAccounts() {
                         id="admin-sa-desc"
                         value={description}
                         onChange={e => setDescription(e.target.value)}
-                        maxLength={500}
+                        maxLength={SERVICE_ACCOUNT_DESCRIPTION_MAX_LENGTH}
                       />
                     </div>
                     <div className="space-y-1">
@@ -253,8 +271,8 @@ export function AdminServiceAccounts() {
                         id="admin-sa-daily"
                         type="number"
                         step="any"
-                        min="0"
-                        max="2000"
+                        min={SERVICE_ACCOUNT_MIN_LIMIT_USD}
+                        max={SERVICE_ACCOUNT_MAX_DAILY_LIMIT_USD}
                         value={dailyLimit}
                         onChange={e => setDailyLimit(e.target.value)}
                       />
@@ -265,8 +283,8 @@ export function AdminServiceAccounts() {
                         id="admin-sa-monthly"
                         type="number"
                         step="any"
-                        min="0"
-                        max="100000"
+                        min={SERVICE_ACCOUNT_MIN_LIMIT_USD}
+                        max={SERVICE_ACCOUNT_MAX_MONTHLY_LIMIT_USD}
                         value={monthlyLimit}
                         onChange={e => setMonthlyLimit(e.target.value)}
                       />

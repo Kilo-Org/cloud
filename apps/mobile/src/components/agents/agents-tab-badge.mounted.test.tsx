@@ -2,7 +2,7 @@
 import { createElement } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactTestInstance } from '@/test/renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   attentionKv,
@@ -20,8 +20,10 @@ import {
   __peekSessionAttentionForTests,
   __resetSessionAttentionForTests,
   ackSessionAttention,
+  getRevisionSnapshot,
   isAttentionAcked,
   SESSION_ATTENTION_EXPIRY_MS,
+  subscribe,
 } from '@/lib/session-attention';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
@@ -241,6 +243,31 @@ describe('Agents needs-input badge and live rows', () => {
       expectCounts(result.renderer, suppresses ? 1 : 2, 2);
     }
   );
+
+  it('commits and writes once when one update reconciles attention for several sessions', async () => {
+    const result = await mount();
+    await updateSessions(result, sessions(['question', 'question']));
+    act(() => {
+      ackSessionAttention('personal-0', 'question');
+      ackSessionAttention('personal-1', 'question');
+    });
+    await __flushSessionAttentionWritesForTests();
+    attentionKv.setItem.mockClear();
+
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribe(listener);
+    const before = getRevisionSnapshot();
+    await updateSessions(result, sessions(['busy', 'busy']));
+    expect(getRevisionSnapshot()).toBe(before + 1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    await __flushSessionAttentionWritesForTests();
+
+    expect(attentionKv.setItem).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(attentionKv.setItem.mock.calls[0]?.[2]))).toEqual([]);
+    expect(__peekSessionAttentionForTests('personal-0')).toBeUndefined();
+    expect(__peekSessionAttentionForTests('personal-1')).toBeUndefined();
+  });
 
   it('counts a same-status re-raise after an ack once the row names its raise', async () => {
     const result = await mount();

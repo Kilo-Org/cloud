@@ -22,6 +22,21 @@ describe('missingSupportRequestRequirements', () => {
     ).toEqual(['Reason needs at least 10 characters (5/10)']);
   });
 
+  it('reports over-length and email-containing reasons', () => {
+    expect(
+      missingSupportRequestRequirements({
+        organizationId: 'org',
+        reason: 'a'.repeat(2001),
+      })
+    ).toEqual(['Reason must be at most 2000 characters']);
+    expect(
+      missingSupportRequestRequirements({
+        organizationId: 'org',
+        reason: 'Contact user@example.com about billing',
+      })
+    ).toEqual(['Reason must not contain email addresses']);
+  });
+
   it('returns nothing when the request is complete', () => {
     expect(
       missingSupportRequestRequirements({

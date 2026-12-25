@@ -457,3 +457,30 @@ export type SupportStepUpPort = {
     surface?: SupportSurface;
   }): Promise<void>;
 };
+
+export const SUPPORT_REASON_MIN_LENGTH = 10;
+export const SUPPORT_REASON_MAX_LENGTH = 2000;
+
+const EMAIL_SHAPED = /[\w.+-]+@[\w-]+\.[\w.-]+/;
+
+export type SupportReasonValidationResult =
+  | { valid: true; trimmed: string }
+  | { valid: false; trimmed: string; error: 'too_short' | 'too_long' | 'email' };
+
+/**
+ * Single source of truth for support-access reason rules: trimmed 10–2000
+ * characters and no email addresses.
+ */
+export function validateSupportReason(reason: string): SupportReasonValidationResult {
+  const trimmed = reason.trim();
+  if (trimmed.length < SUPPORT_REASON_MIN_LENGTH) {
+    return { valid: false, trimmed, error: 'too_short' };
+  }
+  if (trimmed.length > SUPPORT_REASON_MAX_LENGTH) {
+    return { valid: false, trimmed, error: 'too_long' };
+  }
+  if (EMAIL_SHAPED.test(trimmed)) {
+    return { valid: false, trimmed, error: 'email' };
+  }
+  return { valid: true, trimmed };
+}

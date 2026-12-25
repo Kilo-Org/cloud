@@ -23,6 +23,7 @@ import { maxSupportDurationMinutes, parseSupportDurationMinutes } from './durati
 import {
   missingSupportRequestRequirements,
   SUPPORT_REASON_MIN_LENGTH,
+  validateSupportReason,
 } from './request-requirements';
 import {
   SupportOrganizationPicker,
@@ -373,7 +374,7 @@ export function SupportAccessContent() {
                               variant="outline"
                               disabled={
                                 revoke.isPending ||
-                                (revokeReasons[grant.id] ?? '').trim().length < 10
+                                !validateSupportReason(revokeReasons[grant.id] ?? '').valid
                               }
                               onClick={() =>
                                 revoke.mutate({

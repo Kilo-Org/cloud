@@ -35,6 +35,7 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { codeIndexingAdminRouter } from './code-indexing-admin-router';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
+import { CodebaseIndexingManifestResponseSchema } from '@/lib/code-indexing/types';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
 
 import {
@@ -128,18 +129,6 @@ const CodebaseIndexingManifestRequestSchema = z.object({
   organizationId: z.uuid().nullable().optional(),
   projectId: z.string(),
   gitBranch: z.string(),
-});
-
-const CodebaseIndexingManifestResponseSchema = z.object({
-  organizationId: z.uuid(),
-  projectId: z.string(),
-  gitBranch: z.string(),
-  files: z.record(z.string(), z.string()), // Map of fileHash to filePath
-  totalFiles: z.number(),
-  lastUpdated: z.string(),
-  totalLines: z.number(),
-  totalAILines: z.number(),
-  percentageOfAILines: z.number(),
 });
 
 const CodebaseIndexingProjectFilesRequestSchema = z.object({

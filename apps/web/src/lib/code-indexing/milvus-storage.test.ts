@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
 import type { EmbeddingService } from '@/lib/embeddings/embedding-providers';
 import { MilvusIndexStorage } from './milvus-storage';
+import { CodebaseIndexingManifestResponseSchema } from './types';
 
 type MilvusDelete = { collection_name: string; filter: string };
 
 const mockDeletes: MilvusDelete[] = [];
+const mockExecuteResults: Array<{ rows: unknown[] }> = [];
 
 jest.mock('./milvus', () => ({
   getMilvusClient: async () => ({
@@ -23,6 +25,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
         mockManifestDeletes.push(condition);
       },
     }),
+    execute: async () => mockExecuteResults.shift() ?? { rows: [] },
   },
 }));
 
@@ -30,11 +33,35 @@ function createStorage() {
   return new MilvusIndexStorage({} as EmbeddingService);
 }
 
+test('getManifest returns a payload conforming to the canonical manifest schema', async () => {
+  mockExecuteResults.push({
+    rows: [{ files: { hash: 'src/a.ts' }, total_lines: 10, total_ai_lines: 4 }],
+  });
+
+  const manifest = await createStorage().getManifest({
+    organizationId: '00000000-0000-4000-8000-000000000001',
+    projectId: 'project',
+    gitBranch: 'main',
+  });
+
+  expect(CodebaseIndexingManifestResponseSchema.parse(manifest)).toEqual({
+    organizationId: '00000000-0000-4000-8000-000000000001',
+    projectId: 'project',
+    gitBranch: 'main',
+    files: { hash: 'src/a.ts' },
+    totalFiles: 1,
+    lastUpdated: manifest.lastUpdated,
+    totalLines: 10,
+    totalAILines: 4,
+    percentageOfAILines: 40,
+  });
+});
+
 test('deleteByFilePath keeps the customer file path out of the log', async () => {
   const log = jest.spyOn(console, 'log').mockImplementation(() => {});
 
   await createStorage().deleteByFilePath({
-    organizationId: '11111111-2222-5333-8444-555555555555',
+    organizationId: '00000000-0000-4000-8000-000000000001',
     projectId: 'project',
     gitBranch: 'main',
     filePath: 'secret/path.ts\n[forged] line',
@@ -53,7 +80,7 @@ describe('MilvusIndexStorage.deleteOrganizationIndex', () => {
   });
 
   test('deletes every point for only the requested organization id', async () => {
-    const organizationId = '11111111-2222-5333-8444-555555555555';
+    const organizationId = '00000000-0000-4000-8000-000000000001';
 
     await createStorage().deleteOrganizationIndex(organizationId);
 
@@ -68,7 +95,7 @@ describe('MilvusIndexStorage.deleteOrganizationIndex', () => {
   test('is idempotent, escapes the filter value, and logs no index content', async () => {
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     const storage = createStorage();
-    const organizationId = '22222222-3333-5444-8555-666666666666';
+    const organizationId = '00000000-0000-4000-8000-000000000002';
 
     await storage.deleteOrganizationIndex(organizationId);
     await storage.deleteOrganizationIndex(organizationId);

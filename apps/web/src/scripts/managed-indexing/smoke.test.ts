@@ -81,7 +81,11 @@ type MockIndex = {
 };
 
 /** A loopback stand-in for the five operations, its manifest keyed by content hash. */
-function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () => void): MockIndex {
+function mockIndexServer(
+  search: (index: MockIndex) => Response,
+  onUpload?: () => void,
+  manifestResponse?: (url: URL) => Response
+): MockIndex {
   const index: MockIndex = {
     branch: '',
     manifestFiles: {},
@@ -94,6 +98,7 @@ function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () =
     requestedUrls.push(url.toString());
     if (url.pathname.endsWith('/enabled')) return jsonResponse(200, { enabled: true });
     if (url.pathname.endsWith('/manifest')) {
+      if (manifestResponse) return manifestResponse(url);
       return jsonResponse(200, {
         organizationId,
         projectId: url.searchParams.get('projectId'),
@@ -101,6 +106,9 @@ function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () =
         files: { ...index.manifestFiles },
         totalFiles: Object.keys(index.manifestFiles).length,
         lastUpdated: new Date(0).toISOString(),
+        totalLines: 0,
+        totalAILines: 0,
+        percentageOfAILines: 0,
       });
     }
     if (url.pathname.endsWith('/upsert-by-file')) {
@@ -203,6 +211,73 @@ describe('managed-indexing smoke fixture', () => {
     expect(requestedUrls.some(url => url.includes('/manifest'))).toBe(false);
     expect(requestedUrls.some(url => url.includes('/upsert-by-file'))).toBe(false);
     expect(requestedUrls.some(url => url.includes('/delete'))).toBe(false);
+  });
+
+  test('a manifest with a null organizationId is rejected before upload or deletion', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(knownMatch, undefined, url =>
+      jsonResponse(200, {
+        organizationId: null,
+        projectId: url.searchParams.get('projectId'),
+        gitBranch: url.searchParams.get('gitBranch'),
+        files: {},
+        totalFiles: 0,
+        lastUpdated: new Date(0).toISOString(),
+        totalLines: 0,
+        totalAILines: 0,
+        percentageOfAILines: 0,
+      })
+    );
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'Manifest returned an unexpected body'
+    );
+
+    expect(index.uploadedPaths).toHaveLength(0);
+    expect(index.deleteFilePaths).toHaveLength(0);
+  });
+
+  test('a manifest with a non-UUID organizationId is rejected before upload or deletion', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(knownMatch, undefined, url =>
+      jsonResponse(200, {
+        organizationId: 'not-a-uuid',
+        projectId: url.searchParams.get('projectId'),
+        gitBranch: url.searchParams.get('gitBranch'),
+        files: {},
+        totalFiles: 0,
+        lastUpdated: new Date(0).toISOString(),
+        totalLines: 0,
+        totalAILines: 0,
+        percentageOfAILines: 0,
+      })
+    );
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'Manifest returned an unexpected body'
+    );
+    expect(index.uploadedPaths).toHaveLength(0);
+    expect(index.deleteFilePaths).toHaveLength(0);
+  });
+
+  test('a manifest missing line-count fields is rejected before upload or deletion', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(knownMatch, undefined, url =>
+      jsonResponse(200, {
+        organizationId,
+        projectId: url.searchParams.get('projectId'),
+        gitBranch: url.searchParams.get('gitBranch'),
+        files: {},
+        totalFiles: 0,
+        lastUpdated: new Date(0).toISOString(),
+      })
+    );
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'Manifest returned an unexpected body'
+    );
+    expect(index.uploadedPaths).toHaveLength(0);
+    expect(index.deleteFilePaths).toHaveLength(0);
   });
 
   test('a refused manifest step fails the run and deletes nothing', async () => {

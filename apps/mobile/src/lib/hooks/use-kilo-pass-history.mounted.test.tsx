@@ -183,6 +183,15 @@ async function flush() {
 
 describe('Kilo Pass ledger reopen and reconnect refreshes', () => {
   let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+  const preMountedClients: QueryClient[] = [];
+
+  // The app mounts its QueryClient before any screen, so the client's online
+  // listener is registered ahead of a screen's own subscription.
+  function preMount(client: QueryClient): QueryClient {
+    client.mount();
+    preMountedClients.push(client);
+    return client;
+  }
 
   beforeEach(() => {
     onlineManager.setOnline(true);
@@ -197,6 +206,9 @@ describe('Kilo Pass ledger reopen and reconnect refreshes', () => {
         renderer?.unmount();
       });
       renderer = undefined;
+    }
+    for (const client of preMountedClients.splice(0)) {
+      client.unmount();
     }
     onlineManager.setOnline(true);
     probeRef.current = null;
@@ -347,7 +359,14 @@ describe('Kilo Pass ledger reopen and reconnect refreshes', () => {
     await act(() => {
       requireRenderer(renderer).update(tree(client, true));
     });
-    await waitFor(() => hasEntries(1));
+    await waitFor(
+      () =>
+        hasEntries(1) &&
+        client
+          .getQueryCache()
+          .getAll()
+          .every(query => query.state.fetchStatus === 'idle')
+    );
 
     expect(state.requests).toEqual({ billing: [undefined], credit: [undefined] });
     expect(entryIds(currentProbe().billing)).toEqual(['billing-1']);
@@ -355,7 +374,7 @@ describe('Kilo Pass ledger reopen and reconnect refreshes', () => {
   });
 
   it('reconciles page one on reconnect over stale retained pages', async () => {
-    const client = createClient();
+    const client = preMount(createClient());
     renderer = await mount(client);
     await waitFor(() => hasEntries(1));
     await loadNextPage(2);
@@ -376,6 +395,297 @@ describe('Kilo Pass ledger reopen and reconnect refreshes', () => {
     await waitFor(() => hasEntries(1));
 
     expect(state.requests).toEqual({ billing: [undefined], credit: [undefined] });
+    expect(entryIds(currentProbe().billing)).toEqual(['billing-1']);
+    expect(entryIds(currentProbe().credit)).toEqual(['credit-1']);
+  });
+
+  it('re-anchors page one before the enable refetch after page eviction', async () => {
+    const client = createClient();
+    renderer = await mount(client);
+    await waitFor(() => hasEntries(1));
+    await loadNextPage(2);
+
+    await act(() => {
+      requireRenderer(renderer).unmount();
+    });
+    renderer = undefined;
+    // A retained entry whose newest page was evicted starts at an older cursor,
+    // as the retention helper documents; the enable must still read page one.
+    for (const query of client.getQueryCache().getAll()) {
+      const data = query.state.data as { pages: Page[]; pageParams: unknown[] } | undefined;
+      if (data !== undefined) {
+        client.setQueryData(query.queryKey, {
+          pages: [data.pages[1]],
+          pageParams: [data.pageParams[1]],
+        });
+      }
+    }
+    await client.invalidateQueries({ queryKey: ['kiloPass'], refetchType: 'none' });
+    resetRequests();
+
+    renderer = await mount(client, false);
+    await waitFor(() => probeRef.current !== null);
+    await waitFor(
+      () =>
+        entryIds(currentProbe().billing).join(',') === 'billing-2' &&
+        entryIds(currentProbe().credit).join(',') === 'credit-2'
+    );
+    const retainedStartCursors = () =>
+      client
+        .getQueryCache()
+        .getAll()
+        .map(query => String((query.state.data as { pageParams: unknown[] }).pageParams[0]))
+        .sort((a, b) => a.localeCompare(b));
+    expect(state.requests).toEqual({ billing: [], credit: [] });
+    expect(retainedStartCursors()).toEqual(['cursor-2', 'cursor-2']);
+
+    await act(() => {
+      onlineManager.setOnline(false);
+    });
+    await act(() => {
+      onlineManager.setOnline(true);
+    });
+    await flush();
+
+    // A disabled ledger neither fetches nor rewrites its retained cursors on
+    // reconnect.
+    expect(state.requests).toEqual({ billing: [], credit: [] });
+    expect(retainedStartCursors()).toEqual(['cursor-2', 'cursor-2']);
+
+    await act(() => {
+      requireRenderer(renderer).update(tree(client, true));
+    });
+    await waitFor(
+      () =>
+        hasEntries(1) &&
+        currentProbe().billing.entries[0]?.id === 'billing-1' &&
+        currentProbe().credit.entries[0]?.id === 'credit-1' &&
+        client
+          .getQueryCache()
+          .getAll()
+          .every(query => query.state.fetchStatus === 'idle')
+    );
+
+    expect(state.requests).toEqual({ billing: [undefined], credit: [undefined] });
+    expect(entryIds(currentProbe().billing)).toEqual(['billing-1']);
+    expect(entryIds(currentProbe().credit)).toEqual(['credit-1']);
+  });
+
+  it('keeps stale retained pages cached when a disabled ledger mounts and closes immediately', async () => {
+    const client = createClient();
+    renderer = await mount(client);
+    await waitFor(() => hasEntries(1));
+    await loadNextPage(2);
+
+    await act(() => {
+      requireRenderer(renderer).unmount();
+    });
+    renderer = undefined;
+    await client.invalidateQueries({ queryKey: ['kiloPass'], refetchType: 'none' });
+    resetRequests();
+
+    let disabled: TestRenderer.ReactTestRenderer | undefined = undefined;
+    await act(() => {
+      disabled = TestRenderer.create(tree(client, false));
+    });
+    await act(() => disabled?.unmount());
+
+    let release: (() => void) | undefined = undefined;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const holdFirstPage = (ledger: Ledger): PageHandler => {
+      const answer = pageHandler(ledger);
+      return async pageParam => {
+        if (pageParam === undefined) {
+          await gate;
+        }
+        return answer(pageParam);
+      };
+    };
+    state.handlers.billing = holdFirstPage('billing');
+    state.handlers.credit = holdFirstPage('credit');
+
+    renderer = await mount(client);
+    await waitFor(() => state.requests.billing.length === 1 && state.requests.credit.length === 1);
+
+    expect(entryIds(currentProbe().billing)).toEqual(['billing-1', 'billing-2']);
+    expect(entryIds(currentProbe().credit)).toEqual(['credit-1', 'credit-2']);
+
+    await act(async () => {
+      release?.();
+      await gate;
+    });
+    await waitFor(() => hasEntries(1));
+
+    expect(entryIds(currentProbe().billing)).toEqual(['billing-1']);
+    expect(entryIds(currentProbe().credit)).toEqual(['credit-1']);
+  });
+
+  it('leaves manual refetch over all retained pages after the enable settles', async () => {
+    const client = createClient();
+    renderer = await mount(client);
+    await waitFor(() => hasEntries(1));
+    await loadNextPage(2);
+
+    await act(() => {
+      requireRenderer(renderer).unmount();
+    });
+    renderer = undefined;
+    await client.invalidateQueries({ queryKey: ['kiloPass'], refetchType: 'none' });
+    resetRequests();
+
+    renderer = await mount(client, false);
+    await waitFor(() => probeRef.current !== null);
+    await act(() => {
+      requireRenderer(renderer).update(tree(client, true));
+    });
+    await waitFor(
+      () =>
+        hasEntries(1) &&
+        client
+          .getQueryCache()
+          .getAll()
+          .every(query => query.state.fetchStatus === 'idle')
+    );
+    await loadNextPage(2);
+    resetRequests();
+
+    await act(async () => {
+      await (
+        currentProbe().billing.query as unknown as { refetch: () => Promise<unknown> }
+      ).refetch();
+      await (
+        currentProbe().credit.query as unknown as { refetch: () => Promise<unknown> }
+      ).refetch();
+    });
+    await waitFor(
+      () =>
+        state.requests.billing.length === 2 &&
+        state.requests.credit.length === 2 &&
+        client
+          .getQueryCache()
+          .getAll()
+          .every(query => query.state.fetchStatus === 'idle')
+    );
+
+    expect(state.requests).toEqual({
+      billing: [undefined, 'cursor-2'],
+      credit: [undefined, 'cursor-2'],
+    });
+  });
+
+  it('keeps a single page-one refresh in flight across overlapping reconnects', async () => {
+    const client = createClient();
+    renderer = await mount(client);
+    await waitFor(() => hasEntries(1));
+    await loadNextPage(2);
+    await loadNextPage(3);
+
+    resetRequests();
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['kiloPass'], refetchType: 'none' });
+    });
+
+    let release: (() => void) | undefined = undefined;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const holdFirstPage = (ledger: Ledger): PageHandler => {
+      const answer = pageHandler(ledger);
+      return async pageParam => {
+        if (pageParam === undefined) {
+          await gate;
+        }
+        return answer(pageParam);
+      };
+    };
+    state.handlers.billing = holdFirstPage('billing');
+    state.handlers.credit = holdFirstPage('credit');
+
+    await act(() => {
+      onlineManager.setOnline(false);
+    });
+    await act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => state.requests.billing.length === 1 && state.requests.credit.length === 1);
+
+    // A second reconnect while the page-one refresh is still pending must not
+    // start another fetch for either ledger.
+    await act(() => {
+      onlineManager.setOnline(false);
+    });
+    await act(() => {
+      onlineManager.setOnline(true);
+    });
+    await flush();
+
+    expect(state.requests).toEqual({ billing: [undefined], credit: [undefined] });
+
+    await act(async () => {
+      release?.();
+      await gate;
+    });
+    await waitFor(() => hasEntries(1));
+
+    expect(entryIds(currentProbe().billing)).toEqual(['billing-1']);
+    expect(entryIds(currentProbe().credit)).toEqual(['credit-1']);
+  });
+
+  it('keeps a single failed-load retry in flight across overlapping reconnects', async () => {
+    let releaseRetry: (() => void) | undefined = undefined;
+    const retryGate = new Promise<void>(resolve => {
+      releaseRetry = resolve;
+    });
+    const failThenHold = (ledger: Ledger): PageHandler => {
+      const answer = pageHandler(ledger);
+      return async pageParam => {
+        if (state.requests[ledger].length === 2) {
+          await retryGate;
+        } else if (pageParam === undefined && state.requests[ledger].length === 1) {
+          throw new Error('offline');
+        }
+        return answer(pageParam);
+      };
+    };
+    state.handlers.billing = failThenHold('billing');
+    state.handlers.credit = failThenHold('credit');
+
+    onlineManager.setOnline(false);
+    const client = createClient();
+    renderer = await mount(client);
+    await waitFor(
+      () =>
+        state.requests.billing.length === 1 && state.requests.credit.length === 1 && hasFailedLoad()
+    );
+
+    await act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => state.requests.billing.length === 2 && state.requests.credit.length === 2);
+
+    // A second reconnect while the retry is still pending must not start
+    // another fetch for either ledger.
+    await act(() => {
+      onlineManager.setOnline(false);
+    });
+    await act(() => {
+      onlineManager.setOnline(true);
+    });
+    await flush();
+
+    expect(state.requests).toEqual({
+      billing: [undefined, undefined],
+      credit: [undefined, undefined],
+    });
+
+    await act(async () => {
+      releaseRetry?.();
+      await retryGate;
+    });
+    await waitFor(() => hasEntries(1));
+
     expect(entryIds(currentProbe().billing)).toEqual(['billing-1']);
     expect(entryIds(currentProbe().credit)).toEqual(['credit-1']);
   });

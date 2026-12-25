@@ -130,7 +130,15 @@ function useKiloPassLedgerReconcile(
 
     const findQuery = () => queryClient.getQueryCache().find({ queryKey, exact: true });
     const reconcileStalePages = (query: NonNullable<ReturnType<typeof findQuery>>) => {
-      if (query.state.data === undefined || !query.isStale()) {
+      if (query.state.data === undefined) {
+        return;
+      }
+      // The observer still carries the disabled options while the effect that
+      // enables it has not run, so read staleness from the cached entry rather
+      // than from the observer's last result. These ledgers never set a
+      // callback staleTime.
+      const staleTime = (query.options as { staleTime?: number | 'static' }).staleTime;
+      if (!query.isStaleByTime(staleTime)) {
         return;
       }
       // Re-anchors page one and replaces the retained pages only when the page
@@ -159,7 +167,8 @@ function useKiloPassLedgerReconcile(
       }
       const retryFirstPage = async () => {
         try {
-          await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
+          // A cold load has no cached pages, so this reads page one.
+          await query.fetch(query.options);
         } catch {
           // Keep the failure surface as it was; the next reconnect or Retry
           // asks again.
@@ -178,12 +187,12 @@ export function useKiloPassBillingHistory(enabled: boolean): KiloPassBillingHist
     [trpc]
   );
   const firstPageOnEnable = useEnabledTransitionFirstPage(enabled);
+  useKiloPassLedgerReconcile(enabled, pathKey, queryKey);
   const query = useInfiniteQuery({
     ...buildKiloPassBillingHistoryQueryOptions(trpc),
     enabled,
     ...(firstPageOnEnable ? FIRST_PAGE_ONLY : {}),
   });
-  useKiloPassLedgerReconcile(enabled, pathKey, queryKey);
 
   const pages = query.data?.pages;
   const entries = useMemo<KiloPassBillingEntry[]>(
@@ -199,12 +208,12 @@ export function useKiloPassCreditHistory(enabled: boolean): KiloPassCreditHistor
   const pathKey = useMemo(() => trpc.kiloPass.getCreditHistory.pathFilter().queryKey, [trpc]);
   const queryKey = useMemo(() => trpc.kiloPass.getCreditHistory.infiniteQueryKey({}), [trpc]);
   const firstPageOnEnable = useEnabledTransitionFirstPage(enabled);
+  useKiloPassLedgerReconcile(enabled, pathKey, queryKey);
   const query = useInfiniteQuery({
     ...buildKiloPassCreditHistoryQueryOptions(trpc),
     enabled,
     ...(firstPageOnEnable ? FIRST_PAGE_ONLY : {}),
   });
-  useKiloPassLedgerReconcile(enabled, pathKey, queryKey);
 
   const pages = query.data?.pages;
   const entries = useMemo<KiloPassCreditEntry[]>(

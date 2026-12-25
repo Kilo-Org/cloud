@@ -104,6 +104,30 @@ async function refetchFirstPage(query: Query): Promise<void> {
 }
 
 /**
+ * Re-anchor an entry's start cursor at its initial page param.
+ *
+ * Runs before a reconcile awaits anything, so an observer fetch that starts in
+ * the same commit reads the re-anchored cursor instead of an evicted one.
+ */
+function reanchorFirstPageParam(query: Query): void {
+  const data = infiniteQueryDataSchema.safeParse(query.state.data);
+  const initialPageParam = readInitialPageParam(query);
+  if (!data.success || !initialPageParam.present) {
+    return;
+  }
+  if (data.data.pageParams.length > 0 && data.data.pageParams[0] !== initialPageParam.value) {
+    // Cursor-only rewrite: the rows and their update stamp stay as they are, so
+    // nothing reads this as a delivery.
+    query.setState({
+      data: {
+        pages: data.data.pages,
+        pageParams: [initialPageParam.value, ...data.data.pageParams.slice(1)],
+      },
+    });
+  }
+}
+
+/**
  * Re-anchor one entry's start cursor and start its page-one refetch.
  *
  * Returns the in-flight refetch, or null when the entry is not a mounted
@@ -123,16 +147,6 @@ function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> |
     // that snapshot. A removed entry is simply not loaded until its next mount.
     queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
     return null;
-  }
-  if (data.data.pageParams.length > 0 && data.data.pageParams[0] !== initialPageParam.value) {
-    // Cursor-only rewrite: the rows and their update stamp stay as they are, so
-    // nothing reads this as a delivery.
-    query.setState({
-      data: {
-        pages: data.data.pages,
-        pageParams: [initialPageParam.value, ...data.data.pageParams.slice(1)],
-      },
-    });
   }
   // A read its observer has not enabled yet (the screen waits on filters, on an
   // organization, or on a session) must not run: `query.fetch` ignores
@@ -178,6 +192,11 @@ export async function reconcileFirstPage(
   queryKeyPrefix: readonly unknown[]
 ): Promise<void> {
   const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix });
+  for (const query of entries) {
+    if (query.observers.length > 0) {
+      reanchorFirstPageParam(query);
+    }
+  }
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.

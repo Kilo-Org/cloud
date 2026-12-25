@@ -847,9 +847,11 @@ const downloadStepText = (toolName: string, args: Record<string, unknown>) => {
  * browser announces a download (`Browser.downloadWillBegin`) and records the
  * navigation that produced it. A call that started no navigation can still
  * produce a download. With a witness, settling pays the bounded start grace
- * (`DOWNLOAD_START_GRACE_MS`) and waits up to `DOWNLOAD_ANNOUNCE_GRACE_MS` once
- * an announced download, unanswered document navigation, or attachment
- * response is seen.
+ * (`DOWNLOAD_START_GRACE_MS`) until a sign appears. Once an announced download
+ * or attachment response is seen, it waits up to `DOWNLOAD_ANNOUNCE_GRACE_MS`
+ * for the browser to name the item; an otherwise unanswered document navigation
+ * holds the call open until it is answered or the bounded poll budget
+ * (`DOWNLOAD_ANNOUNCE_POLLS` × `DOWNLOAD_ANNOUNCE_POLL_MS`) runs out.
  */
 interface DownloadWitness {
   /** The downloads the tab announced since the last read, drained so each is claimed exactly once. */

@@ -46,6 +46,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.security.MessageDigest
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.function.Consumer
 import kotlin.math.abs
 
@@ -58,6 +60,13 @@ private const val PENDING_ROUTE_KEY = "kilo-system-search-pending-route"
 private const val PENDING_ROUTE_WRITTEN_AT_KEY = "kilo-system-search-pending-route-written-at"
 private const val PENDING_ROUTE_WRITTEN_WALL_KEY = "kilo-system-search-pending-route-written-wall"
 private const val PENDING_ROUTE_BOOT_AT_KEY = "kilo-system-search-pending-route-boot-at"
+private const val INDEXED_FINGERPRINTS_KEY = "kilo-system-search-indexed-fingerprints"
+
+// The maintained ledger is read on every sync. Keeping its parsed form in
+// memory bounds the per-sync work, while the TTL and entry cap keep a large or
+// long-lived index from holding stale or unbounded state.
+private const val FINGERPRINT_CACHE_MAX_ENTRIES = 10_000
+private const val FINGERPRINT_CACHE_TTL_MS = 60_000L
 
 // Two instants that name the same boot agree exactly; this tolerance only
 // absorbs the milliseconds a wall-clock correction moves one of them by.
@@ -201,6 +210,19 @@ class KiloSystemSearchModule : Module() {
     return createSearchBackend(context)
   }
 
+  // Serializes `applyUpdate`, `indexedFingerprints`, and `clear` together with
+  // the ledger persistence that follows each one, so a concurrent mutation and
+  // wipe cannot interleave and leave the ledger disagreeing with AppSearch.
+  private val indexLock = Any()
+
+  // Bounded cache of the parsed ledger; explicitly invalidated on apply, clear,
+  // and `OnDestroy`.
+  private val ledgerCache = FingerprintLedgerCache(
+    maxEntries = FINGERPRINT_CACHE_MAX_ENTRIES,
+    ttlMs = FINGERPRINT_CACHE_TTL_MS,
+    now = { SystemClock.elapsedRealtime() }
+  )
+
   // The launching Intent is the tap on a cold start, and it is delivered once:
   // every later delivery comes from `OnNewIntent` instead.
   private var launchIntentRead = false
@@ -227,17 +249,16 @@ class KiloSystemSearchModule : Module() {
     OnNewIntent { intent -> deliverPickedResult(intent) }
 
     AsyncFunction("applyUpdate") { add: List<SystemSearchRecord>, removeIds: List<String> ->
-      backend.put(add.map(::toIndexedDocument))
-      backend.remove(removeIds)
+      applyUpdateLocked(add, removeIds)
       Unit
     }
 
     AsyncFunction("indexedFingerprints") { ->
-      backend.stored().associate { it.id to it.fingerprint }
+      synchronized(indexLock) { indexedFingerprintsLocked() }
     }
 
     AsyncFunction("clear") {
-      backend.clear()
+      clearLocked()
       Unit
     }
 
@@ -251,9 +272,105 @@ class KiloSystemSearchModule : Module() {
       // executor thread as well, so a module instance must not outlive them: a
       // reload would otherwise leak one thread and one session per instance.
       // A module that never opened the index has nothing to close.
-      openedBackend?.close()
-      openedBackend = null
+      synchronized(indexLock) {
+        ledgerCache.invalidate()
+        openedBackend?.close()
+        openedBackend = null
+      }
     }
+  }
+
+  private fun preferences(): SharedPreferences? =
+    appContext.reactContext?.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+
+  /**
+   * Updates AppSearch and then the maintained ledger, both under `indexLock`.
+   *
+   * The ledger is advanced only for mutations that actually reached the index:
+   * if `put` succeeds and `remove` later fails, the added documents are still
+   * recorded so the ledger matches AppSearch and a retry does not leave them
+   * orphaned. When the persisted ledger has never been initialized, it stays
+   * uninitialized here so the next `indexedFingerprints` seeds the full index.
+   */
+  private fun applyUpdateLocked(add: List<SystemSearchRecord>, removeIds: List<String>) {
+    val documents = add.map(::toIndexedDocument)
+    synchronized(indexLock) {
+      val preferences = preferences()
+      val existing = readInitializedLedger(preferences)
+      var putSucceeded = false
+      try {
+        backend.put(documents)
+        putSucceeded = true
+        backend.remove(removeIds)
+      } catch (error: Throwable) {
+        if (putSucceeded && existing != null) {
+          val partial = FingerprintLedger.of(existing.snapshot())
+          documents.forEach { partial.put(it.id, it.fingerprint) }
+          persistLedger(preferences, partial)
+        }
+        ledgerCache.invalidate()
+        throw error
+      }
+      if (existing != null) {
+        val updated = FingerprintLedger.of(existing.snapshot())
+        documents.forEach { updated.put(it.id, it.fingerprint) }
+        removeIds.forEach { updated.remove(it) }
+        persistLedger(preferences, updated)
+      }
+      ledgerCache.invalidate()
+    }
+  }
+
+  /**
+   * Answers the synced id-to-fingerprint map from the maintained ledger.
+   *
+   * The persisted ledger is authoritative once written. A missing or corrupt
+   * one is seeded once from the AppSearch index and persisted, so documents
+   * that predate the ledger (fresh upgrades) are never orphaned.
+   */
+  private fun indexedFingerprintsLocked(): Map<String, String> {
+    ledgerCache.get()?.let { return it }
+    val preferences = preferences()
+    val serialized = preferences?.getString(INDEXED_FINGERPRINTS_KEY, null)
+    if (serialized != null) {
+      val parsed = FingerprintLedger.parse(serialized)
+      if (parsed != null) {
+        val snapshot = parsed.snapshot()
+        ledgerCache.put(snapshot)
+        return snapshot
+      }
+      Log.w(TAG, "Discarding an unreadable indexed fingerprint ledger.")
+    }
+    val seeded = backend.stored().associate { it.id to it.fingerprint }
+    persistLedger(preferences, FingerprintLedger.of(seeded))
+    ledgerCache.put(seeded)
+    return seeded
+  }
+
+  /**
+   * Resets the ledger to an initialized empty state only after the index wipe
+   * succeeds, so a failed clear leaves the previous ledger intact.
+   */
+  private fun clearLocked() {
+    synchronized(indexLock) {
+      backend.clear()
+      persistLedger(preferences(), FingerprintLedger.empty())
+      ledgerCache.invalidate()
+    }
+  }
+
+  /** Reads a previously persisted ledger without seeding one from the index. */
+  private fun readInitializedLedger(preferences: SharedPreferences?): FingerprintLedger? {
+    ledgerCache.get()?.let { return FingerprintLedger.of(it) }
+    val serialized = preferences?.getString(INDEXED_FINGERPRINTS_KEY, null) ?: return null
+    return FingerprintLedger.parse(serialized)
+  }
+
+  private fun persistLedger(preferences: SharedPreferences?, ledger: FingerprintLedger) {
+    if (preferences == null) return
+    preferences.edit()
+      .putString(INDEXED_FINGERPRINTS_KEY, ledger.serialize())
+      .apply()
   }
 
   /**
@@ -487,6 +604,93 @@ private fun SharedPreferences.Editor.removePendingRoute() = this
   .remove(PENDING_ROUTE_WRITTEN_AT_KEY)
   .remove(PENDING_ROUTE_WRITTEN_WALL_KEY)
   .remove(PENDING_ROUTE_BOOT_AT_KEY)
+
+/**
+ * The serialized `id -> fingerprint` ledger kept alongside the AppSearch index.
+ * Entries are URL-encoded and sorted so serialization is deterministic.
+ */
+internal class FingerprintLedger private constructor(
+  private val values: MutableMap<String, String>,
+) {
+  fun put(id: String, fingerprint: String) {
+    values[id] = fingerprint
+  }
+
+  fun remove(id: String) {
+    values.remove(id)
+  }
+
+  fun snapshot(): Map<String, String> = values.toMap()
+
+  fun serialize(): String = values.entries
+    .sortedBy { it.key }
+    .joinToString("\n") { entry -> "${encodeLedgerToken(entry.key)}=${encodeLedgerToken(entry.value)}" }
+
+  companion object {
+    fun empty(): FingerprintLedger = FingerprintLedger(mutableMapOf())
+
+    fun of(entries: Map<String, String>): FingerprintLedger =
+      FingerprintLedger(entries.toMutableMap())
+
+    /** Parses the persisted ledger, or null when it is corrupt. */
+    fun parse(serialized: String): FingerprintLedger? {
+      if (serialized.isEmpty()) return empty()
+      val parsed = mutableMapOf<String, String>()
+      for (line in serialized.split("\n")) {
+        val separator = line.indexOf('=')
+        if (separator <= 0) return null
+        val id = decodeLedgerToken(line.substring(0, separator)) ?: return null
+        val fingerprint = decodeLedgerToken(line.substring(separator + 1)) ?: return null
+        if (id.isEmpty() || parsed.put(id, fingerprint) != null) return null
+      }
+      return FingerprintLedger(parsed)
+    }
+  }
+}
+
+private fun encodeLedgerToken(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+private fun decodeLedgerToken(value: String): String? = try {
+  URLDecoder.decode(value, "UTF-8")
+} catch (error: IllegalArgumentException) {
+  null
+}
+
+/**
+ * Bounded in-memory copy of the parsed ledger: refuses to hold more than
+ * `maxEntries`, expires after `ttlMs`, and can be invalidated explicitly.
+ */
+internal class FingerprintLedgerCache(
+  private val maxEntries: Int,
+  private val ttlMs: Long,
+  private val now: () -> Long,
+) {
+  private var cached: Map<String, String>? = null
+  private var cachedAt = 0L
+
+  fun get(): Map<String, String>? {
+    val current = cached ?: return null
+    if (now() - cachedAt > ttlMs) {
+      invalidate()
+      return null
+    }
+    return current
+  }
+
+  fun put(entries: Map<String, String>) {
+    if (entries.size > maxEntries) {
+      invalidate()
+      return
+    }
+    cached = entries
+    cachedAt = now()
+  }
+
+  fun invalidate() {
+    cached = null
+    cachedAt = 0L
+  }
+}
 
 private fun toIndexedDocument(record: SystemSearchRecord) = IndexedDocument(
   id = record.id,

@@ -39,9 +39,11 @@ import { isAllowedArtifactUrl } from '@/lib/url-authority';
 import { ChatMarkdownText } from './chat-markdown-text';
 import { getFilePartAccessibilityLabel, getFilePartKind } from './file-part-preview';
 import {
+  canonicalPreviewUrl,
   evictPreviewCopy,
   findPreviewCopy,
   previewCopyFilenameId,
+  type PreviewCopyFilenameScope,
   storePreviewCopy,
 } from './file-part-preview-cache';
 import { SessionPageSheet } from './session-page-sheet';
@@ -81,10 +83,10 @@ function deleteQuietly(file: { delete: () => void }): void {
 function cacheFilenameForPart(
   part: Pick<FilePart, 'id' | 'mime' | 'filename'>,
   epoch: number,
-  untrusted: boolean
+  scope: boolean | PreviewCopyFilenameScope
 ): string {
   return getSafeCacheFilename({
-    id: previewCopyFilenameId(part.id, epoch, untrusted),
+    id: previewCopyFilenameId(part.id, epoch, scope),
     filename: part.filename ?? 'file',
   });
 }
@@ -134,11 +136,12 @@ async function resolveFileText(
     throw new AuthEpochChangedError();
   }
   if (url.startsWith('file://')) {
+    // This URI is a `file://` copy owned by `file-part-cache`; leave its
+    // lifecycle to that cache instead of enrolling it in the temp reaper.
     const text = await new File(url).text();
     if (!isCurrentAuthFence(epoch)) {
       throw new AuthEpochChangedError();
     }
-    registerTempFile(url);
     return text;
   }
 
@@ -196,7 +199,10 @@ async function resolveFileText(
   const local = await downloadRemoteFile({
     url,
     cacheDirectoryName: CACHE_DIR_NAME,
-    cacheFilename: cacheFilenameForPart(part, epoch, untrusted),
+    cacheFilename: cacheFilenameForPart(part, epoch, {
+      untrusted,
+      canonicalUrl: canonicalPreviewUrl(url),
+    }),
     isAllowedUrl: isAllowedArtifactUrl,
   });
   if (!isCurrentAuthFence(epoch)) {

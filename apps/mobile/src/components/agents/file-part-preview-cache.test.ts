@@ -226,6 +226,47 @@ describe('preview copy cache', () => {
     expect(previewCopyFilenameId('part-1', 0, true)).toBe('public-part-1-0');
   });
 
+  it('names remote copies by canonical URL so distinct URLs never share a file', () => {
+    const first = previewCopyFilenameId('part-1', 0, {
+      untrusted: false,
+      canonicalUrl: `${EXAMPLE_ORIGIN}/bucket/first.md`,
+    });
+    const second = previewCopyFilenameId('part-1', 0, {
+      untrusted: false,
+      canonicalUrl: `${EXAMPLE_ORIGIN}/bucket/second.md`,
+    });
+
+    expect(first).toBe(
+      previewCopyFilenameId('part-1', 0, {
+        untrusted: false,
+        canonicalUrl: `${EXAMPLE_ORIGIN}/bucket/first.md`,
+      })
+    );
+    expect(first).not.toBe(second);
+    expect(first).toMatch(/^part-1-0-[0-9a-f]{16}$/);
+  });
+
+  it('keeps a shared disk copy when pruning an expired entry for the same URI', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const uri = `${COPY_PREFIX}/part-shared.md`;
+    addFile(uri);
+    const expired = {
+      partId: 'part-1',
+      url: `${EXAMPLE_ORIGIN}/bucket/shared.md`,
+      epoch: 0,
+      untrusted: false,
+    };
+    const fresh = { ...expired, partId: 'part-2' };
+    storePreviewCopy(expired, uri);
+    vi.advanceTimersByTime(FILE_PART_PREVIEW_CACHE_TTL_MS + 1);
+
+    storePreviewCopy(fresh, uri);
+
+    expect(state.deleted).not.toContain(uri);
+    expect(findPreviewCopy(fresh)?.file.uri).toBe(uri);
+  });
+
   it('clears stale copies when the auth epoch changes', () => {
     const uri = `${COPY_PREFIX}/part-1-readme.md`;
     addFile(uri);

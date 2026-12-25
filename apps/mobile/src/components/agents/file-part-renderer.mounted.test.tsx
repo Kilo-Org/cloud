@@ -826,9 +826,7 @@ describe('FilePartRenderer mounted', () => {
     const markdown = findByType(root, 'ChatMarkdownText');
     expect(markdown).toHaveLength(1);
     expect(markdown[0]?.props.value).toBe('# Hello');
-    expect(tempFileMock.registerTempFile).toHaveBeenCalledWith(
-      expect.stringMatching(/part-1-readme\.md$/)
-    );
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
 
     await unmount(renderer);
   });
@@ -2678,10 +2676,49 @@ describe('FilePartRenderer mounted', () => {
     const untrustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
       cacheFilename: string;
     };
-    expect(untrustedArgs.cacheFilename).toMatch(/^public-part-1-\d+-shared\.md$/);
+    expect(untrustedArgs.cacheFilename).toMatch(/^public-part-1-\d+-[0-9a-f]{16}-shared\.md$/);
     expect(untrustedArgs.cacheFilename).not.toBe(trustedArgs.cacheFilename);
 
     await unmount(untrustedRenderer);
+  });
+
+  it('downloads distinct canonical URLs for the same part into different cache files', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Body');
+    const firstRenderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'https://example.test/bundle/first.md',
+      })
+    );
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+    await unmount(firstRenderer);
+
+    const secondRenderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'https://example.test/bundle/second.md',
+      })
+    );
+    await press(first(pressableByLabel(secondRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    const firstArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[0]?.[0] as {
+      cacheFilename: string;
+    };
+    const secondArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(firstArgs.cacheFilename).toBeDefined();
+    expect(secondArgs.cacheFilename).toBeDefined();
+    expect(secondArgs.cacheFilename).not.toBe(firstArgs.cacheFilename);
+
+    await unmount(secondRenderer);
   });
 });
 

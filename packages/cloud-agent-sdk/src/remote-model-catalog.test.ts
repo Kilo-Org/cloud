@@ -220,7 +220,7 @@ describe('remoteModelCatalogV1Schema', () => {
     ]);
   });
 
-  it('skips sorting and cloning already-ordered providers and models', () => {
+  it('skips sorting already-ordered providers and models while preserving array ownership', () => {
     const opencodeModels = [
       { id: 'a-model', name: 'A Model', isFree: true },
       { id: 'z-model', name: 'Z Model', isFree: true },
@@ -232,7 +232,7 @@ describe('remoteModelCatalogV1Schema', () => {
     const providers = [
       { id: 'opencode', name: 'OpenCode', models: opencodeModels },
       { id: 'alpha-provider', name: 'Alpha Provider', models: alphaModels },
-      { id: 'z-provider', name: 'Zeta Provider', models: [] },
+      { id: 'z-provider', name: 'Zeta Provider', models: Object.freeze([]) },
     ];
 
     const sortSpy = jest.spyOn(Array.prototype, 'sort');
@@ -244,8 +244,13 @@ describe('remoteModelCatalogV1Schema', () => {
         'alpha-provider',
         'z-provider',
       ]);
-      expect(sorted[0]?.models).toBe(opencodeModels);
-      expect(sorted[1]?.models).toBe(alphaModels);
+      expect(sorted[0]?.models).not.toBe(opencodeModels);
+      expect(sorted[1]?.models).not.toBe(alphaModels);
+      expect(sorted[0]?.models.map(model => model.id)).toEqual(['a-model', 'z-model']);
+      expect(sorted[1]?.models.map(model => model.id)).toEqual(['alpha', 'beta']);
+
+      sorted[0]?.models.splice(0, 1);
+      expect(opencodeModels).toHaveLength(2);
     } finally {
       sortSpy.mockRestore();
     }
@@ -267,6 +272,25 @@ describe('remoteModelCatalogV1Schema', () => {
     expect(sorted[0]?.models.map(model => model.id)).toEqual(['alpha', 'beta']);
     expect(providers.map(item => item.id)).toEqual(['z-provider', 'alpha-provider']);
     expect(models.map(model => model.id)).toEqual(['beta', 'alpha']);
+  });
+
+  it('handles frozen inputs without throwing', () => {
+    const providers = Object.freeze([
+      Object.freeze({
+        id: 'opencode',
+        name: 'OpenCode',
+        models: Object.freeze([
+          Object.freeze({ id: 'b-model', name: 'B Model', isFree: true }),
+          Object.freeze({ id: 'a-model', name: 'A Model', isFree: true }),
+        ]),
+      }),
+      Object.freeze({ id: 'alpha-provider', name: 'Alpha Provider', models: Object.freeze([]) }),
+    ]);
+
+    const sorted = sortRemoteModelCatalogProviders(providers);
+
+    expect(sorted.map(provider => provider.id)).toEqual(['opencode', 'alpha-provider']);
+    expect(sorted[0]?.models.map(model => model.id)).toEqual(['a-model', 'b-model']);
   });
 
   it('rejects duplicate provider IDs and inconsistent model identities', () => {

@@ -101,9 +101,8 @@ export function sortRemoteModelCatalogProviders<
   const providerItems = providers.map(provider => {
     const compare = (left: SortableRemoteModel, right: SortableRemoteModel) =>
       compareModel(provider.id, left, right);
-    const models = isSorted(provider.models, compare)
-      ? (provider.models as Array<TProvider['models'][number]>)
-      : [...provider.models].sort(compare);
+    const models = [...provider.models];
+    if (!isSorted(models, compare)) models.sort(compare);
     return { ...provider, models };
   });
 

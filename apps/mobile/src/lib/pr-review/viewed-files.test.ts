@@ -962,6 +962,7 @@ describe('viewed-files', () => {
       await toggleViewedFile({ ...REF, headSha: SHA1, path: 'next.ts' });
       await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['next.ts']);
     } finally {
+      setProtectedDataAvailable(true);
       vi.useRealTimers();
     }
   });
@@ -986,6 +987,55 @@ describe('viewed-files', () => {
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['next.ts']);
   });
 
+  it('keeps a newer failed clear fence when a stale reconciliation removal is in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      store.set('pr-review-viewed-clear-pending', '1');
+      kvMock.clearScope.mockImplementation(scope => {
+        if (scope === SCOPE) {
+          return Promise.reject(new Error('database locked'));
+        }
+        return clearKvScope(scope);
+      });
+      const deleteEntered = Promise.withResolvers<undefined>();
+      const releaseDelete = Promise.withResolvers<undefined>();
+      vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+        if (key === 'pr-review-viewed-clear-pending') {
+          deleteEntered.resolve(undefined);
+          await releaseDelete.promise;
+        }
+        store.delete(key);
+      });
+
+      // A read starts stale-fence reconciliation and pauses while deleting the
+      // old fence.
+      const reading = getViewedFiles(REF, SHA1);
+      await deleteEntered.promise;
+
+      // A new account-boundary clear starts while that removal is in flight;
+      // its scope clear fails, so it must install a fresh fence that the stale
+      // removal must not delete.
+      const clearing = (async (): Promise<unknown> => {
+        try {
+          await clearViewedFiles();
+          return null;
+        } catch (error) {
+          return error;
+        }
+      })();
+      await vi.runAllTimersAsync();
+
+      releaseDelete.resolve(undefined);
+      const outcome = await clearing;
+      await reading;
+
+      expect(outcome).toBeInstanceOf(Error);
+      expect(store.has('pr-review-viewed-clear-pending')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not latch blocked when a toggle reconciles a stale fence during a concurrent read', async () => {
     store.set('pr-review-viewed-clear-pending', '1');
     const listEntered = Promise.withResolvers<undefined>();
@@ -1008,16 +1058,22 @@ describe('viewed-files', () => {
     // A toggle arrives while that reconciliation is still in flight. It must
     // share the in-flight check instead of clearing the fence and publishing
     // a shard that the stale read would then mistake for surviving data.
-    const toggling = toggleViewedFile({ ...REF, headSha: SHA1, path: 'a.ts' });
+    let togglingSettled = false;
+    const toggling = (async () => {
+      await toggleViewedFile({ ...REF, headSha: SHA1, path: 'a.ts' });
+      togglingSettled = true;
+    })();
     await new Promise<void>(resolve => {
       setTimeout(() => {
         resolve();
       }, 0);
     });
+    expect(togglingSettled).toBe(false);
 
     releaseList.resolve(undefined);
     await Promise.all([reading, toggling]);
 
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
     expect(store.has('pr-review-viewed-clear-pending')).toBe(false);
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts', 'b.ts']);

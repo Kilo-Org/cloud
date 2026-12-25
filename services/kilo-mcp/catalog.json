@@ -40816,6 +40816,44 @@
     ],
     "searchBlob": "organizations.securityAgent.getFinding Get a single security finding by ID. organizations securityagent getfinding organizationid id organizationId id"
   },
+  "organizations.securityAgent.getFindingStatuses": {
+    "path": "organizations.securityAgent.getFindingStatuses",
+    "kind": "query",
+    "summary": "Get the statuses of multiple security findings, including analysis and remediation state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "findingIds": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": [
+        "organizationId",
+        "findingIds"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "securityagent",
+      "getfindingstatuses",
+      "organizationid",
+      "findingids"
+    ],
+    "searchBlob": "organizations.securityAgent.getFindingStatuses Get the statuses of multiple security findings, including analysis and remediation state. organizations securityagent getfindingstatuses organizationid findingids organizationId findingIds"
+  },
   "organizations.securityAgent.getLastSyncTime": {
     "path": "organizations.securityAgent.getLastSyncTime",
     "kind": "query",
@@ -47486,6 +47524,36 @@
       "id"
     ],
     "searchBlob": "securityAgent.getFinding Fetch the full details of a single security finding by its ID. securityagent getfinding id id"
+  },
+  "securityAgent.getFindingStatuses": {
+    "path": "securityAgent.getFindingStatuses",
+    "kind": "query",
+    "summary": "Get the current status of multiple security findings, including analysis and remediation state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "findingIds": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": [
+        "findingIds"
+      ]
+    },
+    "tags": [
+      "securityagent",
+      "getfindingstatuses",
+      "findingids"
+    ],
+    "searchBlob": "securityAgent.getFindingStatuses Get the current status of multiple security findings, including analysis and remediation state. securityagent getfindingstatuses findingids findingIds"
   },
   "securityAgent.getLastSyncTime": {
     "path": "securityAgent.getLastSyncTime",

@@ -27,7 +27,7 @@ import {
   LOWEST_SECURITY_SEVERITY_RANK,
 } from '@kilocode/worker-utils/security-severity';
 
-import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
+import { eq, and, sql, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type {
@@ -294,7 +294,7 @@ export async function clearAnalysisStatus(findingId: string): Promise<void> {
     .where(eq(security_findings.id, findingId));
 }
 
-export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<number> {
+async function listActiveAnalysisFindingIds(owner: SecurityReviewOwner): Promise<string[]> {
   try {
     const ownerConverted = toOwner(owner);
     const conditions = [];
@@ -308,12 +308,12 @@ export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<
       )
     );
 
-    const result = await db
-      .select({ count: count() })
+    const rows = await db
+      .select({ id: security_findings.id })
       .from(security_findings)
       .where(and(...conditions));
 
-    return result[0]?.count || 0;
+    return rows.map(row => row.id);
   } catch (error) {
     captureException(error, {
       tags: { operation: 'countRunningAnalyses' },
@@ -323,15 +323,26 @@ export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<
   }
 }
 
+export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<number> {
+  return (await listActiveAnalysisFindingIds(owner)).length;
+}
+
 export async function canStartAnalysis(
   owner: SecurityReviewOwner,
   maxConcurrent = SECURITY_ANALYSIS_OWNER_CAP
-): Promise<{ allowed: boolean; currentCount: number; limit: number }> {
-  const currentCount = await countRunningAnalyses(owner);
+): Promise<{
+  allowed: boolean;
+  currentCount: number;
+  limit: number;
+  activeAnalysisFindingIds: string[];
+}> {
+  const activeAnalysisFindingIds = await listActiveAnalysisFindingIds(owner);
+  const currentCount = activeAnalysisFindingIds.length;
   return {
     allowed: currentCount < maxConcurrent,
     currentCount,
     limit: maxConcurrent,
+    activeAnalysisFindingIds,
   };
 }
 

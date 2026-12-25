@@ -11,6 +11,39 @@ type ManualAnalysisCapacityReservation = {
   localReservationIds: Set<string>;
 };
 
+type OptimisticAnalysisFinding = {
+  analysis_status?: string | null;
+};
+
+export function countOptimisticAdditionalAnalyses(params: {
+  startingAnalysisIds: ReadonlySet<string>;
+  findingsById: ReadonlyMap<string, OptimisticAnalysisFinding | undefined>;
+  authoritativeActiveFindingIds?: readonly string[];
+}): number {
+  const { startingAnalysisIds, findingsById, authoritativeActiveFindingIds } = params;
+  let count = 0;
+
+  for (const findingId of startingAnalysisIds) {
+    if (authoritativeActiveFindingIds !== undefined) {
+      // The authoritative snapshot reports exactly which findings its running
+      // count includes, so only starts missing from that list are optimistic.
+      if (!authoritativeActiveFindingIds.includes(findingId)) count += 1;
+      continue;
+    }
+    const finding = findingsById.get(findingId);
+    if (
+      !finding ||
+      finding.analysis_status === 'pending' ||
+      finding.analysis_status === 'running'
+    ) {
+      continue;
+    }
+    count += 1;
+  }
+
+  return count;
+}
+
 export function tryReserveManualAnalysisCapacity({
   findingId,
   runningCount,

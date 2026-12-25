@@ -57,6 +57,16 @@ describe('support access allowlists', () => {
     expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
   });
 
+  test('organization security agent finding status polling is readable by support', () => {
+    const entry = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.securityAgent.getFindingStatuses',
+      actionClass: 'support_read',
+    });
+    expect(entry?.key).toBe('organizations.securityAgent.getFindingStatuses');
+    expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
+  });
+
   test('lookup is exact and action-class aware', () => {
     expect(
       findSupportAllowEntry({

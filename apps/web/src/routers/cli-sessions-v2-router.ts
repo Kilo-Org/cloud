@@ -206,6 +206,7 @@ import {
   readHostedSessionCandidates,
   readHostedSessionRow,
   type HostedSessionCandidate,
+  type HostedSessionRow,
 } from '@/lib/cloud-agent/hosted-session-rows';
 import { mergeOrderedSessionPages } from '@/lib/cloud-agent/session-list-merge';
 import {
@@ -844,6 +845,30 @@ export async function loadAuthorizedCliSession(
   if ((row.organization_id ?? null) !== organizationId) return null;
   await assertCliSessionTenant(ctx, row.organization_id);
   return row;
+}
+
+/** Present a Session Sync hosted row in the JOINed row shape the runtime-state builder reads. */
+function asRuntimeStateRow(row: HostedSessionRow): AuthorizedCliSessionRow {
+  return {
+    session: row,
+    latest_run_status: row.latest_run_status,
+    latest_run_failure_kind: row.latest_run_failure_kind,
+    latest_run_terminal_at: row.latest_run_terminal_at,
+    pr_url: null,
+    pr_number: null,
+    pr_state: null,
+    pr_title: null,
+    pr_head_sha: null,
+    pr_observations: null,
+    pr_last_synced_at: row.updated_at,
+    pr_review_decision: null,
+    review_decision_pending: false,
+    pr_base_ref: null,
+    stack_number: null,
+    stack_position: null,
+    stack_size: null,
+    pr_from_workspace: false,
+  };
 }
 
 export function buildCliSessionWithRuntimeState(
@@ -3387,12 +3412,43 @@ export const cliSessionsV2Router = createTRPCRouter({
       //    identity through the shared predicate. A session with no verified
       //    stored link joins nothing and shows no PR.
       const row = await loadCliSessionWithMetadata(session_id, ctx.user.id);
+      const ownedSession = row?.session;
+
+      // A hosted session is read from Session Sync first, whether or not the dual-written legacy
+      // row still exists — matching `get` so the mobile route keeps supported hosted opens. A
+      // local CLI session and a Session Sync outage keep the legacy row.
+      if (
+        hostedSummariesConfigured() &&
+        (ownedSession === undefined || ownedSession.cloud_agent_session_id !== null)
+      ) {
+        const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
+        if (hosted !== null) {
+          await assertCliSessionTenant(ctx, hosted.organizationId);
+          throwIfCallerAborted(signal);
+          const runtimeState = await readCliSessionRuntimeState(ctx, hosted.row, signal);
+          return buildCliSessionWithRuntimeState(asRuntimeStateRow(hosted.row), runtimeState);
+        }
+        if (ownedSession !== undefined && ownedSession.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: ownedSession.organization_id,
+          });
+        }
+      }
 
       if (!row) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Session not found',
-        });
+        // Distinguish another account's session from a missing one, like `get`: the mobile route
+        // renders an access denial immediately instead of spending its NOT_FOUND retry budget.
+        const [existing] = await db
+          .select({ session_id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, session_id))
+          .limit(1);
+        throw new TRPCError(
+          existing === undefined
+            ? { code: 'NOT_FOUND', message: 'Session not found' }
+            : { code: 'UNAUTHORIZED', message: 'You do not have access to this session' }
+        );
       }
 
       const { session } = row;

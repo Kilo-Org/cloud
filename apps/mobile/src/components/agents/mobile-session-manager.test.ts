@@ -1104,6 +1104,7 @@ describe('createMobileAgentSessionManager cold open', () => {
     mockCreateSessionManager.mockClear();
     getWithRuntimeStateQuery.mockReset();
     getSessionQuery.mockReset();
+    getCloudSessionQuery.mockReset();
     getSessionMessagesPageQuery.mockReset();
     activeSessionsListQuery.mockReset();
   });
@@ -1289,6 +1290,71 @@ describe('createMobileAgentSessionManager cold open', () => {
       });
     }
   );
+
+  it('serves workspace metadata from the route seed through fetchCloudSession', async () => {
+    const cloudAgentSessionId = 'workspace_0001' as CloudAgentSessionId;
+    const associatedPr = { number: 7, url: 'https://github.com/example/repo/pull/7' };
+    const runtimeAgents = [{ id: 'agent-1' }];
+    const row = runtimeRow({
+      cloud_agent_session_id: cloudAgentSessionId,
+      runtimeState: {
+        upstreamBranch: 'runtime-branch',
+        mode: 'code',
+        model: 'model-x',
+        variant: 'high',
+        githubRepo: 'example/repo',
+        initiatedAt: 1767225600000,
+        preparedAt: 1767225660000,
+        prompt: 'Fix the issue',
+        initialMessageId: 'msg_1',
+        runtimeAgents,
+      },
+      associatedPr,
+    });
+    getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+    getWithRuntimeStateQuery.mockRejectedValue(new Error('runtime state should not be queried'));
+    getCloudSessionQuery.mockRejectedValue(new Error('cloud session should not be queried'));
+    const { config } = setup({
+      initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt: Date.now() },
+    });
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId,
+    });
+    const fetchCloudSession = config.fetchCloudSession;
+    if (!fetchCloudSession) {
+      throw new Error('expected fetchCloudSession');
+    }
+    const metadata = await fetchCloudSession(cloudAgentSessionId);
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(getCloudSessionQuery).not.toHaveBeenCalled();
+    expect(metadata).toMatchObject({
+      sessionId: cloudAgentSessionId,
+      kiloSessionId: SESSION_ID,
+      orgId: ORGANIZATION_ID,
+      title: 'Runtime title',
+      githubRepo: 'example/repo',
+      gitUrl: 'https://github.com/example/repo.git',
+      branchName: 'feature',
+      upstreamBranch: 'runtime-branch',
+      mode: 'code',
+      model: 'model-x',
+      variant: 'high',
+      initiatedAt: 1767225600000,
+      preparedAt: 1767225660000,
+      prompt: 'Fix the issue',
+      initialMessageId: 'msg_1',
+      associatedPr,
+      runtimeAgents,
+      totalCostMicrodollars: 99,
+      createdOnPlatform: 'mobile',
+      profileId: 'profile_1',
+    });
+  });
 
   it.each([
     [

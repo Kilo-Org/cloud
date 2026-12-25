@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- fetchSession NOT_FOUND retry helpers stay with the manager (M1). */
 import {
   type CloudAgentSessionId,
+  type CloudSessionMetadata,
   createSessionManager,
   type FetchedSessionData,
   type JotaiStore,
@@ -65,6 +66,41 @@ type CatalogRow = SessionWithRuntimeState | CatalogSession;
 /** A route-seeded or cached row that already carries the runtime-state payload. */
 function isRuntimeStateRow(row: CatalogRow): row is SessionWithRuntimeState {
   return 'runtimeState' in row && 'associatedPr' in row;
+}
+
+/** The Cloud Agent metadata payload the SDK derives from a session's runtime state row. */
+function toCloudSessionMetadata(
+  sessionResult: SessionWithRuntimeState,
+  cloudAgentSessionId: CloudAgentSessionId
+): CloudSessionMetadata {
+  const rs = sessionResult.runtimeState;
+  const organizationId = parseOrganizationScope(sessionResult.organization_id);
+  return {
+    sessionId: cloudAgentSessionId,
+    kiloSessionId: sessionResult.session_id,
+    ...(organizationId === undefined ? {} : { orgId: organizationId }),
+    title: sessionResult.title,
+    ...(rs?.githubRepo === undefined ? {} : { githubRepo: rs.githubRepo }),
+    ...(sessionResult.git_url === null ? {} : { gitUrl: sessionResult.git_url }),
+    ...(sessionResult.git_branch === null ? {} : { branchName: sessionResult.git_branch }),
+    ...(rs?.upstreamBranch === undefined ? {} : { upstreamBranch: rs.upstreamBranch }),
+    worktreeId: sessionResult.cloud_agent_worktree_id,
+    ...(rs?.environmentId === undefined ? {} : { environmentId: rs.environmentId }),
+    ...(rs?.mode === undefined ? {} : { mode: rs.mode }),
+    ...(rs?.model === undefined ? {} : { model: rs.model }),
+    ...(rs?.variant === undefined ? {} : { variant: rs.variant }),
+    ...(rs?.preparedAt === undefined ? {} : { preparedAt: rs.preparedAt }),
+    ...(rs?.initiatedAt === undefined ? {} : { initiatedAt: rs.initiatedAt }),
+    ...(rs?.routeReady === undefined ? {} : { routeReady: rs.routeReady }),
+    ...(rs?.hostedStorageLimit === true ? { hostedStorageLimit: true } : {}),
+    ...(rs?.prompt === undefined ? {} : { prompt: rs.prompt }),
+    ...(rs?.initialMessageId === undefined ? {} : { initialMessageId: rs.initialMessageId }),
+    associatedPr: sessionResult.associatedPr ?? null,
+    totalCostMicrodollars: sessionResult.total_cost_microdollars,
+    createdOnPlatform: sessionResult.created_on_platform,
+    profileId: sessionResult.profile_id,
+    ...(rs?.runtimeAgents === undefined ? {} : { runtimeAgents: rs.runtimeAgents }),
+  };
 }
 
 function toFetchedSessionData(
@@ -477,6 +513,31 @@ export function createMobileAgentSessionManager({
     }
     return catalogCache;
   };
+  // A `workspace_` session resolves to Cloud Agent, so the SDK takes the
+  // Cloud Agent metadata path instead of `fetchSession`. Serve that metadata
+  // from an unexpired route seed that already carries its runtime state, so
+  // the combined read does not serialize a second `cloudAgentNext.getSession`.
+  const takeSeededCloudSessionMetadata = (
+    cloudAgentSessionId: CloudAgentSessionId
+  ): CloudSessionMetadata | null => {
+    const entry = catalogCache;
+    if (entry === null) {
+      return null;
+    }
+    if (entry.expiresAt <= Date.now()) {
+      catalogCache = null;
+      return null;
+    }
+    if (!isRuntimeStateRow(entry.row) || entry.row.runtimeState === null) {
+      return null;
+    }
+    if (parseCloudAgentSessionId(entry.row.cloud_agent_session_id) !== cloudAgentSessionId) {
+      return null;
+    }
+    catalogCache = null;
+    catalogSeedConsumed = true;
+    return toCloudSessionMetadata(entry.row, cloudAgentSessionId);
+  };
   const rememberResolvedReadOnly = (
     sessionId: KiloSessionId,
     row: CatalogRow | null,
@@ -746,6 +807,10 @@ export function createMobileAgentSessionManager({
       const cloudAgentSessionId = parseCloudAgentSessionId(sessionId);
       if (cloudAgentSessionId === null) {
         throw new Error('Cloud Agent session metadata requires a session id');
+      }
+      const seededMetadata = takeSeededCloudSessionMetadata(cloudAgentSessionId);
+      if (seededMetadata !== null) {
+        return seededMetadata;
       }
       const metadata = organizationId
         ? await trpcClient.organizations.cloudAgentNext.getSession.query({

@@ -306,6 +306,29 @@ describe('hosted list and search tenant scope', () => {
     });
   });
 
+  it('serves a hosted session from the runtime-state detail read without a legacy row', async () => {
+    const hostedOnlySession = 'ses_44444444444444444444444444';
+    mockLookupSummary.mockResolvedValue({
+      ok: true,
+      value: summary(
+        hostedOnlySession,
+        'agent_legacy',
+        { type: 'user', id: user.id },
+        'Hosted runtime title'
+      ),
+    });
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.cliSessionsV2.getWithRuntimeState({ session_id: hostedOnlySession })
+    ).resolves.toMatchObject({
+      session_id: hostedOnlySession,
+      title: 'Hosted runtime title',
+      cloud_agent_session_id: 'agent_legacy',
+      runtimeState: null,
+      associatedPr: null,
+    });
+  });
+
   it('pages a merged list across both sources without a legacy row for the hosted chats', async () => {
     const localA = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
     const localB = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';

@@ -138,12 +138,17 @@ const sessionStateSchema = z.object({
   lastAdvancedAt: z.number().nullable().default(null),
 });
 
+const syncMetaSchema = z.object({
+  lastRunAt: z.number().nullable(),
+});
+
 const syncStateSchema = z.object({
   lastRunAt: z.number().nullable(),
   sessions: z.record(z.string(), sessionStateSchema),
 });
 
 type MirrorSyncSessionState = z.infer<typeof sessionStateSchema>;
+type MirrorSyncMeta = z.infer<typeof syncMetaSchema>;
 type MirrorSyncState = z.infer<typeof syncStateSchema>;
 type TerminalCause = z.infer<typeof terminalCauseSchema>;
 
@@ -163,9 +168,19 @@ export type ArtifactMirrorSyncDeps = Partial<ArtifactCrawlDeps> & {
   /** Tells the platform provider the tree changed. */
   notify: () => void;
   readState: (scope: string, key: string) => Promise<string | null>;
+  /** Reads many state rows in one scope, returning only the keys that are present. */
+  readStateItems: (scope: string, keys: readonly string[]) => Promise<Map<string, string>>;
   /** The index currently on disk, or null when there is none. */
   readSnapshot: () => ArtifactMirrorManifest | null;
-  writeState: (scope: string, key: string, value: string) => Promise<void>;
+  /** Removes many state rows in one scope. Empty input is a no-op. */
+  removeStateItems: (scope: string, keys: readonly string[]) => Promise<void>;
+  /** Lists the key names in one scope, without their values. */
+  listStateKeys: (scope: string) => Promise<string[]>;
+  /** Writes many state rows in one scope. */
+  writeStateItems: (
+    scope: string,
+    items: readonly { readonly k: string; readonly value: string }[]
+  ) => Promise<void>;
   /** Current authoritative user id, or null while signed out. */
   resolveUserId: () => string | null;
   now: () => number;
@@ -191,11 +206,17 @@ export type ArtifactMirrorSyncOutcome =
 /* eslint-disable @typescript-eslint/promise-function-async -- production passthroughs hand the KV promise back untouched */
 const DEFAULT_DEPS: ArtifactMirrorSyncDeps = {
   applySnapshot: applyArtifactSnapshot,
+  listStateKeys: async scope => {
+    const entries = await encryptedKv.listEntries(scope);
+    return entries.map(entry => entry.k);
+  },
   mirrorSessionDir,
   notify: notifyArtifactsChanged,
   readState: (scope, key) => encryptedKv.getItem(scope, key),
+  readStateItems: (scope, keys) => encryptedKv.getItems(scope, keys),
   readSnapshot: readArtifactMirror,
-  writeState: (scope, key, value) => encryptedKv.setItem(scope, key, value),
+  removeStateItems: (scope, keys) => encryptedKv.removeItems(scope, keys),
+  writeStateItems: (scope, items) => encryptedKv.setItems(scope, items),
   resolveUserId: () => readCachedUserId(queryClient),
   now: () => Date.now(),
 };
@@ -208,6 +229,8 @@ type RunBudget = { artifacts: number; bytes: number };
 type SyncRun = {
   budget: RunBudget;
   deps: ArtifactMirrorSyncDeps;
+  /** Sessions whose persisted row must be written at the end of the run. */
+  dirty: Set<string>;
   epoch: number;
   /** Identity of this run, used to name the staging bytes it alone owns. */
   generation: number;
@@ -296,14 +319,16 @@ async function runSyncOnce(
   }
 
   const scope = readCacheScope(userId);
-  const key = syncStateItemKey(userId);
-  const stored = parseSyncState(await deps.readState(scope, key));
-  // A failed run re-persists the pre-run crawl state, so it needs its own copy:
-  // the run's `states` share the stored `files` array and the `terminal` and
-  // `attempts` maps, and advance them in place.
-  const preRun = cloneSessions(stored.sessions);
+  const metaKey = syncMetaItemKey(userId);
+  const legacyKey = syncStateItemKey(userId);
+  const metaRaw = await deps.readState(scope, metaKey);
+  // The legacy monolithic row is the fallback source of `lastRunAt` until the
+  // split metadata row exists. A run the interval gate skips stops right here,
+  // so a skipped trigger never reads or lists any per-session row.
+  let legacyRaw: string | null = metaRaw === null ? await deps.readState(scope, legacyKey) : null;
+  const meta = parseSyncMeta(metaRaw, legacyRaw);
   const now = deps.now();
-  if (!options.force && isWithinMinInterval(stored.lastRunAt, now)) {
+  if (!options.force && isWithinMinInterval(meta.lastRunAt, now)) {
     return { status: 'skipped', reason: 'interval' };
   }
   if (!canPublish(epoch)) {
@@ -312,27 +337,81 @@ async function runSyncOnce(
   // The crawl and the publication are the parts that can throw (a transport
   // error, a refused filesystem call, a storage failure), and they sit in their
   // own guard so a caught error still knows this run's `deps`, scope, epoch and
-  // the pre-run state. That is what lets the attempt be stamped before the
-  // interval gate would otherwise let the next trigger retry at once.
+  // metadata row. That is what lets the attempt be stamped before the interval
+  // gate would otherwise let the next trigger retry at once.
   try {
-    // Reconcile only once the run is going ahead: the probe stats the mirror, and
-    // a run the interval gate skips must not pay for that on the JS thread.
+    // A prior post-upgrade run may have stamped the metadata row and failed
+    // before migrating the legacy row; check for it on every successful run so
+    // that migration is never skipped.
+    if (metaRaw !== null) {
+      legacyRaw = await deps.readState(scope, legacyKey);
+    }
+    const legacyState = parseSyncState(legacyRaw);
     const page = await listSessionPage({}, deps);
     const rows = page.sessions.filter(row => isSafeMirrorPathSegment(row.id));
+    const listedIds = new Set(rows.map(row => row.id));
+    const sessionPrefix = sessionStateItemPrefix(userId);
+    const persistedKeys = await deps.listStateKeys(scope);
+    const removeKeys: string[] = [];
+    for (const key of persistedKeys) {
+      if (key.startsWith(sessionPrefix)) {
+        const sessionId = key.slice(sessionPrefix.length);
+        // A malformed or no-longer-listed session row is pruned without ever
+        // being handed to the filesystem probe.
+        if (!isSafeMirrorPathSegment(sessionId) || !listedIds.has(sessionId)) {
+          removeKeys.push(key);
+        }
+      }
+    }
+    if (legacyRaw !== null) {
+      removeKeys.push(legacyKey);
+    }
+
+    const rowKeys = rows.map(row => sessionStateItemKey(userId, row.id));
+    const storedRows = await deps.readStateItems(scope, rowKeys);
+    const dirty = new Set<string>();
+    const previousSessions: Record<string, MirrorSyncSessionState> = {};
+    for (const row of rows) {
+      const raw = storedRows.get(sessionStateItemKey(userId, row.id));
+      if (raw !== undefined) {
+        const parsed = parseSessionState(raw);
+        if (parsed === null) {
+          // One corrupt row resets only its own session; it is rewritten fresh.
+          dirty.add(row.id);
+        } else {
+          previousSessions[row.id] = parsed;
+        }
+      } else if (Object.hasOwn(legacyState.sessions, row.id)) {
+        const legacySession = legacyState.sessions[row.id];
+        if (legacySession !== undefined) {
+          previousSessions[row.id] = legacySession;
+          dirty.add(row.id);
+        }
+      }
+    }
+
+    // Reconcile only once the run is going ahead, and only the listed sessions'
+    // rows: a run the interval gate skips must not pay for disk probes.
+    const reconciled = reconcileWithDisk(
+      { lastRunAt: meta.lastRunAt, sessions: previousSessions },
+      deps,
+      dirty
+    );
     const run: SyncRun = {
       budget: { artifacts: MAX_ARTIFACTS_PER_RUN, bytes: MIRROR_BYTE_BUDGET },
       deps,
+      dirty,
       epoch,
       generation,
       now,
-      states: nextSessionStates(rows, reconcileWithDisk(stored, deps).sessions),
+      states: nextSessionStates(rows, reconciled.sessions, dirty),
     };
     const advanced = await advanceSessions(rows, run);
     if (advanced.discarded || !canPublish(epoch)) {
       return { status: 'discarded' };
     }
 
-    const snapshot = applyByteBudget(rows, run.states);
+    const snapshot = applyByteBudget(rows, run.states, dirty);
     // The index already on disk, read once: comparing against it is what lets an
     // unchanged tree keep its bytes (and its `updatedAt`) instead of being
     // rewritten and re-announced every run.
@@ -351,12 +430,27 @@ async function runSyncOnce(
     const published: ArtifactMirrorManifest =
       previous !== null && !changed ? { ...candidate, updatedAt: previous.updatedAt } : candidate;
     const repaired = deps.applySnapshot(published);
-    await deps.writeState(scope, key, JSON.stringify({ lastRunAt: now, sessions: run.states }));
-    // The state write is awaited as well, so the fence is read once more before
-    // the provider is signalled: a sign-out during the write has cleared the
-    // mirror, and re-announcing it would be a stale-browser signal.
     if (!canPublish(epoch)) {
       return { status: 'discarded' };
+    }
+    const items = [
+      { k: metaKey, value: JSON.stringify({ lastRunAt: now } satisfies MirrorSyncMeta) },
+      ...rows
+        .filter(row => dirty.has(row.id))
+        .map(row => ({
+          k: sessionStateItemKey(userId, row.id),
+          value: JSON.stringify(run.states[row.id]),
+        })),
+    ];
+    await deps.writeStateItems(scope, items);
+    if (!canPublish(epoch)) {
+      return { status: 'discarded' };
+    }
+    if (removeKeys.length > 0) {
+      await deps.removeStateItems(scope, removeKeys);
+      if (!canPublish(epoch)) {
+        return { status: 'discarded' };
+      }
     }
     // The provider is told to re-query when the tree moved in any of three
     // ways: the index differs from the document on disk (the first index, an
@@ -385,7 +479,7 @@ async function runSyncOnce(
       failed: advanced.failed,
     };
   } catch {
-    await recordFailedAttempt({ deps, epoch, key, now, preRun, scope });
+    await recordFailedAttempt({ deps, epoch, metaKey, now, scope });
     return { status: 'failed' };
   }
 }
@@ -407,24 +501,18 @@ function hasSameContent(a: ArtifactMirrorManifest, b: ArtifactMirrorManifest): b
 type AttemptStamp = {
   deps: ArtifactMirrorSyncDeps;
   epoch: number;
-  key: string;
+  metaKey: string;
   now: number;
-  /** The crawl state as it was read, copied before the failed run touched it. */
-  preRun: Record<string, MirrorSyncSessionState>;
   scope: string;
 };
 
 /**
- * Stamp a failed run's attempt time, so the interval gate also spaces retries.
- * A run that threw left `lastRunAt` at its previous value, and without this
- * stamp the next foreground refresh or remount would start another full crawl at
- * once, against the condition that just failed.
- *
- * Only the PRE-RUN crawl state is persisted. A run that failed partway may have
- * advanced cursors and appended files in memory, but none of that reached the
- * mirror, so saving it would record a cursor and a file list that describe bytes
- * the run never published. Keeping the stored state means the next run re-reads
- * from the cursors that were already saved.
+ * Stamp a failed run's attempt time on the metadata row, so the interval gate
+ * also spaces retries. A run that threw may have advanced cursors and appended
+ * files in memory, but none of that reached the mirror, so no session row is
+ * rewritten and the stored crawl state stays at its pre-run value. The legacy
+ * monolithic row, if migration has not finished yet, is also left in place; the
+ * next successful run reads it once more and migrates it.
  *
  * The write is fenced like every other one: a run that resolves after a sign-out
  * must not resurrect state for a context that just ended. It also never
@@ -436,11 +524,12 @@ async function recordFailedAttempt(attempt: AttemptStamp): Promise<void> {
     return;
   }
   try {
-    await attempt.deps.writeState(
-      attempt.scope,
-      attempt.key,
-      JSON.stringify({ lastRunAt: attempt.now, sessions: attempt.preRun })
-    );
+    await attempt.deps.writeStateItems(attempt.scope, [
+      {
+        k: attempt.metaKey,
+        value: JSON.stringify({ lastRunAt: attempt.now } satisfies MirrorSyncMeta),
+      },
+    ]);
   } catch {
     // Best effort: the stamp only paces the next run, and the failure it
     // describes has already been reported.
@@ -478,6 +567,7 @@ async function advanceSessions(rows: MirrorSessionRow[], run: SyncRun): Promise<
     // Stamped before the await: an aborted run still spent this session's slot,
     // so it must not be first in line again next run.
     state.lastAdvancedAt = run.now;
+    run.dirty.add(row.id);
     // eslint-disable-next-line no-await-in-loop -- sessions advance one page at a time
     const materialized = await advanceSession(row, state, run);
     outcome.failed += materialized.failed;
@@ -831,27 +921,6 @@ function promote(staging: File, canonical: File): boolean {
 }
 
 /**
- * A copy of stored crawl state that a run cannot mutate. {@link nextSessionStates}
- * carries the prior `files` array, `terminal` and `attempts` maps themselves into
- * the new state, and the crawl pushes and records into them in place, so the
- * pre-run state a failed run re-persists has to own every one of them.
- */
-function cloneSessions(sessions: Record<string, MirrorSyncSessionState>) {
-  const copy: Record<string, MirrorSyncSessionState> = {};
-  for (const [sessionId, session] of Object.entries(sessions)) {
-    if (isSafeMirrorPathSegment(sessionId)) {
-      copy[sessionId] = {
-        ...session,
-        files: session.files.filter(file => isSafeMirrorPathSegment(file.id)),
-        terminal: { ...session.terminal },
-        attempts: { ...session.attempts },
-      };
-    }
-  }
-  return copy;
-}
-
-/**
  * Carry each known session's crawl state forward. A session missing from the
  * list page is dropped here and pruned by the snapshot; a session that changed
  * since its state was recorded restarts from its first page (already
@@ -874,12 +943,14 @@ function cloneSessions(sessions: Record<string, MirrorSyncSessionState>) {
  */
 function nextSessionStates(
   rows: MirrorSessionRow[],
-  previous: Record<string, MirrorSyncSessionState>
+  previous: Record<string, MirrorSyncSessionState>,
+  dirty: Set<string>
 ) {
   const next: Record<string, MirrorSyncSessionState> = {};
   for (const row of rows) {
     const prior = previous[row.id];
     if (prior === undefined) {
+      dirty.add(row.id);
       next[row.id] = {
         cursor: null,
         done: false,
@@ -900,6 +971,7 @@ function nextSessionStates(
         lastAdvancedAt: prior.lastAdvancedAt,
       };
     } else {
+      dirty.add(row.id);
       next[row.id] = {
         cursor: null,
         done: false,
@@ -932,7 +1004,8 @@ function withoutAttempts(attempts: MirrorSyncSessionState['attempts'], artifactI
 /** The snapshot the run applies, and the crawl state after the budget's eviction. */
 function applyByteBudget(
   rows: MirrorSessionRow[],
-  states: Record<string, MirrorSyncSessionState>
+  states: Record<string, MirrorSyncSessionState>,
+  dirty: Set<string>
 ): ArtifactMirrorSession[] {
   const artifactsBySession = new Map<string, MaterializedArtifact[]>();
   for (const [id, state] of Object.entries(states)) {
@@ -953,6 +1026,7 @@ function applyByteBudget(
     if (state !== undefined && state.files.length !== session.files.length) {
       const kept = new Set(session.files.map(file => file.id));
       state.files = state.files.filter(file => kept.has(file.id));
+      dirty.add(session.id);
     }
   }
   return snapshot;
@@ -979,11 +1053,19 @@ function canPublish(epoch: number): boolean {
  * it cannot inspect keeps its stored state, because this probe reads the
  * filesystem and must not fail a run.
  */
-function reconcileWithDisk(state: MirrorSyncState, deps: ArtifactMirrorSyncDeps): MirrorSyncState {
+function reconcileWithDisk(
+  state: MirrorSyncState,
+  deps: ArtifactMirrorSyncDeps,
+  dirty: Set<string>
+): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(state.sessions)) {
     if (isSafeMirrorPathSegment(sessionId)) {
-      sessions[sessionId] = reconcileSession(sessionId, session, deps);
+      const reconciled = reconcileSession(sessionId, session, deps);
+      sessions[sessionId] = reconciled;
+      if (reconciled !== session) {
+        dirty.add(sessionId);
+      }
     }
   }
   return { lastRunAt: state.lastRunAt, sessions };
@@ -1062,9 +1144,49 @@ function isWithinMinInterval(lastRunAt: number | null, now: number): boolean {
   return elapsed >= 0 && elapsed < MIRROR_SYNC_MIN_INTERVAL_MS;
 }
 
-/** Item key of the sync state inside the user's read-cache scope. */
+/** Legacy monolithic row key, read for backward-compatible migration. */
 function syncStateItemKey(userId: string): string {
   return `artifact-mirror:${userId}`;
+}
+
+/** Metadata row key inside the user's read-cache scope. */
+function syncMetaItemKey(userId: string): string {
+  return `artifact-mirror:${userId}:meta`;
+}
+
+/** Prefix shared by each session's crawl-state row. */
+function sessionStateItemPrefix(userId: string): string {
+  return `artifact-mirror:${userId}:session:`;
+}
+
+/** One session's crawl-state row key. */
+function sessionStateItemKey(userId: string, sessionId: string): string {
+  return `${sessionStateItemPrefix(userId)}${sessionId}`;
+}
+
+function parseSyncMeta(metaRaw: string | null, legacyRaw: string | null): MirrorSyncMeta {
+  if (metaRaw !== null) {
+    try {
+      const parsed = syncMetaSchema.safeParse(JSON.parse(metaRaw));
+      if (parsed.success) {
+        return parsed.data;
+      }
+    } catch {
+      // A malformed metadata row reads as no timestamp; the gate lets the run
+      // proceed and rewrite it.
+    }
+    return { lastRunAt: null };
+  }
+  return { lastRunAt: parseSyncState(legacyRaw).lastRunAt };
+}
+
+function parseSessionState(raw: string): MirrorSyncSessionState | null {
+  try {
+    const parsed = sessionStateSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseSyncState(raw: string | null): MirrorSyncState {

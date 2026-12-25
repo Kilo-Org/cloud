@@ -27,30 +27,32 @@ describe('browserSsoFromProvenance', () => {
         ssoSourceOrganizationId: ORGANIZATION_ID,
         browserSessionSsoOrganization: 'org_workos_1',
       })
-    ).toEqual({
+    ).toStrictEqual({
       ssoOrganizationId: ORGANIZATION_ID,
       workosOrganizationId: 'org_workos_1',
     });
   });
 
   it('omits each absent field so empty provenance stays empty', () => {
-    expect(browserSsoFromProvenance({})).toEqual({});
-    expect(browserSsoFromProvenance({ ssoSourceOrganizationId: ORGANIZATION_ID })).toEqual({
+    expect(browserSsoFromProvenance({})).toStrictEqual({});
+    expect(browserSsoFromProvenance({ ssoSourceOrganizationId: ORGANIZATION_ID })).toStrictEqual({
       ssoOrganizationId: ORGANIZATION_ID,
     });
-    expect(browserSsoFromProvenance({ browserSessionSsoOrganization: 'org_workos_1' })).toEqual({
+    expect(
+      browserSsoFromProvenance({ browserSessionSsoOrganization: 'org_workos_1' })
+    ).toStrictEqual({
       workosOrganizationId: 'org_workos_1',
     });
   });
 
   it('wraps the mapped context for browser-only callers', () => {
-    expect(browserSsoContextFromProvenance({})).toEqual({ browserSso: {} });
+    expect(browserSsoContextFromProvenance({})).toStrictEqual({ browserSso: {} });
     expect(
       browserSsoContextFromProvenance({
         ssoSourceOrganizationId: ORGANIZATION_ID,
         browserSessionSsoOrganization: 'org_workos_1',
       })
-    ).toEqual({
+    ).toStrictEqual({
       browserSso: {
         ssoOrganizationId: ORGANIZATION_ID,
         workosOrganizationId: 'org_workos_1',

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  filterOrgGroupMembers,
   isOrgGroupFormDirty,
   isOrgGroupFormDraft,
+  normalizeOrgGroupMemberSearchQuery,
+  ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS,
+  ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH,
   ORG_GROUP_NAME_MAX_LENGTH,
   orgGroupFormExit,
   orgGroupNameError,
@@ -98,46 +100,22 @@ describe('toggleOrgGroupMembers', () => {
   });
 });
 
-describe('filterOrgGroupMembers', () => {
-  const ANAIS = {
-    id: 'a',
-    name: 'Anaís Núñez-Ferreira de la Concepción',
-    email: 'anais@example.com',
-  };
-
-  it('keeps an accented member for an unaccented query', () => {
-    expect(filterOrgGroupMembers([ANAIS], 'anais')).toEqual([ANAIS]);
+describe('normalizeOrgGroupMemberSearchQuery', () => {
+  it('trims whitespace around the query', () => {
+    expect(normalizeOrgGroupMemberSearchQuery('  amira  ')).toBe('amira');
+    expect(normalizeOrgGroupMemberSearchQuery('   ')).toBe('');
   });
 
-  it('keeps an accented member for the accented query', () => {
-    expect(filterOrgGroupMembers([ANAIS], 'anaís')).toEqual([ANAIS]);
+  it('clamps the query to the server length bound', () => {
+    const overlong = `  ${'a'.repeat(ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH + 10)}  `;
+    expect(normalizeOrgGroupMemberSearchQuery(overlong)).toHaveLength(
+      ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH
+    );
   });
 
-  it('matches on the email alone', () => {
-    expect(filterOrgGroupMembers([ANAIS], 'example.com')).toEqual([ANAIS]);
-  });
-
-  it('ignores the query case', () => {
-    expect(filterOrgGroupMembers([ANAIS], 'ANAIS')).toEqual([ANAIS]);
-  });
-
-  it('returns the whole list in order for a blank or whitespace-only query', () => {
-    const members = [ANAIS, { id: 'b', name: 'Béla', email: 'bela@example.com' }];
-    expect(filterOrgGroupMembers(members, '')).toEqual(members);
-    expect(filterOrgGroupMembers(members, '   ')).toEqual(members);
-  });
-
-  it('returns an empty list when no member matches', () => {
-    expect(filterOrgGroupMembers([ANAIS], 'zzz')).toEqual([]);
-  });
-
-  it('keeps the input order when two of three members match', () => {
-    const members = [
-      { id: 'c', name: 'Céline Marchand', email: 'celine@example.com' },
-      { id: 'b', name: 'Béla Núñez', email: 'bela@example.com' },
-      { id: 'a', name: 'Anaís Núñez-Ferreira de la Concepción', email: 'anais@example.com' },
-    ];
-    expect(filterOrgGroupMembers(members, 'nunez')).toEqual([members[1], members[2]]);
+  it('keeps a debounce window in the hundreds of milliseconds', () => {
+    expect(ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS).toBeGreaterThanOrEqual(200);
+    expect(ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS).toBeLessThanOrEqual(500);
   });
 });
 

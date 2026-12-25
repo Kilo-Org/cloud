@@ -1,15 +1,17 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { reconcileFirstPage, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
 type OrgGroupList = RouterOutputs['organizations']['groups']['list'];
+type OrgGroupMemberSearchPage = RouterOutputs['organizations']['groups']['searchMembers'];
 
 /** A group as a manager sees it: its metadata, policies and member ids. */
 export type OrgGroup = Extract<OrgGroupList, { access: 'manager' }>['groups'][number];
@@ -49,6 +51,60 @@ export function useOrgGroups(organizationId: string | null, enabled: boolean) {
       { enabled: enabled && organizationId != null }
     )
   );
+}
+
+/**
+ * Build the member-search infinite-query options. Kept as a pure builder so the
+ * offset paging, retention bound and offline settling are testable without
+ * mounting the hook. Deliberately not tRPC's `infiniteQueryOptions`: it injects
+ * `{ cursor }`, which this offset-based schema does not read.
+ */
+export function buildOrgGroupMemberSearchQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  input: { organizationId: string | null; query: string; enabled: boolean }
+) {
+  return withInfiniteRetention({
+    queryKey: trpc.organizations.groups.searchMembers.queryKey({
+      organizationId: input.organizationId ?? '',
+      query: input.query,
+    }),
+    initialPageParam: 0,
+    queryFn: ({
+      pageParam,
+      signal,
+    }: {
+      pageParam: number;
+      signal?: AbortSignal;
+    }): Promise<OrgGroupMemberSearchPage> =>
+      trpcClient.organizations.groups.searchMembers.query(
+        {
+          organizationId: input.organizationId ?? '',
+          query: input.query,
+          offset: pageParam,
+        },
+        { signal }
+      ),
+    // Derive the next offset from the last page's own offset, not by summing
+    // the retained pages: once `maxPages` trims page 0, summing `pages`
+    // undercounts and would repeat the same offset forever.
+    getNextPageParam: (
+      lastPage: OrgGroupMemberSearchPage,
+      _pages: OrgGroupMemberSearchPage[],
+      lastPageParam: number
+    ) => (lastPage.hasMore ? lastPageParam + lastPage.members.length : undefined),
+    enabled: input.enabled && input.organizationId != null,
+    // A paused first read leaves the member picker on skeletons with no retry.
+    ...SETTLE_WHILE_OFFLINE,
+  });
+}
+
+export function useOrgGroupMemberSearch(input: {
+  organizationId: string | null;
+  query: string;
+  enabled: boolean;
+}) {
+  const trpc = useTRPC();
+  return useInfiniteQuery(buildOrgGroupMemberSearchQueryOptions(trpc, input));
 }
 
 /**

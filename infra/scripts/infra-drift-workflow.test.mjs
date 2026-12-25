@@ -33,7 +33,7 @@ test('drift workflow is scheduled, plan-only, lock-free, and reports one summary
   assert.equal(/group:\s*infra-apply/.test(workflow), false, 'scheduled runs need their own group');
   assert.match(
     workflow,
-    /^env:\n(?:  #.*\n)*  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n$/m,
+    /^env:\n(?:  #.*\n)*  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n\nconcurrency:\n/m,
     'only roots with a proven clean plan and a scheduled token are planned'
   );
   assert.equal(/\bpull_request:/.test(workflow), false);

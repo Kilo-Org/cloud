@@ -17,6 +17,7 @@ import { SessionChangesReviewSheet } from '@/components/session-changes/session-
 import { useSessionChangesData } from '@/components/session-changes/use-session-changes-data';
 import { useSessionChangesFile } from '@/components/session-changes/use-session-changes-file';
 import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
+import { useSessionChangesReviewDraft } from '@/components/session-changes/use-session-changes-review-draft';
 import { Button } from '@/components/ui/button';
 import { eyebrowHeaderProps } from '@/components/ui/eyebrow-placeholder';
 import { IconButton } from '@/components/ui/icon-button';
@@ -26,11 +27,7 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import {
-  EMPTY_SESSION_CHANGES_DRAFT,
-  type SessionChangesDraft,
-  type SessionChangesFile,
-} from '@/lib/session-changes-review';
+import { type SessionChangesFile } from '@/lib/session-changes-review';
 
 export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
   return <SessionChangesScreenContent key={sessionId} sessionId={sessionId} />;
@@ -42,7 +39,12 @@ function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string
 
   const data = useSessionChangesData(sessionId);
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
-  const [draft, setDraft] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
+  const { draft, setDraft } = useSessionChangesReviewDraft({
+    userId: data.cloudSession?.userId,
+    organizationId: data.organizationId,
+    cloudAgentSessionId: data.cloudAgentSessionId,
+    worktreeId: data.cloudSession?.worktreeId,
+  });
   const file = useSessionChangesFile({
     openFile,
     snapshot: data.snapshot,

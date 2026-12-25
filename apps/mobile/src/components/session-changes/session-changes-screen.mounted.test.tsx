@@ -18,6 +18,9 @@ const state = vi.hoisted(() => ({
   data: {} satisfies Record<string, unknown>,
   file: {} satisfies Record<string, unknown>,
   review: {} satisfies Record<string, unknown>,
+  reviewInput: undefined as Record<string, unknown> | undefined,
+  draftInput: undefined as Record<string, unknown> | undefined,
+  draft: { draft: { comments: [] as { id: string }[] }, setDraft: vi.fn() },
 }));
 
 vi.mock('@/components/session-changes/use-session-changes-data', () => ({
@@ -27,7 +30,16 @@ vi.mock('@/components/session-changes/use-session-changes-file', () => ({
   useSessionChangesFile: () => state.file,
 }));
 vi.mock('@/components/session-changes/use-session-changes-review', () => ({
-  useSessionChangesReview: () => state.review,
+  useSessionChangesReview: (input: Record<string, unknown>) => {
+    state.reviewInput = input;
+    return state.review;
+  },
+}));
+vi.mock('@/components/session-changes/use-session-changes-review-draft', () => ({
+  useSessionChangesReviewDraft: (input: Record<string, unknown>) => {
+    state.draftInput = input;
+    return state.draft;
+  },
 }));
 vi.mock('@/components/session-changes/session-changes-body', () => ({
   SessionChangesBody: 'SessionChangesBody',
@@ -151,6 +163,9 @@ function changesData({
 
 beforeEach(() => {
   state.data = changesData({});
+  state.reviewInput = undefined;
+  state.draftInput = undefined;
+  state.draft = { draft: { comments: [] }, setDraft: vi.fn() };
   state.file = {
     capture: null,
     fileQuery: { isPending: false, isError: false, refetch: vi.fn() },
@@ -325,6 +340,44 @@ describe('session changes header eyebrow', () => {
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
     renderer.unmount();
+  });
+});
+
+describe('session changes review draft wiring', () => {
+  it('hydrates the draft for the session account, organization and workspace', () => {
+    state.data = {
+      ...changesData({ cloudAgentSessionId: 'ca-1' }),
+      organizationId: 'org-1',
+      cloudSession: { userId: 'user-1', worktreeId: 'worktree-1' },
+    };
+    const renderer = renderScreen();
+    try {
+      expect(state.draftInput).toEqual({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        cloudAgentSessionId: 'ca-1',
+        worktreeId: 'worktree-1',
+      });
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('passes the hydrated draft and its setter to the review hook', () => {
+    const setDraft = vi.fn();
+    const draft = { comments: [{ id: 'comment-1' }] };
+    state.data = {
+      ...changesData({ cloudAgentSessionId: 'ca-1' }),
+      cloudSession: { userId: 'user-1', worktreeId: 'worktree-1' },
+    };
+    state.draft = { draft, setDraft };
+    const renderer = renderScreen();
+    try {
+      expect(state.reviewInput?.draft).toEqual(draft);
+      expect(state.reviewInput?.setDraft).toBe(setDraft);
+    } finally {
+      renderer.unmount();
+    }
   });
 });
 

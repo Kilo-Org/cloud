@@ -62,6 +62,7 @@ import {
   resolvePrefillOverDraft,
   saveDraft,
   securityDismissDraftKey,
+  sessionChangesReviewDraftKey,
 } from './drafts';
 import { forgetShapeMismatchesForTests } from './draft-read-report';
 import { isMergeDraft } from './merge-draft';
@@ -181,6 +182,15 @@ describe('draft scope and entity keys', () => {
   it('builds the per-PR conversation comment draft entity key', () => {
     expect(prConversationCommentDraftKey('acme', 'kilo', 42)).toBe(
       'pr-conversation-comment:acme/kilo#42'
+    );
+  });
+
+  it('builds the Session Changes review draft key from organization and workspace scope', () => {
+    expect(sessionChangesReviewDraftKey(undefined, 'worktree:wt-1')).toBe(
+      'session-changes-review:personal:worktree:wt-1'
+    );
+    expect(sessionChangesReviewDraftKey('org-1', 'session:ca-1')).toBe(
+      'session-changes-review:org-1:session:ca-1'
     );
   });
 

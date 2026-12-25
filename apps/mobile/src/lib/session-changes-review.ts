@@ -86,6 +86,20 @@ export function getSessionChangesReviewBlock({
 }
 
 /**
+ * The workspace scope a session's review captures and drafts belong to: the
+ * worktree when the session has one, otherwise the Cloud Agent session itself.
+ */
+export function sessionChangesWorkspaceScope({
+  cloudAgentSessionId,
+  worktreeId,
+}: {
+  cloudAgentSessionId: string;
+  worktreeId: string | null | undefined;
+}): string {
+  return worktreeId ? `worktree:${worktreeId}` : `session:${cloudAgentSessionId}`;
+}
+
+/**
  * The capture a review comment records: the snapshot's revision and comparison
  * for the listed file, plus the account and workspace the session belongs to.
  */
@@ -113,7 +127,7 @@ export function sessionChangesCaptureForFile({
   return {
     userId,
     organizationId,
-    workspaceScope: worktreeId ? `worktree:${worktreeId}` : `session:${cloudAgentSessionId}`,
+    workspaceScope: sessionChangesWorkspaceScope({ cloudAgentSessionId, worktreeId }),
     sourceCloudAgentSessionId: cloudAgentSessionId,
     revision: listed.revision,
     ...(listed.scope === undefined ? {} : { scope: listed.scope }),

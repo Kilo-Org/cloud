@@ -95,6 +95,17 @@ export const PENDING_SHARE_ID_DRAFT_KEY = 'pending-share-id';
 /** Agents session-list search query draft entity key. */
 export const SESSION_SEARCH_DRAFT_KEY = 'session-search-query';
 
+/**
+ * Session Changes review draft entity key, scoped to the account's active
+ * organization (or personal) and the session's worktree/session workspace.
+ */
+export function sessionChangesReviewDraftKey(
+  organizationId: string | undefined,
+  workspaceScope: string
+): string {
+  return `session-changes-review:${organizationId ?? 'personal'}:${workspaceScope}`;
+}
+
 /** Create-organization form draft entity key. */
 export const CREATE_ORGANIZATION_FORM_DRAFT_KEY = 'organization-create-form';
 

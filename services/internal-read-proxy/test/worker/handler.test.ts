@@ -24,7 +24,7 @@ import {
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
-import { fakeAuthDeps, withMintBinding } from './fake-auth';
+import { fakeAuthDeps, withMintBinding, withMintBindingFor } from './fake-auth';
 
 describe('internal-read-proxy HTTP handler', () => {
   it('mints, queries with live feed+eligibility checks, blocks stale generation/revoked account, and revokes', async () => {
@@ -1848,6 +1848,184 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(forToken.filter(t => t === 'ai.kilo.internal_read_proxy.query.executed')).toHaveLength(
       2
     );
+  });
+
+  it('uses one combined admission RPC for warmed refused dispatches without an admitted audit', async () => {
+    const baseNow = Date.now();
+    const subject = 'admin-warm-refused';
+    const authDeps = fakeAuthDeps({}, subject);
+    const testEnv: Env = {
+      ...env,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: {
+        mintTokens: async () => {
+          throw new Error('test auth must use fakeAuthDeps');
+        },
+        getBundle: async () => ({
+          status: 'ok',
+          workload: 'internal-read-proxy',
+          environment: 'development',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: new Date().toISOString(),
+          secrets: {
+            IRP_R2_ACCESS_KEY_ID: { value: 'fake-access-id', version: 1 },
+            IRP_R2_SECRET_ACCESS_KEY: { value: 'fake-signing-secret', version: 1 },
+          },
+          missing: [],
+        }),
+      },
+    };
+    const ctxMint = createExecutionContext();
+    const mintBody = {
+      service: 'r2',
+      name: 'WarmRefused',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [''] }],
+    };
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(mintBody),
+      }),
+      testEnv,
+      ctxMint,
+      {
+        authDeps: () =>
+          withMintBindingFor(authDeps, INTERNAL_READ_PROXY_PATHS.tokensMint, mintBody),
+      }
+    );
+    await waitOnExecutionContext(ctxMint);
+    expect(mintRes.status).toBe(201);
+    const minted = (await mintRes.json()) as {
+      status: 'minted';
+      token: string;
+      summary: { tokenId: string };
+    };
+
+    const ledgerCalls: string[] = [];
+    const combinedInputs: { admittedEvent?: unknown }[] = [];
+    const countedEnv = {
+      ...testEnv,
+      TOKEN_LEDGER_DO: {
+        ...testEnv.TOKEN_LEDGER_DO,
+        idFromName: (name: string) => testEnv.TOKEN_LEDGER_DO.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const real = testEnv.TOKEN_LEDGER_DO.get(id);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === 'authenticateAndConsumeRate') {
+                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.authenticateAndConsumeRate(input);
+                };
+              }
+              if (prop === 'admitExecution') {
+                return async (input: Parameters<typeof real.admitExecution>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.admitExecution(input);
+                };
+              }
+              if (prop === 'authenticateAdmitAndConfirm') {
+                return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
+                  ledgerCalls.push(prop);
+                  combinedInputs.push(input);
+                  return await target.authenticateAdmitAndConfirm(input);
+                };
+              }
+              if (prop === 'releaseConcurrencyLease') {
+                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.releaseConcurrencyLease(input);
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        },
+      } as typeof testEnv.TOKEN_LEDGER_DO,
+    };
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          '<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated></ListBucketResult>'
+        )
+    );
+    const query = async (atMs: number, bucket: 'kilocode-sessions' | 'cloud-agent-runtime') => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.r2List}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ bucket }),
+        }),
+        countedEnv,
+        ctx,
+        { authDeps: () => authDeps, fetch: fetchImpl, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    // Cold request with a ready dispatch warms the immutable token metadata cache.
+    const warm = await query(baseNow, 'kilocode-sessions');
+    expect(warm.status).toBe(200);
+    expect(ledgerCalls).toEqual([
+      'authenticateAndConsumeRate',
+      'admitExecution',
+      'releaseConcurrencyLease',
+    ]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    // Warm request whose route connection is refused uses one combined admission RPC, omits the
+    // admitted event, records the denial, and releases the concurrency lease.
+    ledgerCalls.length = 0;
+    combinedInputs.length = 0;
+    const refused = await query(baseNow + 1_000, 'cloud-agent-runtime');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ status: 'forbidden', reason: 'bucket_not_allowed' });
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm', 'releaseConcurrencyLease']);
+    expect(combinedInputs).toHaveLength(1);
+    expect(combinedInputs[0]?.admittedEvent).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const ledgerRows = await runInDurableObject(
+      tokenLedgerStub(env, readConfig(env), 'r2'),
+      (_inst, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+    );
+    const events = ledgerRows.map(row => AuditEventSchema.parse(JSON.parse(row.event)));
+    expect(
+      events.filter(event => event.type === 'ai.kilo.internal_read_proxy.query.admitted')
+    ).toHaveLength(1);
+    const denied = events.filter(
+      event =>
+        event.type === 'ai.kilo.internal_read_proxy.query.denied' &&
+        event.data.attributes.tokenId === minted.summary.tokenId &&
+        event.data.attributes.reason === 'bucket_not_allowed'
+    );
+    expect(denied).toHaveLength(1);
+    expect(denied[0]?.data.attributes.target).toBe('cloud-agent-runtime');
+
+    // A revoked cached token still fails closed with 401 instead of disclosing the refusal.
+    await tokenLedgerStub(env, readConfig(env), 'r2').revoke({
+      subject,
+      tokenId: minted.summary.tokenId,
+      service: 'r2',
+    });
+    ledgerCalls.length = 0;
+    const revoked = await query(baseNow + 2_000, 'cloud-agent-runtime');
+    expect(revoked.status).toBe(401);
+    expect(await revoked.json()).toEqual({ status: 'unauthorized' });
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm']);
   });
 
   it('refreshes the feed once, then checks each token against the held subject cutoff', async () => {

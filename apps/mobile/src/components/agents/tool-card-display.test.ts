@@ -20,10 +20,21 @@ import {
 
 import { getToolDisplay, type ToolDisplay, toolPartHasDetails } from './tool-card-display';
 import { getToolRowIcon } from './tool-row-icon';
+import { buildResultRowsModel, countResultRows } from './tool-list-model';
+import type * as ToolListModel from './tool-list-model';
 
 // tool-card-display imports the Lucide icon components; the pure project cannot
 // parse the Flow-sourced react-native runtime, so stub the module with distinct
 // sentinels and assert the exact icon each tool maps to.
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModel>();
+  return {
+    ...actual,
+    buildResultRowsModel: vi.fn(actual.buildResultRowsModel),
+    countResultRows: vi.fn(actual.countResultRows),
+  };
+});
+
 vi.mock('@/components/ui/icons', () => ({
   Cpu: 'Cpu',
   Eye: 'Eye',
@@ -520,6 +531,22 @@ describe('getToolDisplay badge rules', () => {
     expect(
       getDisplay(makeToolPart('glob', completed({ pattern: 'src/**/*.ts' }, 'Found 1 file'))).badge
     ).toBeUndefined();
+  });
+
+  it('counts glob and grep badges without building a result-rows model', () => {
+    vi.mocked(buildResultRowsModel).mockClear();
+    vi.mocked(countResultRows).mockClear();
+
+    expect(
+      getDisplay(makeToolPart('glob', completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts'))).badge
+    ).toBe('2 files');
+    expect(
+      getDisplay(makeToolPart('grep', completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2'))).badge
+    ).toBe('2 matches');
+
+    expect(buildResultRowsModel).not.toHaveBeenCalled();
+    expect(countResultRows).toHaveBeenCalledWith('a.ts\nb.ts', 'glob');
+    expect(countResultRows).toHaveBeenCalledWith('a.ts:1\nb.ts:2', 'grep');
   });
 });
 

@@ -8,7 +8,7 @@ import { getToolFileAttachments, getToolImageAttachments } from './tool-card-att
 import { getDirectoryName, getFilename, truncateText } from './tool-card-utils';
 import { listPatchFilePaths } from './tool-patch-model';
 import { toolPartInput } from './tool-part-input';
-import { buildResultRowsModel } from './tool-list-model';
+import { countResultRows } from './tool-list-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
 import {
   agentNoticeDisplay,
@@ -123,7 +123,7 @@ export function getToolDisplay(part: ToolPart): ToolDisplay {
     case 'glob': {
       const pattern = fields.pattern ?? '';
       const output = status === 'completed' ? part.state.output : undefined;
-      const matchCount = output ? buildResultRowsModel(output, 'glob').rows.length : undefined;
+      const matchCount = output ? countResultRows(output, 'glob') : undefined;
       // i18n-dup-ok: 'agentChat.toolCard.filesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
       const badge =
         matchCount !== undefined && matchCount > 0
@@ -147,7 +147,7 @@ export function getToolDisplay(part: ToolPart): ToolDisplay {
         subtitle += ` (${include})`;
       }
       const output = status === 'completed' ? part.state.output : undefined;
-      const matchCount = output ? buildResultRowsModel(output, 'grep').rows.length : undefined;
+      const matchCount = output ? countResultRows(output, 'grep') : undefined;
       // i18n-dup-ok: 'agentChat.toolCard.matchesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
       const badge =
         matchCount !== undefined && matchCount > 0

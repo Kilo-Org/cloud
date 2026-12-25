@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   filterOrgGroupMembers,
@@ -47,6 +47,42 @@ describe('toggleOrgGroupMember', () => {
     expect(toggleOrgGroupMember(['a', 'b'], 'a', false)).toEqual(['b']);
   });
 });
+
+const nativeArrayIncludes = Reflect.get(Array.prototype, 'includes') as (
+  this: readonly unknown[],
+  searchElement: unknown,
+  fromIndex?: number
+) => boolean;
+const nativeSetHas = Reflect.get(Set.prototype, 'has') as (
+  this: Set<unknown>,
+  value: unknown
+) => boolean;
+
+/** Counts lookup work: an array scan pays its receiver length, a Set lookup pays one. */
+function countSelectionWork(run: () => void): number {
+  let work = 0;
+  const includesSpy = vi.spyOn(Array.prototype, 'includes');
+  includesSpy.mockImplementation(function countIncludes(
+    this: readonly unknown[],
+    searchElement: unknown,
+    fromIndex?: number
+  ): boolean {
+    work += this.length;
+    return nativeArrayIncludes.call(this, searchElement, fromIndex);
+  } as never);
+  const hasSpy = vi.spyOn(Set.prototype, 'has');
+  hasSpy.mockImplementation(function countHas(this: Set<unknown>, value: unknown): boolean {
+    work += 1;
+    return nativeSetHas.call(this, value);
+  } as never);
+  try {
+    run();
+  } finally {
+    includesSpy.mockRestore();
+    hasSpy.mockRestore();
+  }
+  return work;
+}
 
 describe('toggleOrgGroupMembers', () => {
   it('adds every visible member and keeps the ones the filter hides', () => {
@@ -129,6 +165,33 @@ describe('selectOrgGroupMemberPickerState', () => {
   it('separates an empty search result from the query states', () => {
     expect(selectOrgGroupMemberPickerState(loaded, 0)).toEqual({ kind: 'empty' });
     expect(selectOrgGroupMemberPickerState(loaded, 1)).toEqual({ kind: 'list' });
+  });
+});
+
+describe('selection update work', () => {
+  it('uses set lookups for large selections instead of per-member array scans', () => {
+    const size = 200;
+    const ids = Array.from({ length: size }, (_, index) => `u${index}`);
+    const reversed = ids.toReversed();
+    const initial = { name: 'Design', description: 'Designers', memberIds: ids };
+    let added: readonly string[] = [];
+    let cleared: readonly string[] = [];
+    let unchangedOrderDirty = true;
+    let removedDirty = false;
+
+    const work = countSelectionWork(() => {
+      added = toggleOrgGroupMembers(ids, reversed, true);
+      cleared = toggleOrgGroupMembers(ids, reversed, false);
+      unchangedOrderDirty = isOrgGroupFormDirty({ ...initial, memberIds: reversed }, initial);
+      removedDirty = isOrgGroupFormDirty({ ...initial, memberIds: ids.slice(1) }, initial);
+    });
+
+    expect(added).toHaveLength(size);
+    expect(cleared).toEqual([]);
+    expect(unchangedOrderDirty).toBe(false);
+    expect(removedDirty).toBe(true);
+    // One Set lookup per member is O(size); per-member includes scans cost O(size²).
+    expect(work).toBeLessThan(size * 6);
   });
 });
 

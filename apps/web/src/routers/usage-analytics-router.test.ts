@@ -20,6 +20,7 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { currentUsageReadScope, withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import {
   insertUsageHourly,
@@ -2153,6 +2154,42 @@ describe('query failures', () => {
       }),
     ]);
     expect(entries[0]).not.toHaveProperty('message');
+  });
+});
+
+describe('getDashboard read scope', () => {
+  test('reuses the active read scope so widgets inherit its deadline and lookup cache', async () => {
+    await usage();
+
+    await withUsageReadScope(
+      async () => {
+        const scope = currentUsageReadScope();
+        const result = await callerFor().getDashboard(baseInput);
+
+        expect(result.errors).toBeUndefined();
+        expect(result.summary.requestCount).toBe(1);
+        expect(currentUsageReadScope()).toBe(scope);
+        expect(scope!.size).toBeGreaterThan(0);
+      },
+      { deadlineAt: Date.parse(NOW) + 1500 }
+    );
+  });
+
+  test('does not escape an elapsed active read scope deadline', async () => {
+    await usage();
+
+    const result = await withUsageReadScope(() => callerFor().getDashboard(baseInput), {
+      deadlineAt: Date.parse(NOW),
+    });
+
+    expect(result.summary.requestCount).toBe(0);
+    expect(result.errors).toMatchObject({
+      summary: { code: 'TIMEOUT' },
+      featureBreakdown: { code: 'TIMEOUT' },
+      modelBreakdown: { code: 'TIMEOUT' },
+      projectBreakdown: { code: 'TIMEOUT' },
+      benchmarkCharges: { code: 'TIMEOUT' },
+    });
   });
 });
 

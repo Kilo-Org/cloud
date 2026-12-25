@@ -62,6 +62,7 @@ const HOT_TRPC_PATHS = [
   '/api/trpc/usageAnalytics.getTimeseries',
   '/api/trpc/usageAnalytics.getBreakdown',
   '/api/trpc/usageAnalytics.getCoverage',
+  '/api/trpc/usageAnalytics.getDashboard',
 ] as const;
 
 const HOT_NON_BROWSER_API_PATHS = [
@@ -368,7 +369,7 @@ describe('proxy matcher', () => {
       'trpc/activeSessions\\.list/?$',
       'trpc/cliSessionsV2\\.getSessionMessagesPage/?$',
       'trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$',
-      'trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts)/?$',
+      'trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage|Dashboard)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts)/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
@@ -379,7 +380,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('site\\.webmanifest$');
     expect(PROXY_MATCHER[3]).toEqual({
       source:
-        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts))/?|site\\.webmanifest)$)',
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage|Dashboard)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts))/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
     });
   });

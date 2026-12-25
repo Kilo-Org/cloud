@@ -33,7 +33,6 @@ export const baseProps: SheetProps = {
   mode: 'merge',
   sheetTitle: 'Merge pull request',
   eyebrow: 'octocat/hello#1',
-  onRefetch: vi.fn<() => Promise<void>>(),
   onDismiss: vi.fn<() => void>(),
   mergeStateRetry: { retry: vi.fn<() => void>(), isRetrying: false },
 };
@@ -57,7 +56,6 @@ beforeEach(() => {
     .mockImplementation((scope, key) =>
       Promise.resolve(state.rows.get(`${scope}\u0000${key}`) ?? null)
     );
-  vi.mocked(baseProps.onRefetch).mockReset().mockResolvedValue(undefined);
   clearAllMergePartialSuccess();
 });
 afterEach(async () => {

@@ -6,6 +6,7 @@ import { consumeMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-b
 import {
   baseProps,
   button,
+  deferred,
   draftKey,
   edit,
   hosts,
@@ -41,7 +42,6 @@ describe('PrMergeSheet submission', () => {
       commitMessage: 'Edited message',
       deleteBranch: true,
     });
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
     expect(Haptics.notificationAsync).toHaveBeenCalledWith(
       Haptics.NotificationFeedbackType.Success
@@ -100,7 +100,6 @@ describe('PrMergeSheet submission', () => {
     expect(consumeMergePartialSuccess(ref)).toEqual({ reason: 'Reference does not exist' });
     expect(storedDraft()).toBeNull();
     expect(Haptics.notificationAsync).toHaveBeenCalledOnce();
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
   });
 
@@ -121,8 +120,22 @@ describe('PrMergeSheet submission', () => {
       expectedHeadOid: 'a'.repeat(40),
     });
     expect(storedDraft()).toBeNull();
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('dismisses and clears the draft as soon as the merge mutation settles', async () => {
+    const pending = deferred<typeof mergeResult>();
+    state.merge.mutateAsync.mockReturnValue(pending.promise);
+    seedDraft('u1', draftKey, { title: 'Saved title', message: 'Saved message' });
+    const renderer = await mount();
+    await press(renderer, 'Merge');
+    await act(async () => {
+      (button(renderer, 'Confirm Merge').props.onPress as () => void)();
+      pending.resolve(mergeResult);
+      await Promise.resolve();
+      expect(baseProps.onDismiss).toHaveBeenCalledOnce();
+    });
+    expect(storedDraft()).toBeNull();
   });
 
   it('does not offer confirmation when every merge method is disabled', async () => {

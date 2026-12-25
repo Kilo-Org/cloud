@@ -144,7 +144,6 @@ describe('PrMergeSheet provider behavior', () => {
       expectedHeadSha: baseProps.headSha,
     });
     expect(storedDraft('u1', key)).toBeNull();
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
   });
 

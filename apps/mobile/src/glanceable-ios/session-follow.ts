@@ -147,6 +147,22 @@ export function forgetFollow(sessionId: string): void {
 }
 
 /**
+ * Stop following a batch of sessions in this process: clear their press state,
+ * drop them from the map, and emit once. The caller owns the scope records, so
+ * a restore can clear them in one keychain write.
+ */
+export function dropFollowedSessions(sessionIds: readonly string[]): void {
+  let changed = false;
+  for (const sessionId of sessionIds) {
+    clearSessionCardPress(sessionId);
+    changed = cards.delete(sessionId) || changed;
+  }
+  if (changed) {
+    emit();
+  }
+}
+
+/**
  * Rebuild the map from native truth. A second live card for one session is a
  * duplicate (spec "Starting" rule 3), so it ends at once. A card this process
  * knew that is no longer live (iOS or the server ended it) is released, and the

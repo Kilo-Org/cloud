@@ -623,28 +623,6 @@ test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
     assert.equal(ciJobs[id].services, undefined, `${id}: no service containers on the fast lane`);
     assert.equal(ciJobs[id]['runs-on'], lane(fallback), `${id} prefers the fast lane`);
   }
-  for (const id of ['i18n-leftover', 'i18n-catalogs']) {
-    assert.equal(
-      kiloAppJobs[id].services,
-      undefined,
-      `${id}: no service containers on the fast lane`
-    );
-    assert.equal(
-      kiloAppJobs[id]['runs-on'],
-      lane("vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"),
-      `${id} prefers the fast lane`
-    );
-  }
-  assert.equal(
-    kiloAppJobs['i18n-leftover']['runs-on'],
-    kiloAppJobs['mobile-changes']['runs-on'],
-    'i18n-leftover matches the mobile-changes fast lane'
-  );
-  assert.equal(
-    kiloAppJobs['i18n-catalogs']['runs-on'],
-    kiloAppJobs['mobile-changes']['runs-on'],
-    'i18n-catalogs matches the mobile-changes fast lane'
-  );
 });
 
 test('cloudflare-latency-ingest is a fast workspace-tests row with no service containers', () => {

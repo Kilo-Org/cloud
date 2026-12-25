@@ -264,6 +264,7 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
   const renewing = cached?.renewing === true;
 
   // Start the shared sweeper with the first trusted subscriber, stop with the last.
+  // Re-schedule on part changes so the timer tracks this subscriber's entry.
   useEffect(() => {
     if (untrusted) {
       return undefined;
@@ -274,9 +275,11 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
       renewSubscribers -= 1;
       if (renewSubscribers === 0) {
         stopRenewTimer();
+      } else {
+        startRenewTimer();
       }
     };
-  }, [untrusted]);
+  }, [untrusted, part.id]);
 
   useEffect(() => {
     if (untrusted) {

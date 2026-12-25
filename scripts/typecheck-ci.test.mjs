@@ -1065,6 +1065,11 @@ test('path-gated jobs run only when their changed inputs need them', () => {
     /scripts\/email-literal-guardrail\.test\.mjs/,
     'the no-install guard covers support email literals on every PR, including apps/mobile/src'
   );
+  assert.match(
+    guardStep.run,
+    /scripts\/spend-writer-audit\.test\.mjs/,
+    'the no-install guard covers credit-spend writers on every PR, including apps/mobile/src'
+  );
   const acl = ciJobs['browser-acl'];
   assert.equal(acl.needs, 'changes');
   assert.equal(

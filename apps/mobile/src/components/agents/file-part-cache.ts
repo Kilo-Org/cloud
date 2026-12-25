@@ -57,9 +57,21 @@ const subscriptions = createPartSubscriptions();
 /** Part ids whose `data:` body is still being written; keeps first write wins
  *  while the bytes land instead of publishing an entry with no file behind it. */
 const pendingPartIds = new Set<string>();
+/** Part ids with at least one mounted `useFilePartCache` subscriber. Such
+ *  entries stay hot: eviction refreshes their recency instead of dropping an
+ *  attachment a component is still rendering. */
+const activeSubscriberCounts = new Map<string, number>();
 /** Bumped by every reset; a write that started before a reset never publishes
  *  its entry into the next account's map. */
 let cacheGeneration = 0;
+/** Bumped by every cache clear; tags generation-specific cache files so a
+ *  pre-reset write cannot overwrite or delete the next generation's file. The
+ *  first generation keeps the legacy file id so existing cached files stay
+ *  usable. */
+let cacheDiskGeneration = 0;
+/** Number of `data:` writes in flight, so a test reset with an unresolved write
+ *  cannot reuse a generation that write still owns. */
+let inFlightDiskWrites = 0;
 
 function emitChange(partId: string): void {
   subscriptions.notify(partId);
@@ -73,6 +85,10 @@ function isPending(partId: string, record: CachedFilePart): boolean {
   return !isSettled(record) || pendingPartIds.has(partId);
 }
 
+function hasActiveSubscribers(partId: string): boolean {
+  return (activeSubscriberCounts.get(partId) ?? 0) > 0;
+}
+
 function deleteDiskFile(file: File | undefined): void {
   if (!file) {
     return;
@@ -82,6 +98,21 @@ function deleteDiskFile(file: File | undefined): void {
   } catch {
     // Best-effort cache hygiene; ignore delete failures.
   }
+}
+
+/** True when a current-generation entry still points at `file`. A pre-reset
+ *  write owns only its own generation-tagged path, but its cleanup must never
+ *  delete a path that a newer generation has already published. */
+function isDiskFileReferenced(file: File | undefined): boolean {
+  if (file === undefined) {
+    return false;
+  }
+  for (const record of entriesByPartId.values()) {
+    if (record.diskFile?.uri === file.uri) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function evictRecord(partId: string, record: CachedFilePart): void {
@@ -106,31 +137,49 @@ function notifyEvictions(evictedPartIds: readonly string[] | undefined): void {
 
 /** Evict entries past the inactivity window from the front of the recency map. */
 function pruneExpired(now = Date.now()): void {
+  const hotPartIds: string[] = [];
   let evictedPartIds: string[] | undefined = undefined;
   for (const [partId, record] of entriesByPartId) {
     if (now - record.lastAccessAt < FILE_PART_CACHE_TTL_MS) {
       break;
     }
-    // Pending writes are protected from eviction; keep scanning for settled
-    // entries that are also past the inactivity window.
-    if (!isPending(partId, record)) {
+    // Pending writes are protected from eviction; subscribed entries are still
+    // on screen, so refresh their recency instead of evicting them.
+    if (hasActiveSubscribers(partId)) {
+      hotPartIds.push(partId);
+    } else if (!isPending(partId, record)) {
       evictRecord(partId, record);
       (evictedPartIds ??= []).push(partId);
+    }
+  }
+  for (const partId of hotPartIds) {
+    const record = entriesByPartId.get(partId);
+    if (record !== undefined) {
+      touchRecord(partId, record, now);
     }
   }
   notifyEvictions(evictedPartIds);
 }
 
 /** Evict least-recently-used settled entries until the cap is respected. */
-function enforceCapacity(): void {
+function enforceCapacity(now = Date.now()): void {
+  const hotPartIds: string[] = [];
   let evictedPartIds: string[] | undefined = undefined;
   for (const [partId, record] of entriesByPartId) {
     if (settledEntryCount <= MAX_FILE_PART_CACHE_ENTRIES) {
       break;
     }
-    if (!isPending(partId, record)) {
+    if (hasActiveSubscribers(partId)) {
+      hotPartIds.push(partId);
+    } else if (!isPending(partId, record)) {
       evictRecord(partId, record);
       (evictedPartIds ??= []).push(partId);
+    }
+  }
+  for (const partId of hotPartIds) {
+    const record = entriesByPartId.get(partId);
+    if (record !== undefined) {
+      touchRecord(partId, record, now);
     }
   }
   notifyEvictions(evictedPartIds);
@@ -164,7 +213,7 @@ function storeRecord(partId: string, entry: FilePartCacheEntry, diskFile?: File)
     settledEntryCount += 1;
   }
   pruneExpired(now);
-  enforceCapacity();
+  enforceCapacity(now);
 }
 
 function updateRecordEntry(
@@ -185,22 +234,30 @@ function updateRecordEntry(
  */
 async function persistDataUrl(
   partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string }>
+  payload: Readonly<{ url: string; mime: string; filename?: string }>,
+  diskGeneration: number
 ): Promise<{ url: string; diskFile?: File }> {
   const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
   if (stripped === undefined) {
     return { url: payload.url };
   }
+  let file: File | undefined = undefined;
   try {
     const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
     directory.create({ idempotent: true, intermediates: true });
-    const file = new File(
+    file = new File(
       directory,
-      getSafeCacheFilename({ id: partId, filename: payload.filename ?? 'file' })
+      getSafeCacheFilename({
+        id: diskGeneration === 0 ? partId : `${partId}-g${diskGeneration}`,
+        filename: payload.filename ?? 'file',
+      })
     );
     await file.write(stripped, { encoding: 'base64' });
     return { url: file.uri, diskFile: file };
   } catch {
+    if (!isDiskFileReferenced(file)) {
+      deleteDiskFile(file);
+    }
     return { url: payload.url };
   }
 }
@@ -225,16 +282,21 @@ function persistAndPublish(
 ): void {
   pendingPartIds.add(partId);
   const generation = cacheGeneration;
+  const diskGeneration = cacheDiskGeneration;
+  inFlightDiskWrites += 1;
   void (async () => {
     try {
-      const { url, diskFile } = await persistDataUrl(partId, payload);
+      const { url, diskFile } = await persistDataUrl(partId, payload, diskGeneration);
       if (generation === cacheGeneration) {
         publish(url, diskFile);
-      } else {
+      } else if (!isDiskFileReferenced(diskFile)) {
         deleteDiskFile(diskFile);
       }
     } finally {
-      pendingPartIds.delete(partId);
+      inFlightDiskWrites -= 1;
+      if (generation === cacheGeneration) {
+        pendingPartIds.delete(partId);
+      }
     }
   })();
 }
@@ -449,12 +511,32 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
       if (!enabled) {
         return () => undefined;
       }
+      // Evict entries that were already stale before subscribing, so mounting
+      // does not resurrect an expired record; entries with a live subscriber
+      // stay hot once the count is recorded below.
       pruneExpired();
+      activeSubscriberCounts.set(partId, (activeSubscriberCounts.get(partId) ?? 0) + 1);
       const record = entriesByPartId.get(partId);
       if (record) {
         touchRecord(partId, record);
       }
-      return subscriptions.subscribe(partId, listener);
+      const unsubscribe = subscriptions.subscribe(partId, listener);
+      let subscribed = true;
+      return () => {
+        if (!subscribed) {
+          return;
+        }
+        subscribed = false;
+        unsubscribe();
+        const remaining = (activeSubscriberCounts.get(partId) ?? 1) - 1;
+        if (remaining > 0) {
+          activeSubscriberCounts.set(partId, remaining);
+          return;
+        }
+        activeSubscriberCounts.delete(partId);
+        pruneExpired();
+        enforceCapacity();
+      };
     },
     [partId, enabled]
   );
@@ -495,6 +577,7 @@ export function clearFilePartCache(): void {
     // Best-effort cache hygiene; ignore delete failures.
   }
   cacheGeneration += 1;
+  cacheDiskGeneration += 1;
   pendingPartIds.clear();
   entriesByPartId.clear();
   settledEntryCount = 0;
@@ -505,6 +588,8 @@ export function clearFilePartCache(): void {
 /** Test-only: clear in-memory state between cases. */
 export function __resetFilePartCacheForTests(): void {
   cacheGeneration += 1;
+  cacheDiskGeneration = inFlightDiskWrites > 0 ? cacheDiskGeneration + 1 : 0;
+  activeSubscriberCounts.clear();
   pendingPartIds.clear();
   entriesByPartId.clear();
   settledEntryCount = 0;

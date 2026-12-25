@@ -20,6 +20,7 @@ describe('SEP-414 W3C trace context extraction', () => {
     expect(trace).toEqual({
       traceparent: validTraceparent,
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
       tracestate: 'congo=t61rcWkgMzE,rojo=00f067aa0ba902b7',
       baggage: 'tenant=acme,env=prod',
     });
@@ -42,6 +43,7 @@ describe('SEP-414 W3C trace context extraction', () => {
     expect(extractTraceContext({}, req)).toEqual({
       traceparent: httpTraceparent,
       traceId: '11111111111111111111111111111111',
+      spanId: '2222222222222222',
       tracestate: 'vendor=1',
       baggage: 'k=v',
     });
@@ -51,6 +53,7 @@ describe('SEP-414 W3C trace context extraction', () => {
     ).toEqual({
       traceparent: validTraceparent,
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
       baggage: 'override=1',
     });
   });
@@ -65,6 +68,7 @@ describe('SEP-414 W3C trace context extraction', () => {
     expect(trace).toEqual({
       traceparent: validTraceparent,
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
     });
     expect(traceHeaders(trace)).toEqual({ traceparent: validTraceparent });
 
@@ -96,6 +100,7 @@ describe('SEP-414 W3C trace context extraction', () => {
         trace: {
           traceparent: validTraceparent,
           traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+          spanId: '00f067aa0ba902b7',
         },
         method: 'tools/call',
         protocolVersion: '2025-11-25',
@@ -108,6 +113,7 @@ describe('SEP-414 W3C trace context extraction', () => {
       expect(parsed).toEqual({
         event: 'mcp.server.operation',
         traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
         'mcp.method.name': 'tools/call',
         'mcp.protocol.version': '2025-11-25',
         'gen_ai.tool.name': 'search',
@@ -125,6 +131,7 @@ describe('SEP-414 W3C trace context extraction', () => {
       const trace = {
         traceparent: validTraceparent,
         traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
       };
       logTracedMcpOperation({
         trace,
@@ -241,6 +248,8 @@ describe('SEP-414 W3C trace context extraction', () => {
       expect(logs).toHaveLength(2);
       expect(logs[0]).toMatchObject({
         event: 'mcp.server.operation',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
         'mcp.method.name': 'tools/call',
         'gen_ai.tool.name': 'call',
         success: false,
@@ -248,9 +257,40 @@ describe('SEP-414 W3C trace context extraction', () => {
       });
       expect(logs[1]).toMatchObject({
         event: 'mcp.server.operation',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
         'mcp.method.name': 'unknown',
         success: false,
         'error.type': 'method_not_found',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs the validated parent-id as spanId without forwarding it as a header', () => {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const trace = extractTraceContext({ _meta: { traceparent: validTraceparent } });
+      expect(trace?.spanId).toBe('00f067aa0ba902b7');
+      expect(traceHeaders(trace)).toEqual({ traceparent: validTraceparent });
+
+      logTracedMcpOperation({
+        trace: trace!,
+        method: 'tools/call',
+        protocolVersion: '2025-11-25',
+        toolName: 'search',
+        success: false,
+        durationMs: 2,
+        errorType: 'invalid_params',
+      });
+      const parsed = JSON.parse(String(spy.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(parsed).toMatchObject({
+        event: 'mcp.server.operation',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+        success: false,
+        'error.type': 'invalid_params',
       });
     } finally {
       spy.mockRestore();
@@ -284,6 +324,7 @@ describe('SEP-414 W3C trace context extraction', () => {
       expect(parsed).toMatchObject({
         event: 'mcp.server.operation',
         traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
         'mcp.method.name': 'tools/list',
         'mcp.protocol.version': '2025-11-25',
         success: true,

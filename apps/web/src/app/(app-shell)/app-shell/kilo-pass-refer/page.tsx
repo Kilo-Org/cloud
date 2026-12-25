@@ -63,27 +63,34 @@ export default async function AppShellKiloPassReferPage() {
 
   const product = ImpactReferralProduct.KiloPass;
   const programKey = getImpactAdvocateProgramKeyForProduct(product);
-  const now = new Date();
-  const token = await issueImpactAdvocateVerifiedAccessToken(user, now, { programKey });
   const widgetId = getImpactAdvocateWidgetId({ programKey });
-  if (!token || !widgetId) {
+  if (!widgetId) {
     return unavailableOutcome();
   }
 
+  let token: string | null = null;
   try {
-    await ensureInternalReferralCode(user.id);
-    const requestHeaders = await headers();
-    await queueImpactAdvocateSelfRegistration({
-      programKey,
-      user,
-      locale: localeFromHeaders(requestHeaders),
-      countryCode: countryCodeFromHeaders(requestHeaders),
-    });
+    const now = new Date();
+    token = await issueImpactAdvocateVerifiedAccessToken(user, now, { programKey });
+    if (token) {
+      await ensureInternalReferralCode(user.id);
+      const requestHeaders = await headers();
+      await queueImpactAdvocateSelfRegistration({
+        programKey,
+        user,
+        locale: localeFromHeaders(requestHeaders),
+        countryCode: countryCodeFromHeaders(requestHeaders),
+      });
+    }
   } catch (error) {
-    console.error('[app-shell-kilo-pass-refer] failed to prepare referral sharing identity', {
+    console.error('[app-shell-kilo-pass-refer] failed to prepare referral sharing', {
       userId: user.id,
       error: error instanceof Error ? error.message : String(error),
     });
+    return unavailableOutcome();
+  }
+
+  if (!token) {
     return unavailableOutcome();
   }
 

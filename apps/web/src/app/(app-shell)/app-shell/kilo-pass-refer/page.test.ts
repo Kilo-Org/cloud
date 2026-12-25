@@ -164,6 +164,22 @@ describe('AppShellKiloPassReferPage', () => {
     expect(mockQueueRegistration).not.toHaveBeenCalled();
   });
 
+  it('fails closed when token issuance rejects', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      mockIssueToken.mockRejectedValue(new Error('secrets unavailable') as never);
+      const html = await renderPage();
+
+      expect(html).toContain('data-outcome="failure"');
+      expect(html).toContain('Referral sharing unavailable');
+      expect(consoleError).toHaveBeenCalled();
+      expect(db.insert).not.toHaveBeenCalled();
+      expect(mockQueueRegistration).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('fails closed when self-registration cannot be queued', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     try {

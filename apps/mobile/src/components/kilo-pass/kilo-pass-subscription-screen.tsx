@@ -89,6 +89,9 @@ function KiloPassLoadingScreen() {
           <RowSkeleton />
           <RowSkeleton />
         </RowGroup>
+        <RowGroup>
+          <RowSkeleton tile />
+        </RowGroup>
         <Card>
           <Skeleton className="h-24 w-full rounded-lg" />
         </Card>

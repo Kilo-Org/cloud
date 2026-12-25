@@ -21,18 +21,24 @@ function parseStoredMode(raw: unknown): AutoRoutingMode | null {
 }
 
 const MODE_STORAGE_KEY = 'mode';
+const PERSISTED_KEY = 'persisted';
 
 export class AutoRoutingModeConfigDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
-    // Pure read: one storage.get with no writes.
+    // Idempotent read: one multi-key get and at most one constant marker put.
     retryable(this.prototype.getMode);
     /* oxlint-enable typescript/unbound-method */
   }
 
   async getMode(capability?: string): Promise<AutoRoutingMode | null> {
     await assertDoCapability(this.env, 'AutoRoutingModeConfigDO', 'getMode', this.ctx, capability);
-    return parseStoredMode(await this.ctx.storage.get(MODE_STORAGE_KEY));
+    const entries = await this.ctx.storage.get([MODE_STORAGE_KEY, PERSISTED_KEY]);
+    const storedMode = entries.get(MODE_STORAGE_KEY);
+    if (storedMode === undefined && entries.get(PERSISTED_KEY) === undefined) {
+      await this.ctx.storage.put(PERSISTED_KEY, true);
+    }
+    return parseStoredMode(storedMode);
   }
 
   async setMode(mode: AutoRoutingMode | null, capability?: string): Promise<void> {
@@ -42,11 +48,7 @@ export class AutoRoutingModeConfigDO extends DurableObject<Env> {
       return;
     }
     await this.ctx.storage.delete(MODE_STORAGE_KEY);
-    // A cleared owner object holds only its key, so dropping every row stops its storage bill.
-    // An object that still holds the pre-v2 frozen pool snapshot keeps that snapshot for a
-    // rollback, so only its mode row goes.
-    const remaining = await this.ctx.storage.list({ limit: 1 });
-    if (remaining.size === 0) await this.ctx.storage.deleteAll();
+    await this.ctx.storage.put(PERSISTED_KEY, true);
   }
 }
 

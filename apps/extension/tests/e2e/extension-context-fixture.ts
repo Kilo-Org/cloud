@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   ACCOUNT_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_WORKFLOW_ITEM_STORE_KEY,
 } from '../../src/shared/account-scope';
 import {
   applyPosthogE2eBrowserWorkarounds,
@@ -27,6 +28,7 @@ const ACCOUNT_SCOPED_BARE_STORE_KEYS = Object.values(ACCOUNT_STORE_KEYS).map(key
 const AGENT_CONVERSATION_ITEM_BARE_STORE_KEY = AGENT_CONVERSATION_ITEM_STORE_KEY.slice(
   'local:'.length
 );
+const AGENT_WORKFLOW_ITEM_BARE_STORE_KEY = AGENT_WORKFLOW_ITEM_STORE_KEY.slice('local:'.length);
 
 /** A running fixture HTTP server: its base URL and a teardown that force-closes connections. */
 export interface FixtureServer {
@@ -480,10 +482,12 @@ export const seedExtensionStorageAndReload = async (
       conversationItemKey,
       scopedKeys,
       storageItems,
+      workflowItemKey,
     }: {
       conversationItemKey: string;
       scopedKeys: readonly string[];
       storageItems: Record<string, unknown>;
+      workflowItemKey: string;
     }) => {
       const subject =
         (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
@@ -496,6 +500,10 @@ export const seedExtensionStorageAndReload = async (
         } else if (key.startsWith(`${conversationItemKey}::`)) {
           mirrored[
             `${conversationItemKey}:${encodeURIComponent(subject)}${key.slice(conversationItemKey.length)}`
+          ] = value;
+        } else if (key.startsWith(`${workflowItemKey}::`)) {
+          mirrored[
+            `${workflowItemKey}:${encodeURIComponent(subject)}${key.slice(workflowItemKey.length)}`
           ] = value;
         } else {
           mirrored[key] = value;
@@ -518,6 +526,7 @@ export const seedExtensionStorageAndReload = async (
       conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
       scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
       storageItems: items,
+      workflowItemKey: AGENT_WORKFLOW_ITEM_BARE_STORE_KEY,
     }
   );
 };
@@ -531,10 +540,12 @@ export const setExtensionStorage = async (
       conversationItemKey,
       scopedKeys,
       storageItems,
+      workflowItemKey,
     }: {
       conversationItemKey: string;
       scopedKeys: readonly string[];
       storageItems: Record<string, unknown>;
+      workflowItemKey: string;
     }) =>
       new Promise<void>((resolve, reject) => {
         const chromeApi = (
@@ -570,6 +581,10 @@ export const setExtensionStorage = async (
             mirrored[
               `${conversationItemKey}:${encodeURIComponent(subject)}${key.slice(conversationItemKey.length)}`
             ] = value;
+          } else if (key.startsWith(`${workflowItemKey}::`)) {
+            mirrored[
+              `${workflowItemKey}:${encodeURIComponent(subject)}${key.slice(workflowItemKey.length)}`
+            ] = value;
           } else {
             mirrored[key] = value;
           }
@@ -590,6 +605,7 @@ export const setExtensionStorage = async (
       conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
       scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
       storageItems: items,
+      workflowItemKey: AGENT_WORKFLOW_ITEM_BARE_STORE_KEY,
     }
   );
 };

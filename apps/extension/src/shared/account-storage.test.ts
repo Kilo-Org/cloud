@@ -100,6 +100,8 @@ describe('account storage on sign-out', () => {
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloAgentMemories:user-1': [{ id: 'mem-old' }],
       'kiloAgentMemories:user-2': [{ id: 'mem-kept' }],
+      'kiloAgentWorkflowItem:user-1::wf-old': { id: 'wf-old' },
+      'kiloAgentWorkflowItem:user-2::wf-kept': { id: 'wf-kept' },
       'kiloAgentWorkflows:user-1': [{ id: 'wf-old' }],
       'kiloAgentWorkflows:user-2': [{ id: 'wf-kept' }],
       'kiloAgentWorkflowsIndex:user-1': { revision: 'old' },
@@ -127,6 +129,7 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       'kiloAgentMemories:user-2': [{ id: 'mem-kept' }],
+      'kiloAgentWorkflowItem:user-2::wf-kept': { id: 'wf-kept' },
       'kiloAgentWorkflows:user-2': [{ id: 'wf-kept' }],
       'kiloAgentWorkflowsIndex:user-2': { revision: 'kept' },
       'kiloAgentWorkflowsIndexRevision:user-2': 'kept',
@@ -174,6 +177,21 @@ describe('account storage on sign-out', () => {
     });
   });
 
+  it('attributes encoded per-workflow item keys to their exact subject', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentWorkflowItem:team%3A%3Aalice::wf-1': { id: 'wf-1' },
+      'kiloAgentWorkflowItem:team%3A%3Abob::wf-2': { id: 'wf-2' },
+    });
+
+    await clearAccountStorage(storage, 'user-1');
+    expect(local.get('kiloAgentWorkflowItem:team%3A%3Aalice::wf-1')).toStrictEqual({ id: 'wf-1' });
+    expect(local.get('kiloAgentWorkflowItem:team%3A%3Abob::wf-2')).toStrictEqual({ id: 'wf-2' });
+
+    await clearAccountStorage(storage, 'team::alice');
+    expect(local.has('kiloAgentWorkflowItem:team%3A%3Aalice::wf-1')).toBe(false);
+    expect(local.get('kiloAgentWorkflowItem:team%3A%3Abob::wf-2')).toStrictEqual({ id: 'wf-2' });
+  });
+
   it('attributes a colon-prefixed subject to its account', async () => {
     const { local, storage } = createLocalStorage({
       'kiloAgentConversationItem:%3Aalice::conv-1': { events: ['alice'] },
@@ -206,6 +224,17 @@ describe('account storage on sign-out', () => {
       events: ['legacy'],
     });
     expect(local.has('kiloAgentConversationItem::conv-1')).toBe(false);
+  });
+
+  it('migrates unkeyed workflow items under the encoded subject key', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
+    });
+
+    await migrateAccountStorage(storage, 'team::alice');
+
+    expect(local.get('kiloAgentWorkflowItem:team%3A%3Aalice::wf-1')).toStrictEqual({ id: 'wf-1' });
+    expect(local.has('kiloAgentWorkflowItem::wf-1')).toBe(false);
   });
 
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {
@@ -273,6 +302,7 @@ describe('legacy store quarantine', () => {
     const { local, storage } = createLocalStorage({
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       'kiloAgentConversationItem::conv-1': { events: ['old'] },
+      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
       kiloLocalAgentSettings: { enabled: true },
@@ -282,6 +312,10 @@ describe('legacy store quarantine', () => {
     await quarantineAccountStorage(storage, 'user-1');
 
     expect(local.get('kiloAgentConversationItem::conv-1')).toBeUndefined();
+    expect(local.get('kiloAgentWorkflowItem::wf-1')).toBeUndefined();
+    expect(local.get('kiloQuarantined:user-1:kiloAgentWorkflowItem::wf-1')).toStrictEqual({
+      id: 'wf-1',
+    });
     expect(local.get('kiloAgentConversations')).toBeUndefined();
     expect(local.get('kiloAgentDrafts')).toBeUndefined();
     expect(local.get('kiloRemoteMcpTools')).toBeUndefined();

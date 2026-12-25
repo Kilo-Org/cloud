@@ -31,6 +31,13 @@ const firefoxZipPath = resolvePath(
 );
 const waitMs = 15_000;
 
+const storedFirefoxManifestSchema = z.object({
+  metadata: z.array(z.unknown()),
+  revision: z.string(),
+  version: z.literal(1),
+});
+const storedFirefoxWorkflowIdSchema = z.object({ id: z.string() });
+
 const chromeWorkflowNames = [
   'conversation automatically continues through another eval request',
   'new conversation does not inherit the selected target tab',
@@ -3055,18 +3062,16 @@ const scenarios: FirefoxScenario[] = [
             await clickButtonByText(session.driver, 'Approve and save');
             await waitForText(session.driver, 'Workflow saved and ready to run.');
 
-            // Read the created workflow from storage to get its assigned ID.
-            const storedWorkflows = await readFirefoxStorage(session.driver, [
+            // Read the created workflow id from the metadata manifest.
+            const storedManifest = await readFirefoxStorage(session.driver, [
               'kiloAgentWorkflows:user-1',
             ]);
-            const workflowsArray = z
-              .array(z.object({ id: z.string() }))
-              .parse(storedWorkflows['kiloAgentWorkflows:user-1']);
-            const createdWorkflowId = workflowsArray[0]?.id;
-            assert.ok(
-              typeof createdWorkflowId === 'string',
-              'Expected a created workflow in storage'
+            const manifest = storedFirefoxManifestSchema.parse(
+              storedManifest['kiloAgentWorkflows:user-1']
             );
+            const createdMetadata = storedFirefoxWorkflowIdSchema.safeParse(manifest.metadata[0]);
+            assert.ok(createdMetadata.success, 'Expected a created workflow in storage');
+            const createdWorkflowId = createdMetadata.data.id;
 
             // Reset the API with the real workflow ID for the run_workflow turn.
             context.api.reset({
@@ -3207,17 +3212,18 @@ const scenarios: FirefoxScenario[] = [
             assert.equal(stored['kiloPendingWorkflowSave:user-1'], undefined);
 
             // The workflow is stored with the approved script hash.
-            const storedWorkflows = z
-              .array(
-                z.object({
-                  approvedScriptHash: z.string(),
-                  id: z.string(),
-                  script: z.string(),
-                })
-              )
-              .parse(stored['kiloAgentWorkflows:user-1']);
-            const [storedWorkflow] = storedWorkflows;
-            assert.ok(storedWorkflow !== undefined, 'Expected a stored workflow');
+            const manifest = storedFirefoxManifestSchema.parse(stored['kiloAgentWorkflows:user-1']);
+            const storedMetadata = storedFirefoxWorkflowIdSchema.safeParse(manifest.metadata[0]);
+            assert.ok(storedMetadata.success, 'Expected a stored workflow');
+            const workflowItemKey = `kiloAgentWorkflowItem:user-1::${encodeURIComponent(storedMetadata.data.id)}`;
+            const storedItem = await readFirefoxStorage(session.driver, [workflowItemKey]);
+            const storedWorkflow = z
+              .object({
+                approvedScriptHash: z.string(),
+                id: z.string(),
+                script: z.string(),
+              })
+              .parse(storedItem[workflowItemKey]);
             assert.equal(storedWorkflow.script, simpleReadScript);
             assert.equal(storedWorkflow.approvedScriptHash, approvedScriptHash);
 

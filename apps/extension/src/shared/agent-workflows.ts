@@ -131,10 +131,20 @@ export const storedWorkflowIdentitySchema = z
   })
   .strip();
 
+export const WORKFLOW_STORAGE_MANIFEST_VERSION = 1;
+
 export const storedWorkflowMetadataIndexSchema = z
   .object({
     metadata: z.array(z.unknown()),
     revision: z.string().min(1),
+  })
+  .strip();
+
+export const storedWorkflowManifestSchema = z
+  .object({
+    metadata: z.array(z.unknown()),
+    revision: z.string().min(1),
+    version: z.literal(WORKFLOW_STORAGE_MANIFEST_VERSION),
   })
   .strip();
 

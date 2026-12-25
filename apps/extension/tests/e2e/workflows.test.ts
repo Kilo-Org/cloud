@@ -4,9 +4,13 @@ import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { z } from 'zod';
-import { agentWorkflowSettingsSchema } from '../../src/shared/agent-workflows';
+import {
+  agentWorkflowSettingsSchema,
+  storedWorkflowManifestSchema,
+} from '../../src/shared/agent-workflows';
 import { normalizeAgentMemories } from '../../src/shared/agent-memories-storage';
 import { normalizeAgentWorkflows } from '../../src/shared/agent-workflows-storage';
+import { workflowItemStoreKey } from '../../src/shared/account-scope';
 import {
   storedConversationEventsSchema,
   storedConversationIndexSchema,
@@ -154,6 +158,41 @@ const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<s
     throw new Error('Signed-in account subject is unavailable.');
   }
   return `${baseKey}:${subject}`;
+};
+
+const manifestWorkflowIdSchema = z.object({ id: z.string() });
+
+const readStoredWorkflows = async (sidePanel: Page) => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    throw new Error('Signed-in account subject is unavailable.');
+  }
+  const stored = await readExtensionLocalStorage(
+    sidePanel,
+    await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
+  );
+  if (Array.isArray(stored)) {
+    return normalizeAgentWorkflows(stored);
+  }
+  const manifest = storedWorkflowManifestSchema.safeParse(stored);
+  if (!manifest.success) {
+    return [];
+  }
+  const itemGroups = await Promise.all(
+    manifest.data.metadata.map(async entry => {
+      const identity = manifestWorkflowIdSchema.safeParse(entry);
+      if (!identity.success) {
+        return [];
+      }
+      // Raw chrome.storage.local keys omit the WXT "local:" prefix.
+      const item = await readExtensionLocalStorage(
+        sidePanel,
+        workflowItemStoreKey(subject, identity.data.id).slice('local:'.length)
+      );
+      return normalizeAgentWorkflows([item]);
+    })
+  );
+  return itemGroups.flat();
 };
 
 /**
@@ -376,24 +415,14 @@ test('create workflow, approve card, and dry-run', async () => {
       await expect
         .poll(
           async () => {
-            const workflows = normalizeAgentWorkflows(
-              await readExtensionLocalStorage(
-                sidePanel,
-                await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-              )
-            );
+            const workflows = await readStoredWorkflows(sidePanel);
             return workflows[0]?.id;
           },
           { timeout: 10_000 }
         )
         .toBeTruthy();
 
-      const workflows = normalizeAgentWorkflows(
-        await readExtensionLocalStorage(
-          sidePanel,
-          await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-        )
-      );
+      const workflows = await readStoredWorkflows(sidePanel);
       const createdId = workflows[0]!.id;
 
       // Patch the dry-run tool call to reference the actual workflow ID.
@@ -1123,12 +1152,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect
       .poll(
         async () => {
-          const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(
-              sidePanel,
-              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-            )
-          );
+          const workflows = await readStoredWorkflows(sidePanel);
           const hash = workflows[0]?.approvedScriptHash;
           return typeof hash === 'string' && hash.length > 0;
         },
@@ -1140,12 +1164,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect(sidePanel.getByRole('dialog', { name: 'Save workflow' })).toHaveCount(0);
     await expect(sidePanel.getByText('Workflow saved.')).toBeVisible({ timeout: 15_000 });
 
-    const workflows = normalizeAgentWorkflows(
-      await readExtensionLocalStorage(
-        sidePanel,
-        await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-      )
-    );
+    const workflows = await readStoredWorkflows(sidePanel);
     const savedId = workflows[0]!.id;
 
     // Read the provenance from the stored conversation, not the DOM.
@@ -1264,12 +1283,7 @@ test('workflow delete with changes toggle on removes the row on first click', as
     await expect
       .poll(
         async () => {
-          const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(
-              sidePanel,
-              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-            )
-          );
+          const workflows = await readStoredWorkflows(sidePanel);
           return workflows.length === 0;
         },
         { timeout: 10_000 }

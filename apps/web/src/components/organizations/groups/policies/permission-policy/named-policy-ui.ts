@@ -2,6 +2,7 @@ import {
   CLIENT_CONFIGURATION_FLAG_KEYS,
   type NamedPolicyV2Document,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
+import { createV2ShellBlock } from './permission-policy-json';
 
 export const namedPolicyKindLabels = {
   agent_permissions: 'Agent permissions',
@@ -26,11 +27,7 @@ export function newNamedPolicy(
         name,
         schema_version: 2,
         document: {
-          shell: {
-            allowed_shells: ['bash', 'powershell', 'zsh'],
-            fallback: 'ask',
-            rules: [],
-          },
+          shell: createV2ShellBlock(),
         },
       }
     : {

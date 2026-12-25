@@ -366,6 +366,26 @@ describe('MCP and custom tool policy editing helpers', () => {
     });
   });
 
+  it('prunes empty OS scopes and empty by_os when removing the last category policy', () => {
+    const document: AgentPermissionsV2Document = {
+      tools: { edit: 'allow' },
+      by_os: {
+        linux: { mcp_tools: { fallback: 'deny', rules: [] } },
+        macos: { custom_tools: { fallback: 'ask', rules: [] } },
+      },
+    };
+
+    const withoutLinux = editorModule.setMcpToolsPolicy(document, 'linux', undefined);
+    expect(withoutLinux).toEqual({
+      tools: { edit: 'allow' },
+      by_os: { macos: { custom_tools: { fallback: 'ask', rules: [] } } },
+    });
+
+    const withoutAny = editorModule.setCustomToolsPolicy(withoutLinux, 'macos', undefined);
+    expect(withoutAny).toEqual({ tools: { edit: 'allow' } });
+    expect('by_os' in withoutAny).toBe(false);
+  });
+
   it('returns a fresh all-OS permission set without by_os', () => {
     const permissionSet = editorModule.permissionSetForScope(document, 'all');
     expect(permissionSet).toEqual({

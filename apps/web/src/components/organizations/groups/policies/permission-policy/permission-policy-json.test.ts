@@ -5,6 +5,7 @@ import {
   moveV2ShellRule,
   parseAgentPermissionsV2,
   parseKiloPermissions,
+  setV2PermissionScope,
   setV2Shell,
   type AgentPermissionsV2Document,
   type V2ShellBlock,
@@ -77,6 +78,35 @@ describe('schema v2 authoring defaults', () => {
       by_os: { ...document.by_os, windows: { ...document.by_os?.windows, shell } },
     });
     expect(setV2Shell(added, 'windows', undefined)).toEqual(document);
+  });
+
+  it('prunes empty OS scopes and empty by_os through the canonical setter', () => {
+    const document: AgentPermissionsV2Document = {
+      tools: { edit: 'deny' },
+      by_os: {
+        linux: { tools: { read: 'deny' } },
+        macos: { tools: { browser_open: 'deny' } },
+      },
+    };
+
+    expect(setV2PermissionScope(document, 'linux', {})).toEqual({
+      tools: { edit: 'deny' },
+      by_os: { macos: { tools: { browser_open: 'deny' } } },
+    });
+
+    const onlyOneScope: AgentPermissionsV2Document = {
+      tools: { edit: 'deny' },
+      by_os: { linux: { tools: { read: 'deny' } } },
+    };
+    expect(setV2PermissionScope(onlyOneScope, 'linux', {})).toEqual({
+      tools: { edit: 'deny' },
+    });
+
+    const absentScope: AgentPermissionsV2Document = {
+      tools: { edit: 'deny' },
+      by_os: { linux: { tools: { read: 'deny' } } },
+    };
+    expect(setV2PermissionScope(absentScope, 'windows', {})).toBe(absentScope);
   });
 });
 

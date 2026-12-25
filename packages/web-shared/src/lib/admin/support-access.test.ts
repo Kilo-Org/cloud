@@ -57,6 +57,28 @@ describe('support access allowlists', () => {
     expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
   });
 
+  test('effective organization policy reads stand in for a member, but the permission snapshot does not', () => {
+    for (const key of [
+      'organizations.effectivePolicies.getBrowserPolicy',
+      'organizations.effectivePolicies.getDefaults',
+      'organizations.effectivePolicies.getGuardrails',
+    ]) {
+      const entry = findSupportAllowEntry({
+        surface: 'trpc',
+        key,
+        actionClass: 'support_read',
+      });
+      expect(entry).toMatchObject({ key, standsInFor: 'member' });
+    }
+    expect(
+      findSupportAllowEntry({
+        surface: 'trpc',
+        key: 'organizations.effectivePolicies.getPermissionPolicy',
+        actionClass: 'support_read',
+      })
+    ).toBeUndefined();
+  });
+
   test('lookup is exact and action-class aware', () => {
     expect(
       findSupportAllowEntry({

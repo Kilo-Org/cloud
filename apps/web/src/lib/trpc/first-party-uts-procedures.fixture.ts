@@ -309,6 +309,9 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'githubApps.getUserAuthorization',
       'githubApps.listIntegrations',
       'organizations.bitbucket.getStatus',
+      'organizations.effectivePolicies.getBrowserPolicy',
+      'organizations.effectivePolicies.getDefaults',
+      'organizations.effectivePolicies.getGuardrails',
       'organizations.groups.get',
       'organizations.groups.list',
       'organizations.guardrails.get',
@@ -525,6 +528,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.cloudAgentNext.listGitHubRepositories',
     ],
     'kilo-api:cloud-agent.sessions.read': ['cliSessionsV2.get', 'cliSessionsV2.list'],
+    'kilo-api:permission-policy.read': ['organizations.effectivePolicies.getPermissionPolicy'],
   },
 };
 

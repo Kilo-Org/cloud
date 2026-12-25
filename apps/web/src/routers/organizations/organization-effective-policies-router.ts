@@ -26,14 +26,18 @@ async function requireOrganization(organizationId: string) {
 
 export const organizationEffectivePoliciesRouter = createTRPCRouter({
   getBrowserPolicy: organizationMemberProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.organizationsRead,
+      utsAlternate: KILO_API_UTS_SCOPES.permissionPolicyRead,
+      utsOrganizationBound: true,
+    })
     .query(async ({ input }) => {
       const organization = await requireOrganization(input.organizationId);
       return resolveOrganizationBrowserPolicy(organization);
     }),
 
   getDefaults: organizationMemberProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead, utsOrganizationBound: true })
     .query(async ({ ctx, input }) => {
       const organization = await requireOrganization(input.organizationId);
       return resolveOrganizationDefaults({
@@ -44,16 +48,22 @@ export const organizationEffectivePoliciesRouter = createTRPCRouter({
     }),
 
   getGuardrails: organizationMemberProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead, utsOrganizationBound: true })
     .query(async ({ ctx, input }) => {
       const organization = await requireOrganization(input.organizationId);
       return getOrganizationGuardrailsPolicy(organization, ctx.user.id);
     }),
 
   getPermissionPolicy: organizationMemberProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.permissionPolicyRead, utsOrganizationBound: true })
     .input(PermissionPolicyInputSchema)
     .query(async ({ ctx, input }) => {
+      if (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization credential does not match the requested organization',
+        });
+      }
       return getNamedPolicyV2MemberSnapshot({
         organizationId: input.organizationId,
         kiloUserId: ctx.user.id,

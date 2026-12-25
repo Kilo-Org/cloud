@@ -488,6 +488,54 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each([
+    'organizations.effectivePolicies.getBrowserPolicy',
+    'organizations.effectivePolicies.getDefaults',
+    'organizations.effectivePolicies.getGuardrails',
+  ])('%s binds the signed organization under organizations.read', path => {
+    const organizationId = crypto.randomUUID();
+    expect(kiloApiUtsProcedurePolicy(calls('query', path), null, organizationId)).toEqual({
+      scope: KILO_API_UTS_SCOPES.organizationsRead,
+      allowedClients: utsScopeEntry(KILO_API_UTS_SCOPES.organizationsRead)?.allowedClients,
+      organizationId,
+    });
+  });
+
+  test('browser policy accepts the CLI permission-policy.read alternate and binds the organization', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.effectivePolicies.getBrowserPolicy'),
+        KILO_API_UTS_SCOPES.permissionPolicyRead,
+        organizationId
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+      allowedClients: utsScopeEntry(KILO_API_UTS_SCOPES.permissionPolicyRead)?.allowedClients,
+      requiresSession: true,
+      organizationId,
+    });
+  });
+
+  test('permission policy requires the dedicated CLI scope and binds the signed organization', () => {
+    const organizationId = crypto.randomUUID();
+    const path = 'organizations.effectivePolicies.getPermissionPolicy';
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(KILO_API_UTS_SCOPES.permissionPolicyRead);
+    expect(kiloApiUtsProcedurePolicy(calls('query', path), null, organizationId)).toEqual({
+      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+      allowedClients: utsScopeEntry(KILO_API_UTS_SCOPES.permissionPolicyRead)?.allowedClients,
+      requiresSession: true,
+      organizationId,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', path),
+        KILO_API_UTS_SCOPES.organizationsRead,
+        organizationId
+      )
+    ).toMatchObject({ scope: KILO_API_UTS_SCOPES.permissionPolicyRead });
+  });
+
+  test.each([
     ['query', 'autoRouting.listCustomRouters', KILO_API_UTS_SCOPES.autoRoutingRead],
     ['query', 'autoRouting.getCustomRouter', KILO_API_UTS_SCOPES.autoRoutingRead],
     ['query', 'autoRouting.getMode', KILO_API_UTS_SCOPES.autoRoutingRead],

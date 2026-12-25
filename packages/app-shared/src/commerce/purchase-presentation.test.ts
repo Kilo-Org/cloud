@@ -17,7 +17,10 @@ import {
   type PurchasePresentationCta,
 } from './purchase-presentation';
 import {
+  KILO_PASS_ORDERED_CADENCES,
+  KILO_PASS_ORDERED_TIERS,
   KILO_PASS_TIER_CONFIG,
+  KiloPassCadence,
   STRIPE_SUBSCRIPTION_STATUSES as COMMERCE_STRIPE_SUBSCRIPTION_STATUSES,
 } from './index';
 
@@ -236,6 +239,20 @@ describe('canonical commerce literals', () => {
 
   it('keeps the shared Kilo Pass tier catalog aligned with the canonical enum', () => {
     expect(Object.keys(KILO_PASS_TIER_CONFIG)).toEqual(Object.values(KiloPassTier));
+    expect(KILO_PASS_ORDERED_TIERS).toEqual([
+      KiloPassTier.Tier19,
+      KiloPassTier.Tier49,
+      KiloPassTier.Tier199,
+    ]);
+    expect(KILO_PASS_ORDERED_TIERS).toEqual(
+      [...(Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[])].sort(
+        (a, b) =>
+          KILO_PASS_TIER_CONFIG[a].monthlyPriceUsd - KILO_PASS_TIER_CONFIG[b].monthlyPriceUsd
+      )
+    );
+    expect(KILO_PASS_ORDERED_CADENCES).toEqual([KiloPassCadence.Monthly, KiloPassCadence.Yearly]);
+    expect(Object.isFrozen(KILO_PASS_ORDERED_TIERS)).toBe(true);
+    expect(Object.isFrozen(KILO_PASS_ORDERED_CADENCES)).toBe(true);
     expect(KILO_PASS_TIER_CONFIG).toMatchObject({
       tier_19: { monthlyPriceUsd: 19 },
       tier_49: { monthlyPriceUsd: 49 },

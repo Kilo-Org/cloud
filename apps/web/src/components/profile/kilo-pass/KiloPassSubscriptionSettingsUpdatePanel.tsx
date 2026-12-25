@@ -4,7 +4,11 @@ import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KILO_PASS_ORDERED_CADENCES,
+  KILO_PASS_ORDERED_TIERS,
+} from '@kilocode/web-shared/lib/kilo-pass/constants';
+import { KiloPassCadence, type KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { cn } from '@/lib/utils';
 
 import { getTierName } from './utils';
@@ -12,10 +16,6 @@ import {
   CreditExpiryNotice,
   usePaidCreditPolicyReady,
 } from '@/components/payment/CreditExpiryNotice';
-
-const TIERS: KiloPassTier[] = [KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199];
-
-const CADENCES: KiloPassCadence[] = [KiloPassCadence.Monthly, KiloPassCadence.Yearly];
 
 type UpdateSummary = {
   title: string;
@@ -82,7 +82,7 @@ export function UpdatePanel(props: UpdatePanelProps) {
       <div className="grid gap-2">
         <div className="text-sm font-medium">Tier</div>
         <div className="grid grid-cols-3 gap-2">
-          {TIERS.map(tier => (
+          {KILO_PASS_ORDERED_TIERS.map(tier => (
             <TierOptionButton
               key={tier}
               tier={tier}
@@ -97,7 +97,7 @@ export function UpdatePanel(props: UpdatePanelProps) {
       <div className="grid gap-2">
         <div className="text-sm font-medium">Cadence</div>
         <div className="grid grid-cols-2 gap-2">
-          {CADENCES.map(cadence => (
+          {KILO_PASS_ORDERED_CADENCES.map(cadence => (
             <CadenceOptionButton
               key={cadence}
               cadence={cadence}

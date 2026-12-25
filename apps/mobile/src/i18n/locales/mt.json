@@ -4066,6 +4066,26 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "acceptInvite": {
+      "title": "Stedina tal-organizzazzjoni",
+      "confirmTitle": "Ingħaqad ma' organizzazzjoni fuq Kilo",
+      "confirmDescription": "Aċċetta l-istedina biex tingħaqad ma' din l-organizzazzjoni.",
+      "accept": "Aċċetta l-istedina",
+      "accepting": "Qed tiġi aċċettata l-istedina…",
+      "acceptedTitle": "Ingħaqadt mal-organizzazzjoni",
+      "acceptedDescription": "Issa għandek aċċess għal {{organization}}.",
+      "ssoRequiredTitle": "Idħol b'SSO biex tkompli",
+      "ssoRequiredDescription": "Din l-organizzazzjoni teħtieġ single sign-on. Oħroġ u idħol b'SSO biex taċċetta l-istedina.",
+      "signOutAndContinue": "Oħroġ u kompli b'SSO",
+      "invalidTitle": "Stedina mhix disponibbli",
+      "notFound": "Din l-istedina ma nstabitx.",
+      "differentEmail": "Din l-istedina intbagħtet lil indirizz tal-email differenti. Oħroġ u idħol bil-kont mistieden.",
+      "noLongerValid": "Din l-istedina m'għadhiex valida.",
+      "invalid": "Dan il-link tal-istedina mhuwiex validu.",
+      "switchAccount": "Oħroġ u ibdel il-kont",
+      "errorTitle": "Ma nstajtx naċċetta l-istedina",
+      "errorTerminal": "Xi ħaġa marret ħażin waqt li kienet qed tiġi aċċettata din l-istedina. Erġa' pprova aktar tard."
     }
   },
   "authErrors": {

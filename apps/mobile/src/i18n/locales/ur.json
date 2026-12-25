@@ -3856,6 +3856,26 @@
       "processingBlocked": "پروسیسنگ مسدود",
       "processingNeedsReview": "پروسیسنگ کا جائزہ درکار ہے",
       "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔"
+    },
+    "acceptInvite": {
+      "title": "تنظیم کی دعوت",
+      "confirmTitle": "Kilo پر تنظیم میں شامل ہوں",
+      "confirmDescription": "اس تنظیم میں شامل ہونے کی دعوت قبول کریں۔",
+      "accept": "دعوت قبول کریں",
+      "accepting": "دعوت قبول کی جا رہی ہے…",
+      "acceptedTitle": "آپ تنظیم میں شامل ہو گئے",
+      "acceptedDescription": "اب آپ کو {{organization}} تک رسائی حاصل ہے۔",
+      "ssoRequiredTitle": "جاری رکھنے کے لیے SSO کے ذریعے سائن ان کریں",
+      "ssoRequiredDescription": "یہ تنظیم سنگل سائن آن کا تقاضا کرتی ہے۔ دعوت قبول کرنے کے لیے سائن آؤٹ کریں اور SSO کے ذریعے سائن ان کریں۔",
+      "signOutAndContinue": "سائن آؤٹ کریں اور SSO کے ساتھ جاری رکھیں",
+      "invalidTitle": "دعوت دستیاب نہیں",
+      "notFound": "یہ دعوت نہیں مل سکی۔",
+      "differentEmail": "یہ دعوت کسی دوسرے ای میل پتے پر بھیجی گئی تھی۔ سائن آؤٹ کریں اور مدعو اکاؤنٹ سے سائن ان کریں۔",
+      "noLongerValid": "یہ دعوت اب درست نہیں ہے۔",
+      "invalid": "یہ دعوت کا لنک غلط ہے۔",
+      "switchAccount": "سائن آؤٹ کریں اور اکاؤنٹ تبدیل کریں",
+      "errorTitle": "دعوت قبول نہیں ہو سکی",
+      "errorTerminal": "اس دعوت کو قبول کرتے وقت کچھ غلط ہو گیا۔ بعد میں دوبارہ کوشش کریں۔"
     }
   },
   "authErrors": {

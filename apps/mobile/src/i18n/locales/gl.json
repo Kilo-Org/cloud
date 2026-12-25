@@ -3856,6 +3856,26 @@
       "processingBlocked": "Procesamento bloqueado",
       "processingNeedsReview": "Cómpre revisar o procesamento",
       "retryHint": "Volve tentar cargar o estado de Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Convite da organización",
+      "confirmTitle": "Únete a unha organización en Kilo",
+      "confirmDescription": "Acepta o convite para unirte a esta organización.",
+      "accept": "Aceptar convite",
+      "accepting": "Aceptando o convite…",
+      "acceptedTitle": "Xa pertences á organización",
+      "acceptedDescription": "Agora tes acceso a {{organization}}.",
+      "ssoRequiredTitle": "Inicia sesión con SSO para continuar",
+      "ssoRequiredDescription": "Esta organización require inicio de sesión único. Pecha a sesión e inicia sesión con SSO para aceptar o convite.",
+      "signOutAndContinue": "Pechar sesión e continuar con SSO",
+      "invalidTitle": "Convite non dispoñible",
+      "notFound": "Non se puido atopar este convite.",
+      "differentEmail": "Este convite enviouse a un enderezo de correo diferente. Pecha a sesión e inicia sesión coa conta convidada.",
+      "noLongerValid": "Este convite xa non é válido.",
+      "invalid": "A ligazón deste convite non é válida.",
+      "switchAccount": "Pechar sesión e cambiar de conta",
+      "errorTitle": "Non se puido aceptar o convite",
+      "errorTerminal": "Algo saíu mal ao aceptar este convite. Téntao de novo máis tarde."
     }
   },
   "authErrors": {

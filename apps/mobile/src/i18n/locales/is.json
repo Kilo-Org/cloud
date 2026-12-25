@@ -3856,6 +3856,26 @@
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
       "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Boð í félag",
+      "confirmTitle": "Ganga í félag á Kilo",
+      "confirmDescription": "Samþykkja boðið um að ganga í þetta félag.",
+      "accept": "Samþykkja boð",
+      "accepting": "Samþykkir boð…",
+      "acceptedTitle": "Þú gekkst í félagið",
+      "acceptedDescription": "Þú hefur nú aðgang að {{organization}}.",
+      "ssoRequiredTitle": "Skráðu þig inn með SSO til að halda áfram",
+      "ssoRequiredDescription": "Þetta félag krefst SSO-innskráningar. Skráðu þig út og inn með SSO til að samþykkja boðið.",
+      "signOutAndContinue": "Skráðu þig út og haltu áfram með SSO",
+      "invalidTitle": "Boð ekki tiltækt",
+      "notFound": "Þetta boð fannst ekki.",
+      "differentEmail": "Þetta boð var sent á annað netfang. Skráðu þig út og inn með þeim reikningi sem fékk boðið.",
+      "noLongerValid": "Þetta boð er ekki lengur gilt.",
+      "invalid": "Þessi boðstengill er ógildur.",
+      "switchAccount": "Skráðu þig út og skiptu um reikning",
+      "errorTitle": "Ekki tókst að samþykkja boð",
+      "errorTerminal": "Eitthvað fór úrskeiðis við að samþykkja þetta boð. Reyndu aftur síðar."
     }
   },
   "authErrors": {

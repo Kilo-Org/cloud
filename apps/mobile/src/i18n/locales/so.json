@@ -3856,6 +3856,26 @@
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
       "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Martiqaadka ururka",
+      "confirmTitle": "Ku biir ururka Kilo",
+      "confirmDescription": "Aqbal martiqaadka si aad ugu biirto ururkan.",
+      "accept": "Aqbal martiqaadka",
+      "accepting": "Martiqaadka waa la aqbalayaa…",
+      "acceptedTitle": "Waxaad ku biirtay ururka",
+      "acceptedDescription": "Hadda waxaad gelitaan u leedahay {{organization}}.",
+      "ssoRequiredTitle": "Soo gal SSO si aad u sii wadato",
+      "ssoRequiredDescription": "Ururkan wuxuu u baahan yahay hal gelitaan. Ka bax oo soo gal SSO si aad u aqbasho martiqaadka.",
+      "signOutAndContinue": "Ka bax oo ku sii wad SSO",
+      "invalidTitle": "Martiqaad lama heli karo",
+      "notFound": "Martiqaadkan lama helin.",
+      "differentEmail": "Martiqaadkan waxaa loo diray ciwaanka iimaylka kale. Ka bax oo soo gal xisaabta la martiqaaday.",
+      "noLongerValid": "Martiqaadkan mar dambe ansax ma aha.",
+      "invalid": "Xiriiriyaha martiqaadkan sax ma aha.",
+      "switchAccount": "Ka bax oo beddel xisaabta",
+      "errorTitle": "Martiqaadka lama aqbali karin",
+      "errorTerminal": "Wax baa khaldamay inta martiqaadkan la aqbalayo. Mar dambe isku day."
     }
   },
   "authErrors": {

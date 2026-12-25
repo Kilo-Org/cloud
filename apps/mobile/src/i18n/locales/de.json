@@ -3848,6 +3848,26 @@
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
       "retryHint": "Lädt den Status von Kilo Pass erneut."
+    },
+    "acceptInvite": {
+      "title": "Einladung zur Organisation",
+      "confirmTitle": "Einer Organisation auf Kilo beitreten",
+      "confirmDescription": "Einladung annehmen, um dieser Organisation beizutreten.",
+      "accept": "Einladung annehmen",
+      "accepting": "Einladung wird angenommen…",
+      "acceptedTitle": "Beitritt zur Organisation erfolgreich",
+      "acceptedDescription": "Zugriff auf {{organization}} ist jetzt möglich.",
+      "ssoRequiredTitle": "Mit SSO anmelden, um fortzufahren",
+      "ssoRequiredDescription": "Diese Organisation erfordert Single Sign-On. Abmelden und mit SSO anmelden, um die Einladung anzunehmen.",
+      "signOutAndContinue": "Abmelden und mit SSO fortfahren",
+      "invalidTitle": "Einladung nicht verfügbar",
+      "notFound": "Diese Einladung konnte nicht gefunden werden.",
+      "differentEmail": "Diese Einladung wurde an eine andere E-Mail-Adresse gesendet. Abmelden und mit dem eingeladenen Konto anmelden.",
+      "noLongerValid": "Diese Einladung ist nicht mehr gültig.",
+      "invalid": "Dieser Einladungslink ist ungültig.",
+      "switchAccount": "Abmelden und Konto wechseln",
+      "errorTitle": "Einladung konnte nicht angenommen werden",
+      "errorTerminal": "Beim Annehmen dieser Einladung ist ein Fehler aufgetreten. Bitte später erneut versuchen."
     }
   },
   "feedback": {

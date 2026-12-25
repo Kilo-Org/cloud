@@ -4066,6 +4066,26 @@
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
       "paidSeat_many": "{{displayCount}} suíochán íoctha"
+    },
+    "acceptInvite": {
+      "title": "Cuireadh eagraíochta",
+      "confirmTitle": "Téigh isteach in eagraíocht ar Kilo",
+      "confirmDescription": "Glac leis an gcuireadh chun dul isteach san eagraíocht seo.",
+      "accept": "Glac le cuireadh",
+      "accepting": "Ag glacadh le cuireadh…",
+      "acceptedTitle": "Tá tú tar éis dul isteach san eagraíocht",
+      "acceptedDescription": "Tá rochtain agat anois ar {{organization}}.",
+      "ssoRequiredTitle": "Sínigh isteach le SSO chun leanúint ar aghaidh",
+      "ssoRequiredDescription": "Éilíonn an eagraíocht seo sínithe isteach aonair. Sínigh amach agus sínigh isteach le SSO chun glacadh leis an gcuireadh.",
+      "signOutAndContinue": "Sínigh amach agus lean ar aghaidh le SSO",
+      "invalidTitle": "Níl an cuireadh ar fáil",
+      "notFound": "Níorbh fhéidir an cuireadh seo a aimsiú.",
+      "differentEmail": "Seoladh an cuireadh seo chuig seoladh ríomhphoist eile. Sínigh amach agus sínigh isteach leis an gcuntas a fuair an cuireadh.",
+      "noLongerValid": "Níl an cuireadh seo bailí a thuilleadh.",
+      "invalid": "Tá an nasc cuiridh seo neamhbhailí.",
+      "switchAccount": "Sínigh amach agus malartaigh cuntas",
+      "errorTitle": "Níorbh fhéidir glacadh leis an gcuireadh",
+      "errorTerminal": "Chuaigh rud éigin mícheart agus an cuireadh seo á ghlacadh. Bain triail eile as níos déanaí."
     }
   },
   "authErrors": {

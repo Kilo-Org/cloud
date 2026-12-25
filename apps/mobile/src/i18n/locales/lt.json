@@ -3996,6 +3996,26 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "acceptInvite": {
+      "title": "Organizacijos kvietimas",
+      "confirmTitle": "Prisijunkite prie organizacijos „Kilo“",
+      "confirmDescription": "Priimkite kvietimą ir prisijunkite prie šios organizacijos.",
+      "accept": "Priimti kvietimą",
+      "accepting": "Priimamas kvietimas…",
+      "acceptedTitle": "Prisijungėte prie organizacijos",
+      "acceptedDescription": "Dabar turite prieigą prie {{organization}}.",
+      "ssoRequiredTitle": "Prisijunkite naudodami SSO, kad galėtumėte tęsti",
+      "ssoRequiredDescription": "Ši organizacija reikalauja vienkartinio prisijungimo. Atsijunkite ir prisijunkite naudodami SSO, kad priimtumėte kvietimą.",
+      "signOutAndContinue": "Atsijunkite ir tęskite naudodami SSO",
+      "invalidTitle": "Kvietimas nepasiekiamas",
+      "notFound": "Šio kvietimo rasti nepavyko.",
+      "differentEmail": "Šis kvietimas buvo išsiųstas kitu el. pašto adresu. Atsijunkite ir prisijunkite naudodami pakviestąją paskyrą.",
+      "noLongerValid": "Šis kvietimas nebegalioja.",
+      "invalid": "Ši kvietimo nuoroda negalioja.",
+      "switchAccount": "Atsijunkite ir pakeiskite paskyrą",
+      "errorTitle": "Nepavyko priimti kvietimo",
+      "errorTerminal": "Priimant šį kvietimą įvyko klaida. Bandykite dar kartą vėliau."
     }
   },
   "authErrors": {

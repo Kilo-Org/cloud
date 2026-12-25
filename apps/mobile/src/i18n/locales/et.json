@@ -3856,6 +3856,26 @@
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
       "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+    },
+    "acceptInvite": {
+      "title": "Organisatsiooni kutse",
+      "confirmTitle": "Liitu organisatsiooniga Kilos",
+      "confirmDescription": "Võta kutse vastu, et liituda selle organisatsiooniga.",
+      "accept": "Võta kutse vastu",
+      "accepting": "Kutse vastuvõtmine…",
+      "acceptedTitle": "Liitusid organisatsiooniga",
+      "acceptedDescription": "Sul on nüüd juurdepääs organisatsioonile {{organization}}.",
+      "ssoRequiredTitle": "Jätkamiseks logi sisse SSO-ga",
+      "ssoRequiredDescription": "See organisatsioon nõuab ühekordset sisselogimist. Kutse vastuvõtmiseks logi välja ja logi SSO-ga sisse.",
+      "signOutAndContinue": "Logi välja ja jätka SSO-ga",
+      "invalidTitle": "Kutse pole saadaval",
+      "notFound": "Seda kutset ei leitud.",
+      "differentEmail": "See kutse saadeti teisele e-posti aadressile. Logi välja ja logi sisse kutsutud kontoga.",
+      "noLongerValid": "See kutse ei kehti enam.",
+      "invalid": "See kutselink on kehtetu.",
+      "switchAccount": "Logi välja ja vaheta kontot",
+      "errorTitle": "Kutset ei õnnestunud vastu võtta",
+      "errorTerminal": "Selle kutse vastuvõtmisel läks midagi valesti. Proovi hiljem uuesti."
     }
   },
   "authErrors": {

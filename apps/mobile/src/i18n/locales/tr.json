@@ -3848,6 +3848,26 @@
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
       "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+    },
+    "acceptInvite": {
+      "title": "Kuruluş daveti",
+      "confirmTitle": "Kilo'da bir kuruluşa katılın",
+      "confirmDescription": "Bu kuruluşa katılma davetini kabul edin.",
+      "accept": "Daveti kabul et",
+      "accepting": "Davet kabul ediliyor…",
+      "acceptedTitle": "Kuruluşa katıldınız",
+      "acceptedDescription": "Artık {{organization}} kuruluşuna erişiminiz var.",
+      "ssoRequiredTitle": "Devam etmek için SSO ile oturum açın",
+      "ssoRequiredDescription": "Bu kuruluş tek oturum açmayı gerektirir. Daveti kabul etmek için oturumu kapatıp SSO ile oturum açın.",
+      "signOutAndContinue": "Oturumu kapatıp SSO ile devam edin",
+      "invalidTitle": "Davet kullanılamıyor",
+      "notFound": "Bu davet bulunamadı.",
+      "differentEmail": "Bu davet farklı bir e-posta adresine gönderildi. Oturumu kapatıp davet edilen hesapla oturum açın.",
+      "noLongerValid": "Bu davet artık geçerli değil.",
+      "invalid": "Bu davet bağlantısı geçersiz.",
+      "switchAccount": "Oturumu kapatıp hesap değiştirin",
+      "errorTitle": "Davet kabul edilemedi",
+      "errorTerminal": "Bu davet kabul edilirken bir sorun oluştu. Daha sonra tekrar deneyin."
     }
   },
   "feedback": {

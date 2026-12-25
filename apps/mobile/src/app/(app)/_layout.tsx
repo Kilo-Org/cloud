@@ -254,6 +254,7 @@ export default function AppLayout() {
             />
             <Stack.Screen name="session-changes/[session-id]" options={{ headerShown: false }} />
             <Stack.Screen name="shared/[token]" options={{ headerShown: false }} />
+            <Stack.Screen name="accept-invite/[token]" options={{ headerShown: false }} />
             <Stack.Screen name="agent-chat/model-picker" options={searchSheetOptions} />
             <Stack.Screen name="agent-chat/repo-picker" options={searchSheetOptions} />
             <Stack.Screen name="agent-chat/branch-picker" options={pickerSheetOptions} />

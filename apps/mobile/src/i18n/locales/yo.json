@@ -3799,6 +3799,26 @@
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
       "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+    },
+    "acceptInvite": {
+      "title": "Ìkésíni àjọ",
+      "confirmTitle": "Darapọ̀ mọ́ àjọ kan lórí Kilo",
+      "confirmDescription": "Tẹ́wọ́gbà ìkésíni láti darapọ̀ mọ́ àjọ yìí.",
+      "accept": "Tẹ́wọ́gbà ìkésíni",
+      "accepting": "Ń tẹ́wọ́gbà ìkésíni…",
+      "acceptedTitle": "O ti darapọ̀ mọ́ àjọ náà",
+      "acceptedDescription": "O ní àǹfààní sí {{organization}} nísisìyí.",
+      "ssoRequiredTitle": "Wọlé pẹ̀lú SSO láti tẹ̀síwájú",
+      "ssoRequiredDescription": "Àjọ yìí nílò ìwọlé ẹyọ kan. Jáde kí o sì wọlé pẹ̀lú SSO láti tẹ́wọ́gbà ìkésíni.",
+      "signOutAndContinue": "Jáde kí o sì tẹ̀síwájú pẹ̀lú SSO",
+      "invalidTitle": "Ìkésíni kò sí",
+      "notFound": "A kò rí ìkésíni yìí.",
+      "differentEmail": "A fi ìkésíni yìí ránṣẹ́ sí àdírẹ́sì ímeèlì mìíràn. Jáde kí o sì wọlé pẹ̀lú àkọọlẹ̀ tí a pè sí.",
+      "noLongerValid": "Ìkésíni yìí kò wúlò mọ́.",
+      "invalid": "Ìjápọ̀ ìkésíni yìí kò tọ́.",
+      "switchAccount": "Jáde kí o sì yí àkọọlẹ̀ padà",
+      "errorTitle": "A kò lè tẹ́wọ́gbà ìkésíni",
+      "errorTerminal": "Nǹkan kan ṣòfò nígbà tí a ń tẹ́wọ́gbà ìkésíni yìí. Gbìyànjú lẹ́yìn náà."
     }
   },
   "authErrors": {

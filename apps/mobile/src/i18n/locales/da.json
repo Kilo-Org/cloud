@@ -3856,6 +3856,26 @@
       "processingBlocked": "Behandling blokeret",
       "processingNeedsReview": "Behandlingen skal gennemgås",
       "retryHint": "Prøver at indlæse status for Kilo Pass igen."
+    },
+    "acceptInvite": {
+      "title": "Organisationsinvitation",
+      "confirmTitle": "Bliv medlem af en organisation på Kilo",
+      "confirmDescription": "Accepter invitationen for at blive medlem af denne organisation.",
+      "accept": "Accepter invitation",
+      "accepting": "Accepterer invitation…",
+      "acceptedTitle": "Du er blevet medlem af organisationen",
+      "acceptedDescription": "Du har nu adgang til {{organization}}.",
+      "ssoRequiredTitle": "Log ind med SSO for at fortsætte",
+      "ssoRequiredDescription": "Denne organisation kræver single sign-on. Log ud og log ind med SSO for at acceptere invitationen.",
+      "signOutAndContinue": "Log ud og fortsæt med SSO",
+      "invalidTitle": "Invitation ikke tilgængelig",
+      "notFound": "Denne invitation kunne ikke findes.",
+      "differentEmail": "Denne invitation blev sendt til en anden e-mailadresse. Log ud og log ind med den inviterede konto.",
+      "noLongerValid": "Denne invitation er ikke længere gyldig.",
+      "invalid": "Dette invitationslink er ugyldigt.",
+      "switchAccount": "Log ud og skift konto",
+      "errorTitle": "Kunne ikke acceptere invitationen",
+      "errorTerminal": "Der opstod en fejl under accept af denne invitation. Prøv igen senere."
     }
   },
   "authErrors": {

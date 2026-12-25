@@ -18,6 +18,7 @@ import { parsePendingDeepLinkRecord, type PendingDeepLinkRecord } from './deep-l
 import { currentRouteHref } from './current-route-href';
 import { opensDestination, shellRouteHref } from './deep-link-destination';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
+import { parseAcceptInviteLink } from './organization/accept-invite-link';
 import { hasAppScheme, isSystemSearchFamilyLink } from './system-search-families';
 
 type DeepLinkSource = PendingDeepLinkRecord['source'];
@@ -586,6 +587,15 @@ export function captureLaunchDeepLink(): void {
   }
   const url = readLaunchUrl();
   if (!url || isRemovedMobileDeepLink(url)) {
+    return;
+  }
+  const inviteHref = parseAcceptInviteLink(url);
+  if (inviteHref !== null) {
+    launchCapturedHref = inviteHref;
+    setPendingDeepLink(inviteHref, 'universal-link', {
+      fromLaunchAppScheme: hasAppScheme(url),
+      arrival: 'restored',
+    });
     return;
   }
   const resume = resolveIncomingResume(url);

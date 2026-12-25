@@ -3988,6 +3988,26 @@
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
       "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+    },
+    "acceptInvite": {
+      "title": "Zaproszenie do organizacji",
+      "confirmTitle": "Dołącz do organizacji w Kilo",
+      "confirmDescription": "Zaakceptuj zaproszenie, aby dołączyć do tej organizacji.",
+      "accept": "Zaakceptuj zaproszenie",
+      "accepting": "Akceptowanie zaproszenia…",
+      "acceptedTitle": "Dołączono do organizacji",
+      "acceptedDescription": "Masz teraz dostęp do {{organization}}.",
+      "ssoRequiredTitle": "Zaloguj się przez SSO, aby kontynuować",
+      "ssoRequiredDescription": "Ta organizacja wymaga logowania jednokrotnego. Wyloguj się i zaloguj przez SSO, aby zaakceptować zaproszenie.",
+      "signOutAndContinue": "Wyloguj się i kontynuuj przez SSO",
+      "invalidTitle": "Zaproszenie niedostępne",
+      "notFound": "Nie znaleziono tego zaproszenia.",
+      "differentEmail": "To zaproszenie zostało wysłane na inny adres e-mail. Wyloguj się i zaloguj na zaproszone konto.",
+      "noLongerValid": "To zaproszenie nie jest już ważne.",
+      "invalid": "Ten link zaproszenia jest nieprawidłowy.",
+      "switchAccount": "Wyloguj się i przełącz konto",
+      "errorTitle": "Nie udało się zaakceptować zaproszenia",
+      "errorTerminal": "Coś poszło nie tak podczas akceptowania tego zaproszenia. Spróbuj ponownie później."
     }
   },
   "feedback": {

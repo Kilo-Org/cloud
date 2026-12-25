@@ -4128,6 +4128,26 @@
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
       "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+    },
+    "acceptInvite": {
+      "title": "دعوة إلى المؤسسة",
+      "confirmTitle": "انضم إلى مؤسسة على Kilo",
+      "confirmDescription": "اقبل الدعوة للانضمام إلى هذه المؤسسة.",
+      "accept": "قبول الدعوة",
+      "accepting": "جارٍ قبول الدعوة…",
+      "acceptedTitle": "لقد انضممت إلى المؤسسة",
+      "acceptedDescription": "أصبح لديك الآن حق الوصول إلى {{organization}}.",
+      "ssoRequiredTitle": "سجّل الدخول عبر SSO للمتابعة",
+      "ssoRequiredDescription": "تتطلب هذه المؤسسة تسجيل الدخول الموحّد. سجّل الخروج ثم سجّل الدخول عبر SSO لقبول الدعوة.",
+      "signOutAndContinue": "سجّل الخروج وتابع عبر SSO",
+      "invalidTitle": "الدعوة غير متاحة",
+      "notFound": "تعذّر العثور على هذه الدعوة.",
+      "differentEmail": "أُرسلت هذه الدعوة إلى عنوان بريد إلكتروني مختلف. سجّل الخروج ثم سجّل الدخول بالحساب المدعو.",
+      "noLongerValid": "لم تعد هذه الدعوة صالحة.",
+      "invalid": "رابط الدعوة هذا غير صالح.",
+      "switchAccount": "سجّل الخروج وبدّل الحساب",
+      "errorTitle": "تعذّر قبول الدعوة",
+      "errorTerminal": "حدث خطأ أثناء قبول هذه الدعوة. حاول مرة أخرى لاحقًا."
     }
   },
   "feedback": {

@@ -3848,6 +3848,26 @@
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
       "retryHint": "Thử tải lại trạng thái Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Lời mời tham gia tổ chức",
+      "confirmTitle": "Tham gia một tổ chức trên Kilo",
+      "confirmDescription": "Chấp nhận lời mời để tham gia tổ chức này.",
+      "accept": "Chấp nhận lời mời",
+      "accepting": "Đang chấp nhận lời mời…",
+      "acceptedTitle": "Bạn đã tham gia tổ chức",
+      "acceptedDescription": "Bạn hiện có quyền truy cập vào {{organization}}.",
+      "ssoRequiredTitle": "Đăng nhập bằng SSO để tiếp tục",
+      "ssoRequiredDescription": "Tổ chức này yêu cầu đăng nhập một lần (SSO). Hãy đăng xuất và đăng nhập bằng SSO để chấp nhận lời mời.",
+      "signOutAndContinue": "Đăng xuất và tiếp tục với SSO",
+      "invalidTitle": "Lời mời không khả dụng",
+      "notFound": "Không thể tìm thấy lời mời này.",
+      "differentEmail": "Lời mời này đã được gửi đến một địa chỉ email khác. Hãy đăng xuất và đăng nhập bằng tài khoản được mời.",
+      "noLongerValid": "Lời mời này không còn hợp lệ.",
+      "invalid": "Liên kết lời mời này không hợp lệ.",
+      "switchAccount": "Đăng xuất và chuyển tài khoản",
+      "errorTitle": "Không thể chấp nhận lời mời",
+      "errorTerminal": "Đã xảy ra lỗi khi chấp nhận lời mời này. Hãy thử lại sau."
     }
   },
   "feedback": {

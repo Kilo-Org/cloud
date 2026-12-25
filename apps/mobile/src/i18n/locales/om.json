@@ -3856,6 +3856,26 @@
       "processingBlocked": "Adeemsi uggurameera",
       "processingNeedsReview": "Adeemsi sakatta'uu barbaada",
       "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala."
+    },
+    "acceptInvite": {
+      "title": "Affeerama dhaabbataa",
+      "confirmTitle": "Kilo irratti dhaabbata keessatti makadhu",
+      "confirmDescription": "Affeerama dhaabbata kana keessatti makachuuf fudhadhu.",
+      "accept": "Affeerama fudhadhu",
+      "accepting": "Affeerama fudhachaa jira…",
+      "acceptedTitle": "Dhaabbata keessatti makatte",
+      "acceptedDescription": "Amma {{organization}} irratti argannaa qabda.",
+      "ssoRequiredTitle": "Itti fufuuf SSO waliin seeni",
+      "ssoRequiredDescription": "Dhaabbanni kun single sign-on barbaada. Affeerama fudhachuuf ba'iit SSO waliin seeni.",
+      "signOutAndContinue": "Ba'iit SSO waliin itti fufi",
+      "invalidTitle": "Affeeramni hin argamne",
+      "notFound": "Affeeramni kun hin argamne.",
+      "differentEmail": "Affeeramni kun teessoo imeelii biraatti ergameera. Ba'iit herrega affeerameen seeni.",
+      "noLongerValid": "Affeeramni kun amma hin fayyadu.",
+      "invalid": "Liinkiin affeeramaa kun hin fayyadu.",
+      "switchAccount": "Ba'iit herrega jijjiiri",
+      "errorTitle": "Affeerama fudhachuu hin dandeenye",
+      "errorTerminal": "Affeerama kana fudhachuu irratti rakkoon uumame. Booda irra deebi'iit yaali."
     }
   },
   "authErrors": {

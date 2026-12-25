@@ -3856,6 +3856,26 @@
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
       "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Pōwhiri rōpū",
+      "confirmTitle": "Uru ki tētahi rōpū i Kilo",
+      "confirmDescription": "Whakaaetia te pōwhiri kia uru ki tēnei rōpū.",
+      "accept": "Whakaaetia te pōwhiri",
+      "accepting": "E whakaaetia ana te pōwhiri…",
+      "acceptedTitle": "Kua uru koe ki te rōpū",
+      "acceptedDescription": "Kua whai āhei koe ināianei ki {{organization}}.",
+      "ssoRequiredTitle": "Takiuru mā SSO kia haere tonu",
+      "ssoRequiredDescription": "E hiahia ana tēnei rōpū ki te takiuru kotahi. Takiputa, ka takiuru mā SSO hei whakaae i te pōwhiri.",
+      "signOutAndContinue": "Takiputa, ka haere tonu mā SSO",
+      "invalidTitle": "Kāore te pōwhiri i te wātea",
+      "notFound": "Kāore i kitea tēnei pōwhiri.",
+      "differentEmail": "I tukuna tēnei pōwhiri ki tētahi wāhitau īmēra rerekē. Takiputa, ka takiuru mā te pūkete i pōwhiritia.",
+      "noLongerValid": "Kua kore tēnei pōwhiri e whai mana.",
+      "invalid": "Kāore tēnei hononga pōwhiri e whai mana.",
+      "switchAccount": "Takiputa, ka huri pūkete",
+      "errorTitle": "Kāore i taea te whakaae i te pōwhiri",
+      "errorTerminal": "I puta he hapa i te wā e whakaae ana i tēnei pōwhiri. Whakamātauria anō ā muri ake nei."
     }
   },
   "authErrors": {

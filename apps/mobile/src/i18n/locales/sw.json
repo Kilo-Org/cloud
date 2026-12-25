@@ -3856,6 +3856,26 @@
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
       "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Mwaliko wa shirika",
+      "confirmTitle": "Jiunge na shirika kwenye Kilo",
+      "confirmDescription": "Kubali mwaliko ili kujiunga na shirika hili.",
+      "accept": "Kubali mwaliko",
+      "accepting": "Inakubali mwaliko…",
+      "acceptedTitle": "Umejiunga na shirika",
+      "acceptedDescription": "Sasa una ufikiaji wa {{organization}}.",
+      "ssoRequiredTitle": "Ingia kwa SSO ili kuendelea",
+      "ssoRequiredDescription": "Shirika hili linahitaji uthibitishaji wa kuingia kwa njia moja. Toka na uingie kwa SSO ili kukubali mwaliko.",
+      "signOutAndContinue": "Toka na uendelee kwa SSO",
+      "invalidTitle": "Mwaliko haupatikani",
+      "notFound": "Mwaliko huu haukupatikana.",
+      "differentEmail": "Mwaliko huu ulitumwa kwa barua pepe tofauti. Toka na uingie kwa akaunti iliyoalikwa.",
+      "noLongerValid": "Mwaliko huu si halali tena.",
+      "invalid": "Kiungo hiki cha mwaliko si halali.",
+      "switchAccount": "Toka na ubadilishe akaunti",
+      "errorTitle": "Imeshindikana kukubali mwaliko",
+      "errorTerminal": "Hitilafu imetokea wakati wa kukubali mwaliko huu. Jaribu tena baadaye."
     }
   },
   "authErrors": {

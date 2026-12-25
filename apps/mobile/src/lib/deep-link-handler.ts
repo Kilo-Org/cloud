@@ -8,6 +8,7 @@ import {
   wasLaunchLinkHandled,
 } from './deep-link-launch';
 import { isRemovedMobileDeepLink } from './deep-link-policy';
+import { parseAcceptInviteLink } from './organization/accept-invite-link';
 import { parseGitHubReturnParams, setGitHubInstallReturnOutcome } from './github-install-return';
 import { isSystemSearchFamilyLink } from './system-search-families';
 
@@ -56,6 +57,13 @@ export function redirectSystemPath({
   try {
     if (isRemovedMobileDeepLink(path)) {
       return initial ? '/' : null;
+    }
+    const inviteHref = parseAcceptInviteLink(path);
+    if (inviteHref !== null) {
+      if (!initial || wasLaunchLinkHandled() !== inviteHref) {
+        setPendingDeepLink(inviteHref, 'universal-link');
+      }
+      return null;
     }
     const resume = resolveIncomingResume(path);
     // Not a universal-link route: only the app's own route namespace reaches the

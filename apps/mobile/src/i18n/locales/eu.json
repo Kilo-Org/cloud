@@ -3856,6 +3856,26 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "acceptInvite": {
+      "title": "Erakundearen gonbidapena",
+      "confirmTitle": "Batu erakunde batean Kilo-n",
+      "confirmDescription": "Onartu gonbidapena erakunde honetan batzeko.",
+      "accept": "Onartu gonbidapena",
+      "accepting": "Gonbidapena onartzen…",
+      "acceptedTitle": "Erakundera batu zara",
+      "acceptedDescription": "Orain {{organization}}-rako sarbidea duzu.",
+      "ssoRequiredTitle": "Hasi saioa SSO bidez jarraitzeko",
+      "ssoRequiredDescription": "Erakunde honek saio bakarra behar du. Itxi saioa eta hasi saioa SSO bidez gonbidapena onartzeko.",
+      "signOutAndContinue": "Itxi saioa eta jarraitu SSO bidez",
+      "invalidTitle": "Gonbidapena ez dago erabilgarri",
+      "notFound": "Ezin izan da gonbidapen hau aurkitu.",
+      "differentEmail": "Gonbidapen hau beste helbide elektroniko batera bidali zen. Itxi saioa eta hasi saioa gonbidatutako kontuarekin.",
+      "noLongerValid": "Gonbidapen hau ez da jada baliozkoa.",
+      "invalid": "Gonbidapen-esteka hau ez da baliozkoa.",
+      "switchAccount": "Itxi saioa eta aldatu kontua",
+      "errorTitle": "Ezin izan da gonbidapena onartu",
+      "errorTerminal": "Zerbait oker joan da gonbidapen hau onartzean. Saiatu berriro geroago."
     }
   },
   "authErrors": {

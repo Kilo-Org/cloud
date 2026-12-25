@@ -3856,6 +3856,26 @@
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
       "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+    },
+    "acceptInvite": {
+      "title": "Envitasyon òganizasyon",
+      "confirmTitle": "Rantre nan yon òganizasyon sou Kilo",
+      "confirmDescription": "Aksepte envitasyon an pou rantre nan òganizasyon sa a.",
+      "accept": "Aksepte envitasyon an",
+      "accepting": "N ap aksepte envitasyon an…",
+      "acceptedTitle": "Ou rantre nan òganizasyon an",
+      "acceptedDescription": "Kounye a ou gen aksè a {{organization}}.",
+      "ssoRequiredTitle": "Konekte ak SSO pou kontinye",
+      "ssoRequiredDescription": "Òganizasyon sa a mande koneksyon inik. Dekonekte epi konekte ak SSO pou aksepte envitasyon an.",
+      "signOutAndContinue": "Dekonekte epi kontinye ak SSO",
+      "invalidTitle": "Envitasyon pa disponib",
+      "notFound": "Nou pa t kapab jwenn envitasyon sa a.",
+      "differentEmail": "Envitasyon sa a te voye nan yon lòt adrès imèl. Dekonekte epi konekte ak kont ki te envite a.",
+      "noLongerValid": "Envitasyon sa a pa valid ankò.",
+      "invalid": "Lyen envitasyon sa a pa valid.",
+      "switchAccount": "Dekonekte epi chanje kont",
+      "errorTitle": "Nou pa t kapab aksepte envitasyon an",
+      "errorTerminal": "Yon bagay mal pase pandan n ap aksepte envitasyon sa a. Eseye ankò pita."
     }
   },
   "authErrors": {

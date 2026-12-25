@@ -323,6 +323,15 @@ export function redirectSystemPath({
       }
       return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only organization invitation states
+    // (`kiloapp:///dev/accept-invite-fixture/<confirm|accepting|accepted|sso-required|invalid|error>`).
+    const acceptInviteFixture =
+      /(?:^|\/)dev\/accept-invite-fixture\/(confirm|accepting|accepted|sso-required|invalid|error)\/?$/.exec(
+        path
+      );
+    if (acceptInviteFixture) {
+      return `/(auth)/accept-invite-fixture?state=${acceptInviteFixture[1]}`;
+    }
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
     const codingPlansFixture =

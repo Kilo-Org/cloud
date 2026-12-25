@@ -3926,6 +3926,26 @@
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
       "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+    },
+    "acceptInvite": {
+      "title": "Organizācijas uzaicinājums",
+      "confirmTitle": "Pievienojieties organizācijai Kilo",
+      "confirmDescription": "Pieņemiet uzaicinājumu, lai pievienotos šai organizācijai.",
+      "accept": "Pieņemt uzaicinājumu",
+      "accepting": "Uzaicinājums tiek pieņemts…",
+      "acceptedTitle": "Jūs pievienojāties organizācijai",
+      "acceptedDescription": "Tagad jums ir piekļuve {{organization}}.",
+      "ssoRequiredTitle": "Pierakstieties ar SSO, lai turpinātu",
+      "ssoRequiredDescription": "Šī organizācija pieprasa vienoto pierakstīšanos. Izrakstieties un pierakstieties ar SSO, lai pieņemtu uzaicinājumu.",
+      "signOutAndContinue": "Izrakstīties un turpināt ar SSO",
+      "invalidTitle": "Uzaicinājums nav pieejams",
+      "notFound": "Šo uzaicinājumu nevarēja atrast.",
+      "differentEmail": "Šis uzaicinājums tika nosūtīts uz citu e-pasta adresi. Izrakstieties un pierakstieties ar uzaicināto kontu.",
+      "noLongerValid": "Šis uzaicinājums vairs nav derīgs.",
+      "invalid": "Šī uzaicinājuma saite nav derīga.",
+      "switchAccount": "Izrakstīties un mainīt kontu",
+      "errorTitle": "Neizdevās pieņemt uzaicinājumu",
+      "errorTerminal": "Pieņemot šo uzaicinājumu, radās problēma. Vēlāk mēģiniet vēlreiz."
     }
   },
   "authErrors": {

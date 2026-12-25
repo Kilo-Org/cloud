@@ -3507,6 +3507,26 @@
     "sendFeedback": "Send feedback"
   },
   "organization": {
+    "acceptInvite": {
+      "title": "Organization invitation",
+      "confirmTitle": "Join an organization on Kilo",
+      "confirmDescription": "Accept the invitation to join this organization.",
+      "accept": "Accept invitation",
+      "accepting": "Accepting invitation…",
+      "acceptedTitle": "You joined the organization",
+      "acceptedDescription": "You now have access to {{organization}}.",
+      "ssoRequiredTitle": "Sign in with SSO to continue",
+      "ssoRequiredDescription": "This organization requires single sign-on. Sign out and sign in with SSO to accept the invitation.",
+      "signOutAndContinue": "Sign out and continue with SSO",
+      "invalidTitle": "Invitation unavailable",
+      "notFound": "This invitation could not be found.",
+      "differentEmail": "This invitation was sent to a different email address. Sign out and sign in with the invited account.",
+      "noLongerValid": "This invitation is no longer valid.",
+      "invalid": "This invitation link is invalid.",
+      "switchAccount": "Sign out and switch account",
+      "errorTitle": "Couldn't accept invitation",
+      "errorTerminal": "Something went wrong while accepting this invitation. Try again later."
+    },
     "auditLog": {
       "title": "Audit log",
       "permissionDenied": "Only an organization owner, admin or billing manager on the Enterprise plan can read its audit log. $t(organization.boundary.accessDeniedDescription)",

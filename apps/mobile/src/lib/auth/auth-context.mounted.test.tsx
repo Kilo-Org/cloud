@@ -704,6 +704,20 @@ describe('AuthProvider account boundary', () => {
     );
   });
 
+  it('maps a parked invitation launch link to the native invitation route after sign-in', async () => {
+    const auth = await mount();
+    hoisted.takeLaunchUrl.mockReturnValueOnce('kiloapp:///users/accept-invite/token-1');
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(setPendingDeepLink).toHaveBeenCalledExactlyOnceWith(
+      '/(app)/accept-invite/token-1',
+      'universal-link'
+    );
+  });
+
   it('stops waiting for a clear that never answers', async () => {
     const auth = await mount();
     const started = Promise.withResolvers<undefined>();

@@ -3797,6 +3797,26 @@
       "processingNeedsReview": "ຕ້ອງກວດສອບການປະມວນຜົນ",
       "retryHint": "ລອງໂຫຼດສະຖານະ Kilo Pass ອີກຄັ້ງ.",
       "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ"
+    },
+    "acceptInvite": {
+      "title": "ຄຳເຊີນເຂົ້າອົງກອນ",
+      "confirmTitle": "ເຂົ້າຮ່ວມອົງກອນໃນ Kilo",
+      "confirmDescription": "ຍອມຮັບຄຳເຊີນເພື່ອເຂົ້າຮ່ວມອົງກອນນີ້.",
+      "accept": "ຍອມຮັບຄຳເຊີນ",
+      "accepting": "ກຳລັງຍອມຮັບຄຳເຊີນ…",
+      "acceptedTitle": "ທ່ານໄດ້ເຂົ້າຮ່ວມອົງກອນແລ້ວ",
+      "acceptedDescription": "ຕອນນີ້ທ່ານສາມາດເຂົ້າເຖິງ {{organization}} ໄດ້ແລ້ວ.",
+      "ssoRequiredTitle": "ເຂົ້າສູ່ລະບົບດ້ວຍ SSO ເພື່ອສືບຕໍ່",
+      "ssoRequiredDescription": "ອົງກອນນີ້ຮຽກຮ້ອງໃຫ້ໃຊ້ single sign-on. ອອກຈາກລະບົບ ແລະ ເຂົ້າສູ່ລະບົບດ້ວຍ SSO ເພື່ອຍອມຮັບຄຳເຊີນ.",
+      "signOutAndContinue": "ອອກຈາກລະບົບ ແລະ ສືບຕໍ່ດ້ວຍ SSO",
+      "invalidTitle": "ຄຳເຊີນບໍ່ສາມາດໃຊ້ໄດ້",
+      "notFound": "ບໍ່ພົບຄຳເຊີນນີ້.",
+      "differentEmail": "ຄຳເຊີນນີ້ຖືກສົ່ງໄປຫາທີ່ຢູ່ອີເມວອື່ນ. ອອກຈາກລະບົບ ແລະ ເຂົ້າສູ່ລະບົບດ້ວຍບັນຊີທີ່ໄດ້ຮັບຄຳເຊີນ.",
+      "noLongerValid": "ຄຳເຊີນນີ້ບໍ່ມີຜົນໃຊ້ອີກຕໍ່ໄປແລ້ວ.",
+      "invalid": "ລິ້ງຄຳເຊີນນີ້ບໍ່ຖືກຕ້ອງ.",
+      "switchAccount": "ອອກຈາກລະບົບ ແລະ ປ່ຽນບັນຊີ",
+      "errorTitle": "ບໍ່ສາມາດຍອມຮັບຄຳເຊີນໄດ້",
+      "errorTerminal": "ເກີດຂໍ້ຜິດພາດຂະນະຍອມຮັບຄຳເຊີນນີ້. ລອງໃໝ່ພາຍຫຼັງ."
     }
   },
   "authErrors": {

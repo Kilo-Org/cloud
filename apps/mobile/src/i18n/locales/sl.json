@@ -3996,6 +3996,26 @@
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
       "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+    },
+    "acceptInvite": {
+      "title": "Povabilo v organizacijo",
+      "confirmTitle": "Pridružite se organizaciji v Kilu",
+      "confirmDescription": "Sprejmite povabilo za pridružitev tej organizaciji.",
+      "accept": "Sprejmite povabilo",
+      "accepting": "Sprejemanje povabila…",
+      "acceptedTitle": "Pridružili ste se organizaciji",
+      "acceptedDescription": "Zdaj imate dostop do {{organization}}.",
+      "ssoRequiredTitle": "Za nadaljevanje se prijavite z SSO",
+      "ssoRequiredDescription": "Ta organizacija zahteva enotno prijavo. Odjavite se in se prijavite z SSO, da sprejmete povabilo.",
+      "signOutAndContinue": "Odjavite se in nadaljujte z SSO",
+      "invalidTitle": "Povabilo ni na voljo",
+      "notFound": "Tega povabila ni bilo mogoče najti.",
+      "differentEmail": "To povabilo je bilo poslano na drug e-poštni naslov. Odjavite se in se prijavite z računom, ki je prejel povabilo.",
+      "noLongerValid": "To povabilo ni več veljavno.",
+      "invalid": "Ta povezava povabila ni veljavna.",
+      "switchAccount": "Odjavite se in zamenjajte račun",
+      "errorTitle": "Povabila ni bilo mogoče sprejeti",
+      "errorTerminal": "Pri sprejemanju tega povabila je prišlo do napake. Poskusite znova pozneje."
     }
   },
   "authErrors": {

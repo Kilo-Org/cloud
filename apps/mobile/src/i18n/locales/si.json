@@ -3856,6 +3856,26 @@
       "processingBlocked": "සැකසීම අවහිර වී ඇත",
       "processingNeedsReview": "සැකසීම සමාලෝචනය කළ යුතුයි",
       "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි."
+    },
+    "acceptInvite": {
+      "title": "සංවිධාන ආරාධනය",
+      "confirmTitle": "Kilo හි සංවිධානයකට එක් වන්න",
+      "confirmDescription": "මෙම සංවිධානයට එක් වීමට ආරාධනය පිළිගන්න.",
+      "accept": "ආරාධනය පිළිගන්න",
+      "accepting": "ආරාධනය පිළිගනිමින්…",
+      "acceptedTitle": "ඔබ සංවිධානයට එක් විය",
+      "acceptedDescription": "දැන් ඔබට {{organization}} වෙත ප්‍රවේශය ඇත.",
+      "ssoRequiredTitle": "ඉදිරියට යාමට SSO සමඟ පිවිසෙන්න",
+      "ssoRequiredDescription": "මෙම සංවිධානයට තනි පිවිසුම අවශ්‍ය වේ. ආරාධනය පිළිගැනීමට පිට වී SSO සමඟ පිවිසෙන්න.",
+      "signOutAndContinue": "පිට වී SSO සමඟ ඉදිරියට යන්න",
+      "invalidTitle": "ආරාධනය ලබාගත නොහැක",
+      "notFound": "මෙම ආරාධනය හමු නොවීය.",
+      "differentEmail": "මෙම ආරාධනය වෙනත් විද්‍යුත් තැපැල් ලිපිනයකට යවා ඇත. පිට වී ආරාධනය ලැබුණු ගිණුම සමඟ පිවිසෙන්න.",
+      "noLongerValid": "මෙම ආරාධනය තවදුරටත් වලංගු නොවේ.",
+      "invalid": "මෙම ආරාධන සබැඳිය අවලංගු වේ.",
+      "switchAccount": "පිට වී ගිණුම මාරු කරන්න",
+      "errorTitle": "ආරාධනය පිළිගත නොහැකි විය",
+      "errorTerminal": "මෙම ආරාධනය පිළිගැනීමේදී යම් දෝෂයක් සිදු විය. පසුව නැවත උත්සාහ කරන්න."
     }
   },
   "authErrors": {

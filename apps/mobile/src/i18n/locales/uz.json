@@ -3856,6 +3856,26 @@
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
       "retryHint": "Kilo Pass holatini qayta yuklaydi."
+    },
+    "acceptInvite": {
+      "title": "Tashkilot taklifi",
+      "confirmTitle": "Kilo'da tashkilotga qo'shiling",
+      "confirmDescription": "Ushbu tashkilotga qo'shilish taklifini qabul qiling.",
+      "accept": "Taklifni qabul qilish",
+      "accepting": "Taklif qabul qilinmoqda…",
+      "acceptedTitle": "Siz tashkilotga qo'shildingiz",
+      "acceptedDescription": "Endi siz {{organization}}ga kirish huquqiga egasiz.",
+      "ssoRequiredTitle": "Davom etish uchun SSO bilan tizimga kiring",
+      "ssoRequiredDescription": "Ushbu tashkilot yagona tizimga kirishni (SSO) talab qiladi. Taklifni qabul qilish uchun tizimdan chiqing va SSO bilan tizimga kiring.",
+      "signOutAndContinue": "Tizimdan chiqib, SSO bilan davom eting",
+      "invalidTitle": "Taklif mavjud emas",
+      "notFound": "Bu taklif topilmadi.",
+      "differentEmail": "Bu taklif boshqa elektron pochta manziliga yuborilgan. Tizimdan chiqib, taklif qilingan hisob bilan tizimga kiring.",
+      "noLongerValid": "Bu taklif endi amal qilmaydi.",
+      "invalid": "Bu taklif havolasi noto'g'ri.",
+      "switchAccount": "Tizimdan chiqib, hisobni almashtiring",
+      "errorTitle": "Taklifni qabul qilib bo'lmadi",
+      "errorTerminal": "Ushbu taklifni qabul qilishda xatolik yuz berdi. Keyinroq qayta urinib ko'ring."
     }
   },
   "authErrors": {

@@ -3856,6 +3856,26 @@
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
       "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Isimemo senhlangano",
+      "confirmTitle": "Joyina inhlangano ku-Kilo",
+      "confirmDescription": "Amukela isimemo sokujoyina le nhlangano.",
+      "accept": "Amukela isimemo",
+      "accepting": "Kuyamukelwa isimemo…",
+      "acceptedTitle": "Ujoyine inhlangano",
+      "acceptedDescription": "Manje usunokufinyelela ku-{{organization}}.",
+      "ssoRequiredTitle": "Ngena nge-SSO ukuze uqhubeke",
+      "ssoRequiredDescription": "Le nhlangano idinga ukungena ngokukodwa. Phuma bese ungena nge-SSO ukuze wamukele isimemo.",
+      "signOutAndContinue": "Phuma bese uqhubeka nge-SSO",
+      "invalidTitle": "Isimemo asitholakali",
+      "notFound": "Lesi simemo asitholakalanga.",
+      "differentEmail": "Lesi simemo sithunyelwe kukheli le-imeyili elihlukile. Phuma bese ungena nge-akhawunti emenyiwe.",
+      "noLongerValid": "Lesi simemo asisavumelekile.",
+      "invalid": "Lesi sixhumanisi sesimemo asivumelekile.",
+      "switchAccount": "Phuma bese ushintsha i-akhawunti",
+      "errorTitle": "Akukwazekanga ukwamukela isimemo",
+      "errorTerminal": "Kukhona okungahambanga kahle ngenkathi kumukelwa lesi simemo. Zama futhi kamuva."
     }
   },
   "authErrors": {

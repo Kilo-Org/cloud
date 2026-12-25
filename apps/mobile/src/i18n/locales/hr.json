@@ -3926,6 +3926,26 @@
       "processingNeedsReview": "Potrebna je provjera obrade",
       "retryHint": "Ponovno pokušava učitati status pretplate Kilo Pass.",
       "paidSeat_few": "{{displayCount}} plaćena mjesta"
+    },
+    "acceptInvite": {
+      "title": "Pozivnica organizacije",
+      "confirmTitle": "Pridružite se organizaciji na Kilo",
+      "confirmDescription": "Prihvatite pozivnicu i pridružite se ovoj organizaciji.",
+      "accept": "Prihvati pozivnicu",
+      "accepting": "Prihvaćanje pozivnice…",
+      "acceptedTitle": "Pridružili ste se organizaciji",
+      "acceptedDescription": "Sada imate pristup organizaciji {{organization}}.",
+      "ssoRequiredTitle": "Prijavite se putem SSO da biste nastavili",
+      "ssoRequiredDescription": "Ova organizacija zahtijeva jedinstvenu prijavu. Odjavite se i prijavite putem SSO da biste prihvatili pozivnicu.",
+      "signOutAndContinue": "Odjavite se i nastavite putem SSO",
+      "invalidTitle": "Pozivnica nije dostupna",
+      "notFound": "Ova pozivnica nije pronađena.",
+      "differentEmail": "Ova pozivnica poslana je na drugu adresu e-pošte. Odjavite se i prijavite s pozvanim računom.",
+      "noLongerValid": "Ova pozivnica više nije valjana.",
+      "invalid": "Ova poveznica pozivnice nije valjana.",
+      "switchAccount": "Odjavite se i promijenite račun",
+      "errorTitle": "Pozivnicu nije moguće prihvatiti",
+      "errorTerminal": "Došlo je do pogreške pri prihvaćanju ove pozivnice. Pokušajte ponovno kasnije."
     }
   },
   "authErrors": {

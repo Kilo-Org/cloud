@@ -3856,6 +3856,26 @@
       "processingBlocked": "Behandling blokkert",
       "processingNeedsReview": "Behandlingen må kontrolleres",
       "retryHint": "Prøver å laste inn status for Kilo Pass på nytt."
+    },
+    "acceptInvite": {
+      "title": "Organisasjonsinvitasjon",
+      "confirmTitle": "Bli med i en organisasjon på Kilo",
+      "confirmDescription": "Godta invitasjonen for å bli med i denne organisasjonen.",
+      "accept": "Godta invitasjon",
+      "accepting": "Godtar invitasjon…",
+      "acceptedTitle": "Du ble med i organisasjonen",
+      "acceptedDescription": "Du har nå tilgang til {{organization}}.",
+      "ssoRequiredTitle": "Logg inn med SSO for å fortsette",
+      "ssoRequiredDescription": "Denne organisasjonen krever enkeltpålogging. Logg ut og logg inn med SSO for å godta invitasjonen.",
+      "signOutAndContinue": "Logg ut og fortsett med SSO",
+      "invalidTitle": "Invitasjonen er utilgjengelig",
+      "notFound": "Denne invitasjonen ble ikke funnet.",
+      "differentEmail": "Denne invitasjonen ble sendt til en annen e-postadresse. Logg ut og logg inn med den inviterte kontoen.",
+      "noLongerValid": "Denne invitasjonen er ikke lenger gyldig.",
+      "invalid": "Denne invitasjonslenken er ugyldig.",
+      "switchAccount": "Logg ut og bytt konto",
+      "errorTitle": "Kunne ikke godta invitasjonen",
+      "errorTerminal": "Noe gikk galt da denne invitasjonen skulle godtas. Prøv igjen senere."
     }
   },
   "authErrors": {

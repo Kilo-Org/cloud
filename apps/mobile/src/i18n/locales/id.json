@@ -3788,6 +3788,26 @@
       "processingNeedsReview": "Pemrosesan perlu ditinjau",
       "retryHint": "Mencoba memuat ulang status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} lisensi berbayar"
+    },
+    "acceptInvite": {
+      "title": "Undangan organisasi",
+      "confirmTitle": "Bergabung dengan organisasi di Kilo",
+      "confirmDescription": "Terima undangan untuk bergabung dengan organisasi ini.",
+      "accept": "Terima undangan",
+      "accepting": "Menerima undangan…",
+      "acceptedTitle": "Anda bergabung dengan organisasi",
+      "acceptedDescription": "Anda sekarang memiliki akses ke {{organization}}.",
+      "ssoRequiredTitle": "Masuk dengan SSO untuk melanjutkan",
+      "ssoRequiredDescription": "Organisasi ini memerlukan single sign-on. Keluar dan masuk dengan SSO untuk menerima undangan.",
+      "signOutAndContinue": "Keluar dan lanjutkan dengan SSO",
+      "invalidTitle": "Undangan tidak tersedia",
+      "notFound": "Undangan ini tidak dapat ditemukan.",
+      "differentEmail": "Undangan ini dikirim ke alamat email yang berbeda. Keluar dan masuk dengan akun yang diundang.",
+      "noLongerValid": "Undangan ini tidak lagi valid.",
+      "invalid": "Tautan undangan ini tidak valid.",
+      "switchAccount": "Keluar dan ganti akun",
+      "errorTitle": "Tidak dapat menerima undangan",
+      "errorTerminal": "Terjadi kesalahan saat menerima undangan ini. Coba lagi nanti."
     }
   },
   "feedback": {

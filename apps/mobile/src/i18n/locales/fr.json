@@ -3918,6 +3918,26 @@
       "processingNeedsReview": "Traitement à examiner",
       "retryHint": "Relance le chargement du statut de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licences payées"
+    },
+    "acceptInvite": {
+      "title": "Invitation à rejoindre une organisation",
+      "confirmTitle": "Rejoindre une organisation sur Kilo",
+      "confirmDescription": "Acceptez l'invitation à rejoindre cette organisation.",
+      "accept": "Accepter l'invitation",
+      "accepting": "Acceptation de l'invitation…",
+      "acceptedTitle": "Vous avez rejoint l'organisation",
+      "acceptedDescription": "Vous avez désormais accès à {{organization}}.",
+      "ssoRequiredTitle": "Connectez-vous via SSO pour continuer",
+      "ssoRequiredDescription": "Cette organisation exige l'authentification unique. Déconnectez-vous et reconnectez-vous via SSO pour accepter l'invitation.",
+      "signOutAndContinue": "Se déconnecter et continuer avec SSO",
+      "invalidTitle": "Invitation indisponible",
+      "notFound": "Cette invitation est introuvable.",
+      "differentEmail": "Cette invitation a été envoyée à une autre adresse e-mail. Déconnectez-vous et connectez-vous avec le compte invité.",
+      "noLongerValid": "Cette invitation n'est plus valide.",
+      "invalid": "Ce lien d'invitation n'est pas valide.",
+      "switchAccount": "Se déconnecter et changer de compte",
+      "errorTitle": "Impossible d'accepter l'invitation",
+      "errorTerminal": "Une erreur s'est produite lors de l'acceptation de cette invitation. Réessayez plus tard."
     }
   },
   "feedback": {

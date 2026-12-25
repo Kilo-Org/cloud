@@ -3785,6 +3785,26 @@
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
       "retryHint": "重新載入 Kilo Pass 狀態。"
+    },
+    "acceptInvite": {
+      "title": "組織邀請",
+      "confirmTitle": "加入 Kilo 上的組織",
+      "confirmDescription": "接受邀請以加入此組織。",
+      "accept": "接受邀請",
+      "accepting": "正在接受邀請…",
+      "acceptedTitle": "您已加入組織",
+      "acceptedDescription": "您現在可以存取 {{organization}}。",
+      "ssoRequiredTitle": "使用 SSO 登入以繼續",
+      "ssoRequiredDescription": "此組織需要單一登入。請登出並使用 SSO 登入以接受邀請。",
+      "signOutAndContinue": "登出並使用 SSO 繼續",
+      "invalidTitle": "邀請無法使用",
+      "notFound": "找不到此邀請。",
+      "differentEmail": "此邀請已寄送至其他電子郵件地址。請登出並使用受邀的帳號登入。",
+      "noLongerValid": "此邀請已不再有效。",
+      "invalid": "此邀請連結無效。",
+      "switchAccount": "登出並切換帳號",
+      "errorTitle": "無法接受邀請",
+      "errorTerminal": "接受此邀請時發生錯誤。請稍後再試。"
     }
   },
   "feedback": {

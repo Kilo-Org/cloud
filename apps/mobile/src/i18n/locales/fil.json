@@ -3856,6 +3856,26 @@
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
       "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Imbitasyon sa organisasyon",
+      "confirmTitle": "Sumali sa isang organisasyon sa Kilo",
+      "confirmDescription": "Tanggapin ang imbitasyon para sumali sa organisasyong ito.",
+      "accept": "Tanggapin ang imbitasyon",
+      "accepting": "Tinatanggap ang imbitasyon…",
+      "acceptedTitle": "Sumali ka sa organisasyon",
+      "acceptedDescription": "May access ka na ngayon sa {{organization}}.",
+      "ssoRequiredTitle": "Mag-sign in gamit ang SSO para magpatuloy",
+      "ssoRequiredDescription": "Kinakailangan ng organisasyong ito ang single sign-on. Mag-sign out at mag-sign in gamit ang SSO para tanggapin ang imbitasyon.",
+      "signOutAndContinue": "Mag-sign out at magpatuloy gamit ang SSO",
+      "invalidTitle": "Hindi available ang imbitasyon",
+      "notFound": "Hindi mahanap ang imbitasyong ito.",
+      "differentEmail": "Ipinadala ang imbitasyong ito sa ibang email address. Mag-sign out at mag-sign in gamit ang inimbita na account.",
+      "noLongerValid": "Hindi na valid ang imbitasyong ito.",
+      "invalid": "Hindi valid ang link ng imbitasyong ito.",
+      "switchAccount": "Mag-sign out at lumipat ng account",
+      "errorTitle": "Hindi matanggap ang imbitasyon",
+      "errorTerminal": "May nangyaring mali habang tinatanggap ang imbitasyong ito. Subukan muli mamaya."
     }
   },
   "authErrors": {

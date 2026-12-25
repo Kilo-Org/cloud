@@ -3856,6 +3856,26 @@
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
       "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Ftesë organizate",
+      "confirmTitle": "Bashkohuni me një organizatë në Kilo",
+      "confirmDescription": "Pranoni ftesën për t'u bashkuar me këtë organizatë.",
+      "accept": "Prano ftesën",
+      "accepting": "Po pranohet ftesa…",
+      "acceptedTitle": "U bashkuat me organizatën",
+      "acceptedDescription": "Tani keni akses te {{organization}}.",
+      "ssoRequiredTitle": "Identifikohuni me SSO për të vazhduar",
+      "ssoRequiredDescription": "Kjo organizatë kërkon identifikim të vetëm. Dilni dhe identifikohuni me SSO për të pranuar ftesën.",
+      "signOutAndContinue": "Dilni dhe vazhdoni me SSO",
+      "invalidTitle": "Ftesa nuk është e disponueshme",
+      "notFound": "Kjo ftesë nuk u gjet.",
+      "differentEmail": "Kjo ftesë u dërgua në një adresë tjetër emaili. Dilni dhe identifikohuni me llogarinë e ftuar.",
+      "noLongerValid": "Kjo ftesë nuk është më e vlefshme.",
+      "invalid": "Kjo lidhje ftese është e pavlefshme.",
+      "switchAccount": "Dilni dhe ndërroni llogarinë",
+      "errorTitle": "Ftesa nuk mund të pranohej",
+      "errorTerminal": "Diçka shkoi keq gjatë pranimit të kësaj ftese. Provoni përsëri më vonë."
     }
   },
   "authErrors": {

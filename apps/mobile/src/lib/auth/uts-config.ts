@@ -27,6 +27,7 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = KILO_API_UTS_SCOPES.organizationsRead;
+export const ORGANIZATIONS_MEMBERS_WRITE_SCOPE = KILO_API_UTS_SCOPES.organizationsMembersWrite;
 export const ACCOUNT_SECURITY_WRITE_SCOPE = KILO_API_UTS_SCOPES.accountSecurityWrite;
 export const EXA_SCOPE = KILO_API_UTS_SCOPES.exaSearch;
 export const CLOUD_AGENT_SESSIONS_READ_SCOPE = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;

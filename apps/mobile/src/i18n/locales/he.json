@@ -3918,6 +3918,26 @@
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
       "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+    },
+    "acceptInvite": {
+      "title": "הזמנה לארגון",
+      "confirmTitle": "הצטרפות לארגון ב-Kilo",
+      "confirmDescription": "קבל את ההזמנה להצטרף לארגון הזה.",
+      "accept": "קבל הזמנה",
+      "accepting": "מקבל את הההזמנה…",
+      "acceptedTitle": "הצטרפת לארגון",
+      "acceptedDescription": "כעת יש לך גישה אל {{organization}}.",
+      "ssoRequiredTitle": "התחבר באמצעות SSO כדי להמשיך",
+      "ssoRequiredDescription": "ארגון זה דורש כניסה יחידה. התנתק והתחבר באמצעות SSO כדי לקבל את ההזמנה.",
+      "signOutAndContinue": "התנתק והמשך עם SSO",
+      "invalidTitle": "ההזמנה אינה זמינה",
+      "notFound": "ההזמנה הזו לא נמצאה.",
+      "differentEmail": "ההזמנה הזו נשלחה לכתובת דוא״ל אחרת. התנתק והתחבר עם החשבון שהוזמן.",
+      "noLongerValid": "ההזמנה הזו אינה תקפה עוד.",
+      "invalid": "קישור ההזמנה הזה אינו תקף.",
+      "switchAccount": "התנתק והחלף חשבון",
+      "errorTitle": "לא ניתן היה לקבל את ההזמנה",
+      "errorTerminal": "משהו השתבש בעת קבלת ההזמנה הזו. נסה שוב מאוחר יותר."
     }
   },
   "feedback": {

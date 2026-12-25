@@ -3856,6 +3856,26 @@
       "processingBlocked": "ਪ੍ਰਕਿਰਿਆ ਰੁਕੀ ਹੋਈ ਹੈ",
       "processingNeedsReview": "ਪ੍ਰਕਿਰਿਆ ਦੀ ਸਮੀਖਿਆ ਦੀ ਲੋੜ ਹੈ",
       "retryHint": "Kilo Pass ਦੀ ਸਥਿਤੀ ਲੋਡ ਕਰਨ ਦੀ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਦਾ ਹੈ।"
+    },
+    "acceptInvite": {
+      "title": "ਸੰਸਥਾ ਦਾ ਸੱਦਾ",
+      "confirmTitle": "Kilo 'ਤੇ ਸੰਸਥਾ ਵਿੱਚ ਸ਼ਾਮਲ ਹੋਵੋ",
+      "confirmDescription": "ਇਸ ਸੰਸਥਾ ਵਿੱਚ ਸ਼ਾਮਲ ਹੋਣ ਲਈ ਸੱਦਾ ਸਵੀਕਾਰ ਕਰੋ।",
+      "accept": "ਸੱਦਾ ਸਵੀਕਾਰ ਕਰੋ",
+      "accepting": "ਸੱਦਾ ਸਵੀਕਾਰ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ…",
+      "acceptedTitle": "ਤੁਸੀਂ ਸੰਸਥਾ ਵਿੱਚ ਸ਼ਾਮਲ ਹੋ ਗਏ ਹੋ",
+      "acceptedDescription": "ਹੁਣ ਤੁਹਾਨੂੰ {{organization}} ਤੱਕ ਪਹੁੰਚ ਹੈ।",
+      "ssoRequiredTitle": "ਜਾਰੀ ਰੱਖਣ ਲਈ SSO ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ",
+      "ssoRequiredDescription": "ਇਸ ਸੰਸਥਾ ਲਈ ਸਿੰਗਲ ਸਾਈਨ-ਆਨ ਲੋੜੀਂਦਾ ਹੈ। ਸੱਦਾ ਸਵੀਕਾਰ ਕਰਨ ਲਈ ਸਾਈਨ ਆਊਟ ਕਰਕੇ SSO ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ।",
+      "signOutAndContinue": "ਸਾਈਨ ਆਊਟ ਕਰੋ ਅਤੇ SSO ਨਾਲ ਜਾਰੀ ਰੱਖੋ",
+      "invalidTitle": "ਸੱਦਾ ਉਪਲਬਧ ਨਹੀਂ",
+      "notFound": "ਇਹ ਸੱਦਾ ਨਹੀਂ ਮਿਲਿਆ।",
+      "differentEmail": "ਇਹ ਸੱਦਾ ਕਿਸੇ ਵੱਖਰੇ ਈਮੇਲ ਪਤੇ 'ਤੇ ਭੇਜਿਆ ਗਿਆ ਸੀ। ਸਾਈਨ ਆਊਟ ਕਰੋ ਅਤੇ ਸੱਦੇ ਵਾਲੇ ਖਾਤੇ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ।",
+      "noLongerValid": "ਇਹ ਸੱਦਾ ਹੁਣ ਵੈਧ ਨਹੀਂ ਹੈ।",
+      "invalid": "ਇਹ ਸੱਦਾ ਲਿੰਕ ਅਵੈਧ ਹੈ।",
+      "switchAccount": "ਸਾਈਨ ਆਊਟ ਕਰੋ ਅਤੇ ਖਾਤਾ ਬਦਲੋ",
+      "errorTitle": "ਸੱਦਾ ਸਵੀਕਾਰ ਨਹੀਂ ਹੋ ਸਕਿਆ",
+      "errorTerminal": "ਇਹ ਸੱਦਾ ਸਵੀਕਾਰ ਕਰਦੇ ਸਮੇਂ ਕੁਝ ਗਲਤ ਹੋ ਗਿਆ। ਬਾਅਦ ਵਿੱਚ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
     }
   },
   "authErrors": {

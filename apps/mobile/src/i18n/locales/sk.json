@@ -3996,6 +3996,26 @@
       "retryHint": "Znova skúša načítať stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} platené miesta",
       "paidSeat_many": "{{displayCount}} plateného miesta"
+    },
+    "acceptInvite": {
+      "title": "Pozvánka do organizácie",
+      "confirmTitle": "Pripojte sa k organizácii na Kilo",
+      "confirmDescription": "Prijmite pozvánku a pripojte sa k tejto organizácii.",
+      "accept": "Prijať pozvánku",
+      "accepting": "Prijíma sa pozvánka…",
+      "acceptedTitle": "Pripojili ste sa k organizácii",
+      "acceptedDescription": "Teraz máte prístup k {{organization}}.",
+      "ssoRequiredTitle": "Ak chcete pokračovať, prihláste sa cez SSO",
+      "ssoRequiredDescription": "Táto organizácia vyžaduje jednotné prihlásenie (SSO). Odhláste sa a prihláste sa cez SSO, aby ste prijali pozvánku.",
+      "signOutAndContinue": "Odhlásiť sa a pokračovať cez SSO",
+      "invalidTitle": "Pozvánka nie je dostupná",
+      "notFound": "Túto pozvánku sa nepodarilo nájsť.",
+      "differentEmail": "Táto pozvánka bola odoslaná na inú e-mailovú adresu. Odhláste sa a prihláste sa účtom, ktorý bol pozvaný.",
+      "noLongerValid": "Táto pozvánka už nie je platná.",
+      "invalid": "Tento odkaz pozvánky je neplatný.",
+      "switchAccount": "Odhlásiť sa a prepnúť účet",
+      "errorTitle": "Pozvánku sa nepodarilo prijať",
+      "errorTerminal": "Pri prijímaní tejto pozvánky sa niečo pokazilo. Skúste to znova neskôr."
     }
   },
   "authErrors": {

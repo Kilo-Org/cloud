@@ -32,6 +32,7 @@ import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { clearOrganizationSelection } from '@/lib/organization-selection-storage';
+import { parseAcceptInviteLink } from '@/lib/organization/accept-invite-link';
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -436,7 +437,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         restoreUtsFences = undefined;
         const launchUrl = parkedLaunchUrl.current;
         parkedLaunchUrl.current = null;
-        const parkedLaunchHref = launchUrl === null ? null : resolveIncomingUrl(launchUrl);
+        const parkedLaunchHref =
+          launchUrl === null
+            ? null
+            : (parseAcceptInviteLink(launchUrl) ?? resolveIncomingUrl(launchUrl));
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }

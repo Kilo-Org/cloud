@@ -4136,6 +4136,26 @@
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
       "paidSeat_many": "{{displayCount}} sedd daledig"
+    },
+    "acceptInvite": {
+      "title": "Gwahoddiad sefydliad",
+      "confirmTitle": "Ymuno â sefydliad ar Kilo",
+      "confirmDescription": "Derbyniwch y gwahoddiad i ymuno â'r sefydliad hwn.",
+      "accept": "Derbyn gwahoddiad",
+      "accepting": "Yn derbyn gwahoddiad…",
+      "acceptedTitle": "Rydych wedi ymuno â'r sefydliad",
+      "acceptedDescription": "Mae gennych fynediad nawr i {{organization}}.",
+      "ssoRequiredTitle": "Mewngofnodwch gyda SSO i barhau",
+      "ssoRequiredDescription": "Mae'r sefydliad hwn yn gofyn am fewngofnodi sengl. Allgofnodwch a mewngofnodwch gyda SSO i dderbyn y gwahoddiad.",
+      "signOutAndContinue": "Allgofnodi a pharhau gyda SSO",
+      "invalidTitle": "Gwahoddiad ddim ar gael",
+      "notFound": "Ni ellid dod o hyd i'r gwahoddiad hwn.",
+      "differentEmail": "Anfonwyd y gwahoddiad hwn i gyfeiriad e-bost gwahanol. Allgofnodwch a mewngofnodwch gyda'r cyfrif a wahoddwyd.",
+      "noLongerValid": "Nid yw'r gwahoddiad hwn yn ddilys mwyach.",
+      "invalid": "Mae'r ddolen gwahoddiad hon yn annilys.",
+      "switchAccount": "Allgofnodi a newid cyfrif",
+      "errorTitle": "Methu derbyn gwahoddiad",
+      "errorTerminal": "Aeth rhywbeth o'i le wrth dderbyn y gwahoddiad hwn. Ceisiwch eto yn nes ymlaen."
     }
   },
   "authErrors": {

@@ -370,6 +370,38 @@ describe('redirectSystemPath', () => {
     });
   });
 
+  describe('accept invitation links', () => {
+    it.each([
+      'https://app.kilo.ai/users/accept-invite/token-1',
+      'kiloapp:///users/accept-invite/token-1',
+      '/users/accept-invite/token-1',
+    ])('stashes %s for the invitation route', path => {
+      for (const initial of [true, false]) {
+        _resetDeepLinkLaunchForTests();
+        expect(redirectSystemPath({ path, initial })).toBeNull();
+        expect(getPendingDeepLink()).toBe('/(app)/accept-invite/token-1');
+        expect(mocks.navigate).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      'https://app.kilo.ai/users/accept-invite/token/extra',
+      'kiloapp:///users/accept-invite/token/extra',
+      '/users/accept-invite/',
+    ])('ignores invalid invitation path %s', path => {
+      for (const initial of [true, false]) {
+        expect(redirectSystemPath({ path, initial })).toBeNull();
+        expect(getPendingDeepLink()).toBeNull();
+      }
+    });
+
+    it('captures an invitation link at cold launch', () => {
+      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/users/accept-invite/token-1');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLinkSnapshot()).toBe('/(app)/accept-invite/token-1');
+    });
+  });
+
   describe('kiloapp:// forms', () => {
     it('cold kiloapp:///profile stashes group href and returns null', () => {
       const result = redirectSystemPath({ path: 'kiloapp:///profile', initial: true });

@@ -15,6 +15,7 @@ import {
   CLOUD_AGENT_SESSIONS_READ_SCOPE,
   EXA_SCOPE,
   MOBILE_SCOPES,
+  ORGANIZATIONS_MEMBERS_WRITE_SCOPE,
   ORGANIZATIONS_SCOPE,
 } from './uts-config';
 import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-procedures';
@@ -295,6 +296,7 @@ describe('mobile UTS procedure coverage', () => {
 
   it('derives exported mobile scopes from canonical UTS constants', () => {
     expect(ORGANIZATIONS_SCOPE).toBe(KILO_API_UTS_SCOPES.organizationsRead);
+    expect(ORGANIZATIONS_MEMBERS_WRITE_SCOPE).toBe(KILO_API_UTS_SCOPES.organizationsMembersWrite);
     expect(ACCOUNT_SECURITY_WRITE_SCOPE).toBe(KILO_API_UTS_SCOPES.accountSecurityWrite);
     expect(EXA_SCOPE).toBe(KILO_API_UTS_SCOPES.exaSearch);
     expect(CLOUD_AGENT_SESSIONS_READ_SCOPE).toBe(KILO_API_UTS_SCOPES.cloudAgentSessionsRead);

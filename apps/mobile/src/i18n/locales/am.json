@@ -3856,6 +3856,26 @@
       "processingBlocked": "ሂደቱ ታግዷል",
       "processingNeedsReview": "ሂደቱ ግምገማ ይፈልጋል",
       "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።"
+    },
+    "acceptInvite": {
+      "title": "የድርጅት ግብዣ",
+      "confirmTitle": "በKilo ላይ ድርጅት ይቀላቀሉ",
+      "confirmDescription": "ይህን ድርጅት ለመቀላቀል ግብዣውን ይቀበሉ።",
+      "accept": "ግብዣ ተቀበል",
+      "accepting": "ግብዣ በመቀበል ላይ…",
+      "acceptedTitle": "ድርጅቱን ተቀላቅለዋል",
+      "acceptedDescription": "አሁን የ{{organization}} መዳረሻ አለዎት።",
+      "ssoRequiredTitle": "ለመቀጠል በSSO ይግቡ",
+      "ssoRequiredDescription": "ይህ ድርጅት ነጠላ መግቢያን ይፈልጋል። ግብዣውን ለመቀበል ይውጡ እና በSSO ይግቡ።",
+      "signOutAndContinue": "ይውጡ እና በSSO ይቀጥሉ",
+      "invalidTitle": "ግብዣ አይገኝም",
+      "notFound": "ይህ ግብዣ አልተገኘም።",
+      "differentEmail": "ይህ ግብዣ ወደ ሌላ የኢሜይል አድራሻ ተልኳል። ይውጡ እና በተጋበዘው መለያ ይግቡ።",
+      "noLongerValid": "ይህ ግብዣ ከእንግዲህ ትክክል አይደለም።",
+      "invalid": "ይህ የግብዣ አገናኝ ትክክል አይደለም።",
+      "switchAccount": "ይውጡ እና መለያ ይቀይሩ",
+      "errorTitle": "ግብዣውን መቀበል አልተቻለም",
+      "errorTerminal": "ይህን ግብዣ በመቀበል ላይ የሆነ ችግር ተከስቷል። በኋላ እንደገና ይሞክሩ።"
     }
   },
   "authErrors": {

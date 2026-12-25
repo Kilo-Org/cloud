@@ -3918,6 +3918,26 @@
       "processingNeedsReview": "El procesamiento requiere revisión",
       "retryHint": "Reintenta la carga del estado de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licencias pagadas"
+    },
+    "acceptInvite": {
+      "title": "Invitación a la organización",
+      "confirmTitle": "Únete a una organización en Kilo",
+      "confirmDescription": "Acepta la invitación para unirte a esta organización.",
+      "accept": "Aceptar invitación",
+      "accepting": "Aceptando invitación…",
+      "acceptedTitle": "Te uniste a la organización",
+      "acceptedDescription": "Ahora tienes acceso a {{organization}}.",
+      "ssoRequiredTitle": "Inicia sesión con SSO para continuar",
+      "ssoRequiredDescription": "Esta organización requiere inicio de sesión único. Cierra sesión e inicia sesión con SSO para aceptar la invitación.",
+      "signOutAndContinue": "Cierra sesión y continúa con SSO",
+      "invalidTitle": "Invitación no disponible",
+      "notFound": "No se encontró esta invitación.",
+      "differentEmail": "Esta invitación se envió a una dirección de correo electrónico diferente. Cierra sesión e inicia sesión con la cuenta invitada.",
+      "noLongerValid": "Esta invitación ya no es válida.",
+      "invalid": "Este enlace de invitación no es válido.",
+      "switchAccount": "Cierra sesión y cambia de cuenta",
+      "errorTitle": "No se pudo aceptar la invitación",
+      "errorTerminal": "Algo salió mal al aceptar esta invitación. Inténtalo más tarde."
     }
   },
   "feedback": {

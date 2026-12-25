@@ -3856,6 +3856,26 @@
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
       "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+    },
+    "acceptInvite": {
+      "title": "د سازمان بلنه",
+      "confirmTitle": "په Kilo کې سازمان ته شامل شئ",
+      "confirmDescription": "د دې سازمان ته د شاملېدو لپاره بلنه ومنئ.",
+      "accept": "بلنه ومنئ",
+      "accepting": "بلنه منل کېږي…",
+      "acceptedTitle": "تاسو سازمان ته شامل شوئ",
+      "acceptedDescription": "اوس تاسو {{organization}} ته لاسرسی لرئ.",
+      "ssoRequiredTitle": "د دوام لپاره د SSO سره ننوځئ",
+      "ssoRequiredDescription": "دا سازمان یو ځل ننوتل غواړي. د بلنې د منلو لپاره ووځئ او د SSO سره ننوځئ.",
+      "signOutAndContinue": "ووځئ او د SSO سره دوام ورکړئ",
+      "invalidTitle": "بلنه نشته",
+      "notFound": "دا بلنه ونه موندل شوه.",
+      "differentEmail": "دا بلنه بلې بریښنالیک پتې ته لېږل شوې وه. ووځئ او د بلل شوي حساب سره ننوځئ.",
+      "noLongerValid": "دا بلنه نوره معتبره نه ده.",
+      "invalid": "دا د بلنې لینک ناسم دی.",
+      "switchAccount": "ووځئ او حساب بدل کړئ",
+      "errorTitle": "بلنه ومنل نشوه",
+      "errorTerminal": "د دې بلنې د منلو پر مهال یو څه غلط شو. وروسته بیا هڅه وکړئ."
     }
   },
   "authErrors": {

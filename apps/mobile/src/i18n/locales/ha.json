@@ -3856,6 +3856,26 @@
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
       "retryHint": "Yana sake gwada loda halin Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Gayyatar ƙungiya",
+      "confirmTitle": "Shiga ƙungiya a Kilo",
+      "confirmDescription": "Karɓi gayyatar shiga wannan ƙungiya.",
+      "accept": "Karɓi gayyata",
+      "accepting": "Ana karɓar gayyata…",
+      "acceptedTitle": "Ka shiga ƙungiyar",
+      "acceptedDescription": "Yanzu kana da damar shiga {{organization}}.",
+      "ssoRequiredTitle": "Shiga da SSO don ci gaba",
+      "ssoRequiredDescription": "Wannan ƙungiyar tana buƙatar shiga da SSO. Fita ka sake shiga da SSO don karɓar gayyatar.",
+      "signOutAndContinue": "Fita ka ci gaba da SSO",
+      "invalidTitle": "Gayyatar ba ta samuwa",
+      "notFound": "Ba a sami wannan gayyatar ba.",
+      "differentEmail": "An aika wannan gayyatar zuwa wani adireshin imel daban. Fita ka shiga da asusun da aka gayyata.",
+      "noLongerValid": "Wannan gayyatar ba ta ƙara aiki.",
+      "invalid": "Wannan hanyar haɗin gayyatar ba ta da inganci.",
+      "switchAccount": "Fita ka canza asusu",
+      "errorTitle": "Ba a iya karɓar gayyatar ba",
+      "errorTerminal": "Wani abu ya yi kuskure yayin karɓar wannan gayyatar. Gwada daga baya."
     }
   },
   "authErrors": {

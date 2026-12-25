@@ -3856,6 +3856,26 @@
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
       "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+    },
+    "acceptInvite": {
+      "title": "Organisaatiokutsu",
+      "confirmTitle": "Liity organisaatioon Kilossa",
+      "confirmDescription": "Hyväksy kutsu liittyäksesi tähän organisaatioon.",
+      "accept": "Hyväksy kutsu",
+      "accepting": "Hyväksytään kutsua…",
+      "acceptedTitle": "Liityit organisaatioon",
+      "acceptedDescription": "Sinulla on nyt pääsy organisaatioon {{organization}}.",
+      "ssoRequiredTitle": "Jatka kirjautumalla SSO:lla",
+      "ssoRequiredDescription": "Tämä organisaatio edellyttää kertakirjautumista. Kirjaudu ulos ja kirjaudu sisään SSO:lla hyväksyäksesi kutsun.",
+      "signOutAndContinue": "Kirjaudu ulos ja jatka SSO:lla",
+      "invalidTitle": "Kutsu ei ole käytettävissä",
+      "notFound": "Tätä kutsua ei löytynyt.",
+      "differentEmail": "Tämä kutsu lähetettiin eri sähköpostiosoitteeseen. Kirjaudu ulos ja kirjaudu sisään kutsutulla tilillä.",
+      "noLongerValid": "Tämä kutsu ei ole enää voimassa.",
+      "invalid": "Tämä kutsulinkki on virheellinen.",
+      "switchAccount": "Kirjaudu ulos ja vaihda tiliä",
+      "errorTitle": "Kutsun hyväksyminen epäonnistui",
+      "errorTerminal": "Kutsun hyväksymisessä tapahtui virhe. Yritä myöhemmin uudelleen."
     }
   },
   "authErrors": {

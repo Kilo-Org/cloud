@@ -3797,6 +3797,26 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "acceptInvite": {
+      "title": "Òkù òtù",
+      "confirmTitle": "Sonye n'òtù na Kilo",
+      "confirmDescription": "Nabata òkù isonye n'òtù a.",
+      "accept": "Nabata òkù",
+      "accepting": "Na-anabata òkù…",
+      "acceptedTitle": "I sonyela n'òtù ahụ",
+      "acceptedDescription": "Ị nwerezi ohere ịnweta {{organization}}.",
+      "ssoRequiredTitle": "Banye site na SSO iji gaa n'ihu",
+      "ssoRequiredDescription": "Òtù a chọrọ otu nbanye. Pụta ma banye site na SSO iji nabata òkù a.",
+      "signOutAndContinue": "Pụta ma gaa n'ihu site na SSO",
+      "invalidTitle": "Òkù adịghị",
+      "notFound": "Enweghị ike ịchọta òkù a.",
+      "differentEmail": "Ezitere òkù a na adreesị ozi-e dị iche. Pụta ma banye na akaụntụ e kpọrọ òkù.",
+      "noLongerValid": "Òkù a adịkwaghị irè.",
+      "invalid": "Njikọ òkù a adịghị mma.",
+      "switchAccount": "Pụta ma gbanwee akaụntụ",
+      "errorTitle": "Enweghị ike ịnabata òkù",
+      "errorTerminal": "Nsogbu mere mgbe a na-anabata òkù a. Nwaa ọzọ ma emesịa."
     }
   },
   "authErrors": {

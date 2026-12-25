@@ -3856,6 +3856,26 @@
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
       "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Fanasana ho an'ny fikambanana",
+      "confirmTitle": "Midira ao amin'ny fikambanana iray ao amin'i Kilo",
+      "confirmDescription": "Ekeo ny fanasana hiditra amin'ity fikambanana ity.",
+      "accept": "Ekeo ny fanasana",
+      "accepting": "Eo am-panekena ny fanasana…",
+      "acceptedTitle": "Niditra tao amin'ny fikambanana ianao",
+      "acceptedDescription": "Manana fahazoan-dalana hiditra amin'ny {{organization}} ianao izao.",
+      "ssoRequiredTitle": "Midira amin'ny SSO mba hanohizana",
+      "ssoRequiredDescription": "Mitaky fidirana tokana ity fikambanana ity. Mivoaha ary midira amin'ny SSO mba hanaiky ny fanasana.",
+      "signOutAndContinue": "Mivoaha ary tohizo amin'ny SSO",
+      "invalidTitle": "Tsy misy ny fanasana",
+      "notFound": "Tsy hita ity fanasana ity.",
+      "differentEmail": "Nalefa tamin'ny adiresy imailaka hafa ity fanasana ity. Mivoaha ary midira amin'ny kaonty nasaina.",
+      "noLongerValid": "Tsy manan-kery intsony ity fanasana ity.",
+      "invalid": "Tsy mety ity rohy fanasana ity.",
+      "switchAccount": "Mivoaha ary ovay ny kaonty",
+      "errorTitle": "Tsy nahomby ny fanekena ny fanasana",
+      "errorTerminal": "Nisy zavatra tsy nety teo am-panekena ity fanasana ity. Andramo indray aoriana."
     }
   },
   "authErrors": {

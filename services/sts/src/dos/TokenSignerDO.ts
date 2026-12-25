@@ -44,17 +44,18 @@ import { policyIndex } from '../policy';
 import { mintPolicyIdentityDigest, policyMembershipSets, type PolicyIndex } from '../policy/load';
 import {
   advanceKeyRing,
+  hasPrivateKey,
   keyRingDueAt,
   keepLatestSignedExp,
   publishedKeys,
   readStoredKeyRing,
   readStoredTombstones,
   recordSignedExp,
+  type ActiveTokenKey,
   type GeneratedKey,
   type KeyRing,
   type KeyTombstone,
   type TokenJwk,
-  type TokenKey,
 } from '../tokens/key-ring';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { AlarmRuns, ensureSchemaVersion, errorName } from './common';
@@ -419,18 +420,17 @@ export class TokenSignerDO extends DurableObject<Env> {
     await this.#scheduleAlarm(endNow, relayFailed, true);
   }
 
-  #currentKey(): TokenKey {
-    const current = this.#ring.keys.find(key => key.state === 'current');
+  #currentKey(): ActiveTokenKey {
+    const current = this.#ring.keys.find((key): key is ActiveTokenKey => key.state === 'current');
     if (current === undefined) throw new Error('the token key ring has no current key');
     return current;
   }
 
-  async #signingKey(key: TokenKey): Promise<CryptoKey> {
+  async #signingKey(key: ActiveTokenKey): Promise<CryptoKey> {
     const cached = this.#signingKeys.get(key.kid);
     if (cached !== undefined) return cached;
     let imported: CryptoKey;
     if ('alg' in key) {
-      if (key.priv === null) throw new Error('a retired token key keeps no private key');
       const parsed = await importJWK(
         { kty: 'AKP', alg: 'ML-DSA-87', pub: key.pub, priv: key.priv },
         'ML-DSA-87',
@@ -441,7 +441,6 @@ export class TokenSignerDO extends DurableObject<Env> {
       }
       imported = parsed;
     } else {
-      if (key.pkcs8 === null) throw new Error('a retired token key keeps no private key');
       imported = await crypto.subtle.importKey(
         'pkcs8',
         new Uint8Array(base64urlToBytes(key.pkcs8)),
@@ -543,11 +542,7 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.#tombstones = result.tombstones;
     this.#needsAlarm = true;
     for (const kid of this.#signingKeys.keys()) {
-      if (
-        !result.ring.keys.some(
-          key => key.kid === kid && ('alg' in key ? key.priv !== null : key.pkcs8 !== null)
-        )
-      ) {
+      if (!result.ring.keys.some(key => key.kid === kid && hasPrivateKey(key))) {
         this.#signingKeys.delete(kid);
       }
     }

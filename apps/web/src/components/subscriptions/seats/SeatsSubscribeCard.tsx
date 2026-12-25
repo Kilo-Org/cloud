@@ -18,7 +18,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { annualDiscountPercent, seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
+import {
+  MAX_ORGANIZATION_SEATS,
+  MIN_ORGANIZATION_SEATS,
+  annualDiscountPercent,
+  clampOrganizationSeatCount,
+  seatPrice,
+} from '@kilocode/web-shared/lib/organizations/constants';
 import type {
   BillingCycle,
   OrganizationPlan,
@@ -60,10 +66,16 @@ export function SeatsSubscribeCard({
 
     seededFromDefaults.current = true;
     setBillingCycle(resubscribeDefaults.billingCycle);
-    setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats));
+    setSeatCount(
+      clampOrganizationSeatCount(
+        Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats)
+      )
+    );
   }, [resubscribeDefaultsQuery.data, seatUsageQuery.data]);
 
-  const defaultSeatCount = Math.max(1, Math.min(100, seatUsageQuery.data?.usedSeats ?? 1));
+  const defaultSeatCount = clampOrganizationSeatCount(
+    seatUsageQuery.data?.usedSeats ?? MIN_ORGANIZATION_SEATS
+  );
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
   const selectedPlanName = selectedPlan === 'teams' ? 'Teams' : 'Enterprise';
   const annualSavingsPercent = annualDiscountPercent(selectedPlan);
@@ -98,8 +110,8 @@ export function SeatsSubscribeCard({
     }
   }
 
-  const decrementDisabled = effectiveSeatCount <= 1 || isPending;
-  const incrementDisabled = effectiveSeatCount >= 100 || isPending;
+  const decrementDisabled = effectiveSeatCount <= MIN_ORGANIZATION_SEATS || isPending;
+  const incrementDisabled = effectiveSeatCount >= MAX_ORGANIZATION_SEATS || isPending;
   const purchaseDisabled = isPending || seatUsageQuery.data == null;
 
   return (
@@ -183,7 +195,7 @@ export function SeatsSubscribeCard({
                   disabled={decrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
-                    setSeatCount(Math.max(1, effectiveSeatCount - 1));
+                    setSeatCount(Math.max(MIN_ORGANIZATION_SEATS, effectiveSeatCount - 1));
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >
@@ -198,7 +210,7 @@ export function SeatsSubscribeCard({
                     const nextValue = Number.parseInt(event.target.value, 10);
                     if (Number.isNaN(nextValue)) return;
                     seededFromDefaults.current = true;
-                    setSeatCount(Math.max(1, Math.min(100, nextValue)));
+                    setSeatCount(clampOrganizationSeatCount(nextValue));
                   }}
                   className="bg-blue-500/10 h-11 w-24 rounded-xl border-0 text-center text-lg font-semibold shadow-none focus-visible:border-transparent focus-visible:ring-0 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
@@ -210,7 +222,7 @@ export function SeatsSubscribeCard({
                   disabled={incrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
-                    setSeatCount(Math.min(100, effectiveSeatCount + 1));
+                    setSeatCount(Math.min(MAX_ORGANIZATION_SEATS, effectiveSeatCount + 1));
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >

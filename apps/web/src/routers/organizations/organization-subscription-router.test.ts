@@ -693,6 +693,33 @@ describe('subscription checkout of an organization', () => {
     expect(getStripeSeatsCheckoutUrl).not.toHaveBeenCalled();
   });
 
+  it.each([0, 101])('rejects checkout for %s seats outside the shared bounds', async seats => {
+    await expect(caller().getSubscriptionStripeUrl(checkoutInput(seats))).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+
+    expect(getOrganizationSeatUsage).not.toHaveBeenCalled();
+    expect(getOrCreateStripeCustomerIdForOrganization).not.toHaveBeenCalled();
+    expect(getStripeSeatsCheckoutUrl).not.toHaveBeenCalled();
+  });
+
+  it('allows checkout at the shared maximum seat count', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 5, total: 10 });
+    jest.mocked(getSubscriptionsForStripeCustomerId).mockResolvedValueOnce([]);
+    jest.mocked(assertChargeAllowed).mockResolvedValueOnce(undefined);
+    jest
+      .mocked(getStripeSeatsCheckoutUrl)
+      .mockResolvedValueOnce('https://checkout.stripe.com/session');
+
+    await expect(caller().getSubscriptionStripeUrl(checkoutInput(100))).resolves.toEqual({
+      url: 'https://checkout.stripe.com/session',
+    });
+
+    expect(getStripeSeatsCheckoutUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ quantity: 100, organizationId })
+    );
+  });
+
   it('allows checkout when requested seats meet current usage', async () => {
     jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 5, total: 10 });
     jest.mocked(getSubscriptionsForStripeCustomerId).mockResolvedValueOnce([]);
@@ -813,6 +840,46 @@ describe('seat count updates', () => {
       expect.objectContaining({ userId: user.id })
     );
     expect(scheduleOrganizationPassCapacity).not.toHaveBeenCalled();
+  });
+
+  it('rejects seat updates below the shared minimum', async () => {
+    await expect(
+      caller().updateSeatCount({ organizationId, newSeatCount: 0 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(getOrganizationSeatUsage).not.toHaveBeenCalled();
+    expect(handleUpdateSeatCount).not.toHaveBeenCalled();
+  });
+
+  it('allows seat updates above the self-serve maximum for existing enterprise organizations', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 150 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(assertChargeAllowed).mockResolvedValueOnce(undefined);
+    jest.mocked(handleUpdateSeatCount).mockResolvedValueOnce({ success: true, message: 'ok' });
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockResolvedValueOnce(
+      subscriptionWithItems([
+        seatItem({
+          id: 'si_paid',
+          priceId: 'price_teams_monthly',
+          productId: 'prod_teams',
+          quantity: 150,
+        }),
+      ])
+    );
+
+    await expect(caller().updateSeatCount({ organizationId, newSeatCount: 140 })).resolves.toEqual({
+      success: true,
+      message: 'ok',
+    });
+
+    expect(handleUpdateSeatCount).toHaveBeenCalledWith(
+      subscriptionId,
+      140,
+      150,
+      {},
+      expect.objectContaining({ userId: user.id })
+    );
   });
 
   it('passes live Stripe seats to updates and skips the charge gate on a decrease', async () => {

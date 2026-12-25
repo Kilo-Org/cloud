@@ -57,16 +57,20 @@ import {
   billingHistoryResponseSchema,
   mapStripeInvoiceToBillingHistoryEntry,
 } from '@/lib/subscriptions/subscription-center';
+import {
+  MAX_ORGANIZATION_SEATS,
+  MIN_ORGANIZATION_SEATS,
+} from '@kilocode/web-shared/lib/organizations/constants';
 
 const SubscriptionRequestSchema = OrganizationIdInputSchema.extend({
-  seats: z.number().int().min(1).max(100),
+  seats: z.number().int().min(MIN_ORGANIZATION_SEATS).max(MAX_ORGANIZATION_SEATS),
   cancelUrl: z.url(),
   plan: z.enum(['teams', 'enterprise']).optional(),
   billingCycle: BillingCycleSchema,
 });
 
 const UpdateSeatCountInputSchema = OrganizationIdInputSchema.extend({
-  newSeatCount: z.number().int().min(1),
+  newSeatCount: z.number().int().min(MIN_ORGANIZATION_SEATS),
 });
 
 type OrganizationSubscriptionResponse = {
@@ -249,7 +253,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
 
       const endedPurchase = await getMostRecentEndedSeatPurchase(organizationId);
       if (!endedPurchase) {
-        return { defaultSeatCount: 1, billingCycle: 'annual' as const };
+        return { defaultSeatCount: MIN_ORGANIZATION_SEATS, billingCycle: 'annual' as const };
       }
 
       // The ended row has seat_count=0. Recover the paid quantity from the
@@ -276,7 +280,10 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       // Try to derive paid-only seat count from the ended Stripe subscription.
       // seat_count in the DB includes all line items (paid + free); for resubscribe
       // we only want paid seats to avoid overcharging.
-      let defaultSeatCount = Math.max(1, lastActive?.seat_count ?? 1);
+      let defaultSeatCount = Math.max(
+        MIN_ORGANIZATION_SEATS,
+        lastActive?.seat_count ?? MIN_ORGANIZATION_SEATS
+      );
       try {
         const sub = await retrieveSubscription(endedPurchase.subscription_stripe_id);
         const paidOnly = sub.items.data

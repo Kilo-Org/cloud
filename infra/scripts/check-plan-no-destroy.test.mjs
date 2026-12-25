@@ -137,6 +137,54 @@ test('CLI create-only mode prints the sorted creates with their request names', 
   }
 });
 
+test('CLI create-only mode includes the validated request fields', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-create-fields-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    writeFileSync(
+      join(root, 'resources.auto.tfvars.json'),
+      JSON.stringify({
+        d1_databases: { db: { jurisdiction: 'eu', primary_location_hint: 'weur' } },
+        kv_namespaces: ['cache'],
+        queues: { jobs: { jurisdiction: 'us', message_retention_seconds: 345600 } },
+        r2_buckets: { bucket: { jurisdiction: null, location: 'weur' } },
+      })
+    );
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        resource_changes: [
+          selfServe('cloudflare_workers_kv_namespace', ['create'], {}, 'cache'),
+          selfServe('cloudflare_r2_bucket', ['create'], {}, 'bucket'),
+          selfServe('cloudflare_queue', ['create'], {}, 'jobs'),
+          selfServe('cloudflare_d1_database', ['create'], {}, 'db'),
+        ],
+      })
+    );
+    const result = spawnSync(
+      process.execPath,
+      [script, planPath, '--root', root, '--create-only'],
+      {
+        encoding: 'utf8',
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      result.stdout,
+      [
+        'create cloudflare_d1_database.self_serve["db"] jurisdiction="eu" primary_location_hint="weur"',
+        'create cloudflare_queue.self_serve["jobs"] jurisdiction="us" message_retention_seconds=345600',
+        'create cloudflare_r2_bucket.self_serve["bucket"] jurisdiction=null location="weur"',
+        'create cloudflare_workers_kv_namespace.self_serve["cache"]',
+        '',
+      ].join('\n')
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('CLI create-only output excludes provider values', () => {
   const root = mkdtempSync(join(tmpdir(), 'guard-create-values-'));
   const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));

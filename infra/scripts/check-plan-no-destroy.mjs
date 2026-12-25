@@ -92,6 +92,57 @@ const CREATABLE = new Set([
   'cloudflare_workers_kv_namespace',
 ]);
 
+const REQUEST_FIELDS = {
+  cloudflare_d1_database: {
+    collection: 'd1_databases',
+    fields: ['jurisdiction', 'primary_location_hint'],
+  },
+  cloudflare_queue: {
+    collection: 'queues',
+    fields: ['jurisdiction', 'message_retention_seconds'],
+  },
+  cloudflare_r2_bucket: {
+    collection: 'r2_buckets',
+    fields: ['jurisdiction', 'location'],
+  },
+  cloudflare_workers_kv_namespace: {
+    collection: 'kv_namespaces',
+    fields: [],
+  },
+};
+
+function readRequestValues(root) {
+  if (!root) return null;
+  try {
+    return JSON.parse(readFileSync(join(resolve(root), 'resources.auto.tfvars.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function requestKey(address) {
+  const match = /\[("(?:\\.|[^"\\])*")\]\s*$/.exec(address);
+  if (!match) return null;
+  try {
+    return JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+function requestDetail(type, address, requests) {
+  const spec = REQUEST_FIELDS[type];
+  if (!spec || spec.fields.length === 0 || !requests) return '';
+  const key = requestKey(address);
+  if (key === null) return '';
+  const entry = requests[spec.collection]?.[key];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return '';
+  const parts = spec.fields
+    .filter(field => Object.hasOwn(entry, field))
+    .map(field => `${field}=${JSON.stringify(entry[field])}`);
+  return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+}
+
 export function checkPlanNoDestroy(plan, { importOnly = false, createOnly = false } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     return {
@@ -205,9 +256,13 @@ function main() {
 
   if (createOnly) {
     const keys = collectHclKeys(root);
+    const requests = readRequestValues(root);
     const creates = (parsed.resource_changes ?? [])
       .filter(({ change }) => change.actions[0] === 'create')
-      .map(({ address }) => `create ${sanitizeAddress(address, keys)}`);
+      .map(
+        ({ address, type }) =>
+          `create ${sanitizeAddress(address, keys)}${requestDetail(type, address, requests)}`
+      );
     if (creates.length) console.log(creates.sort().join('\n'));
     return;
   }

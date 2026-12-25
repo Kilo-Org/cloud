@@ -38,10 +38,11 @@ import { MAX_LOG_EXPORT_IDS, splitIdList } from '@/lib/admin/log-export-ids';
 export const maxDuration = 1800;
 
 const BATCH_SIZE = 10;
+const BLOB_LOAD_CONCURRENCY = 2;
 
 type Row = { id: string; created_at: string };
 
-type LoadedBlob = { files: { kind: string; value: string | null }[] } | { loadError: string };
+type LoadedBlob = { files: { kind: string; value: unknown }[] } | { loadError: string };
 
 async function loadBlob(row: Row): Promise<LoadedBlob> {
   let key: string;
@@ -63,13 +64,13 @@ async function loadBlob(row: Row): Promise<LoadedBlob> {
     const blob = apiRequestLogBlobSchema.parse(JSON.parse(body));
     return {
       files: [
-        { kind: 'request', value: JSON.stringify(blob.request) },
+        { kind: 'request', value: blob.request },
         { kind: 'response', value: blob.response },
         ...(blob.response_truncated
-          ? [{ kind: 'capture', value: JSON.stringify({ response_truncated: true }) }]
+          ? [{ kind: 'capture', value: { response_truncated: true } }]
           : []),
-        ...(blob.enkrypt?.length ? [{ kind: 'enkrypt', value: JSON.stringify(blob.enkrypt) }] : []),
-        ...(blob.error ? [{ kind: 'error', value: JSON.stringify(blob.error) }] : []),
+        ...(blob.enkrypt?.length ? [{ kind: 'enkrypt', value: blob.enkrypt }] : []),
+        ...(blob.error ? [{ kind: 'error', value: blob.error }] : []),
       ],
     };
   } catch {
@@ -200,19 +201,34 @@ export const GET = auditedAdminRoute(
           .where(and(filter, after(lastRow)));
         return remaining.total;
       },
-      writeRows: async (rows, append) => {
-        const blobs = await Promise.all(rows.map(loadBlob));
-        for (const [index, row] of rows.entries()) {
+      writeRows: async (rows, append, flush) => {
+        const pending = new Map<number, Promise<LoadedBlob>>();
+        let nextIndex = 0;
+        const fill = () => {
+          while (pending.size < BLOB_LOAD_CONCURRENCY && nextIndex < rows.length) {
+            const index = nextIndex++;
+            pending.set(index, loadBlob(rows[index]));
+          }
+        };
+        fill();
+        for (let index = 0; index < rows.length; index++) {
+          const row = rows[index];
+          const load = pending.get(index);
+          pending.delete(index);
+          if (!load) continue;
+          const blob = await load;
+          fill();
           const prefix = `${formatTimestamp(row.created_at)}_${row.id}`;
-          const blob = blobs[index];
           if ('loadError' in blob) {
             append(blob.loadError, `${prefix}_load-error.txt`);
+            await flush();
             continue;
           }
           for (const { kind, value } of blob.files) {
             const { content, isJson } = formatExportPayload(value);
             if (content) {
               append(content, `${prefix}_${kind}.${isJson ? 'json' : 'txt'}`);
+              await flush();
             }
           }
         }

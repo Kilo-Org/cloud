@@ -45,9 +45,9 @@ Validated content fingerprints determine whether a score changed. Changes use on
 | `lastCheckedAt` | Latest successful check bound to this exact content hash; falls back to `ingestedAt` when verification is unavailable. |
 | `staleAfter` / `freshness` | Stale at 26 hours after `lastCheckedAt`, allowing two hours beyond the daily cadence. |
 
-A shared, single-flight, five-minute primary-database snapshot serves list, detail, and gateway lookups. Unknown slugs do not create cache entries. Freshness and publication eligibility are checked after asynchronous work, immediately before serialization; responses remain `no-store`.
+Model-stats snapshots are process-local, single-flight, and have a five-minute TTL, with separate entries per read client; primary and replica data are never shared. The full snapshot used by the list and detail routes loads from the primary (`db`), while catalog benchmark lookups use a separate, narrower snapshot. Gateway model-catalog requests pass the read replica (`readDb`); callers that pass no client, such as `getEnkryptBenchmarks`, read the primary. Unknown slugs do not create cache entries. Freshness and publication eligibility are checked after asynchronous work, immediately before serialization; responses remain `no-store`.
 
-Failed refreshes may retain base model metadata, but an expired or invalidated snapshot cannot authorize Enkrypt publication. Provider outages can still expose last-known-good scores as stale when model eligibility remains verifiable. Administrative model changes and completed syncs invalidate the current instance's cache; other instances have the five-minute eligibility bound. Failed refreshes have a short retry cooldown.
+Failed refreshes may retain base model metadata, but an expired or invalidated snapshot cannot authorize Enkrypt publication. Provider outages can still expose last-known-good scores as stale when model eligibility remains verifiable. Administrative model changes and completed syncs invalidate the current instance's cache, expiring every per-client snapshot in that instance only; other instances have the five-minute eligibility bound. Replica-backed reads can also reflect replication lag, including on a reload immediately after invalidation. Failed refreshes have a short retry cooldown.
 
 ## Results and failures
 

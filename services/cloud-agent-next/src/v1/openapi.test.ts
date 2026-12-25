@@ -10,7 +10,12 @@ import {
   rejectInteractionResponseSchema,
   replyInteractionResponseSchema,
   sendMessageResponseSchema,
+  turnSchema,
 } from './schemas.js';
+import {
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentMessageResultStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 
@@ -104,6 +109,39 @@ describe('the cached /v1 OpenAPI document', () => {
         responseSchema(document, `/v1/chats/{id}/interactions/{iid}/${action}`, 'post', '202')
       ).toEqual(canonical(factoryQuestionAcceptedSchema));
     }
+  });
+
+  it('reuses the canonical message result status schema for turns', () => {
+    expect(turnSchema.shape.status).toBe(CloudAgentMessageResultStatusSchema);
+  });
+
+  it('validates turn statuses against the canonical message result contract', () => {
+    for (const status of CLOUD_AGENT_MESSAGE_RESULT_STATUSES) {
+      expect(
+        turnSchema.safeParse({
+          messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          status,
+          createdAt: 1,
+          terminalAt: null,
+          failure: null,
+          assistant: null,
+          chatTotalCostMicrodollars: null,
+          pendingInteractionsCount: 0,
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      turnSchema.safeParse({
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status: 'canceled',
+        createdAt: 1,
+        terminalAt: null,
+        failure: null,
+        assistant: null,
+        chatTotalCostMicrodollars: null,
+        pendingInteractionsCount: 0,
+      }).success
+    ).toBe(false);
   });
 
   it('documents Factory preflight authentication without a mutation idempotency key', () => {

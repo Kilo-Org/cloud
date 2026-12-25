@@ -329,6 +329,7 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
+  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -391,6 +392,7 @@ describe('scope and key validation', () => {
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
+    await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
   });
 
@@ -1616,6 +1618,19 @@ describe('kv behavior', () => {
 
     expect(Object.fromEntries(found)).toEqual({ a: 'x', b: 'y' });
     expect(found.has('missing')).toBe(false);
+    expect(sqlLog).toHaveLength(1);
+  });
+
+  it('listEntryValues returns every entry in one scope with its value', async () => {
+    await setItem('s', 'b', 'two');
+    await setItem('other', 'a', 'other');
+    await setItem('s', 'a', 'one');
+    sqlLog.length = 0;
+
+    await expect(listEntryValues('s')).resolves.toEqual([
+      { k: 'a', v: 'one' },
+      { k: 'b', v: 'two' },
+    ]);
     expect(sqlLog).toHaveLength(1);
   });
 

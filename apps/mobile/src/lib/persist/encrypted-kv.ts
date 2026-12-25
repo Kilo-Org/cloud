@@ -1089,6 +1089,23 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
 }
 
 /**
+ * Lists one scope's entries with their values in one statement, ordered by
+ * key so callers hydrating a whole scope see a deterministic sequence.
+ */
+export async function listEntryValues(
+  scope: string
+): Promise<readonly { readonly k: string; readonly v: string }[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.k))
+    .all();
+}
+
+/**
  * The partial-index predicate for string drafts with no visible ASCII text.
  * It is a sound superset of the draft layer's blank-text check: every JSON
  * string that holds no visible text also holds no printable ASCII character,

@@ -5,7 +5,7 @@ import { eq, sql } from 'drizzle-orm';
 import { user_model_preferences } from '@kilocode/db/schema';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import { filterAvailableModelIdsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -36,13 +36,11 @@ const getInput = z
   .optional();
 
 async function getAllowedModelIdsForOrg(
-  organizationId: string | undefined,
-  kiloUserId: string
-): Promise<Set<string> | null> {
-  if (!organizationId) {
-    return null;
-  }
-  const response = await getAvailableModelsForOrganization(
+  organizationId: string,
+  kiloUserId: string,
+  candidateModelIds: readonly string[]
+): Promise<Set<string>> {
+  return filterAvailableModelIdsForOrganization(
     organizationId,
     {
       type: 'member',
@@ -51,10 +49,9 @@ async function getAllowedModelIdsForOrg(
       // admins and parent-organization owners without a membership row.
       allowNonMember: true,
     },
-    'member',
-    { countryCode: null, includeEnkrypt: false, fromDb: readDb }
+    candidateModelIds,
+    { countryCode: null, fromDb: readDb }
   );
-  return new Set(response.data.map(model => model.id));
 }
 
 function isAllowed(id: string, allowed: Set<string> | null): boolean {
@@ -88,7 +85,10 @@ export const modelPreferencesRouter = createTRPCRouter({
         return { favorites, lastSelected: row?.last_selected ?? null };
       }
 
-      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx.user.id);
+      const candidateIds = Array.from(
+        new Set([...favorites, ...(row?.last_selected ? [row.last_selected.model] : [])])
+      );
+      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx.user.id, candidateIds);
       return {
         favorites: favorites.filter(id => isAllowed(id, allowed)),
         lastSelected:

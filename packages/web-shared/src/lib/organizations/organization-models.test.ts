@@ -89,6 +89,10 @@ const mockCustom = jest.fn<
   Promise<OpenRouterCatalogModel[]>,
   [string, readonly string[], string | null]
 >();
+const mockFindCustom = jest.fn<
+  Promise<OpenRouterCatalogModel | null>,
+  [string, readonly string[], string | null, string]
+>(async () => null);
 const mockEnabledKeys = jest.fn(async (_db: unknown, _owner: unknown): Promise<MockByokKey[]> => [
   { providerId: 'openai', serveCatalogModels: false },
 ]);
@@ -186,6 +190,7 @@ jest.mock(
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/listAvailableCustomLlms', () => ({
   listAvailableCustomLlms: mockCustom,
+  findAvailableCustomLlm: mockFindCustom,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModels: mockByok,
@@ -381,6 +386,7 @@ beforeEach(() => {
   mockCustom
     .mockReset()
     .mockResolvedValue([catalogModel('kilo-internal/private', { mayTrainOnYourPrompts: true })]);
+  mockFindCustom.mockReset().mockResolvedValue(null);
   mockTagChatGpt.mockReset().mockImplementation(async (_owner, models) => models);
   mockTagClaude.mockReset().mockImplementation(async (_owner, models) => models);
 });
@@ -1504,5 +1510,140 @@ describe('organization model producer publication', () => {
         expect(result.data.map(model => model.id)).toContain('provider/us-only');
       }
     );
+  });
+});
+
+describe('filterAvailableModelIdsForOrganization', () => {
+  it('filters only the candidate ids and skips provider work the catalog answer does not need', async () => {
+    const result = await producer.filterAvailableModelIdsForOrganization(
+      'fixture-org',
+      subject,
+      ['provider/allowed'],
+      { countryCode: null }
+    );
+
+    expect([...result]).toEqual(['provider/allowed']);
+    expect(mockGetContext).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'fixture-org', subject })
+    );
+    expect(mockDecision).toHaveBeenCalledTimes(1);
+    expect(mockDecision).toHaveBeenCalledWith(mockPolicy, 'provider/allowed');
+    expect(mockEnabledKeys).not.toHaveBeenCalled();
+    expect(mockDirectByokCatalogServing).not.toHaveBeenCalled();
+    expect(mockByok).not.toHaveBeenCalled();
+    expect(mockFindCustom).not.toHaveBeenCalled();
+    expect(mockPrepareChatGpt).not.toHaveBeenCalled();
+    expect(mockPrepareClaude).not.toHaveBeenCalled();
+    expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
+  });
+
+  it('drops candidate ids the organization policy denies', async () => {
+    const result = await producer.filterAvailableModelIdsForOrganization(
+      'fixture-org',
+      subject,
+      ['provider/allowed', 'provider/blocked'],
+      { countryCode: null }
+    );
+
+    expect([...result]).toEqual(['provider/allowed']);
+  });
+
+  it('applies each candidate policy decision even under an unrestricted grant', async () => {
+    mockEvaluatePolicy.mockReturnValueOnce({
+      policyRevision: 7,
+      memberGrant: { mode: 'unrestricted' },
+    });
+    mockDecision.mockClear();
+
+    const result = await producer.filterAvailableModelIdsForOrganization(
+      'fixture-org',
+      subject,
+      ['provider/allowed', 'provider/blocked'],
+      { countryCode: null }
+    );
+
+    expect([...result]).toEqual(['provider/allowed']);
+    expect(mockDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ memberGrant: { mode: 'unrestricted' } }),
+      'provider/allowed'
+    );
+    expect(mockDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ memberGrant: { mode: 'unrestricted' } }),
+      'provider/blocked'
+    );
+  });
+
+  it('matches the catalog reader for free and training models when data collection is denied', async () => {
+    mockContext.organization.settings = { data_collection: 'deny' };
+    mockCatalog.data.push(
+      catalogModel('provider/plain:free'),
+      catalogModel('provider/free-training:free', { mayTrainOnYourPrompts: true })
+    );
+    const candidateIds = [
+      'provider/allowed',
+      'provider/plain:free',
+      'provider/training',
+      'provider/free-training:free',
+    ];
+
+    const catalog = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false }
+    );
+    const expected = catalog.data
+      .map(model => model.id)
+      .filter(id => candidateIds.includes(id))
+      .sort();
+    const result = await producer.filterAvailableModelIdsForOrganization(
+      'fixture-org',
+      subject,
+      candidateIds,
+      { countryCode: null }
+    );
+
+    expect([...result].sort()).toEqual(expected);
+  });
+
+  it('matches the catalog reader when visibility filtering triggers the tagged fallback', async () => {
+    mockContext.organization.settings = {
+      data_collection: 'deny',
+      disable_openrouter: true,
+    };
+    mockVercelModelIds = new Set(['vendor/model']);
+    mockKiloRouteIneligible = ['provider/us-only'];
+    mockCatalog.data.push(
+      catalogModel('provider/us-only'),
+      catalogModel('provider/plain:free'),
+      catalogModel('provider/training')
+    );
+    const candidateIds = [
+      'provider/allowed',
+      'provider/us-only',
+      'provider/plain:free',
+      'provider/training',
+    ];
+
+    const catalog = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false }
+    );
+    const expected = catalog.data
+      .map(model => model.id)
+      .filter(id => candidateIds.includes(id))
+      .sort();
+    mockKiloRouteIneligibleCandidates.mockClear();
+    const result = await producer.filterAvailableModelIdsForOrganization(
+      'fixture-org',
+      subject,
+      candidateIds,
+      { countryCode: null }
+    );
+
+    expect([...result].sort()).toEqual(expected);
+    expect(mockKiloRouteIneligibleCandidates.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });

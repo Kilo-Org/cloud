@@ -188,7 +188,7 @@ describe('pausing, resuming and cancelling', () => {
     h.store.start(CATALOG);
     await finish(taskAt(h.tasks, 0), 1000);
 
-    expect(h.inspected).toHaveLength(2);
+    expect(h.hashed).toEqual([ggufPartialName('small')]);
     expect(h.store.snapshot().failure).toBeNull();
     expect(h.store.model('small')).toBeDefined();
   });

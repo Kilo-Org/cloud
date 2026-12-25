@@ -35,6 +35,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import type { SecurityFindingsSummary } from '@/lib/security-agent/core/types';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { cn } from '@/lib/utils';
 import { RepositoryFilter } from './RepositoryFilter';
@@ -50,17 +51,6 @@ type Repository = {
   private: boolean;
 };
 
-type Stats = {
-  total: number;
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-  open: number;
-  fixed: number;
-  ignored: number;
-};
-
 type FindingsViewState = {
   isSyncing: boolean;
   isLoading: boolean;
@@ -71,7 +61,7 @@ type FindingsViewState = {
 type SecurityFindingsCardProps = {
   findings: SecurityFindingWithRemediation[];
   repositories: Repository[];
-  stats: Stats;
+  stats: SecurityFindingsSummary;
   totalCount: number;
   page: number;
   pageSize: number;

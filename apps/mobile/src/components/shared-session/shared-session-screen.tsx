@@ -29,6 +29,7 @@ import {
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { sessionBranchLabel } from '@/lib/session-branch-label';
 import { useTRPC } from '@/lib/trpc';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 import { parseTimestamp } from '@/lib/utils';
 
 /**
@@ -193,7 +194,7 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
   if (query.isError && !hasLoadedPage) {
     // A dead link is terminal: NOT_FOUND is the expired/revoked/rotated-out
     // answer, so the screen offers no retry that cannot succeed.
-    if (query.error.data?.code === 'NOT_FOUND') {
+    if (readTrpcErrorField(query.error, 'code') === 'NOT_FOUND') {
       body = (
         <QueryError
           variant="not-found"

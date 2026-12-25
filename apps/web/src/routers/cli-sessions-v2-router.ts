@@ -4083,10 +4083,13 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(GetSharedSessionInputSchema)
     .query(async ({ input }) => {
-      const shared = await fetchSharedSession(input.share_token, {
-        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-        ...(input.limit === undefined ? {} : { limit: input.limit }),
-      });
+      const hasPagination = input.cursor !== undefined || input.limit !== undefined;
+      const shared = hasPagination
+        ? await fetchSharedSession(input.share_token, {
+            ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+          })
+        : await fetchSharedSession(input.share_token);
       if (!shared) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });
       }

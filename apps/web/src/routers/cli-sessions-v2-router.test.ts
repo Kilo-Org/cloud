@@ -47,6 +47,7 @@ import {
 import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
+  fetchSharedSession as FetchSharedSessionType,
 } from '@/lib/session-ingest-client';
 import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
@@ -182,6 +183,7 @@ jest.mock('@/lib/session-ingest-client', () => {
     ...actual,
     fetchSessionMessagesPage: jest.fn(),
     fetchSessionDiff: jest.fn(),
+    fetchSharedSession: jest.fn(),
   };
 });
 
@@ -5543,6 +5545,72 @@ describe('cli-sessions-v2-router', () => {
       expect(result.results.find(session => session.session_id === sharedId)).not.toHaveProperty(
         'public_id'
       );
+    });
+  });
+
+  describe('getSharedSession', () => {
+    let fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+
+    beforeEach(() => {
+      fetchSharedSession = (
+        jest.requireMock('@/lib/session-ingest-client') as {
+          fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+        }
+      ).fetchSharedSession;
+      fetchSharedSession.mockReset();
+      fetchSharedSession.mockResolvedValue({
+        metadata: {
+          title: 'Shared session',
+          ownerName: 'Owner',
+          gitUrl: null,
+          gitBranch: null,
+          createdAt: null,
+        },
+        messages: [],
+        transcriptUnavailable: false,
+        nextCursor: null,
+        hasMore: false,
+      });
+    });
+
+    it('does not pass pagination options when the caller requests none', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await caller.cliSessionsV2.getSharedSession({ share_token: 'share.jwt.token' });
+
+      expect(fetchSharedSession).toHaveBeenCalledTimes(1);
+      expect(fetchSharedSession).toHaveBeenCalledWith('share.jwt.token');
+    });
+
+    it('forwards only the pagination fields the caller supplied', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await caller.cliSessionsV2.getSharedSession({
+        share_token: 'share.jwt.token',
+        cursor: 20,
+        limit: 10,
+      });
+      await caller.cliSessionsV2.getSharedSession({
+        share_token: 'share.jwt.token',
+        limit: 10,
+      });
+
+      expect(fetchSharedSession).toHaveBeenNthCalledWith(1, 'share.jwt.token', {
+        cursor: 20,
+        limit: 10,
+      });
+      expect(fetchSharedSession).toHaveBeenNthCalledWith(2, 'share.jwt.token', {
+        limit: 10,
+      });
+    });
+
+    it('treats an unknown or revoked share as not found', async () => {
+      fetchSharedSession.mockResolvedValueOnce(null);
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getSharedSession({ share_token: 'share.jwt.token' })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
   });
 

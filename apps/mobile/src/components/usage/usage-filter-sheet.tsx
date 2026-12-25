@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the sheet owns its visual surface, four data states and scope-aware search */
-import { FlashList } from '@shopify/flash-list';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import {
   type ComponentRef,
   type ReactNode,
@@ -25,6 +25,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Sheet } from '@/components/ui/sheet';
 import { foldForSearch } from '@/i18n/fold-for-search';
 import { tabEntryA11y } from '@/lib/a11y/tab-entry';
+import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { type UsageScope, useUsageFilterSuggestions } from '@/lib/hooks/use-usage-analytics';
 import { type UsageRange } from '@/lib/hooks/usage-window';
@@ -48,14 +49,44 @@ import { selectUsageErrorView } from './usage-error-view';
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4] as const;
 const EMPTY_USER_LABELS: ReadonlyMap<string, string> = new Map();
-const SUGGESTION_ROW_HEIGHT = 56;
+const EMPTY_ROW_HEIGHTS: ReadonlyMap<string, number> = new Map();
+// A suggestion cell is a `ChoiceRow` in `RowGroupItem`: the frame's
+// `min-h-[48px]`, or its `py-3` (10.5pt a side at NativeWind's 14pt rem) around
+// one `text-sm` line box (17.5pt, scaling with Dynamic Type), plus the group's
+// 0.5pt hairline on every cell but the last. Rows that wrap are measured from
+// their layout instead of this single-line estimate.
+const SUGGESTION_ROW_MIN_HEIGHT = 48;
+const SUGGESTION_ROW_VERTICAL_PADDING = 21;
+const SUGGESTION_ROW_LINE_HEIGHT = 17.5;
+const SUGGESTION_ROW_SEPARATOR_HEIGHT = 0.5;
 const SUGGESTION_LIST_MAX_HEIGHT = 384;
 
-function suggestionListStyle(count: number): ViewStyle {
-  return {
-    height: Math.min(SUGGESTION_LIST_MAX_HEIGHT, count * SUGGESTION_ROW_HEIGHT),
-    flex: 0,
-  };
+function suggestionRowHeight(fontScale: number): number {
+  const scale = Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1;
+  return Math.max(
+    SUGGESTION_ROW_MIN_HEIGHT,
+    SUGGESTION_ROW_VERTICAL_PADDING + SUGGESTION_ROW_LINE_HEIGHT * scale
+  );
+}
+
+function suggestionRowKey(
+  dimension: UsageDimension,
+  direction: UsageFilterDirection,
+  key: string
+): string {
+  return `${dimension}-${direction}-${key}`;
+}
+
+function estimatedSuggestionContentHeight(count: number, fontScale: number): number {
+  if (count <= 0) {
+    return 0;
+  }
+  const rowHeight = suggestionRowHeight(fontScale);
+  return count * rowHeight + (count - 1) * SUGGESTION_ROW_SEPARATOR_HEIGHT;
+}
+
+function suggestionListStyle(height: number): ViewStyle {
+  return { height: Math.min(SUGGESTION_LIST_MAX_HEIGHT, height), flex: 0 };
 }
 
 type UsageFilterSuggestions = {
@@ -125,6 +156,10 @@ export function UsageFilterSheetView({
   // to the interface's start edge; a strip that fits, and every left-to-right
   // cell, is left untouched.
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
+  const listRef = useRef<FlashListRef<UsageSuggestionIndexRow>>(null);
+  const fontScale = useLiveFontScale();
+  const [measuredRowHeights, setMeasuredRowHeights] =
+    useState<ReadonlyMap<string, number>>(EMPTY_ROW_HEIGHTS);
   const rowWidth = useRef(0);
   const contentWidth = useRef(0);
   const alignToStartEdge = useCallback(() => {
@@ -178,15 +213,76 @@ export function UsageFilterSheetView({
     () => (isPresented ? filterUsageSuggestions(suggestionIndex, normalizedSearch) : []),
     [isPresented, normalizedSearch, suggestionIndex]
   );
+  // A shorter result set under the kept offset could land mid-list or blank.
+  // Reset on search and dimension changes, but not on filter changes so
+  // selecting a value in the multi-select list keeps the reader's place.
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [dimension, normalizedSearch]);
+  // Drop measurements for rows the current result set no longer holds so the
+  // per-row height cache stays bounded to what is on screen.
+  useEffect(() => {
+    const liveKeys = new Set(rows.map(row => suggestionRowKey(dimension, direction, row.key)));
+    setMeasuredRowHeights(current => {
+      let next: Map<string, number> | null = null;
+      for (const key of current.keys()) {
+        if (!liveKeys.has(key)) {
+          next ??= new Map(current);
+          next.delete(key);
+        }
+      }
+      return next ?? current;
+    });
+  }, [dimension, direction, rows]);
+  const handleRowLayout = useCallback((key: string, height: number) => {
+    if (!Number.isFinite(height) || height <= 0) {
+      return;
+    }
+    setMeasuredRowHeights(current => {
+      const previous = current.get(key);
+      if (previous !== undefined && Math.abs(previous - height) < 0.5) {
+        return current;
+      }
+      return new Map([...current.entries(), [key, height] as const]);
+    });
+  }, []);
+  // Rows only need measuring while the estimated content fits under the cap;
+  // past that the viewport is full whatever the wrapped rows do, which also
+  // keeps the height cache bounded to a viewport's worth of rows.
+  const needsRowMeasurement =
+    estimatedSuggestionContentHeight(rows.length, fontScale) < SUGGESTION_LIST_MAX_HEIGHT;
+  const suggestionListHeight = useMemo(() => {
+    const estimatedHeight = estimatedSuggestionContentHeight(rows.length, fontScale);
+    if (estimatedHeight >= SUGGESTION_LIST_MAX_HEIGHT) {
+      return suggestionListStyle(SUGGESTION_LIST_MAX_HEIGHT);
+    }
+    const estimatedRowHeight = suggestionRowHeight(fontScale);
+    let height = 0;
+    for (const [index, row] of rows.entries()) {
+      const measured = measuredRowHeights.get(suggestionRowKey(dimension, direction, row.key));
+      height +=
+        measured ??
+        estimatedRowHeight + (index === rows.length - 1 ? 0 : SUGGESTION_ROW_SEPARATOR_HEIGHT);
+    }
+    return suggestionListStyle(height);
+  }, [dimension, direction, fontScale, measuredRowHeights, rows]);
   const renderSuggestion = useCallback(
     ({ item, index }: { item: UsageSuggestionIndexRow | undefined; index: number }) => {
       if (item === undefined) {
         return null;
       }
+      const rowKey = suggestionRowKey(dimension, direction, item.key);
       const selected = activeValues.has(item.key);
       return (
         <RowGroupItem
           position={rowGroupPosition({ first: index === 0, last: index === rows.length - 1 })}
+          onLayout={
+            needsRowMeasurement
+              ? event => {
+                  handleRowLayout(rowKey, event.nativeEvent.layout.height);
+                }
+              : undefined
+          }
         >
           <ChoiceRow
             label={item.label}
@@ -201,11 +297,19 @@ export function UsageFilterSheetView({
         </RowGroupItem>
       );
     },
-    [activeValues, dimension, direction, onAddFilter, rows.length]
+    [
+      activeValues,
+      dimension,
+      direction,
+      handleRowLayout,
+      needsRowMeasurement,
+      onAddFilter,
+      rows.length,
+    ]
   );
   const keyExtractor = useCallback(
     (item: UsageSuggestionIndexRow | undefined, index: number) =>
-      item === undefined ? String(index) : `${dimension}-${direction}-${item.key}`,
+      item === undefined ? String(index) : suggestionRowKey(dimension, direction, item.key),
     [dimension, direction]
   );
   const resolvingUserLabels =
@@ -252,10 +356,11 @@ export function UsageFilterSheetView({
     } else {
       body = (
         <FlashList<UsageSuggestionIndexRow>
+          ref={listRef}
           data={rows}
           keyExtractor={keyExtractor}
           renderItem={renderSuggestion}
-          style={suggestionListStyle(rows.length)}
+          style={suggestionListHeight}
           keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ disabled: true }}
         />

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the sheet states and connected search contracts share one mounted suite */
-import { createElement, Fragment, type ReactNode } from 'react';
+import { createElement } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,30 +28,50 @@ const org = vi.hoisted(() => ({
   },
 }));
 
-const flashListMock = vi.hoisted(
-  () =>
-    (listProps: {
-      data?: readonly { key: string; label: string }[];
-      renderItem?: (info: { item: { key: string; label: string }; index: number }) => ReactNode;
-      keyExtractor?: (item: { key: string; label: string }, index: number) => string;
-    }) => {
-      const rows = (listProps.data ?? []).map((item, index) =>
-        createElement(
-          Fragment,
-          { key: listProps.keyExtractor ? listProps.keyExtractor(item, index) : String(index) },
-          listProps.renderItem ? listProps.renderItem({ item, index }) : null
-        )
-      );
-      return createElement('FlashList', listProps, ...rows);
-    }
-);
+const windowState = vi.hoisted(() => ({ fontScale: 1 }));
+const flashListHandle = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
 
-vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
+vi.mock('@shopify/flash-list', async () => {
+  // `vi.mock` factories are hoisted above this file's imports, so `react` has
+  // to be loaded from inside the factory rather than at the top of the module.
+  const React = await import('react');
+  return {
+    FlashList: React.forwardRef(
+      (
+        listProps: {
+          data?: readonly { key: string; label: string }[];
+          renderItem?: (info: {
+            item: { key: string; label: string };
+            index: number;
+          }) => React.ReactNode;
+          keyExtractor?: (item: { key: string; label: string }, index: number) => string;
+        },
+        ref
+      ) => {
+        React.useImperativeHandle(ref, () => ({ scrollToOffset: flashListHandle.scrollToOffset }));
+        const rows = (listProps.data ?? []).map((item, index) =>
+          React.createElement(
+            React.Fragment,
+            { key: listProps.keyExtractor ? listProps.keyExtractor(item, index) : String(index) },
+            listProps.renderItem ? listProps.renderItem({ item, index }) : null
+          )
+        );
+        return React.createElement('FlashList', listProps, ...rows);
+      }
+    ),
+  };
+});
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: 'ios' },
   ScrollView: 'ScrollView',
   View: 'View',
+  useWindowDimensions: () => ({
+    fontScale: windowState.fontScale,
+    height: 844,
+    scale: 2,
+    width: 390,
+  }),
 }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/sheet', () => ({ Sheet: 'Sheet' }));
@@ -88,6 +108,8 @@ const ORG: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide
 afterEach(() => {
   org.result = { data: undefined, isPending: false };
   org.calls = [];
+  windowState.fontScale = 1;
+  flashListHandle.scrollToOffset.mockReset();
   vi.mocked(useUsageFilterSuggestions).mockReset();
   vi.mocked(foldForSearch).mockClear();
 });
@@ -426,6 +448,119 @@ describe('UsageFilterSheetView states', () => {
       single.renderer.root.findAll(type('RowGroupItem')).map(group => group.props.position)
     ).toEqual(['only']);
     single.unmount();
+  });
+
+  it('sizes the viewport from the row geometry and font scale', async () => {
+    const twoRows = suggestions({ keys: ['acme/one', 'acme/two'] });
+    const atDefault = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ suggestions: twoRows }))
+    );
+    expect(atDefault.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 96.5,
+    });
+    atDefault.unmount();
+
+    windowState.fontScale = 2;
+    const atLargeText = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ suggestions: twoRows }))
+    );
+    expect(atLargeText.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 112.5,
+    });
+    atLargeText.unmount();
+
+    windowState.fontScale = 1;
+    const sevenRows = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          suggestions: suggestions({
+            keys: ['one', 'two', 'three', 'four', 'five', 'six', 'seven'],
+          }),
+        })
+      )
+    );
+    expect(sevenRows.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 339,
+    });
+    sevenRows.unmount();
+
+    const eightRows = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          suggestions: suggestions({
+            keys: ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'],
+          }),
+        })
+      )
+    );
+    expect(eightRows.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 384,
+    });
+    eightRows.unmount();
+  });
+
+  it('uses the measured height of a wrapped suggestion row', async () => {
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({ suggestions: suggestions({ keys: ['acme/one', 'acme/two'] }) })
+      )
+    );
+    const firstRow = ui.renderer.root.findAll(type('RowGroupItem'))[0];
+    if (firstRow === undefined) {
+      throw new Error('expected a suggestion row');
+    }
+    const onLayout = firstRow.props.onLayout as (event: {
+      nativeEvent: { layout: { height: number } };
+    }) => void;
+    act(() => {
+      onLayout({ nativeEvent: { layout: { height: 84 } } });
+    });
+    expect(ui.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 132,
+    });
+    ui.unmount();
+  });
+
+  it('resets the list to the top on search and dimension changes but not filters', async () => {
+    let viewProps = props({ suggestions: suggestions({ keys: ['code-review', 'slack'] }) });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const update = (overrides: ViewProps) => {
+      viewProps = { ...viewProps, ...overrides };
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(UsageFilterSheetView, viewProps)
+          )
+        );
+      });
+    };
+
+    flashListHandle.scrollToOffset.mockClear();
+    update({ search: 'code' });
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+
+    flashListHandle.scrollToOffset.mockClear();
+    update({
+      filters: addUsageFilter(clearUsageFilters(), 'feature', 'include', 'slack'),
+    });
+    expect(flashListHandle.scrollToOffset).not.toHaveBeenCalled();
+
+    flashListHandle.scrollToOffset.mockClear();
+    // Only the dimension changes: the search stays the same, so this proves
+    // the dimension itself resets the offset.
+    update({ dimension: 'model' });
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+    ui.unmount();
   });
 
   it('keeps the search field mounted across body state transitions', async () => {

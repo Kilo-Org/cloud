@@ -157,6 +157,12 @@ describe('assertOrganizationMembership', () => {
 
     const filter = dialect.sqlToQuery(membership.where.mock.calls[0]![0]);
     expect(filter.params).toEqual(['org_1', 'usr_1']);
+    expect(filter.sql).toContain('NOT EXISTS (');
+    expect(filter.sql).toContain(
+      '"organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(filter.sql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+    expect(filter.sql).toContain('"organization_service_accounts"."deleted_at" IS NOT NULL');
   });
 
   it('rejects with FORBIDDEN when the user has no live organization membership', async () => {

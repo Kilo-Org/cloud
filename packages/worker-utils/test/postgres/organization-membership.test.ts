@@ -2,12 +2,14 @@ import { inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import {
+  cli_sessions_v2,
   kilocode_users,
   organization_memberships,
   organization_service_accounts,
   organizations,
 } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
+import { queryAccessibleCloudAgentSessions } from '../../src/cloud-agent-session-access';
 import {
   findEffectiveOrganizationMemberRole,
   hasEffectiveOrganizationAccess,
@@ -44,6 +46,9 @@ afterAll(async () => {
     await client.db.delete(organizations).where(inArray(organizations.id, createdOrganizationIds));
   }
   if (createdUserIds.length > 0) {
+    await client.db
+      .delete(cli_sessions_v2)
+      .where(inArray(cli_sessions_v2.kilo_user_id, createdUserIds));
     await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
   }
   await client.pool.end();
@@ -255,5 +260,44 @@ describe('findEffectiveOrganizationMemberRole', () => {
     await insertServiceAccount(parentOrganizationId, kiloUserId, { status: 'suspended' });
 
     await expectEffectiveRole({ kiloUserId, organizationId: childOrganizationId }, null);
+  });
+});
+
+describe('queryAccessibleCloudAgentSessions', () => {
+  it('keeps an active service account session and excludes it after suspension or deletion', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'member');
+    await insertServiceAccount(organizationId, kiloUserId, { status: 'active' });
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    await client.db.execute(sql`
+      INSERT INTO cli_sessions_v2 (
+        session_id, kilo_user_id, organization_id, cloud_agent_session_id
+      ) VALUES (${sessionId}, ${kiloUserId}, ${organizationId}, ${cloudAgentSessionId})
+    `);
+    const query = {
+      kiloUserId,
+      cloudAgentSessionId,
+      expectedOrganizationId: organizationId,
+    };
+
+    await expect(queryAccessibleCloudAgentSessions(client.db, [query])).resolves.toEqual([
+      { kiloSessionId: sessionId, organizationId },
+    ]);
+
+    await client.db.execute(sql`
+      UPDATE organization_service_accounts
+      SET status = 'suspended'
+      WHERE kilo_user_id = ${kiloUserId}
+    `);
+    await expect(queryAccessibleCloudAgentSessions(client.db, [query])).resolves.toEqual([null]);
+
+    await client.db.execute(sql`
+      UPDATE organization_service_accounts
+      SET status = 'active', deleted_at = now()
+      WHERE kilo_user_id = ${kiloUserId}
+    `);
+    await expect(queryAccessibleCloudAgentSessions(client.db, [query])).resolves.toEqual([null]);
   });
 });

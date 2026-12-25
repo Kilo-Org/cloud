@@ -26,6 +26,39 @@ type ModelGroup = {
   models: SessionModelOption[];
 };
 
+type GroupDescriptor = Pick<ModelGroup, 'key' | 'namesProvider' | 'title'>;
+
+type PreparedModel = {
+  model: SessionModelOption;
+  key: string;
+  searchText: string;
+  favoriteKeys: string[];
+  group: GroupDescriptor;
+};
+
+type PreparedCatalog = {
+  language: string;
+  favoritesTitle: string;
+  models: PreparedModel[];
+};
+
+type CatalogCacheEntry = {
+  catalog: PreparedCatalog;
+  expiresAt: number;
+};
+
+// The picker derives its rows on every search keystroke and favorite toggle.
+// Folding every model's search text, resolving translated Auto names and
+// locale-uppercasing provider titles is per-catalog work, so keep a small
+// bounded cache of prepared catalogs for the active catalog and language.
+const CATALOG_CACHE_TTL_MS = 5 * 60_000;
+const CATALOG_CACHE_MAX_ENTRIES = 8;
+const catalogCache = new Map<SessionModelOption[], CatalogCacheEntry>();
+
+export function invalidateModelPickerCatalogCache(): void {
+  catalogCache.clear();
+}
+
 export type FavoriteToggleAction =
   | { type: 'add'; model: string }
   | { type: 'remove'; models: string[] };
@@ -97,24 +130,40 @@ export function buildModelPickerRows({
   search: string;
   favoriteIds: Set<string>;
 }): ModelPickerRow[] {
+  const catalog = getPreparedCatalog(models);
   const query = foldForSearch(search).trim();
-  const filtered = models.filter(model => !query || searchableText(model).includes(query));
 
-  const favorites = filtered.filter(model => isFavoriteOption(model, favoriteIds));
-  const rest = filtered.filter(model => !isFavoriteOption(model, favoriteIds));
+  const favorites: PreparedModel[] = [];
+  const groups = new Map<string, { group: GroupDescriptor; models: PreparedModel[] }>();
+
+  for (const prepared of catalog.models) {
+    const matches = !query || prepared.searchText.includes(query);
+    if (matches) {
+      if (prepared.favoriteKeys.some(key => favoriteIds.has(key))) {
+        favorites.push(prepared);
+      } else {
+        const existing = groups.get(prepared.group.key);
+        if (existing) {
+          existing.models.push(prepared);
+        } else {
+          groups.set(prepared.group.key, { group: prepared.group, models: [prepared] });
+        }
+      }
+    }
+  }
 
   const rows: ModelPickerRow[] = [];
 
   if (favorites.length > 0) {
     rows.push({
       key: 'favorites',
-      title: i18n.t('agentChat.modelPicker.favorites'),
+      title: catalog.favoritesTitle,
       type: 'header',
     });
-    for (const model of favorites) {
+    for (const prepared of favorites) {
       rows.push({
-        key: `model:${model.id}`,
-        model,
+        key: prepared.key,
+        model: prepared.model,
         isFavorite: true,
         showsProvider: true,
         type: 'model',
@@ -122,23 +171,12 @@ export function buildModelPickerRows({
     }
   }
 
-  const groups = new Map<string, ModelGroup>();
-  for (const model of rest) {
-    const group = groupForModel(model);
-    const existing = groups.get(group.key);
-    if (existing) {
-      existing.models.push(model);
-    } else {
-      groups.set(group.key, { ...group, models: [model] });
-    }
-  }
-
-  for (const group of groups.values()) {
+  for (const { group, models: groupModels } of groups.values()) {
     rows.push({ key: group.key, title: group.title, type: 'header' });
-    for (const model of group.models) {
+    for (const prepared of groupModels) {
       rows.push({
-        key: `model:${model.id}`,
-        model,
+        key: prepared.key,
+        model: prepared.model,
         isFavorite: false,
         showsProvider: !group.namesProvider,
         type: 'model',
@@ -147,6 +185,50 @@ export function buildModelPickerRows({
   }
 
   return rows;
+}
+
+function getPreparedCatalog(models: SessionModelOption[]): PreparedCatalog {
+  const language = i18n.language;
+  const now = Date.now();
+  const existing = catalogCache.get(models);
+  if (existing) {
+    if (existing.expiresAt > now && existing.catalog.language === language) {
+      // Refresh the LRU position on a hit.
+      catalogCache.delete(models);
+      catalogCache.set(models, existing);
+      return existing.catalog;
+    }
+    catalogCache.delete(models);
+  }
+
+  const catalog = prepareCatalog(models, language);
+  catalogCache.set(models, {
+    catalog,
+    expiresAt: now + CATALOG_CACHE_TTL_MS,
+  });
+  while (catalogCache.size > CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = catalogCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    catalogCache.delete(oldest);
+  }
+  return catalog;
+}
+
+function prepareCatalog(models: SessionModelOption[], language: string): PreparedCatalog {
+  const groups = new Map<string, GroupDescriptor>();
+  return {
+    language,
+    favoritesTitle: i18n.t('agentChat.modelPicker.favorites'),
+    models: models.map(model => ({
+      model,
+      key: `model:${model.id}`,
+      searchText: searchableText(model),
+      favoriteKeys: favoriteKeysForOption(model),
+      group: groupForModel(model, language, groups),
+    })),
+  };
 }
 
 function searchableText(model: SessionModelOption): string {
@@ -170,18 +252,33 @@ function searchableText(model: SessionModelOption): string {
 }
 
 function groupForModel(
-  model: SessionModelOption
-): Pick<ModelGroup, 'key' | 'namesProvider' | 'title'> {
+  model: SessionModelOption,
+  language: string,
+  groups: Map<string, GroupDescriptor>
+): GroupDescriptor {
+  let key = 'all';
+  let namesProvider = false;
   if (model.provider) {
-    return {
-      key: `provider:${model.provider.id}`,
-      namesProvider: true,
-      // Locale-aware: a Turkish provider name uppercases `i` to `İ`.
-      title: model.provider.name.toLocaleUpperCase(i18n.language),
-    };
+    key = `provider:${model.provider.id}`;
+    namesProvider = true;
+  } else if (model.isPreferred) {
+    key = 'recommended';
   }
-  if (model.isPreferred) {
-    return { key: 'recommended', namesProvider: false, title: i18n.t('common.recommended') };
+
+  const existing = groups.get(key);
+  if (existing) {
+    return existing;
   }
-  return { key: 'all', namesProvider: false, title: i18n.t('common.allModels') };
+
+  const descriptor = { key, namesProvider, title: groupTitle(model, language) };
+  groups.set(key, descriptor);
+  return descriptor;
+}
+
+function groupTitle(model: SessionModelOption, language: string): string {
+  if (model.provider) {
+    // Locale-aware: a Turkish provider name uppercases `i` to `İ`.
+    return model.provider.name.toLocaleUpperCase(language);
+  }
+  return model.isPreferred ? i18n.t('common.recommended') : i18n.t('common.allModels');
 }

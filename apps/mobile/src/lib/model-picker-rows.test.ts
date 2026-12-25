@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- Favorite-id helpers cover every representation. */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type * as AutoModelNameModule from '@/lib/auto-model-name';
+import type * as FoldForSearchModule from '@/i18n/fold-for-search';
 import { i18n } from '@/i18n';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
@@ -9,10 +11,40 @@ import {
   canonicalFavoriteId,
   favoriteKeysForOption,
   favoriteToggleAction,
+  invalidateModelPickerCatalogCache,
   isFavoriteOption,
 } from './model-picker-rows';
 
+// Counts the per-catalog work `buildModelPickerRows` does while preparing a
+// catalog, so a test can prove repeated searches and favorite toggles reuse the
+// prepared catalog instead of recomputing it for every model.
+const workCounts = vi.hoisted(() => ({ fold: 0, auto: 0 }));
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<typeof FoldForSearchModule>();
+  return {
+    ...actual,
+    foldForSearch: (value: string) => {
+      workCounts.fold += 1;
+      return actual.foldForSearch(value);
+    },
+  };
+});
+
+vi.mock('@/lib/auto-model-name', async importOriginal => {
+  const actual = await importOriginal<typeof AutoModelNameModule>();
+  return {
+    ...actual,
+    autoModelLabel: (id: string, fallbackName: string) => {
+      workCounts.auto += 1;
+      return actual.autoModelLabel(id, fallbackName);
+    },
+  };
+});
+
 afterEach(async () => {
+  vi.restoreAllMocks();
+  invalidateModelPickerCatalogCache();
   await i18n.changeLanguage('en');
 });
 
@@ -406,6 +438,121 @@ describe('buildModelPickerRows', () => {
         },
       ]
     );
+  });
+});
+
+describe('buildModelPickerRows catalog cache', () => {
+  it('prepares search text, auto labels and provider titles once per catalog', () => {
+    invalidateModelPickerCatalogCache();
+    const upperCase = vi.spyOn(String.prototype, 'toLocaleUpperCase');
+    const models = [gatewayClaude, remoteWorkspaceClaude, remoteKiloClaude];
+
+    workCounts.fold = 0;
+    workCounts.auto = 0;
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+
+    // One query fold plus one folded search string per model; one Auto label
+    // resolution per model.
+    expect(workCounts.fold).toBe(models.length + 1);
+    expect(workCounts.auto).toBe(models.length);
+
+    workCounts.fold = 0;
+    workCounts.auto = 0;
+    upperCase.mockClear();
+
+    const queries = ['claude', 'mistral', '   ', 'shared/model'];
+    for (const search of queries) {
+      buildModelPickerRows({ models, search, favoriteIds: noFavorites });
+      buildModelPickerRows({
+        models,
+        search,
+        favoriteIds: new Set(['remote:anthropic-local:shared/model.id']),
+      });
+    }
+
+    // Cached builds fold only the query itself, never the catalog models.
+    expect(workCounts.fold).toBe(queries.length * 2);
+    expect(workCounts.auto).toBe(0);
+    expect(upperCase).not.toHaveBeenCalled();
+  });
+
+  it('recomputes an expired catalog after the TTL', () => {
+    invalidateModelPickerCatalogCache();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const models = [gatewayClaude];
+
+    workCounts.auto = 0;
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(1);
+    buildModelPickerRows({ models, search: 'claude', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(1);
+
+    now.mockReturnValue(1_000_000 + 5 * 60_000 + 1);
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(2);
+  });
+
+  it('recomputes when the active language changes', async () => {
+    invalidateModelPickerCatalogCache();
+    const models = [remoteKiloClaude];
+
+    workCounts.auto = 0;
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(1);
+    buildModelPickerRows({ models, search: 'kilo', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(1);
+
+    await i18n.changeLanguage('tr');
+    const rows = buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(2);
+    expect(rows[0]).toEqual({ key: 'provider:kilo', title: 'KİLO', type: 'header' });
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(2);
+  });
+
+  it('evicts the least recently used catalog beyond cache capacity', () => {
+    invalidateModelPickerCatalogCache();
+    const catalogs = Array.from({ length: 10 }, (_, index) => [
+      { ...gatewayClaude, id: `catalog-${index}`, name: `Model ${index}` },
+    ]);
+    const build = (index: number) => {
+      const catalog = catalogs[index];
+      if (!catalog) {
+        throw new Error(`missing catalog ${index}`);
+      }
+      return buildModelPickerRows({ models: catalog, search: '', favoriteIds: noFavorites });
+    };
+
+    workCounts.auto = 0;
+    for (let index = 0; index < 8; index += 1) {
+      build(index);
+    }
+    expect(workCounts.auto).toBe(8);
+
+    // Touching the oldest entry keeps it ahead of the next eviction.
+    build(0);
+    expect(workCounts.auto).toBe(8);
+
+    build(8);
+    expect(workCounts.auto).toBe(9);
+    build(0);
+    expect(workCounts.auto).toBe(9);
+    build(1);
+    expect(workCounts.auto).toBe(10);
+  });
+
+  it('recomputes after explicit invalidation', () => {
+    invalidateModelPickerCatalogCache();
+    const models = [gatewayClaude];
+
+    workCounts.auto = 0;
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(1);
+
+    invalidateModelPickerCatalogCache();
+    buildModelPickerRows({ models, search: '', favoriteIds: noFavorites });
+    expect(workCounts.auto).toBe(2);
   });
 });
 

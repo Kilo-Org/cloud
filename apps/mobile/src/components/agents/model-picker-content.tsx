@@ -21,6 +21,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   buildModelPickerRows,
   favoriteToggleAction,
+  invalidateModelPickerCatalogCache,
   type ModelPickerRow,
 } from '@/lib/model-picker-rows';
 import { resolveModelPickerSelection } from '@/lib/picker-bridge';
@@ -97,12 +98,11 @@ export function ModelPickerContent() {
       searchInputRef.current?.clear();
 
       return () => {
-        if (closePickerTimerRef.current) {
-          clearTimeout(closePickerTimerRef.current);
-          closePickerTimerRef.current = null;
-        }
+        clearTimeout(closePickerTimerRef.current ?? undefined);
+        closePickerTimerRef.current = null;
 
         modelPickerSlot.clear(routeKey);
+        invalidateModelPickerCatalogCache();
       };
     }, [clearPick, routeKey])
   );

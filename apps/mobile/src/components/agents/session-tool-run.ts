@@ -94,29 +94,47 @@ export const TOOL_RUN_ROW_CACHE_MAX_ENTRIES = 256;
 /** Age after which a cached per-part row projection is recomputed on the next build. */
 export const TOOL_RUN_ROW_CACHE_TTL_MS = 30_000;
 
-type CachedToolRunRow = { at: number; language: string; row: ToolRunRow };
+type CachedToolRunRow = {
+  id: number;
+  at: number;
+  language: string;
+  row: ToolRunRow;
+};
 
-// Cached by object identity: the SDK keeps unchanged parts identity-stable
-// across streaming publishes and replaces a part object whenever it changes.
-const toolRunRowCache = new Map<ToolPart, CachedToolRunRow>();
+// Keyed weakly by object identity: the SDK keeps unchanged parts identity-stable
+// across streaming publishes and replaces a part object whenever it changes, so
+// superseded revisions are collected instead of pinning their full state. The
+// recency list bounds retained projections without holding strong part keys.
+let toolRunRowCache = new WeakMap<ToolPart, CachedToolRunRow>();
+const toolRunRowRecency = new Map<number, CachedToolRunRow>();
+let nextCacheId = 0;
 let cachedLanguage: string | null = null;
 
 /** Drop every cached per-part row projection. Tests call this between cases. */
 export function invalidateToolRunRowCache(): void {
-  toolRunRowCache.clear();
+  toolRunRowCache = new WeakMap();
+  toolRunRowRecency.clear();
   cachedLanguage = null;
+}
+
+function sweepExpiredRows(now: number, language: string): void {
+  for (const [id, entry] of toolRunRowRecency) {
+    if (entry.language !== language || now - entry.at >= TOOL_RUN_ROW_CACHE_TTL_MS) {
+      toolRunRowRecency.delete(id);
+    }
+  }
 }
 
 function projectToolRunRow(part: ToolPart, now: number, language: string): ToolRunRow {
   const cached = toolRunRowCache.get(part);
-  if (cached !== undefined) {
+  if (cached !== undefined && toolRunRowRecency.has(cached.id)) {
     if (cached.language === language && now - cached.at < TOOL_RUN_ROW_CACHE_TTL_MS) {
       // Refresh recency so hot parts survive a stream of short-lived ones.
-      toolRunRowCache.delete(part);
-      toolRunRowCache.set(part, cached);
+      toolRunRowRecency.delete(cached.id);
+      toolRunRowRecency.set(cached.id, cached);
       return cached.row;
     }
-    toolRunRowCache.delete(part);
+    toolRunRowRecency.delete(cached.id);
   }
   const display = getToolDisplay(part);
   const row: ToolRunRow = {
@@ -128,12 +146,19 @@ function projectToolRunRow(part: ToolPart, now: number, language: string): ToolR
   if (display.badge !== undefined) {
     row.badge = display.badge;
   }
-  toolRunRowCache.set(part, { at: now, language, row });
-  if (toolRunRowCache.size > TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
-    const oldest = toolRunRowCache.keys().next();
-    if (!oldest.done) {
-      toolRunRowCache.delete(oldest.value);
+  if (toolRunRowRecency.size >= TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
+    sweepExpiredRows(now, language);
+  }
+  const entry: CachedToolRunRow = { id: nextCacheId, at: now, language, row };
+  nextCacheId += 1;
+  toolRunRowCache.set(part, entry);
+  toolRunRowRecency.set(entry.id, entry);
+  while (toolRunRowRecency.size > TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
+    const oldest = toolRunRowRecency.keys().next();
+    if (oldest.done) {
+      break;
     }
+    toolRunRowRecency.delete(oldest.value);
   }
   return row;
 }
@@ -150,7 +175,8 @@ export function buildToolRunRows(
   language: string = getLanguageSnapshot()
 ): ToolRunRow[] {
   if (cachedLanguage !== language) {
-    toolRunRowCache.clear();
+    toolRunRowCache = new WeakMap();
+    toolRunRowRecency.clear();
     cachedLanguage = language;
   }
   const now = Date.now();

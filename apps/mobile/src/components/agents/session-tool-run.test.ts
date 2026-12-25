@@ -6,6 +6,10 @@ import {
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 import { type TFunction } from 'i18next';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only GC check, runs in node, never bundled into the app
+import { runInNewContext } from 'node:vm';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only GC check, runs in node, never bundled into the app
+import { setFlagsFromString } from 'node:v8';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -108,6 +112,30 @@ function makeStepStartPart(id: string): Part {
     messageID: 'm1',
     type: 'step-start',
   };
+}
+
+function nextTask(): Promise<void> {
+  return new Promise<void>(resolve => {
+    setImmediate(resolve);
+  });
+}
+
+async function collectGarbage(): Promise<void> {
+  setFlagsFromString('--expose_gc');
+  const gc = runInNewContext('gc') as () => void;
+  await nextTask();
+  gc();
+  await nextTask();
+  gc();
+  await nextTask();
+  gc();
+}
+
+function projectPartAndReleaseReference(id: string): WeakRef<ToolPart> {
+  const part = makeToolPart(id, 'read', { filePath: `/repo/${id}.ts` });
+  const ref = new WeakRef(part);
+  buildToolRunRows([part]);
+  return ref;
 }
 
 describe('isCondensableToolPart', () => {
@@ -355,5 +383,25 @@ describe('buildToolRunRows cache', () => {
     expect(getToolDisplaySpy).toHaveBeenCalledTimes(TOOL_RUN_ROW_CACHE_MAX_ENTRIES + 1);
     buildToolRunRows([second]);
     expect(getToolDisplaySpy).toHaveBeenCalledTimes(TOOL_RUN_ROW_CACHE_MAX_ENTRIES + 2);
+  });
+
+  it('caches rows per part object rather than by content', () => {
+    const first = makeToolPart('t1', 'read', { filePath: '/repo/app.ts' });
+    const replacement = makeToolPart('t1', 'read', { filePath: '/repo/app.ts' });
+    buildToolRunRows([first]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(1);
+    buildToolRunRows([replacement]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not strongly retain part objects after they are released', async () => {
+    const refs = Array.from({ length: 8 }, (_, index) =>
+      projectPartAndReleaseReference(`released-${index}`)
+    );
+    // The display spy records call arguments, which would otherwise keep the
+    // parts reachable and hide a strong cache key.
+    getToolDisplaySpy.mockClear();
+    await collectGarbage();
+    expect(refs.filter(ref => ref.deref() !== undefined)).toEqual([]);
   });
 });

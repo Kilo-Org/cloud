@@ -27,6 +27,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   adminActionsFeedPayload,
@@ -195,6 +196,49 @@ export async function recordAdminActions(
   if (entries.length === 0) return true;
   noteAdminAuditRecordCall();
   return writeAdminActions(ctx, entries, undefined, targetIdsResolved);
+}
+
+async function actionAuditWindowOpen(windowKey: string): Promise<boolean> {
+  try {
+    const redis = await getRedisClient();
+    return (await redis.get(windowKey)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+async function openActionAuditWindow(windowKey: string, windowMs: number): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.set(windowKey, '1', { px: windowMs });
+  } catch {
+    // The row is durable already; a lost window only records the next action again.
+  }
+}
+
+/**
+ * Records one entry unless the same action was recorded under `windowKey`
+ * inside `windowMs`, e.g. an admin page that refetches its data. A repeat
+ * inside the window writes nothing, feeds nothing, and still counts as
+ * recorded for an enclosing audit scope.
+ *
+ * The window opens only after the row is durable. Two overlapping requests
+ * therefore both audit, and a failed insert never leaves a window that would
+ * suppress its own retry; an unavailable store also records the row.
+ */
+export async function recordCoalescedAdminAction(
+  ctx: AdminActionContext,
+  entry: AdminActionEntry,
+  options: { windowKey: string; windowMs: number },
+  targetIdsResolved = false
+): Promise<boolean> {
+  if (await actionAuditWindowOpen(options.windowKey)) {
+    noteAdminAuditRecordCall();
+    return false;
+  }
+  const persisted = await recordAdminActions(ctx, [entry], targetIdsResolved);
+  if (persisted) await openActionAuditWindow(options.windowKey, options.windowMs);
+  return persisted;
 }
 
 /**

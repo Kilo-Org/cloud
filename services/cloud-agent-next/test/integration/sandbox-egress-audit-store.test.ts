@@ -24,7 +24,6 @@ const { appRouter } = await import('../../src/router.js');
 
 // A logical sandbox of a provider without a Containers allocation (for example AWS).
 const logicalSandboxId = 'ses-egress-store-0001';
-const PREFIX = 'containers:egress-audit:chunk:';
 
 function request(decision: EgressAuditRequest['decision']): EgressAuditRequest {
   return {
@@ -108,8 +107,25 @@ describe('egress audit store of a logical sandbox', () => {
     expect(start).not.toHaveBeenCalled();
     await runInDurableObject(store, async (_instance, state) => {
       await expect(state.storage.getAlarm()).resolves.toBeNull();
-      const keys = [...(await state.storage.list()).keys()];
-      expect(keys).toEqual([`${PREFIX}0000000000000000`]);
+      expect((await state.storage.list()).size).toBe(0);
+      const rows = state.storage.sql
+        .exec<{ request_id: string } & Record<string, SqlStorageValue>>(
+          'SELECT request_id FROM egress_audit_records ORDER BY id'
+        )
+        .toArray();
+      expect(rows.map(row => row.request_id)).toEqual([allowed.requestId, denied.requestId]);
+      const meta = state.storage.sql
+        .exec<{ key: string } & Record<string, SqlStorageValue>>(
+          'SELECT key FROM egress_audit_meta ORDER BY key'
+        )
+        .toArray();
+      expect(meta.map(row => row.key)).toEqual([
+        'last_id',
+        'legacy_migrated',
+        'oldest_committed_at_ms',
+        'oldest_id',
+        'row_count',
+      ]);
     });
   });
 
@@ -163,7 +179,13 @@ describe('egress audit store of a logical sandbox', () => {
     expect(start).not.toHaveBeenCalled();
     await runInDurableObject(store, async (_instance, state) => {
       await expect(state.storage.getAlarm()).resolves.toBeNull();
-      expect([...(await state.storage.list()).keys()]).toEqual([`${PREFIX}0000000000000000`]);
+      expect((await state.storage.list()).size).toBe(0);
+      const rows = state.storage.sql
+        .exec<{ request_id: string } & Record<string, SqlStorageValue>>(
+          'SELECT request_id FROM egress_audit_records ORDER BY id'
+        )
+        .toArray();
+      expect(rows.map(row => row.request_id)).toEqual([allowed.requestId, denied.requestId]);
     });
   });
 });

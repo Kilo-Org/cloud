@@ -1,4 +1,5 @@
 import { supervisorStartup } from '../../test/fixtures/supervisor-startup.js';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { DurableObjectMock } = vi.hoisted(() => ({
@@ -267,6 +268,7 @@ class FakeContainer {
 }
 
 type PutDecision = 'pass' | 'hold' | 'fail';
+const openSqliteDatabases = new Set<DatabaseSync>();
 
 function setup(
   options: {
@@ -283,6 +285,14 @@ function setup(
   const pendingTasks: Promise<unknown>[] = [];
   let putGate: ((value: unknown) => PutDecision) | undefined;
   let releaseHeldPut: (() => void) | undefined;
+  let sqlite: DatabaseSync | undefined;
+  const getSqlite = () => {
+    if (!sqlite) {
+      sqlite = new DatabaseSync(':memory:');
+      openSqliteDatabases.add(sqlite);
+    }
+    return sqlite;
+  };
   const storage = {
     map: new Map<string, unknown>(),
     async get<T>(key: string | string[]): Promise<T | undefined | Map<string, T>> {
@@ -330,6 +340,35 @@ function setup(
     async delete(key: string | string[]): Promise<boolean | number> {
       if (Array.isArray(key)) return key.filter(entry => storage.map.delete(entry)).length;
       return storage.map.delete(key);
+    },
+    get sql() {
+      return {
+        exec(query: string, ...params: SQLInputValue[]) {
+          const db = getSqlite();
+          const statement = db.prepare(query);
+          const columns = statement.columns();
+          const rows = statement.all(...params) as Record<string, SQLInputValue>[];
+          return {
+            toArray: () => rows,
+            raw: () => ({
+              toArray: () => rows.map(row => columns.map(column => row[column.name])),
+            }),
+            [Symbol.iterator]: () => rows[Symbol.iterator](),
+          };
+        },
+      };
+    },
+    transactionSync(action: () => unknown): unknown {
+      const db = getSqlite();
+      db.exec('BEGIN');
+      try {
+        const result = action();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
     async setAlarm(scheduledTime: number): Promise<void> {
       alarm = scheduledTime;
@@ -387,6 +426,8 @@ function launch(
 }
 
 afterEach(() => {
+  for (const db of openSqliteDatabases) db.close();
+  openSqliteDatabases.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });

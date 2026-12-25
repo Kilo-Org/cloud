@@ -38,7 +38,8 @@ async function seedFullHistory(stub: DurableObjectStub<SandboxContainers>, commi
       await state.storage.put(`${PREFIX}${String(index).padStart(16, '0')}`, chunk);
     }
     return {
-      pruned: chunks[0].records[63],
+      oldest: chunks[0].records[0],
+      second: chunks[0].records[1],
       retained: chunks[1].records[0],
       last: chunks[255].records[63],
     };
@@ -69,17 +70,24 @@ describe('SandboxContainers egress audit RPC storage', () => {
     });
     expect(record).toEqual({ ...input, id: 1 });
     await expect(stub.getEgressAudit()).resolves.toEqual({ records: [record], nextCursor: null });
-    const persisted = await runInDurableObject(stub, (_instance, state) => state.storage.list());
-    expect([...persisted]).toEqual([
-      [
-        `${PREFIX}0000000000000000`,
-        {
-          records: [record],
-          lastCommittedAtMs: expect.any(Number),
-        },
-      ],
-    ]);
-    expect(JSON.stringify([...persisted])).not.toContain('secret');
+    const persisted = await runInDurableObject(stub, async (_instance, state) => {
+      const kv = await state.storage.list();
+      const rows = state.storage.sql
+        .exec<
+          { request_id: string; record_json: string; committed_at_ms: number } & Record<
+            string,
+            SqlStorageValue
+          >
+        >('SELECT request_id, record_json, committed_at_ms FROM egress_audit_records')
+        .toArray();
+      return { kv, rows };
+    });
+    expect(persisted.kv.size).toBe(0);
+    expect(persisted.rows).toHaveLength(1);
+    expect(persisted.rows[0]?.request_id).toBe(input.requestId);
+    expect(JSON.parse(persisted.rows[0]?.record_json ?? '')).toEqual(record);
+    expect(persisted.rows[0]?.committed_at_ms).toEqual(expect.any(Number));
+    expect(JSON.stringify(persisted.rows)).not.toContain('secret');
   });
 
   it('assigns unique monotonic ids to concurrent RPCs on cold and warm storage', async () => {
@@ -226,10 +234,10 @@ describe('SandboxContainers egress audit RPC storage', () => {
     expect((await stub.recordEgressRequest(request())).id).toBe(4);
   });
 
-  it('prunes a full chunk atomically and preserves retained retries, cursors, unrelated data, and high-water ids across eviction', async () => {
+  it('migrates legacy chunks and evicts the oldest row while preserving retries, cursors, unrelated data, and high-water ids across eviction', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     let stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
-    const { pruned, retained, last } = await seedFullHistory(stub, NOW - 60_000);
+    const { oldest, second, retained, last } = await seedFullHistory(stub, NOW - 60_000);
     const unrelated = {
       'containers:record:v1': {
         state: 'idle',
@@ -242,20 +250,45 @@ describe('SandboxContainers egress audit RPC storage', () => {
     await runInDurableObject(stub, (_instance, state) => state.storage.put(unrelated));
     await evictDurableObject(stub);
     stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
-    await expect(stub.recordEgressRequest(pruned)).resolves.toEqual(pruned);
+    await expect(stub.recordEgressRequest(oldest)).resolves.toEqual(oldest);
     const next = await stub.recordEgressRequest(request());
     expect(next.id).toBe(16_385);
-    const rows = await runInDurableObject(stub, (_instance, state) => state.storage.list());
-    expect(rows.size).toBe(258);
-    expect(rows.has(`${PREFIX}0000000000000000`)).toBe(false);
-    expect(rows.get(`${PREFIX}0000000000000256`)).toEqual({
-      records: [next],
-      lastCommittedAtMs: NOW,
+    const inspection = await runInDurableObject(stub, async (_instance, state) => {
+      const legacyKeys = await state.storage.list({ prefix: PREFIX });
+      const kv = await state.storage.list();
+      const rows = state.storage.sql
+        .exec<
+          { id: number; record_json: string; committed_at_ms: number } & Record<
+            string,
+            SqlStorageValue
+          >
+        >('SELECT id, record_json, committed_at_ms FROM egress_audit_records ORDER BY id')
+        .toArray();
+      const meta = state.storage.sql
+        .exec<{ key: string; value: string } & Record<string, SqlStorageValue>>(
+          "SELECT key, value FROM egress_audit_meta WHERE key IN ('row_count', 'last_id', 'legacy_migrated')"
+        )
+        .toArray();
+      return { legacyKeys, kv, rows, meta };
     });
-    for (const [key, value] of Object.entries(unrelated)) expect(rows.get(key)).toEqual(value);
+    expect(inspection.legacyKeys.size).toBe(0);
+    for (const [key, value] of Object.entries(unrelated))
+      expect(inspection.kv.get(key)).toEqual(value);
+    expect(inspection.rows).toHaveLength(16_384);
+    expect(inspection.rows[0]?.id).toBe(2);
+    expect(inspection.rows.at(-1)?.id).toBe(16_385);
+    expect(JSON.parse(inspection.rows.at(-1)?.record_json ?? '')).toEqual(next);
+    expect(inspection.rows.at(-1)?.committed_at_ms).toBe(NOW);
+    expect(inspection.meta).toEqual(
+      expect.arrayContaining([
+        { key: 'row_count', value: '16384' },
+        { key: 'last_id', value: '16385' },
+        { key: 'legacy_migrated', value: '1' },
+      ])
+    );
     await expect(stub.getEgressAudit({ cursor: 1, limit: 1 })).resolves.toEqual({
-      records: [retained],
-      nextCursor: retained.id,
+      records: [second],
+      nextCursor: second.id,
     });
     await expect(stub.getEgressAudit({ cursor: last.id - 1 })).resolves.toEqual({
       records: [last, next],
@@ -265,17 +298,23 @@ describe('SandboxContainers egress audit RPC storage', () => {
     stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
     await expect(stub.recordEgressRequest(retained)).resolves.toEqual(retained);
     expect((await stub.recordEgressRequest(request())).id).toBe(16_386);
-    expect((await stub.recordEgressRequest(pruned)).id).toBe(16_387);
-    expect(
-      (await runInDurableObject(stub, (_instance, state) => state.storage.list({ prefix: PREFIX })))
-        .size
-    ).toBe(256);
+    expect((await stub.recordEgressRequest(oldest)).id).toBe(16_387);
+    const final = await runInDurableObject(stub, async (_instance, state) => {
+      const rowCount = state.storage.sql
+        .exec<{ value: string } & Record<string, SqlStorageValue>>(
+          "SELECT value FROM egress_audit_meta WHERE key = 'row_count'"
+        )
+        .toArray()[0]?.value;
+      const legacyKeys = await state.storage.list({ prefix: PREFIX });
+      return { rowCount, legacyKeys: legacyKeys.size };
+    });
+    expect(final).toEqual({ rowCount: '16384', legacyKeys: 0 });
   });
 
   it('fails closed at capacity to protect recent retries and recovers after the retention window', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW + 59_999);
     let stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
-    const { pruned } = await seedFullHistory(stub, NOW);
+    const { oldest } = await seedFullHistory(stub, NOW);
     await evictDurableObject(stub);
     stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
     const input = request();
@@ -284,19 +323,31 @@ describe('SandboxContainers egress audit RPC storage', () => {
         'capacity reached within retry retention'
       );
     });
-    await expect(stub.recordEgressRequest(pruned)).resolves.toEqual(pruned);
-    expect(
-      (await runInDurableObject(stub, (_instance, state) => state.storage.list({ prefix: PREFIX })))
-        .size
-    ).toBe(256);
+    await expect(stub.recordEgressRequest(oldest)).resolves.toEqual(oldest);
+    let rowCount = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ total: number } & Record<string, SqlStorageValue>>(
+            'SELECT COUNT(*) AS total FROM egress_audit_records'
+          )
+          .toArray()[0]?.total
+    );
+    expect(rowCount).toBe(16_384);
     clock.mockReturnValue(NOW + 60_000);
     expect((await stub.recordEgressRequest(input)).id).toBe(16_385);
     await evictDurableObject(stub);
     stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
     expect((await stub.recordEgressRequest(input)).id).toBe(16_385);
-    expect(
-      (await runInDurableObject(stub, (_instance, state) => state.storage.list({ prefix: PREFIX })))
-        .size
-    ).toBe(256);
+    rowCount = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ total: number } & Record<string, SqlStorageValue>>(
+            'SELECT COUNT(*) AS total FROM egress_audit_records'
+          )
+          .toArray()[0]?.total
+    );
+    expect(rowCount).toBe(16_384);
   });
 });

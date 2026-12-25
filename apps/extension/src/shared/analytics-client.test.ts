@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- lazy SDK loading, lifecycle races, and fallback behavior share the same module mocks */
 import { describe, expect, it, vi } from 'vitest';
 
 interface MockClient {
@@ -10,7 +11,7 @@ interface MockClient {
 
 interface DeferredGate {
   promise: Promise<void>;
-  resolve: () => void;
+  settle: () => void;
 }
 
 const mocks = vi.hoisted(() => {
@@ -18,11 +19,18 @@ const mocks = vi.hoisted(() => {
   const gates: DeferredGate[] = [];
   let evaluationCount = 0;
   let evaluationWaiters: (() => void)[] = [];
+  let initError: Error | undefined;
 
   class MockPostHog {
     capture = vi.fn();
     identify = vi.fn();
-    init = vi.fn();
+    init = vi.fn(() => {
+      if (initError !== undefined) {
+        const error = initError;
+        initError = undefined;
+        throw error;
+      }
+    });
     register = vi.fn();
     reset = vi.fn();
 
@@ -38,12 +46,25 @@ const mocks = vi.hoisted(() => {
       const deferred = Promise.withResolvers<void>();
       gates.push({
         promise: deferred.promise,
-        resolve: () => {
+        settle: () => {
           deferred.resolve();
         },
       });
     },
     evaluationCount: () => evaluationCount,
+    failNextInit(message = 'PostHog initialization failed') {
+      initError = new Error(message);
+    },
+    failNextLoad(message = 'Failed to fetch dynamically imported module') {
+      const deferred = Promise.withResolvers<void>();
+      const error = new Error(message);
+      gates.push({
+        promise: deferred.promise,
+        settle: () => {
+          deferred.reject(error);
+        },
+      });
+    },
     markEvaluated() {
       evaluationCount += 1;
       for (const resolve of evaluationWaiters) {
@@ -53,7 +74,7 @@ const mocks = vi.hoisted(() => {
     },
     releaseLoad() {
       for (const gate of gates.splice(0)) {
-        gate.resolve();
+        gate.settle();
       }
     },
     reset() {
@@ -61,6 +82,7 @@ const mocks = vi.hoisted(() => {
       gates.length = 0;
       evaluationCount = 0;
       evaluationWaiters = [];
+      initError = undefined;
     },
     waitForEvaluation() {
       if (evaluationCount > 0) {
@@ -295,6 +317,122 @@ describe('lazy PostHog SDK loading', () => {
       const [client] = mocks.clients;
       expect(client?.identify).toHaveBeenCalledWith(EMAIL, { email: EMAIL });
       expect(client?.reset).not.toHaveBeenCalled();
+    });
+  });
+
+  it('still scrubs stale identity when a newer init is gated off during reset dynamic import', async () => {
+    await withEnv(productionEnv, async () => {
+      const analytics = await loadModules();
+      const storage = createStorage(true);
+      mocks.deferNextLoad();
+
+      const resetPromise = analytics.resetAnalyticsUser({ reason: 'explicit' });
+      await mocks.waitForEvaluation();
+      await expect(analytics.initAnalytics(storage, EMAIL)).resolves.toBe(false);
+      mocks.releaseLoad();
+
+      await expect(resetPromise).resolves.toBeUndefined();
+      expect(mocks.clients).toHaveLength(1);
+      const [ephemeral] = mocks.clients;
+      expect(ephemeral?.init).toHaveBeenCalledWith(API_KEY, EXPECTED_INIT_OPTIONS);
+      expect(ephemeral?.identify).not.toHaveBeenCalled();
+      expect(ephemeral?.capture).not.toHaveBeenCalled();
+      expect(ephemeral?.reset).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('resolves init as false when the PostHog chunk fails to load', async () => {
+    await withEnv(productionEnv, async () => {
+      const analytics = await loadModules();
+      const storage = createStorage(false);
+      const warn = vi.spyOn(console, 'warn').mockReturnValue();
+      try {
+        mocks.failNextLoad();
+        const initPromise = analytics.initAnalytics(storage, EMAIL);
+        await mocks.waitForEvaluation();
+        mocks.releaseLoad();
+
+        await expect(initPromise).resolves.toBe(false);
+        expect(mocks.clients).toHaveLength(0);
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
+  it('resolves init as false when PostHog initialization throws', async () => {
+    await withEnv(productionEnv, async () => {
+      const analytics = await loadModules();
+      const storage = createStorage(false);
+      const warn = vi.spyOn(console, 'warn').mockReturnValue();
+      try {
+        mocks.failNextInit();
+
+        await expect(analytics.initAnalytics(storage, EMAIL)).resolves.toBe(false);
+        expect(mocks.clients).toHaveLength(1);
+        expect(mocks.clients[0]?.identify).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
+  it('resolves reset without rejecting when the PostHog chunk fails to load', async () => {
+    await withEnv(productionEnv, async () => {
+      const analytics = await loadModules();
+      const warn = vi.spyOn(console, 'warn').mockReturnValue();
+      try {
+        mocks.failNextLoad();
+        const resetPromise = analytics.resetAnalyticsUser({ reason: 'explicit' });
+        await mocks.waitForEvaluation();
+        mocks.releaseLoad();
+
+        await expect(resetPromise).resolves.toBeUndefined();
+        expect(mocks.clients).toHaveLength(0);
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
+  it('resolves reset without rejecting when ephemeral PostHog initialization throws', async () => {
+    await withEnv(productionEnv, async () => {
+      const analytics = await loadModules();
+      const warn = vi.spyOn(console, 'warn').mockReturnValue();
+      try {
+        mocks.failNextInit();
+
+        await expect(analytics.resetAnalyticsUser({ reason: 'explicit' })).resolves.toBeUndefined();
+        expect(mocks.clients).toHaveLength(1);
+        expect(mocks.clients[0]?.reset).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
+  it('keeps the persisted opt-out when the PostHog chunk fails to load', async () => {
+    await withEnv(productionEnv, async () => {
+      const analytics = await loadModules();
+      const storage = createStorage(true);
+      const warn = vi.spyOn(console, 'warn').mockReturnValue();
+      try {
+        mocks.failNextLoad();
+        const optOutPromise = analytics.setAnalyticsOptOut(storage, false, { email: EMAIL });
+        await mocks.waitForEvaluation();
+        mocks.releaseLoad();
+
+        await expect(optOutPromise).resolves.toBeUndefined();
+        expect(storage.getItem(analytics.ANALYTICS_OPT_OUT_STORAGE_KEY)).toBe(false);
+        expect(mocks.clients).toHaveLength(0);
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 });

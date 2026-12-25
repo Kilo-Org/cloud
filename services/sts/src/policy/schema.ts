@@ -1058,6 +1058,42 @@ function audiencesOf(scopes: readonly string[]): string[] {
   return [...new Set(scopes.map(scopeAudience))];
 }
 
+/**
+ * The effective secret list of a policy or environment grant: declared secrets first, then any
+ * local-only secret not already declared. Duplicates within either list are preserved so the
+ * cross-field checks can still reject them, while a name repeated in both lists is listed once.
+ */
+function unionSecrets(
+  secrets: readonly string[],
+  localOnlySecrets: readonly string[] | undefined
+): string[] {
+  if (localOnlySecrets === undefined) return [...secrets];
+  const declared = new Set(secrets);
+  return [...secrets, ...localOnlySecrets.filter(name => !declared.has(name))];
+}
+
+/**
+ * Merges an environment's secret grants into the base list. A name that the environment only
+ * restricts to local-only use is already granted when the base lists it, so that entry is not a
+ * duplicate. Explicit environment grants and duplicates within the environment list stay
+ * duplicated so the cross-field checks still reject them.
+ */
+function mergeEnvironmentSecrets(
+  base: readonly string[] | undefined,
+  extra: readonly string[] | undefined,
+  declared: readonly string[] | undefined
+): string[] | undefined {
+  if (extra === undefined) return base === undefined ? undefined : [...base];
+  const baseList = base ?? [];
+  const baseSecrets = new Set(baseList);
+  const declaredList = declared ?? extra;
+  const declaredSecrets = new Set(declaredList);
+  // A local-only name not also declared explicitly is a restriction when the base already grants
+  // it, so it does not repeat the base grant; every other derived name extends the list.
+  const derived = extra.filter(name => !declaredSecrets.has(name) && !baseSecrets.has(name));
+  return [...baseList, ...declaredList, ...derived];
+}
+
 /** Grants for one STS environment. */
 const EnvironmentGrantsSchema = z
   .strictObject({
@@ -1077,7 +1113,10 @@ const EnvironmentGrantsSchema = z
   .transform(grants => ({
     audiences: audiencesOf(grants.scopes),
     scopes: grants.scopes,
-    secrets: grants.secrets,
+    secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
+    // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
+    // restriction of an already-granted base secret when checking for duplicates.
+    declaredSecrets: grants.secrets,
     localOnlySecrets: grants.localOnlySecrets,
     dynamic: grants.dynamic,
     aliases: grants.aliases,
@@ -1088,7 +1127,7 @@ export const PolicySchema = z
     workload: WorkloadNameSchema,
     environments: z.array(StsEnvironmentSchema).min(1).max(2),
     identity: PolicyIdentitySchema,
-    secrets: z.array(SecretNameSchema).max(256),
+    secrets: z.array(SecretNameSchema).max(256).default([]),
     localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
     sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
     /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
@@ -1108,7 +1147,7 @@ export const PolicySchema = z
     workload: policy.workload,
     environments: policy.environments,
     identity: policy.identity,
-    secrets: policy.secrets,
+    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
     localOnlySecrets: policy.localOnlySecrets,
     audiences: audiencesOf(policy.scopes),
     scopes: policy.scopes,
@@ -1125,14 +1164,16 @@ export function effectivePolicy(policy: Policy, environment: StsEnvironment): Po
   const { environmentGrants } = policy;
   if (Object.keys(environmentGrants).length === 0) return policy;
   const extra = environmentGrants[environment];
+  const localOnlySecrets =
+    extra?.localOnlySecrets === undefined
+      ? policy.localOnlySecrets
+      : [...(policy.localOnlySecrets ?? []), ...extra.localOnlySecrets];
   return {
     ...policy,
     audiences: [...new Set([...policy.audiences, ...(extra?.audiences ?? [])])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
-    secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
-    ...(extra?.localOnlySecrets === undefined
-      ? {}
-      : { localOnlySecrets: [...(policy.localOnlySecrets ?? []), ...extra.localOnlySecrets] }),
+    secrets: mergeEnvironmentSecrets(policy.secrets, extra?.secrets, extra?.declaredSecrets) ?? [],
+    ...(localOnlySecrets === undefined ? {} : { localOnlySecrets }),
     dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
     ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
     environmentGrants: {},

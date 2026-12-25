@@ -3403,11 +3403,97 @@ scopes: ['gateway:models.read']
 `);
     expect(index.get('development', 'app-one')?.localOnlySecrets).toEqual(['APP_ONE_EXTRA']);
     expect(index.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
-    expectEnvironmentThrow(
-      `${source}    localOnlySecrets: [UNGRANTED_KEY]
-`,
-      'local-only secret UNGRANTED_KEY is not granted'
+    const localOnlyIndex = load(`${source}    localOnlySecrets: [APP_ONE_LOCAL]
+`);
+    expect(localOnlyIndex.get('development', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET', 'APP_ONE_EXTRA', 'APP_ONE_LOCAL'],
+      localOnlySecrets: ['APP_ONE_LOCAL'],
+    });
+    expect(localOnlyIndex.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
+  });
+
+  it('derives granted secrets from localOnlySecrets without duplicate errors', () => {
+    const source = (secrets: string, localOnlySecrets: string, grants = '') => `
+workload: app-one
+environments: [development, production]
+identity:
+  kind: worker-binding
+${secrets}${localOnlySecrets}scopes: ['gateway:models.read']
+${grants}`;
+    const onlyLocal = load(source('', 'localOnlySecrets: [APP_ONE_SECRET]\n'));
+    expect(onlyLocal.get('production', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET'],
+      localOnlySecrets: ['APP_ONE_SECRET'],
+    });
+    const repeated = load(
+      source('secrets: [APP_ONE_SECRET]\n', 'localOnlySecrets: [APP_ONE_SECRET]\n')
     );
+    expect(repeated.get('production', 'app-one')?.secrets).toEqual(['APP_ONE_SECRET']);
+    expect(() => load(source('secrets: [APP_ONE_SECRET, APP_ONE_SECRET]\n', ''))).toThrow(
+      'secrets contains a duplicate'
+    );
+    expect(() => load(source('', 'localOnlySecrets: [APP_ONE_SECRET, APP_ONE_SECRET]\n'))).toThrow(
+      'localOnlySecrets contains a duplicate'
+    );
+
+    // Restricting an already-granted base secret to its own folder in one environment is not a
+    // duplicate, and leaves the other environment's grants untouched.
+    const restricted = load(
+      source(
+        'secrets: [APP_ONE_SECRET]\n',
+        '',
+        'environmentGrants:\n  development:\n    localOnlySecrets: [APP_ONE_SECRET]\n'
+      )
+    );
+    expect(restricted.get('development', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET'],
+      localOnlySecrets: ['APP_ONE_SECRET'],
+    });
+    expect(restricted.get('production', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET'],
+    });
+    expect(restricted.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
+
+    // An environment-only local secret is granted there, and an explicit environment grant that
+    // repeats a base secret is still a duplicate.
+    const envLocal = load(
+      source('', '', 'environmentGrants:\n  development:\n    localOnlySecrets: [APP_ONE_LOCAL]\n')
+    );
+    expect(envLocal.get('development', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_LOCAL'],
+      localOnlySecrets: ['APP_ONE_LOCAL'],
+    });
+    expect(envLocal.get('production', 'app-one')?.secrets).toEqual([]);
+    expect(() =>
+      load(
+        source(
+          'secrets: [APP_ONE_SECRET]\n',
+          '',
+          'environmentGrants:\n  development:\n    secrets: [APP_ONE_SECRET]\n'
+        )
+      )
+    ).toThrow('development: secrets contains a duplicate');
+
+    // An explicit environment grant repeating a base secret is still a duplicate even when the
+    // same environment also restricts that secret to local-only use.
+    expect(() =>
+      load(
+        source(
+          'secrets: [APP_ONE_SECRET]\n',
+          '',
+          'environmentGrants:\n  development:\n    secrets: [APP_ONE_SECRET]\n    localOnlySecrets: [APP_ONE_SECRET]\n'
+        )
+      )
+    ).toThrow('development: secrets contains a duplicate');
+    expect(() =>
+      load(
+        source(
+          'secrets: [APP_ONE_SECRET]\n',
+          '',
+          'environmentGrants:\n  development:\n    secrets: [APP_ONE_SECRET, APP_ONE_SECRET]\n    localOnlySecrets: [APP_ONE_SECRET]\n'
+        )
+      )
+    ).toThrow('development: secrets contains a duplicate');
   });
 
   it('adds a development grant where STS runs in development and nowhere else', async () => {

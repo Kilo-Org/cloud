@@ -26,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { SpinningIcon } from '@/components/ui/spinning-icon';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { formatNumber } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
@@ -60,7 +61,8 @@ type PrReviewChecksRead = {
   readonly error: unknown;
   readonly isError: boolean;
   readonly isFetching: boolean;
-  readonly isLoading?: boolean;
+  /** True while TanStack Query has no answer yet, including a paused fetch. */
+  readonly isPending?: boolean;
   readonly refetch: VoidFunction;
 };
 
@@ -216,7 +218,15 @@ export function PrReviewChecksSection({ owner, repo, number, checks }: PrReviewC
   // link until it has one.
   const prUrl = useProviderPrWebUrl();
 
-  if (checks.isLoading) {
+  // A read with no answer and no error is waiting for one, even when TanStack
+  // Query is fetching nothing: offline with no cached checks parks the fetch as
+  // paused (`isPending: true`, `isFetching: false`), so `isLoading` would be
+  // false and the card would claim "No checks reported" before any answer.
+  // Settled data — including placeholder data kept across a head change —
+  // answers immediately, and a failed read falls through to its error arm.
+  const awaitingAnswer =
+    !checks.isError && (checks.isPending === true || checks.data === undefined);
+  if (awaitingAnswer) {
     return (
       <Section label={t('prReview.checks.title')}>
         <Card
@@ -226,8 +236,14 @@ export function PrReviewChecksSection({ owner, repo, number, checks }: PrReviewC
           accessibilityLabel={t('common.loading')}
           accessibilityState={{ busy: true }}
         >
-          <Skeleton className="h-4 w-24" />
-          <Skeleton className="h-10 w-full" />
+          {/* The no-checks card's own text line (`text-sm` = 17.5pt) and button
+              floor (44pt) frames, so the placeholder owns that settled
+              geometry. The taller row-group shapes depend on the answer and
+              cannot be known from a pending read; the overview explicitly
+              accepts that one-time settle shift in exchange for painting the
+              body before listChecks answers. */}
+          <Skeleton className="h-5 w-24" />
+          <Skeleton className={cn(TOUCH_TARGET_CLASS, 'w-full')} />
         </Card>
       </Section>
     );

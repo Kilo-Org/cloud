@@ -7,34 +7,52 @@ import { ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { PrReviewOverview } from './pr-review-overview';
 
-// Regression for the overview's first body frame. The checks card sits above
-// the Review button and the merge section, and its height is whatever the
-// read answers with: one copy line for a head with no runs, a count header plus
-// one row per status group for a head with runs. A body painted before that
-// read answered pushed the two actions down by the difference — the Android
-// design gate measured 30.9 dp on dev/pr-review-copy-fixture/overview — and a
-// placeholder sized for the tallest card pulled them ~100 dp upward whenever
-// the head had no checks. The body must paint once, already carrying the card
-// and both actions, so nothing below the card can still move.
+// Regression for the overview's first body frame. The body paints as soon as
+// the PR/MR read answers, already carrying the checks section and both actions,
+// instead of waiting behind a serial `listChecks` round trip. The checks card
+// itself paints its loading card first and swaps to the settled card when the
+// checks read answers; the settled height depends on the answer (no-checks card
+// versus count strip plus status rows), so the one-time settle shift below the
+// card is the accepted tradeoff for the earlier body paint and is covered by
+// the overview copy-fixture surfaces in the design gate.
 
 /** Every body element the overview renders records its name, in render order. */
 const rendered = vi.hoisted(() => ({ names: [] as string[] }));
 
+type RecordedChecksRead = {
+  data: unknown;
+  isPending: boolean;
+  isLoading: boolean;
+  isFetching: boolean;
+  isPlaceholderData: boolean;
+};
+
+const recordedChecks = vi.hoisted(() => ({ reads: [] as RecordedChecksRead[] }));
+
 const reads = vi.hoisted(() => {
+  const initialHeadSha = '0123456789abcdef0123456789abcdef01234567';
   const checks = Promise.withResolvers<undefined>();
+  const nextHeadChecks = Promise.withResolvers<undefined>();
   const providerOverview = Promise.withResolvers<undefined>();
   const state = {
     overviewAnswered: false,
-    headSha: '0123456789abcdef0123456789abcdef01234567',
+    headSha: initialHeadSha,
     providerChecksStarted: false,
+    nextHeadChecksStarted: false,
   };
   return {
+    initialHeadSha,
     state,
     /** Let the GitHub checks read answer. */
     releaseChecks: () => {
       checks.resolve(undefined);
     },
     checksAnswered: checks.promise,
+    /** Let the checks read for a changed head answer. */
+    releaseNextHeadChecks: () => {
+      nextHeadChecks.resolve(undefined);
+    },
+    nextHeadChecksAnswered: nextHeadChecks.promise,
     /** Let the non-GitHub overview read answer. */
     releaseProviderOverview: () => {
       providerOverview.resolve(undefined);
@@ -101,6 +119,11 @@ vi.mock('@/lib/trpc', () => ({
         queryOptions: (input: unknown, options?: { readonly enabled?: boolean }) => ({
           queryKey: ['checks', input],
           queryFn: async () => {
+            const ref = (input as { readonly ref?: string } | undefined)?.ref;
+            if (ref !== undefined && ref !== reads.initialHeadSha) {
+              reads.state.nextHeadChecksStarted = true;
+              await reads.nextHeadChecksAnswered;
+            }
             await reads.checksAnswered;
             return checks;
           },
@@ -137,7 +160,25 @@ vi.mock('@/components/pr-review/pr-review-overview-skeleton', () => ({
   PrReviewOverviewSkeleton: record('skeleton'),
 }));
 vi.mock('@/components/pr-review/pr-review-checks-section', () => ({
-  PrReviewChecksSection: record('checks'),
+  PrReviewChecksSection: (props: {
+    readonly checks: {
+      readonly data: unknown;
+      readonly isPending: boolean;
+      readonly isLoading: boolean;
+      readonly isFetching: boolean;
+      readonly isPlaceholderData: boolean;
+    };
+  }) => {
+    rendered.names.push('checks');
+    recordedChecks.reads.push({
+      data: props.checks.data,
+      isPending: props.checks.isPending,
+      isLoading: props.checks.isLoading,
+      isFetching: props.checks.isFetching,
+      isPlaceholderData: props.checks.isPlaceholderData,
+    });
+    return 'checks';
+  },
 }));
 vi.mock('@/components/pr-review/merge/pr-merge-section', () => ({
   PrMergeSection: record('merge'),
@@ -269,15 +310,17 @@ describe('PrReviewOverview first body frame', () => {
     });
   });
 
-  it('keeps the painted body when a refresh returns a new head', async () => {
+  it('keeps the previous checks card on screen while a new head read is pending', async () => {
     // The checks read is keyed by the head SHA, so a refresh that returns a new
-    // commit starts a new read. The body must keep painting from the card that
-    // is already on screen: dropping back to the skeleton would replace the
-    // whole settled page, which is a bigger shift than the one this gate fixes.
-    // This case settles the checks read itself, so it also runs alone: the
-    // other case releases the same read, and resolving twice is a no-op.
+    // commit starts a new read. `keepPreviousData` holds the settled card that
+    // is already on screen while the new head read is pending: without it the
+    // checks section receives no data and paints its loading card over the
+    // previous result. This case settles the base read itself, so it also runs
+    // alone: the other case releases the same read, and resolving twice is a
+    // no-op.
     rendered.names.length = 0;
-    reads.state.headSha = '0123456789abcdef0123456789abcdef01234567';
+    recordedChecks.reads.length = 0;
+    reads.state.headSha = reads.initialHeadSha;
     const { queryClient, unmount } = await renderWithProviders(
       createElement(PrReviewOverview, props)
     );
@@ -285,17 +328,28 @@ describe('PrReviewOverview first body frame', () => {
       reads.releaseChecks();
     });
     await waitFor(() => rendered.names.includes('merge'));
+    await waitFor(() => recordedChecks.reads.some(read => read.data === checks));
     const paintedFrames = bodyFrames().length;
 
     reads.state.headSha = 'fedcba9876543210fedcba9876543210fedcba98';
     await act(async () => {
-      await queryClient.refetchQueries();
+      await queryClient.refetchQueries({ queryKey: ['overview'] });
     });
+    await waitFor(() => reads.state.nextHeadChecksStarted);
     await waitFor(() => bodyFrames().length > paintedFrames);
 
     const firstBody = rendered.names.indexOf('chip');
     expect(rendered.names.slice(firstBody)).not.toContain('skeleton');
+    // The placeholder data is the previous head's answer, and the section is
+    // not given a pending/loading read while the new head is in flight.
+    const latest = recordedChecks.reads.at(-1);
+    expect(latest?.data).toBe(checks);
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.isLoading).toBe(false);
 
+    act(() => {
+      reads.releaseNextHeadChecks();
+    });
     act(() => {
       unmount();
     });

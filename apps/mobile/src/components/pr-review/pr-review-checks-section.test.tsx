@@ -15,18 +15,14 @@ type Run = {
   detailsUrl: string | null;
 };
 
+type ChecksData = {
+  checkRuns: Run[];
+  rollup: { total: number; success: number; failure: number; pending: number; skipped: number };
+  truncated: boolean | undefined;
+};
+
 const query = vi.hoisted(() => ({
-  data: {
-    checkRuns: [] as {
-      name: string;
-      status: string;
-      conclusion: string | null;
-      appName: string | null;
-      detailsUrl: string | null;
-    }[],
-    rollup: { total: 0, success: 0, failure: 0, pending: 0, skipped: 0 },
-    truncated: undefined as boolean | undefined,
-  },
+  data: undefined as ChecksData | undefined,
   isError: false,
   isFetching: false,
   isLoading: false,
@@ -136,11 +132,11 @@ function textNodes(renderer: TestRenderer.ReactTestRenderer, children: string) {
   );
 }
 
-function setRuns(runs: Run[]) {
+function setRuns(runs: Run[], truncated?: boolean) {
   query.data = {
     checkRuns: runs,
     rollup: { total: runs.length, success: 0, failure: 0, pending: 0, skipped: 0 },
-    truncated: undefined,
+    truncated,
   };
 }
 
@@ -262,8 +258,7 @@ describe('PrReviewChecksSection status groups', () => {
   });
 
   it('keeps the total when the listing was cut and one row would claim to be complete', () => {
-    setRuns([run('passed', 'completed', 'success')]);
-    query.data = { ...query.data, truncated: true };
+    setRuns([run('passed', 'completed', 'success')], true);
     const renderer = mount();
 
     expect(textNodes(renderer, 'prReview.checks.checksCount=1+/1')).toHaveLength(1);
@@ -273,8 +268,7 @@ describe('PrReviewChecksSection status groups', () => {
     // The server read the listing up to its page ceiling and said so, so the
     // rows are the entries it read rather than every entry the ref has; the
     // header count must not read as a total.
-    setRuns([run('passed', 'completed', 'success'), run('failed', 'completed', 'failure')]);
-    query.data = { ...query.data, truncated: true };
+    setRuns([run('passed', 'completed', 'success'), run('failed', 'completed', 'failure')], true);
     const renderer = mount();
 
     expect(textNodes(renderer, 'prReview.checks.checksCount=2+/2')).toHaveLength(1);
@@ -289,31 +283,57 @@ describe('PrReviewChecksSection status groups', () => {
 });
 
 describe('PrReviewChecksSection loading state', () => {
-  it('shows a progress loading card instead of the empty state while checks load', () => {
-    query.isLoading = true;
-    const renderer = mount();
-
-    const progress = renderer.root.find(
+  function progressCards(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.findAll(
       node => String(node.type) === 'Card' && node.props.accessibilityRole === 'progressbar'
     );
+  }
+
+  it('shows a progress loading card instead of the empty state while checks load', () => {
+    query.data = undefined;
+    query.isLoading = true;
+    query.isFetching = true;
+    const renderer = mount();
+
+    const [progress] = progressCards(renderer);
+    if (!progress) {
+      throw new Error('the loading card did not render');
+    }
     expect(progress.props.accessibilityLabel).toBe('common.loading');
     expect(progress.props.accessibilityState).toEqual({ busy: true });
-    expect(renderer.root.findAll(node => String(node.type) === 'Skeleton').length).toBeGreaterThan(
-      0
-    );
+    // The placeholder reserves the no-checks card's text line and button frames.
+    expect(
+      renderer.root
+        .findAll(node => String(node.type) === 'Skeleton')
+        .map(node => node.props.className)
+    ).toEqual(['h-5 w-24', 'min-h-[44px] w-full']);
+    expect(textNodes(renderer, 'prReview.checks.noChecksReported')).toHaveLength(0);
+  });
+
+  it('shows the loading card for a pending read that is parked offline, not fetching', () => {
+    // TanStack Query parks a fetch with no cached answer while offline:
+    // `isPending` is true and `isFetching`/`isLoading` are false. The card has
+    // no answer yet, so it must not fall through to "No checks reported".
+    query.data = undefined;
+    query.isError = false;
+    query.isFetching = false;
+    query.isLoading = false;
+    const renderer = mount();
+
+    expect(progressCards(renderer)).toHaveLength(1);
     expect(textNodes(renderer, 'prReview.checks.noChecksReported')).toHaveLength(0);
   });
 
   it('replaces the loading card with the settled card once the read answers', () => {
+    query.data = undefined;
     query.isLoading = true;
+    query.isFetching = true;
     const renderer = mount();
-    expect(
-      renderer.root.findAll(
-        node => String(node.type) === 'Card' && node.props.accessibilityRole === 'progressbar'
-      )
-    ).toHaveLength(1);
+    expect(progressCards(renderer)).toHaveLength(1);
 
+    setRuns([]);
     query.isLoading = false;
+    query.isFetching = false;
     act(() => {
       renderer.update(
         <ProviderPrWebUrlProvider value={PR_WEB_URL}>
@@ -327,11 +347,7 @@ describe('PrReviewChecksSection loading state', () => {
       );
     });
 
-    expect(
-      renderer.root.findAll(
-        node => String(node.type) === 'Card' && node.props.accessibilityRole === 'progressbar'
-      )
-    ).toHaveLength(0);
+    expect(progressCards(renderer)).toHaveLength(0);
     expect(textNodes(renderer, 'prReview.checks.noChecksReported')).toHaveLength(1);
   });
 });

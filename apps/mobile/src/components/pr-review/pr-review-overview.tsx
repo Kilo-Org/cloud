@@ -80,6 +80,16 @@ export function PrReviewOverview({
   // GitLab and Bitbucket query checks by MR/PR identity and can start in
   // parallel with the overview read as soon as the provider scope is ready.
   //
+  // Accepted tradeoff: the settled checks card's height depends on the answer
+  // (the no-checks card, or a count strip plus up to four status rows), so no
+  // single loading placeholder can own every shape — reserving the tallest
+  // pulled the actions below up ~100 dp on a no-checks head, and a shorter one
+  // pushed them down by the difference on a taller head. The loading card
+  // reserves the no-checks card geometry, and the one-time settle shift on the
+  // taller shapes is accepted rather than reintroducing the serial body gate.
+  // The overview copy-fixture surfaces cover the settled shapes in the design
+  // gate.
+  //
   // The key carries the head SHA, so a refresh that returns a new commit starts
   // a new read. `keepPreviousData` keeps the card that is already on screen
   // until that read answers: without it the settled body would fall back to the

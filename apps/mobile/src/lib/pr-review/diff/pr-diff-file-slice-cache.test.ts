@@ -44,7 +44,6 @@ function headerItem(file: PrReviewFile): ListItem {
     file,
     expanded: false,
     hasDiff: !file.patchMissing,
-    viewed: null,
   };
 }
 
@@ -57,7 +56,6 @@ function cachedSlice(args: {
   return getOrBuildDiffFileSlice({
     file: args.file,
     expanded: false,
-    viewed: null,
     viewMode: 'unified',
     source: { kind: 'session' },
     now: args.now,
@@ -202,7 +200,6 @@ function buildArgs(overrides: Partial<BuildItemsArgs>): BuildItemsArgs {
     files: [],
     expanded: {},
     expandedContext: {},
-    viewed: () => false,
     headSha: 'abc',
     owner: 'owner',
     repo: 'repo',
@@ -224,7 +221,7 @@ function itemFor(items: ListItem[], predicate: (item: ListItem) => boolean): Lis
 }
 
 describe('buildItems slice cache invalidation', () => {
-  it('rebuilds only the file whose viewed state or expanded context changed', () => {
+  it('rebuilds only the file whose expanded context changed', () => {
     const a = patchFile('a.ts');
     const b = patchFile('b.ts');
     const expanded = { 'a.ts': true, 'b.ts': true };
@@ -236,26 +233,15 @@ describe('buildItems slice cache invalidation', () => {
     const firstBHeader = itemFor(first, i => i.kind === 'file-header' && i.file === b);
     const firstBLine = itemFor(first, i => i.kind === 'diff-line' && i.filePath === 'b.ts');
 
-    const viewed = (path: string) => path === 'a.ts';
-    const viewedItems = buildItems(buildArgs({ files: [a, b], expanded, expandedContext, viewed }));
-    const viewedAHeader = itemFor(viewedItems, i => i.kind === 'file-header' && i.file === a);
-    expect(viewedAHeader).not.toBe(firstAHeader);
-    expect(itemFor(viewedItems, i => i.kind === 'file-header' && i.file === b)).toBe(firstBHeader);
-    expect(itemFor(viewedItems, i => i.kind === 'diff-line' && i.filePath === 'b.ts')).toBe(
-      firstBLine
-    );
-
     const contextItems = buildItems(
       buildArgs({
         files: [a, b],
         expanded,
         expandedContext: { 'a.ts': { ...aContext }, 'b.ts': bContext },
-        viewed,
       })
     );
-    expect(itemFor(contextItems, i => i.kind === 'file-header' && i.file === a)).not.toBe(
-      viewedAHeader
-    );
+    const contextAHeader = itemFor(contextItems, i => i.kind === 'file-header' && i.file === a);
+    expect(contextAHeader).not.toBe(firstAHeader);
     expect(itemFor(contextItems, i => i.kind === 'file-header' && i.file === b)).toBe(firstBHeader);
     expect(itemFor(contextItems, i => i.kind === 'diff-line' && i.filePath === 'b.ts')).toBe(
       firstBLine
@@ -282,5 +268,14 @@ describe('buildItems slice cache invalidation', () => {
     expect(itemFor(replacedItems, i => i.kind === 'file-header' && i.file === replaced)).not.toBe(
       firstHeader
     );
+  });
+
+  it('accepts a legacy viewed override without rebuilding slices', () => {
+    const a = patchFile('a.ts');
+    const expanded = { 'a.ts': true };
+    const first = buildItems(buildArgs({ files: [a], expanded }));
+    const firstHeader = itemFor(first, i => i.kind === 'file-header' && i.file === a);
+    const legacy = buildItems(buildArgs({ files: [a], expanded, viewed: () => true }));
+    expect(itemFor(legacy, i => i.kind === 'file-header' && i.file === a)).toBe(firstHeader);
   });
 });

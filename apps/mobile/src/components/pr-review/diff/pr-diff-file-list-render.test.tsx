@@ -46,19 +46,29 @@ vi.mock('@/components/pr-review/diff/pr-diff-side-by-side-row', () => ({
 type DiffLineItem = Extract<ListItem, { kind: 'diff-line' }>;
 
 type HarnessProps = {
-  item: DiffLineItem;
+  item: DiffLineItem | Extract<ListItem, { kind: 'file-header' }>;
   onLineTap: (args: LineTapArgs) => void;
   selection: SelectionState | null;
+  headSha?: string;
   /** When false the row is unmounted while the hook stays mounted. */
   show?: boolean;
 };
 
 // A minimal host for the hook: mount it, then `renderer.update` with a new
 // `selection` / item to force the re-render the memo has to survive.
-function Harness({ item, onLineTap, selection, show = true }: Readonly<HarnessProps>) {
+function Harness({
+  item,
+  onLineTap,
+  selection,
+  headSha = 'sha',
+  show = true,
+}: Readonly<HarnessProps>) {
   const renderItem = useDiffRenderItem({
     source: 'pr',
-    viewed: { isViewed: () => false, toggle: vi.fn() },
+    viewed: {
+      ref: { platform: 'github', owner: 'octocat', repo: 'hello-world', number: 1 },
+      headSha,
+    },
     onRetryPage: () => undefined,
     onFetchAll: () => undefined,
     handleLoadContext: () => undefined,
@@ -184,6 +194,38 @@ describe('useDiffRenderItem per-line onTap identity', () => {
     );
 
     expect(diffLineProps(renderer).onTap).toBeUndefined();
+  });
+
+  it('threads a viewed toggle into a PR file header even when headSha is empty', () => {
+    const renderer = mount(
+      createElement(Harness, {
+        item: {
+          kind: 'file-header',
+          key: 'file-header:src/a.ts',
+          file: {
+            path: 'src/a.ts',
+            previousPath: null,
+            status: 'modified',
+            additions: 1,
+            deletions: 1,
+            patch: '@@ -1 +1 @@\n-a\n+b',
+            patchMissing: false,
+          },
+          expanded: false,
+          hasDiff: true,
+        },
+        onLineTap: vi.fn<(args: LineTapArgs) => void>(),
+        selection: null,
+        headSha: '',
+      })
+    );
+
+    const row = renderer.root.find(node => String(node.type) === 'FileHeaderRow');
+    expect(row.props.viewedToggle).toEqual({
+      ref: { platform: 'github', owner: 'octocat', repo: 'hello-world', number: 1 },
+      headSha: '',
+      onToggleViewed: expect.any(Function),
+    });
   });
 });
 

@@ -2,7 +2,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
-import { withOrganization } from '@/lib/hooks/agent-profile-mutation-helpers';
+import {
+  invalidateAgentProfileLists,
+  invalidateAgentProfileSection,
+  invalidateAgentProfileSectionToggle,
+  invalidateAgentProfileSummary,
+  withOrganization,
+} from '@/lib/hooks/agent-profile-mutation-helpers';
 import { type AgentProfileInstructionRow } from '@/lib/hooks/agent-profile-types';
 import {
   isLatestMutationGeneration,
@@ -26,9 +32,8 @@ function withInstructionEnabled(
 
 /**
  * Every mutation the profile Instructions screen calls. A failed call toasts
- * `error.message` once, and each success invalidates the `agentProfiles`
- * namespace so the list, the overview's count, and the section read the screen
- * renders reconcile with server truth.
+ * `error.message` once, and each success invalidates only the section, profile
+ * summary, and owner-scoped lists that the change can affect.
  *
  * `setInstructionEnabled` is optimistic: it snapshots the section read in
  * `onMutate`, rolls back in `onError` (latest generation only), and invalidates
@@ -37,10 +42,18 @@ function withInstructionEnabled(
 export function useAgentProfileInstructionMutations(organizationId?: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const profilesFilter = trpc.agentProfiles.pathFilter();
-
-  const invalidateProfiles = () => {
-    void queryClient.invalidateQueries(profilesFilter);
+  const invalidateLists = () => {
+    invalidateAgentProfileLists(queryClient, trpc.agentProfiles, organizationId);
+  };
+  const invalidateSummary = (profileId: string) => {
+    invalidateAgentProfileSummary(queryClient, trpc.agentProfiles, { profileId, organizationId });
+  };
+  const invalidateSection = (profileId: string) => {
+    invalidateAgentProfileSection(queryClient, trpc.agentProfiles, {
+      section: 'instructions',
+      profileId,
+      organizationId,
+    });
   };
   const toastError = (error: { message: string }) => {
     toast.error(agentProfileMutationErrorMessage(error.message));
@@ -49,27 +62,41 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
   // offline, so the sheet's save button always returns to idle.
   const callbacks = {
     networkMode: 'always' as const,
-    onSuccess: invalidateProfiles,
     onError: (error: { message: string }) => {
       toastError(error);
+    },
+  };
+  const createOrDeleteCallbacks = {
+    ...callbacks,
+    onSuccess: (_data: unknown, { profileId }: { profileId: string }) => {
+      invalidateSection(profileId);
+      invalidateSummary(profileId);
+      invalidateLists();
+    },
+  };
+  const updateCallbacks = {
+    ...callbacks,
+    onSuccess: (_data: unknown, { profileId }: { profileId: string }) => {
+      invalidateSection(profileId);
+      invalidateSummary(profileId);
     },
   };
 
   const createInstruction = useMutation(
     withOrganization(
-      trpc.agentProfiles.createInstruction.mutationOptions(callbacks),
+      trpc.agentProfiles.createInstruction.mutationOptions(createOrDeleteCallbacks),
       organizationId
     )
   );
   const updateInstruction = useMutation(
     withOrganization(
-      trpc.agentProfiles.updateInstruction.mutationOptions(callbacks),
+      trpc.agentProfiles.updateInstruction.mutationOptions(updateCallbacks),
       organizationId
     )
   );
   const deleteInstruction = useMutation(
     withOrganization(
-      trpc.agentProfiles.deleteInstruction.mutationOptions(callbacks),
+      trpc.agentProfiles.deleteInstruction.mutationOptions(createOrDeleteCallbacks),
       organizationId
     )
   );
@@ -99,7 +126,13 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
           }
           toastError(error);
         },
-        onSettled: invalidateProfiles,
+        onSettled: (_data, _error, variables) => {
+          invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
+            section: 'instructions',
+            profileId: variables.profileId,
+            organizationId,
+          });
+        },
       }),
       organizationId
     )

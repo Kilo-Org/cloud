@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { cleanupDbForTest, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { LEADERBOARD_WINDOW_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  LEADERBOARD_WINDOW_USAGE_GENERATION_REDIS_KEY,
+  LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+} from '@kilocode/web-shared/lib/redis-keys';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import type * as LeaderboardWindowUsageModule from '@/lib/leaderboard-window-usage';
 import type * as LeaderboardModelProviderUsageReportModule from '@/lib/public-reports/leaderboard-model-provider-usage';
@@ -291,6 +294,49 @@ describe('leaderboard window usage', () => {
         await freshDrizzle.closeAllDrizzleConnections();
       }
     });
+  });
+
+  test('an invalidated in-flight refresh does not repopulate the shared Redis cache', async () => {
+    await insertLeaderboardUsage([{}]);
+    const pending = Promise.withResolvers<{ rows: unknown[] }>();
+    const executeSpy = jest
+      .spyOn(readDb, 'execute')
+      .mockImplementationOnce((() => pending.promise) as unknown as typeof readDb.execute);
+
+    const load = loadLeaderboardWindowUsage();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+
+    await invalidateLeaderboardWindowUsageCache();
+    expect(redis.store.get(LEADERBOARD_WINDOW_USAGE_GENERATION_REDIS_KEY)).toBeDefined();
+
+    pending.resolve({
+      rows: [
+        {
+          report: 'model_provider',
+          model: 'stale/model',
+          provider: 'particle',
+          usage_date: null,
+          mode: null,
+          sum_cost: 0,
+          sum_tokens: 12_000_000,
+          sum_input_tokens: 10_000_000,
+          sum_cache_hit_tokens: 0,
+          sum_request_count: 100,
+          sum_error_count: 0,
+          served_model: null,
+        },
+      ],
+    });
+
+    const stale = await load;
+    expect(stale.modelProviderRows[0]?.model).toBe('stale/model');
+    expect(redis.store.has(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(false);
+
+    const refreshed = await loadLeaderboardWindowUsage();
+    expect(usageScanSql(executeSpy)).toHaveLength(2);
+    expect(refreshed.modelProviderRows[0]?.model).toBe('acme/model');
+    expect(storedPayload().modelProviderRows).toEqual(refreshed.modelProviderRows);
   });
 
   test('treats an expired shared Redis entry as a miss and refreshes it', async () => {

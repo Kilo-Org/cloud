@@ -24,7 +24,8 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import { readTriggerConfig } from '../util/trigger-config';
+import { getWorkerDb } from '../db/queries';
+import { readTriggerConfig, toTriggerConfigResponse } from '../util/trigger-config';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -530,7 +531,11 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const config = await triggerStub(c, doKey).getConfigForResponse();
+    const storedConfig = await readTriggerConfig(
+      triggerStub(c, doKey),
+      triggerConfigSource(c, namespace, triggerId)
+    );
+    const config = toTriggerConfigResponse(storedConfig);
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -595,7 +600,10 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(triggerStub(c, doKey));
+    const existingConfig = await readTriggerConfig(
+      triggerStub(c, doKey),
+      triggerConfigSource(c, namespace, triggerId)
+    );
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -756,6 +764,14 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
 
 function buildDOKey(namespace: string, triggerId: string): string {
   return `${namespace}/${triggerId}`;
+}
+
+function triggerConfigSource(c: RouteContext, namespace: string, triggerId: string) {
+  return {
+    db: getWorkerDb(c.env.HYPERDRIVE.connectionString),
+    namespace,
+    triggerId,
+  };
 }
 
 function triggerStub(c: RouteContext, doKey: string) {

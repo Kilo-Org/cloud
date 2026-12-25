@@ -6,7 +6,7 @@ import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
-import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
+import { findActiveSandboxIdForInstance, getWorkerDb, type WorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
@@ -296,6 +296,7 @@ export async function processKiloclawChatMessage(
 async function processWebhookMessage(
   message: Message<WebhookDeliveryMessage>,
   env: Env,
+  db: WorkerDb,
   ctx?: WaitUntilContext
 ): Promise<void> {
   const webhook = message.body;
@@ -324,7 +325,11 @@ async function processWebhookMessage(
 
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub),
+      readTriggerConfig(stub, {
+        db,
+        namespace: webhook.namespace,
+        triggerId: webhook.triggerId,
+      }),
     ]);
     requestRead = true;
 
@@ -805,8 +810,9 @@ export async function handleWebhookDeliveryBatch(
     messageCount: batch.messages.length,
   });
 
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   for (const message of batch.messages) {
-    await processWebhookMessage(message, env, ctx);
+    await processWebhookMessage(message, env, db, ctx);
   }
 
   logger.info('Webhook delivery batch processed', {

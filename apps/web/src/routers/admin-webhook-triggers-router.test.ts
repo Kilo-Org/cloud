@@ -1,7 +1,11 @@
-const mockListWorkerRequests = jest.fn();
+const mockListWorkerRequests = jest.fn<Promise<unknown>, unknown[]>();
+const mockGetWorkerTrigger = jest.fn<Promise<unknown>, unknown[]>();
+const mockBuildInboundUrl = jest.fn<string, unknown[]>(() => 'https://inbound.example');
 
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   listWorkerRequests: (...args: unknown[]) => mockListWorkerRequests(...args),
+  getWorkerTrigger: (...args: unknown[]) => mockGetWorkerTrigger(...args),
+  buildInboundUrl: (...args: unknown[]) => mockBuildInboundUrl(...args),
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -127,4 +131,72 @@ describe('admin webhook request policy', () => {
       expect(serialized).not.toContain(sourceIp);
     }
   );
+});
+
+describe('admin webhook trigger configuration', () => {
+  beforeEach(() => {
+    mockGetWorkerTrigger.mockReset();
+    mockBuildInboundUrl.mockClear();
+  });
+
+  it('reads canonical postgres config and merges DO scheduling without exposing secrets', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const triggerId = `canonical-${crypto.randomUUID()}`;
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: owner.id,
+      github_repo: 'canonical/repo',
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      prompt_template: 'Canonical prompt',
+      execution_user_id: owner.id,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'secret-hash-value',
+      uts_work_grant_id: '00000000-0000-4000-8000-000000000009',
+    });
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${owner.id}`,
+        userId: owner.id,
+        orgId: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'stale/repo',
+        mode: 'stale-mode',
+        model: 'stale-model',
+        promptTemplate: 'Stale prompt',
+        webhookAuthConfigured: false,
+        activationMode: 'webhook',
+        lastScheduledAt: '2026-01-01T00:00:00.000Z',
+        nextScheduledAt: '2026-01-02T00:00:00.000Z',
+      },
+    });
+
+    const result = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId });
+
+    expect(result).toMatchObject({
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      promptTemplate: 'Canonical prompt',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+      inboundUrl: 'https://inbound.example',
+      canEdit: true,
+      canRun: true,
+    });
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+    expect(result).not.toHaveProperty('utsWorkGrantId');
+    expect(JSON.stringify(result)).not.toContain('secret-hash-value');
+    expect(JSON.stringify(result)).not.toContain('00000000-0000-4000-8000-000000000009');
+  });
 });

@@ -3998,6 +3998,13 @@
       "when": 1798214000000,
       "tag": "0570_organization_seats_purchases_lookup_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 571,
+      "version": "7",
+      "when": 1798218000000,
+      "tag": "0571_webhook_trigger_canonical_config",
+      "breakpoints": true
     }
   ]
 }

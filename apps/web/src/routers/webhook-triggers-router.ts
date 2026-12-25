@@ -1,4 +1,5 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils';
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
   existingChatWorkspaceSettingsError,
@@ -95,6 +96,7 @@ import {
   summarizeRequest,
   type WebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import { resolveTriggerConfig } from '@/lib/webhook-agent/trigger-registry';
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
@@ -376,11 +378,24 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
 }
 
+type TriggerRegistryCanonicalInputs = {
+  webhookAuth?: { secret?: string | null } | undefined;
+  existing?: {
+    webhook_auth_secret_hash?: string | null;
+    uts_work_grant_id?: string | null;
+  };
+};
+
 /**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
+ * The PostgreSQL row is the canonical configuration once prompt_template is
+ * populated. Projection writes only from an authoritative worker trigger
+ * config response plus the secret hash the web tier holds, so the stored row
+ * matches what the worker serves.
  */
-function triggerRegistryProjection(config: TriggerConfigResponse) {
+function triggerRegistryProjection(
+  config: TriggerConfigResponse,
+  canonical: { webhookAuthSecretHash: string | null; utsWorkGrantId: string | null }
+) {
   return {
     target_type: config.targetType,
     cloud_agent_session_id: config.cloudAgentSessionId ?? null,
@@ -391,17 +406,52 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
     github_repo: config.githubRepo,
     is_active: config.isActive,
     profile_id: config.profileId ?? null,
+    execution_user_id: config.executionUserId ?? null,
+    uts_work_grant_id: canonical.utsWorkGrantId,
+    mode: config.mode ?? null,
+    model: config.model ?? null,
+    variant: config.variant ?? null,
+    sandbox_allocation: config.sandboxAllocation ?? null,
+    environment_id: config.environmentId ?? null,
+    prompt_template: config.promptTemplate,
+    body_schema: config.bodySchema ?? null,
+    auto_commit: config.autoCommit ?? null,
+    condense_on_complete: config.condenseOnComplete ?? null,
+    skip_if_running: config.skipIfRunning ?? null,
+    webhook_auth_header: config.webhookAuthConfigured ? (config.webhookAuthHeader ?? null) : null,
+    webhook_auth_secret_hash: canonical.webhookAuthSecretHash,
   };
+}
+
+async function resolveProjectedWebhookAuthSecretHash(
+  config: TriggerConfigResponse,
+  webhookAuth: { secret?: string | null } | undefined,
+  existingSecretHash: string | null | undefined
+): Promise<string | null> {
+  if (!config.webhookAuthConfigured) return null;
+  if (webhookAuth?.secret != null) {
+    return sha256Hex(webhookAuth.secret.trim());
+  }
+  return existingSecretHash ?? null;
 }
 
 async function projectTriggerRegistry(
   dbTriggerId: string,
-  config: TriggerConfigResponse
+  config: TriggerConfigResponse,
+  canonical: TriggerRegistryCanonicalInputs = {}
 ): Promise<void> {
+  const webhookAuthSecretHash = await resolveProjectedWebhookAuthSecretHash(
+    config,
+    canonical.webhookAuth,
+    canonical.existing?.webhook_auth_secret_hash
+  );
   await db
     .update(cloud_agent_webhook_triggers)
     .set({
-      ...triggerRegistryProjection(config),
+      ...triggerRegistryProjection(config, {
+        webhookAuthSecretHash,
+        utsWorkGrantId: canonical.existing?.uts_work_grant_id ?? null,
+      }),
       updated_at: new Date().toISOString(),
     })
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
@@ -1124,7 +1174,8 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.triggerId
       );
 
-      const executionUserId = workerResult.config.executionUserId ?? null;
+      const config = resolveTriggerConfig(dbTrigger, workerResult.config);
+      const executionUserId = config.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
       const { canEdit, canEditReason } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
@@ -1135,7 +1186,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      const result: typeof workerResult.config & {
+      const result: typeof config & {
         inboundUrl: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
@@ -1144,7 +1195,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         sandboxSelection?: SandboxSelectionCapabilities;
         capabilitiesError?: boolean;
       } = {
-        ...workerResult.config,
+        ...config,
         inboundUrl,
         canEdit,
         canEditReason,
@@ -1386,7 +1437,9 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbRecord.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbRecord.id, authoritativeConfig);
+      await projectTriggerRegistry(dbRecord.id, authoritativeConfig, {
+        webhookAuth: input.webhookAuth,
+      });
 
       const inboundUrl = buildInboundUrl(
         input.organizationId ? undefined : userId,
@@ -1581,7 +1634,10 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbTrigger.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbTrigger.id, updatedConfig);
+      await projectTriggerRegistry(dbTrigger.id, updatedConfig, {
+        webhookAuth: input.webhookAuth,
+        existing: dbTrigger,
+      });
 
       if (input.organizationId && executionUserId && executionUserId !== userId) {
         await createAuditLog({

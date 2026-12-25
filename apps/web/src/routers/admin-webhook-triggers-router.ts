@@ -25,6 +25,7 @@ import {
   summarizeRequestForAdmin,
   type AdminWebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import { resolveTriggerConfig } from '@/lib/webhook-agent/trigger-registry';
 
 const AdminUserScope = z.object({ scope: z.literal('user'), userId: z.string() });
 const AdminOrgScope = z.object({
@@ -104,13 +105,7 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
             isNull(cloud_agent_webhook_triggers.organization_id)
           );
 
-    const [trigger] = await db
-      .select({
-        id: cloud_agent_webhook_triggers.id,
-        triggerId: cloud_agent_webhook_triggers.trigger_id,
-      })
-      .from(cloud_agent_webhook_triggers)
-      .where(whereClause);
+    const [trigger] = await db.select().from(cloud_agent_webhook_triggers).where(whereClause);
 
     if (!trigger) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
@@ -139,8 +134,10 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       input.triggerId
     );
 
+    const config = resolveTriggerConfig(trigger, workerResult.config);
+
     return {
-      ...workerResult.config,
+      ...config,
       inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,

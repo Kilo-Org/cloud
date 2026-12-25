@@ -7,6 +7,27 @@ import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
 import type { CapturedRequest } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
+const { mockCanonicalTriggerRows } = vi.hoisted(() => ({
+  mockCanonicalTriggerRows: vi.fn<() => Promise<unknown[]>>(),
+}));
+
+vi.mock('../db/queries', () => ({
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (await mockCanonicalTriggerRows()) ?? [],
+        }),
+      }),
+    }),
+  }),
+}));
+
+beforeEach(() => {
+  mockCanonicalTriggerRows.mockReset();
+  mockCanonicalTriggerRows.mockResolvedValue([]);
+});
+
 describe('trigger variant validation', () => {
   const createInput = {
     githubRepo: 'owner/repo',
@@ -172,6 +193,7 @@ type StoredConfig = {
   activationMode: string;
   sandboxAllocation?: SandboxAllocation;
   isActive?: boolean;
+  [key: string]: unknown;
 };
 
 type ScheduledInvocation = { success: true; requestId: string } | { success: false; error: string };
@@ -255,6 +277,7 @@ function createRouteHarness(
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
+    HYPERDRIVE: { connectionString: 'postgres://test' },
     TRIGGER_DO: {
       idFromName,
       get,
@@ -650,6 +673,126 @@ describe('trigger configuration response enrichment', () => {
       else expect(harness.updateConfig).toHaveBeenCalledOnce();
     }
   );
+});
+
+describe('canonical postgres trigger configuration', () => {
+  function canonicalRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: '00000000-0000-4000-8000-000000000002',
+      trigger_id: TRIGGER_ID,
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      execution_user_id: 'creator-1',
+      uts_work_grant_id: '00000000-0000-4000-8000-000000000009',
+      mode: 'pg-mode',
+      model: 'pg-model',
+      variant: 'high',
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'pg prompt',
+      body_schema: null,
+      auto_commit: true,
+      condense_on_complete: false,
+      skip_if_running: true,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'secret-hash-value',
+      ...overrides,
+    };
+  }
+
+  it('serves canonical postgres configuration without secret hash or work grant fields', async () => {
+    mockCanonicalTriggerRows.mockResolvedValue([canonicalRow()]);
+    const { env, getConfig } = createRouteHarness(existingConfig('cloud_agent'));
+    getConfig.mockResolvedValue({
+      ...existingConfig('cloud_agent'),
+      triggerId: TRIGGER_ID,
+      namespace: NAMESPACE,
+      userId: 'user-1',
+      orgId: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+    });
+
+    const response = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, env);
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: Record<string, unknown> };
+    expect(body.data).toMatchObject({
+      triggerId: TRIGGER_ID,
+      mode: 'pg-mode',
+      model: 'pg-model',
+      variant: 'high',
+      promptTemplate: 'pg prompt',
+      executionUserId: 'creator-1',
+      autoCommit: true,
+      condenseOnComplete: false,
+      skipIfRunning: true,
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+    });
+    expect(body.data).not.toHaveProperty('webhookAuthSecretHash');
+    expect(body.data).not.toHaveProperty('utsWorkGrantId');
+    expect(JSON.stringify(body)).not.toContain('secret-hash-value');
+    expect(JSON.stringify(body)).not.toContain('00000000-0000-4000-8000-000000000009');
+  });
+
+  it('falls back to the TriggerDO configuration for un-backfilled rows', async () => {
+    mockCanonicalTriggerRows.mockResolvedValue([canonicalRow({ prompt_template: null })]);
+    const { env, getConfig } = createRouteHarness(existingConfig('cloud_agent'));
+    getConfig.mockResolvedValue({
+      ...existingConfig('cloud_agent'),
+      triggerId: TRIGGER_ID,
+      namespace: NAMESPACE,
+      userId: 'user-1',
+      orgId: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      mode: 'legacy-mode',
+      model: 'legacy-model',
+      githubRepo: 'owner/repo',
+      promptTemplate: 'legacy prompt',
+      webhookAuthHeader: undefined,
+      webhookAuthSecretHash: undefined,
+      lastScheduledAt: null,
+      nextScheduledAt: null,
+    });
+
+    const response = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, env);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      data: {
+        mode: 'legacy-mode',
+        model: 'legacy-model',
+        promptTemplate: 'legacy prompt',
+      },
+    });
+  });
+
+  it('does not resurrect a deleted trigger when postgres still has canonical config', async () => {
+    mockCanonicalTriggerRows.mockResolvedValue([canonicalRow()]);
+    const { env, updateConfig } = createRouteHarness(null);
+
+    const getResponse = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, env);
+    expect(getResponse.status).toBe(404);
+
+    const putResponse = await requestTrigger(env, 'PUT', { promptTemplate: 'Changed prompt' });
+    expect(putResponse.status).toBe(404);
+    expect(updateConfig).not.toHaveBeenCalled();
+  });
 });
 
 describe('scheduled trigger invocation routes', () => {

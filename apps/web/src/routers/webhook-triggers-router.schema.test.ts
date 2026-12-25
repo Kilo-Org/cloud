@@ -12,6 +12,7 @@ import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
 import type { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import { sha256Hex } from '@kilocode/worker-utils';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import jwt from 'jsonwebtoken';
 import type {
@@ -215,6 +216,41 @@ const triggerConfig: TriggerConfigResponse = {
   webhookAuthConfigured: false,
   activationMode: 'webhook',
 };
+
+function canonicalRegistryRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: '00000000-0000-4000-8000-000000000002',
+    trigger_id: 'trigger-id',
+    user_id: 'user-1',
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    github_repo: 'canonical/repo',
+    is_active: true,
+    profile_id: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    execution_user_id: 'creator-1',
+    uts_work_grant_id: '00000000-0000-4000-8000-000000000009',
+    mode: 'canonical-mode',
+    model: 'canonical-model',
+    variant: 'high',
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'Canonical prompt',
+    body_schema: null,
+    auto_commit: true,
+    condense_on_complete: false,
+    skip_if_running: true,
+    webhook_auth_header: 'x-secret',
+    webhook_auth_secret_hash: 'secret-hash-value',
+    ...overrides,
+  };
+}
 
 beforeAll(async () => {
   // `jest` comes from '@jest/globals', so the `jest.mock` calls above are not
@@ -1831,6 +1867,20 @@ describe('webhook trigger variant inputs', () => {
       github_repo: 'worker/repo',
       is_active: false,
       profile_id: null,
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Run task',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: null,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
       updated_at: expect.any(String),
     };
     mockCreateWorkerTrigger.mockResolvedValueOnce({
@@ -1867,6 +1917,128 @@ describe('webhook trigger variant inputs', () => {
       createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(mockDbDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('projects webhook auth hashes and preserves work grants in the canonical row', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        webhook_auth_secret_hash: 'old-hash',
+        uts_work_grant_id: '00000000-0000-4000-8000-000000000009',
+      },
+    ]);
+    const secret = 'shared-secret-0123';
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', webhookAuth: { secret } });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: await sha256Hex(secret),
+        uts_work_grant_id: '00000000-0000-4000-8000-000000000009',
+        prompt_template: 'Run task',
+      })
+    );
+  });
+
+  it('serves canonical postgres config on get while merging DO scheduling state', async () => {
+    mockSelectWhere.mockResolvedValue([canonicalRegistryRow()]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        mode: 'stale-mode',
+        model: 'stale-model',
+        promptTemplate: 'Stale prompt',
+        lastScheduledAt: '2026-01-01T00:00:00.000Z',
+        nextScheduledAt: '2026-01-02T00:00:00.000Z',
+      },
+    });
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      promptTemplate: 'Canonical prompt',
+      executionUserId: 'creator-1',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+    });
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+    expect(result).not.toHaveProperty('utsWorkGrantId');
+    expect(JSON.stringify(result)).not.toContain('secret-hash-value');
+    expect(JSON.stringify(result)).not.toContain('00000000-0000-4000-8000-000000000009');
+  });
+
+  it('falls back to the worker config for un-backfilled rows', async () => {
+    mockSelectWhere.mockResolvedValue([canonicalRegistryRow({ prompt_template: null })]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: { ...triggerConfig, mode: 'legacy-mode', promptTemplate: 'Legacy prompt' },
+    });
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      mode: 'legacy-mode',
+      promptTemplate: 'Legacy prompt',
+    });
+  });
+
+  it('keeps missing TriggerDO records not found even when postgres has canonical config', async () => {
+    mockSelectWhere.mockResolvedValue([canonicalRegistryRow()]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: false });
+
+    await expect(createCaller({ user }).get({ triggerId: 'trigger-id' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('serves canonical postgres config for admin get without exposing secret fields', async () => {
+    mockSelectWhere.mockResolvedValue([canonicalRegistryRow()]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        lastScheduledAt: '2026-01-01T00:00:00.000Z',
+        nextScheduledAt: '2026-01-02T00:00:00.000Z',
+      },
+    });
+
+    const result = await createAdminSessionCaller().get({
+      scope: 'user',
+      userId: 'user-1',
+      triggerId: 'trigger-id',
+    });
+
+    expect(result).toMatchObject({
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      promptTemplate: 'Canonical prompt',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-01-01T00:00:00.000Z',
+      nextScheduledAt: '2026-01-02T00:00:00.000Z',
+      inboundUrl: 'https://inbound',
+      canEdit: true,
+      canRun: true,
+    });
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+    expect(result).not.toHaveProperty('utsWorkGrantId');
+    expect(JSON.stringify(result)).not.toContain('secret-hash-value');
+    expect(JSON.stringify(result)).not.toContain('00000000-0000-4000-8000-000000000009');
   });
 
   it('validates updates against live worker config rather than the PostgreSQL projection', async () => {

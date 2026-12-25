@@ -31,7 +31,10 @@ const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
-const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
+const { mockMintToken, mockCanonicalTriggerRows } = vi.hoisted(() => ({
+  mockMintToken: vi.fn(),
+  mockCanonicalTriggerRows: vi.fn<() => Promise<unknown[]>>(),
+}));
 
 vi.mock('./services/token-minting-service.js', async importOriginal => {
   const original = await importOriginal<typeof TokenMintingModule>();
@@ -41,8 +44,21 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
-  getWorkerDb: () => ({}),
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (await mockCanonicalTriggerRows()) ?? [],
+        }),
+      }),
+    }),
+  }),
 }));
+
+beforeEach(() => {
+  mockCanonicalTriggerRows.mockReset();
+  mockCanonicalTriggerRows.mockResolvedValue([]);
+});
 
 vi.mock('./kilo-chat-binding', () => ({
   getKiloChat: () => ({
@@ -345,6 +361,7 @@ describe('creator Cloud Agent dispatch', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_TOKEN_CACHE: cache,
       STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',
@@ -918,6 +935,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_TOKEN_CACHE: {
         get: vi.fn(async () => 'api-token'),
         put: vi.fn(async () => undefined),
@@ -1016,6 +1034,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_TOKEN_CACHE: { get: getCachedToken, put: vi.fn() },
       STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
@@ -1099,6 +1118,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
+        HYPERDRIVE: { connectionString: 'postgres://test' },
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
@@ -1192,6 +1212,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
+        HYPERDRIVE: { connectionString: 'postgres://test' },
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
@@ -1427,6 +1448,7 @@ describe('Cloud Agent dispatch claim', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
       STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',
@@ -1764,6 +1786,7 @@ describe('queue consumer secrets source', () => {
       ...makeEnv(),
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'cached-token'), put: vi.fn() },
       INTERNAL_API_SECRET: { get: internalGet },
       CALLBACK_TOKEN_SECRET: { get: callbackGet },
@@ -1929,4 +1952,128 @@ describe('queue consumer secrets source', () => {
       }
     }
   );
+});
+
+describe('canonical postgres trigger configuration', () => {
+  function canonicalRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: '00000000-0000-4000-8000-000000000002',
+      trigger_id: 'trigger-1',
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'canonical/repo',
+      is_active: true,
+      profile_id: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical {{body}}',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
+      ...overrides,
+    };
+  }
+
+  function harness(options: { config: unknown; row: unknown }) {
+    const stub = {
+      getRequest: vi.fn(async () => makeRequest()),
+      getConfig: vi.fn(async () => options.config),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+      settleExecutionCallback: vi.fn(async () => 'settled'),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
+    };
+    const prepares: { body: Record<string, unknown> }[] = [];
+    const fetch = vi.fn(async (request: Request) => {
+      if (request.url.includes('/trpc/prepareSession')) {
+        prepares.push({ body: (await request.json()) as Record<string, unknown> });
+        return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+      }
+      return Response.json({ result: { data: { executionId: 'execution-1', status: 'running' } } });
+    });
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ENVIRONMENT: 'development',
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
+      STS: { mintTokens: mintFixtureServiceTokens },
+      CALLBACK_TOKEN_SECRET: 'callback-secret',
+      TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
+      CLOUD_AGENT: { fetch },
+    } as unknown as Env;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const batch = {
+      queue: 'webhook-delivery',
+      messages: [{ body: makeWebhook(), attempts: 1, ack, retry }],
+    } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>;
+    return { env, batch, stub, ack, retry, fetch, prepares };
+  }
+
+  it('overlays canonical postgres configuration onto the TriggerDO record', async () => {
+    mockCanonicalTriggerRows.mockResolvedValue([canonicalRow()]);
+    const h = harness({
+      config: makeTriggerConfig({
+        targetType: 'cloud_agent',
+        mode: 'stale-mode',
+        model: 'stale-model',
+        githubRepo: 'stale/repo',
+        profileId: 'profile-1',
+        promptTemplate: 'Stale {{body}}',
+        userId: 'user-1',
+        orgId: null,
+        activationMode: 'webhook',
+      }),
+      row: canonicalRow(),
+    });
+
+    await handleWebhookDeliveryBatch(h.batch, h.env);
+
+    expect(h.prepares).toHaveLength(1);
+    expect(h.prepares[0]?.body).toMatchObject({
+      mode: 'canonical-mode',
+      model: 'canonical-model',
+      githubRepo: 'canonical/repo',
+    });
+    expect(h.prepares[0]?.body.prompt).toContain('Canonical');
+    expect(h.prepares[0]?.body.prompt).not.toContain('Stale');
+    expect(h.ack).toHaveBeenCalledOnce();
+    expect(h.retry).not.toHaveBeenCalled();
+  });
+
+  it('does not resurrect a deleted trigger when postgres still has canonical config', async () => {
+    mockCanonicalTriggerRows.mockResolvedValue([canonicalRow()]);
+    const h = harness({ config: null, row: canonicalRow() });
+
+    await handleWebhookDeliveryBatch(h.batch, h.env);
+
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+      'req-1',
+      expect.objectContaining({
+        process_status: 'failed',
+        error_message: 'Trigger configuration not found - trigger may have been deleted',
+      }),
+      null
+    );
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+    expect(h.retry).not.toHaveBeenCalled();
+  });
 });

@@ -6834,8 +6834,10 @@ export const webhook_event_signatures = pgTable(
 );
 
 // ============ WEBHOOK TRIGGERS ============
-// Registry for webhook triggers - PostgreSQL is listing/ownership index only
-// Authoritative config data lives in the worker's TriggerDO
+// Registry and canonical configuration for webhook triggers. A row with a
+// non-null prompt_template is authoritative; rows backfilled before the expand
+// migration (prompt_template IS NULL) keep falling back to the worker's
+// TriggerDO SQLite config. DO-local scheduling state stays on the TriggerDO.
 
 export const cloud_agent_webhook_triggers = pgTable(
   'cloud_agent_webhook_triggers',
@@ -6866,6 +6868,23 @@ export const cloud_agent_webhook_triggers = pgTable(
     profile_id: uuid('profile_id').references(() => agent_environment_profiles.id, {
       onDelete: 'restrict',
     }),
+    // Canonical trigger configuration (additive expand phase; all nullable so
+    // un-backfilled rows fall back to TriggerDO). Runtime scheduling fields
+    // (last_scheduled_at, next_scheduled_at) intentionally stay DO-local.
+    execution_user_id: text('execution_user_id'),
+    uts_work_grant_id: uuid('uts_work_grant_id'),
+    mode: text('mode'),
+    model: text('model'),
+    variant: text('variant'),
+    sandbox_allocation: text('sandbox_allocation'),
+    environment_id: uuid('environment_id'),
+    prompt_template: text('prompt_template'),
+    body_schema: jsonb('body_schema').$type<Record<string, unknown>>(),
+    auto_commit: boolean('auto_commit'),
+    condense_on_complete: boolean('condense_on_complete'),
+    skip_if_running: boolean('skip_if_running'),
+    webhook_auth_header: text('webhook_auth_header'),
+    webhook_auth_secret_hash: text('webhook_auth_secret_hash'),
     created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull(),

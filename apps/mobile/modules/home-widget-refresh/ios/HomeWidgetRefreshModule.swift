@@ -91,8 +91,10 @@ public class HomeWidgetRefreshModule: Module {
       do {
         let applied = try self.performOperation(epoch) { try HomeWidgetRefreshStore.configure(config) }
         if applied {
-          await HomeWidgetRefreshStore.registerStoredPushToken()
-          await HomeWidgetRefreshStore.revokeRetired()
+          Task.detached {
+            await HomeWidgetRefreshStore.registerStoredPushToken()
+            await HomeWidgetRefreshStore.revokeRetired()
+          }
         }
         return applied
       } catch let error as HomeWidgetRefreshStore.KeychainError {
@@ -106,11 +108,19 @@ public class HomeWidgetRefreshModule: Module {
     AsyncFunction("clear") { (epoch: Int) in
       guard let captured = self.admitClear(epoch) else { return }
       if captured.detached { WidgetCenter.shared.reloadTimelines(ofKind: HomeWidgetRefreshStore.widgetName) }
-      if let config = captured.config, let token = captured.token, captured.sequence > 0 {
-        await HomeWidgetRefreshStore.unregisterPushToken(token, config: config, sequence: captured.sequence)
-      }
       self.finishClear(epoch)
-      if captured.detached { await HomeWidgetRefreshStore.revokeRetired() }
+      let config = captured.config
+      let token = captured.token
+      let sequence = captured.sequence
+      let detached = captured.detached
+      if detached || (config != nil && token != nil && sequence > 0) {
+        Task.detached {
+          if let config, let token, sequence > 0 {
+            await HomeWidgetRefreshStore.unregisterPushToken(token, config: config, sequence: sequence)
+          }
+          if detached { await HomeWidgetRefreshStore.revokeRetired() }
+        }
+      }
     }
     AsyncFunction("setFixtureMode") { (enabled: Bool) in HomeWidgetRefreshStore.fixture(enabled) }
     AsyncFunction("disableBackground") { HomeWidgetRefreshStore.disableBackground() }

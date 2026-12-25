@@ -9,6 +9,10 @@ const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
   'utf8'
 );
+const MODULE_SOURCE = readFileSync(
+  new URL('ios/HomeWidgetRefreshModule.swift', import.meta.url),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -53,6 +57,51 @@ it('awaits the bounded revocation batch before refresh returns on every path', (
 
   // Every early exit belongs in refreshSnapshot so no return can skip the await.
   expect(refreshBody).not.toMatch(/\breturn\b/);
+});
+
+it('configure applies local widget state before returning and detaches push sync', () => {
+  const configureBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("configure")');
+  const configureDetached = swiftBlock(configureBody, 'Task.detached {');
+  const configureSync = configureBody.replace(configureDetached, '');
+
+  expect(configureSync).toContain(
+    'let applied = try self.performOperation(epoch) { try HomeWidgetRefreshStore.configure(config) }'
+  );
+  expect(configureSync).not.toMatch(/\bawait\b/);
+  expect(configureSync).toMatch(/\breturn\s+applied\b/);
+
+  expect(configureDetached).not.toContain('self');
+  const register = configureDetached.indexOf(
+    'await HomeWidgetRefreshStore.registerStoredPushToken()'
+  );
+  const revoke = configureDetached.indexOf('await HomeWidgetRefreshStore.revokeRetired()');
+  expect(register).toBeGreaterThanOrEqual(0);
+  expect(revoke).toBeGreaterThan(register);
+});
+
+it('clear completes local teardown synchronously and detaches network work', () => {
+  const clearBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("clear")');
+  const clearDetached = swiftBlock(clearBody, 'Task.detached {');
+  const clearSync = clearBody.replace(clearDetached, '');
+
+  // No direct await before the detached task, so clear listeners run after
+  // local state is already torn down.
+  expect(clearSync).not.toMatch(/\bawait\b/);
+
+  const admit = clearSync.indexOf('self.admitClear(epoch)');
+  const reload = clearSync.indexOf('WidgetCenter.shared.reloadTimelines');
+  const finish = clearSync.indexOf('self.finishClear(epoch)');
+  const task = clearBody.indexOf('Task.detached {');
+  expect(admit).toBeGreaterThanOrEqual(0);
+  expect(reload).toBeGreaterThan(admit);
+  expect(finish).toBeGreaterThan(reload);
+  expect(task).toBeGreaterThan(finish);
+
+  // Unregister must finish before grant revocation invalidates its access token.
+  const unregister = clearDetached.indexOf('await HomeWidgetRefreshStore.unregisterPushToken');
+  const revoke = clearDetached.indexOf('await HomeWidgetRefreshStore.revokeRetired()');
+  expect(unregister).toBeGreaterThanOrEqual(0);
+  expect(revoke).toBeGreaterThan(unregister);
 });
 
 it('keeps the snapshot early exits inside refreshSnapshot', () => {

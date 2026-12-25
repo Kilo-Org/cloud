@@ -402,7 +402,7 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',
       BENCHMARK_SCHEDULER_CONFIG: '{}',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-      STS: mintingStsBinding({}),
+      STS: mintingStsBinding({ INTERNAL_API_SECRET: 'secret' }),
     } as unknown as Env;
     planReads.length = 0;
     await worker.scheduled({ cron: '* * * * *' } as ScheduledController, env);

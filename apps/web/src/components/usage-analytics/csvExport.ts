@@ -1,6 +1,6 @@
 import { csvField, downloadCsv } from '@/lib/admin-csv';
+import { buildUsageTableColumnSpecs } from './table-columns';
 import {
-  DIMENSION_LABELS,
   type CostSource,
   type Dimension,
   type Granularity,
@@ -9,37 +9,6 @@ import {
 } from './types';
 
 type UsageTableRow = UsageTable['rows'][number];
-
-/**
- * Render the bucket datetime for CSV. Hourly buckets keep the full ISO
- * timestamp; coarser buckets are trimmed to the relevant prefix so the
- * value stays readable and sorts lexically as chronologically in a
- * spreadsheet.
- */
-function datetimeForCsv(isoValue: string, granularity: Granularity): string {
-  switch (granularity) {
-    case 'hour':
-      return isoValue;
-    case 'day':
-    case 'week':
-      return isoValue.slice(0, 10);
-    case 'month':
-      return isoValue.slice(0, 7);
-  }
-}
-
-function datetimeHeaderFor(granularity: Granularity): string {
-  switch (granularity) {
-    case 'hour':
-      return 'Hour';
-    case 'week':
-      return 'Week';
-    case 'month':
-      return 'Month';
-    case 'day':
-      return 'Date';
-  }
-}
 
 function buildFilename(period: PeriodOption, groupBy: Dimension[]): string {
   const today = new Date().toISOString().slice(0, 10);
@@ -73,29 +42,18 @@ export function exportUsageTableToCsv({
 }: ExportArgs): void {
   if (rows.length === 0) return;
 
-  const headers = [
-    datetimeHeaderFor(granularity),
-    ...groupBy.map(d => DIMENSION_LABELS[d]),
-    costSource === 'market' ? 'Estimated Market Cost (USD)' : 'Cost (USD)',
-    'Requests',
-    'Input Tokens',
-    'Output Tokens',
-  ];
+  const columns = buildUsageTableColumnSpecs({
+    groupBy,
+    granularity,
+    period,
+    costSource,
+    labelForDimensionValue,
+  });
+  const headers = columns.map(column => column.csvHeader ?? column.label);
 
   const lines: string[] = [headers.map(csvField).join(',')];
   for (const row of rows) {
-    const dims = row.dimensions ?? {};
-    const values: string[] = [
-      datetimeForCsv(row.datetime, granularity),
-      ...groupBy.map(d => {
-        const raw = dims[d] ?? '';
-        return raw ? labelForDimensionValue(d, raw) : '';
-      }),
-      Number((row.costMicrodollars / 1_000_000).toFixed(6)).toString(),
-      String(row.requestCount ?? 0),
-      String(row.inputTokens ?? 0),
-      String(row.outputTokens ?? 0),
-    ];
+    const values = columns.map(column => column.csvValue(row));
     lines.push(values.map(csvField).join(','));
   }
 

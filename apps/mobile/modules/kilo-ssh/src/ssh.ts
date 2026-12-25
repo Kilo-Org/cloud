@@ -77,8 +77,8 @@ export function closeShell(shellId: string): void {
  * body carries the count token and the native side fills it from its own
  * session registry, so the notification stays right even while no JavaScript
  * runtime is attached. Android runs a foreground service for as long as a
- * session is open; iOS has no background keepalive, so this only stores the
- * texts there.
+ * session is open and uses these texts. iOS has no background keepalive: the
+ * native module ignores these texts, and `updateSessionsBody` is a no-op.
  */
 export function configureBackgroundSessions(texts: BackgroundSessionTexts): void {
   ReactNativeSsh.configureBackgroundSessions(
@@ -93,8 +93,9 @@ export function configureBackgroundSessions(texts: BackgroundSessionTexts): void
  * Arms a one-shot "command finished" signal on a shell: once its output has been
  * silent for `quietMs`, a notification is posted and `onCommandFinished` fires.
  * It stays silent when the app is on screen or the shell closes first, and
- * returns `false` when the shell is not open. iOS resolves the same way without
- * posting anything.
+ * returns `false` when the shell is not open. Android posts the notification.
+ * On iOS this is unimplemented: it always returns `false`, arms no idle watch,
+ * posts no notification, and never emits `onCommandFinished`.
  */
 export function notifyWhenIdle(
   shellId: string,

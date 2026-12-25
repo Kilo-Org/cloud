@@ -1,12 +1,13 @@
 import { z } from 'zod';
+import { STS_ENVIRONMENTS, type StsEnvironment } from './issuers';
 import { WorkloadNameSchema } from './service-names';
 
+export { STS_ENVIRONMENTS };
+export type { StsEnvironment };
 export { WorkloadNameSchema };
 export type { WorkloadName } from './service-names';
 
-export const STS_ENVIRONMENTS = ['development', 'production'] as const;
 export const StsEnvironmentSchema = z.enum(STS_ENVIRONMENTS);
-export type StsEnvironment = z.infer<typeof StsEnvironmentSchema>;
 
 export const WORKER_ENV_ERROR_MESSAGE = 'WORKER_ENV must be either "production" or "development"';
 

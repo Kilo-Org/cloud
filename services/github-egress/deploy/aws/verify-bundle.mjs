@@ -8,10 +8,11 @@ import {
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_EVENT_PREFIX,
 } from '../../../../packages/github-egress-client/src/events.ts';
+import { STS_ISSUERS } from '../../../../packages/sts-contracts/src/issuers.ts';
 
 const bundlePath =
   process.argv[2] ?? fileURLToPath(new URL('../../dist/server.mjs', import.meta.url));
-const expectedProductionIssuer = 'https://sts.kilo-sts.dev';
+const expectedProductionIssuer = STS_ISSUERS.production;
 
 function freePort() {
   return new Promise((resolve, reject) => {

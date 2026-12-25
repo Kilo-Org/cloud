@@ -92,7 +92,8 @@ val store = prefs(context)
 val fromAlias = JSONObject(store.getString("alias", null) ?: "")
 val fromTyped = JSONObject(context.getSharedPreferences("p", Context.MODE_PRIVATE).getString("typed", null) ?: "")
 fun typedParam(prefs: SharedPreferences, bundle: Bundle) = JSONObject(prefs.getString("param", null))
-fun bundleParam(bundle: Bundle) = JSONObject(bundle.getString("param", ""))`;
+fun bundleParam(bundle: Bundle) = JSONObject(bundle.getString("param", ""))
+fun editorParam(editor: SharedPreferences.Editor) = JSONObject(editor.getString("editor", ""))`;
   assert.deepEqual(violations([['fixture.kt', source]], []), [
     'Unwaived prefs JSONObject parse: fixture.kt:3',
     'Unwaived prefs JSONObject parse: fixture.kt:5',
@@ -204,6 +205,86 @@ val lambdaShadow = prefs(context).getString("g", null)?.let { raw ->
     'Unwaived prefs JSONObject parse: fixture.kt:2',
     'Unwaived prefs JSONObject parse: fixture.kt:4',
     'Unwaived prefs JSONObject parse: fixture.kt:5',
+  ]);
+});
+
+test('only treats real for-loop headers as loop bindings', () => {
+  const source = `val raw = prefs(context).getString("k", null)
+if (raw in blockedKeys) { JSONObject(raw) }
+while (raw in state(context).all) { JSONObject(raw) }
+val safe = "safe"
+if (safe in prefs(context).all) { JSONObject(safe) }
+while (safe in prefs(context).all) { JSONObject(safe) }
+for (raw in prefs(context).all.keys) { JSONObject(raw) }
+for (item in safeList) { JSONObject(item) }`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:2',
+    'Unwaived prefs JSONObject parse: fixture.kt:3',
+    'Unwaived prefs JSONObject parse: fixture.kt:7',
+  ]);
+});
+
+test('resolves implicit receivers and member access chains to SharedPreferences', () => {
+  const source = `fun SharedPreferences.parse(): JSONObject = JSONObject(getString("k", null))
+fun SharedPreferences.block(): JSONObject {
+  return JSONObject(this.getString("k2", null))
+}
+fun use(holder: Holder) {
+  val first = JSONObject(holder.prefs()?.getString("k3", null) ?: "")
+  val second = JSONObject(this.prefs.getString("k4", null))
+  val ignored = JSONObject(holder.bundle.getString("k5", ""))
+  val plain = JSONObject(getString("k6", null))
+}
+val applied = prefs(context).apply { val parsed = JSONObject(getString("k7", null)) }
+val scoped = with(state(context)) { JSONObject(getString("k8", null)) }
+val outside = with(holder) { JSONObject(getString("k9", null)) }
+fun SharedPreferences.Editor.parse(): JSONObject = JSONObject(getString("k10", null))`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:1',
+    'Unwaived prefs JSONObject parse: fixture.kt:3',
+    'Unwaived prefs JSONObject parse: fixture.kt:6',
+    'Unwaived prefs JSONObject parse: fixture.kt:7',
+    'Unwaived prefs JSONObject parse: fixture.kt:11',
+    'Unwaived prefs JSONObject parse: fixture.kt:12',
+  ]);
+});
+
+test('prefers declared types over file-wide helper definitions', () => {
+  const source = `fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("p", Context.MODE_PRIVATE)
+fun withBundle(prefs: Bundle) = JSONObject(prefs.getString("card", ""))
+fun withPrefs(prefs: SharedPreferences) = JSONObject(prefs.getString("k", null))
+fun state(context: Context): Bundle = Bundle()
+fun withState(state: SharedPreferences) = JSONObject(state.getString("s", null))
+fun withStateBundle(state: Bundle) = JSONObject(state.getString("x", ""))`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:3',
+    'Unwaived prefs JSONObject parse: fixture.kt:5',
+  ]);
+});
+
+test('handles bodyless function declarations with SharedPreferences return types', () => {
+  const source = `interface Store {
+  fun prefs(): SharedPreferences
+}
+expect fun preferences(): SharedPreferences
+val parsed = JSONObject(prefs().getString("a", null))
+val other = JSONObject(preferences().getString("b", null))
+interface BundleStore {
+  fun bundlePrefs(): Bundle
+}
+val ignored = JSONObject(bundlePrefs().getString("c", ""))
+interface InlineStore { fun load(): SharedPreferences }
+val inline = JSONObject(load().getString("d", null))
+fun delegated(): SharedPreferences = delegate()
+val delegatedParsed = JSONObject(delegated().getString("e", null))
+interface Qualified { fun qualified(): android.content.SharedPreferences? }
+val qualifiedParsed = JSONObject(qualified().getString("f", null))`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:5',
+    'Unwaived prefs JSONObject parse: fixture.kt:6',
+    'Unwaived prefs JSONObject parse: fixture.kt:12',
+    'Unwaived prefs JSONObject parse: fixture.kt:14',
+    'Unwaived prefs JSONObject parse: fixture.kt:16',
   ]);
 });
 

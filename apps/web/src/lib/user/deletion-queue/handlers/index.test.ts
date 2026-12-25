@@ -1,8 +1,14 @@
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import { UserDeletionStepKey } from '@kilocode/db/schema-types';
 import { getDeletionHandler } from '@/lib/user/deletion-queue/handlers';
+import { handleApiRequestLogs } from '@/lib/user/deletion-queue/handlers/api-request-logs';
+import { handleKfactory } from '@/lib/user/deletion-queue/handlers/kfactory';
 
 describe('deletion handler registry', () => {
+  it('registers Factory and API request log teardown handlers', () => {
+    expect(getDeletionHandler(UserDeletionStepKey.Kfactory)).toBe(handleKfactory);
+    expect(getDeletionHandler(UserDeletionStepKey.ApiRequestLogs)).toBe(handleApiRequestLogs);
+  });
   afterEach(() => {
     jest.restoreAllMocks();
   });

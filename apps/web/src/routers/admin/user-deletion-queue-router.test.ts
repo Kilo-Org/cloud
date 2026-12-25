@@ -155,7 +155,9 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(steps.map(step => step.stepKey).sort()).toEqual([...CATALOG_KEYS].sort());
     expect(steps).toHaveLength(CATALOG_KEYS.length);
     expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.Iterable);
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
+    expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.Kfactory);
+    expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.ApiRequestLogs);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
   });
 
   it('submit records the queued deletion against the target user', async () => {

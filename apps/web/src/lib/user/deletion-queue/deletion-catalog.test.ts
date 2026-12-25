@@ -9,6 +9,7 @@ import {
   USER_DELETION_CATALOG_V2,
   USER_DELETION_CATALOG_V3,
   USER_DELETION_CATALOG_V4,
+  USER_DELETION_CATALOG_V5,
   validateMaterializedStepKeys,
 } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
@@ -107,7 +108,7 @@ describe('deletion catalog v2', () => {
   });
 
   it('rejects an unknown catalog version', () => {
-    expect(() => catalogForVersion(5)).toThrow(/Unsupported/);
+    expect(() => catalogForVersion(6)).toThrow(/Unsupported/);
   });
 
   it('rejects duplicate and unknown materialized task keys', () => {
@@ -169,11 +170,8 @@ describe('deletion catalog v3', () => {
 });
 
 describe('deletion catalog v4', () => {
-  it('is the default catalog for ordinary requests', () => {
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
-    expect(catalogForVersion(USER_DELETION_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V4);
-    expect(teardownStepKeys()).toEqual(teardownStepKeys(4));
-    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(4));
+  it('stays available for in-flight v4 requests', () => {
+    expect(catalogForVersion(4)).toBe(USER_DELETION_CATALOG_V4);
     expect(USER_DELETION_CATALOG_V4).toHaveLength(13);
     expect(teardownStepKeys(4)).toHaveLength(8);
   });
@@ -198,6 +196,47 @@ describe('deletion catalog v4', () => {
       UserDeletionStepKey.CompletionEmail,
     ]) {
       expect(catalogEntryFor(4, stepKey).dependsOn).toContain(UserDeletionStepKey.Iterable);
+    }
+  });
+});
+
+describe('deletion catalog v5', () => {
+  it('is the default catalog for ordinary requests', () => {
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
+    expect(catalogForVersion(USER_DELETION_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V5);
+    expect(teardownStepKeys()).toEqual(teardownStepKeys(5));
+    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(5));
+    expect(USER_DELETION_CATALOG_V5).toHaveLength(15);
+    expect(teardownStepKeys(5)).toHaveLength(10);
+  });
+
+  it('adds Factory and API request log erasure to teardown', () => {
+    for (const stepKey of [UserDeletionStepKey.Kfactory, UserDeletionStepKey.ApiRequestLogs]) {
+      expect(catalogEntryFor(5, stepKey)).toMatchObject({
+        stepKey,
+        phase: 'teardown',
+        dependsOn: [],
+        allowsManualVerification: true,
+      });
+    }
+  });
+
+  it('keeps v4 steps and gates anonymize, reply, and email on the new teardown steps', () => {
+    const withoutNewSteps = catalogForVersion(5)
+      .map(entry => entry.stepKey)
+      .filter(
+        stepKey =>
+          stepKey !== UserDeletionStepKey.Kfactory && stepKey !== UserDeletionStepKey.ApiRequestLogs
+      );
+    expect(withoutNewSteps).toEqual(catalogForVersion(4).map(entry => entry.stepKey));
+    for (const stepKey of [
+      UserDeletionStepKey.Anonymize,
+      UserDeletionStepKey.PylonReply,
+      UserDeletionStepKey.CompletionEmail,
+    ]) {
+      expect(catalogEntryFor(5, stepKey).dependsOn).toEqual(
+        expect.arrayContaining([UserDeletionStepKey.Kfactory, UserDeletionStepKey.ApiRequestLogs])
+      );
     }
   });
 });
@@ -308,7 +347,7 @@ describe('isCatalogEntryUnlocked', () => {
 });
 
 describe('materialized deletion catalog validation', () => {
-  it.each([1, 2, 3, 4])('accepts complete catalog version %i requests', version => {
+  it.each([1, 2, 3, 4, 5])('accepts complete catalog version %i requests', version => {
     const stepKeys = catalogForVersion(version).map(entry => entry.stepKey);
 
     expect(() => validateMaterializedStepKeys(version, stepKeys)).not.toThrow();

@@ -179,15 +179,15 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
   // Determine if the current cron can be shown in simple mode
   const parsedSchedule = useMemo(() => cronToSchedule(cronExpression), [cronExpression]);
   const canShowSimple = parsedSchedule !== null || !cronExpression.trim();
+  const schedule = parsedSchedule ?? DEFAULT_SCHEDULE;
 
   const [isAdvanced, setIsAdvanced] = useState(!canShowSimple);
-  const [schedule, setSchedule] = useState<SimpleSchedule>(parsedSchedule ?? DEFAULT_SCHEDULE);
+  const showAdvanced = isAdvanced || !canShowSimple;
 
   // Sync simple schedule -> cron expression
   const updateSchedule = useCallback(
     (updates: Partial<SimpleSchedule>) => {
       const newSchedule = { ...schedule, ...updates };
-      setSchedule(newSchedule);
       onCronExpressionChange(scheduleToCron(newSchedule));
     },
     [schedule, onCronExpressionChange]
@@ -195,12 +195,10 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
 
   // When switching from advanced to simple, try to parse the current cron
   const switchToSimple = useCallback(() => {
-    const parsed = cronToSchedule(cronExpression);
-    if (parsed) {
-      setSchedule(parsed);
+    if (parsedSchedule) {
       setIsAdvanced(false);
     }
-  }, [cronExpression]);
+  }, [parsedSchedule]);
 
   // When switching to advanced, keep the current cron expression
   const switchToAdvanced = useCallback(() => {
@@ -217,7 +215,7 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (isAdvanced) {
+  if (showAdvanced) {
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between">

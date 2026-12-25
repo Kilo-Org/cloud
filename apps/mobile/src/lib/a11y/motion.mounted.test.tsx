@@ -37,6 +37,7 @@ const batteryMock = vi.hoisted(() => {
 const reanimatedMock = vi.hoisted(() => ({
   systemReducedMotion: false,
   config: vi.fn((_props: { mode: unknown }) => null),
+  useReducedMotion: vi.fn(() => false),
 }));
 
 vi.mock('expo-battery', async () => {
@@ -53,7 +54,7 @@ vi.mock('expo-battery', async () => {
 vi.mock('react-native-reanimated', () => ({
   ReducedMotionConfig: reanimatedMock.config,
   ReduceMotion: { Always: 'always', Never: 'never', System: 'system' },
-  useReducedMotion: () => reanimatedMock.systemReducedMotion,
+  useReducedMotion: reanimatedMock.useReducedMotion,
 }));
 
 let childMounts = 0;
@@ -99,6 +100,8 @@ beforeEach(() => {
   policy = undefined;
   reanimatedMock.systemReducedMotion = false;
   reanimatedMock.config.mockClear();
+  reanimatedMock.useReducedMotion.mockReset();
+  reanimatedMock.useReducedMotion.mockImplementation(() => reanimatedMock.systemReducedMotion);
 });
 
 describe('MotionProvider battery policy', () => {
@@ -169,5 +172,39 @@ describe('MotionProvider battery policy', () => {
     expect(currentGlobalMode()).toBe(ReduceMotion.System);
 
     renderer.unmount();
+  });
+
+  it('subscribes to system reduced motion once for the whole provider tree', () => {
+    batteryMock.reset(0.8, BatteryState.UNPLUGGED);
+    function Consumer() {
+      useMotionPolicy();
+      return null;
+    }
+    const renderer: { current?: ReactTestRenderer } = {};
+    act(() => {
+      renderer.current = TestRenderer.create(
+        <MotionProvider>
+          <Consumer />
+          <Consumer />
+          <Consumer />
+        </MotionProvider>
+      );
+    });
+
+    expect(reanimatedMock.useReducedMotion).toHaveBeenCalledTimes(1);
+
+    renderer.current?.unmount();
+  });
+
+  it('returns the default policy outside the provider without subscribing', () => {
+    const renderer: { current?: ReactTestRenderer } = {};
+    act(() => {
+      renderer.current = TestRenderer.create(<PolicyProbe />);
+    });
+
+    expect(currentPolicy()).toEqual({ scrollAnimated: true, reducedMotion: false });
+    expect(reanimatedMock.useReducedMotion).not.toHaveBeenCalled();
+
+    renderer.current?.unmount();
   });
 });

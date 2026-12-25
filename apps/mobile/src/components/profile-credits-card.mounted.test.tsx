@@ -20,6 +20,7 @@ import {
   STATE_ACTION_CLASS,
 } from '@/lib/a11y/tap-target';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import { OrganizationProvider, useOrganization } from '@/lib/organization-context';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
@@ -177,6 +178,10 @@ vi.mock('react-native', () => ({
   useWindowDimensions: () => windowDims,
 }));
 
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => windowDims.fontScale,
+}));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 
 const balancePreference = vi.hoisted(() => ({ loaded: true }));

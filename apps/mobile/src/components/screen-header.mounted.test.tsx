@@ -13,6 +13,7 @@ import { OFFLINE_BANNER_HEIGHT } from '@/lib/offline-banner-state';
 import { HEADER_BACK_GUARD_MS } from '@/lib/hooks/header-back';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import { ScreenHeader, shouldStackHeaderActions } from './screen-header';
 import { OfflineBannerSpaceProvider } from './offline-banner-space';
 
@@ -68,6 +69,10 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   View: 'View',
   useWindowDimensions: () => ({ width: layout.width, height: 800, fontScale: layout.fontScale }),
+}));
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => layout.fontScale,
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeArea,

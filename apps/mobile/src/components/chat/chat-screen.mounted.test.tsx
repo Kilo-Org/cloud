@@ -12,6 +12,7 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import { backendTargetId, CREDITS_FAILURE_KEY, localTargetId } from '@/lib/chat/backend-target';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 
@@ -280,6 +281,10 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   View: 'View',
   useWindowDimensions: () => ({ width: 1080, height: 2400, scale: 2, fontScale: device.fontScale }),
+}));
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => device.fontScale,
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),

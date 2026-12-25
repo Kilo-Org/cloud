@@ -3,6 +3,7 @@ import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import { TabBarLabelContext } from '@/lib/tab-bar-clearance';
 import {
   getEffectiveTabBarHeight,
@@ -58,6 +59,10 @@ vi.mock('react-native', () => ({
   useWindowDimensions: () => ({ height: 320, width: 160, fontScale: layout.fontScale }),
   Keyboard: { addListener: () => ({ remove: () => undefined }) },
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
+}));
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => layout.fontScale,
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ bottom: layout.bottom, left: 0, right: 0, top: 0 }),

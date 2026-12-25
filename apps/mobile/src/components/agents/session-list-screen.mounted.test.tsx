@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import type * as MotionContextModule from '@/lib/a11y/motion-context';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import type * as PlatformFilterModule from './platform-filter-modal';
 import type * as TextModule from '@/components/ui/text';
 import { AgentSessionListScreen } from './session-list-screen';
@@ -397,6 +398,10 @@ vi.mock('@/lib/a11y/announce', () => ({
   announceForA11y: (message: string) => {
     state.announcements.push(message);
   },
+}));
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => state.fontScale,
 }));
 vi.mock('@/lib/a11y/motion-context', async importOriginal => ({
   ...(await importOriginal<typeof MotionContextModule>()),

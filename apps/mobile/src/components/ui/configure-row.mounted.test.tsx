@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Globe } from '@/components/ui/icons';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { ConfigureRow } from './configure-row';
@@ -19,6 +20,10 @@ vi.mock('@/components/ui/icons', () => ({ Globe: 'Globe' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/directional-icons', () => ({
   DirectionalChevronRight: 'ChevronRight',
+}));
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => windowDims.fontScale,
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({

@@ -11,6 +11,7 @@ import { ROW_FRAME_CLASS, ROW_FRAME_STACK_CLASS } from '@/components/ui/row-fram
 import { ScreenFooter } from '@/components/ui/screen-footer';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { type BackendStoreCreditProduct } from '@/lib/credits/store-products';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 import {
   BALANCE_RETRY_TARGET_CLASS,
   BALANCE_RETRY_TARGET_DP,
@@ -109,6 +110,10 @@ vi.mock('react-native', () => ({
   }),
 }));
 
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => dimensions.fontScale,
+}));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 
 // The footer pads itself with the bottom inset, so the read is mutable: the

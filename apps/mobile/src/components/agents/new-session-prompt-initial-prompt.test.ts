@@ -9,6 +9,7 @@ import { Text as renderText } from '@/components/ui/text';
 import { RemainingCharactersCounter as renderCounter } from '@/components/ui/remaining-characters-counter';
 import { VoiceInputButton, VoiceInputStatus } from '@/components/voice-input-control';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import type * as SystemFontScaleContextModule from '@/lib/font-scale/system-font-scale-context';
 
 import '@/i18n';
 import * as ReactI18next from 'react-i18next';
@@ -112,6 +113,10 @@ vi.mock('react-native-reanimated', () => ({
   useSharedValue: <T>(value: T) => ({ value }),
 }));
 
+vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
+  ...(await importOriginal<typeof SystemFontScaleContextModule>()),
+  useLiveFontScale: () => dimensions.current.fontScale,
+}));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));

@@ -22,12 +22,14 @@ const {
   getSessionQuery,
   createWebTicketMutate,
   readStoredValueMock,
+  readAppUnlockPreferenceMock,
   createMobileAgentSessionManagerMock,
   createUserWebConnectionMock,
 } = vi.hoisted(() => ({
   getSessionQuery: vi.fn(),
   createWebTicketMutate: vi.fn(),
   readStoredValueMock: vi.fn(async () => 'user-1'),
+  readAppUnlockPreferenceMock: vi.fn(async () => 'disabled'),
   createMobileAgentSessionManagerMock: vi.fn(
     (_options: ManagerFactoryArgs): NeedsInputSessionManager => {
       throw new Error('createMobileAgentSessionManager not stubbed for this test');
@@ -41,6 +43,9 @@ const {
 // under test would bypass this mock and fail the storage assertions below.
 vi.mock('@/lib/auth/secure-store-value', () => ({
   readStoredValue: readStoredValueMock,
+}));
+vi.mock('@/lib/auth/app-unlock-preference', () => ({
+  readAppUnlockPreference: readAppUnlockPreferenceMock,
 }));
 vi.mock('sonner-native', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -204,6 +209,8 @@ describe('runNeedsInputInteraction', () => {
     createWebTicketMutate.mockReset();
     readStoredValueMock.mockReset();
     readStoredValueMock.mockResolvedValue('user-1');
+    readAppUnlockPreferenceMock.mockReset();
+    readAppUnlockPreferenceMock.mockResolvedValue('disabled');
     getSessionQuery.mockResolvedValue({ organization_id: 'org-1' });
     createMobileAgentSessionManagerMock.mockReset();
     createUserWebConnectionMock.mockReset();
@@ -1648,6 +1655,104 @@ describe('runNeedsInputInteraction', () => {
       expect(outcome).toBe('retryable');
       expect(fake.destroy).toHaveBeenCalledTimes(1);
       expect(connectionDestroy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('biometric App Lock', () => {
+    for (const action of ['approve', 'reply'] as const) {
+      it.each([
+        ['enabled', async () => 'enabled' as const],
+        ['unreadable', async () => 'unreadable' as const],
+        [
+          'rejected',
+          async (): Promise<'disabled'> => {
+            throw new Error('keychain unavailable');
+          },
+        ],
+      ])(`refuses ${action} when App Lock is %s`, async (label, readPreference) => {
+        const readAppUnlockPreference = vi.fn(readPreference);
+        const fake = createFakeManager({
+          onSwitch: seeds => {
+            seeds.store.set(action === 'approve' ? seeds.activePermission : seeds.activeQuestion, {
+              requestId: action === 'approve' ? 'perm-1' : 'question-1',
+            });
+          },
+        });
+        const ack =
+          vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+        const createManager = vi.fn(() => fake.manager);
+        const getSession = vi.fn(async () => ({ organization_id: 'org-1' }));
+        const getUserId = vi.fn(async () => 'user-1');
+
+        const clock = createFakeClock();
+        const outcome = await runNeedsInputInteraction({
+          kiloSessionId: SESSION_ID,
+          action,
+          text: action === 'reply' ? 'ship it' : undefined,
+          deps: {
+            store: fake.store,
+            readAppUnlockPreference,
+            createManager,
+            getSession,
+            getUserId,
+            ack,
+            now: clock.now,
+            sleep: clock.sleep,
+            waitBudgetMs: WAIT_BUDGET_MS,
+            pollIntervalMs: POLL_INTERVAL_MS,
+          },
+        });
+
+        expect(outcome, label).toBe('retryable');
+        expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+        expect(getSession).not.toHaveBeenCalled();
+        expect(getUserId).not.toHaveBeenCalled();
+        expect(createManager).not.toHaveBeenCalled();
+        expect(fake.switchSession).not.toHaveBeenCalled();
+        expect(fake.respondToPermission).not.toHaveBeenCalled();
+        expect(fake.answerQuestion).not.toHaveBeenCalled();
+        expect(ack).not.toHaveBeenCalled();
+      });
+    }
+
+    it('refuses when sign-out starts while the App Lock preference is being read', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      const getSession = vi.fn(async () => ({ organization_id: 'org-1' }));
+      let resolvePreference: (value: 'disabled') => void = () => {
+        throw new Error('preference read did not start');
+      };
+      const preferenceRead = new Promise<'disabled'>(resolve => {
+        resolvePreference = resolve;
+      });
+      const readAppUnlockPreference = vi.fn(() => preferenceRead);
+      const clock = createFakeClock();
+
+      const run = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          store: fake.store,
+          readAppUnlockPreference,
+          getSession,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+      await vi.waitFor(() => {
+        expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+      });
+      setSignOutActive(true);
+      resolvePreference('disabled');
+
+      await expect(run).resolves.toBe('retryable');
+      expect(getSession).not.toHaveBeenCalled();
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
     });
   });
 });

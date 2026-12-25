@@ -5,12 +5,43 @@ import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
 import { getTrustedHostsHasLoaded, isTrustedHost, trustHost } from '@/lib/hooks/use-trusted-hosts';
 
+type ParsedLink = {
+  url: URL;
+  host: string;
+};
+
 /**
- * Display key for a link's host: lowercased hostname, plus ":port" only when
- * the port is not the protocol default. Returns null when the URL cannot be
- * parsed.
+ * Parses an absolute link and normalizes its host for display. Rejects URLs
+ * whose authority contains a backslash or is malformed for HTTP(S), because
+ * the WHATWG URL parser treats backslashes as path delimiters while native
+ * RFC 3986 parsers may treat them as userinfo, producing a different host.
  */
-export function formatLinkHost(href: string): string | null {
+function parseLinkUrl(href: string): ParsedLink | null {
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(href);
+  if (!schemeMatch) {
+    return null;
+  }
+  const scheme = (schemeMatch[1] ?? '').toLowerCase();
+  const rest = href.slice(schemeMatch[0].length);
+  const isHttp = scheme === 'http' || scheme === 'https';
+
+  if (isHttp || rest.startsWith('//') || rest.startsWith('\\')) {
+    // HTTP(S) requires a well-formed "//" authority; a backslash anywhere in
+    // the scheme separator or before the first path/query/fragment delimiter
+    // is ambiguous between parsers.
+    if (isHttp && !rest.startsWith('//')) {
+      return null;
+    }
+    const authorityStart = rest.startsWith('//') ? 2 : 0;
+    const authority = /^[^/?#]*/.exec(rest.slice(authorityStart))?.[0] ?? '';
+    if (authority.includes('\\')) {
+      return null;
+    }
+    if (isHttp && authority === '') {
+      return null;
+    }
+  }
+
   try {
     const url = new URL(href);
     const hostname = url.hostname.toLowerCase();
@@ -18,10 +49,22 @@ export function formatLinkHost(href: string): string | null {
     const isDefaultPort =
       (url.protocol === 'http:' && (port === '' || port === '80')) ||
       (url.protocol === 'https:' && (port === '' || port === '443'));
-    return port !== '' && !isDefaultPort ? `${hostname}:${port}` : hostname;
+    return {
+      url,
+      host: port !== '' && !isDefaultPort ? `${hostname}:${port}` : hostname,
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Display key for a link's host: lowercased hostname, plus ":port" only when
+ * the port is not the protocol default. Returns null when the URL cannot be
+ * parsed.
+ */
+export function formatLinkHost(href: string): string | null {
+  return parseLinkUrl(href)?.host ?? null;
 }
 
 /**
@@ -36,16 +79,18 @@ export function confirmAndOpenMarkdownLink(href: string, { label }: { label?: st
     return;
   }
 
-  const host = formatLinkHost(href);
-  if (host === null) {
+  const parsed = parseLinkUrl(href);
+  if (parsed === null) {
     toast.error(i18n.t('agentChat.markdownLink.invalidLink'));
     return;
   }
+  const { host } = parsed;
+  const canonicalHref = parsed.url.href;
 
   // Never skip confirm before the trusted-host store has loaded: an untrusted
   // default must still show the Alert.
   if (getTrustedHostsHasLoaded() && isTrustedHost(host)) {
-    void openExternalUrl(href, { label, retryOnError: true });
+    void openExternalUrl(canonicalHref, { label, retryOnError: true });
     return;
   }
 
@@ -57,14 +102,14 @@ export function confirmAndOpenMarkdownLink(href: string, { label }: { label?: st
       {
         text: i18n.t('agentChat.markdownLink.open'),
         onPress: () => {
-          void openExternalUrl(href, { label, retryOnError: true });
+          void openExternalUrl(canonicalHref, { label, retryOnError: true });
         },
       },
       {
         text: i18n.t('agentChat.markdownLink.trustThisHost'),
         onPress: () => {
           trustHost(host);
-          void openExternalUrl(href, { label, retryOnError: true });
+          void openExternalUrl(canonicalHref, { label, retryOnError: true });
         },
       },
     ],
@@ -82,11 +127,13 @@ let viewLinkConfirmOpen = false;
  * again while the question is up gets no second one.
  */
 export function confirmAndOpenViewLink(href: string): void {
-  const host = /^https:\/\//i.test(href) ? formatLinkHost(href) : null;
-  if (host === null) {
+  const parsed = /^https:\/\//i.test(href) ? parseLinkUrl(href) : null;
+  if (parsed === null) {
     toast.error(i18n.t('agentChat.markdownLink.invalidLink'));
     return;
   }
+  const { host } = parsed;
+  const canonicalHref = parsed.url.href;
   if (viewLinkConfirmOpen) {
     return;
   }
@@ -103,7 +150,7 @@ export function confirmAndOpenViewLink(href: string): void {
         text: i18n.t('agentChat.markdownLink.open'),
         onPress: () => {
           settle();
-          void openExternalUrl(href, { retryOnError: true });
+          void openExternalUrl(canonicalHref, { retryOnError: true });
         },
       },
     ],

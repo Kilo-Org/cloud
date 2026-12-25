@@ -118,8 +118,13 @@ async function revokeAbandonedSession(sessionId: string | undefined) {
   }
   try {
     await revokeDeviceSession(sessionId, 'sign_in_not_completed');
-  } catch {
+  } catch (error) {
     captureMessage('native_token_session_cleanup_failed');
+    recordCleanupFailure({
+      error,
+      operation: 'native_token_session_cleanup',
+      event: 'native_token_session_cleanup_failed',
+    });
   }
 }
 
@@ -418,7 +423,7 @@ function sanitizePersistenceErrorMessage(raw: string): string {
  * query parameters, keys, emails, or credentials in its message, detail, and
  * stack header, so only sanitized copies may leave this function.
  */
-function sanitizeAttestedKeyPersistenceError(error: unknown): {
+function sanitizePersistenceError(error: unknown): {
   error: Error;
   errorName: string;
   errorMessage: string;
@@ -496,7 +501,7 @@ function recordAttestedKeyPersistenceFailure(params: {
   platform: string;
   supportsRefresh: boolean;
 }): void {
-  const details = sanitizeAttestedKeyPersistenceError(params.error);
+  const details = sanitizePersistenceError(params.error);
   captureException(details.error, {
     tags: {
       operation: 'native_attested_key_persist',
@@ -510,6 +515,24 @@ function recordAttestedKeyPersistenceFailure(params: {
       event: 'native_attested_key_persist_failed_after_settlement',
       platform: params.platform,
       supportsRefresh: params.supportsRefresh,
+      errorName: details.errorName,
+      errorMessage: details.errorMessage,
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    })
+  );
+}
+
+function recordCleanupFailure(params: { error: unknown; operation: string; event: string }): void {
+  const details = sanitizePersistenceError(params.error);
+  captureException(details.error, {
+    tags: {
+      operation: params.operation,
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    },
+  });
+  warnExceptInTest(
+    JSON.stringify({
+      event: params.event,
       errorName: details.errorName,
       errorMessage: details.errorMessage,
       ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
@@ -1053,8 +1076,13 @@ async function emailCodeSignIn(
     if (phase === 'release') {
       try {
         await releaseSignInCode(data.email, data.code, data.challengeId);
-      } catch {
+      } catch (error) {
         captureMessage('native_token_reservation_release_failed');
+        recordCleanupFailure({
+          error,
+          operation: 'native_token_reservation_release',
+          event: 'native_token_reservation_release_failed',
+        });
       }
     }
   }

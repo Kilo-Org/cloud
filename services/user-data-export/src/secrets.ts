@@ -7,7 +7,7 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
-import { logExportEvent, safeError } from './observability';
+import { logExportEvent, safeError } from './logging';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no

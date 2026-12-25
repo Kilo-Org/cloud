@@ -392,6 +392,7 @@ describe('scope and key validation', () => {
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
+    await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
   });
 
@@ -1854,6 +1855,24 @@ describe('kv behavior', () => {
       expect(entries).toEqual([
         { k: 'older', v: 'a', updatedAt: 1000 },
         { k: 'newer', v: 'b', updatedAt: 2000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('listEntryValues breaks equal updated_at ties by key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'zeta', 'z');
+      await setItem('s', 'alpha', 'a');
+
+      const entries = await listEntryValues('s');
+
+      expect(entries).toEqual([
+        { k: 'alpha', v: 'a', updatedAt: 1000 },
+        { k: 'zeta', v: 'z', updatedAt: 1000 },
       ]);
     } finally {
       vi.useRealTimers();

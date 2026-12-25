@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
   getLastUsedRepoStorageKey,
   getPreferredInitialModel,
@@ -78,6 +79,15 @@ describe('repository preference', () => {
     });
   });
 
+  it('accepts every shared code review platform', () => {
+    for (const platform of CODE_REVIEW_PLATFORMS) {
+      expect(parseLastUsedRepo(JSON.stringify({ fullName: 'kilo/cloud', platform }))).toEqual({
+        fullName: 'kilo/cloud',
+        platform,
+      });
+    }
+  });
+
   it('ignores malformed stored data', () => {
     expect(parseLastUsedRepo('{"fullName":"kilo/cloud","platform":"invalid"}')).toBeNull();
     expect(parseLastUsedRepo('{"platform":"github"}')).toBeNull();
@@ -102,9 +112,7 @@ describe('repository preference', () => {
         availableRepos: [githubRepo, gitlabRepo],
         recentRepos: [githubRepo],
         lastUsedRepo: { fullName: 'kilo/cloud', platform: 'gitlab' },
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: false,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: false },
       })
     ).toEqual(gitlabRepo);
   });
@@ -121,9 +129,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo: { fullName: 'acme/widgets', platform: 'bitbucket' },
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: true,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: true },
       })
     ).toBeUndefined();
   });
@@ -141,9 +147,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo,
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: true,
-        isLoadingBitbucketRepos: false,
+        isLoadingByPlatform: { github: false, gitlab: true, bitbucket: false },
       })
     ).toBeUndefined();
 
@@ -152,9 +156,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo,
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: false,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: false },
       })
     ).toEqual(recentRepo);
   });
@@ -171,9 +173,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo: null,
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: true,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: true },
       })
     ).toBeUndefined();
   });

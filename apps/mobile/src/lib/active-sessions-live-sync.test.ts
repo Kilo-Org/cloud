@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- one live-sync fixture owns attach, cache and connection-event contracts */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -115,7 +116,7 @@ describe('ActiveSessionsLiveSync — attach / detach', () => {
         sessions: [
           {
             id: 'current',
-            status: 'running',
+            status: 'idle',
             title: 'Current',
           },
         ],
@@ -234,6 +235,51 @@ describe('ActiveSessionsLiveSync — sessions.heartbeat', () => {
     conn.__fireSystem(event);
     await sync.getWriteQueue();
     expect(qc.__getCached()?.sessions.map(s => s.id)).toEqual(['a']);
+  });
+
+  it('does not notify query-cache subscribers on a steady-state heartbeat', async () => {
+    const conn = makeConnection();
+    const current = makeCached({
+      id: 'a',
+      connectionId: 'c1',
+      status: 'running',
+      title: 'A',
+      createdOnPlatform: 'cli',
+      createdAt: '2024-01-01T00:00:00Z',
+      updatedAt: '2024-01-02T00:00:00Z',
+    });
+    const payload = { sessions: [current] };
+    const qc = makeFakeQueryClient(payload);
+    const sync = new ActiveSessionsLiveSync({
+      connection: conn,
+      queryClient: qc,
+      queryKey: QUERY_KEY,
+      queryFn: makeQueryFn(payload),
+    });
+    sync.attach();
+    await acceptScope(qc, sync, payload);
+    const initial = qc.__getCached();
+    const notifications: unknown[] = [];
+    const unsubscribe = qc.getQueryCache().subscribe(event => {
+      if (event.type === 'updated') {
+        notifications.push(event);
+      }
+    });
+    try {
+      conn.__fireSystem({
+        event: 'sessions.heartbeat',
+        data: {
+          connectionId: 'c1',
+          sessions: [{ id: 'a', status: 'running', title: 'A' }],
+        },
+      });
+      await sync.getWriteQueue();
+      expect(notifications).toEqual([]);
+      expect(qc.__getCached()).toBe(initial);
+      expect(qc.__getCached()?.sessions[0]).toBe(current);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

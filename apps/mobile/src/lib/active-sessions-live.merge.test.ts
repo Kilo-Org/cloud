@@ -1,7 +1,9 @@
+/* oxlint-disable max-lines -- one merge fixture covers snapshot, heartbeat and connection-row contracts */
 import { describe, expect, it } from 'vitest';
 
 import {
   type CachedActiveSession,
+  CLOUD_AGENT_CONNECTION_ID,
   hasUnenrichedLiveId,
   isEnriched,
   mergeHeartbeatForActiveSessions,
@@ -156,6 +158,85 @@ describe('mergeSnapshotForActiveSessions', () => {
     const result = mergeSnapshotForActiveSessions(current, snapshot);
     expect(result[0]?.totalCostMicrodollars).toBeUndefined();
   });
+
+  it('returns the current array and row references when nothing changed', () => {
+    const current: CachedActiveSession[] = [
+      makeCached({
+        id: 'a',
+        connectionId: 'c1',
+        title: 'db-title',
+        status: 'question',
+        capabilities: { attachments: true },
+        createdOnPlatform: 'cli',
+        createdAt: '2024-01-01T00:00:00Z',
+        updatedAt: '2024-01-02T00:00:00Z',
+      }),
+      makeCached({ id: 'b', connectionId: 'c2', title: 'B' }),
+    ];
+    const snapshot = [
+      {
+        id: 'a',
+        status: 'busy',
+        title: 'cli-title',
+        connectionId: 'c1',
+        capabilities: { attachments: true },
+      },
+      { id: 'b', status: 'running', title: 'B', connectionId: 'c2' },
+    ];
+    const result = mergeSnapshotForActiveSessions(current, snapshot);
+    expect(result).toBe(current);
+    expect(result[0]).toBe(current[0]);
+    expect(result[1]).toBe(current[1]);
+  });
+
+  it('replaces the row when capabilities change and reuses unchanged rows', () => {
+    const a = makeCached({ id: 'a', connectionId: 'c1', capabilities: { attachments: true } });
+    const b = makeCached({ id: 'b', connectionId: 'c1' });
+    const current = [a, b];
+    const snapshot = [
+      {
+        id: 'a',
+        status: 'running',
+        title: 'test',
+        connectionId: 'c1',
+        capabilities: { attachments: false },
+      },
+      { id: 'b', status: 'running', title: 'test', connectionId: 'c1' },
+    ];
+    const result = mergeSnapshotForActiveSessions(current, snapshot);
+    expect(result).not.toBe(current);
+    expect(result[0]).not.toBe(a);
+    expect(result[0]?.capabilities).toEqual({ attachments: false });
+    expect(result[1]).toBe(b);
+  });
+
+  it('reuses a row when the wake time matches and drops it when omitted', () => {
+    const scheduled = makeCached({
+      id: 'a',
+      connectionId: 'c1',
+      status: 'scheduled',
+      scheduledAt: '2026-09-24T08:00:00.000Z',
+    });
+    const current = [scheduled];
+    const same = mergeSnapshotForActiveSessions(current, [
+      {
+        id: 'a',
+        status: 'scheduled',
+        title: 'test',
+        connectionId: 'c1',
+        scheduledAt: '2026-09-24T08:00:00.000Z',
+      },
+    ]);
+    expect(same).toBe(current);
+    expect(same[0]).toBe(scheduled);
+
+    const omitted = mergeSnapshotForActiveSessions(current, [
+      { id: 'a', status: 'scheduled', title: 'test', connectionId: 'c1' },
+    ]);
+    expect(omitted).not.toBe(current);
+    expect(omitted[0]).not.toBe(scheduled);
+    expect(omitted[0]?.scheduledAt).toBeUndefined();
+  });
 });
 
 // ── Heartbeat merge ──────────────────────────────────────────────────
@@ -287,6 +368,106 @@ describe('mergeHeartbeatForActiveSessions', () => {
     };
     const result = mergeHeartbeatForActiveSessions(current, payload);
     expect(result[0]?.totalCostMicrodollars).toBeUndefined();
+  });
+
+  it('returns the current array across a multi-connection steady-state heartbeat', () => {
+    const a = makeCached({ id: 'a', connectionId: 'c1', title: 'A', status: 'running' });
+    const cloud = makeCached({
+      id: 'cloud',
+      connectionId: CLOUD_AGENT_CONNECTION_ID,
+      title: 'Cloud',
+    });
+    const b = makeCached({ id: 'b', connectionId: 'c1', title: 'B', status: 'running' });
+    const current = [a, cloud, b];
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'A' },
+        { id: 'b', status: 'running', title: 'B' },
+      ],
+    });
+    expect(result).toBe(current);
+    expect(result[0]).toBe(a);
+    expect(result[1]).toBe(cloud);
+    expect(result[2]).toBe(b);
+  });
+
+  it('returns the current array for an empty heartbeat with no rows to drop', () => {
+    const foreign = makeCached({ id: 'x', connectionId: 'c2' });
+    const current = [foreign];
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [],
+    });
+    expect(result).toBe(current);
+    expect(result[0]).toBe(foreign);
+  });
+
+  it('reuses unchanged rows on a partial heartbeat with an addition', () => {
+    const a = makeCached({ id: 'a', connectionId: 'c1', title: 'A', status: 'running' });
+    const x = makeCached({ id: 'x', connectionId: 'c2', title: 'X' });
+    const b = makeCached({ id: 'b', connectionId: 'c1', title: 'B', status: 'running' });
+    const current = [a, x, b];
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'busy', title: 'A' },
+        { id: 'b', status: 'running', title: 'B' },
+        { id: 'c', status: 'running', title: 'C' },
+      ],
+    });
+    expect(result).not.toBe(current);
+    expect(result[0]).not.toBe(a);
+    expect(result[0]?.status).toBe('busy');
+    expect(result[1]).toBe(b);
+    expect(result[2]).toMatchObject({ id: 'c', connectionId: 'c1' });
+    expect(result[3]).toBe(x);
+  });
+
+  it('reuses the remaining row when a heartbeat removes one', () => {
+    const a = makeCached({ id: 'a', connectionId: 'c1', title: 'A' });
+    const b = makeCached({ id: 'b', connectionId: 'c1', title: 'B' });
+    const current = [a, b];
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [{ id: 'a', status: 'running', title: 'A' }],
+    });
+    expect(result).not.toBe(current);
+    expect(result).toEqual([a]);
+    expect(result[0]).toBe(a);
+  });
+
+  it('reuses foreign rows when a heartbeat transfers ownership', () => {
+    const a = makeCached({ id: 'a', connectionId: 'c1', title: 'A', status: 'busy' });
+    const y = makeCached({ id: 'y', connectionId: 'c3', title: 'Y' });
+    const current = [a, y];
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c2',
+      sessions: [{ id: 'a', status: 'busy', title: 'A' }],
+    });
+    expect(result).not.toBe(current);
+    expect(result[0]).not.toBe(a);
+    expect(result[0]).toMatchObject({ id: 'a', connectionId: 'c2' });
+    expect(result[1]).toBe(y);
+  });
+
+  it('reuses a row for fresh wire capabilities with identical values', () => {
+    const a = makeCached({
+      id: 'a',
+      connectionId: 'c1',
+      title: 'test',
+      status: 'running',
+      capabilities: { attachments: true },
+    });
+    const current = [a];
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'test', capabilities: { attachments: true } },
+      ],
+    });
+    expect(result).toBe(current);
+    expect(result[0]).toBe(a);
   });
 });
 

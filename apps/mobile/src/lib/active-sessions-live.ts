@@ -238,13 +238,94 @@ function readEnrichment(current: CachedActiveSession | undefined): PreservedFiel
 
 type WithoutConnectionId<T> = Omit<T, 'connectionId'>;
 
+/** Fields reconstructed by `withEnrichmentAndConnectionId`. */
+const MERGED_SESSION_FIELDS = new Set<string>([
+  'id',
+  'status',
+  'title',
+  'gitUrl',
+  'gitBranch',
+  'connectionId',
+  'capabilities',
+  'createdOnPlatform',
+  'createdAt',
+  'updatedAt',
+  'lastActivityAt',
+  'organizationId',
+  'totalCostMicrodollars',
+  'associatedPr',
+  'cloudAgentSessionId',
+  'statusUpdatedAt',
+  'scheduledAt',
+]);
+
+function capabilitiesEqual(
+  wire: IncomingWsSession['capabilities'],
+  cached: CachedActiveSession['capabilities']
+): boolean {
+  if (wire === cached) {
+    return true;
+  }
+  if (!wire || !cached) {
+    return false;
+  }
+  const wireRecord = wire as Record<string, unknown>;
+  const cachedRecord = cached as Record<string, unknown>;
+  const keys = new Set([...Object.keys(wireRecord), ...Object.keys(cachedRecord)]);
+  for (const key of keys) {
+    if (wireRecord[key] !== cachedRecord[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function canReuseMergedSession(
+  row: WithoutConnectionId<IncomingWsSession>,
+  current: CachedActiveSession,
+  connectionId: string
+): boolean {
+  const status = effectiveStatus(row.status, current.status);
+  if (current.id !== row.id || current.status !== status || current.connectionId !== connectionId) {
+    return false;
+  }
+  if (current.title !== (isEnriched(current) ? current.title : row.title)) {
+    return false;
+  }
+  if (current.gitUrl !== row.gitUrl || current.gitBranch !== row.gitBranch) {
+    return false;
+  }
+  if (
+    row.capabilities !== undefined &&
+    !capabilitiesEqual(row.capabilities, current.capabilities)
+  ) {
+    return false;
+  }
+  if (
+    row.scheduledAt === undefined
+      ? current.scheduledAt !== undefined
+      : current.scheduledAt !== row.scheduledAt
+  ) {
+    return false;
+  }
+  for (const key of Object.keys(current)) {
+    if (!MERGED_SESSION_FIELDS.has(key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function withEnrichmentAndConnectionId(
   row: WithoutConnectionId<IncomingWsSession>,
   current: CachedActiveSession | undefined,
   connectionId: string
 ): CachedActiveSession {
-  const enrichment = readEnrichment(current);
+  if (current && canReuseMergedSession(row, current, connectionId)) {
+    return current;
+  }
   const status = effectiveStatus(row.status, current?.status);
+  const enrichment = readEnrichment(current);
   return {
     id: row.id,
     status,
@@ -284,14 +365,39 @@ export function mergeSnapshotForActiveSessions(
     currentById.set(row.id, row);
   }
   const snapshotIds = new Set<string>();
-  const merged = snapshot.map(row => {
+  let result: CachedActiveSession[] | undefined = undefined;
+  let index = 0;
+  for (const row of snapshot) {
     snapshotIds.add(row.id);
-    return withEnrichmentAndConnectionId(row, currentById.get(row.id), row.connectionId);
-  });
+    const merged = withEnrichmentAndConnectionId(row, currentById.get(row.id), row.connectionId);
+    if (result) {
+      result.push(merged);
+    } else if (merged !== current[index]) {
+      result = current.slice(0, index);
+      result.push(merged);
+    }
+    index += 1;
+  }
   const preservedCloud = current.filter(
     row => row.connectionId === CLOUD_AGENT_CONNECTION_ID && !snapshotIds.has(row.id)
   );
-  return [...merged, ...preservedCloud];
+  if (result) {
+    result.push(...preservedCloud);
+    return result;
+  }
+  if (snapshot.length + preservedCloud.length === current.length) {
+    let identical = true;
+    for (let i = 0; i < preservedCloud.length; i += 1) {
+      if (preservedCloud[i] !== current[snapshot.length + i]) {
+        identical = false;
+        break;
+      }
+    }
+    if (identical) {
+      return current as CachedActiveSession[];
+    }
+  }
+  return [...current.slice(0, snapshot.length), ...preservedCloud];
 }
 
 /**
@@ -320,18 +426,49 @@ export function mergeHeartbeatForActiveSessions(
     currentById.set(row.id, row);
   }
   const payloadIds = new Set<string>();
+  let payloadHasDuplicates = false;
   for (const row of payload.sessions) {
+    if (payloadIds.has(row.id)) {
+      payloadHasDuplicates = true;
+    }
     payloadIds.add(row.id);
   }
 
-  const result: CachedActiveSession[] = [];
+  let removesRow = false;
+  for (const row of current) {
+    if (row.connectionId === payload.connectionId && !payloadIds.has(row.id)) {
+      removesRow = true;
+      break;
+    }
+  }
+
+  // Build lazily: a steady-state heartbeat returns the current array itself,
+  // preserving both the array reference and the cached row order.
+  let result: CachedActiveSession[] | undefined =
+    removesRow || payloadHasDuplicates ? [] : undefined;
+  let index = 0;
   for (const row of payload.sessions) {
-    const enriched = withEnrichmentAndConnectionId(
-      row,
-      currentById.get(row.id),
-      payload.connectionId
-    );
-    result.push(enriched);
+    const currentRow = currentById.get(row.id);
+    const enriched = withEnrichmentAndConnectionId(row, currentRow, payload.connectionId);
+    if (result) {
+      result.push(enriched);
+    } else if (enriched === currentRow && currentRow.connectionId === payload.connectionId) {
+      // Unchanged same-connection row.
+    } else {
+      result = [];
+      for (let i = 0; i < index; i += 1) {
+        const previous = payload.sessions[i];
+        const previousCurrent = previous ? currentById.get(previous.id) : undefined;
+        if (previousCurrent) {
+          result.push(previousCurrent);
+        }
+      }
+      result.push(enriched);
+    }
+    index += 1;
+  }
+  if (!result) {
+    return current as CachedActiveSession[];
   }
   for (const row of current) {
     if (row.connectionId !== payload.connectionId && !payloadIds.has(row.id)) {

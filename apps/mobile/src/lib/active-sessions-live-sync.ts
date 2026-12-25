@@ -381,13 +381,17 @@ export class ActiveSessionsLiveSync {
           }
           const batch = this.queuedWrites.filter(write => write.attachmentEpoch === epoch);
           this.queuedWrites = [];
-          queryClient.setQueryData<CachedActiveSessionsData>(queryKey, current => {
-            let sessions: CachedActiveSession[] = current?.sessions ?? [];
-            for (const write of batch) {
-              sessions = write.updater(sessions);
-            }
-            return { sessions };
-          });
+          const existing = queryClient.getQueryData<CachedActiveSessionsData>(queryKey);
+          let sessions: CachedActiveSession[] = existing?.sessions ?? [];
+          for (const write of batch) {
+            sessions = write.updater(sessions);
+          }
+          // A steady-state write returns the cached array reference itself.
+          // Skip publishing a fresh wrapper so query-cache subscribers are not
+          // notified when nothing changed.
+          if (!existing || sessions !== existing.sessions) {
+            queryClient.setQueryData<CachedActiveSessionsData>(queryKey, { sessions });
+          }
           this.maybeScheduleFollowUpRefresh();
         }
       }

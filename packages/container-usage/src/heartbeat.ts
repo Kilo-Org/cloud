@@ -491,6 +491,20 @@ export function installBillingHeartbeat(
         return undefined;
       }
       context = currentAfterState;
+      if (currentAfterState.pendingStop) {
+        // A stop persisted while getState() was in flight owns the next sequence.
+        // Deliver it instead of writing a conflicting heartbeat at the same seq.
+        return {
+          kind: 'stop',
+          params: {
+            reason: currentAfterState.pendingStop.reason,
+            ...(currentAfterState.pendingStop.exitCode !== undefined
+              ? { exitCode: currentAfterState.pendingStop.exitCode }
+              : {}),
+          },
+          preparedContext: currentAfterState,
+        };
+      }
       if (state.status === 'stopped' || state.status === 'stopped_with_code') {
         const params: StopDetails = {
           reason: 'runtime_signal',

@@ -1107,6 +1107,73 @@ describe('installBillingHeartbeat', () => {
     }
   });
 
+  it('delivers a stop persisted while getState is in flight instead of writing a conflicting heartbeat', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const storage = memoryStorage();
+      await storedContext(storage);
+      let resolveState = (_state: { status: 'running'; lastChange: number }): void => undefined;
+      const getState = vi.fn(
+        () =>
+          new Promise<{ status: 'running'; lastChange: number }>(resolve => {
+            resolveState = resolve;
+          })
+      );
+      const recordHeartbeat = vi.fn<ContainerUsageRpcMethods['recordHeartbeat']>(async input => ({
+        intervalId: `${input.instanceId}:${input.startEpochMs}`,
+        durable: 'pg',
+        dedup: false,
+        budget: { verdict: 'continue' },
+      }));
+      const recordStop = vi.fn<ContainerUsageRpcMethods['recordStop']>(async input => ({
+        intervalId: `${input.instanceId}:${input.startEpochMs}`,
+        durable: 'pg',
+        dedup: false,
+      }));
+      const client = new ContainerUsageClient(
+        {
+          recordStart: async () => ({
+            success: true,
+            ack: { intervalId: 'instance-1:123', durable: 'pg', dedup: false },
+          }),
+          recordHeartbeat,
+          recordStop,
+        },
+        { service: 'cloud-agent-next' }
+      );
+      const controller = installBillingHeartbeat(
+        {
+          deleteSchedules: vi.fn(),
+          getState,
+          schedule: vi.fn() as Container['schedule'],
+        },
+        { client, storage, enforceBudgetStop: vi.fn() }
+      );
+
+      const tick = controller.billingHeartbeatTick();
+      await vi.waitFor(() => expect(getState).toHaveBeenCalledOnce());
+      const persisted = await controller.persistStop({ reason: 'exit', exitCode: 1 }, 4_000);
+      const pendingStopSeq = persisted?.pendingStop?.seq;
+      expect(pendingStopSeq).toBe(1);
+      resolveState({ status: 'running', lastChange: Date.now() });
+      await tick;
+
+      expect(recordHeartbeat).not.toHaveBeenCalled();
+      expect(recordStop).toHaveBeenCalledOnce();
+      expect(recordStop).toHaveBeenCalledWith(
+        expect.objectContaining({
+          seq: pendingStopSeq,
+          usageSinceLast: 3,
+          reason: 'exit',
+          exitCode: 1,
+        })
+      );
+      expect(await getBillingContext(storage)).toBeUndefined();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('runs stop-delivery prerequisites before retrying a persisted stop', async () => {
     const storage = memoryStorage();
     await storedContext(storage);

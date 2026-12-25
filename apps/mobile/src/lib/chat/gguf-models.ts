@@ -253,10 +253,6 @@ export async function ggufUrlSource(url: string, name: string): Promise<GgufDown
 const subscribe = (listener: () => void) => ggufStore().subscribe(listener);
 const current = () => ggufStore().snapshot();
 
-export function useGgufModels(): GgufDownloadsSnapshot {
-  return useSyncExternalStore(subscribe, current, current);
-}
-
 function useGgufSelector<T>(
   select: (snapshot: GgufDownloadsSnapshot) => T,
   equal: (previous: T, next: T) => boolean
@@ -334,7 +330,7 @@ export function useGgufFileState(fileId: string): GgufFileState {
   return useGgufSelector(select, sameFileState);
 }
 
-export type GgufModelSectionState = {
+type GgufModelSectionState = {
   readonly models: readonly GgufModelRecord[];
   readonly downloadFileId: string | undefined;
   readonly downloadName: string | undefined;

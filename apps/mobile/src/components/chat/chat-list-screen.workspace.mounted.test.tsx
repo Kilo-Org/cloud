@@ -184,7 +184,6 @@ vi.mock('@/components/chat/beta-pill', () => ({ BetaPill: 'BetaPill' }));
 vi.mock('@/lib/chat/backend-store', () => ({ useChatBackends: () => [] }));
 vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));
 vi.mock('@/lib/chat/gguf-models', () => ({
-  useGgufModels: () => ({ models: [], download: null, failure: null }),
   useGgufModelRecords: () => [],
   ggufModelOptions: () => [],
 }));

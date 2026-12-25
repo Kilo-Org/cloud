@@ -191,7 +191,6 @@ vi.mock('@/lib/chat/backend-capabilities', () => ({
 vi.mock('@/lib/chat/layers', () => ({ rememberModelFacts: () => undefined }));
 vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));
 vi.mock('@/lib/chat/gguf-models', () => ({
-  useGgufModels: () => ({ models: [], download: null, failure: null }),
   useGgufModelRecords: () => [],
   ggufModelOptions: () => [],
 }));

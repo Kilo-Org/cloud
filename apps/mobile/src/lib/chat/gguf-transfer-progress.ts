@@ -21,7 +21,7 @@ export const PROGRESS_THROTTLE_MS = 100;
 
 type ProgressHandler = (progress: TransferProgress) => void;
 
-export type GgufProgressReporter = {
+type GgufProgressReporter = {
   (download: () => Active | undefined): ProgressHandler;
   /** Drops a pending trailing publication; every non-progress state change calls it. */
   readonly cancel: () => void;
@@ -55,26 +55,34 @@ export function createProgressReporter(input: ProgressReporterInput): GgufProgre
     (download: () => Active | undefined): ProgressHandler => {
       let started = false;
 
+      const flushTrailing = () => {
+        trailing = undefined;
+        const latest = scheduled;
+        const flush = pending;
+        scheduled = undefined;
+        pending = false;
+        if (
+          !flush ||
+          latest === undefined ||
+          input.activeDownload() !== latest ||
+          latest.phase !== 'downloading'
+        ) {
+          return;
+        }
+        input.publish();
+        // A trailing publish opens the next interval, so a report arriving right
+        // after it is coalesced instead of publishing again immediately.
+        scheduled = latest;
+        pending = false;
+        trailing = setTimeout(flushTrailing, PROGRESS_THROTTLE_MS);
+      };
+
       const publishAndThrottle = (current: Active) => {
         cancel();
         input.publish();
         scheduled = current;
-        trailing = setTimeout(() => {
-          trailing = undefined;
-          const latest = scheduled;
-          const flush = pending;
-          scheduled = undefined;
-          pending = false;
-          if (
-            !flush ||
-            latest === undefined ||
-            input.activeDownload() !== latest ||
-            latest.phase !== 'downloading'
-          ) {
-            return;
-          }
-          input.publish();
-        }, PROGRESS_THROTTLE_MS);
+        pending = false;
+        trailing = setTimeout(flushTrailing, PROGRESS_THROTTLE_MS);
       };
 
       return (progress: TransferProgress): void => {

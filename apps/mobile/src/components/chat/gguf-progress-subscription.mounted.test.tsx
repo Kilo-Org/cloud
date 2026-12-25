@@ -12,19 +12,31 @@ import { useDeviceBudget } from '@/lib/chat/use-hf-catalog';
 
 import { GgufDownloadControls } from './gguf-model-section';
 
-const native = vi.hoisted(() => ({
-  files: new Map<string, number>([['models.json', 0]]),
-  indexText: '[]',
-  onProgress: undefined as
-    | ((progress: { bytesWritten: number; totalBytes: number }) => void)
-    | undefined,
-  task: {
-    downloadAsync: () => new Promise<never>(() => undefined),
-    resumeAsync: () => new Promise<never>(() => undefined),
-    pause: vi.fn(),
-    cancel: vi.fn(),
-  },
-}));
+const native = vi.hoisted(() => {
+  let settle: ((value: null) => void) | undefined = undefined;
+  return {
+    files: new Map<string, number>([['models.json', 0]]),
+    indexText: '[]',
+    onProgress: undefined as
+      | ((progress: { bytesWritten: number; totalBytes: number }) => void)
+      | undefined,
+    task: {
+      downloadAsync: () =>
+        new Promise<null>(resolve => {
+          settle = resolve;
+        }),
+      resumeAsync: () =>
+        new Promise<null>(resolve => {
+          settle = resolve;
+        }),
+      pause: vi.fn(),
+      cancel: vi.fn(() => {
+        settle?.(null);
+        settle = undefined;
+      }),
+    },
+  };
+});
 
 vi.mock('react-native', () => ({
   AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
@@ -50,6 +62,7 @@ vi.mock('expo-file-system', () => {
   const MockFile = Object.assign(
     function MockFile(_directory: unknown, name: string) {
       return {
+        name,
         get exists() {
           return native.files.has(name);
         },
@@ -72,11 +85,12 @@ vi.mock('expo-file-system', () => {
     {
       createDownloadTask: (
         _url: string,
-        name: string,
+        file: { name: string },
         options: {
           onProgress: (progress: { bytesWritten: number; totalBytes: number }) => void;
         }
       ) => {
+        const { name } = file;
         native.onProgress = progress => {
           native.files.set(name, progress.bytesWritten);
           options.onProgress(progress);
@@ -146,9 +160,17 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
-afterEach(() => {
+afterEach(async () => {
   view?.unmount();
   view = undefined;
+  ggufDownloadActions.cancel('active');
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  native.onProgress = undefined;
+  native.files.clear();
+  native.files.set('models.json', 0);
+  native.indexText = '[]';
   vi.useRealTimers();
 });
 
@@ -232,8 +254,9 @@ describe('GGUF progress subscriptions', () => {
         },
       })
     );
+    let started = false;
     await act(async () => {
-      ggufDownloadActions.start({
+      started = ggufDownloadActions.start({
         kind: 'url',
         fileId: 'active',
         name: 'Active model',
@@ -241,6 +264,7 @@ describe('GGUF progress subscriptions', () => {
       });
       await Promise.resolve();
     });
+    expect(started).toBe(true);
     expect(latestFileId).toBe('active');
 
     const { queryClient, renderer } = view;

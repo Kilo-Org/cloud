@@ -85,7 +85,11 @@ describe('GGUF transfer progress throttling', () => {
     vi.advanceTimersByTime(PROGRESS_THROTTLE_MS);
     expect(publish).toHaveBeenCalledTimes(2);
 
+    // The trailing publish opened a fresh interval, so a report at the same
+    // timestamp waits for the next window instead of publishing immediately.
     progress({ bytesWritten: 400, totalBytes: 1000 });
+    expect(publish).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(PROGRESS_THROTTLE_MS);
     expect(publish).toHaveBeenCalledTimes(3);
   });
 

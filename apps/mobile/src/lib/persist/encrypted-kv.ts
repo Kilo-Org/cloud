@@ -100,7 +100,7 @@ export type KVPair = {
   updatedAt: number;
 };
 
-/** One entry of {@link listEntryValues}: the key, its stored value, and its write time. */
+/** One entry that carries its stored value, such as a blank-draft candidate. */
 export type KVValuePair = {
   k: string;
   v: string;
@@ -126,6 +126,12 @@ function validateValue(v: string): void {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- runtime guard against a non-string call from an untyped JS caller
   if (typeof v !== 'string') {
     throw new TypeError('encrypted-kv: value must be a string');
+  }
+}
+
+function validateLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new RangeError('encrypted-kv: limit must be a non-negative integer');
   }
 }
 
@@ -995,11 +1001,11 @@ export async function clearScopePrefix(prefix: string): Promise<void> {
  * Keeps at most `maxEntries` rows in one scope by deleting the oldest rows by
  * `updated_at`. Returns the number of rows removed.
  *
- * The count runs on the `(scope, k)` primary key, so it is answered from the
- * index without reading table rows. Only an overflowing scope runs a delete,
- * and that delete selects and removes the oldest overflow rows inside one
- * SQLite statement, so no keys are marshaled to JS and no async gap opens
- * between the count and the delete.
+ * The count runs on the `(scope, updated_at, k)` covering index, so it is
+ * answered from the index without reading table rows or sorting. Only an
+ * overflowing scope runs a delete, and that delete selects and removes the
+ * oldest overflow rows inside one SQLite statement, so no keys are marshaled
+ * to JS and no async gap opens between the count and the delete.
  */
 export async function evictOldestEntries(scope: string, maxEntries: number): Promise<number> {
   validateScope(scope);
@@ -1007,10 +1013,12 @@ export async function evictOldestEntries(scope: string, maxEntries: number): Pro
     throw new RangeError('encrypted-kv: maxEntries must be a non-negative integer');
   }
   const db = await openDatabase();
+  // Pin the covering index: SQLite otherwise prefers the narrower primary-key
+  // autoindex for a bare `count(*)`, which cannot answer the ordered reads.
   const row = db
     .select({ count: sql<number>`count(*)` })
-    .from(kv)
-    .where(eq(kv.scope, scope))
+    .from(sql`"kv" INDEXED BY kv_scope_updated_at`)
+    .where(sql`"scope" = ${scope}`)
     .get();
   const count = row?.count ?? 0;
   if (count <= maxEntries) {
@@ -1029,6 +1037,43 @@ export async function evictOldestEntries(scope: string, maxEntries: number): Pro
 }
 
 /**
+ * Counts one scope's entries. The `(scope, updated_at, k)` index answers the
+ * count without reading table rows, so the common at-cap check stays
+ * index-only.
+ */
+export async function countEntries(scope: string): Promise<number> {
+  validateScope(scope);
+  const db = await openDatabase();
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(sql`"kv" INDEXED BY kv_scope_updated_at`)
+    .where(sql`"scope" = ${scope}`)
+    .get();
+  return row?.count ?? 0;
+}
+
+/**
+ * Lists at most `limit` of one scope's entries oldest-first (by `updated_at`,
+ * then key), without values. The covering index serves both the order and the
+ * entries, so no temporary B-tree sort runs.
+ */
+export async function listOldestKeys(scope: string, limit: number): Promise<KVPair[]> {
+  validateScope(scope);
+  validateLimit(limit);
+  if (limit === 0) {
+    return [];
+  }
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt), asc(kv.k))
+    .limit(limit)
+    .all();
+}
+
+/**
  * Lists one scope's entries oldest-first (by `updated_at`), without values —
  * the eviction read path.
  */
@@ -1044,19 +1089,43 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
 }
 
 /**
- * Lists one scope's entries with their values, oldest-first (by `updated_at`) —
- * the draft eviction read path, which has to know which entries hold text
- * before it chooses what to drop. `listEntries` stays the keys-only read for
- * the cases that never look at a value.
+ * The partial-index predicate for string drafts with no visible ASCII text.
+ * It is a sound superset of the draft layer's blank-text check: every JSON
+ * string that holds no visible text also holds no printable ASCII character,
+ * while structured objects/arrays, corrupt JSON, and ordinary text drafts are
+ * excluded so eviction never reads or decrypts them.
  */
-export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+function blankStringCandidatePredicate() {
+  return sql`(CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END)`;
+}
+
+/**
+ * Lists blank-text candidate entries with their values oldest-first after
+ * `after`, at most `limit` at a time. The partial index serves the filter and
+ * the `(updated_at, k)` row-value cursor seek keeps pagination bounded without
+ * a temporary B-tree sort.
+ */
+export async function listBlankStringCandidates(
+  scope: string,
+  after: KVPair | null,
+  limit: number
+): Promise<KVValuePair[]> {
   validateScope(scope);
+  validateLimit(limit);
+  if (limit === 0) {
+    return [];
+  }
   const db = await openDatabase();
+  const predicate = blankStringCandidatePredicate();
+  const cursor = after
+    ? sql`AND (${kv.updatedAt}, ${kv.k}) > (${after.updatedAt}, ${after.k})`
+    : sql``;
   return db
     .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
     .from(kv)
-    .where(eq(kv.scope, scope))
-    .orderBy(asc(kv.updatedAt))
+    .where(sql`${kv.scope} = ${scope} AND ${predicate} ${cursor}`)
+    .orderBy(asc(kv.updatedAt), asc(kv.k))
+    .limit(limit)
     .all();
 }
 

@@ -502,7 +502,7 @@ export async function readCloudAgentSessionMessagesPageForSession(
           unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
         },
         { path: ctx.trpcPath, startedAt: readStartedAt }
-      ) ?? error
+      ) ?? rethrowCloudAgentError(error)
     );
   }
 }

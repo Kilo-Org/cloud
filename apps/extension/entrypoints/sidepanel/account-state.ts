@@ -3,6 +3,7 @@ import { storage } from '#imports';
 import type { QueryClient } from '@tanstack/react-query';
 import { getDefaultStore } from 'jotai';
 import { clearAccountStorage } from '@/src/shared/account-storage';
+import { invalidateAgentMemoriesCache } from '@/src/shared/agent-memories-storage';
 import { clearToolImages } from '@/src/shared/agent-tool-images';
 import { invalidateAgentWorkflowsCache } from '@/src/shared/agent-workflows-storage';
 import { removeAccountScopedSidePanelQueries } from '@/src/shared/side-panel-query-options';
@@ -32,6 +33,7 @@ export const clearAccountScopedState = async (
     clearPerConversationAtoms();
     getDefaultStore().set(workflowRunRequestAtom, undefined);
     clearToolImages();
+    invalidateAgentMemoriesCache();
     invalidateAgentWorkflowsCache();
     removeAccountScopedSidePanelQueries(queryClient);
     await clearStoredDrafts();

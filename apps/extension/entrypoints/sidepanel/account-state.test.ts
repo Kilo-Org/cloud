@@ -1,6 +1,7 @@
 /* eslint-disable jest/max-expects, jest/no-hooks -- test fixture constraints */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDefaultStore } from 'jotai';
+import { loadAgentMemoriesSnapshot } from '@/src/shared/agent-memories-storage';
 import {
   getToolImage,
   getToolImagesRevision,
@@ -233,6 +234,44 @@ describe('account scoped state cleanup', () => {
     ]);
     expect(queryClient.getQueryData(['side-panel', 'agent-conversations'])).toBeUndefined();
     expect(queryClient.getQueryData(getTabListQueryKey())).toStrictEqual([{ id: 1 }]);
+  });
+
+  it('invalidates cached agent memories even when account storage removal fails', async () => {
+    harness.control.failRemoveItems = true;
+    const memory = {
+      createdAt: 1_700_000_000_000,
+      id: 'mem-1',
+      pageTitle: 'Test Page',
+      pageUrl: 'https://example.com',
+      text: 'Some text',
+    };
+    harness.localStore.set('local:kiloAgentMemories', [memory]);
+    const getItem = vi.fn((key: string) => harness.localStore.get(key) ?? null);
+    const memoriesStorage = {
+      getItem,
+      removeItem: (key: string) => {
+        harness.localStore.delete(key);
+      },
+      setItem: (key: string, value: unknown) => {
+        harness.localStore.set(key, value);
+      },
+      watch: () => () => {},
+    };
+    const queryClient = createSidePanelQueryClient();
+
+    const cached = await loadAgentMemoriesSnapshot(memoriesStorage);
+    await expect(loadAgentMemoriesSnapshot(memoriesStorage)).resolves.toBe(cached);
+    // eslint-disable-next-line vitest/prefer-called-once -- exact call count is the assertion
+    expect(getItem).toHaveBeenCalledTimes(1);
+
+    await expect(clearAccountScopedState(queryClient, 'subject-a')).rejects.toThrow(
+      'storage unavailable'
+    );
+
+    const reloaded = await loadAgentMemoriesSnapshot(memoriesStorage);
+    expect(reloaded).not.toBe(cached);
+    expect(reloaded.memories).toStrictEqual([memory]);
+    expect(getItem).toHaveBeenCalledTimes(2);
   });
 
   it('finishes in-flight approval writes before sweeping account storage', async () => {

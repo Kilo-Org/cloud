@@ -275,15 +275,13 @@ describe('hosted workspace contract fixture', () => {
   }
 
   it('covers every registered workspace procedure exactly once in the latest contract', async () => {
-    const [selection, deletion, environment] = await Promise.all([
+    const [selection, deletionSource, environmentSource] = await Promise.all([
       loadRepositorySelectionFixture(),
-      deletionIdentityFixtureSchema.parse(
-        JSON.parse(await readFile(path.join(fixtureDir, 'v6.json'), 'utf8'))
-      ),
-      environmentSelectionFixtureSchema.parse(
-        JSON.parse(await readFile(path.join(fixtureDir, 'v7.json'), 'utf8'))
-      ),
+      readFile(path.join(fixtureDir, 'v6.json'), 'utf8'),
+      readFile(path.join(fixtureDir, 'v7.json'), 'utf8'),
     ]);
+    const deletion = deletionIdentityFixtureSchema.parse(JSON.parse(deletionSource));
+    const environment = environmentSelectionFixtureSchema.parse(JSON.parse(environmentSource));
     const { fixture } = await loadFixture(4);
     let procedures = { ...fixture.procedures, ...selection.procedures };
     let requests = applyFixtureEntries(fixture.requests, selection.requests);

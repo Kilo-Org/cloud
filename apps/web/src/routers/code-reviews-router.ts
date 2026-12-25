@@ -29,6 +29,7 @@ import {
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
+import { toGitLabEnrollmentTRPCError } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   enrollSelectedGitLabProjects,
   getValidGitLabToken,
@@ -500,13 +501,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
             });
-            throw error instanceof TRPCError
-              ? error
-              : new TRPCError({
-                  code: 'INTERNAL_SERVER_ERROR',
-                  message: 'Code review settings could not finish applying. Try saving again.',
-                  cause: error,
-                });
+            throw toGitLabEnrollmentTRPCError(
+              error,
+              'Code review settings could not finish applying. Try saving again.'
+            );
           };
           try {
             await enrollSelectedGitLabProjects(
@@ -841,13 +839,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
             });
-            throw error instanceof TRPCError
-              ? error
-              : new TRPCError({
-                  code: 'INTERNAL_SERVER_ERROR',
-                  message: 'Code review settings could not finish applying. Try saving again.',
-                  cause: error,
-                });
+            throw toGitLabEnrollmentTRPCError(
+              error,
+              'Code review settings could not finish applying. Try saving again.'
+            );
           };
           if (
             input.selectedRepositoryIds !== undefined ||

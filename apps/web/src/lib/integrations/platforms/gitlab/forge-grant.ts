@@ -141,6 +141,32 @@ export function classifyGitLabProjectEnrollmentError(
   return { kind: 'abort' };
 }
 
+/**
+ * Maps a raw GitLab enrollment refusal to the tRPC error the UI should surface.
+ * `TRPCError` values pass through unchanged; permanent project refusals become
+ * actionable non-5xx errors; abort, server and settlement errors stay retryable.
+ */
+export function toGitLabEnrollmentTRPCError(error: unknown, fallbackMessage: string): TRPCError {
+  if (error instanceof TRPCError) return error;
+
+  const classification = classifyGitLabProjectEnrollmentError(error);
+  if (classification.kind === 'project_permanent') {
+    const code =
+      error instanceof GitLabProjectAccessTokenRequestError
+        ? error.statusCode === 404
+          ? 'NOT_FOUND'
+          : 'PRECONDITION_FAILED'
+        : 'FORBIDDEN';
+    return new TRPCError({ code, message: classification.reason, cause: error });
+  }
+
+  return new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: fallbackMessage,
+    cause: error,
+  });
+}
+
 function resolveGitLabProjectFullName(
   integration: Pick<PlatformIntegration, 'repositories'>,
   config: unknown,

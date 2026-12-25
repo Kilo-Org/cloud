@@ -18,8 +18,14 @@ vi.mock('@/components/centered-state-surface', () => ({
   NativeStateSurface: ({ children }: { children: ReactElement }) => children,
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
+const foregroundRefresh = vi.hoisted(() => ({
+  prefixes: undefined as readonly (readonly unknown[])[] | undefined,
+}));
+
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
-  useRouteForegroundRefresh: () => undefined,
+  useRouteForegroundRefresh: (prefixes: readonly (readonly unknown[])[]) => {
+    foregroundRefresh.prefixes = prefixes;
+  },
 }));
 
 /**
@@ -91,6 +97,19 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 
 beforeEach(() => {
   scene.setFocused(true);
+  foregroundRefresh.prefixes = undefined;
+});
+
+it('foreground-refreshes only profile-owned query prefixes', () => {
+  const renderer = mount();
+  expect(foregroundRefresh.prefixes).toEqual([
+    [['personalReviewAgent']],
+    [['kiloPass']],
+    [['agentProfiles']],
+  ]);
+  act(() => {
+    renderer.unmount();
+  });
 });
 
 it('keeps the recovery boundary around the navigator that the gate covers', () => {

@@ -48,14 +48,9 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
 ];
 
 export default function ProfileLayout() {
-  useRouteForegroundRefresh([
-    [['user']],
-    [['organizations']],
-    [['personalReviewAgent']],
-    [['securityAgent']],
-    [['kiloPass']],
-    [['agentProfiles']],
-  ]);
+  // App-wide freshness owns user.getMe and organizations.list, and the
+  // security lifecycle owns coalesced securityAgent refreshes.
+  useRouteForegroundRefresh([[['personalReviewAgent']], [['kiloPass']], [['agentProfiles']]]);
   // A render throw anywhere in the stack degrades to the tab's own retryable
   // error state: the tabs layout above owns the bar, so it and every other tab
   // survive instead of the root error screen replacing the app and resetting

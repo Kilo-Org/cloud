@@ -83,6 +83,13 @@ function Probe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[] }) {
   return createElement('ProbeText', null, 'probe');
 }
 
+type RefreshCallback = () => void | Promise<void>;
+
+function RefreshProbe({ onRefresh }: { onRefresh: RefreshCallback }) {
+  useRouteForegroundRefresh(KEYS, { onRefresh });
+  return createElement('RefreshProbeText', null, 'refresh-probe');
+}
+
 /** The app-wide freshness mount shape: keys refreshed, but no recovery scope. */
 function AppWideProbe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[] }) {
   useRouteForegroundRefresh(queryKeys, { recoveryScope: false });
@@ -100,6 +107,24 @@ async function renderProbe(
   await act(async () => {
     await Promise.resolve();
     rendererRef.current = TestRenderer.create(createElement(Probe, { queryKeys }));
+  });
+  const renderer = rendererRef.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  mountedRenderers.push(renderer);
+  return renderer;
+}
+
+async function renderRefreshProbe(
+  onRefresh: RefreshCallback
+): Promise<TestRenderer.ReactTestRenderer> {
+  const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
+    current: undefined,
+  };
+  await act(async () => {
+    await Promise.resolve();
+    rendererRef.current = TestRenderer.create(createElement(RefreshProbe, { onRefresh }));
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -258,6 +283,41 @@ describe('useRouteForegroundRefresh mounted', () => {
     expect(invalidateQueries).toHaveBeenCalledTimes(2);
     expect(invalidateQueries).toHaveBeenNthCalledWith(1, { queryKey: ['securityAgent'] });
     expect(invalidateQueries).toHaveBeenNthCalledWith(2, { queryKey: ['organizations'] });
+  });
+
+  it('calls onRefresh instead of invalidating while keeping subscriptions stable across callback changes', async () => {
+    const first = vi.fn<RefreshCallback>();
+    const second = vi.fn<RefreshCallback>();
+    const renderer = await renderRefreshProbe(first);
+
+    expect(getRouteRecoveryScope(navigation.current)).toEqual(KEYS);
+    expect(appState.listeners.size).toBe(1);
+
+    backgroundThenActive();
+    expect(first).toHaveBeenCalledOnce();
+    expect(invalidateQueries).not.toHaveBeenCalled();
+
+    await act(async () => {
+      renderer.update(createElement(RefreshProbe, { onRefresh: second }));
+      await Promise.resolve();
+    });
+
+    expect(appState.listeners.size).toBe(1);
+
+    backgroundThenActive();
+    expect(second).toHaveBeenCalledOnce();
+    expect(first).toHaveBeenCalledOnce();
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(second).toHaveBeenCalledOnce();
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(second).toHaveBeenCalledTimes(2);
+    expect(invalidateQueries).not.toHaveBeenCalled();
   });
 });
 

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the screen keeps its filter, capacity, failure, and foreground-refresh wiring beside the list it composes */
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
   hasActiveSecurityFindingFilters,
@@ -32,7 +33,10 @@ import {
   useSecurityAgentConfig,
   useSecurityAgentRepositories,
 } from '@/lib/hooks/use-security-agent';
-import { useSecurityFindings } from '@/lib/hooks/use-security-findings';
+import {
+  useSecurityFindings,
+  useSecurityFindingsFirstPageRefetch,
+} from '@/lib/hooks/use-security-findings';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { classifyListBody } from '@/lib/query/list-body-state';
 import {
@@ -125,11 +129,17 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
     findings,
     filters: query,
   });
+  const refetchFindingsFirstPage = useSecurityFindingsFirstPageRefetch(scope, query);
   // An org scope stores its findings under the `organizations.securityAgent`
   // tRPC prefix, so the personal prefix alone matches nothing and the screen
-  // never refreshes on focus.
+  // never refreshes on focus. Reconcile only page one of the active list
+  // instead of invalidating every retained page and sibling security-agent
+  // queries; the narrowed keys remain the route's recovery scope.
   useRouteForegroundRefresh(
-    isPersonalSecurityScope(scope) ? [[['securityAgent']]] : [[['organizations', 'securityAgent']]]
+    isPersonalSecurityScope(scope)
+      ? [[['securityAgent', 'listFindings']]]
+      : [[['organizations', 'securityAgent', 'listFindings']]],
+    { onRefresh: refetchFindingsFirstPage }
   );
 
   // Only a delivered page may claim there are no open findings: a read that is

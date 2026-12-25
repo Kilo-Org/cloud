@@ -22,10 +22,14 @@ import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
  * mount whose keys are app-wide rather than the render payloads of one route
  * (`recoveryScope: false`): the recovery fallback must not refetch the whole
  * app's freshness for a screen that reads none of it.
+ *
+ * Callers can pass `onRefresh` to replace prefix invalidation with their own
+ * freshness refresh (for example reconciling only page one of an infinite
+ * list) while still registering the narrowed keys as the recovery scope.
  */
 export function useRouteForegroundRefresh(
   queryKeys: readonly (readonly unknown[])[],
-  options: { recoveryScope?: boolean } = {}
+  options: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> } = {}
 ): void {
   const queryClient = useQueryClient();
   const navigation = useNavigation();
@@ -36,6 +40,22 @@ export function useRouteForegroundRefresh(
   // render, and a changing useFocusEffect callback would re-run on every render.
   const queryKeysRef = useRef(queryKeys);
   queryKeysRef.current = queryKeys;
+
+  // Keep the latest refresh callback in a ref too, so AppState and focus
+  // subscriptions stay stable when the owner passes an inline callback.
+  const onRefreshRef = useRef(options.onRefresh);
+  onRefreshRef.current = options.onRefresh;
+
+  const refresh = useCallback(() => {
+    const onRefresh = onRefreshRef.current;
+    if (onRefresh) {
+      void onRefresh();
+      return;
+    }
+    for (const queryKey of queryKeysRef.current) {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+  }, [queryClient]);
 
   // The same keys are this route's render-recovery scope: when a screen of the
   // route throws while rendering one of these payloads, the recovery fallback
@@ -61,14 +81,12 @@ export function useRouteForegroundRefresh(
       if (nextState !== 'active' || !navigation.isFocused()) {
         return;
       }
-      for (const queryKey of queryKeysRef.current) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
+      refresh();
     });
     return () => {
       subscription.remove();
     };
-  }, [navigation, queryClient]);
+  }, [navigation, refresh]);
 
   useFocusEffect(
     useCallback(() => {
@@ -76,10 +94,8 @@ export function useRouteForegroundRefresh(
         firstFocusRef.current = false;
         return;
       }
-      for (const queryKey of queryKeysRef.current) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
-    }, [queryClient])
+      refresh();
+    }, [refresh])
   );
 }
 

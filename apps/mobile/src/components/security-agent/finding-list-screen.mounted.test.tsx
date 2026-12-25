@@ -77,6 +77,7 @@ const useStartSecurityAnalysis = vi.hoisted(() => vi.fn((_scope: string) => anal
 const useSecurityAnalysisCapacity = vi.hoisted(() =>
   vi.fn((_scope: string, _enabled?: boolean, _referenceUpdatedAt?: number) => capacity)
 );
+const useRouteForegroundRefresh = vi.hoisted(() => vi.fn());
 
 /** A tRPC client rejection, as `readTrpcErrorField` reads it. */
 function trpcError(code: string): Error {
@@ -170,7 +171,7 @@ vi.mock('@/lib/hooks/use-security-findings', () => ({
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => (connectivity.known ? 'online' : 'unknown'),
 }));
-vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh: vi.fn() }));
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({}) }));
 vi.mock('@/lib/utils', () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(' ') }));
 
@@ -178,9 +179,12 @@ type Mounted = Awaited<ReturnType<typeof renderWithProviders>>;
 type Root = Mounted['renderer']['root'];
 
 let mounted: Mounted | undefined = undefined;
-async function mount(routeParams: ComponentProps<typeof FindingListScreen>['routeParams'] = {}) {
+async function mount(
+  routeParams: ComponentProps<typeof FindingListScreen>['routeParams'] = {},
+  scope = 'personal'
+) {
   mounted = await renderWithProviders(
-    <FindingListScreen scope="personal" routeParams={routeParams} />
+    <FindingListScreen scope={scope} routeParams={routeParams} />
   );
   return mounted.renderer.root;
 }
@@ -365,6 +369,28 @@ describe('Security Agent list surfaces', () => {
     expect(findings.refetch).toHaveBeenCalledOnce();
     expect(repositories.refetch).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { scope: 'personal', expectedKeys: [[['securityAgent', 'listFindings']]] },
+    {
+      scope: 'organization',
+      expectedKeys: [[['organizations', 'securityAgent', 'listFindings']]],
+    },
+  ])(
+    'reconciles page one under the narrowed $scope listFindings scope on foreground refresh',
+    async ({ scope, expectedKeys }) => {
+      await mount({}, scope);
+      const call = useRouteForegroundRefresh.mock.calls.at(-1);
+      expect(call?.[0]).toEqual(expectedKeys);
+      const options = call?.[1] as { onRefresh?: () => void | Promise<void> } | undefined;
+      expect(options?.onRefresh).toBe(findings.refetchFirstPage);
+      await act(async () => {
+        await options?.onRefresh?.();
+      });
+      expect(findings.refetchFirstPage).toHaveBeenCalledOnce();
+      expect(findings.refetch).not.toHaveBeenCalled();
+    }
+  );
 
   it('refetches only findings and repositories on pull-to-refresh', async () => {
     findings.data = {

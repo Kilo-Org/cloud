@@ -347,14 +347,13 @@ async function discoverServers(place: ChatPlace, kiloEnabled: boolean): Promise<
 
 /**
  * Discovers the servers after a stored chat has already published its local
- * history, so the open never waits on the network. When discovery finishes,
- * finds server tools, and the chat is still live in this place, its tools are
- * marked pending so the next question moves onto whatever was discovered.
+ * history, so the open never waits on the network. Discovery runs whatever
+ * model the chat holds now, so a later switch to a model that takes tools
+ * still finds them ready. When discovery finishes, finds server tools, and the
+ * chat is still live in this place, its tools are marked pending so the next
+ * question moves onto whatever was discovered.
  */
 function discoverInBackground(place: ChatPlace, sessionId: string): void {
-  if (!targetSupportsTools(snapshotOf(sessionId).model)) {
-    return;
-  }
   void (async () => {
     let kiloEnabled = false;
     try {

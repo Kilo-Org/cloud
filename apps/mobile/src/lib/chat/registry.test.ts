@@ -40,6 +40,8 @@ let clonedWith:
 let clonesMade = 0;
 /** The effort the store says a session was opened with. */
 let storedEffort: string | null = null;
+/** The model the store says a session was opened with, defaulting to the Kilo one. */
+let storedModel: string | null = null;
 /**
  * What the store says a session was opened with, so a chat already on the names
  * can be told from one that has to move. Null is a session nothing wrote.
@@ -541,7 +543,7 @@ vi.mock('./store', () => ({
       throw new Error('session cleanup failed after move');
     }
   },
-  modelOfSession: () => 'kilo/one',
+  modelOfSession: () => storedModel ?? 'kilo/one',
   effortOfSession: () => storedEffort,
   moveChat: (_database: unknown, move: { readonly from: string; readonly to: string }) => {
     recorded.set(move.to, recorded.get(move.from));
@@ -680,6 +682,7 @@ beforeEach(async () => {
   clonesMade = 0;
   releasedRounds.owners.length = 0;
   storedEffort = null;
+  storedModel = null;
   openedWith = undefined;
   storedTools = null;
   recorded.clear();
@@ -2574,6 +2577,46 @@ describe('opening a chat where it was recorded', () => {
     expect(snapshotOf(opened)).toMatchObject({ status: 'idle', turns: [TURN], failureKey: null });
   });
 
+  it.each(['deleted', 'edited', 'missing model', 'invalid local'] as const)(
+    'opens a stored chat whose target is %s without failing discovery',
+    async mutation => {
+      const backend: StoredChatBackend = {
+        id: 'gone-server',
+        revision: 1,
+        name: 'Gone',
+        baseUrl: 'https://example.test/v1',
+        apiKind: 'chat_completions',
+        apiKey: '',
+        headers: {},
+        models: [{ id: 'model', name: 'Model', tools: true, images: false, reasoning: false }],
+        allowLocalHttp: false,
+      };
+      backendState.profiles = [backend];
+      storedModel = backendTargetId(backend, 'model');
+      if (mutation === 'deleted') {
+        backendState.profiles = [];
+      } else if (mutation === 'edited') {
+        backendState.profiles = [{ ...backend, revision: 2 }];
+      } else if (mutation === 'missing model') {
+        backendState.profiles = [{ ...backend, models: [] }];
+      } else {
+        storedModel = 'local:gguf:';
+      }
+      storedChat('gone', place);
+
+      await enterChat(place, 'gone');
+      await settled();
+
+      expect(snapshotOf('gone')).toMatchObject({
+        status: 'idle',
+        turns: [TURN],
+        failed: null,
+      });
+      expect(released).not.toContain('gone');
+      await releaseChat('gone');
+    }
+  );
+
   it('finishes a close before reopening the chat from its own place', async () => {
     /* The chat this run starts has no scope of its own to close, so it is let
        go and opened from the store first: the one that continues is the chat
@@ -3973,7 +4016,57 @@ describe('remote servers after a restart', () => {
     // the chat opened immediately on the names the registry held locally.
     expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
     expect(freshState.snapshotOf('s9')).toMatchObject({ status: 'idle', turns: [TURN] });
+
+    await fresh.say(
+      's9',
+      { text: 'after discovery', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    // Once discovery settled, the next question moved the chat onto the
+    // discovered remote tool rather than keeping the local names.
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS, 'mcp_alpha_read'] });
+    expect(asked.at(-1)?.sessionId).toBe(freshState.snapshotOf('s9').sessionId);
     await fresh.releaseChat('s9');
+  });
+
+  it('discovers remote tools for a text-only chat so a later model switch offers them', async () => {
+    const fresh = await import('./registry');
+    const freshState = await import('./state');
+    const backend: StoredChatBackend = {
+      id: 'text-only',
+      revision: 1,
+      name: 'Text only',
+      baseUrl: 'https://example.test/v1',
+      apiKind: 'chat_completions',
+      apiKey: '',
+      headers: {},
+      models: [{ id: 'plain', name: 'Plain', tools: false, images: false, reasoning: false }],
+      allowLocalHttp: false,
+    };
+    backendState.profiles = [backend];
+    storedModel = backendTargetId(backend, 'plain');
+    storedChat('plain', place);
+    remote.offered.push(ALPHA);
+
+    await fresh.enterChat(place, 'plain');
+    await settled();
+
+    expect(remote.ensure).toHaveBeenCalledWith(place);
+    await fresh.say(
+      'plain',
+      { text: 'use tools', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    expect(clonedWith).toEqual({
+      model: 'kilo/one',
+      tools: [...BASE, ...SETTINGS, 'mcp_alpha_read'],
+    });
+    expect(asked.at(-1)?.sessionId).toBe(freshState.snapshotOf('plain').sessionId);
+    await fresh.releaseChat('plain');
   });
 });
 

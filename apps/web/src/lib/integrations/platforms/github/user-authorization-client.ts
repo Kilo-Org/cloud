@@ -5,7 +5,11 @@ import {
 } from '@kilocode/db/github-identity';
 
 import { STS_GIT_TOKEN_SERVICE_AUDIENCE } from '@kilocode/sts-contracts';
-import { GITHUB_USER_DISCONNECT_SCOPE, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  GITHUB_USER_DISCONNECT_SCOPE,
+  resourceOriginOf,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   existingBrowserSessionSetup,
@@ -51,7 +55,12 @@ async function mintDisconnectBearer(
   });
   if (mint.kind !== 'issued') throw new Error('GitHub disconnect token unavailable');
   const { iat, exp } = mint.claims;
-  if (iat > Math.floor(Date.now() / 1000) + 30 || exp - iat > 300) {
+  const maxLifetimeSeconds = utsScopeEntry(GITHUB_USER_DISCONNECT_SCOPE)?.maxLifetimeSeconds;
+  if (
+    maxLifetimeSeconds === undefined ||
+    iat > Math.floor(Date.now() / 1000) + 30 ||
+    exp - iat > maxLifetimeSeconds
+  ) {
     throw new Error('GitHub disconnect token unavailable');
   }
   return mint.token;

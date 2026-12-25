@@ -1,12 +1,15 @@
+import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
 import {
   EMPTY_FILTERS,
   accountTypeOf,
   commonFilters,
+  filterKeyForDimension,
   personalUsageQueryInputs,
+  pickFiltersInput,
   type UsageFilters,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
-import type { AccountFilter } from './types';
+import { USAGE_DIMENSIONS, type AccountFilter } from './types';
 
 const dateRange = {
   startDate: '2026-01-01T00:00:00.000Z',
@@ -17,6 +20,48 @@ const filters: UsageFilters = {
   ...EMPTY_FILTERS,
   models: ['kilo/model'],
 };
+
+describe('filter registry', () => {
+  it('derives every UI dimension filter key from the router mapping', () => {
+    const expectedKeys = USAGE_DIMENSIONS.flatMap(dimension => {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      return [include, exclude];
+    });
+    expect(Object.keys(EMPTY_FILTERS).sort()).toEqual([...expectedKeys].sort());
+
+    for (const dimension of USAGE_DIMENSIONS) {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      expect(filterKeyForDimension(dimension, 'include')).toBe(include);
+      expect(filterKeyForDimension(dimension, 'exclude')).toBe(exclude);
+      expect(EMPTY_FILTERS[include]).toEqual([]);
+      expect(EMPTY_FILTERS[exclude]).toEqual([]);
+    }
+  });
+
+  it('picks every non-empty filter under its canonical key', () => {
+    const filters: UsageFilters = { ...EMPTY_FILTERS };
+    for (const dimension of USAGE_DIMENSIONS) {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      filters[include] = [`${dimension}-included`];
+      filters[exclude] = [`${dimension}-excluded`];
+    }
+
+    const picked = pickFiltersInput(filters);
+
+    for (const dimension of USAGE_DIMENSIONS) {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      expect(picked[include]).toEqual([`${dimension}-included`]);
+      expect(picked[exclude]).toEqual([`${dimension}-excluded`]);
+    }
+
+    const emptyPicked = pickFiltersInput(EMPTY_FILTERS);
+    for (const dimension of USAGE_DIMENSIONS) {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      expect(emptyPicked[include]).toBeUndefined();
+      expect(emptyPicked[exclude]).toBeUndefined();
+    }
+  });
+});
 
 describe('accountTypeOf', () => {
   it('returns undefined for omitted and "all" filters', () => {

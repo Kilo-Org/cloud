@@ -33,9 +33,11 @@ const VIEW_OPTIONS = [
  * The available/History switch and the context filter chips above the briefing
  * list. The switch is a `SegmentedControl`, the control every other view switch
  * in the app uses; chips stay for the filters, so the two rows keep their
- * hierarchy. Both rows pick one option at a time, so every option carries
- * `accessibilityState.selected` for the active one; the chips row announces as
- * a tablist, and each row carries the name that says what its options narrow.
+ * hierarchy. Both rows pick one option at a time, but expose it with different
+ * semantics: the chips use `tabEntryA11y` (button with `selected` on iOS, tab
+ * with `selected` on Android) inside a tablist, while the switch uses
+ * `radioItemA11y` (radio with `checked` on Android, button with `selected` on
+ * iOS). Each row carries the name that says what its options narrow.
  */
 export function BriefingFilterControls({
   history,

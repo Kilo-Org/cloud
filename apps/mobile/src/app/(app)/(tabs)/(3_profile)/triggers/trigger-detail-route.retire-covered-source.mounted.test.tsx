@@ -54,6 +54,9 @@ vi.mock('expo-router', () => ({
 vi.mock('@/components/cloud-triggers/trigger-detail-screen', () => ({
   TriggerDetailScreen: () => null,
 }));
+vi.mock('@/components/invalid-route-state', () => ({
+  InvalidRouteState: 'InvalidRouteState',
+}));
 
 // The create screen's own dependencies, the way its guard suite supplies them.
 vi.mock('@/lib/trpc', () => ({

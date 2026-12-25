@@ -224,7 +224,20 @@ function useNeedsInputLocalNotifications(): void {
     return queryClient.getQueryCache().subscribe(event => {
       // A rows change re-plans from scratch; a preference change re-plans so
       // turning `agentAttention` off dismisses a raise already on screen.
-      if (event.query.queryHash === queryHash || event.query.queryHash === preferencesQueryHash) {
+      if (event.query.queryHash !== queryHash && event.query.queryHash !== preferencesQueryHash) {
+        return;
+      }
+      // Only events that can change the data feeding the plan re-plan: an added
+      // query can carry hydrated rows, a removed query clears them, and a
+      // successful update or state replacement changes the rows or preference.
+      // Observer churn, invalidations, fetch progress and errors leave the data
+      // untouched.
+      if (
+        event.type === 'added' ||
+        event.type === 'removed' ||
+        (event.type === 'updated' &&
+          (event.action.type === 'success' || event.action.type === 'setState'))
+      ) {
         recompute();
       }
     });

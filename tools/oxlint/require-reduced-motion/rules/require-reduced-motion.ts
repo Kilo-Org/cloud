@@ -57,52 +57,60 @@ function unwrap(expression: ESTree.Expression): ESTree.Expression {
   }
 }
 
-function isAstNode(value: unknown): value is ESTree.Node {
+type ReducedMotionPolarity = 'active' | 'inactive' | 'unknown';
+
+function isReducedMotionReference(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') return REDUCED_MOTION_IDENTIFIER.test(target.name);
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { type?: unknown }).type === 'string'
+    target.type === 'MemberExpression' &&
+    !target.computed &&
+    target.property.type === 'Identifier' &&
+    REDUCED_MOTION_IDENTIFIER.test(target.property.name)
   );
 }
 
-function containsReducedMotionIdentifier(node: ESTree.Node): boolean {
-  if (node.type === 'Identifier' && REDUCED_MOTION_IDENTIFIER.test(node.name)) {
-    return true;
+/** Truth value of an expression when reduced motion is enabled. */
+function reducedMotionPolarity(expression: ESTree.Expression): ReducedMotionPolarity {
+  const target = unwrap(expression);
+  if (isReducedMotionReference(target)) return 'active';
+  if (target.type === 'UnaryExpression' && target.operator === '!') {
+    const inner = reducedMotionPolarity(target.argument as ESTree.Expression);
+    if (inner === 'active') return 'inactive';
+    if (inner === 'inactive') return 'active';
+    return 'unknown';
   }
-  for (const [key, value] of Object.entries(node)) {
-    if (key === 'parent') continue;
-    if (Array.isArray(value)) {
-      if (value.some(item => isAstNode(item) && containsReducedMotionIdentifier(item))) {
-        return true;
-      }
-      continue;
+  if (target.type === 'LogicalExpression') {
+    const left = reducedMotionPolarity(target.left);
+    const right = reducedMotionPolarity(target.right);
+    if (target.operator === '&&') {
+      if (left === 'inactive' || right === 'inactive') return 'inactive';
+      if (left === 'active' && right === 'active') return 'active';
+      return 'unknown';
     }
-    if (isAstNode(value) && containsReducedMotionIdentifier(value)) {
-      return true;
+    if (target.operator === '||') {
+      if (left === 'active' || right === 'active') return 'active';
+      if (left === 'inactive' && right === 'inactive') return 'inactive';
+      return 'unknown';
     }
   }
-  return false;
+  return 'unknown';
 }
 
 function isReducedMotionCall(expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
   if (target.type !== 'CallExpression') return false;
   const callee = unwrap(target.callee);
-  return callee.type === 'Identifier' && callee.name === 'selectReducedMotionEntrance';
-}
-
-function isNegatedReducedMotion(expression: ESTree.Expression): boolean {
-  const target = unwrap(expression);
-  return (
-    target.type === 'UnaryExpression' &&
-    target.operator === '!' &&
-    containsReducedMotionIdentifier(target.argument)
-  );
+  if (callee.type !== 'Identifier' || callee.name !== 'selectReducedMotionEntrance') return false;
+  const firstArgument = target.arguments[0];
+  if (firstArgument === undefined || firstArgument.type === 'SpreadElement') return false;
+  return reducedMotionPolarity(firstArgument as ESTree.Expression) === 'active';
 }
 
 /**
  * Accept an expression when it is disabled outright, selects a reduced-motion
- * entrance, or branches on a reduced-motion identifier.
+ * entrance, or branches on a reduced-motion identifier with the branch active
+ * under reduced motion gated.
  */
 function isReducedMotionGated(expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
@@ -110,11 +118,19 @@ function isReducedMotionGated(expression: ESTree.Expression): boolean {
   if (target.type === 'Identifier') return target.name === 'undefined';
   if (isReducedMotionCall(target)) return true;
   if (target.type === 'ConditionalExpression') {
-    if (containsReducedMotionIdentifier(target.test)) return true;
+    const polarity = reducedMotionPolarity(target.test);
+    if (polarity === 'active') return isReducedMotionGated(target.consequent);
+    if (polarity === 'inactive') return isReducedMotionGated(target.alternate);
     return isReducedMotionGated(target.consequent) && isReducedMotionGated(target.alternate);
   }
   if (target.type === 'LogicalExpression') {
-    if (target.operator === '&&' && isNegatedReducedMotion(target.left)) return true;
+    if (
+      target.operator === '&&' &&
+      (reducedMotionPolarity(target.left) === 'inactive' ||
+        reducedMotionPolarity(target.right) === 'inactive')
+    ) {
+      return true;
+    }
     return isReducedMotionGated(target.left) && isReducedMotionGated(target.right);
   }
   return false;

@@ -19,3 +19,8 @@ export const h = (
   />
 );
 export const i = <View entering={FadeIn} exiting={FadeOut} layout={LinearTransition} />;
+export const j = <Animated.View exiting={!reducedMotion ? FadeOut : undefined} />;
+export const k = <Animated.View layout={!!reducedMotion ? undefined : LinearTransition} />;
+export const l = (
+  <Animated.View layout={reducedMotion || !condition ? undefined : LinearTransition} />
+);

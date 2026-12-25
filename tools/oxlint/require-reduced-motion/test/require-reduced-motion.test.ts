@@ -67,7 +67,7 @@ test('reports ungated entering, exiting, and layout props on Animated elements',
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 11);
+  assert.equal(expected.length, 19);
   assert.equal(exitCode, 1);
 });
 

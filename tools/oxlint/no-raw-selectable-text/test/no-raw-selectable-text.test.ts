@@ -78,3 +78,11 @@ test('accepts explicit false, non-Text components, and spreads', async () => {
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
 });
+
+test('accepts selectable on Text in the canonical wrapper file', async () => {
+  const { exitCode, stdout } = await runOxlint('src/components/ui/selectable-text.tsx');
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(exitCode, 0);
+});

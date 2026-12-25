@@ -37,11 +37,32 @@ function jsxName(name: JSXNameNode): string | null {
   return null;
 }
 
+function unwrap(expression: ESTree.Expression): ESTree.Expression {
+  let current = expression;
+  for (;;) {
+    switch (current.type) {
+      case 'ParenthesizedExpression':
+      case 'ChainExpression':
+        current = current.expression;
+        continue;
+      case 'TSAsExpression':
+      case 'TSTypeAssertion':
+      case 'TSNonNullExpression':
+      case 'TSSatisfiesExpression':
+        current = (current as { expression: ESTree.Expression }).expression;
+        continue;
+      default:
+        return current;
+    }
+  }
+}
+
 function isExplicitlyFalse(value: AttributeValue): boolean {
   if (value === null) return false;
   if (value.type === 'Literal') return value.value === false;
   if (value.type === 'JSXExpressionContainer') {
-    return value.expression.type === 'Literal' && value.expression.value === false;
+    const expression = unwrap(value.expression as unknown as ESTree.Expression);
+    return expression.type === 'Literal' && expression.value === false;
   }
   return false;
 }

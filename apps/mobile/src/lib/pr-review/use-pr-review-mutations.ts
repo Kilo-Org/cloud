@@ -2,10 +2,14 @@
 // review batch submit, s6: provider-aware through the `providerReview` seam.
 // The pattern mirrors the existing S8 merge mutations:
 //   - `onError` toasts the message
-//   - `onSettled` invalidates the PR review queries that the
-//     mutation could have invalidated (overview `getPullRequest` for
-//     `submitReview` because reviewDecision may flip; the thread list
-//     for both because a new thread lands immediately)
+//   - `onSuccess` refreshes the PR review queries that the
+//     mutation could have changed (overview `getPullRequest` for
+//     `submitReview` because reviewDecision may flip; page one of the
+//     thread list for both because a new thread lands immediately)
+//   - `onError` fire-and-forget reconciles the same queries because a
+//     retryable/ambiguous failure may have committed the write on the
+//     server (the ledger cannot confirm it; the inline error asks the
+//     user to check the PR)
 //   - the sheet / composer ALSO renders inline errors because toasts
 //     paint behind formSheets on iOS
 //
@@ -234,17 +238,18 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'create-comment');
       }
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       // Bare success announcement beside the composer's existing success
       // effect (haptic + dismiss). The inline composer error box owns the
       // persistent inline error; the toast owns the failure announcement.
       announceForA11y(i18n.t('prReview.announce.commentPosted'));
+      await invalidateReviewCaches(queryClient, keys);
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'create-comment'));
-    },
-    onSettled: async () => {
-      await invalidateReviewCaches(queryClient, keys);
+      // Fire-and-forget: a retryable/ambiguous failure can have landed on the
+      // server, and the inline error tells the user to check the PR.
+      void invalidateReviewCaches(queryClient, keys);
     },
   });
 }
@@ -297,16 +302,17 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'submit-review');
       }
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       // Bare success announcement beside the submit sheet's existing
       // success effect (queue clear + haptic + dismiss).
       announceForA11y(i18n.t('prReview.announce.reviewSubmitted'));
+      await invalidateReviewCaches(queryClient, keys);
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'submit-review'));
-    },
-    onSettled: async () => {
-      await invalidateReviewCaches(queryClient, keys);
+      // Fire-and-forget: a retryable/ambiguous failure can have submitted the
+      // review, so `reviewDecision` and the thread list must still refresh.
+      void invalidateReviewCaches(queryClient, keys);
     },
   });
 }

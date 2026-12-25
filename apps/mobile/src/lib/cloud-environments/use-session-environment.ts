@@ -126,9 +126,10 @@ export function useSessionEnvironment({
   const lastKnownStatusesRef = useRef(new Map<string, KnownBuildStatus>());
   const knownStatuses = lastKnownStatusesRef.current;
 
-  // One batched read per up-to-100 matches. Each batch polls itself only while
-  // one of its environments has a known active build, so status reads never
-  // fan out into per-environment queries or timers.
+  // One snapshot read per up-to-100 matches. Only environments whose latest
+  // status has an active build are polled afterwards, in bounded batches of
+  // their own, so idle environments are never re-read and a failing poll cannot
+  // mark them failed.
   const snapshotQueries = useQueries({
     queries: environmentChunks.map(environmentIdsChunk =>
       trpc.cloudEnvironments.buildStatuses.queryOptions(
@@ -136,39 +137,13 @@ export function useSessionEnvironment({
         {
           enabled: environmentIdsChunk.length > 0,
           staleTime: 0,
-          refetchInterval: query => {
-            const statuses = query.state.data?.statuses;
-            const updatedAt = query.state.dataUpdatedAt;
-            for (const environmentId of environmentIdsChunk) {
-              let latest: KnownBuildStatus | undefined = undefined;
-              const entry =
-                statuses !== undefined && Object.hasOwn(statuses, environmentId)
-                  ? statuses[environmentId]
-                  : undefined;
-              if (entry?.ok === true) {
-                latest = { status: entry.status, updatedAt };
-              }
-              const retained = knownStatuses.get(retentionKey(environmentId));
-              if (
-                retained !== undefined &&
-                (latest === undefined || retained.updatedAt > latest.updatedAt)
-              ) {
-                latest = retained;
-              }
-              if (latest !== undefined && isBuildActive(latest.status.activeBuild)) {
-                return BUILD_POLL_MS;
-              }
-            }
-            return false;
-          },
         }
       )
     ),
   });
 
-  const byId = new Map<string, EnvironmentBuildStatusRow>();
   const failed = new Set<string>();
-  const latestStatuses = new Map<string, KnownBuildStatus>();
+  const snapshotLatest = new Map<string, KnownBuildStatus>();
   for (const [chunkIndex, chunk] of environmentChunks.entries()) {
     const query = snapshotQueries[chunkIndex];
     const statuses = query?.data?.statuses;
@@ -183,15 +158,15 @@ export function useSessionEnvironment({
       if (batchFailed || entry?.ok === false) {
         failed.add(environmentId);
         if (previous !== undefined) {
-          latestStatuses.set(environmentId, previous);
+          snapshotLatest.set(environmentId, previous);
         }
       } else if (entry === undefined) {
         if (previous !== undefined) {
-          latestStatuses.set(environmentId, previous);
+          snapshotLatest.set(environmentId, previous);
         }
       } else {
         const snapshot = { status: entry.status, updatedAt };
-        latestStatuses.set(
+        snapshotLatest.set(
           environmentId,
           previous !== undefined && previous.updatedAt > snapshot.updatedAt ? previous : snapshot
         );
@@ -199,6 +174,81 @@ export function useSessionEnvironment({
     }
   }
 
+  const activeIds = environmentIds.filter(environmentId => {
+    const latest = snapshotLatest.get(environmentId);
+    return latest !== undefined && isBuildActive(latest.status.activeBuild);
+  });
+  const activeChunks = chunkEnvironmentIds(activeIds);
+  const pollQueries = useQueries({
+    queries: activeChunks.map(environmentIdsChunk =>
+      trpc.cloudEnvironments.buildStatuses.queryOptions(
+        { environmentIds: environmentIdsChunk, ...scope },
+        {
+          enabled: environmentIdsChunk.length > 0,
+          staleTime: 0,
+          // When every environment in a snapshot chunk is active, the poll chunk
+          // has the same key; the snapshot read already covers the mount.
+          refetchOnMount: false,
+          refetchInterval: query => {
+            const statuses = query.state.data?.statuses;
+            if (statuses === undefined) {
+              return BUILD_POLL_MS;
+            }
+            const updatedAt = query.state.dataUpdatedAt;
+            for (const environmentId of environmentIdsChunk) {
+              const entry = Object.hasOwn(statuses, environmentId)
+                ? statuses[environmentId]
+                : undefined;
+              const retained = knownStatuses.get(retentionKey(environmentId));
+              let latest = retained;
+              if (
+                entry?.ok === true &&
+                (retained === undefined || updatedAt >= retained.updatedAt)
+              ) {
+                latest = { status: entry.status, updatedAt };
+              }
+              if (latest !== undefined && isBuildActive(latest.status.activeBuild)) {
+                return BUILD_POLL_MS;
+              }
+            }
+            return false;
+          },
+        }
+      )
+    ),
+  });
+
+  const latestStatuses = new Map(snapshotLatest);
+  for (const [chunkIndex, chunk] of activeChunks.entries()) {
+    const query = pollQueries[chunkIndex];
+    const statuses = query?.data?.statuses;
+    const batchFailed = query?.isError === true;
+    const updatedAt = query?.dataUpdatedAt ?? 0;
+    for (const environmentId of chunk) {
+      const previous = latestStatuses.get(environmentId);
+      const entry =
+        statuses !== undefined && Object.hasOwn(statuses, environmentId)
+          ? statuses[environmentId]
+          : undefined;
+      if (batchFailed || entry?.ok === false) {
+        failed.add(environmentId);
+        if (previous !== undefined) {
+          latestStatuses.set(environmentId, previous);
+        }
+      } else if (entry === undefined) {
+        if (previous !== undefined) {
+          latestStatuses.set(environmentId, previous);
+        }
+      } else {
+        const polled = { status: entry.status, updatedAt };
+        if (previous === undefined || polled.updatedAt >= previous.updatedAt) {
+          latestStatuses.set(environmentId, polled);
+        }
+      }
+    }
+  }
+
+  const byId = new Map<string, EnvironmentBuildStatusRow>();
   for (const [environmentId, latest] of latestStatuses) {
     byId.set(environmentId, latest.status);
   }
@@ -230,8 +280,11 @@ export function useSessionEnvironment({
     buildStatusFor: (environmentId: string) => byId.get(environmentId),
     buildStatusFailedFor: (environmentId: string) => failed.has(environmentId),
     retryBuildStatus: () => {
-      for (const environmentIdsChunk of environmentChunks) {
-        if (environmentIdsChunk.length > 0) {
+      const refetched = new Set<string>();
+      for (const environmentIdsChunk of [...environmentChunks, ...activeChunks]) {
+        const serialized = JSON.stringify(environmentIdsChunk);
+        if (environmentIdsChunk.length > 0 && !refetched.has(serialized)) {
+          refetched.add(serialized);
           void queryClient.refetchQueries({
             queryKey: trpc.cloudEnvironments.buildStatuses.queryKey({
               environmentIds: environmentIdsChunk,

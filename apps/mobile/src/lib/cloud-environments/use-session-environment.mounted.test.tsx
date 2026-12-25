@@ -38,6 +38,7 @@ const OTHER_REPOSITORY = {
 type BatchQueryOptions = {
   enabled?: boolean;
   staleTime?: number;
+  refetchOnMount?: boolean;
   refetchInterval?: (query: {
     state: { data?: unknown; dataUpdatedAt?: number };
   }) => number | false;
@@ -151,6 +152,7 @@ vi.mock('@/lib/trpc', () => ({
             },
             enabled: options?.enabled,
             staleTime: options?.staleTime,
+            refetchOnMount: options?.refetchOnMount,
             refetchInterval: options?.refetchInterval,
           };
         },
@@ -432,7 +434,7 @@ describe('useSessionEnvironment build status batching', () => {
     ).toBe(false);
   });
 
-  it('polls only the batch that contains an active build past the batch limit', async () => {
+  it('polls only environments with an active build past the snapshot batch limit', async () => {
     const environments = Array.from({ length: 150 }, (_, index) => ({
       ...ENVIRONMENT,
       id: `env-${index + 1}`,
@@ -450,12 +452,88 @@ describe('useSessionEnvironment build status batching', () => {
       () => state.batchStatusCalls >= 2 && session?.buildStatusFor('env-101') !== undefined
     );
 
-    const firstInput = { environmentIds: environments.slice(0, 100).map(env => env.id) };
-    const secondInput = { environmentIds: environments.slice(100).map(env => env.id) };
+    const snapshotInputs = [
+      { environmentIds: environments.slice(0, 100).map(env => env.id) },
+      { environmentIds: environments.slice(100).map(env => env.id) },
+    ];
+    const activeInput = { environmentIds: ['env-101'] };
 
-    expect(pollIntervalFor(firstInput, state.batchResponse)).toBe(false);
-    expect(pollIntervalFor(secondInput, state.batchResponse)).toBe(3_000);
+    for (const input of snapshotInputs) {
+      expect(pollIntervalFor(input, state.batchResponse)).toBeUndefined();
+    }
+    expect(batchOptionsFor(activeInput)?.refetchInterval).toBeTypeOf('function');
+    expect(pollIntervalFor(activeInput, state.batchResponse)).toBe(3_000);
     expect(state.individualStatusCalls).toBe(0);
+  });
+
+  it('keeps idle environments unaffected when an active build poll fails', async () => {
+    state.environments = [ENVIRONMENT, SECOND_ENVIRONMENT];
+    state.batchResponse = batchStatuses([
+      [ENVIRONMENT.id, true],
+      [SECOND_ENVIRONMENT.id, false],
+    ]);
+
+    const queryClient = createTestQueryClient();
+    mountProbe(queryClient);
+    const activeKey = ['cloudEnvironments', 'buildStatuses', { environmentIds: [ENVIRONMENT.id] }];
+    await waitFor(
+      () =>
+        Boolean(session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild) &&
+        queryClient.getQueryData(activeKey) !== undefined
+    );
+
+    state.batchResponse = new Error('poll unavailable');
+    await TestRenderer.act(async () => {
+      await queryClient.refetchQueries({ queryKey: activeKey, exact: true });
+    });
+    await waitFor(() => session?.buildStatusFailedFor(ENVIRONMENT.id) === true);
+
+    expect(session?.buildStatusFailedFor(SECOND_ENVIRONMENT.id)).toBe(false);
+    expect(session?.buildStatusFor(SECOND_ENVIRONMENT.id)?.activeBuild).toBeNull();
+    expect(pollIntervalFor({ environmentIds: [ENVIRONMENT.id] }, undefined)).toBe(3_000);
+    expect(
+      pollIntervalFor(
+        { environmentIds: [ENVIRONMENT.id, SECOND_ENVIRONMENT.id] },
+        state.batchResponse
+      )
+    ).toBeUndefined();
+  });
+
+  it('stops polling a completed active build without re-reading idle environments', async () => {
+    state.environments = [ENVIRONMENT, SECOND_ENVIRONMENT];
+    state.batchResponse = batchStatuses([
+      [ENVIRONMENT.id, true],
+      [SECOND_ENVIRONMENT.id, false],
+    ]);
+
+    mountProbe();
+    const activeInput = { environmentIds: [ENVIRONMENT.id] };
+    await waitFor(
+      () =>
+        Boolean(session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild) &&
+        batchOptionsFor(activeInput)?.refetchInterval !== undefined
+    );
+    expect(state.batchStatusCalls).toBe(2);
+
+    state.batchResponse = batchStatuses([
+      [ENVIRONMENT.id, false],
+      [SECOND_ENVIRONMENT.id, false],
+    ]);
+    TestRenderer.act(() => {
+      session?.retryBuildStatus();
+    });
+    await waitFor(() => session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild === null);
+    expect(state.batchStatusCalls).toBe(4);
+
+    TestRenderer.act(() => {
+      session?.retryBuildStatus();
+    });
+    await waitFor(() => state.batchStatusCalls === 5);
+
+    expect(session?.buildStatusFor(SECOND_ENVIRONMENT.id)?.activeBuild).toBeNull();
+    expect(session?.buildStatusFailedFor(ENVIRONMENT.id)).toBe(false);
+    expect(session?.buildStatusFailedFor(SECOND_ENVIRONMENT.id)).toBe(false);
+    expect(pollIntervalFor(activeInput, state.batchResponse)).toBe(false);
   });
 
   it('clears an active build when the batch poll reports completion', async () => {
@@ -474,7 +552,7 @@ describe('useSessionEnvironment build status batching', () => {
 
     expect(session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild).toBeNull();
     expect(session?.buildStatusFailedFor(ENVIRONMENT.id)).toBe(false);
-    expect(pollIntervalFor(input, state.batchResponse)).toBe(false);
+    expect(pollIntervalFor(input, state.batchResponse)).toBeUndefined();
     expect(state.batchStatusCalls).toBe(2);
     expect(state.individualStatusCalls).toBe(0);
   });
@@ -505,7 +583,7 @@ describe('useSessionEnvironment build status batching', () => {
     await waitFor(() => session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild === null);
 
     expect(session?.buildStatusFailedFor(ENVIRONMENT.id)).toBe(false);
-    expect(pollIntervalFor(input, state.batchResponse)).toBe(false);
+    expect(pollIntervalFor(input, state.batchResponse)).toBeUndefined();
   });
 
   it('retains an active build and keeps polling when the batch read fails, then recovers', async () => {
@@ -534,7 +612,7 @@ describe('useSessionEnvironment build status batching', () => {
     await waitFor(() => session?.buildStatusFor(ENVIRONMENT.id)?.activeBuild === null);
 
     expect(session?.buildStatusFailedFor(ENVIRONMENT.id)).toBe(false);
-    expect(pollIntervalFor(input, state.batchResponse)).toBe(false);
+    expect(pollIntervalFor(input, state.batchResponse)).toBeUndefined();
   });
 
   it('keeps successful environments while isolating a failed entry', async () => {

@@ -1598,7 +1598,10 @@ const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value =
 /**
  * The one sensitive-step classification. `plain` is only returned for a fully
  * parsed, schema-valid probe that positively says the element is an ordinary
- * field; every other outcome is `unknown` and its caller treats it as sensitive.
+ * field; `sensitive` is returned for classified sensitive fields or card-form
+ * submissions (with optional frame identifiers and a `reason`); `unknown`
+ * carries a `cause` when the probe payload or submission state could not be
+ * understood. Callers treat both `sensitive` and `unknown` as sensitive.
  */
 export type SensitiveVerdict =
   | { readonly kind: 'plain' }

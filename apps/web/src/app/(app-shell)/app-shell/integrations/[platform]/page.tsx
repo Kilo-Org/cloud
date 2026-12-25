@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { requireAppShellUser } from '@/lib/app-shell/session';
-import { readSearchParam } from '@/lib/app-shell/guards';
+import { integrationOutcome } from '@/lib/app-shell/integration-outcome';
 import {
   APP_SHELL_PLATFORM_LABELS,
   APP_SHELL_PREFIX,
@@ -40,22 +40,14 @@ export default async function AppShellIntegrationPage({ params, searchParams }: 
     );
   }
 
-  const success = readSearchParam(search, 'success') !== undefined;
-  const error = readSearchParam(search, 'error');
   const label = APP_SHELL_PLATFORM_LABELS[platform];
+  const outcome = integrationOutcome(search, {
+    label,
+    successDescription: `Kilo can now use your ${label} connection.`,
+  });
 
-  if (success || error) {
-    return (
-      <ShellOutcome
-        kind={success ? 'success' : 'failure'}
-        title={success ? `${label} connected` : `${label} not connected`}
-        description={
-          success
-            ? `Kilo can now use your ${label} connection.`
-            : `The ${label} connection did not complete. Close this window and try again from the Kilo App.`
-        }
-      />
-    );
+  if (outcome) {
+    return <ShellOutcome {...outcome} />;
   }
 
   return (

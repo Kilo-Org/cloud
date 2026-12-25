@@ -124,6 +124,7 @@ export function useChatGptConnection({
     trpc.openAiChatGpt.disconnect.mutationOptions({
       onSuccess: () => {
         setHasDisconnectError(false);
+        setAuthErrorCode(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
         });
@@ -185,6 +186,7 @@ export function useChatGptConnection({
 
   const handleDisconnect = () => {
     setHasDisconnectError(false);
+    setAuthErrorCode(null);
     disconnectMutation.mutate(ownerInput);
   };
 

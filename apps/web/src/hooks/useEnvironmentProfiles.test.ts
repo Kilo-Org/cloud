@@ -129,6 +129,13 @@ describe('useEnvironmentProfiles repo bindings query', () => {
       },
     },
     {
+      name: 'repository without a platform',
+      props: {
+        organizationId: 'org-1',
+        repository: { platform: '', fullName: 'Org/Repo' },
+      },
+    },
+    {
       name: 'disabled hook',
       props: {
         organizationId: 'org-1',

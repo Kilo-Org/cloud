@@ -61,6 +61,7 @@ const SECOND_PROFILE = { ...PROFILE, id: 'profile-2', name: 'Development' };
 type RenderOptions = {
   selectedOverrideProfileId?: string | null;
   repoFullName?: string;
+  platform?: 'github' | 'gitlab';
   environment?: { repositories?: unknown } | null;
   organizationId?: string;
 };
@@ -71,6 +72,7 @@ function renderPicker(options: RenderOptions = {}): string {
       organizationId: 'organizationId' in options ? options.organizationId : 'org-1',
       selectedOverrideProfileId: options.selectedOverrideProfileId ?? null,
       repoFullName: options.repoFullName,
+      platform: options.platform,
       environment: options.environment,
       onOverrideProfileSelect: jest.fn(),
     })
@@ -145,7 +147,11 @@ describe('ProfilePickerPopover environment profiles', () => {
   ])(
     'shows the default and no repository binding for a V2 environment with $repositories',
     ({ environment }) => {
-      const markup = renderPicker({ environment, repoFullName: 'acme/repo' });
+      const markup = renderPicker({
+        environment,
+        repoFullName: 'acme/repo',
+        platform: 'github',
+      });
 
       expect(triggerText(markup)).toBe('Development');
       expect(markup).toContain('Active profile');
@@ -158,6 +164,7 @@ describe('ProfilePickerPopover environment profiles', () => {
     const markup = renderPicker({
       environment: v2WithOneRepository,
       repoFullName: 'acme/repo',
+      platform: 'github',
       selectedOverrideProfileId: PROFILE.id,
     });
 
@@ -170,6 +177,7 @@ describe('ProfilePickerPopover environment profiles', () => {
     const markup = renderPicker({
       environment: v2WithOneRepository,
       repoFullName: 'acme/repo',
+      platform: 'github',
       selectedOverrideProfileId: null,
     });
 
@@ -184,7 +192,11 @@ describe('ProfilePickerPopover environment profiles', () => {
       refetch: jest.fn(),
     };
 
-    const markup = renderPicker({ environment: v2WithOneRepository, repoFullName: 'acme/repo' });
+    const markup = renderPicker({
+      environment: v2WithOneRepository,
+      repoFullName: 'acme/repo',
+      platform: 'github',
+    });
 
     expect(triggerText(markup)).toBe('No profile');
     expect(markup).toContain('Pick a profile');
@@ -202,6 +214,7 @@ describe('ProfilePickerPopover environment profiles', () => {
     const markup = renderPicker({
       environment: v2WithOneRepository,
       repoFullName: 'acme/repo',
+      platform: 'github',
       organizationId: undefined,
     });
 

@@ -1,13 +1,12 @@
 'use client';
 
 import { useMemo } from 'react';
-import { appliesRepoBindings, resolveProfileLayers } from '@kilocode/cloud-agent-profile';
 import {
   useCombinedProfileMetadata,
   useProfile,
   useProfileMetadata,
-  useRepoBindings,
 } from './useCloudAgentProfiles';
+import { useProfileLayerSelection } from './useProfileLayerSelection';
 
 /** Load the same two layers as session creation, without copying their configuration. */
 export function useEnvironmentProfiles({
@@ -29,25 +28,17 @@ export function useEnvironmentProfiles({
     organizationId: organizationId ?? '',
     enabled: enabled && !!organizationId,
   });
-  const binds = appliesRepoBindings(environment);
-  const canApplyBindings =
-    enabled && binds && !!repository?.fullName && repository.platform !== 'bitbucket';
-  const bindings = useRepoBindings({ organizationId, enabled: canApplyBindings });
-  const summaries = organizationId ? combined.data?.allProfiles : personal.data;
-  const binding = canApplyBindings
-    ? bindings.data?.find(
-        candidate =>
-          candidate.platform === repository.platform &&
-          candidate.repoFullName.toLowerCase() === repository.fullName.toLowerCase()
-      )
-    : undefined;
-  const layers = resolveProfileLayers({
-    repoBindingProfileId: binding?.profileId ?? null,
-    effectiveDefaultProfileId: organizationId
-      ? (combined.data?.effectiveDefaultId ?? null)
-      : (personal.data?.find(profile => profile.isDefault)?.id ?? null),
-    explicitOverrideProfileId: selectedProfileId ?? null,
+  const { layers, bindings } = useProfileLayerSelection({
+    organizationId,
+    repoFullName: repository?.fullName,
+    platform: repository?.platform,
+    environment,
+    enabled,
+    combined: combined.data,
+    personalProfiles: personal.data,
+    selectedProfileId,
   });
+  const summaries = organizationId ? combined.data?.allProfiles : personal.data;
   const ownerFor = (id: string | undefined) =>
     organizationId &&
     combined.data?.allProfiles.find(profile => profile.id === id)?.ownerType === 'organization'
@@ -63,7 +54,7 @@ export function useEnvironmentProfiles({
   });
   const queries = [
     organizationId ? combined : personal,
-    ...(canApplyBindings ? [bindings] : []),
+    ...(bindings ? [bindings] : []),
     ...(layers.base ? [base] : []),
     ...(layers.top ? [top] : []),
   ];

@@ -2,13 +2,12 @@
 'use client';
 
 import { useMemo } from 'react';
-import { appliesRepoBindings, resolveProfileLayers } from '@kilocode/cloud-agent-profile';
 import {
   useCombinedProfiles,
   useProfiles,
-  useRepoBindings,
   type ProfileSummaryWithOwner,
 } from '@/hooks/useCloudAgentProfiles';
+import { useProfileLayerSelection } from './useProfileLayerSelection';
 
 type SessionProfileLayersInput = {
   organizationId?: string;
@@ -61,34 +60,16 @@ export function useSessionProfileLayers({
     [organizationId, combinedData, personalProfilesData]
   );
 
-  const binds = appliesRepoBindings(environment);
-  const effectiveDefaultProfileId = organizationId
-    ? (combinedData?.effectiveDefaultId ?? null)
-    : (personalProfilesData?.find(p => p.isDefault)?.id ?? null);
-
-  const canApplyBindings = binds && Boolean(repoFullName);
-  const { data: repoBindings } = useRepoBindings({ organizationId, enabled: canApplyBindings });
-
-  const repoBindingProfileId = useMemo(() => {
-    if (!binds || !repoFullName || !repoBindings) return null;
-    const binding = repoBindings.find(
-      b =>
-        b.repoFullName.toLowerCase() === repoFullName.toLowerCase() &&
-        (!platform || b.platform === platform)
-    );
-    return binding?.profileId ?? null;
-  }, [binds, repoFullName, repoBindings, platform]);
-
-  // Shared resolution logic — same rules as the server-side merge.
-  const layers = useMemo(
-    () =>
-      resolveProfileLayers({
-        repoBindingProfileId,
-        effectiveDefaultProfileId,
-        explicitOverrideProfileId: selectedOverrideProfileId,
-      }),
-    [repoBindingProfileId, effectiveDefaultProfileId, selectedOverrideProfileId]
-  );
+  const { layers } = useProfileLayerSelection({
+    organizationId,
+    repoFullName,
+    platform,
+    environment,
+    enabled: true,
+    combined: combinedData,
+    personalProfiles: personalProfilesData,
+    selectedProfileId: selectedOverrideProfileId,
+  });
 
   const baseProfile = useMemo(
     () => (layers.base ? (allProfiles.find(p => p.id === layers.base?.profileId) ?? null) : null),

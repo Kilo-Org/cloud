@@ -1129,6 +1129,21 @@ export async function listBlankStringCandidates(
     .all();
 }
 
+/**
+ * Lists one scope's entries with their values, oldest-first (by `updated_at`).
+ * `session-attention.ts` calls it through a lazy import with a structural type.
+ */
+export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt))
+    .all();
+}
+
 /** Reads one scope's values oldest-first in one statement, for cache hydration. */
 export async function listValues(scope: string): Promise<string[]> {
   validateScope(scope);
@@ -1140,19 +1155,4 @@ export async function listValues(scope: string): Promise<string[]> {
     .orderBy(asc(kv.updatedAt))
     .all()
     .map(row => row.v);
-}
-
-/**
- * Lists one scope's entries oldest-first with their values, for stores that
- * hydrate and clean up per-key rows rather than a single serialized blob.
- */
-export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
-  validateScope(scope);
-  const db = await openDatabase();
-  return db
-    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
-    .from(kv)
-    .where(eq(kv.scope, scope))
-    .orderBy(asc(kv.updatedAt), asc(kv.k))
-    .all();
 }

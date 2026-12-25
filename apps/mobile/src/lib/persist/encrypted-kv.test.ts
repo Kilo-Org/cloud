@@ -1881,6 +1881,36 @@ describe('kv behavior', () => {
     }
   });
 
+  it('listEntryValues orders only by updated_at so the covering index serves the read', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'b', 'two');
+      await setItem('s', 'a', 'one');
+      await setItem('other', 'a', 'elsewhere');
+      sqlLog.length = 0;
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'a', v: 'one', updatedAt: 1000 },
+        { k: 'b', v: 'two', updatedAt: 1000 },
+      ]);
+
+      expect(sqlLog).toHaveLength(1);
+      const [orderBy = ''] = (sqlLog[0] ?? '').split(/order by/i).slice(1);
+      expect(orderBy.trim().replace(/;$/, '')).toMatch(
+        /^(?:["`]?\w+["`]?\.)?["`]?updated_at["`]?\s+asc$/i
+      );
+      const plan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+        .all('s')
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+      expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('setItems writes a batch in one statement, deduplicates last-write-wins, and upserts', async () => {
     await setItem('s', 'existing', 'old');
     sqlLog.length = 0;

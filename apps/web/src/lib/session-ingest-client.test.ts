@@ -28,6 +28,7 @@ import {
   fetchSharedSessionMetadata,
   fetchSharedSessionSnapshot,
   fetchSharedSessionWithMetadata,
+  invalidateSharedSessionCache,
 } from './session-ingest-client';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -1214,6 +1215,7 @@ describe('fetchSharedSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();
+    invalidateSharedSessionCache();
   });
 
   const metadata = {
@@ -1325,6 +1327,60 @@ describe('fetchSharedSession', () => {
     expect(shared?.metadata.ownerName).toBe('Sam');
     expect(shared?.messages).toEqual([]);
     expect(shared?.transcriptUnavailable).toBe(true);
+    expect(shared?.nextCursor).toBeNull();
+    expect(shared?.hasMore).toBe(false);
+  });
+
+  it('pages newest-first in chronological order and reuses the cached transcript until invalidated', async () => {
+    const makeMessage = (id: string, created: number) => ({
+      info: {
+        id,
+        sessionID: 'ses_test',
+        role: 'user',
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'anthropic', modelID: 'claude' },
+      },
+      parts: [
+        {
+          id: `prt_${id}`,
+          sessionID: 'ses_test',
+          messageID: id,
+          type: 'text',
+          text: id,
+        },
+      ],
+    });
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          metadata,
+          snapshot: {
+            info: {},
+            messages: [makeMessage('msg_1', 1), makeMessage('msg_2', 2), makeMessage('msg_3', 3)],
+          },
+        }),
+    });
+
+    const first = await fetchSharedSession('share.page.token', { limit: 2 });
+
+    expect(first?.messages.map(message => message.info.id)).toEqual(['msg_2', 'msg_3']);
+    expect(first?.nextCursor).toBe(1);
+    expect(first?.hasMore).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    const older = await fetchSharedSession('share.page.token', { cursor: 1, limit: 2 });
+
+    expect(older?.messages.map(message => message.info.id)).toEqual(['msg_1']);
+    expect(older?.nextCursor).toBeNull();
+    expect(older?.hasMore).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    invalidateSharedSessionCache('share.page.token');
+    await fetchSharedSession('share.page.token', { limit: 2 });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 });
 

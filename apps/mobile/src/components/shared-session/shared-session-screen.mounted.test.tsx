@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted harness covers the header, failure and pagination contracts of the shared session screen. */
 // The shared session header always names the session on its eyebrow line: the
 // repository when the payload has one, and otherwise the time the session
 // started, so a link without a repository never centres a title over a line it
@@ -23,9 +24,13 @@ const query = vi.hoisted(() => ({
   fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
   error: null as unknown,
   refetch: vi.fn(),
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  fetchNextPage: vi.fn(),
 }));
 
-/** The options the screen handed `useQuery`, one entry per render. */
+/** The options the screen handed `useInfiniteQuery`, one entry per render. */
 const queryOptions = vi.hoisted(() => ({ seen: [] as unknown[] }));
 
 // The read settles offline (`SETTLE_WHILE_OFFLINE`), so the failure's wording
@@ -68,7 +73,10 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
       getSharedSession: {
-        queryOptions: () => ({ queryKey: ['cliSessionsV2.getSharedSession'] }),
+        infiniteQueryOptions: (_input: unknown, options: object) => ({
+          queryKey: ['cliSessionsV2.getSharedSession'],
+          ...options,
+        }),
       },
     },
   }),
@@ -77,7 +85,7 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => connectivity.value,
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: unknown) => {
+  useInfiniteQuery: (options: unknown) => {
     queryOptions.seen.push(options);
     return query;
   },
@@ -101,7 +109,18 @@ function sharedByLabel(ownerName: string): string {
 }
 
 function sharedSession(metadata: Record<string, unknown>): Record<string, unknown> {
-  return { metadata, messages: [], transcriptUnavailable: false };
+  return {
+    pages: [
+      {
+        metadata,
+        messages: [],
+        transcriptUnavailable: false,
+        nextCursor: null,
+        hasMore: false,
+      },
+    ],
+    pageParams: [undefined],
+  };
 }
 
 /** A payload that names a repository, which most of these cases watch. */
@@ -151,6 +170,29 @@ function queryErrors(renderer: TestRenderer.ReactTestRenderer) {
   return renderer.root.findAll(node => Object.is(node.type, 'QueryError'));
 }
 
+function propOf(instance: TestRenderer.ReactTestInstance, key: string): unknown {
+  /* eslint-disable typescript-eslint/no-unsafe-member-access -- renderer props are an index signature */
+  return instance.props[key];
+  /* eslint-enable typescript-eslint/no-unsafe-member-access */
+}
+
+function transcriptProps(renderer: TestRenderer.ReactTestRenderer) {
+  const [transcript] = renderer.root.findAll(node =>
+    Object.is(node.type, 'SessionPreviewTranscript')
+  );
+  if (!transcript) {
+    throw new Error('shared session did not render a transcript');
+  }
+  return {
+    messageIds: (propOf(transcript, 'messages') as { info: { id: string } }[]).map(
+      message => message.info.id
+    ),
+    hasOlderMessages: propOf(transcript, 'hasOlderMessages'),
+    olderMessagesError: propOf(transcript, 'olderMessagesError'),
+    onLoadOlderMessages: propOf(transcript, 'onLoadOlderMessages') as () => void,
+  };
+}
+
 // The date the subtitle prints for the same payload timestamp, in the language
 // the screen formats with. The screen adds the year to a session from an
 // earlier year and leaves it off one from the current year, comparing the
@@ -180,6 +222,10 @@ beforeEach(() => {
   query.fetchStatus = 'idle';
   query.error = null;
   query.refetch.mockClear();
+  query.hasNextPage = false;
+  query.isFetchingNextPage = false;
+  query.isFetchNextPageError = false;
+  query.fetchNextPage.mockClear();
   queryOptions.seen = [];
   connectivity.value = 'unknown';
   headers.rendered = [];
@@ -258,6 +304,8 @@ describe('shared session read failure', () => {
       networkMode: 'always',
       refetchOnReconnect: true,
       retry: 1,
+      staleTime: 60_000,
+      maxPages: 5,
     });
     renderer.unmount();
   });
@@ -309,6 +357,66 @@ describe('shared session transcript boundary', () => {
     );
     expect(transcripts).toHaveLength(1);
     expect(transcripts[0]?.props.untrusted).toBe(true);
+    renderer.unmount();
+  });
+
+  it('flattens pages oldest-to-newest and deduplicates messages by id', () => {
+    const page = (ids: string[], nextCursor: number | null, hasMore: boolean) => ({
+      metadata: {
+        title: 'Fix login',
+        ownerName: 'alice',
+        gitUrl: 'Kilo-Org/cloud',
+        gitBranch: 'main',
+        createdAt: CREATED_AT,
+      },
+      messages: ids.map(id => ({ info: { id }, parts: [] })),
+      transcriptUnavailable: false,
+      nextCursor,
+      hasMore,
+    });
+    query.data = {
+      pages: [page(['msg_2', 'msg_3'], 1, true), page(['msg_1', 'msg_2'], null, false)],
+      pageParams: [undefined, 1],
+    };
+    const renderer = renderScreen();
+
+    expect(transcriptProps(renderer).messageIds).toEqual(['msg_1', 'msg_2', 'msg_3']);
+    renderer.unmount();
+  });
+
+  it('keeps loaded messages and offers inline retry when an older page fails', () => {
+    query.data = {
+      pages: [
+        {
+          metadata: {
+            title: 'Fix login',
+            ownerName: 'alice',
+            gitUrl: 'Kilo-Org/cloud',
+            gitBranch: 'main',
+            createdAt: CREATED_AT,
+          },
+          messages: [{ info: { id: 'msg_2' }, parts: [] }],
+          transcriptUnavailable: false,
+          nextCursor: 1,
+          hasMore: true,
+        },
+      ],
+      pageParams: [undefined],
+    };
+    query.hasNextPage = true;
+    query.isError = true;
+    query.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    query.isFetchNextPageError = true;
+    const renderer = renderScreen();
+
+    const transcript = transcriptProps(renderer);
+    expect(transcript.messageIds).toEqual(['msg_2']);
+    expect(transcript.hasOlderMessages).toBe(true);
+    expect(transcript.olderMessagesError).toEqual({ kind: 'retryable' });
+    expect(queryErrors(renderer)).toHaveLength(0);
+
+    transcript.onLoadOlderMessages();
+    expect(query.fetchNextPage).toHaveBeenCalled();
     renderer.unmount();
   });
 });

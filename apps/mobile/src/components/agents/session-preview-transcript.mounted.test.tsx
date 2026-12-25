@@ -170,12 +170,22 @@ vi.mock('./session-message-list', async () => {
     items: readonly StoredMessage[];
     keyExtractor: (item: StoredMessage) => string;
     renderItem: (info: { item: StoredMessage; index: number; target: string }) => ReactNode;
+    hasOlderMessages: boolean;
+    isLoadingOlderMessages: boolean;
+    olderMessagesError: unknown;
+    onLoadOlderMessages: () => void;
   };
   return {
     SessionMessageList: (props: ListProps) =>
       React.createElement(
         'SessionMessageList',
-        { itemCount: props.items.length },
+        {
+          itemCount: props.items.length,
+          hasOlderMessages: props.hasOlderMessages,
+          isLoadingOlderMessages: props.isLoadingOlderMessages,
+          olderMessagesError: props.olderMessagesError,
+          onLoadOlderMessages: props.onLoadOlderMessages,
+        },
         props.items.map((item, index) =>
           React.createElement(
             'Row',
@@ -424,6 +434,57 @@ describe('SessionPreviewTranscript untrusted transcript', () => {
     );
     expect(requested).toContain('trusted-command');
     expect(requested).not.toContain('untrusted-command');
+  });
+});
+
+describe('SessionPreviewTranscript older-message pagination', () => {
+  it('defaults to no older pages and forwards the pagination contract when provided', () => {
+    const defaultRenderer = mountTranscript([
+      makeAssistantMessage('m1', [makeBashPart('bash-default', COMMAND, OUTPUT)]),
+    ]);
+    const [defaultList] = defaultRenderer.root.findAll(node =>
+      Object.is(node.type, 'SessionMessageList')
+    );
+    if (!defaultList) {
+      throw new Error('default transcript did not render a message list');
+    }
+    expect(propOf(defaultList, 'hasOlderMessages')).toBe(false);
+    expect(propOf(defaultList, 'olderMessagesError')).toBeNull();
+
+    const onLoadOlderMessages = vi.fn();
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(SessionPreviewTranscript, {
+          sessionId: 's1',
+          messages: [makeAssistantMessage('m2', [])],
+          isLoading: false,
+          isError: false,
+          error: undefined,
+          onRetry: () => undefined,
+          hasOlderMessages: true,
+          isLoadingOlderMessages: true,
+          olderMessagesError: { kind: 'retryable' },
+          onLoadOlderMessages: () => {
+            onLoadOlderMessages();
+          },
+        })
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mounted.push(renderer);
+    const [list] = renderer.root.findAll(node => Object.is(node.type, 'SessionMessageList'));
+    if (!list) {
+      throw new Error('transcript did not render a message list');
+    }
+    expect(propOf(list, 'hasOlderMessages')).toBe(true);
+    expect(propOf(list, 'isLoadingOlderMessages')).toBe(true);
+    expect(propOf(list, 'olderMessagesError')).toEqual({ kind: 'retryable' });
+    (propOf(list, 'onLoadOlderMessages') as () => void)();
+    expect(onLoadOlderMessages).toHaveBeenCalledTimes(1);
   });
 });
 

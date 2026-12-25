@@ -1232,6 +1232,8 @@ const ShareSessionInputSchema = UnshareSessionInputSchema.extend(sessionShareOpt
  */
 const GetSharedSessionInputSchema = z.object({
   share_token: z.string().min(1).max(4096),
+  cursor: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(100).optional(),
 });
 
 function addCreatedOnPlatformConditions(
@@ -4081,7 +4083,10 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(GetSharedSessionInputSchema)
     .query(async ({ input }) => {
-      const shared = await fetchSharedSession(input.share_token);
+      const shared = await fetchSharedSession(input.share_token, {
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+      });
       if (!shared) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });
       }

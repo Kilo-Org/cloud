@@ -41,6 +41,16 @@ const currentIdentity = vi.hoisted(() => ({
 
 const routerPush = vi.hoisted(() => vi.fn());
 const memberRowProps = vi.hoisted(() => [] as Record<string, unknown>[]);
+const invitedRowProps = vi.hoisted(() => [] as Record<string, unknown>[]);
+const inviteHooks = vi.hoisted(() => {
+  const resendMutate = vi.fn();
+  const deleteMutate = vi.fn();
+  const useResendInvite = vi.fn((..._args: unknown[]) => ({ mutate: resendMutate }));
+  const useOrganizationMutations = vi.fn((..._args: unknown[]) => ({
+    deleteInvite: { mutate: deleteMutate },
+  }));
+  return { resendMutate, deleteMutate, useResendInvite, useOrganizationMutations };
+});
 
 /** The smallest box the control-size audit accepts on a control's own node. */
 const MIN_BOX_DP = 28;
@@ -135,7 +145,18 @@ vi.mock('@/components/empty-state', () => ({
 }));
 
 vi.mock('@/components/organization/invited-member-row', () => ({
-  InvitedMemberRow: () => null,
+  InvitedMemberRow: (props: Record<string, unknown>) => {
+    invitedRowProps.push(props);
+    return null;
+  },
+}));
+
+vi.mock('@/lib/hooks/use-organization-mutations', () => ({
+  useOrganizationMutations: (...args: unknown[]) => inviteHooks.useOrganizationMutations(...args),
+}));
+
+vi.mock('@/components/organization/invited-member-row-state', () => ({
+  useResendInvite: (...args: unknown[]) => inviteHooks.useResendInvite(...args),
 }));
 
 vi.mock('@/components/organization/member-row', () => ({
@@ -243,6 +264,61 @@ beforeEach(() => {
   currentIdentity.isLoading = false;
   routerPush.mockClear();
   memberRowProps.length = 0;
+  invitedRowProps.length = 0;
+  inviteHooks.resendMutate.mockClear();
+  inviteHooks.deleteMutate.mockClear();
+  inviteHooks.useResendInvite.mockClear();
+  inviteHooks.useOrganizationMutations.mockClear();
+});
+
+describe('OrganizationMembersScreen invite mutations', () => {
+  const invitedMembers = [
+    {
+      status: 'invited',
+      inviteId: 'invite-1',
+      email: 'one@example.com',
+      role: 'member',
+      inviteDate: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      status: 'invited',
+      inviteId: 'invite-2',
+      email: 'two@example.com',
+      role: 'member',
+      inviteDate: '2026-12-02T10:00:00.000Z',
+    },
+    {
+      status: 'invited',
+      inviteId: 'invite-3',
+      email: 'three@example.com',
+      role: 'member',
+      inviteDate: '2026-12-03T10:00:00.000Z',
+    },
+  ];
+
+  it('shares one mutation subscription across all invited rows and delegates row actions', async () => {
+    withMembersQuery.data = { settings: {}, members: invitedMembers };
+    const { unmount } = await renderWithProviders(createElement(OrganizationMembersScreen));
+
+    expect(inviteHooks.useOrganizationMutations).toHaveBeenCalledTimes(1);
+    expect(inviteHooks.useResendInvite).toHaveBeenCalledTimes(1);
+    expect(invitedRowProps).toHaveLength(invitedMembers.length);
+
+    for (const [index, props] of invitedRowProps.entries()) {
+      expect(typeof props.onResendInvite).toBe('function');
+      expect(typeof props.onRevokeInvite).toBe('function');
+      act(() => {
+        (props.onResendInvite as (inviteId: string) => void)(`invite-${index + 1}`);
+        (props.onRevokeInvite as (inviteId: string) => void)(`invite-${index + 1}`);
+      });
+    }
+
+    for (let index = 1; index <= invitedMembers.length; index += 1) {
+      expect(inviteHooks.resendMutate).toHaveBeenCalledWith({ inviteId: `invite-${index}` });
+      expect(inviteHooks.deleteMutate).toHaveBeenCalledWith({ inviteId: `invite-${index}` });
+    }
+    unmount();
+  });
 });
 
 describe('OrganizationMembersScreen empty-state precedence', () => {

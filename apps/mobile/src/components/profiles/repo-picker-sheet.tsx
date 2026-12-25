@@ -279,6 +279,7 @@ export function RepoPickerSheet({
       {body === null ? (
         <FlashList<RepoOption>
           ref={listRef}
+          nestedScrollEnabled
           style={listStyle}
           contentContainerStyle={listContentStyle}
           data={visibleRepos}
@@ -290,6 +291,7 @@ export function RepoPickerSheet({
         />
       ) : (
         <ScrollView
+          nestedScrollEnabled
           className="flex-1"
           contentContainerClassName="pb-4"
           {...SEARCHABLE_PICKER_LIST_PROPS}

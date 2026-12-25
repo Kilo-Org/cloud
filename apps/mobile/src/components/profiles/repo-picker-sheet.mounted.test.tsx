@@ -295,6 +295,8 @@ describe('RepoPickerSheet empty state', () => {
   it('renders the loading state with no failure body', () => {
     mountSheet(connectedServicesHref(), { isLoading: true });
 
+    const [scroll] = nodesOfType('ScrollView');
+    expect(scroll?.props.nestedScrollEnabled).toBe(true);
     expect(nodesOfType('RowSkeleton').length).toBeGreaterThan(0);
     expect(nodesOfType('EmptyState')).toHaveLength(0);
     expect(actionProps()).toBeUndefined();
@@ -343,6 +345,7 @@ describe('RepoPickerSheet repository list', () => {
     }
     expect(nodesOfType('ScrollView')).toHaveLength(0);
     expect(nodesOfType('ChoiceRow')).toHaveLength(2);
+    expect(list.props.nestedScrollEnabled).toBe(true);
     expect(list.props.keyboardShouldPersistTaps).toBe('always');
     expect(list.props.keyboardDismissMode).toBe('on-drag');
     expect(list.props.showsVerticalScrollIndicator).toBe(false);

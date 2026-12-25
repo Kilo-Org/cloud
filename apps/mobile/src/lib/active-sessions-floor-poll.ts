@@ -17,6 +17,7 @@ import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import {
   CancelledError,
+  onlineManager,
   type QueryClient,
   type QueryFunction,
   type QueryKey,
@@ -274,9 +275,10 @@ type UseActiveSessionsFloorPollOptions = {
  * Owns the `activeSessions.list` floor poll for the app. The interval is armed
  * only while `enabled && visible` and re-arms when `connected` flips (30s
  * connected, 10s offline, the intervals the query shipped). A tick is skipped
- * while the app is not foregrounded, while a tick is already in flight, or
- * before the first payload is in the cache (nothing to compare against, and an
- * empty cache belongs to the initial fetch, not this poll).
+ * while the app is not foregrounded, while the device is offline, while a tick
+ * is already in flight, or before the first payload is in the cache (nothing
+ * to compare against, and an empty cache belongs to the initial fetch, not
+ * this poll).
  *
  * On the false->true edge of the `enabled && visible` gate — a surface that
  * shows live agents becoming visible, or the read gate re-arming — one leading
@@ -311,7 +313,7 @@ export function useActiveSessionsFloorPoll({
     }
     const controller = new AbortController();
     const tick = async (): Promise<void> => {
-      if (AppState.currentState !== 'active' || inFlight.current) {
+      if (AppState.currentState !== 'active' || !onlineManager.isOnline() || inFlight.current) {
         return;
       }
       // The payload this tick compares against, captured before the fetch.

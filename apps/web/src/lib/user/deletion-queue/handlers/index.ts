@@ -1,6 +1,8 @@
 import { UserDeletionStepKey } from '@kilocode/db/schema-types';
 import type { DeletionHandler } from '@/lib/user/deletion-queue/handlers/common';
 import { handleAnonymize } from '@/lib/user/deletion-queue/handlers/anonymize';
+import { handleApiRequestLogs } from '@/lib/user/deletion-queue/handlers/api-request-logs';
+import { handleFactoryData } from '@/lib/user/deletion-queue/handlers/factory-data';
 import { handleCliV1Blobs } from '@/lib/user/deletion-queue/handlers/cli-v1';
 import { handleCliV2Sessions } from '@/lib/user/deletion-queue/handlers/cli-v2';
 import { handleCompletionEmail } from '@/lib/user/deletion-queue/handlers/completion-email';
@@ -25,6 +27,8 @@ const handlers = {
   [UserDeletionStepKey.Posthog]: handlePosthog,
   [UserDeletionStepKey.Substack]: handleSubstack,
   [UserDeletionStepKey.Iterable]: handleIterable,
+  [UserDeletionStepKey.ApiRequestLogs]: handleApiRequestLogs,
+  [UserDeletionStepKey.FactoryData]: handleFactoryData,
   [UserDeletionStepKey.Anonymize]: handleAnonymize,
   [UserDeletionStepKey.PylonReply]: handlePylonReply,
   [UserDeletionStepKey.PylonFinalize]: handlePylonFinalize,

@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "response-body", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "response-body/require-disposal-before-return": "error"
+  }
+}

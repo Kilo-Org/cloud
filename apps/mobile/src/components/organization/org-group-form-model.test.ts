@@ -58,9 +58,62 @@ describe('toggleOrgGroupMembers', () => {
   });
 
   it('returns the same selection when everyone visible is already selected', () => {
-    expect(toggleOrgGroupMembers(['a', 'b'], ['a', 'b'], true)).toEqual(['a', 'b']);
+    const selected = ['a', 'b'];
+    expect(toggleOrgGroupMembers(selected, ['a', 'b'], true)).toBe(selected);
+  });
+
+  it('handles empty inputs in both directions', () => {
+    const selected = ['hidden'];
+    expect(toggleOrgGroupMembers([], [], true)).toEqual([]);
+    expect(toggleOrgGroupMembers(selected, [], true)).toBe(selected);
+    expect(toggleOrgGroupMembers([], ['a'], true)).toEqual(['a']);
+    expect(toggleOrgGroupMembers(selected, [], false)).toEqual(selected);
+    expect(toggleOrgGroupMembers([], ['a'], false)).toEqual([]);
+  });
+
+  it('preserves order for disjoint, partial, and full overlap', () => {
+    expect(toggleOrgGroupMembers(['c', 'a'], ['d', 'b'], true)).toEqual(['c', 'a', 'd', 'b']);
+    expect(toggleOrgGroupMembers(['c', 'a'], ['b', 'a', 'd'], true)).toEqual(['c', 'a', 'b', 'd']);
+    expect(toggleOrgGroupMembers(['c', 'a'], ['b', 'a'], false)).toEqual(['c']);
+    expect(toggleOrgGroupMembers(['c', 'a', 'b'], ['c', 'a', 'b'], false)).toEqual([]);
+  });
+
+  it('keeps membership lookups linear when selecting all visible members', () => {
+    const count = 200;
+    const selected = Array.from({ length: count }, (_, index) => `selected-${index}`);
+    const visible = Array.from({ length: count }, (_, index) => `visible-${index}`);
+    const counting = countArrayIndexReads(selected);
+
+    expect(toggleOrgGroupMembers(counting.array, visible, true)).toHaveLength(count * 2);
+    expect(counting.indexReads()).toBeLessThan(count * 4);
+  });
+
+  it('keeps membership lookups linear when clearing all visible members', () => {
+    const count = 200;
+    const selected = Array.from({ length: count }, (_, index) => `selected-${index}`);
+    const visible = Array.from({ length: count }, (_, index) => `visible-${index}`);
+    const counting = countArrayIndexReads(visible);
+
+    expect(toggleOrgGroupMembers(selected, counting.array, false)).toEqual(selected);
+    expect(counting.indexReads()).toBeLessThan(count * 4);
   });
 });
+
+function countArrayIndexReads<T>(values: readonly T[]): {
+  array: readonly T[];
+  indexReads: () => number;
+} {
+  let reads = 0;
+  const array = new Proxy([...values], {
+    get(target, property, receiver) {
+      if (typeof property === 'string' && /^\d+$/.test(property)) {
+        reads += 1;
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  return { array, indexReads: () => reads };
+}
 
 describe('filterOrgGroupMembers', () => {
   const ANAIS = {

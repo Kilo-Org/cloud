@@ -81,9 +81,11 @@ export function toggleOrgGroupMembers(
   selected: boolean
 ): readonly string[] {
   if (!selected) {
-    return memberIds.filter(id => !visibleMemberIds.includes(id));
+    const visible = new Set(visibleMemberIds);
+    return memberIds.filter(id => !visible.has(id));
   }
-  const added = visibleMemberIds.filter(id => !memberIds.includes(id));
+  const existing = new Set(memberIds);
+  const added = visibleMemberIds.filter(id => !existing.has(id));
   return added.length === 0 ? memberIds : [...memberIds, ...added];
 }
 

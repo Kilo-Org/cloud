@@ -1,8 +1,7 @@
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useMemo } from 'react';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useCloudAgentModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { buildContextLengthByModelId } from '@/components/cloud-agent-next/model-context-lengths';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 
@@ -51,16 +50,7 @@ export function useOrganizationModels(
   });
 
   const modelOptions = useMemo<ModelOption[]>(() => {
-    return (
-      openRouterModels?.data.map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: findModelVariantKeys(model.opencode, model.id),
-      })) ?? []
-    );
+    return openRouterModels?.data.map(catalogModelToOption) ?? [];
   }, [openRouterModels]);
 
   const contextLengthByModelId = useMemo(

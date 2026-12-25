@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS,
+  POSTHOG_MAX_OFFSET,
   PosthogFlagsDependentsRequestSchema,
   PosthogFlagsGetRequestSchema,
   PosthogFlagsListRequestSchema,
@@ -34,7 +35,7 @@ type AuditFields = {
 
 const DEFAULT_LIST_LIMIT = 100;
 const SEARCH_SCAN_PAGE_SIZE = 100;
-const MAX_SEARCH_SCAN_FLAGS = 10_000;
+const MAX_SEARCH_SCAN_FLAGS = POSTHOG_MAX_OFFSET;
 const MAX_SEARCH_SCAN_PAGES = MAX_SEARCH_SCAN_FLAGS / SEARCH_SCAN_PAGE_SIZE;
 
 async function posthogAuditMetadata(operation: PosthogOperation, body: AuditFields) {
@@ -95,7 +96,8 @@ export function posthogRoutes(
                   durationMs,
                   count,
                   // An empty page cannot advance: repeating its offset would loop forever.
-                  nextOffset: results.length > 0 && end < count && end <= 10_000 ? end : null,
+                  nextOffset:
+                    results.length > 0 && end < count && end <= POSTHOG_MAX_OFFSET ? end : null,
                   flags: results,
                 },
                 rowCount: Math.min(results.length, INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
@@ -147,7 +149,7 @@ export function posthogRoutes(
               status: 'ok',
               durationMs: session.elapsedMs(),
               count,
-              nextOffset: flags.length > 0 && end < count && end <= 10_000 ? end : null,
+              nextOffset: flags.length > 0 && end < count && end <= POSTHOG_MAX_OFFSET ? end : null,
               flags,
             },
             rowCount: Math.min(flags.length, INTERNAL_READ_PROXY_MAX_RESULT_ROWS),

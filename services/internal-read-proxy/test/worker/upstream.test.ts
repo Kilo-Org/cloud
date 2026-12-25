@@ -631,13 +631,29 @@ describe('redactSensitive', () => {
   });
 
   it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
-    const started = performance.now();
-    redactSensitive('eyJ'.repeat(100_000));
-    redactSensitive(`eyJ${'.a'.repeat(100_000)}`);
-    redactSensitive(`user@${'-'.repeat(100_000)}x`);
-    redactSensitive('a@b.co-'.repeat(20_000));
-    redactSensitive('a%40b '.repeat(20_000));
-    expect(performance.now() - started).toBeLessThan(200);
+    const adversarialInputs = (scale: number) => [
+      'eyJ'.repeat(25_000 * scale),
+      `eyJ${'.a'.repeat(25_000 * scale)}`,
+      `user@${'-'.repeat(25_000 * scale)}x`,
+      'a@example.com-'.repeat(5_000 * scale),
+      'a%40b '.repeat(5_000 * scale),
+    ];
+    const measure = (scale: number) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const started = performance.now();
+        for (const input of adversarialInputs(scale)) redactSensitive(input);
+        best = Math.min(best, performance.now() - started);
+      }
+      return best;
+    };
+    measure(1);
+    const baseline = measure(1);
+    const scaled = measure(4);
+    // Linear work grows with input size; quadratic backtracking grows ~16x for a 4x input.
+    // Compare scaling instead of a machine-dependent absolute budget, and keep a generous cap.
+    expect(scaled).toBeLessThan(baseline * 8 + 25);
+    expect(scaled).toBeLessThan(2_000);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
     expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');

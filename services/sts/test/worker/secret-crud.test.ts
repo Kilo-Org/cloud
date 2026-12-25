@@ -35,6 +35,7 @@ import {
   type RevocationFeedSource,
 } from '@kilocode/verify';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { sql } from 'drizzle-orm';
 import {
@@ -76,7 +77,6 @@ import {
   gateForOperation,
   duplicateOfShared,
   readerWorkloads,
-  sha256Hex,
   valueReferencesSecret,
 } from '../../src/secret-crud/gates';
 import {

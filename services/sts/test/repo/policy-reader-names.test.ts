@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
@@ -86,27 +87,34 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
 };
 
 /**
- * Names a reader still maps while its shipped policy grants no such secret. All seven keep
- * `INTERNAL_API_SECRET` or `NEXTAUTH_SECRET` for a non-production arm: `session-ingest` for local
- * `pnpm dev` (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against the loopback broker), `auto-routing`
- * for its sender switches, `kilo-code-review-worker` for its `legacy` caller arm, `user-data-export`
- * for its non-production shared-key admission arm, `cloud-agent-next` for its
- * local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local assignment signing,
- * and `git-token-service` for its local shared-key git assertion. Production mints every bot token at UTS
- * and pins the STS sender, so the policy grants none of them.
+ * Names a reader still maps while its shipped policy grants no such secret. The migrated Workers
+ * declare theirs in `WORKER_SECRET_CONTRACTS`; the remaining readers keep `INTERNAL_API_SECRET` or
+ * `NEXTAUTH_SECRET` for a non-production arm: `auto-routing` for its sender switches,
+ * `kilo-code-review-worker` for its `legacy` caller arm, `cloud-agent-next` for its local
+ * `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local assignment signing, and
+ * `git-token-service` for its local shared-key git assertion. Production mints every bot token at
+ * UTS and pins the STS sender, so the policy grants none of them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
-  'session-ingest': ['INTERNAL_API_SECRET'],
   'auto-routing': ['INTERNAL_API_SECRET'],
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
   'cloudflare-gmail-push': ['INTERNAL_API_SECRET'],
   'kiloclaw-inbound-email': ['INTERNAL_API_SECRET'],
-  'user-data-export': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
   'kilo-ai-attribution': ['AI_ATTRIBUTION_ADMIN_SECRET'],
   'git-token-service': ['NEXTAUTH_SECRET'],
 };
+
+const migratedContracts = Object.entries(WORKER_SECRET_CONTRACTS);
+
+function localOnlyReaderNames(workload: string): readonly string[] {
+  if (workload in WORKER_SECRET_CONTRACTS) {
+    return WORKER_SECRET_CONTRACTS[workload as keyof typeof WORKER_SECRET_CONTRACTS]
+      .localOnlyReaderNames;
+  }
+  return LOCAL_ONLY_READER_NAMES[workload] ?? [];
+}
 
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */
 function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, string> } {
@@ -128,6 +136,12 @@ describe('policy secrets match the reader that serves them', () => {
   const { byDir, dirOf } = configs();
   const readerOf = new Map<string, Array<[string, string]>>();
   const canonicalOf = new Map<string, Array<[string, string]>>();
+  for (const [workload, contract] of migratedContracts) {
+    if ('bindings' in contract) readerOf.set(workload, Object.entries(contract.bindings));
+    if ('canonicalStsNames' in contract) {
+      canonicalOf.set(workload, Object.entries(contract.canonicalStsNames));
+    }
+  }
   for (const [workload, dir] of dirOf) {
     const file = join(dir, 'src/secrets.ts');
     if (!existsSync(join(repoRoot, file))) continue;
@@ -150,6 +164,23 @@ describe('policy secrets match the reader that serves them', () => {
     expect(canonicalOf.size).toBeGreaterThan(0);
   });
 
+  for (const [workload, contract] of migratedContracts) {
+    it(`${workload}'s shipped policy matches the shared secret contract`, () => {
+      const entry = policies.find(candidate => candidate.policy.workload === workload);
+      if (entry === undefined) throw new Error(`no shipped policy for ${workload}`);
+      const { policy } = entry;
+      const localOnlySecrets = policy.localOnlySecrets ?? [];
+      const baseSecrets = policy.secrets.filter(name => !localOnlySecrets.includes(name));
+      expect([...baseSecrets].sort()).toEqual([...contract.baseSecrets].sort());
+      expect([...localOnlySecrets].sort()).toEqual([...contract.localOnlySecrets].sort());
+      const production = policy.environmentGrants.production;
+      expect([...(production?.secrets ?? [])].sort()).toEqual(
+        [...contract.productionSecrets].sort()
+      );
+      expect(production?.aliases ?? {}).toEqual(contract.aliases);
+    });
+  }
+
   for (const { file, policy } of policies) {
     const reader = readerOf.get(policy.workload);
     const canonical = canonicalOf.get(policy.workload);
@@ -169,7 +200,7 @@ describe('policy secrets match the reader that serves them', () => {
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
       const names = reader
         .map(([stsName]) => stsName)
-        .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name));
+        .filter(name => !localOnlyReaderNames(policy.workload).includes(name));
       const canonicalNames = (canonical ?? []).map(([, canonicalName]) => canonicalName);
       const granted =
         canonical === undefined ? policy.secrets : effectivePolicy(policy, 'production').secrets;
@@ -185,7 +216,12 @@ describe('policy secrets match the reader that serves them', () => {
   }
 
   it('keeps every local-only reader name while its reader still declares it', () => {
-    const unknown = Object.entries(LOCAL_ONLY_READER_NAMES).flatMap(([workload, names]) =>
+    const unknown = [
+      ...Object.entries(LOCAL_ONLY_READER_NAMES),
+      ...migratedContracts.map(
+        ([workload, contract]) => [workload, contract.localOnlyReaderNames] as const
+      ),
+    ].flatMap(([workload, names]) =>
       names
         .filter(name => !(readerOf.get(workload) ?? []).some(([declared]) => declared === name))
         .map(name => `${workload}:${name}`)

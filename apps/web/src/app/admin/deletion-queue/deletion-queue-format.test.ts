@@ -15,11 +15,13 @@ import {
   isUserDeletionRequestStatus,
   isUserDeletionStepStatus,
 } from '@/lib/user/deletion-queue/deletion-types';
+import { UserDeletionPhase } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   DELETION_QUEUE_TABS,
   DELETION_QUEUE_TAB_LABELS,
   STATUS_BADGE_CLASSES,
   STEP_LABELS,
+  buildDeletionProgressGroups,
   deletionNotifyChannel,
   deletionNotifyStepSkipped,
   deletionPreflightProgress,
@@ -216,6 +218,7 @@ describe('deletionNotifyChannel', () => {
       expect(deletionNotifyStepSkipped('completion_email', 'none')).toBe(true);
       expect(deletionNotifyStepSkipped('pylon_reply', 'none')).toBe(true);
       expect(deletionNotifyStepSkipped('pylon_finalize', 'none')).toBe(true);
+      expect(deletionNotifyStepSkipped('pylon_contact', 'none')).toBe(false);
       expect(deletionNotifyStepSkipped('anonymize', 'none')).toBe(false);
     }
   );
@@ -261,9 +264,97 @@ describe('deletionNotifyStepSkipped', () => {
   it('skips the unused customer notification for each channel', () => {
     expect(deletionNotifyStepSkipped('completion_email', 'pylon')).toBe(true);
     expect(deletionNotifyStepSkipped('pylon_reply', 'pylon')).toBe(false);
+    expect(deletionNotifyStepSkipped('pylon_contact', 'pylon')).toBe(false);
     expect(deletionNotifyStepSkipped('pylon_reply', 'email')).toBe(true);
     expect(deletionNotifyStepSkipped('pylon_finalize', 'email')).toBe(true);
     expect(deletionNotifyStepSkipped('completion_email', 'email')).toBe(false);
+    expect(deletionNotifyStepSkipped('pylon_contact', 'email')).toBe(false);
+    expect(deletionNotifyStepSkipped('completion_email', 'none')).toBe(true);
+    expect(deletionNotifyStepSkipped('pylon_contact', 'none')).toBe(false);
+  });
+});
+
+describe('buildDeletionProgressGroups', () => {
+  const tasks = [
+    {
+      stepKey: UserDeletionStepKey.Posthog,
+      phase: UserDeletionPhase.Teardown,
+      status: UserDeletionStepStatus.Succeeded,
+      unlocked: true,
+    },
+    {
+      stepKey: UserDeletionStepKey.Anonymize,
+      phase: UserDeletionPhase.Anonymize,
+      status: UserDeletionStepStatus.Pending,
+      unlocked: true,
+    },
+    {
+      stepKey: UserDeletionStepKey.PylonReply,
+      phase: UserDeletionPhase.Finalize,
+      status: UserDeletionStepStatus.Pending,
+      unlocked: false,
+    },
+    {
+      stepKey: UserDeletionStepKey.CompletionEmail,
+      phase: UserDeletionPhase.Finalize,
+      status: UserDeletionStepStatus.Pending,
+      unlocked: false,
+    },
+    {
+      stepKey: UserDeletionStepKey.PylonContact,
+      phase: UserDeletionPhase.Finalize,
+      status: UserDeletionStepStatus.Pending,
+      unlocked: false,
+    },
+  ];
+
+  it('groups server-ordered tasks by phase and hides unused notification steps', () => {
+    const pylonGroups = buildDeletionProgressGroups(tasks, 'pylon');
+    expect(pylonGroups.map(group => group.phase)).toEqual([
+      UserDeletionPhase.Teardown,
+      UserDeletionPhase.Anonymize,
+      UserDeletionPhase.Finalize,
+    ]);
+    expect(pylonGroups[0].tasks.map(task => task.stepKey)).toEqual([UserDeletionStepKey.Posthog]);
+    expect(pylonGroups[2].tasks.map(task => task.stepKey)).toEqual([
+      UserDeletionStepKey.PylonReply,
+      UserDeletionStepKey.PylonContact,
+    ]);
+
+    const emailGroups = buildDeletionProgressGroups(tasks, 'email');
+    expect(emailGroups[2].tasks.map(task => task.stepKey)).toEqual([
+      UserDeletionStepKey.CompletionEmail,
+      UserDeletionStepKey.PylonContact,
+    ]);
+
+    const noneGroups = buildDeletionProgressGroups(tasks, 'none');
+    expect(noneGroups.map(group => group.phase)).toEqual([
+      UserDeletionPhase.Teardown,
+      UserDeletionPhase.Anonymize,
+      UserDeletionPhase.Finalize,
+    ]);
+    expect(noneGroups[2].tasks.map(task => task.stepKey)).toEqual([
+      UserDeletionStepKey.PylonContact,
+    ]);
+  });
+
+  it('renders future catalog steps by phase without client changes', () => {
+    const groups = buildDeletionProgressGroups(
+      [
+        ...tasks,
+        {
+          stepKey: 'future_cleanup',
+          phase: UserDeletionPhase.Teardown,
+          status: UserDeletionStepStatus.Pending,
+          unlocked: true,
+        },
+      ],
+      'pylon'
+    );
+    expect(groups[0].tasks.map(task => task.stepKey)).toEqual([
+      UserDeletionStepKey.Posthog,
+      'future_cleanup',
+    ]);
   });
 });
 

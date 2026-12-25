@@ -26,6 +26,7 @@ import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
 import { resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
+import { GITHUB_TOKEN_EXPIRY_BUFFER_MS as EXPIRY_MS } from './lib/github-token-expiry.js';
 import {
   readDevRsaPrivateKey,
   readGitTokenServiceSecret,
@@ -39,7 +40,6 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const RefreshErrorResponseSchema = z.object({ error: z.literal('bad_refresh_token') });
 
 const DEFAULT_GITHUB_KMS_DEK_CACHE_MAX_ENTRIES = 1000;
@@ -683,8 +683,7 @@ export class GitHubAppCredentialLifecycle {
     }
     if (
       !options.force &&
-      new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() >=
-        EXPIRY_BUFFER_MS
+      new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() >= EXPIRY_MS
     ) {
       return 'refreshed';
     }

@@ -121,6 +121,27 @@ export type CapturedRequest = {
   triggerSource: string;
 };
 
+/** Table-level metadata for one captured request; excludes raw headers, body, and request metadata. */
+export type CapturedRequestSummary = Pick<
+  CapturedRequest,
+  | 'id'
+  | 'timestamp'
+  | 'method'
+  | 'path'
+  | 'startedAt'
+  | 'completedAt'
+  | 'processStatus'
+  | 'cloudAgentSessionId'
+  | 'errorMessage'
+  | 'triggerSource'
+>;
+
+/** Admin-scope metadata; includes raw headers for server-side masking and body byte length. */
+export type CapturedRequestAdminSummary = CapturedRequestSummary & {
+  headers: Record<string, string>;
+  bodyByteLength: number;
+};
+
 /** One dispatch's claim on a captured request (`TriggerDO.claimDispatch`). */
 export type DispatchClaim = {
   cloudAgentSessionId: string;
@@ -211,6 +232,8 @@ export class TriggerDO extends DurableObject<Env> {
       this.prototype.getExecutionUserId,
       this.prototype.getAuthConfig,
       this.prototype.listRequests,
+      this.prototype.listRequestSummaries,
+      this.prototype.listAdminRequestSummaries,
       this.prototype.getRequest,
       this.prototype.authorizeAutomationDispatch,
       this.prototype.hasLiveCallbackCapability
@@ -1016,6 +1039,63 @@ export class TriggerDO extends DurableObject<Env> {
     const capturedRequests = rows.map(recordToCapturedRequest);
 
     return { requests: capturedRequests };
+  }
+
+  async listRequestSummaries(limit: number = 50): Promise<{ requests: CapturedRequestSummary[] }> {
+    await this.ensureSchema();
+    const clampedLimit = clampRequestLimit(limit);
+    const rows = this.db
+      .select({
+        id: requestsTable.id,
+        timestamp: requestsTable.timestamp,
+        method: requestsTable.method,
+        path: requestsTable.path,
+        startedAt: requestsTable.started_at,
+        completedAt: requestsTable.completed_at,
+        processStatus: requestsTable.process_status,
+        cloudAgentSessionId: requestsTable.cloud_agent_session_id,
+        errorMessage: requestsTable.error_message,
+        triggerSource: requestsTable.trigger_source,
+      })
+      .from(requestsTable)
+      .orderBy(desc(requestsTable.timestamp))
+      .limit(clampedLimit)
+      .all();
+
+    return { requests: rows };
+  }
+
+  async listAdminRequestSummaries(
+    limit: number = 50
+  ): Promise<{ requests: CapturedRequestAdminSummary[] }> {
+    await this.ensureSchema();
+    const clampedLimit = clampRequestLimit(limit);
+    const rows = this.db
+      .select({
+        id: requestsTable.id,
+        timestamp: requestsTable.timestamp,
+        method: requestsTable.method,
+        path: requestsTable.path,
+        startedAt: requestsTable.started_at,
+        completedAt: requestsTable.completed_at,
+        processStatus: requestsTable.process_status,
+        cloudAgentSessionId: requestsTable.cloud_agent_session_id,
+        errorMessage: requestsTable.error_message,
+        triggerSource: requestsTable.trigger_source,
+        headers: requestsTable.headers,
+        bodyByteLength: sql<number>`length(cast(${requestsTable.body} as blob))`,
+      })
+      .from(requestsTable)
+      .orderBy(desc(requestsTable.timestamp))
+      .limit(clampedLimit)
+      .all();
+
+    return {
+      requests: rows.map(row => ({
+        ...row,
+        headers: parseRequestHeaders(row.headers),
+      })),
+    };
   }
 
   async getRequest(requestId: string): Promise<CapturedRequest | null> {

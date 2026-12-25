@@ -5,13 +5,17 @@ import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
 import { readKiloChatSecret } from '../../../kilo-chat/src/secrets';
 import { readSessionIngestSecret } from '../../../session-ingest/src/secrets';
-import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { repoRoot, shippedPolicyDocuments } from './repo';
+import { repoRoot } from './repo';
+import {
+  assertCanonicalPolicyNames,
+  assertUniqueBindingRows,
+  bindingCandidates,
+  findServingBinding,
+  shippedPolicies,
+  shippedPolicy,
+} from './secrets-copier-harness';
 import { parseWorkerConfig } from './worker-configs';
 import { testBundle } from '../worker-bundle-fixture';
-
-/** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
-const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
 /** One row of the copier table the PR body publishes. */
 type CopierRow = {
@@ -47,36 +51,19 @@ type WorkerUnderTest<N extends string> = {
 const readWorkerConfig = (path: string) =>
   parseWorkerConfig(path, experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig);
 
-function shippedPolicies(): Map<string, Policy> {
-  return new Map(
-    shippedPolicyDocuments().map(({ document }) => {
-      const policy = PolicySchema.parse(document);
-      return [policy.workload, policy] as const;
-    })
-  );
-}
-
 /**
  * Proves one Worker's rows against the three sources the copier table claims to agree: the shipped
  * policy (its `secrets`), the reader (which binding serves each name) and the wrangler manifest
  * (which of those bindings is a Secrets Store secret, and under which `secret_name`).
  */
 async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promise<CopierRow[]> {
-  const policy = shippedPolicies().get(worker.workload);
-  if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  // Policy ↔ reader: every name the policy grants is a name the reader serves, exactly once.
-  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
-  for (const name of worker.names) {
-    expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
-    expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
-  }
+  const policy = shippedPolicy(worker.workload);
+  assertCanonicalPolicyNames(worker.workload, policy, worker.names);
 
   const { config } = readWorkerConfig(worker.configPath);
   const storeEntries = config.secrets_store_secrets ?? [];
   const vars = Object.keys(config.vars ?? {});
-  // The binding a reader looks up is either a Secrets Store binding in this manifest or a plain
-  // Worker secret; both kinds appear among the policy names, so this candidate set covers it.
-  const candidates = [...new Set([...policy.secrets, ...storeEntries.map(entry => entry.binding)])];
+  const candidates = bindingCandidates(policy, storeEntries);
 
   const rows: CopierRow[] = [];
   for (const name of worker.names) {
@@ -94,20 +81,10 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
         )
       ).resolves.toBe(`sentinel:${name}`);
     } else {
-      const sentinelFor = (candidate: string) => `sentinel:${candidate}`;
-      const serving: string[] = [];
-      for (const candidate of candidates) {
-        const value = await worker.reader.read({ [candidate]: sentinelFor(candidate) }, name).then(
-          read => read,
-          () => undefined
-        );
-        if (value === sentinelFor(candidate)) serving.push(candidate);
-      }
-      expect(serving, `${worker.workload}: ${name}`).toHaveLength(1);
-      const [legacyBinding] = serving;
-      if (legacyBinding === undefined)
-        throw new Error(`no binding serves ${worker.workload}: ${name}`);
-      binding = legacyBinding;
+      const reader = worker.reader;
+      binding = await findServingBinding(worker.workload, candidates, name, (env, requested) =>
+        reader.read(env, requested)
+      );
     }
 
     // A credential is never a var: a var is plaintext in the manifest and no reader maps it.
@@ -121,13 +98,7 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
 
   // One-to-one: no two policy entries share a binding, and every production Secrets Store binding
   // is a row of this table.
-  expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
-  for (const entry of storeEntries) {
-    expect(
-      rows.map(row => row.oldBinding),
-      `${worker.workload}: ${entry.binding}`
-    ).toContain(entry.binding);
-  }
+  assertUniqueBindingRows(worker.workload, rows, policy, storeEntries);
   return rows;
 }
 

@@ -14,9 +14,12 @@ import {
   OPERATION_IN_PROGRESS_MESSAGE,
   type LatestRunFailureKind,
 } from '@kilocode/session-ingest-contracts';
-import * as z from 'zod';
 
+import type { ToolExecution } from '@/components/cloud-agent/types';
 import type { AssociatedPr } from './utils/github-pr-link';
+
+export type { ToolExecution };
+export { ToolExecutionSchema } from '@/components/cloud-agent/types';
 
 import type {
   Message as OpenCodeMessage,
@@ -301,14 +304,6 @@ export type ResumeConfig = {
   setupCommands?: string[];
 };
 
-export type ToolExecution = {
-  toolName: string; // Tool identifier (bash, read, edit, etc.)
-  input: Record<string, unknown>; // Tool input parameters
-  output?: string; // Tool output (when complete)
-  error?: string; // Error message (if failed)
-  timestamp: string; // ISO timestamp
-};
-
 export type SessionConfig = {
   sessionId: string; // Session identifier (agent_xxx)
   repository: string; // GitHub repo (owner/repo format)
@@ -433,14 +428,6 @@ export type StoredSession = {
   /** Set only for a session this client created and the server does not list yet. */
   localSync?: 'syncing' | 'synced' | 'failed';
 };
-
-export const ToolExecutionSchema = z.object({
-  toolName: z.string(),
-  input: z.record(z.string(), z.unknown()),
-  output: z.string().optional(),
-  error: z.string().optional(),
-  timestamp: z.string(),
-});
 
 export type ParsedStreamEvent =
   | { type: 'message.updated'; data: EventMessageUpdated['properties'] }

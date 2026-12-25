@@ -4,7 +4,11 @@ import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/s
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
-import type { CapturedRequest } from '../dos/TriggerDO';
+import type {
+  CapturedRequest,
+  CapturedRequestAdminSummary,
+  CapturedRequestSummary,
+} from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
 describe('trigger variant validation', () => {
@@ -202,6 +206,16 @@ function createRouteHarness(
   const listRequests = vi.fn(async (_limit: number): Promise<{ requests: CapturedRequest[] }> => ({
     requests: [],
   }));
+  const listRequestSummaries = vi.fn(
+    async (_limit: number): Promise<{ requests: CapturedRequestSummary[] }> => ({
+      requests: [],
+    })
+  );
+  const listAdminRequestSummaries = vi.fn(
+    async (_limit: number): Promise<{ requests: CapturedRequestAdminSummary[] }> => ({
+      requests: [],
+    })
+  );
   const getRequest = vi.fn(async (_requestId: string): Promise<CapturedRequest | null> => null);
   const deleteTrigger = vi.fn(async () => ({ success: true }));
   const updateConfig = vi.fn(async (updates: { sandboxAllocation?: SandboxAllocation | null }) => {
@@ -227,6 +241,8 @@ function createRouteHarness(
     exists,
     isActive,
     listRequests,
+    listRequestSummaries,
+    listAdminRequestSummaries,
     getRequest,
     deleteTrigger,
     updateConfig,
@@ -274,6 +290,8 @@ function createRouteHarness(
     invokeScheduled,
     isActive,
     listRequests,
+    listRequestSummaries,
+    listAdminRequestSummaries,
     updateConfig,
   };
 }
@@ -760,6 +778,58 @@ describe('request routes for paused triggers', () => {
     expect(await response.json()).toMatchObject({
       success: true,
       data: { requests: [capturedRequest] },
+    });
+  });
+
+  it('projects summary views while default and unknown views return full rows', async () => {
+    const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
+    const { env, listAdminRequestSummaries, listRequestSummaries, listRequests } =
+      createRouteHarness(pausedConfig);
+    const summary: CapturedRequestSummary = {
+      id: '00000000-0000-4000-8000-000000000007',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'POST',
+      path: '/webhook',
+      startedAt: null,
+      completedAt: null,
+      processStatus: 'success',
+      cloudAgentSessionId: null,
+      errorMessage: null,
+      triggerSource: 'webhook',
+    };
+    const adminSummary: CapturedRequestAdminSummary = {
+      ...summary,
+      headers: { authorization: 'secret' },
+      bodyByteLength: 12,
+    };
+    listRequestSummaries.mockResolvedValueOnce({ requests: [summary] });
+    listAdminRequestSummaries.mockResolvedValueOnce({ requests: [adminSummary] });
+
+    const summaryResponse = await apiRequest(`${requestsPath}?limit=10&view=summary`, {}, env);
+    expect(summaryResponse.status).toBe(200);
+    expect(listRequestSummaries).toHaveBeenCalledWith(10);
+    expect(listRequests).not.toHaveBeenCalled();
+    expect(listAdminRequestSummaries).not.toHaveBeenCalled();
+    expect(await summaryResponse.json()).toMatchObject({
+      success: true,
+      data: { requests: [summary] },
+    });
+
+    const adminResponse = await apiRequest(`${requestsPath}?limit=10&view=admin_summary`, {}, env);
+    expect(adminResponse.status).toBe(200);
+    expect(listAdminRequestSummaries).toHaveBeenCalledWith(10);
+    expect(listRequests).not.toHaveBeenCalled();
+    expect(await adminResponse.json()).toMatchObject({
+      success: true,
+      data: { requests: [adminSummary] },
+    });
+
+    const unknownResponse = await apiRequest(`${requestsPath}?limit=10&view=unknown`, {}, env);
+    expect(unknownResponse.status).toBe(200);
+    expect(listRequests).toHaveBeenCalledWith(10);
+    expect(await unknownResponse.json()).toMatchObject({
+      success: true,
+      data: { requests: [] },
     });
   });
 

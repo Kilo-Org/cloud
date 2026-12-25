@@ -13,6 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { type CodeReviewAnalyticsPlatform } from '@kilocode/app-shared/code-review';
 import { cn } from '@/lib/utils';
 
 type RepositoryRow = {
@@ -42,7 +43,7 @@ type ContributorRow = {
 type ContributorCapability = 'available' | 'stable_gitlab_author_attribution_unavailable';
 
 type AnalyticsTablesProps = {
-  platform: 'github' | 'gitlab';
+  platform: CodeReviewAnalyticsPlatform;
   repositories: RepositoryRow[];
   contributors: {
     capability: ContributorCapability;

@@ -10,6 +10,11 @@ import {
 import {
   isActiveUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER,
+  USER_DATA_EXPORT_EMAIL_STATUSES,
+  USER_DATA_EXPORT_HEALTH_FILTERS,
+  USER_DATA_EXPORT_MAX_PAGE,
+  USER_DATA_EXPORT_MAX_SEARCH_LENGTH,
   USER_DATA_EXPORT_STATUSES,
 } from '@kilocode/uts-contracts';
 import { dispatchUserDataExport } from '@/lib/user-data-export-worker-client';
@@ -30,16 +35,15 @@ import { recordDataExportRecovery } from './user-data-export-recovery-audit';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 const ExportStatusSchema = z.enum(USER_DATA_EXPORT_STATUSES);
-const EmailStatusSchema = z.enum(['pending', 'sending', 'sent', 'failed']);
-const HealthFilterSchema = z.enum(['needs_attention', 'active', 'terminal', 'all']);
-const MAX_PAGE = 400;
+const EmailStatusSchema = z.enum(USER_DATA_EXPORT_EMAIL_STATUSES);
+const HealthFilterSchema = z.enum(USER_DATA_EXPORT_HEALTH_FILTERS);
 const ListInputSchema = z.object({
-  page: z.number().int().min(1).max(MAX_PAGE).default(1),
+  page: z.number().int().min(1).max(USER_DATA_EXPORT_MAX_PAGE).default(1),
   limit: z.number().int().min(1).max(100).default(25),
-  health: HealthFilterSchema.default('needs_attention'),
+  health: HealthFilterSchema.default(USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER),
   status: ExportStatusSchema.optional(),
   emailStatus: EmailStatusSchema.optional(),
-  search: z.string().trim().min(1).max(320).optional(),
+  search: z.string().trim().min(1).max(USER_DATA_EXPORT_MAX_SEARCH_LENGTH).optional(),
 });
 const DetailInputSchema = z.object({ exportId: z.string().uuid() });
 const RecoveryInputSchema = z.object({

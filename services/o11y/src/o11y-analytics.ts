@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { AlertingModelIdSchema } from '@kilocode/app-shared/observability';
 import type { z } from 'zod';
 import type { ApiMetricsParamsSchema } from './api-metrics-routes';
 import { scheduleStreamSend } from './stream-export';
@@ -12,6 +14,32 @@ type ApiMetricsParams = z.infer<typeof ApiMetricsParamsSchema>;
  */
 const MAX_TOOL_LIST_BYTES = 4_096;
 const MAX_TOOL_ENTRY_BYTES = 256;
+
+/** Cloudflare Analytics Engine sampling indexes are capped at 96 bytes. */
+const MAX_MODEL_INDEX_BYTES = 96;
+const UNKNOWN_MODEL_INDEX = 'unknown';
+
+/**
+ * Hash the user identifier deterministically before storing it in Analytics Engine.
+ * Preserves `count(DISTINCT blob7)` for alerting queries without retaining raw IDs.
+ * Empty values stay empty instead of collapsing to the digest of an empty string.
+ */
+function hashApiMetricsUserId(kiloUserId: string): string {
+  if (kiloUserId === '') return '';
+  return createHash('sha256').update(kiloUserId).digest('hex');
+}
+
+/**
+ * Bound the Analytics Engine model sampling index to valid model identifiers within
+ * the 96-byte index limit. Invalid or oversized values collapse to a single `unknown`
+ * index; the exported stream keeps the raw value.
+ */
+function normalizeApiMetricsModelIndex(resolvedModel: string): string {
+  const parsed = AlertingModelIdSchema.safeParse(resolvedModel);
+  if (!parsed.success) return UNKNOWN_MODEL_INDEX;
+  if (utf8ByteLength(parsed.data) > MAX_MODEL_INDEX_BYTES) return UNKNOWN_MODEL_INDEX;
+  return parsed.data;
+}
 
 function utf8ByteLength(value: string): number {
   let bytes = 0;
@@ -96,14 +124,14 @@ function serializeToolList(tools: readonly string[]): string {
  * and dual-write a structured event to a Stream for R2/Snowflake export.
  *
  * AE Schema:
- *   index1  = resolvedModel (sampling key — ensures equitable sampling per model)
+ *   index1  = resolvedModel (sampling key, bounded to valid model IDs <= 96 bytes; else "unknown")
  *   blob1   = provider
  *   blob2   = resolvedModel
  *   blob3   = clientName
  *   blob4   = "1" if error (statusCode >= 400), "0" otherwise
  *   blob5   = inferenceProvider (best-effort)
  *   blob6   = "1" if userByok, "0" otherwise
- *   blob7   = kiloUserId
+ *   blob7   = SHA-256 hex digest of kiloUserId ("" when empty)
  *   blob8   = streamOutcome ("" when an older sender omits it)
  *   blob9   = organizationId ("" when omitted)
  *   blob10  = requestedModel
@@ -134,7 +162,7 @@ export function writeApiMetricsDataPoint(
   const toolsUsedJson = serializeToolList(params.toolsUsed);
 
   env.O11Y_API_METRICS.writeDataPoint({
-    indexes: [params.resolvedModel],
+    indexes: [normalizeApiMetricsModelIndex(params.resolvedModel)],
     blobs: [
       params.provider,
       params.resolvedModel,
@@ -142,7 +170,7 @@ export function writeApiMetricsDataPoint(
       isError ? '1' : '0',
       params.inferenceProvider,
       params.userByok ? '1' : '0',
-      params.kiloUserId,
+      hashApiMetricsUserId(params.kiloUserId),
       params.streamOutcome ?? '',
       params.organizationId ?? '',
       params.requestedModel,

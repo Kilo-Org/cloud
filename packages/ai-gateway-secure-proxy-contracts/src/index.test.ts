@@ -4,6 +4,8 @@ import {
   RETRY_HEADERS,
   SECURE_PROXY_BODY_KEY,
   SecureProxyRequestBodySchema,
+  UPSTREAM_STREAMING_PROTECTION_HEADERS,
+  buildUpstreamOutputHeaders,
   isIpAddress,
   isPublicIp,
   normalizeUpstreamHostname,
@@ -19,6 +21,53 @@ describe('forwarded upstream response headers', () => {
       'retry-after',
       'retry-after-ms',
     ]);
+  });
+});
+
+describe('buildUpstreamOutputHeaders', () => {
+  it('forwards only allowlisted headers with streaming protection', () => {
+    const source = new Response(null, {
+      status: 429,
+      headers: {
+        date: 'Tue, 19 Dec 2026 00:00:00 GMT',
+        'content-type': 'application/json',
+        'request-id': 'req-1',
+        'retry-after': '7',
+        'retry-after-ms': '6500',
+        'set-cookie': 'session=secret',
+        'x-ratelimit-remaining-requests': '0',
+        'cache-control': 'public, max-age=3600',
+      },
+    });
+
+    const headers = buildUpstreamOutputHeaders(source);
+
+    expect(headers.get('date')).toBe('Tue, 19 Dec 2026 00:00:00 GMT');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('request-id')).toBe('req-1');
+    expect(headers.get('retry-after')).toBe('7');
+    expect(headers.get('retry-after-ms')).toBe('6500');
+    expect(headers.get('set-cookie')).toBeNull();
+    expect(headers.get('x-ratelimit-remaining-requests')).toBeNull();
+    expect(headers.get('content-encoding')).toBe('identity');
+    expect(headers.get('cache-control')).toBe('no-cache, no-transform');
+    expect(UPSTREAM_STREAMING_PROTECTION_HEADERS).toEqual({
+      'Content-Encoding': 'identity',
+      'Cache-Control': 'no-cache, no-transform',
+    });
+    expect(source.headers.get('cache-control')).toBe('public, max-age=3600');
+  });
+
+  it('omits absent allowlisted headers', () => {
+    const headers = buildUpstreamOutputHeaders(new Response(null));
+
+    expect(headers.get('date')).toBeNull();
+    expect(headers.get('content-type')).toBeNull();
+    expect(headers.get('request-id')).toBeNull();
+    expect(headers.get('retry-after')).toBeNull();
+    expect(headers.get('retry-after-ms')).toBeNull();
+    expect(headers.get('content-encoding')).toBe('identity');
+    expect(headers.get('cache-control')).toBe('no-cache, no-transform');
   });
 });
 

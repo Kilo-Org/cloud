@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { user_deletion_steps } from '@kilocode/db/schema';
 import {
   UserDeletionCompletionEmailState,
+  UserDeletionStepKey,
   UserDeletionStepStatus,
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
@@ -88,7 +89,9 @@ async function sendWithProviderTimeout(
 
 export const handleCompletionEmail: DeletionHandler = async ({ request, step, context }) => {
   const channel = deletionNotifyChannelForTicket(request.pylon_ticket_ref);
-  if (deletionNotifyStepSkipped(context.stepKey, channel)) return { kind: 'not_applicable' };
+  if (deletionNotifyStepSkipped(UserDeletionStepKey.CompletionEmail, channel)) {
+    return { kind: 'not_applicable' };
+  }
 
   const emailOrOutcome = requireTargetEmail(request);
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;

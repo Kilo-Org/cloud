@@ -3,6 +3,8 @@ import {
   APPROVAL_CHALLENGE_TTL_MS,
   MAX_ACTIVE_REQUESTS_PER_REQUESTER,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
+  SecretChangeOperationSchema,
+  SecretChangeReasonCodeSchema,
   SecretChangeRequestStatusSchema,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
@@ -121,16 +123,30 @@ export type CrudDoResult =
   | { ok: false; reason: SecretCrudRefusalReason };
 
 function fromStored(row: StoredRow): SecretChangeRow {
-  return Object.fromEntries(
-    SECRET_CHANGE_FIELD_NAMES.map(field => [
-      field,
-      field === 'status'
-        ? SecretChangeRequestStatusSchema.parse(
-            row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow]
-          )
-        : row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow],
-    ])
-  ) as unknown as SecretChangeRow;
+  return {
+    id: row.id,
+    operation: SecretChangeOperationSchema.parse(row.operation),
+    folder: row.folder,
+    key: row.key,
+    reasonCode: SecretChangeReasonCodeSchema.parse(row.reason_code),
+    ticketRef: row.ticket_ref,
+    requesterSub: row.requester_sub,
+    status: SecretChangeRequestStatusSchema.parse(row.status),
+    approver1Sub: row.approver1_sub,
+    approver1At: row.approver1_at,
+    approver2Sub: row.approver2_sub,
+    approver2At: row.approver2_at,
+    rejectedBySub: row.rejected_by_sub,
+    claimAttemptId: row.claim_attempt_id,
+    slotTokenHash: row.slot_token_hash,
+    slotOpenCount: row.slot_open_count,
+    slotExpiresAt: row.slot_expires_at,
+    slotConsumedAt: row.slot_consumed_at,
+    infisicalVersion: row.infisical_version,
+    failureCode: row.failure_code,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 const ACTIVE_STATUSES = `(${SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.map(status => `'${status}'`).join(

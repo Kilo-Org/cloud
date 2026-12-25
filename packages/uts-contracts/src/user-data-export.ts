@@ -53,3 +53,22 @@ export const USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH = 8;
 export const USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN = new RegExp(
   `^\\d{${USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH}}$`
 );
+
+/** Admin data-export email delivery statuses, shared by clients and server validation. */
+export const USER_DATA_EXPORT_EMAIL_STATUSES = ['pending', 'sending', 'sent', 'failed'] as const;
+export type UserDataExportEmailStatus = (typeof USER_DATA_EXPORT_EMAIL_STATUSES)[number];
+
+/** Admin data-export health filters, shared by URL parsing and server validation. */
+export const USER_DATA_EXPORT_HEALTH_FILTERS = [
+  'needs_attention',
+  'active',
+  'terminal',
+  'all',
+] as const;
+export type UserDataExportHealthFilter = (typeof USER_DATA_EXPORT_HEALTH_FILTERS)[number];
+
+export const USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER: UserDataExportHealthFilter = 'needs_attention';
+
+/** Bounds on admin data-export list/search queries. */
+export const USER_DATA_EXPORT_MAX_SEARCH_LENGTH = 320;
+export const USER_DATA_EXPORT_MAX_PAGE = 400;

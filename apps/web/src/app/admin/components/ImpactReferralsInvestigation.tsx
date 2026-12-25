@@ -3,7 +3,9 @@
 import React, { useState } from 'react';
 import { Search } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import type { inferRouterOutputs } from '@trpc/server';
 
+import { ImpactReferralProduct } from '@kilocode/db/schema-types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -16,134 +18,19 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useTRPC } from '@/lib/trpc/utils';
+import type { RootRouter } from '@/routers/root-router';
 
-type ReferralProduct = 'kiloclaw' | 'kilo_pass';
-
-type ReferralCursor = { createdAt: string; id: string };
+type RouterOutputs = inferRouterOutputs<RootRouter>;
+type InvestigationResult = RouterOutputs['admin']['impactReferrals']['investigateReferrer'];
+type ReferralCursor = NonNullable<InvestigationResult['nextCursor']>;
 
 const REFERRAL_PAGE_SIZE = 50;
 
-type InvestigationResult = {
-  product: ReferralProduct;
-  productLabel: string;
-  nextCursor: ReferralCursor | null;
-  referrer: { id: string; email: string | null; name: string | null };
-  participantRegistrations: Array<{
-    id: string;
-    programKey: ReferralProduct;
-    registrationState: string;
-    registeredAt: string | null;
-    lastRegistrationAttemptAt: string | null;
-    lastErrorCode: string | null;
-    lastErrorMessage: string | null;
-    latestAttempt: {
-      id: string;
-      deliveryState: string;
-      responseStatusCode: number | null;
-      nextRetryAt: string | null;
-      createdAt: string;
-    } | null;
-  }>;
-  referrals: Array<{
-    referral: {
-      id: string;
-      product: ReferralProduct;
-      productLabel: string;
-      impactReferralId: string | null;
-      createdAt: string;
-    };
-    referee: { id: string; email: string | null; name: string | null };
-    sourceTouch: {
-      id: string;
-      provider: string | null;
-      touchType: string | null;
-      landingPath: string | null;
-      rsCode: string | null;
-      imRef: string | null;
-      touchedAt: string | null;
-      expiresAt: string | null;
-    } | null;
-    conversion: {
-      id: string;
-      product: ReferralProduct;
-      paymentProvider: string;
-      winningTouchType: string;
-      sourcePaymentId: string;
-      qualified: boolean;
-      disqualificationReason: string | null;
-      convertedAt: string;
-    } | null;
-    rewardDecisions: Array<{
-      id: string;
-      product: ReferralProduct;
-      beneficiaryUserId: string;
-      beneficiaryRole: string;
-      outcome: string;
-      reason: string | null;
-      rewardKind: string;
-      monthsGranted: number;
-      rewardPercent: number | null;
-      sourceTier: string | null;
-      rewardAmountUsd: number | null;
-      createdAt: string;
-    }>;
-    rewards: Array<{
-      id: string;
-      product: ReferralProduct;
-      beneficiaryUserId: string;
-      beneficiaryRole: string;
-      rewardKind: string;
-      status: string;
-      monthsGranted: number;
-      rewardPercent: number | null;
-      sourceTier: string | null;
-      rewardAmountUsd: number | null;
-      earnedAt: string;
-      appliedAt: string | null;
-      expiresAt: string | null;
-      reviewReason: string | null;
-      appliesToKiloPassSubscriptionId: string | null;
-      consumedKiloPassIssuanceId: string | null;
-      consumedKiloPassIssuanceItemId: string | null;
-    }>;
-    rewardApplications: Array<{
-      id: string;
-      product: ReferralProduct;
-      beneficiaryUserId: string;
-      subscriptionId: string | null;
-      previousRenewalBoundary: string;
-      newRenewalBoundary: string;
-      localOperationId: string | null;
-      stripeOperationId: string | null;
-      appliedAt: string;
-    }>;
-    impactReports: Array<{
-      id: string;
-      state: string;
-      actionTrackerId: number;
-      orderId: string;
-      deliveredAt: string | null;
-      nextRetryAt: string | null;
-      responseStatusCode: number | null;
-    }>;
-    impactRewardRedemptions: Array<{
-      id: string;
-      rewardId: string;
-      beneficiaryUserId: string;
-      state: string;
-      impactRewardId: string | null;
-      redeemedAt: string | null;
-      nextRetryAt: string | null;
-      responseStatusCode: number | null;
-    }>;
-  }>;
-};
-
 // KiloClaw referrals are retired. The option stays so support can still read the
 // retained historical records; no new KiloClaw referral state is ever produced.
-const PRODUCT_OPTIONS: Array<{ value: ReferralProduct; label: string }> = [
-  { value: 'kilo_pass', label: 'Kilo Pass' },
-  { value: 'kiloclaw', label: 'KiloClaw (retired)' },
+const PRODUCT_OPTIONS: Array<{ value: ImpactReferralProduct; label: string }> = [
+  { value: ImpactReferralProduct.KiloPass, label: 'Kilo Pass' },
+  { value: ImpactReferralProduct.KiloClaw, label: 'KiloClaw (retired)' },
 ];
 
 type ResultsProps = {
@@ -387,9 +274,11 @@ function Detail({ label, value }: { label: string; value: string }) {
 export function ImpactReferralsInvestigation() {
   const trpc = useTRPC();
   const [search, setSearch] = useState('');
-  const [product, setProduct] = useState<ReferralProduct>('kilo_pass');
+  const [product, setProduct] = useState<ImpactReferralProduct>(ImpactReferralProduct.KiloPass);
   const [submittedSearch, setSubmittedSearch] = useState<string | null>(null);
-  const [submittedProduct, setSubmittedProduct] = useState<ReferralProduct>('kilo_pass');
+  const [submittedProduct, setSubmittedProduct] = useState<ImpactReferralProduct>(
+    ImpactReferralProduct.KiloPass
+  );
   const [cursors, setCursors] = useState<(ReferralCursor | undefined)[]>([undefined]);
   const cursor = cursors.at(-1);
   const query = useQuery(
@@ -433,7 +322,10 @@ export function ImpactReferralsInvestigation() {
               <Select
                 value={product}
                 onValueChange={value => {
-                  if (value === 'kiloclaw' || value === 'kilo_pass') setProduct(value);
+                  const selectedProduct = PRODUCT_OPTIONS.find(
+                    option => option.value === value
+                  )?.value;
+                  if (selectedProduct) setProduct(selectedProduct);
                 }}
               >
                 <SelectTrigger id="referral-product" className="w-full">

@@ -39,8 +39,13 @@ import { TRPCError } from '@trpc/server';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import {
   isSafeOssGitHubUrl,
+  isOssTier,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
+  normalizeOssCreditsForTier,
+  type OssTier,
 } from '@/lib/oss-sponsorship/constants';
+
+const ossTierSchema = z.custom<OssTier>(isOssTier, { message: 'Invalid OSS tier' });
 
 const OssCsvRowSchema = z.object({
   githubUrl: z.string().url().refine(isSafeOssGitHubUrl, {
@@ -48,7 +53,7 @@ const OssCsvRowSchema = z.object({
   }),
   email: z.string().email(),
   creditsDollars: z.number().nonnegative().max(MAX_OSS_MONTHLY_CREDITS_DOLLARS),
-  tier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  tier: ossTierSchema,
 });
 
 function escapeIlikePattern(str: string): string {
@@ -103,6 +108,7 @@ async function processOssRow(
   row: z.infer<typeof OssCsvRowSchema>
 ): Promise<ProcessOssCsvResult> {
   const { githubUrl, email, creditsDollars, tier } = row;
+  const normalizedCreditsDollars = normalizeOssCreditsForTier(tier, creditsDollars);
   const normalizedEmail = email.toLowerCase();
 
   try {
@@ -124,7 +130,8 @@ async function processOssRow(
 
     const now = new Date();
     const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
-    const creditsMicrodollars = creditsDollars > 0 ? creditsDollars * 1_000_000 : null;
+    const creditsMicrodollars =
+      normalizedCreditsDollars > 0 ? normalizedCreditsDollars * 1_000_000 : null;
 
     const result = await withWebAuthorityWriter(async (tx: DrizzleTransaction) => {
       // Two uploads naming the same repository must not both create and fund an organization.
@@ -192,13 +199,13 @@ async function processOssRow(
         });
       }
 
-      if (creditsDollars > 0) {
+      if (normalizedCreditsDollars > 0) {
         const creditResult = await grantEntityCreditForCategory(
           { user: adminUser, organization: organization },
           {
             credit_category: 'oss-sponsorship',
             counts_as_selfservice: false,
-            amount_usd: creditsDollars,
+            amount_usd: normalizedCreditsDollars,
             description: `OSS Sponsorship Tier ${tier} initial credits`,
             dbOrTx: tx,
           }
@@ -229,7 +236,7 @@ async function processOssRow(
           organizationName: orgName,
           organizationId: organization.id,
           tier,
-          monthlyCreditsUsd: creditsDollars,
+          monthlyCreditsUsd: normalizedCreditsDollars,
         });
       } else if (inviteToken) {
         const acceptInviteUrl = getAcceptInviteUrl(inviteToken);
@@ -239,7 +246,7 @@ async function processOssRow(
           organizationId: organization.id,
           acceptInviteUrl,
           tier,
-          monthlyCreditsUsd: creditsDollars,
+          monthlyCreditsUsd: normalizedCreditsDollars,
         });
       }
     } catch (emailError) {
@@ -275,7 +282,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
               source: 'csv',
               githubUrl: row.githubUrl,
               tier: row.tier,
-              initialCreditsUsd: row.creditsDollars,
+              initialCreditsUsd: normalizeOssCreditsForTier(row.tier, row.creditsDollars),
             },
           });
         }
@@ -300,7 +307,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
           limit: z.number().int().min(1).max(200).default(50),
           offset: z.number().int().min(0).default(0),
           search: z.string().trim().optional(),
-          tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+          tier: ossTierSchema.optional(),
           hasKiloAccount: z.enum(['yes', 'no']).optional(),
           hasGitHubIntegration: z.enum(['yes', 'no']).optional(),
           hasCodeReviewsEnabled: z.enum(['yes', 'no']).optional(),
@@ -741,7 +748,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
     .input(
       z.object({
         organizationId: z.string().uuid(),
-        tier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+        tier: ossTierSchema,
         monthlyTopUpDollars: z.number().nonnegative().max(MAX_OSS_MONTHLY_CREDITS_DOLLARS),
         addInitialGrant: z.boolean(),
         sendEmail: z.boolean().default(false),
@@ -749,8 +756,11 @@ export const ossSponsorshipRouter = createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const { organizationId, tier, monthlyTopUpDollars, addInitialGrant, sendEmail } = input;
+      const effectiveMonthlyTopUpDollars = normalizeOssCreditsForTier(tier, monthlyTopUpDollars);
+      const effectiveAddInitialGrant = effectiveMonthlyTopUpDollars > 0 && addInitialGrant;
       setAdminAuditTarget(organizationActionTarget(organizationId));
-      const creditsMicrodollars = monthlyTopUpDollars > 0 ? monthlyTopUpDollars * 1_000_000 : null;
+      const creditsMicrodollars =
+        effectiveMonthlyTopUpDollars > 0 ? effectiveMonthlyTopUpDollars * 1_000_000 : null;
       const now = new Date();
 
       const existingOrg = await db.transaction(async tx => {
@@ -790,13 +800,13 @@ export const ossSponsorshipRouter = createTRPCRouter({
           })
           .where(eq(organizations.id, organizationId));
 
-        if (addInitialGrant && monthlyTopUpDollars > 0) {
+        if (effectiveAddInitialGrant) {
           const creditResult = await grantEntityCreditForCategory(
             { user: ctx.user, organization },
             {
               credit_category: 'oss-sponsorship',
               counts_as_selfservice: false,
-              amount_usd: monthlyTopUpDollars,
+              amount_usd: effectiveMonthlyTopUpDollars,
               description: `OSS Sponsorship Tier ${tier} initial credits (existing org enrollment)`,
               dbOrTx: tx,
             }
@@ -822,8 +832,8 @@ export const ossSponsorshipRouter = createTRPCRouter({
           tier,
           previousPlan: existingOrg.plan,
           previousRequireSeats: existingOrg.require_seats,
-          monthlyTopUpUsd: monthlyTopUpDollars,
-          initialCreditsUsd: addInitialGrant ? monthlyTopUpDollars : 0,
+          monthlyTopUpUsd: effectiveMonthlyTopUpDollars,
+          initialCreditsUsd: effectiveAddInitialGrant ? effectiveMonthlyTopUpDollars : 0,
           ownerEmailRequested: sendEmail,
         },
       });
@@ -861,7 +871,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
             organizationName: existingOrg.name,
             organizationId,
             tier,
-            monthlyCreditsUsd: monthlyTopUpDollars,
+            monthlyCreditsUsd: effectiveMonthlyTopUpDollars,
           });
         }
       }
@@ -870,8 +880,8 @@ export const ossSponsorshipRouter = createTRPCRouter({
         success: true,
         organizationId,
         tier,
-        monthlyTopUpDollars,
-        addInitialGrant,
+        monthlyTopUpDollars: effectiveMonthlyTopUpDollars,
+        addInitialGrant: effectiveAddInitialGrant,
         sendEmail,
       };
     }),

@@ -1,8 +1,4 @@
-import {
-  AuditEventSchema,
-  INTERNAL_READ_PROXY_PATHS as PATHS,
-  type BundleResult,
-} from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_PATHS as PATHS, type BundleResult } from '@kilocode/sts-contracts';
 import {
   createExecutionContext,
   env,
@@ -11,8 +7,9 @@ import {
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -118,28 +115,6 @@ async function setup(fetchUpstream: typeof fetch, verifier: AuthDeps['verifier']
   };
 }
 
-async function queryAudit(tokenId: string) {
-  const events = [];
-  const sources = [
-    tokenLedgerStub(env, CONFIG, 'posthog'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  return events;
-}
-
 async function rateWindowRows(workload: string) {
   return await runInDurableObject(tokenLedgerStub(env, CONFIG, 'posthog'), (_instance, state) =>
     state.storage.sql
@@ -172,7 +147,7 @@ describe('PostHog STS workload authentication', () => {
       );
       expect(fetchUpstream).toHaveBeenCalledTimes(1);
       expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
-      const events = await queryAudit(JTI);
+      const events = await queryAuditEvents(env, CONFIG, 'posthog', JTI);
       expect(events.map(event => event.type)).toEqual(
         expect.arrayContaining([
           'ai.kilo.internal_read_proxy.query.admitted',

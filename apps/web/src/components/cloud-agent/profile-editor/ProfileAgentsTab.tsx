@@ -1,11 +1,9 @@
 /** Agents tab for the profile editor (modern replacement for "custom modes"). */
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useId, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Bot, Pencil, ChevronDown, Info } from 'lucide-react';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -22,6 +20,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { cn } from '@/lib/utils';
@@ -282,15 +281,7 @@ function AgentForm({
 
   const { data: modelsData } = useModelSelectorList(organizationId);
   const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data ?? []).map(m => ({
-        id: m.id,
-        name: modelNameWithRetirement(m),
-        isFree: m.isFree,
-        mayTrainOnYourPrompts: m.mayTrainOnYourPrompts,
-        hasUserByokAvailable: m.hasUserByokAvailable,
-        variants: findModelVariantKeys(m.opencode, m.id),
-      })),
+    () => (modelsData?.data ?? []).map(catalogModelToOption),
     [modelsData]
   );
   const availableVariants =

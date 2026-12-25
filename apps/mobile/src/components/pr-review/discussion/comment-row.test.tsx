@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one suite for the row's moderation overflow, its capability gates, its CTA wiring and the shared-mutation provider (Fix 19) */
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,12 +29,15 @@ type MutationOptions = {
   onError?: (error: unknown, variables?: unknown) => void;
 };
 
-const { alertCalls, showActionSheetMock, mutateFns, capturedOptions } = vi.hoisted(() => ({
-  alertCalls: [] as { title: string; message: string; buttons: AlertButton[] }[],
-  showActionSheetMock: vi.fn(),
-  mutateFns: [] as ReturnType<typeof vi.fn>[],
-  capturedOptions: [] as MutationOptions[],
-}));
+const { alertCalls, showActionSheetMock, mutateFns, capturedOptions, markdownRenders } = vi.hoisted(
+  () => ({
+    alertCalls: [] as { title: string; message: string; buttons: AlertButton[] }[],
+    showActionSheetMock: vi.fn(),
+    mutateFns: [] as ReturnType<typeof vi.fn>[],
+    capturedOptions: [] as MutationOptions[],
+    markdownRenders: { count: 0 },
+  })
+);
 
 vi.mock('react-native', () => ({
   Alert: {
@@ -68,7 +71,15 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
-vi.mock('@/components/agents/markdown-text', () => ({ MarkdownText: 'MarkdownText' }));
+vi.mock('@/components/agents/markdown-text', async () => {
+  const { createElement: createHostElement } = await import('react');
+  return {
+    MarkdownText: function MarkdownText(props: Record<string, unknown>) {
+      markdownRenders.count += 1;
+      return createHostElement('MarkdownText', props);
+    },
+  };
+});
 vi.mock('@/components/ui/icons', () => ({ MoreHorizontal: 'MoreHorizontal' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -560,6 +571,50 @@ describe('CommentRow avatar recycling', () => {
     );
     expect((image.props as Record<string, unknown>).recyclingKey).toBe(avatarUrl);
 
+    renderer.unmount();
+  });
+});
+
+describe('CommentRow memoization', () => {
+  it('does not re-render its Markdown body when its parent re-renders with unchanged props', async () => {
+    markdownRenders.count = 0;
+    const trigger: { current: (() => void) | null } = { current: null };
+    const props = {
+      comment: makeComment(),
+      owner: 'octocat',
+      repo: 'hello',
+      number: 7,
+      commentKind: 'review' as const,
+      onToggleReaction: vi.fn<() => void>(),
+      viewerLogin: 'bob',
+    };
+
+    function RowHost() {
+      const [, setTick] = useState(0);
+      trigger.current = () => {
+        setTick(tick => tick + 1);
+      };
+      return createElement('RowHost', null, createElement(CommentRow, props));
+    }
+
+    const rendererRef: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
+    await act(async () => {
+      await Promise.resolve();
+      rendererRef.current = TestRenderer.create(
+        createElement(CommentModerationProvider, null, createElement(RowHost))
+      );
+    });
+    const renderer = rendererRef.current;
+    if (!renderer) {
+      throw new Error('Failed to create test renderer');
+    }
+    expect(markdownRenders.count).toBe(1);
+
+    act(() => {
+      trigger.current?.();
+    });
+
+    expect(markdownRenders.count).toBe(1);
     renderer.unmount();
   });
 });

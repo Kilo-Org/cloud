@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { getCodeReviewTranscriptPollInterval } from '@kilocode/app-shared/code-review';
 
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { SessionSkeletonMessages } from '@/components/agents/session-detail-skeleton';
@@ -11,6 +12,7 @@ import {
   mergeSessionMessages,
   mergeSpectatorRows,
   readSessionMessagesCursor,
+  readSessionMessagesStreamInfo,
   resolveReviewSpectatorMode,
   retainPolledSpectatorRows,
   reviewSpectatorStreamInfoInterval,
@@ -57,12 +59,7 @@ function SpectatorCopy({ message }: Readonly<{ message: string }>) {
 // oxlint-disable-next-line no-empty-function -- SessionMessageList requires an older-messages handler; the spectator never paginates
 function onLoadOlderMessagesNoop(): void {}
 
-type ReviewSpectatorProps = {
-  reviewId: string;
-  status: string;
-  prTitle: string;
-  statusLabel: string;
-};
+type ReviewSpectatorProps = Record<'reviewId' | 'status' | 'prTitle' | 'statusLabel', string>;
 
 export function ReviewSpectator({
   reviewId,
@@ -84,18 +81,28 @@ export function ReviewSpectator({
   const [liveError, setLiveError] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
 
-  const info = streamInfo.data?.success ? streamInfo.data : null;
-  const { isTerminal, shouldPollMessages, shouldLoadHistory, liveCloudId } =
-    resolveReviewSpectatorMode(info, status, liveRows.length);
-  const isLiveCloud = liveCloudId !== null;
+  const baseInfo = streamInfo.data?.success ? streamInfo.data : null;
+  const includeStreamInfo = Boolean(baseInfo?.organizationId);
+  const baseMode = resolveReviewSpectatorMode(baseInfo, status, liveRows.length);
 
   const sessionMessagesQueryOptions = trpc.codeReviews.getSessionMessages.queryOptions({
     reviewId,
+    ...(includeStreamInfo ? { includeStreamInfo: true } : {}),
   });
   const sessionMessages = useQuery({
     ...sessionMessagesQueryOptions,
-    enabled: Boolean(info) && shouldLoadHistory,
-    refetchInterval: shouldPollMessages ? 2000 : false,
+    enabled: Boolean(baseInfo) && baseMode.shouldLoadHistory,
+    refetchInterval: query => {
+      const transcriptInfo = readSessionMessagesStreamInfo(
+        query.state.data as GetSessionMessagesResult | undefined
+      );
+      const queryMode = resolveReviewSpectatorMode(
+        transcriptInfo ?? baseInfo,
+        status,
+        liveRows.length
+      );
+      return queryMode.shouldPollMessages ? getCodeReviewTranscriptPollInterval(0) : false;
+    },
     queryFn: async context => {
       const cached = queryClient.getQueryData<GetSessionMessagesResult>(
         sessionMessagesQueryOptions.queryKey
@@ -104,7 +111,11 @@ export function ReviewSpectator({
       const requestOptions =
         cursor === undefined
           ? sessionMessagesQueryOptions
-          : trpc.codeReviews.getSessionMessages.queryOptions({ reviewId, cursor });
+          : trpc.codeReviews.getSessionMessages.queryOptions({
+              reviewId,
+              cursor,
+              ...(includeStreamInfo ? { includeStreamInfo: true } : {}),
+            });
       const queryFn = requestOptions.queryFn;
       if (queryFn === undefined) {
         throw new Error('getSessionMessages query options are missing a query function');
@@ -117,6 +128,11 @@ export function ReviewSpectator({
       return mergeSessionMessages(cached, response);
     },
   });
+
+  const info = readSessionMessagesStreamInfo(sessionMessages.data) ?? baseInfo;
+  const { isTerminal, shouldPollMessages, shouldLoadHistory, liveCloudId } =
+    resolveReviewSpectatorMode(info, status, liveRows.length);
+  const isLiveCloud = liveCloudId !== null;
 
   useRefetchSessionMessagesOnTerminal(isTerminal, shouldLoadHistory, sessionMessages.refetch);
   useReviewSpectatorLiveStream({

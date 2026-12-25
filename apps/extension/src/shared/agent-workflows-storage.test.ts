@@ -1881,7 +1881,7 @@ describe('workflow metadata index and cache', () => {
     await expect(loadAgentWorkflowById(storage, current.id)).resolves.toStrictEqual(current);
   });
 
-  it('does not re-import legacy snapshots over records in a partial per-record store', async () => {
+  it('recovers missing legacy records in a partial per-record store without overwriting present records', async () => {
     const storage = createBatchedStorage();
     const current: AgentWorkflow = {
       ...baseInput,
@@ -1898,13 +1898,15 @@ describe('workflow metadata index and cache', () => {
       updatedAt: 1,
     };
     const missingId = 'wf-missing';
-    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [
-      stale,
-      { ...stale, id: missingId, name: 'Missing Legacy' },
-    ]);
+    const recovered: AgentWorkflow = {
+      ...stale,
+      id: missingId,
+      name: 'Missing Legacy',
+    };
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [stale, recovered]);
     storage.values.set(itemKey(current.id), current);
     storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
-      metadata: [workflowMetadata(current), workflowMetadata({ ...current, id: missingId })],
+      metadata: [workflowMetadata(current), workflowMetadata(recovered)],
       revision: 'revision-1',
     });
     storage.values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
@@ -1913,9 +1915,9 @@ describe('workflow metadata index and cache', () => {
 
     expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
     expect(storage.values.get(itemKey(current.id))).toStrictEqual(current);
-    expect(storage.values.has(itemKey(missingId))).toBe(false);
+    expect(storage.values.get(itemKey(missingId))).toStrictEqual(recovered);
     expect(storage.values.get(itemKey(added.id))).toMatchObject({ id: added.id });
-    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([current, added]);
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([current, recovered, added]);
   });
 
   it('propagates a revision read failure instead of hiding migrated workflows', async () => {

@@ -196,6 +196,10 @@ const readStoredWorkflows = async (sidePanel: Page) => {
       if (workflows.length > 0 || metadata.data.length === 0 || sawRecord) {
         return workflows;
       }
+      const indexedIds = new Set(metadata.data.map(entry => entry.id));
+      return normalizeAgentWorkflows(
+        await readExtensionLocalStorage(sidePanel, `${AGENT_WORKFLOWS_KEY}:${subject}`)
+      ).filter(workflow => indexedIds.has(workflow.id));
     }
   }
   return normalizeAgentWorkflows(

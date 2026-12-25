@@ -1721,6 +1721,10 @@ const readStoredBenchWorkflows = async (sidePanel: Page): Promise<BenchWorkflow[
       if (workflows.length > 0 || metadata.data.length === 0 || sawRecord) {
         return workflows;
       }
+      const indexedIds = new Set(metadata.data.map(entry => entry.id));
+      return validateWorkflows(
+        await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`)
+      ).filter(workflow => indexedIds.has(workflow.id));
     }
   }
   return validateWorkflows(

@@ -245,6 +245,7 @@ const parseWorkflowRecord = (raw: unknown, id: string): AgentWorkflow | undefine
   return toAgentWorkflow(parsed.data);
 };
 
+// eslint-disable-next-line max-params -- The storage area, account, indexed ids, and generation are separate inputs.
 const hasPerRecordWorkflowValues = async (
   storageArea: AgentWorkflowsStorageArea,
   account: string | null,
@@ -709,9 +710,11 @@ const loadLegacyFallbackRaw = async (
       if (!indexed.metadata.some(metadata => metadata.id === id)) {
         return undefined;
       }
-      // Only an untouched legacy-written index (no per-record keys exist yet) may
-      // fall back to the legacy collection. Once per-record storage is active, a
-      // missing or corrupt record must not resurface a stale legacy copy.
+      /*
+       * Only an untouched legacy-written index (no per-record keys exist yet) may fall
+       * back to the legacy collection. Once per-record storage is active, a missing or
+       * corrupt record must not resurface a stale legacy copy.
+       */
       const hasPerRecordValues = await hasPerRecordWorkflowValues(
         storageArea,
         account,
@@ -1079,7 +1082,7 @@ const writeWorkflowStore = async (
       previousRevisionRaw === previousIndex.revision;
     const legacyPresent = legacyRaw !== undefined && legacyRaw !== null;
 
-    let legacyIndexUntouched = false;
+    let legacyIndexIncomplete = false;
     if (
       previousIndexMatches &&
       previousIndex !== undefined &&
@@ -1093,12 +1096,12 @@ const writeWorkflowStore = async (
       if (!isScopeCurrent(scope)) {
         return;
       }
-      legacyIndexUntouched = indexedKeys.every(key => {
+      legacyIndexIncomplete = indexedKeys.some(key => {
         const raw = indexedRecords.get(key);
         return raw === undefined || raw === null;
       });
     }
-    const shouldMigrateLegacy = legacyPresent && (!previousIndexMatches || legacyIndexUntouched);
+    const shouldMigrateLegacy = legacyPresent && (!previousIndexMatches || legacyIndexIncomplete);
 
     const removeIds = new Set(change.removeIds);
     const putById = new Map<string, AgentWorkflow>();

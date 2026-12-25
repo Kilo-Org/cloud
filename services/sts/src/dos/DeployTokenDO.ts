@@ -386,6 +386,14 @@ const LEGACY_SIDECAR_PREFIXES = [
   SLOT_GRANT_FINGERPRINT_PREFIX,
   SLOT_POLICY_IDENTITY_DIGEST_PREFIX,
 ] as const;
+/** Page size for draining legacy sidecars; `kv.list` stops at its 1000-entry default otherwise. */
+const LEGACY_SIDECAR_PAGE_SIZE = 1000;
+/**
+ * Written to a metadata column whose legacy KV sidecar held an unusable value, so the row fails
+ * closed (revoked on mismatch, or expecting no route) instead of being grandfathered as a row
+ * minted before the column existed. Neither valid routes JSON nor any fingerprint or digest.
+ */
+const UNUSABLE_LEGACY_SIDECAR = '!unusable-legacy-sidecar';
 
 /**
  * The selected script tags a stored row's intended scripts resolve to under the current grant:
@@ -1668,10 +1676,12 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * Migrates legacy per-slot KV sidecars into their canonical `deploy_token` columns and deletes
    * every legacy sidecar key. A non-NULL column is canonical and is never overwritten. The
-   * listing, lookups (chunked to 90 slots per query), updates, and deletes share one synchronous
-   * transaction, so a reader never observes a key whose value is not yet in SQLite. Malformed
-   * keys/values and keys without a row are simply drained. Runs on cold start after schema setup
-   * and at the start of every alarm, before grant and window checks.
+   * listing (paged through every `kv.list` page so no legacy key is left behind), lookups (chunked
+   * to 90 slots per query), updates, and deletes share one synchronous transaction, so a reader
+   * never observes a key whose value is not yet in SQLite. Malformed keys and keys without a row
+   * are drained; malformed values for a row store `UNUSABLE_LEGACY_SIDECAR` so the row fails
+   * closed. Runs on cold start after schema setup and at the start of every alarm, before grant
+   * and window checks.
    */
   #backfillLegacySidecars(): void {
     this.ctx.storage.transactionSync(() => {
@@ -1679,12 +1689,24 @@ export class DeployTokenDO extends DurableObject<Env> {
       const sidecars: Sidecar[] = [];
       const slots = new Set<number>();
       for (const prefix of LEGACY_SIDECAR_PREFIXES) {
-        for (const [key, value] of this.ctx.storage.kv.list({ prefix })) {
-          const suffix = key.slice(prefix.length);
-          const slot = /^[1-9]\d*$/.test(suffix) ? Number(suffix) : null;
-          const validSlot = slot !== null && Number.isSafeInteger(slot) ? slot : null;
-          sidecars.push({ key, prefix, slot: validSlot, value });
-          if (validSlot !== null) slots.add(validSlot);
+        let startAfter: string | undefined;
+        for (;;) {
+          const page = [
+            ...this.ctx.storage.kv.list<unknown>({
+              prefix,
+              limit: LEGACY_SIDECAR_PAGE_SIZE,
+              ...(startAfter === undefined ? {} : { startAfter }),
+            }),
+          ];
+          for (const [key, value] of page) {
+            startAfter = key;
+            const suffix = key.slice(prefix.length);
+            const slot = /^[1-9]\d*$/.test(suffix) ? Number(suffix) : null;
+            const validSlot = slot !== null && Number.isSafeInteger(slot) ? slot : null;
+            sidecars.push({ key, prefix, slot: validSlot, value });
+            if (validSlot !== null) slots.add(validSlot);
+          }
+          if (page.length < LEGACY_SIDECAR_PAGE_SIZE) break;
         }
       }
       if (sidecars.length === 0) return;
@@ -1729,24 +1751,26 @@ export class DeployTokenDO extends DurableObject<Env> {
             row.intendedRoutesByScript === null &&
             update.intendedRoutesByScript === undefined
           ) {
-            const serialized = legacyRoutesColumnValue(sidecar.value);
-            if (serialized !== undefined) update.intendedRoutesByScript = serialized;
+            update.intendedRoutesByScript =
+              legacyRoutesColumnValue(sidecar.value) ?? UNUSABLE_LEGACY_SIDECAR;
           } else if (
             sidecar.prefix === SLOT_GRANT_FINGERPRINT_PREFIX &&
             row.grantFingerprint === null &&
-            update.grantFingerprint === undefined &&
-            typeof sidecar.value === 'string' &&
-            sidecar.value.length > 0
+            update.grantFingerprint === undefined
           ) {
-            update.grantFingerprint = sidecar.value;
+            update.grantFingerprint =
+              typeof sidecar.value === 'string' && sidecar.value.length > 0
+                ? sidecar.value
+                : UNUSABLE_LEGACY_SIDECAR;
           } else if (
             sidecar.prefix === SLOT_POLICY_IDENTITY_DIGEST_PREFIX &&
             row.policyIdentityDigest === null &&
-            update.policyIdentityDigest === undefined &&
-            typeof sidecar.value === 'string' &&
-            sidecar.value.length > 0
+            update.policyIdentityDigest === undefined
           ) {
-            update.policyIdentityDigest = sidecar.value;
+            update.policyIdentityDigest =
+              typeof sidecar.value === 'string' && sidecar.value.length > 0
+                ? sidecar.value
+                : UNUSABLE_LEGACY_SIDECAR;
           }
           if (Object.keys(update).length > 0) updates.set(slot, update);
         }

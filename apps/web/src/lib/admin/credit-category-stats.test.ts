@@ -168,4 +168,95 @@ describe('credit category stats cache', () => {
     ]);
     expect(secondPaidLoader).toHaveBeenCalledTimes(1);
   });
+
+  it('clears a rejected in-flight load and coalesces concurrent callers without caching the failure', async () => {
+    let rejectFirst!: (error: Error) => void;
+    const failingLoader = jest.fn(
+      () =>
+        new Promise<CreditCategoryAggregateStats[]>((_, reject) => {
+          rejectFirst = reject;
+        })
+    );
+    const recoveryLoader = jest.fn(async () => [PAID_CATEGORY]);
+    const cachedLoader = jest.fn(async () => [OTHER_CATEGORY]);
+
+    const firstPromise = getCachedCreditCategoryStats('paid', failingLoader);
+    const secondPromise = getCachedCreditCategoryStats('paid', failingLoader);
+    await Promise.resolve();
+    expect(failingLoader).toHaveBeenCalledTimes(1);
+
+    rejectFirst(new Error('loader failed'));
+    await expect(firstPromise).rejects.toThrow('loader failed');
+    await expect(secondPromise).rejects.toThrow('loader failed');
+
+    await expect(getCachedCreditCategoryStats('paid', recoveryLoader)).resolves.toEqual([
+      PAID_CATEGORY,
+    ]);
+    expect(recoveryLoader).toHaveBeenCalledTimes(1);
+
+    await expect(getCachedCreditCategoryStats('paid', cachedLoader)).resolves.toEqual([
+      PAID_CATEGORY,
+    ]);
+    expect(cachedLoader).not.toHaveBeenCalled();
+  });
+
+  it('clears an in-flight entry when the loader throws synchronously', async () => {
+    const throwingLoader = jest.fn((): Promise<CreditCategoryAggregateStats[]> => {
+      throw new Error('sync loader failure');
+    });
+    const recoveryLoader = jest.fn(async () => [PAID_CATEGORY]);
+
+    await expect(getCachedCreditCategoryStats('paid', throwingLoader)).rejects.toThrow(
+      'sync loader failure'
+    );
+
+    await expect(getCachedCreditCategoryStats('paid', recoveryLoader)).resolves.toEqual([
+      PAID_CATEGORY,
+    ]);
+    expect(recoveryLoader).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not evict a replacement in-flight load when a stale load rejects after invalidation', async () => {
+    let rejectFirst!: (error: Error) => void;
+    const firstLoader = jest.fn(
+      () =>
+        new Promise<CreditCategoryAggregateStats[]>((_, reject) => {
+          rejectFirst = reject;
+        })
+    );
+    let resolveSecond!: (value: CreditCategoryAggregateStats[]) => void;
+    const secondLoader = jest.fn(
+      () =>
+        new Promise<CreditCategoryAggregateStats[]>(resolve => {
+          resolveSecond = resolve;
+        })
+    );
+    const thirdLoader = jest.fn(async () => [OTHER_CATEGORY]);
+
+    const firstPromise = getCachedCreditCategoryStats('paid', firstLoader);
+    await Promise.resolve();
+    expect(firstLoader).toHaveBeenCalledTimes(1);
+
+    invalidateCreditCategoryStatsCache('paid');
+
+    const secondPromise = getCachedCreditCategoryStats('paid', secondLoader);
+    const thirdPromise = getCachedCreditCategoryStats('paid', thirdLoader);
+    await Promise.resolve();
+    expect(secondLoader).toHaveBeenCalledTimes(1);
+    expect(thirdLoader).not.toHaveBeenCalled();
+
+    rejectFirst(new Error('stale failure'));
+    await expect(firstPromise).rejects.toThrow('stale failure');
+
+    const fourthPromise = getCachedCreditCategoryStats('paid', thirdLoader);
+    await Promise.resolve();
+    expect(secondLoader).toHaveBeenCalledTimes(1);
+    expect(thirdLoader).not.toHaveBeenCalled();
+
+    resolveSecond([PAID_CATEGORY]);
+    await expect(secondPromise).resolves.toEqual([PAID_CATEGORY]);
+    await expect(thirdPromise).resolves.toEqual([PAID_CATEGORY]);
+    await expect(fourthPromise).resolves.toEqual([PAID_CATEGORY]);
+    expect(thirdLoader).not.toHaveBeenCalled();
+  });
 });

@@ -330,29 +330,6 @@ test('requires two distinct live routes on the same variant and provider', () =>
   }
 });
 
-test.each(['first', 'last'])(
-  'assumes an offering trains when cards for the same route disagree, training card %s',
-  async position => {
-    const training = { ...card, endpoint: { ...card.endpoint, provider_slug: 'mistral/zdr' } };
-    const safe = {
-      ...training,
-      endpoint: { ...training.endpoint, data_policy: { noTraining: true, zdr: true } },
-    };
-    const snapshot = await renderProviders({
-      providerModelData: [
-        { provider, models: position === 'first' ? [training, safe] : [safe, training] },
-      ],
-      openRouterModels: { [id]: { ...inventory[id], endpoints: [{ tag: 'mistral/zdr' }] } },
-      zdrRoutes: routes,
-      openRouterCatalogModels: [],
-      customLlms: [],
-      vercelModelIdOverrides: new Map(),
-      vercelModels: {},
-    });
-    expect(mistralEndpoint(snapshot)?.data_policy).toEqual({ noTraining: false, zdr: false });
-  }
-);
-
 test('only known training tags are excluded from the remaining routes’ retention', () => {
   const safety: ZdrRoutes = new Map([[id, new Map([['mistral/zdr', 'safety']])]]);
   expect(openRouterModelPolicy(id, [card], provider, inventory, safety)).toEqual({

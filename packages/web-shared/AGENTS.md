@@ -247,13 +247,18 @@ and keep user-facing retention text free of gateway names. The organization
 Data Collection Policy maps to `data_collection`, never `zdr`. Provider and model
 data policies follow the same split: `noTraining` and `zdr` are what the provider
 guarantees, not the `provider.zdr` request preference, and an absent flag is not a
-guarantee. `safetyRetention` qualifies `zdr: true`. The snapshot trusts what
-an offering reports over its provider's default, which only fills in missing flags. It never reports
-`zdr` without `noTraining`: an offering that trains loses `zdr`. OpenRouter, the stored
+guarantee. `safetyRetention` qualifies `zdr: true`. OpenRouter, the stored
 `models_by_provider` snapshot and the public catalog endpoints use the opposite flags,
 `training` and `retainsPrompts`; convert with `providers/openrouter/stored-catalog.ts`. See
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
+
+The provider sync resolves these flags per offering, one model at one provider
+(`withSnapshotDataPolicy`). What the offering reports outranks the provider's default, which only
+fills in missing flags. An offering that both gateways serve has a guarantee only when both report
+it. Vercel never reports that an offering trains or retains: a `false` or missing `has_no_training`
+or `has_zdr` means no guarantee. ZDR implies no training, so an offering that trains loses `zdr`.
+The flags do not choose between the gateways; `canRouteToVercel` checks Vercel's own flags.
 
 OpenRouter has not reviewed its provisional providers, so models it serves through them guarantee
 neither `noTraining` nor `zdr`, whatever policy either gateway reports. Models only Vercel serves

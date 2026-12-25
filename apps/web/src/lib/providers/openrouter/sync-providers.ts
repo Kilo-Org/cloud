@@ -259,15 +259,12 @@ function applyOpenRouterPolicies(
         slugs.push(provider.slug);
         mixedProvidersByModel.set(id, slugs);
       }
-      // Cards of one offering can disagree. Unless routing avoids the training route, assume it trains.
-      const trains =
-        !restricted && cards.some(card => card.endpoint?.data_policy?.noTraining === false);
       for (const { endpoint } of cards) {
         if (!endpoint) continue;
         delete endpoint.provider_slug;
         if (restricted) endpoint.provider_display_name = provider.displayName;
         endpoint.data_policy = {
-          noTraining: restricted ? true : trains ? false : endpoint.data_policy?.noTraining,
+          noTraining: restricted ? true : endpoint.data_policy?.noTraining,
           ...retention,
         };
       }

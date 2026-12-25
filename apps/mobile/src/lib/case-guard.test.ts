@@ -27,6 +27,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/format.ts': 'currency-code comparison key',
   'lib/github-pr-url.ts': 'URL scheme/host comparison',
   'lib/glanceable/widget-actions.ts': 'repository full-name comparison',
+  'lib/glanceable/unregister-session.ts': 'APNs hex token comparison key',
   'lib/hooks/use-trusted-hosts.ts': 'trusted-host comparison key',
   'lib/hooks/use-trusted-image-hosts.ts': 'trusted-host comparison key',
   'lib/pr-review/recent-prs.ts': 'recents composition key',

@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  activeCommandDiscoveryPollInterval,
   activeCommandPollInterval,
   invalidateSecurityAgentCommandObserver,
 } from './use-security-agent-commands';
@@ -156,6 +157,28 @@ describe('activeCommandPollInterval (no polling with no active commands)', () =>
         makeCommand({ id: 'cmd-2', status: 'running' }),
       ])
     ).toBe(3000);
+  });
+});
+
+describe('activeCommandDiscoveryPollInterval (pause while tracked)', () => {
+  it('returns false when no untracked active command remains', () => {
+    const active = [makeCommand({ id: 'cmd-1', status: 'accepted' })];
+    const terminal = [makeCommand({ status: 'succeeded' })];
+    expect(activeCommandDiscoveryPollInterval(undefined, [])).toBe(false);
+    expect(activeCommandDiscoveryPollInterval([], [])).toBe(false);
+    expect(activeCommandDiscoveryPollInterval(terminal, [])).toBe(false);
+    expect(activeCommandDiscoveryPollInterval(active, ['cmd-1'])).toBe(false);
+    expect(activeCommandDiscoveryPollInterval(active, [], new Set(['cmd-1']))).toBe(false);
+  });
+
+  it('returns the 3s interval while an untracked active command remains', () => {
+    const running = [makeCommand({ id: 'cmd-1', status: 'running' })];
+    const active = [
+      makeCommand({ id: 'cmd-1', status: 'accepted' }),
+      makeCommand({ id: 'cmd-2', status: 'running' }),
+    ];
+    expect(activeCommandDiscoveryPollInterval(running, [])).toBe(3000);
+    expect(activeCommandDiscoveryPollInterval(active, ['cmd-1'], new Set(['cmd-3']))).toBe(3000);
   });
 });
 

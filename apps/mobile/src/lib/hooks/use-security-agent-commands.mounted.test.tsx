@@ -35,11 +35,22 @@ vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => queryClientMock,
 }));
 
+const queryKeyStub = () => ['stub'];
+
 const trpcStub = {
   securityAgent: {
     listActiveCommands: {
+      queryKey: () => ['securityAgent', 'listActiveCommands'],
       queryOptions: () => ({ queryKey: ['securityAgent', 'listActiveCommands'] }),
     },
+    listFindings: { queryKey: queryKeyStub },
+    getFinding: { queryKey: queryKeyStub },
+    getAnalysis: { queryKey: queryKeyStub },
+    getStats: { queryKey: queryKeyStub },
+    getDashboardStats: { queryKey: queryKeyStub },
+    getLastSyncTime: { queryKey: queryKeyStub },
+    getRepositories: { queryKey: queryKeyStub },
+    getPermissionStatus: { queryKey: queryKeyStub },
     getCommandStatus: {
       queryOptions: (input: { commandId: string }) => ({
         queryKey: ['securityAgent', 'getCommandStatus', input],
@@ -54,10 +65,24 @@ const trpcStub = {
   organizations: {
     securityAgent: {
       listActiveCommands: {
+        queryKey: (input: { organizationId: string }) => [
+          'organizations',
+          'securityAgent',
+          'listActiveCommands',
+          input,
+        ],
         queryOptions: (input: { organizationId: string }) => ({
           queryKey: ['organizations', 'securityAgent', 'listActiveCommands', input],
         }),
       },
+      listFindings: { queryKey: queryKeyStub },
+      getFinding: { queryKey: queryKeyStub },
+      getAnalysis: { queryKey: queryKeyStub },
+      getStats: { queryKey: queryKeyStub },
+      getDashboardStats: { queryKey: queryKeyStub },
+      getLastSyncTime: { queryKey: queryKeyStub },
+      getRepositories: { queryKey: queryKeyStub },
+      getPermissionStatus: { queryKey: queryKeyStub },
       getCommandStatus: {
         queryOptions: (input: { organizationId: string; commandId: string }) => ({
           queryKey: ['organizations', 'securityAgent', 'getCommandStatus', input],
@@ -86,6 +111,8 @@ const ORG_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 let trackedIdsFixture: string[] = [];
 let batchErrorFixture: unknown = null;
+let activeCommandsFixture: { id: string; status: string }[] = [];
+let batchDataFixture: { id: string; commandType: string; status: string }[] | undefined = undefined;
 const useQueryOptions: QueryOptions[] = [];
 const useQueriesOptions: { queries: QueryOptions[] }[] = [];
 
@@ -95,6 +122,22 @@ function makeIds(count: number): string[] {
 
 function isTrackedIdsKey(key: unknown): boolean {
   return Array.isArray(key) && key[0] === 'security-agent-command-ids';
+}
+
+function isActiveKey(key: unknown, scope: 'personal' | 'org'): boolean {
+  if (!Array.isArray(key)) {
+    return false;
+  }
+  if (scope === 'personal') {
+    return key[0] === 'securityAgent' && key[1] === 'listActiveCommands';
+  }
+  return (
+    key[0] === 'organizations' && key[1] === 'securityAgent' && key[2] === 'listActiveCommands'
+  );
+}
+
+function activeQueryOptions(scope: 'personal' | 'org'): QueryOptions | undefined {
+  return useQueryOptions.findLast(opts => isActiveKey(opts.queryKey, scope));
 }
 
 function isBatchKey(key: unknown, scope: 'personal' | 'org'): boolean {
@@ -129,6 +172,8 @@ beforeEach(() => {
   _resetBatchProcedureAvailabilityForTests();
   trackedIdsFixture = [];
   batchErrorFixture = null;
+  activeCommandsFixture = [];
+  batchDataFixture = undefined;
   useQueryOptions.length = 0;
   useQueriesOptions.length = 0;
   queryClientMock.getQueryData.mockReturnValue([]);
@@ -146,12 +191,20 @@ beforeEach(() => {
         state: { data: trackedIdsFixture },
       };
     }
+    if (isActiveKey(key, 'personal') || isActiveKey(key, 'org')) {
+      return {
+        data: activeCommandsFixture,
+        error: null,
+        isError: false,
+        state: { data: activeCommandsFixture },
+      };
+    }
     if (isBatchKey(key, 'personal') || isBatchKey(key, 'org')) {
       return {
-        data: undefined,
+        data: batchDataFixture,
         error: batchErrorFixture,
         isError: batchErrorFixture !== null,
-        state: { data: undefined },
+        state: { data: batchDataFixture },
       };
     }
     return { data: undefined, error: null, isError: false, state: { data: undefined } };
@@ -238,6 +291,47 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     expect(batchQueryOptions('personal')?.enabled).toBe(false);
     const lastQueries = useQueriesOptions.at(-1);
     expect(lastQueries?.queries).toHaveLength(3);
+  });
+
+  it('pauses discovery polling while every active command is tracked', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeCommandsFixture = [{ id: 'cmd-1', status: 'accepted' }];
+    mount('personal');
+    const personal = activeQueryOptions('personal');
+    expect(personal?.refetchInterval?.({ state: { data: activeCommandsFixture } })).toBe(false);
+    expect(
+      batchQueryOptions('personal')?.refetchInterval?.({
+        state: { data: [{ id: 'cmd-1', status: 'accepted' }] },
+      })
+    ).toBe(3000);
+    mount(ORG_ID);
+    const org = activeQueryOptions('org');
+    expect(org?.refetchInterval?.({ state: { data: activeCommandsFixture } })).toBe(false);
+  });
+
+  it('keeps discovery polling while an untracked active command remains', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeCommandsFixture = [
+      { id: 'cmd-1', status: 'accepted' },
+      { id: 'cmd-2', status: 'accepted' },
+    ];
+    mount('personal');
+
+    const active = activeQueryOptions('personal');
+    expect(active?.refetchInterval?.({ state: { data: activeCommandsFixture } })).toBe(3000);
+  });
+
+  it('invalidates active discovery once on terminal completion and stops stale polling', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeCommandsFixture = [{ id: 'cmd-1', status: 'accepted' }];
+    batchDataFixture = [{ id: 'cmd-1', commandType: 'sync', status: 'succeeded' }];
+    mount('personal');
+
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'listActiveCommands'],
+    });
+    const active = activeQueryOptions('personal');
+    expect(active?.refetchInterval?.({ state: { data: activeCommandsFixture } })).toBe(false);
   });
 
   it('does not engage the fallback on a bare NOT_FOUND', () => {

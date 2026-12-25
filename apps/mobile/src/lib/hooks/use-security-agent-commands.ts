@@ -41,6 +41,18 @@ export function activeCommandPollInterval(
     : false;
 }
 
+// 3s discovery polling only while an active command is still untracked.
+export function activeCommandDiscoveryPollInterval(
+  commands: readonly SecurityCommand[] | undefined,
+  trackedIds: readonly string[] | undefined,
+  processedTerminalIds?: ReadonlySet<string>
+): number | false {
+  const knownIds = new Set([...(trackedIds ?? []), ...(processedTerminalIds ?? [])]);
+  return commands?.some(command => isActiveSecurityCommand(command) && !knownIds.has(command.id))
+    ? COMMAND_POLL_INTERVAL_MS
+    : false;
+}
+
 // Registers a freshly created command for background tracking (polling +
 // invalidation + toast) by the observer for the given scope. Mutation hooks
 // call this from their `onSuccess` once a command id comes back.
@@ -187,22 +199,6 @@ export function useSecurityAgentCommands(scope: string): void {
   const processedTerminalIdsRef = useRef<Set<string>>(new Set());
   const [batchUnavailable, setBatchUnavailable] = useState(batchProcedureUnavailable);
 
-  const personalActive = useQuery({
-    ...trpc.securityAgent.listActiveCommands.queryOptions(),
-    enabled: isPersonal,
-    refetchInterval: query =>
-      query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false,
-  });
-  const orgActive = useQuery({
-    ...trpc.organizations.securityAgent.listActiveCommands.queryOptions({
-      organizationId: scope,
-    }),
-    enabled: !isPersonal,
-    refetchInterval: query =>
-      query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false,
-  });
-  const recoveredCommands = (isPersonal ? personalActive.data : orgActive.data) ?? EMPTY_COMMANDS;
-
   // A local-only cache slot for the tracked id list — read reactively via
   // `useQuery` so writes from `trackSecurityAgentCommand` (called by
   // mutation hooks elsewhere) trigger a re-render here too.
@@ -213,6 +209,22 @@ export function useSecurityAgentCommands(scope: string): void {
     staleTime: Infinity,
     enabled: false,
   });
+
+  const discoveryPoll = (q: { state: { data?: readonly SecurityCommand[] } }) =>
+    activeCommandDiscoveryPollInterval(q.state.data, trackedIds, processedTerminalIdsRef.current);
+  const personalActive = useQuery({
+    ...trpc.securityAgent.listActiveCommands.queryOptions(),
+    enabled: isPersonal,
+    refetchInterval: discoveryPoll,
+  });
+  const orgActive = useQuery({
+    ...trpc.organizations.securityAgent.listActiveCommands.queryOptions({
+      organizationId: scope,
+    }),
+    enabled: !isPersonal,
+    refetchInterval: discoveryPoll,
+  });
+  const recoveredCommands = (isPersonal ? personalActive.data : orgActive.data) ?? EMPTY_COMMANDS;
 
   useEffect(() => {
     // `listActiveCommands` can lag one poll behind `getCommandStatuses` and
@@ -325,6 +337,10 @@ export function useSecurityAgentCommands(scope: string): void {
       trackedIdsKey,
       trackedIds.filter(id => !completedIds.has(id))
     );
+    const activeKey = isPersonal
+      ? trpc.securityAgent.listActiveCommands.queryKey()
+      : trpc.organizations.securityAgent.listActiveCommands.queryKey({ organizationId: scope });
+    void queryClient.invalidateQueries({ queryKey: activeKey });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- trpc/queryClient are stable; trackedIds/scope drive the effect body directly
   }, [
     batchStatusQuery.data,

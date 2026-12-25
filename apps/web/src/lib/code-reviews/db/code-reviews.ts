@@ -2378,6 +2378,10 @@ async function findExistingReviewWithDatabase(
     .select()
     .from(cloud_agent_code_reviews)
     .where(and(...reviewScopeConditions(scope), eq(cloud_agent_code_reviews.head_sha, headSha)))
+    // A scope without an integration can match reviews from more than one
+    // integration; keep the lookup stable so an owner index scan cannot change
+    // which matching review is returned.
+    .orderBy(asc(cloud_agent_code_reviews.created_at), asc(cloud_agent_code_reviews.id))
     .limit(1);
 
   return review || null;

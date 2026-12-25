@@ -18,7 +18,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, ManualCodeReviewConfig } from '@kilocode/db/schema-types';
@@ -41,6 +41,7 @@ import {
   ensureCurrentCodeReviewAttemptFromReview,
   findActiveReviewsForPR,
   findExistingReview,
+  findExistingReviewInTransaction,
   findReviewCoveringHeads,
   getCodeReviewAttemptForReview,
   getCodeReviewCouncilResult,
@@ -623,15 +624,33 @@ describe('review identity', () => {
     });
     createdReviewIds.push(alternateReviewId);
 
-    const matchingReview = await findExistingReview(
-      {
-        owner: { type: 'user', id: firstUser.id, userId: firstUser.id },
-        platform: 'github',
-        repoFullName: `${REPO}-cross-integration-duplicate`,
-        prNumber: 23,
-      },
-      sha('cross-integration-duplicate-head-sha')
-    );
+    // Give the alternate integration's review a later created_at, then move it
+    // ahead of the expected review in the heap. A sequential scan without an
+    // explicit order therefore sees the alternate row first.
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ created_at: new Date().toISOString() })
+      .where(eq(cloud_agent_code_reviews.id, alternateReviewId));
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ created_at: new Date(Date.now() - 60_000).toISOString() })
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+
+    const matchingReview = await db.transaction(async tx => {
+      await tx.execute(sql`set local enable_indexscan = off`);
+      await tx.execute(sql`set local enable_indexonlyscan = off`);
+      await tx.execute(sql`set local enable_bitmapscan = off`);
+      return findExistingReviewInTransaction(
+        tx,
+        {
+          owner: { type: 'user', id: firstUser.id, userId: firstUser.id },
+          platform: 'github',
+          repoFullName: `${REPO}-cross-integration-duplicate`,
+          prNumber: 23,
+        },
+        sha('cross-integration-duplicate-head-sha')
+      );
+    });
 
     expect(matchingReview?.id).toBe(reviewId);
   });

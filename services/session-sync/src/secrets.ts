@@ -1,3 +1,4 @@
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import {
   brokerProofFromEnv,
   workerSecretsFor,
@@ -13,11 +14,7 @@ import {
  * The erasure route stopped reading `INTERNAL_API_SECRET` (#13653), so the policy grants no shared
  * internal secret and nothing here asks STS for it.
  */
-const BINDINGS = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  SESSION_SYNC_SECRET: 'SESSION_SYNC_SECRET',
-  CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
-} as const;
+const BINDINGS = WORKER_SECRET_CONTRACTS['session-sync'].readerBindings;
 
 export type SessionSyncSecretName = keyof typeof BINDINGS;
 type LegacyBindingName = (typeof BINDINGS)[SessionSyncSecretName];

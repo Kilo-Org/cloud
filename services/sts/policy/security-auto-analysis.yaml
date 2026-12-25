@@ -12,17 +12,11 @@
 # validation and auto-dismiss writeback use them only for an organization with the GitHub egress
 # admin setting enabled; a user-owned analysis stays direct.
 workload: security-auto-analysis
+secretContract: security-auto-analysis
 environments:
   - production
 identity:
   kind: worker-binding
-secrets:
-  - CALLBACK_TOKEN_SECRET
-  - NEXTAUTH_SECRET
-environmentGrants:
-  production:
-    secrets:
-      - CODE_REVIEW_CALLBACK_TOKEN_SECRET
 scopes:
   - web:security-notifications.lifecycle
   - session-ingest:security-analysis.result.read

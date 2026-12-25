@@ -4,14 +4,11 @@
 # stopped reading INTERNAL_API_SECRET (#13653); the binding stays a retired production binding
 # until Layer-3 cleanup.
 workload: session-sync
+secretContract: session-sync
 environments:
   - production
 identity:
   kind: worker-binding
-secrets:
-  - NEXTAUTH_SECRET
-  - SESSION_SYNC_SECRET
-  - CLIENT_GEO_HASH_KEY
 scopes:
   - uts-feed:revocation.read
   - uts:tickets.redeem

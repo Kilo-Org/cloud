@@ -3888,22 +3888,12 @@
   },
   "security-auto-analysis.yaml": {
     "workload": "security-auto-analysis",
+    "secretContract": "security-auto-analysis",
     "environments": [
       "production"
     ],
     "identity": {
       "kind": "worker-binding"
-    },
-    "secrets": [
-      "CALLBACK_TOKEN_SECRET",
-      "NEXTAUTH_SECRET"
-    ],
-    "environmentGrants": {
-      "production": {
-        "secrets": [
-          "CODE_REVIEW_CALLBACK_TOKEN_SECRET"
-        ]
-      }
     },
     "scopes": [
       "web:security-notifications.lifecycle",
@@ -3919,16 +3909,13 @@
   },
   "session-ingest.yaml": {
     "workload": "session-ingest",
+    "secretContract": "session-ingest",
     "environments": [
       "production"
     ],
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "NEXTAUTH_SECRET",
-      "SESSION_SHARE_JWT_SECRET"
-    ],
     "scopes": [
       "session-sync:hosted-lifecycle.write",
       "session-sync:summaries.read",
@@ -3938,17 +3925,13 @@
   },
   "session-sync.yaml": {
     "workload": "session-sync",
+    "secretContract": "session-sync",
     "environments": [
       "production"
     ],
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "NEXTAUTH_SECRET",
-      "SESSION_SYNC_SECRET",
-      "CLIENT_GEO_HASH_KEY"
-    ],
     "scopes": [
       "uts-feed:revocation.read",
       "uts:tickets.redeem"
@@ -3983,21 +3966,13 @@
   },
   "user-data-export.yaml": {
     "workload": "user-data-export",
+    "secretContract": "user-data-export",
     "environments": [
       "production"
     ],
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "NEXTAUTH_SECRET",
-      "USER_DATA_EXPORT_DISPATCH_SECRET",
-      "CLIENT_GEO_HASH_KEY"
-    ],
-    "localOnlySecrets": [
-      "R2_ACCESS_KEY_ID",
-      "R2_SECRET_ACCESS_KEY"
-    ],
     "scopes": [
       "web:user-data-exports.ready",
       "session-ingest:user-data-export.read",
@@ -4006,31 +3981,13 @@
   },
   "uts.yaml": {
     "workload": "uts",
+    "secretContract": "uts",
     "environments": [
       "production"
     ],
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "DEVICE_USER_CODE_KEY",
-      "SIGNIN_EMAIL_HASH_KEY",
-      "SIGNIN_GITHUB_CLIENT_SECRET",
-      "SIGNIN_GOOGLE_CLIENT_SECRET",
-      "SIGNIN_GITLAB_CLIENT_SECRET",
-      "SIGNIN_DISCORD_CLIENT_SECRET",
-      "SIGNIN_LINKEDIN_CLIENT_SECRET",
-      "SIGNIN_APPLE_PRIVATE_KEY",
-      "SIGNIN_OPENAI_CLIENT_SECRET",
-      "SIGNIN_ANACONDA_CLIENT_SECRET",
-      "SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY",
-      "SIGNIN_WORKOS_API_KEY",
-      "UTS_MAILGUN_SENDING_KEY",
-      "UTS_TURNSTILE_SECRET_KEY",
-      "CLIENT_GEO_HASH_KEY",
-      "UTS_DO_RPC_HMAC_KEY",
-      "UTS_DO_RPC_HMAC_KEY_PREVIOUS"
-    ],
     "environmentGrants": {
       "production": {
         "scopes": [
@@ -4043,18 +4000,7 @@
           "web:uts-sso.resolve",
           "web:uts-orgs.list",
           "webhook-agent-ingest:runtime-admission.authorize"
-        ],
-        "secrets": [
-          "UTS_RUNTIME_DELEGATION_PEPPER"
-        ],
-        "aliases": {
-          "SIGNIN_OPENAI_CLIENT_SECRET": "OPENAI_CLIENT_SECRET",
-          "SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY": "CLAUDE_FEDERATION_PRIVATE_KEY",
-          "UTS_MAILGUN_SENDING_KEY": "MAILGUN_API_KEY",
-          "SIGNIN_WORKOS_API_KEY": "WORKOS_API_KEY",
-          "SIGNIN_LINKEDIN_CLIENT_SECRET": "LINKEDIN_CLIENT_SECRET",
-          "SIGNIN_DISCORD_CLIENT_SECRET": "DISCORD_OAUTH_CLIENT_SECRET"
-        }
+        ]
       }
     }
   },

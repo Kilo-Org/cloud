@@ -1,3 +1,4 @@
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import {
   createStsSourceReadMarker,
   createWorkerBrokerProof,
@@ -19,11 +20,7 @@ export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
  * those two: production admits only the `CLOUD_AGENT_NEXT` Worker binding (#13983), so
  * `INTERNAL_API_SECRET` serves local development only. Every read goes over STS.
  */
-export const BINDINGS = {
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET_PROD',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
-  SESSION_SHARE_JWT_SECRET: 'SESSION_SHARE_JWT_SECRET_PROD',
-} as const;
+export const BINDINGS = WORKER_SECRET_CONTRACTS['session-ingest'].readerBindings;
 
 export type SessionIngestSecretName = keyof typeof BINDINGS;
 

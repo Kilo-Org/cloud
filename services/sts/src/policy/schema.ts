@@ -17,6 +17,7 @@ import {
   STS_ENVIRONMENTS,
   StsEnvironmentSchema,
   VERCEL_ISSUER_PREFIX,
+  WORKER_SECRET_CONTRACTS,
   WorkloadNameSchema,
   isDbOperatorLeaseTarget,
   isValidDbOperatorStatementTimeoutForTarget,
@@ -24,6 +25,9 @@ import {
   isRegisteredStsScope,
   scopeAudience,
   type StsScopeRegistry,
+  type WorkerSecretContract,
+  type WorkerSecretContractWorkload,
+  workerSecretContractBaseSecrets,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
@@ -1122,9 +1126,19 @@ const EnvironmentGrantsSchema = z
     aliases: grants.aliases,
   }));
 
+const WORKER_SECRET_CONTRACT_BY_WORKLOAD: Readonly<
+  Record<WorkerSecretContractWorkload, WorkerSecretContract>
+> = WORKER_SECRET_CONTRACTS;
+const SECRET_CONTRACT_NAMES = Object.keys(WORKER_SECRET_CONTRACT_BY_WORKLOAD) as [
+  WorkerSecretContractWorkload,
+  ...WorkerSecretContractWorkload[],
+];
+
 export const PolicySchema = z
   .strictObject({
     workload: WorkloadNameSchema,
+    /** Derive secret grants, aliases and local-only restrictions from the shared contract. */
+    secretContract: z.enum(SECRET_CONTRACT_NAMES).optional(),
     environments: z.array(StsEnvironmentSchema).min(1).max(2),
     identity: PolicyIdentitySchema,
     secrets: z.array(SecretNameSchema).max(256).default([]),
@@ -1143,18 +1157,101 @@ export const PolicySchema = z
       .default([]),
     environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
   })
-  .transform(policy => ({
-    workload: policy.workload,
-    environments: policy.environments,
-    identity: policy.identity,
-    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
-    localOnlySecrets: policy.localOnlySecrets,
-    audiences: audiencesOf(policy.scopes),
-    scopes: policy.scopes,
-    dynamic: policy.dynamic,
-    sharedFolder: policy.sharedFolder,
-    environmentGrants: policy.environmentGrants,
-  }));
+  .superRefine((policy, ctx) => {
+    if (policy.secretContract === undefined) return;
+    if (policy.secretContract !== policy.workload) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['secretContract'],
+        message: `secretContract ${policy.secretContract} must match workload ${policy.workload}`,
+      });
+    }
+    if (policy.secrets.length > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['secrets'],
+        message: 'a secretContract policy cannot declare inline secrets',
+      });
+    }
+    if (policy.localOnlySecrets !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['localOnlySecrets'],
+        message: 'a secretContract policy cannot declare inline localOnlySecrets',
+      });
+    }
+    for (const [environment, grants] of Object.entries(policy.environmentGrants)) {
+      if (grants === undefined) continue;
+      if (grants.declaredSecrets.length > 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['environmentGrants', environment, 'secrets'],
+          message: 'a secretContract policy cannot declare inline environment secrets',
+        });
+      }
+      if (grants.localOnlySecrets !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['environmentGrants', environment, 'localOnlySecrets'],
+          message: 'a secretContract policy cannot declare inline environment localOnlySecrets',
+        });
+      }
+      if (grants.aliases !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['environmentGrants', environment, 'aliases'],
+          message: 'a secretContract policy cannot declare inline environment aliases',
+        });
+      }
+    }
+  })
+  .transform(policy => {
+    const contract =
+      policy.secretContract === undefined
+        ? undefined
+        : WORKER_SECRET_CONTRACT_BY_WORKLOAD[policy.secretContract];
+    const baseSecrets =
+      contract === undefined ? policy.secrets : workerSecretContractBaseSecrets(contract);
+    const localOnlySecrets =
+      contract === undefined || contract.localOnlySecrets === undefined
+        ? policy.localOnlySecrets
+        : [...contract.localOnlySecrets];
+    let environmentGrants = policy.environmentGrants;
+    if (
+      contract !== undefined &&
+      (contract.productionSecrets !== undefined || contract.productionAliases !== undefined)
+    ) {
+      const existing = environmentGrants.production;
+      const productionSecrets = [...(contract.productionSecrets ?? [])];
+      environmentGrants = {
+        ...environmentGrants,
+        production: {
+          audiences: existing?.audiences ?? [],
+          scopes: existing?.scopes ?? [],
+          secrets: unionSecrets(productionSecrets, undefined),
+          declaredSecrets: productionSecrets,
+          localOnlySecrets: existing?.localOnlySecrets,
+          dynamic: existing?.dynamic ?? [],
+          aliases:
+            contract.productionAliases === undefined
+              ? undefined
+              : { ...contract.productionAliases },
+        },
+      };
+    }
+    return {
+      workload: policy.workload,
+      environments: policy.environments,
+      identity: policy.identity,
+      secrets: unionSecrets(baseSecrets, localOnlySecrets),
+      localOnlySecrets,
+      audiences: audiencesOf(policy.scopes),
+      scopes: policy.scopes,
+      dynamic: policy.dynamic,
+      sharedFolder: policy.sharedFolder,
+      environmentGrants,
+    };
+  });
 
 export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;

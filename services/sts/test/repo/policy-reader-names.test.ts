@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { WORKER_SECRET_CONTRACTS, type WorkerSecretContract } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
@@ -86,27 +87,32 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
 };
 
 /**
- * Names a reader still maps while its shipped policy grants no such secret. All seven keep
- * `INTERNAL_API_SECRET` or `NEXTAUTH_SECRET` for a non-production arm: `session-ingest` for local
- * `pnpm dev` (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against the loopback broker), `auto-routing`
- * for its sender switches, `kilo-code-review-worker` for its `legacy` caller arm, `user-data-export`
- * for its non-production shared-key admission arm, `cloud-agent-next` for its
- * local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local assignment signing,
- * and `git-token-service` for its local shared-key git assertion. Production mints every bot token at UTS
- * and pins the STS sender, so the policy grants none of them.
+ * Names a reader still maps while its shipped policy grants no such secret; contracted workloads
+ * declare theirs in `WORKER_SECRET_CONTRACTS`. Each remaining entry covers a non-production arm,
+ * while production mints every bot token at UTS and pins the STS sender, so the policy grants
+ * none of them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
-  'session-ingest': ['INTERNAL_API_SECRET'],
   'auto-routing': ['INTERNAL_API_SECRET'],
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
   'cloudflare-gmail-push': ['INTERNAL_API_SECRET'],
   'kiloclaw-inbound-email': ['INTERNAL_API_SECRET'],
-  'user-data-export': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
   'kilo-ai-attribution': ['AI_ATTRIBUTION_ADMIN_SECRET'],
   'git-token-service': ['NEXTAUTH_SECRET'],
 };
+
+/** The contract a workload declares, for readers consolidated onto the shared module. */
+function contractFor(workload: string): WorkerSecretContract | undefined {
+  return Object.hasOwn(WORKER_SECRET_CONTRACTS, workload)
+    ? WORKER_SECRET_CONTRACTS[workload as keyof typeof WORKER_SECRET_CONTRACTS]
+    : undefined;
+}
+
+function localOnlyReaderNames(workload: string): readonly string[] {
+  return contractFor(workload)?.localOnlyReaderNames ?? LOCAL_ONLY_READER_NAMES[workload] ?? [];
+}
 
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */
 function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, string> } {
@@ -129,6 +135,14 @@ describe('policy secrets match the reader that serves them', () => {
   const readerOf = new Map<string, Array<[string, string]>>();
   const canonicalOf = new Map<string, Array<[string, string]>>();
   for (const [workload, dir] of dirOf) {
+    const contract = contractFor(workload);
+    if (contract !== undefined) {
+      readerOf.set(workload, Object.entries(contract.readerBindings));
+      if (contract.canonicalStsNames !== undefined) {
+        canonicalOf.set(workload, Object.entries(contract.canonicalStsNames));
+      }
+      continue;
+    }
     const file = join(dir, 'src/secrets.ts');
     if (!existsSync(join(repoRoot, file))) continue;
     const source = readFileSync(join(repoRoot, file), 'utf8');
@@ -169,10 +183,12 @@ describe('policy secrets match the reader that serves them', () => {
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
       const names = reader
         .map(([stsName]) => stsName)
-        .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name));
+        .filter(name => !localOnlyReaderNames(policy.workload).includes(name));
       const canonicalNames = (canonical ?? []).map(([, canonicalName]) => canonicalName);
       const granted =
-        canonical === undefined ? policy.secrets : effectivePolicy(policy, 'production').secrets;
+        contractFor(policy.workload) !== undefined || canonical !== undefined
+          ? effectivePolicy(policy, 'production').secrets
+          : policy.secrets;
       expect([...names, ...canonicalNames].sort()).toEqual([...granted].sort());
     });
     if (canonical === undefined) continue;
@@ -185,7 +201,17 @@ describe('policy secrets match the reader that serves them', () => {
   }
 
   it('keeps every local-only reader name while its reader still declares it', () => {
-    const unknown = Object.entries(LOCAL_ONLY_READER_NAMES).flatMap(([workload, names]) =>
+    const declaredLocalOnly = [
+      ...Object.entries(LOCAL_ONLY_READER_NAMES),
+      ...Object.keys(WORKER_SECRET_CONTRACTS).map(
+        workload =>
+          [workload, contractFor(workload)?.localOnlyReaderNames ?? []] as [
+            string,
+            readonly string[],
+          ]
+      ),
+    ];
+    const unknown = declaredLocalOnly.flatMap(([workload, names]) =>
       names
         .filter(name => !(readerOf.get(workload) ?? []).some(([declared]) => declared === name))
         .map(name => `${workload}:${name}`)
@@ -237,5 +263,40 @@ describe('policy secrets match the reader that serves them', () => {
   it('serves every reader from an active policy', () => {
     const granted = new Set(policies.map(({ policy }) => policy.workload));
     expect([...readerOf.keys()].filter(workload => !granted.has(workload))).toEqual([]);
+  });
+
+  it('derives contracted policies only from a matching contract without inline grants', () => {
+    const base = {
+      workload: 'session-sync',
+      secretContract: 'session-sync',
+      environments: ['production'],
+      identity: { kind: 'worker-binding' },
+    };
+    expect(PolicySchema.safeParse(base).success).toBe(true);
+    expect(PolicySchema.safeParse({ ...base, secretContract: 'uts' }).success).toBe(false);
+    expect(PolicySchema.safeParse({ ...base, secrets: ['EXTRA_SECRET'] }).success).toBe(false);
+    expect(PolicySchema.safeParse({ ...base, localOnlySecrets: ['EXTRA_SECRET'] }).success).toBe(
+      false
+    );
+    expect(
+      PolicySchema.safeParse({
+        ...base,
+        environmentGrants: { production: { secrets: ['EXTRA_SECRET'] } },
+      }).success
+    ).toBe(false);
+    expect(
+      PolicySchema.safeParse({
+        ...base,
+        environmentGrants: { production: { localOnlySecrets: ['EXTRA_SECRET'] } },
+      }).success
+    ).toBe(false);
+    expect(
+      PolicySchema.safeParse({
+        ...base,
+        environmentGrants: {
+          production: { aliases: { EXTRA_SECRET: 'OTHER_SECRET' } },
+        },
+      }).success
+    ).toBe(false);
   });
 });

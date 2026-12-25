@@ -7,15 +7,11 @@
 # INTERNAL_API_SECRET. A rollback that re-admits the shared key must restore that grant here and
 # deploy it first, because the Worker reads every secret over STS.
 workload: user-data-export
+secretContract: user-data-export
 environments:
   - production
 identity:
   kind: worker-binding
-secrets:
-  - NEXTAUTH_SECRET
-  - USER_DATA_EXPORT_DISPATCH_SECRET
-  - CLIENT_GEO_HASH_KEY
-localOnlySecrets: [R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY]
 scopes:
   - web:user-data-exports.ready
   - session-ingest:user-data-export.read

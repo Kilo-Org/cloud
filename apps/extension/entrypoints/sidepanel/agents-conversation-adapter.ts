@@ -428,6 +428,7 @@ const buildIncrementalMessage = (
   return { entry, span: { committed: committedSegments, tail: tailSegment } };
 };
 
+// eslint-disable-next-line max-params -- message, cached entry, image revision and clock stay positional on the streaming hot path.
 const reuseIncrementalMessage = (
   message: StoredMessage,
   cached: CachedIncrementalMessage,

@@ -1,4 +1,4 @@
-/* eslint-disable jest/max-expects, jest/no-hooks -- test fixture constraints */
+/* eslint-disable jest/max-expects, jest/no-hooks, max-lines -- test fixture constraints */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { getDefaultStore } from 'jotai';

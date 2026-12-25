@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- mounted suite keeps the cache harness and scoped invalidation cases together. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { QueryClientProvider, useQueries } from '@tanstack/react-query';
+import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 
 import { TestRenderer } from '@/test/renderer';
 import { createTestQueryClient, waitFor } from '@/test/render-with-providers';
@@ -182,19 +182,27 @@ function configureQueries(specs: QuerySpec[]) {
   state.count = Object.fromEntries(state.active.map(query => [query.id, 0]));
 }
 
-function CachedQueriesProbe() {
-  useQueries({
-    queries: state.active.map(query => ({
-      queryKey: query.key,
-      queryFn: () => {
-        state.count[query.id] = (state.count[query.id] ?? 0) + 1;
-        return Promise.resolve(null);
-      },
-      initialData: null,
-      staleTime: Infinity,
-    })),
+function CachedQueryProbe({ query }: { query: ActiveQuery }) {
+  useQuery<null>({
+    queryKey: query.key,
+    queryFn: () => {
+      state.count[query.id] = (state.count[query.id] ?? 0) + 1;
+      return Promise.resolve(null);
+    },
+    initialData: null,
+    staleTime: Infinity,
   });
   return null;
+}
+
+function CachedQueriesProbe() {
+  return (
+    <>
+      {state.active.map(query => (
+        <CachedQueryProbe key={query.id} query={query} />
+      ))}
+    </>
+  );
 }
 
 type DetailProps = {

@@ -396,7 +396,9 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
 
   /**
    * Snapshot build status for several environments in one request. Members may
-   * read it; it carries no values or handles. Each environment settles independently.
+   * read it; it carries no values or handles. An environment that is missing or
+   * inaccessible (NOT_FOUND) settles as `{ ok: false }`; every other failure
+   * (auth, session, Worker/service errors, schema errors) fails the batch.
    */
   buildStatuses: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
@@ -421,8 +423,9 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         environmentIds.length
       );
       let nextIndex = 0;
+      let failed = false;
       const readStatuses = async () => {
-        while (nextIndex < environmentIds.length) {
+        while (!failed && nextIndex < environmentIds.length) {
           const index = nextIndex;
           nextIndex += 1;
           const environmentId = environmentIds[index];
@@ -435,8 +438,13 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
               ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
             });
             results[index] = { ok: true, status };
-          } catch {
-            results[index] = { ok: false };
+          } catch (error) {
+            if (error instanceof TRPCError && error.code === 'NOT_FOUND') {
+              results[index] = { ok: false };
+              continue;
+            }
+            failed = true;
+            throw error;
           }
         }
       };

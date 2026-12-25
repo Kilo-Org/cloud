@@ -34,17 +34,18 @@ const batchStatusInputSchema = z.object({
 
 type BatchStatusInput = z.infer<typeof batchStatusInputSchema>;
 
-const batchStatusKeyPartSchema = z.union([
-  batchStatusInputSchema,
-  z.object({ input: batchStatusInputSchema }),
-]);
+const batchStatusWrappedInputSchema = z.object({ input: batchStatusInputSchema });
 
 /** The input of a `cloudEnvironments.buildStatuses` query key, whatever shape the key takes. */
 function batchInputFromQueryKey(queryKey: readonly unknown[]): BatchStatusInput | null {
   for (const part of queryKey) {
-    const parsed = batchStatusKeyPartSchema.safeParse(part);
-    if (parsed.success) {
-      return 'input' in parsed.data ? parsed.data.input : parsed.data;
+    const direct = batchStatusInputSchema.safeParse(part);
+    if (direct.success) {
+      return direct.data;
+    }
+    const wrapped = batchStatusWrappedInputSchema.safeParse(part);
+    if (wrapped.success) {
+      return wrapped.data.input;
     }
   }
   return null;

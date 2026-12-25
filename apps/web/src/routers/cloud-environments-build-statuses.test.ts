@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Jest mocks must be registered before loading the router. */
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
 import {
   createCallerFactory,
@@ -102,12 +103,12 @@ describe('cloudEnvironments.buildStatuses', () => {
     });
   });
 
-  test('keeps per-environment failures isolated from successful entries', async () => {
+  test('keeps an expected NOT_FOUND environment failure isolated from successful entries', async () => {
     const first = environmentId(1);
     const second = environmentId(2);
     mockStatus.mockImplementation(async input => {
       if (input.environmentId === second) {
-        throw new Error('environment unavailable');
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
       }
       return statusFor(input.environmentId);
     });
@@ -118,6 +119,30 @@ describe('cloudEnvironments.buildStatuses', () => {
       [first]: { ok: true, status: statusFor(first) },
       [second]: { ok: false },
     });
+  });
+
+  test('rethrows systemic failures instead of turning them into per-environment failures', async () => {
+    const first = environmentId(1);
+    const second = environmentId(2);
+    mockStatus.mockImplementation(async input => {
+      if (input.environmentId === second) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Cloud Agent environment access denied',
+        });
+      }
+      return statusFor(input.environmentId);
+    });
+
+    const batch = caller().buildStatuses({ environmentIds: [first, second] });
+    await expect(batch).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('rethrows unclassified failures such as output-schema errors', async () => {
+    mockStatus.mockRejectedValue(new Error('Invalid environment build status response'));
+
+    const batch = caller().buildStatuses({ environmentIds: [environmentId(1)] });
+    await expect(batch).rejects.toThrow('Invalid environment build status response');
   });
 
   test('enforces organization checks for empty input without invoking the build client', async () => {

@@ -33,9 +33,13 @@ beforeEach(() => {
 });
 
 describe('filterNavigatorFiles', () => {
-  it('returns the input for an empty query', () => {
+  it('returns the input for an empty query without folding file paths', () => {
     const files = [makeFile('a.ts'), makeFile('b.ts')];
-    expect(filterNavigatorFiles(files, '')).toEqual(files);
+    expect(filterNavigatorFiles(files, '')).toBe(files);
+    expect(filterNavigatorFiles(files, '   ')).toBe(files);
+    expect(filterNavigatorFiles(files, '\u0301\u0308')).toBe(files);
+    expect(foldMock).toHaveBeenCalledTimes(3);
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual(['', '', '\u0301\u0308']);
   });
 
   it('matches case-insensitively by substring', () => {

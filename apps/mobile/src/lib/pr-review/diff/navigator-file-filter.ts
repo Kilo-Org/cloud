@@ -21,6 +21,12 @@ export function prepareNavigatorFiles(files: PrReviewFile[]): PreparedNavigatorF
   };
 }
 
+function filterWithNeedle(prepared: PreparedNavigatorFiles, needle: string): PrReviewFile[] {
+  return prepared.entries
+    .filter(entry => entry.foldedPath.includes(needle))
+    .map(entry => entry.file);
+}
+
 /**
  * Case- and diacritic-insensitive substring filter over a prepared file list.
  * An empty or diacritic-only query returns the original files array unchanged.
@@ -33,12 +39,14 @@ export function filterPreparedNavigatorFiles(
   if (needle.length === 0) {
     return prepared.files;
   }
-  return prepared.entries
-    .filter(entry => entry.foldedPath.includes(needle))
-    .map(entry => entry.file);
+  return filterWithNeedle(prepared, needle);
 }
 
 /** Case- and diacritic-insensitive substring filter over file paths. An empty query returns the input unchanged. */
 export function filterNavigatorFiles(files: PrReviewFile[], query: string): PrReviewFile[] {
-  return filterPreparedNavigatorFiles(prepareNavigatorFiles(files), query);
+  const needle = foldForSearch(query.trim());
+  if (needle.length === 0) {
+    return files;
+  }
+  return filterWithNeedle(prepareNavigatorFiles(files), needle);
 }

@@ -84,14 +84,16 @@ export function OrganizationDashboard({
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
   const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   const effectivePlan = organizationData?.plan ?? plan;
   const effectiveParentOrganizationId =
     organizationData !== undefined ? organizationData.parent_organization_id : parentOrganizationId;
 
   const trpc = useTRPC();
-  const canBilling = canManageOrganizationBilling(currentRole, { isKiloAdmin });
+  // Server billing procedures require a real billing-role membership, so
+  // these panels stay role-gated even for Kilo staff with a member row.
+  const canBilling = canManageOrganizationBilling(currentRole);
   const { data: activeKiloclaws, isError: activeKiloclawsError } = useQuery({
     ...trpc.organizations.kiloclaw.listActiveInstances.queryOptions({ organizationId }),
     enabled: canBilling,

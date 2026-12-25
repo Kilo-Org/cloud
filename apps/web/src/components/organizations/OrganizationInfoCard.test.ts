@@ -3,14 +3,11 @@ import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationContextProvider as OrganizationContextProviderComponent } from './OrganizationContext';
 import type { OrganizationInfoCard as OrganizationInfoCardComponent } from './OrganizationInfoCard';
 import type { useExpiringCredits as UseExpiringCreditsHook } from './useExpiringCredits';
 
 const mockUseOrganizationWithMembers = jest.fn();
-const mockUseIsKiloAdmin = jest.fn<() => boolean>(() => mockIsKiloAdmin);
-const mockUseUserOrganizationRole = jest.fn<() => OrganizationsModule.OrganizationRole | undefined>(
-  () => mockRole
-);
 const mockGetExpiringCreditsQueryOptions = jest.fn(
   (input: unknown, options?: { enabled?: boolean }) => ({ input, ...options })
 );
@@ -38,20 +35,6 @@ jest.mock('@/app/api/organizations/hooks', () => {
     useUpdateKiloEncrypt: hook,
     useUpdateGitHubEgressEnabled: hook,
     useUpdateAllowNonSsoSignInMethods: hook,
-  };
-});
-
-jest.mock('@/components/organizations/OrganizationContext', () => {
-  const { canManageOrganizationBilling } = jest.requireActual(
-    '@kilocode/app-shared/organizations'
-  ) as typeof OrganizationsModule;
-  return {
-    useIsKiloAdmin: () => mockUseIsKiloAdmin(),
-    useUserOrganizationRole: () => mockUseUserOrganizationRole(),
-    useCanManageOrganizationBilling: () =>
-      canManageOrganizationBilling(mockUseUserOrganizationRole(), {
-        isKiloAdmin: mockUseIsKiloAdmin(),
-      }),
   };
 });
 
@@ -126,10 +109,12 @@ const mockExpiringCredits = {
 
 const previousReact = Reflect.get(globalThis, 'React');
 let OrganizationInfoCard: typeof OrganizationInfoCardComponent;
+let OrganizationContextProvider: typeof OrganizationContextProviderComponent;
 let useExpiringCredits: typeof UseExpiringCreditsHook;
 
 beforeAll(async () => {
   Object.assign(globalThis, { React });
+  ({ OrganizationContextProvider } = await import('./OrganizationContext'));
   ({ OrganizationInfoCard } = await import('./OrganizationInfoCard'));
   ({ useExpiringCredits } = await import('./useExpiringCredits'));
 });
@@ -143,15 +128,17 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockIsKiloAdmin = false;
   mockRole = 'member';
-  mockUseIsKiloAdmin.mockImplementation(() => mockIsKiloAdmin);
-  mockUseUserOrganizationRole.mockImplementation(() => mockRole);
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
   mockUseQuery.mockReturnValue(mockExpiringCredits);
 });
 
 function renderInfoCard() {
   return renderToStaticMarkup(
-    createElement(OrganizationInfoCard, { organizationId: mockOrganization.id })
+    createElement(
+      OrganizationContextProvider,
+      { value: { userRole: mockRole, isKiloAdmin: mockIsKiloAdmin } },
+      createElement(OrganizationInfoCard, { organizationId: mockOrganization.id })
+    )
   );
 }
 
@@ -188,18 +175,21 @@ describe('OrganizationInfoCard billing capability gating', () => {
     expect(html).not.toContain('Balance');
   });
 
-  it('keeps fetching and rendering expiring credits for billing-capable members', () => {
-    mockRole = 'admin';
+  it.each(['owner', 'admin', 'billing_manager'] as const)(
+    'keeps fetching and rendering expiring credits for an effective %s role',
+    role => {
+      mockRole = role;
 
-    const html = renderInfoCard();
+      const html = renderInfoCard();
 
-    expect(mockGetExpiringCreditsQueryOptions).toHaveBeenCalledWith(
-      { organizationId: 'org_123' },
-      { enabled: true }
-    );
-    expect(html).toContain('Balance');
-    expect(html).toContain('expiring at');
-  });
+      expect(mockGetExpiringCreditsQueryOptions).toHaveBeenCalledWith(
+        { organizationId: 'org_123' },
+        { enabled: true }
+      );
+      expect(html).toContain('Balance');
+      expect(html).toContain('expiring at');
+    }
+  );
 
   it('keeps fetching and rendering expiring credits for Kilo admins in member orgs', () => {
     mockIsKiloAdmin = true;

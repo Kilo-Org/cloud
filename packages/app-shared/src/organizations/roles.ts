@@ -105,7 +105,9 @@ export function canManageOrganizationOwners(role: OrganizationRole | undefined):
  *
  * Kilo staff (`options.isKiloAdmin`) override the role check, matching the
  * staff-console override convention of {@link invitableOrganizationRoles} and
- * {@link assignableOrganizationRoles}.
+ * {@link assignableOrganizationRoles}. Only pass `isKiloAdmin` for UI that the
+ * backing server procedures also admit for staff; gates on billing-role-only
+ * queries must call this with the role alone.
  */
 export function canManageOrganizationBilling(
   role: OrganizationRole | undefined,

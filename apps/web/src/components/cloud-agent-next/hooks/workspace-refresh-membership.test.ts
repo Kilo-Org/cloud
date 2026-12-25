@@ -90,6 +90,31 @@ describe('workspaceRefreshChangesMembership', () => {
     expect(workspaceRefreshChangesMembership(current, [losing], [losing.worktreeId])).toBe(false);
   });
 
+  it('uses stackRootId for tie-breaking when an unknown stack root was not loaded', () => {
+    const current = roots(UNGROUPED_WORKSPACE_LIMIT).map(root => ({
+      ...root,
+      lastActivityAt: at(0),
+    }));
+    const earlyRoot = workspaceSummaryFixture({
+      worktreeId: 'synthetic-z-layer',
+      stackRootId: 'synthetic-a-root',
+      parentWorktreeId: 'synthetic-a-root',
+      lastActivityAt: at(0),
+    });
+    const lateRoot = workspaceSummaryFixture({
+      worktreeId: 'synthetic-a-layer',
+      stackRootId: 'synthetic-z-root',
+      parentWorktreeId: 'synthetic-z-root',
+      lastActivityAt: at(0),
+    });
+    expect(workspaceRefreshChangesMembership(current, [earlyRoot], [earlyRoot.worktreeId])).toBe(
+      true
+    );
+    expect(workspaceRefreshChangesMembership(current, [lateRoot], [lateRoot.worktreeId])).toBe(
+      false
+    );
+  });
+
   it('uses refreshed layer activity for an unknown stack at the visibility cutoff', () => {
     const current = roots(UNGROUPED_WORKSPACE_LIMIT).map((root, index) => ({
       ...root,

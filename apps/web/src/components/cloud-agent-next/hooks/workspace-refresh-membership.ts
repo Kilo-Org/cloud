@@ -66,7 +66,10 @@ export function workspaceRefreshChangesMembership(
   for (const [stackRootId, refreshedRows] of refreshedByStack) {
     const currentRows = currentByStack.get(stackRootId) ?? [];
     const combined = [...currentRows, ...refreshedRows];
-    const root = combined.find(row => row.worktreeId === stackRootId) ?? refreshedRows[0];
+    const root = combined.find(row => row.worktreeId === stackRootId) ?? {
+      ...refreshedRows[0],
+      worktreeId: stackRootId,
+    };
     groups.set(root.worktreeId, {
       root,
       layers: combined.filter(

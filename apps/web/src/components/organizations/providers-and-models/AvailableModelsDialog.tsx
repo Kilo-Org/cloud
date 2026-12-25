@@ -13,6 +13,7 @@ import { useOrganizationAvailableModels } from '@/app/api/organizations/hooks';
 import { List } from 'lucide-react';
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
+import { formatModelPrices } from '@/components/models/util';
 
 type AvailableModelsDialogProps = {
   open: boolean;
@@ -65,15 +66,11 @@ export function AvailableModelsDialog({
           {modelsData && (
             <div className="space-y-2">
               {modelsData.data.map(model => {
-                const promptPrice = parseFloat(model.pricing.prompt);
-                const completionPrice = parseFloat(model.pricing.completion);
-                const hasKnownPrice =
-                  Number.isFinite(promptPrice) &&
-                  promptPrice > 0 &&
-                  Number.isFinite(completionPrice) &&
-                  completionPrice > 0;
-                const promptPricePer1M = (promptPrice * 1000).toFixed(2);
-                const completionPricePer1M = (completionPrice * 1000).toFixed(2);
+                const prices = formatModelPrices(
+                  model.pricing,
+                  model.architecture.output_modalities,
+                  '/1M'
+                );
 
                 return (
                   <div
@@ -82,11 +79,9 @@ export function AvailableModelsDialog({
                   >
                     <div className="flex items-center justify-between gap-4">
                       <code className="font-mono text-sm font-medium">{model.id}</code>
-                      {hasKnownPrice && (
-                        <span className="text-muted-foreground text-xs whitespace-nowrap">
-                          ${promptPricePer1M}/1M prompt, ${completionPricePer1M}/1M completion
-                        </span>
-                      )}
+                      <span className="text-muted-foreground text-xs whitespace-nowrap">
+                        {prices.promptPrice} prompt, {prices.completionPrice} completion
+                      </span>
                     </div>
                   </div>
                 );

@@ -2,19 +2,7 @@ import 'server-only';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  eq,
-  and,
-  desc,
-  lt,
-  or,
-  ilike,
-  sql,
-  isNull,
-  notInArray,
-  inArray,
-  type SQL,
-} from 'drizzle-orm';
+import { eq, and, desc, lt, or, ilike, sql, isNull, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { cliSessions, sharedCliSessions, type CliSession } from '@kilocode/db/schema';
@@ -45,29 +33,28 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { tenantCondition } from './accessible-organizations';
 import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
-  resolveEffectiveOrganizationSsoPolicies,
-  type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  callerRoleFields,
-  selectCallerRoleRows,
-} from '@kilocode/web-shared/lib/organizations/effective-membership';
+  resolveAccessibleOrganizationIds,
+  tenantCondition,
+  type AccessibleOrganizationsContext,
+} from './accessible-organizations';
 import {
   verifyOrgOwnsSessionV2ByCloudAgentId,
   verifyUserOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
 import { getCodeReviewById } from '@/lib/code-reviews/db/code-reviews';
-import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-
-const PAGE_SIZE = 10;
+import {
+  createdOnPlatformCondition,
+  createdOnPlatformField,
+  createdOnPlatformFilter,
+  gitUrlCondition,
+  gitUrlFilter,
+  sessionListLimitSchema,
+  sessionSearchLimitSchema,
+  sessionSearchOffsetSchema,
+  sessionSearchStringSchema,
+} from './session-filters';
 
 const commonSessionFields = {
   session_id: cliSessions.session_id,
@@ -105,8 +92,6 @@ const gitUrlField = z
   .string()
   .transform(url => (isValidGitUrl(url) ? sanitizeGitUrl(url) : undefined))
   .optional();
-
-const createdOnPlatformField = z.string().min(1).max(100);
 
 const lastModeField = z.string().min(1).max(200).nullable().optional();
 
@@ -183,26 +168,22 @@ const ListSessionsCursorSchema = z.union([
   z.string().regex(COMPOSITE_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
 ]);
 
-const createdOnPlatformFilterField = z.string().max(100);
-const createdOnPlatformFilter = z.union([
-  createdOnPlatformFilterField,
-  z.array(createdOnPlatformFilterField).min(1).max(100),
-]);
-
 const ListSessionsInputSchema = z.object({
   cursor: ListSessionsCursorSchema.optional(),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
+  limit: sessionListLimitSchema,
   createdOnPlatform: createdOnPlatformFilter.optional(),
   orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
   organizationId: z.uuid().nullable().optional(),
+  gitUrl: gitUrlFilter.optional(),
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1).max(256),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().int().min(0).max(4000).optional().default(0),
+  search_string: sessionSearchStringSchema,
+  limit: sessionSearchLimitSchema,
+  offset: sessionSearchOffsetSchema,
   createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
+  gitUrl: gitUrlFilter.optional(),
 });
 
 const CreateSessionInputSchema = z.object({
@@ -489,82 +470,25 @@ async function attachForkedSessionCopy(
 function buildScopeConditions(opts: {
   tenants: readonly (string | null)[];
   createdOnPlatform?: string | string[];
+  gitUrl?: string | string[];
 }): SQL[] {
   const conditions: SQL[] = [tenantCondition(cliSessions.organization_id, opts.tenants)];
 
-  if (opts.createdOnPlatform) {
-    const platforms = Array.isArray(opts.createdOnPlatform)
-      ? opts.createdOnPlatform
-      : [opts.createdOnPlatform];
+  const platformCondition = createdOnPlatformCondition(
+    cliSessions.created_on_platform,
+    opts.createdOnPlatform
+  );
+  if (platformCondition) conditions.push(platformCondition);
 
-    if (platforms.length === 1 && platforms[0] === 'other') {
-      // "Other" means everything NOT in the known platforms list
-      conditions.push(notInArray(cliSessions.created_on_platform, [...KNOWN_PLATFORMS]));
-    } else if (platforms.length === 1) {
-      conditions.push(eq(cliSessions.created_on_platform, platforms[0]));
-    } else {
-      conditions.push(inArray(cliSessions.created_on_platform, platforms));
-    }
-  }
+  const gitUrlFilterCondition = gitUrlCondition(cliSessions.git_url, opts.gitUrl);
+  if (gitUrlFilterCondition) conditions.push(gitUrlFilterCondition);
 
   return conditions;
 }
 
 type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
 
-type CliSessionScopeContext = CliSessionTenantContext & {
-  signedOrganizationId?: string;
-  utsPersonalScopeOnly?: true;
-  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
-  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
-  userBearerFamily?: string;
-};
-
-function ssoProofFromContext(ctx: CliSessionScopeContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
-}
-
-/**
- * Live organizations an unfiltered query may read beyond personal rows: the
- * caller's direct and inherited memberships whose effective SSO policy admits
- * the credential's verified provenance. Fails closed when policy lookup fails.
- */
-async function resolveAccessibleOrganizationIds(ctx: CliSessionScopeContext): Promise<string[]> {
-  const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
-  const candidateIds = [...new Set(rows.map(row => row.organizationId.toLowerCase()))];
-  if (candidateIds.length === 0) {
-    return [];
-  }
-
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(candidateIds);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-
-  const proof = ssoProofFromContext(ctx);
-  return candidateIds.filter(organizationId => {
-    const policy = policies.get(organizationId);
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
-  });
-}
+type CliSessionScopeContext = AccessibleOrganizationsContext;
 
 async function assertCloudAgentSessionOwnership(
   ctx: CliSessionTenantContext,
@@ -678,12 +602,12 @@ async function createCliSession(
 
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
-    const { cursor, limit, createdOnPlatform, orderBy } = input;
+    const { cursor, limit, createdOnPlatform, orderBy, gitUrl } = input;
     const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
 
     const whereConditions: SQL[] = [
       eq(cliSessions.kilo_user_id, ctx.user.id),
-      ...buildScopeConditions({ tenants, createdOnPlatform }),
+      ...buildScopeConditions({ tenants, createdOnPlatform, gitUrl }),
     ];
 
     const orderColumn = orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
@@ -728,7 +652,7 @@ export const cliSessionsRouter = createTRPCRouter({
   }),
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
-    const { search_string, limit, offset, createdOnPlatform } = input;
+    const { search_string, limit, offset, createdOnPlatform, gitUrl } = input;
     const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
 
     const whereCondition = and(
@@ -737,7 +661,7 @@ export const cliSessionsRouter = createTRPCRouter({
         ilike(cliSessions.title, `%${search_string}%`),
         sql`${cliSessions.session_id}::text ILIKE ${`%${search_string}%`}`
       ),
-      ...buildScopeConditions({ tenants, createdOnPlatform })
+      ...buildScopeConditions({ tenants, createdOnPlatform, gitUrl })
     );
 
     const [[countResult], results] = await Promise.all([

@@ -304,6 +304,28 @@ describe('active-sessions-router', () => {
       );
       expect(fetchSpy).not.toHaveBeenCalled();
     });
+
+    it('resolves an interactive UTS SSO proof through the canonical signed-organization field', async () => {
+      const { organizationSsoProof } = await import('./active-sessions-router');
+      const canonical = randomUUID();
+      const legacy = { amr: ['sso'] };
+
+      expect(
+        organizationSsoProof({
+          userBearerFamily: 'uts',
+          utsSignedOrganizationId: testOrganization.id,
+          utsInteractiveSso: legacy,
+        })
+      ).toMatchObject({ kind: 'interactive', tokenOrganizationId: testOrganization.id });
+      expect(
+        organizationSsoProof({
+          userBearerFamily: 'uts',
+          signedOrganizationId: canonical,
+          utsSignedOrganizationId: testOrganization.id,
+          utsInteractiveSso: legacy,
+        })
+      ).toMatchObject({ kind: 'interactive', tokenOrganizationId: canonical });
+    });
   });
 
   describe('account-wide organization SSO', () => {

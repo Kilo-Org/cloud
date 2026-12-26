@@ -144,16 +144,17 @@ export const ATTEST_KEY_ID_KEY = 'auth-attest-key-id';
  */
 export const PENDING_DEEP_LINK_KEY = 'pending-deep-link';
 /**
- * The one canonical record for a camera/library picker launch: the launch
- * context read by Android pending-result recovery after an Activity recreation,
- * plus whether a start still needs to reopen its composer. Deleted on sign-out:
- * it carries a user id and a session id.
+ * Canonical launch record for the Android image picker and app-start composer
+ * restore (P1-I-66b). Written once before a camera/library launch with
+ * independent `launchPending` and `restorePending` flags; the recovery hook
+ * and the restore mount each clear their own flag until both sides retire.
+ * Deleted on sign-out: it carries a user id and a session id.
  */
 export const PICKER_LAUNCH_CONTEXT_KEY = 'picker-launch-context';
 /**
- * Legacy restore record from builds that stored the launch context under two
- * keys. Read only as a transitional fallback when no canonical record exists,
- * and deleted on write, launch cleanup, and sign-out.
+ * Legacy key from builds that stored the composer restore record beside
+ * `PICKER_LAUNCH_CONTEXT_KEY`. No longer written; read once during upgrade and
+ * deleted as cleanup. Deleted on sign-out for account-scoped privacy cleanup.
  */
 export const PICKER_RESTORE_RECORD_KEY = 'picker-restore-record';
 /**

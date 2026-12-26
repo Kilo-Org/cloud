@@ -107,7 +107,7 @@ export function PlatformOverviewScreen({
     connected: status.data?.connected,
     hasData: status.data !== undefined,
     refetch: () => void status.refetch(),
-    errorCode: (status.error as { data?: { code?: string } } | null)?.data?.code,
+    error: status.error,
   });
 
   if (providerState.status === 'error') {

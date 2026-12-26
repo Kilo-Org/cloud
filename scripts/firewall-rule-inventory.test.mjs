@@ -102,6 +102,19 @@ test('vercel-firewall-rules.json and firewall-rate-limit-manifest.ts stay in exa
   }
 });
 
+test('generated firewall window maps mirror each rule configured window', () => {
+  const { manifest } = validateManifestParity(REPO_ROOT);
+  const rendered = renderTypedManifest(manifest);
+  for (const [projectName, project] of Object.entries(manifest.projects)) {
+    for (const rule of project.rules) {
+      assert.ok(
+        rendered.includes(`  '${rule.id}': ${rule.window},`),
+        `${projectName}/${rule.id}: generated manifest must carry window ${rule.window}`
+      );
+    }
+  }
+});
+
 test('both firewall workspaces pin the same @vercel/firewall >= 2.0.0 and lockfile agrees', () => {
   const manifests = ['apps/web/package.json', 'packages/web-shared/package.json'].map(path => {
     const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, path), 'utf8'));

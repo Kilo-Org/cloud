@@ -13,16 +13,20 @@ function newTimeoutError(): Error {
   return error;
 }
 
+export type TimeoutSignal = {
+  signal: AbortSignal;
+  /** Clears the timer and detaches any outer signal listener. */
+  clear: () => void;
+};
+
 /**
- * Runs `fn` with a signal that aborts after `timeoutMs` (or when `outerSignal`
- * aborts, forwarded with the outer reason). The timer and the outer-signal listener
- * are removed in `finally`, whether `fn` resolves or rejects.
+ * Creates a signal that aborts after `timeoutMs` (or when `outerSignal` aborts,
+ * forwarded with the outer reason). Call `clear()` once the bounded work settles.
  */
-export async function withTimeoutSignal<T>(
+export function createTimeoutSignal(
   timeoutMs: number,
-  fn: (signal: AbortSignal) => Promise<T>,
   outerSignal?: AbortSignal | null
-): Promise<T> {
+): TimeoutSignal {
   const controller = new AbortController();
   const onOuterAbort = () => controller.abort(outerSignal?.reason);
   if (outerSignal !== undefined && outerSignal !== null) {
@@ -33,13 +37,32 @@ export async function withTimeoutSignal<T>(
     }
   }
   const timer = setTimeout(() => controller.abort(newTimeoutError()), timeoutMs);
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      if (outerSignal !== undefined && outerSignal !== null) {
+        outerSignal.removeEventListener('abort', onOuterAbort);
+      }
+    },
+  };
+}
+
+/**
+ * Runs `fn` with a signal that aborts after `timeoutMs` (or when `outerSignal`
+ * aborts, forwarded with the outer reason). The timer and the outer-signal listener
+ * are removed in `finally`, whether `fn` resolves or rejects.
+ */
+export async function withTimeoutSignal<T>(
+  timeoutMs: number,
+  fn: (signal: AbortSignal) => Promise<T>,
+  outerSignal?: AbortSignal | null
+): Promise<T> {
+  const timeout = createTimeoutSignal(timeoutMs, outerSignal);
   try {
-    return await fn(controller.signal);
+    return await fn(timeout.signal);
   } finally {
-    clearTimeout(timer);
-    if (outerSignal !== undefined && outerSignal !== null) {
-      outerSignal.removeEventListener('abort', onOuterAbort);
-    }
+    timeout.clear();
   }
 }
 

@@ -13,7 +13,7 @@ import 'server-only';
 import pLimit from 'p-limit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings, type SecurityFinding } from '@kilocode/db/schema';
-import { and, asc, count, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, count, eq, gt, inArray, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { trackSecurityAgentAutoDismiss } from '../posthog-tracking';
 import { getSecurityAgentConfig } from '../db/security-config';
@@ -37,6 +37,7 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  insertSecurityFindingAuditEvents,
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditActor,
@@ -49,6 +50,9 @@ const logError = sentryLogger('security-agent:auto-dismiss', 'error');
 const TRIAGE_CONFIDENCES = ['high', 'medium', 'low'] as const;
 
 const AUTO_DISMISS_CONCURRENCY = 5;
+// Bound in-flight + queued provider writebacks so DB paging cannot outrun the
+// writeback queue and retain an unbounded backlog in memory.
+const AUTO_DISMISS_MAX_PENDING_WRITEBACKS = AUTO_DISMISS_CONCURRENCY * 4;
 const AUTO_DISMISS_BATCH_SIZE = 100;
 
 type TriageConfidence = (typeof TRIAGE_CONFIDENCES)[number];
@@ -468,63 +472,57 @@ export async function autoDismissEligibleFindings(
   const threshold = config.auto_dismiss_confidence_threshold ?? 'high';
   const installationId = await resolveGitHubInstallationId(ownerConverted);
 
-  const limit = pLimit(AUTO_DISMISS_CONCURRENCY);
+  // External provider writebacks run on their own bounded queue so slow GitHub
+  // calls are decoupled from reading the database pages.
+  const writebackLimit = pLimit(AUTO_DISMISS_CONCURRENCY);
+  // Track pending writebacks: each task removes itself on settlement and the
+  // enqueue path applies backpressure at a fixed cap, so neither this set nor
+  // the p-limit queue can grow without bound across a large backlog.
+  const pendingWritebacks = new Set<Promise<void>>();
+
+  const enqueueDependabotWriteback = async (
+    finding: SecurityFinding,
+    dismissedComment: string
+  ): Promise<void> => {
+    if (finding.source !== 'dependabot') return;
+
+    // Apply backpressure before queueing another writeback: wait until an
+    // in-flight writeback settles so the p-limit queue itself stays bounded.
+    while (pendingWritebacks.size >= AUTO_DISMISS_MAX_PENDING_WRITEBACKS) {
+      await Promise.race(pendingWritebacks);
+    }
+
+    // Retain only the fields needed for provider writeback plus the comment.
+    const writebackFinding: DependabotWritebackFinding = {
+      id: finding.id,
+      source: finding.source,
+      source_id: finding.source_id,
+      repo_full_name: finding.repo_full_name,
+      provider_repository_id: finding.provider_repository_id,
+    };
+
+    const task = writebackLimit(async () => {
+      try {
+        await safeWritebackDependabotDismissal(writebackFinding, installationId, dismissedComment);
+      } catch (error) {
+        logError('Dependabot writeback failed', { findingId: writebackFinding.id, error });
+        captureException(error, {
+          tags: { operation: 'autoDismissEligibleFindings' },
+          extra: { findingId: writebackFinding.id },
+        });
+      }
+    });
+    pendingWritebacks.add(task);
+    const removeTask = () => {
+      pendingWritebacks.delete(task);
+    };
+    void task.then(removeTask, removeTask);
+  };
 
   let dismissed = 0;
   let skipped = 0;
   let errors = 0;
   let lastSeenId: string | undefined;
-
-  const processFinding = (finding: { id: string; analysis: SecurityFindingAnalysis | null }) =>
-    limit(async () => {
-      try {
-        const analysis = finding.analysis;
-        const triage = analysis?.triage;
-
-        if (
-          !triage ||
-          analysis?.sandboxAnalysis !== undefined ||
-          triage.needsSandboxAnalysis !== false ||
-          triage.suggestedAction !== 'dismiss'
-        ) {
-          skipped++;
-          return;
-        }
-
-        if (!meetsAutoDismissConfidenceThreshold(threshold, triage.confidence)) {
-          skipped++;
-          return;
-        }
-
-        const dismissedFinding = await dismissFindingWithAuditEvent(finding.id, {
-          owner,
-          reason: 'not_used',
-          comment: triage.needsSandboxReasoning,
-          dismissedBy: 'auto-triage-bulk',
-          dismissSource: 'bulk',
-          confidence: triage.confidence,
-          correlationId: operationId,
-          actor,
-        });
-        if (!dismissedFinding) {
-          skipped++;
-          return;
-        }
-        await safeWritebackDependabotDismissal(
-          dismissedFinding,
-          installationId,
-          triage.needsSandboxReasoning
-        );
-        dismissed++;
-      } catch (error) {
-        logError('Error dismissing finding', { findingId: finding.id, error });
-        captureException(error, {
-          tags: { operation: 'autoDismissEligibleFindings' },
-          extra: { findingId: finding.id },
-        });
-        errors++;
-      }
-    });
 
   // Read one page at a time so only the current batch is in memory.
   while (true) {
@@ -542,7 +540,119 @@ export async function autoDismissEligibleFindings(
       .orderBy(asc(security_findings.id))
       .limit(AUTO_DISMISS_BATCH_SIZE);
 
-    await Promise.all(findings.map(processFinding));
+    const eligible: Array<{
+      id: string;
+      reasoning: string;
+      confidence: TriageConfidence;
+    }> = [];
+
+    for (const finding of findings) {
+      const analysis = finding.analysis;
+      const triage = analysis?.triage;
+
+      if (
+        !triage ||
+        analysis?.sandboxAnalysis !== undefined ||
+        triage.needsSandboxAnalysis !== false ||
+        triage.suggestedAction !== 'dismiss' ||
+        !isTriageConfidence(triage.confidence) ||
+        !meetsAutoDismissConfidenceThreshold(threshold, triage.confidence)
+      ) {
+        skipped++;
+        continue;
+      }
+
+      eligible.push({
+        id: finding.id,
+        reasoning: triage.needsSandboxReasoning,
+        confidence: triage.confidence,
+      });
+    }
+
+    if (eligible.length > 0) {
+      const occurredAt = new Date().toISOString();
+      const eligibleById = new Map(eligible.map(item => [item.id, item]));
+      try {
+        const updatedFindings = await db.transaction(async tx => {
+          const updated = await tx
+            .update(security_findings)
+            .set({
+              status: 'ignored',
+              ignored_reason: 'not_used',
+              ignored_by: 'auto-triage-bulk',
+              updated_at: occurredAt,
+            })
+            .where(
+              and(
+                inArray(
+                  security_findings.id,
+                  eligible.map(item => item.id)
+                ),
+                ownerFindingCondition(owner),
+                eq(security_findings.status, 'open')
+              )
+            )
+            .returning();
+
+          if (updated.length > 0) {
+            await insertSecurityFindingAuditEvents(
+              tx,
+              updated.map(updatedFinding => {
+                const candidate = eligibleById.get(updatedFinding.id);
+                return {
+                  owner: toSecurityFindingAuditOwner(owner),
+                  finding: updatedFinding,
+                  actor,
+                  action: SecurityAuditLogAction.FindingAutoDismissed,
+                  occurredAt,
+                  eventKey: deriveSecurityFindingAuditEventKey([
+                    securityFindingAuditOwnerKeyPart(owner),
+                    updatedFinding.id,
+                    SecurityAuditLogAction.FindingAutoDismissed,
+                    'bulk',
+                    operationId,
+                  ]),
+                  sourceContext: SecurityFindingAuditSourceContext.Web,
+                  beforeState: { status: 'open' },
+                  afterState: { status: 'ignored', reason_code: 'not_used' },
+                  metadata: {
+                    trigger: 'auto_dismiss_policy',
+                    dismiss_source: 'bulk',
+                    ...(candidate?.confidence ? { confidence: candidate.confidence } : {}),
+                    correlation_id: operationId,
+                  },
+                };
+              })
+            );
+          }
+
+          return updated;
+        });
+
+        const updatedIds = new Set(updatedFindings.map(finding => finding.id));
+        for (const item of eligible) {
+          if (!updatedIds.has(item.id)) skipped++;
+        }
+
+        dismissed += updatedFindings.length;
+
+        for (const updatedFinding of updatedFindings) {
+          const candidate = eligibleById.get(updatedFinding.id);
+          if (!candidate) continue;
+          await enqueueDependabotWriteback(updatedFinding, candidate.reasoning);
+        }
+      } catch (error) {
+        logError('Error dismissing findings', {
+          findingIds: eligible.map(item => item.id),
+          error,
+        });
+        captureException(error, {
+          tags: { operation: 'autoDismissEligibleFindings' },
+          extra: { findingIds: eligible.map(item => item.id) },
+        });
+        errors += eligible.length;
+      }
+    }
 
     if (findings.length < AUTO_DISMISS_BATCH_SIZE) break;
     const nextCursor = findings[findings.length - 1].id;
@@ -550,6 +660,8 @@ export async function autoDismissEligibleFindings(
     if (lastSeenId !== undefined && nextCursor <= lastSeenId) break;
     lastSeenId = nextCursor;
   }
+
+  await Promise.all(pendingWritebacks);
 
   log('Bulk auto-dismiss complete', { dismissed, skipped, errors });
 

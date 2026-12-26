@@ -207,6 +207,20 @@ export function isRetryableTrpcError(error: unknown): boolean {
 /** The user-facing state a tRPC call's failure maps to, shared by the screens. */
 export type TrpcErrorVariant = 'permission' | 'not-found' | 'server' | 'timeout';
 
+/** The user-facing state a tRPC code alone names; timeout comes from the error itself. */
+export type TrpcErrorCodeVariant = Exclude<TrpcErrorVariant, 'timeout'>;
+
+/** Maps a tRPC code to the screen state that code names. */
+export function trpcErrorVariantForCode(code: string | undefined): TrpcErrorCodeVariant {
+  if (code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
+    return 'permission';
+  }
+  if (code === 'NOT_FOUND') {
+    return 'not-found';
+  }
+  return 'server';
+}
+
 /** The deepest `cause` chain walked when looking for the client deadline. */
 const MAX_CAUSE_DEPTH = 5;
 
@@ -255,14 +269,7 @@ export function trpcErrorVariant(error: unknown): TrpcErrorVariant {
   if (isControlPlaneTimeout(error)) {
     return 'timeout';
   }
-  const code = readTrpcErrorField(error, 'code');
-  if (code === 'FORBIDDEN' || code === 'UNAUTHORIZED') {
-    return 'permission';
-  }
-  if (code === 'NOT_FOUND') {
-    return 'not-found';
-  }
-  return 'server';
+  return trpcErrorVariantForCode(readTrpcErrorField(error, 'code'));
 }
 
 /** The serialized tRPC error data, from either the direct or shaped variant. */

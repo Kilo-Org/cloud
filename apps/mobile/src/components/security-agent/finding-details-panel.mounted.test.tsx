@@ -227,7 +227,7 @@ describe('FindingDetailsPanel advisory link routing', () => {
     );
 
     await vi.waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith('common.couldNotOpen');
+      expect(mocks.toastError.mock.calls[0]?.[0]).toBe('common.couldNotOpen');
     });
     expect(mocks.routerPush).not.toHaveBeenCalled();
     expect(mocks.openBrowser).not.toHaveBeenCalled();

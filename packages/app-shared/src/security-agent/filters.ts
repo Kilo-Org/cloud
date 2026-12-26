@@ -171,6 +171,27 @@ export type SecurityFindingQuery = {
   overdue?: boolean;
 };
 
+/** Query fields that narrow a findings list to a subset of its scope. */
+export type SecurityFindingQueryNarrowingKey = Exclude<
+  keyof SecurityFindingQuery,
+  'sortBy' | 'limit' | 'offset'
+>;
+
+// The Record forces a classification decision for every field added to
+// SecurityFindingQuery: a new field must either be listed here as a narrowing
+// filter or added to the Exclude above as a non-narrowing field.
+const SECURITY_FINDING_QUERY_NARROWING_KEY_MAP = {
+  status: true,
+  severity: true,
+  outcomeFilter: true,
+  repoFullName: true,
+  overdue: true,
+} satisfies Record<SecurityFindingQueryNarrowingKey, true>;
+
+export const SECURITY_FINDING_QUERY_NARROWING_KEYS = Object.keys(
+  SECURITY_FINDING_QUERY_NARROWING_KEY_MAP
+) as readonly SecurityFindingQueryNarrowingKey[];
+
 export function getNextSecurityFindingsOffset(
   initialOffset: number,
   loadedCount: number,

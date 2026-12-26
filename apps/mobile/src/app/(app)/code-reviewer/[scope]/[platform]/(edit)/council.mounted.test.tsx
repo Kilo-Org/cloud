@@ -66,6 +66,7 @@ const state = vi.hoisted(() => ({
   gate: { allowed: true, pending: false },
   configEnabled: [] as boolean[],
   config: { data: null as unknown, isFetching: false, isError: false, refetch: vi.fn() },
+  bodyStatus: 'ready' as 'ready' | 'loading',
   repositories: [{ id: 1, fullName: 'kilo/app' }],
   toastErrors: [] as string[],
   toggleProps: [] as ToggleProps[],
@@ -81,6 +82,9 @@ const state = vi.hoisted(() => ({
   entitlementFetching: false,
   /** What the role read answers for the reader of this refusal. */
   canManageBilling: false,
+  /** Platform the status surfaces render on, and the iOS announcement spy. */
+  platformOS: 'android' as 'android' | 'ios',
+  announceForAccessibility: vi.fn(),
 }));
 
 const specialists = vi.hoisted(() => [
@@ -110,10 +114,15 @@ const reviewConfigKey = vi.hoisted(() => (scope: string, platform: string): stri
 ]);
 
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: state.announceForAccessibility },
   View: 'View',
   Text: 'Text',
   Pressable: 'Pressable',
-  Platform: { OS: 'android' },
+  Platform: {
+    get OS() {
+      return state.platformOS;
+    },
+  },
   useColorScheme: () => 'light',
 }));
 // The reviewer permission hook now observes the shared memberships read, whose
@@ -233,7 +242,11 @@ vi.mock('@/lib/hooks/use-code-reviewer', async () => {
   };
 });
 vi.mock('@/lib/hooks/use-query-body-state', () => ({
-  useQueryBodyState: () => ({ body: { status: 'ready' } }),
+  useQueryBodyState: () => ({
+    body: { status: state.bodyStatus },
+    exhausted: false,
+    retry: vi.fn(),
+  }),
   queryBodyFailure: () => null,
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
@@ -337,6 +350,8 @@ const repositoryChoice = (label: string) =>
 
 type LabelFieldProps = {
   value: string;
+  editable?: boolean;
+  accessibilityState?: { disabled?: boolean };
   onChangeText: (value: string) => void;
   onEndEditing: () => void;
 };
@@ -376,6 +391,7 @@ beforeEach(() => {
   state.platform = 'github';
   state.gate.allowed = true;
   state.gate.pending = false;
+  state.bodyStatus = 'ready';
   state.configEnabled.length = 0;
   state.toggleProps.length = 0;
   state.choiceProps.length = 0;
@@ -390,6 +406,8 @@ beforeEach(() => {
   state.retryEntitlement.mockReset();
   state.entitlementFetching = false;
   state.canManageBilling = false;
+  state.platformOS = 'android';
+  state.announceForAccessibility.mockClear();
 
   state.config.data = {
     council: {
@@ -684,6 +702,67 @@ describe('council specialist minimum', () => {
     mounted.unmount();
   });
 
+  it('announces the below-minimum status on iOS', async () => {
+    state.platformOS = 'ios';
+    state.config.data = {
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory',
+        specialists: specialists.map(({ id, role, name, required, lens }) => ({
+          id,
+          role,
+          name,
+          enabled: id === 'security',
+          required,
+          lens,
+        })),
+      },
+      selectedRepositoryIds: [1],
+      councilEnabledRepositoryIds: [],
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    expect(renderedTexts(mounted.renderer)).toContain('Select at least 2 specialists. 1 selected.');
+    expect(state.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(state.announceForAccessibility).toHaveBeenCalledWith(
+      'Select at least 2 specialists. 1 selected.'
+    );
+
+    mounted.unmount();
+  });
+
+  it('keeps the below-minimum status as an Android polite live region without an imperative announcement', async () => {
+    state.config.data = {
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory',
+        specialists: specialists.map(({ id, role, name, required, lens }) => ({
+          id,
+          role,
+          name,
+          enabled: id === 'security',
+          required,
+          lens,
+        })),
+      },
+      selectedRepositoryIds: [1],
+      councilEnabledRepositoryIds: [],
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const status = mounted.renderer.root
+      .findAll(node => String(node.type) === 'Text')
+      .find(node => node.props.children === 'Select at least 2 specialists. 1 selected.');
+    expect(status?.props.accessibilityLiveRegion).toBe('polite');
+    expect(state.announceForAccessibility).not.toHaveBeenCalled();
+
+    mounted.unmount();
+  });
+
   it('saves a specialist toggle while enough voters stay enabled', async () => {
     state.config.data = {
       council: {
@@ -790,6 +869,18 @@ describe('council unit of write', () => {
 });
 
 describe('council label gate', () => {
+  it('announces the labels field as disabled while the configuration body loads', async () => {
+    state.bodyStatus = 'loading';
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+
+    expect(labelField(renderer)?.editable).toBe(false);
+    expect(labelField(renderer)?.accessibilityState).toEqual({ disabled: true });
+
+    mounted.unmount();
+  });
   const commitLabels = async (mounted: RenderWithProvidersResult, text: string): Promise<void> => {
     const { renderer } = mounted;
     await act(() => {

@@ -32,6 +32,7 @@ import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-share
 import {
   findSupportAllowEntry,
   isSupportAccessReason,
+  SUPPORT_GRANT_LOOKUP_FAILED_REASON,
   supportStandInRole,
   type OrganizationAccess,
   type SupportAccessReason,
@@ -423,7 +424,7 @@ export async function getAuthorizedOrgContext(
         `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`
       );
       const supportReason = supportAccessReasonFromError(accessError);
-      if (supportReason === 'support_grant_lookup_failed') {
+      if (supportReason === SUPPORT_GRANT_LOOKUP_FAILED_REASON) {
         return {
           success: false,
           nextResponse: NextResponse.json(

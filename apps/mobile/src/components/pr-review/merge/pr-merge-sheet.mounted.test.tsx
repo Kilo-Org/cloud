@@ -1,8 +1,10 @@
 import './pr-merge-sheet.test-mocks';
 import { describe, expect, it } from 'vitest';
 import * as Haptics from 'expo-haptics';
+import { type ProviderPrMergeState } from '@kilocode/app-shared/provider-review';
 import { act } from '@/test/renderer';
 import { consumeMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import {
   baseProps,
   button,
@@ -20,7 +22,15 @@ import {
   update,
 } from './pr-merge-sheet.test-support';
 
-const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+const ref = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 } as const;
+const gitlab: ProviderPrRef = { platform: 'gitlab', projectPath: 'octocat/hello', mrIid: 1 };
+const allowedMergeState: ProviderPrMergeState = {
+  canMerge: true,
+  approvalsRequired: 0,
+  pipelineMustSucceed: false,
+  conflicts: false,
+  blockedReasons: [],
+};
 
 describe('PrMergeSheet submission', () => {
   it('requires confirmation and submits the values edited in real fields', async () => {
@@ -102,6 +112,19 @@ describe('PrMergeSheet submission', () => {
     expect(storedDraft()).toBeNull();
     expect(Haptics.notificationAsync).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('stores a GitLab partial-success banner under the full provider ref', async () => {
+    state.merge.mutateAsync.mockResolvedValue({
+      ...mergeResult,
+      branchDeleted: false,
+      branchDeleteError: 'Reference does not exist',
+    });
+    const renderer = await mount({ prRef: gitlab, mergeState: allowedMergeState });
+    await submit(renderer);
+
+    expect(consumeMergePartialSuccess(gitlab)).toEqual({ reason: 'Reference does not exist' });
+    expect(consumeMergePartialSuccess(ref)).toBeNull();
   });
 
   it('confirms the real auto-merge CTA, submits edited values, and clears its draft', async () => {

@@ -1,4 +1,3 @@
-/* eslint-disable eslint-plugin-import/no-nodejs-modules, eslint-plugin-unicorn/prefer-module -- the press handler loads native modules, so its target literal is read from disk */
 import {
   collect,
   element,
@@ -8,15 +7,13 @@ import {
   texts,
 } from './swift-ui-test-utils';
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
 import { activeAgentsLiveActivityLayout, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import { buildGlanceableLiveActivityContentState } from './view-props';
 
 describe('Live Activity registration', () => {
@@ -67,6 +64,27 @@ const ENVIRONMENT: LiveActivityEnvironment = { colorScheme: 'light' };
 
 function render(state: State, environment: LiveActivityEnvironment = ENVIRONMENT) {
   return activeAgentsLiveActivityLayout(state, environment);
+}
+
+/**
+ * Render with baked copy. No widget transform runs under vitest, so the copy
+ * placeholder stays a literal and the layout parses the empty fallback; this
+ * hands the layout `copy` for that one parse instead.
+ */
+function renderWithCopy(copy: Record<string, string>) {
+  return (state: State) => {
+    const parse = JSON.parse.bind(JSON);
+    const spy = vi
+      .spyOn(JSON, 'parse')
+      .mockImplementation((text: string, reviver?: Parameters<typeof JSON.parse>[1]) =>
+        text === '{}' ? { ...copy } : parse(text, reviver)
+      );
+    try {
+      return activeAgentsLiveActivityLayout(state, ENVIRONMENT);
+    } finally {
+      spy.mockRestore();
+    }
+  };
 }
 
 const PERMISSION: State = {
@@ -232,15 +250,22 @@ describe('Live Activity Dynamic Island (round 7)', () => {
 });
 
 describe('Live Activity press target', () => {
-  it('declares only the target interaction.ts routes', () => {
-    const declared = /export const GLANCEABLE_APPROVE_TARGET = '([^']+)'/.exec(
-      readFileSync(join(__dirname, 'interaction.ts'), 'utf8')
-    )?.[1];
+  it('renders the baked approve target on every Approve button', () => {
+    const approveTarget = 'approve-from-copy';
+    const layout = renderWithCopy({ approveTarget })(PERMISSION);
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      const targets = buttons(surface).map(button => button.props.target);
+      expect(targets).toEqual([approveTarget]);
+    }
+  });
+
+  it('falls back to the shared approve target when no copy is baked', () => {
     const layout = render(PERMISSION);
-    const targets = Object.values(layout).flatMap(surface =>
-      buttons(surface).map(button => button.props.target)
-    );
-    expect(new Set(targets)).toEqual(new Set([declared]));
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      expect(buttons(surface).map(button => button.props.target)).toEqual([
+        GLANCEABLE_APPROVE_TARGET,
+      ]);
+    }
   });
 });
 

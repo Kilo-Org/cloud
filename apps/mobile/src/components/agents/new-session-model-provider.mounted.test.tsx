@@ -60,6 +60,9 @@ const fixture = vi.hoisted(() => {
   return Object.assign(state, { read });
 });
 
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 

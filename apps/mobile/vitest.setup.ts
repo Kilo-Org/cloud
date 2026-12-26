@@ -175,11 +175,18 @@ vi.mock('react-native-svg', async () => {
 // throws. Those are the answers a test project has, and the app already reads
 // them that way (`requireOptionalNativeModule` behind a null check).
 // `reloadAppAsync` is the other export the app reads: it restarts the app after
-// a language change, which the test worker has nothing to restart.
+// a language change, which the test worker has nothing to restart. The SSH
+// module answers the Rust core's retryability contract so the app's session
+// policy still exercises the native hand-off without a device.
 vi.mock('expo', () => ({
   reloadAppAsync: () => Promise.resolve(),
   requireOptionalNativeModule: () => null,
   requireNativeModule: (name: string) => {
+    if (name === 'ReactNativeSsh') {
+      return {
+        isRetryableCode: (code: string) => code === 'Network' || code === 'Timeout',
+      };
+    }
     throw new Error(`Cannot find native module '${name}'`);
   },
 }));

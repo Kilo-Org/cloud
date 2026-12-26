@@ -36,6 +36,18 @@ type AccessibleStatusProps = {
    * without bound under a large accessibility scale.
    */
   maxFontSizeMultiplier?: number;
+  /**
+   * Hide the rendered text from the iOS accessibility tree. Callers that draw
+   * the same status as visible copy use this so the imperative iOS
+   * announcement does not duplicate an already exposed text node.
+   */
+  accessibilityElementsHidden?: boolean;
+  /**
+   * Hide the rendered text from the Android accessibility tree. Callers that
+   * keep a live region as the announcement channel hide the visible copy with
+   * this instead.
+   */
+  importantForAccessibility?: TextProps['importantForAccessibility'];
 };
 
 export function AccessibleStatus({
@@ -45,6 +57,8 @@ export function AccessibleStatus({
   numberOfLines,
   ellipsizeMode,
   maxFontSizeMultiplier,
+  accessibilityElementsHidden,
+  importantForAccessibility,
 }: Readonly<AccessibleStatusProps>) {
   useStatusAnnouncement(message);
   if (message == null) {
@@ -56,6 +70,8 @@ export function AccessibleStatus({
       numberOfLines={numberOfLines}
       ellipsizeMode={ellipsizeMode}
       maxFontSizeMultiplier={maxFontSizeMultiplier}
+      accessibilityElementsHidden={accessibilityElementsHidden}
+      importantForAccessibility={importantForAccessibility}
       className={cn(TONE_CLASS[tone], className)}
     >
       {message}

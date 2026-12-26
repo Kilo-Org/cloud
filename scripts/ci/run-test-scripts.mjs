@@ -43,6 +43,7 @@ const SUITES = [
   ['dependency-cruiser-version', ['node', '--test', 'scripts/dependency-cruiser-version.test.mjs']],
   ['chromatic-version', ['node', '--test', 'scripts/chromatic-version.test.mjs']],
   ['test:validate', ['pnpm', 'run', 'test:validate']],
+  ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
 ];
 
 function parseShard(argv) {

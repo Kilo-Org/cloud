@@ -8,6 +8,9 @@ import {
   SESSION_LIVE_ACTIVITY_NAME,
 } from '@kilocode/notifications/schemas';
 
+import { launcherSessionUrl } from '@/lib/launcher-surfaces';
+
+import { glanceableLayoutCopy } from './layout-copy';
 import { refreshSessionLiveActivityCopy, sessionLiveActivityLayout } from './session-live-activity';
 
 function mockComponent(kind: string) {
@@ -56,7 +59,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   resizable: mockModifier('resizable'),
   shapes: { capsule: () => ({}) },
 }));
-vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), t: (key: string) => key } }));
+vi.mock('@/i18n', () => ({ i18n: { language: 'en', on: vi.fn(), t: (key: string) => key } }));
 
 type Rendered = { kind: string; props: Record<string, unknown> };
 type State = Parameters<typeof sessionLiveActivityLayout>[0];
@@ -288,6 +291,16 @@ describe('session card layout: states', () => {
     expect(shown).not.toContain('Open');
     // The plan bar stays off this state: the command owns the room.
     expect(shown).not.toContain('7');
+  });
+
+  it('builds the Open link from the baked session prefix', () => {
+    const { banner } = renderWithCopy(glanceableLayoutCopy())({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: false,
+    });
+    const open = collect(banner).find(item => item.kind === 'Link');
+    expect(open?.props.destination).toBe(launcherSessionUrl('ses_1'));
   });
 
   it('answers a question with the step count and Open', () => {

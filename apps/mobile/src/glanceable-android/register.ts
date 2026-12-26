@@ -33,6 +33,7 @@ import {
 } from '@/lib/glanceable/persist';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
 import { glanceableTranslate } from '@/lib/glanceable/translate';
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
 import { androidSink, handleAppStateActive } from './android-sink';
@@ -145,7 +146,7 @@ export async function applyWidgetLanguage(): Promise<void> {
 const LEGACY_APPROVE_CLICK_ACTION = 'approve';
 
 /** Where the retired approve action and the body tap land: the agents list. */
-const OPEN_AGENTS_URI = 'kiloapp:///cloud/sessions';
+const OPEN_AGENTS_URI = LAUNCHER_SESSION_URL_PREFIX;
 
 /**
  * Redraw a placed widget. Registered from the app entry, which loads this

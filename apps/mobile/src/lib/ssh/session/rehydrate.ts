@@ -9,7 +9,7 @@ import { listForwards, type SshForward } from '../forwards';
 import { listHosts } from '../hosts';
 import { sshPackage } from '../native';
 import { sshDatabase } from '../store';
-import { live, openingNativeSessionIds } from './live';
+import { createLiveSession, live, openingNativeSessionIds } from './live';
 import { ensureSshEvents } from './manager';
 import { disconnectNativeSessions, enqueueSshClear, waitForSshClear } from './native-teardown';
 import {
@@ -274,24 +274,17 @@ async function adoptRegistrySessions(
     // The row keeps the id its screen already names, so a route restored from
     // the navigation state resolves to this connection instead of a closed one.
     const id = item.appSessionId;
-    live.set(id, {
+    live.set(
       id,
-      authEpoch,
-      host: item.host,
-      nativeSessionId: item.native.sessionId,
-      attempt: 1,
-      reconnecting: false,
-      timer: null,
-      hostKey: null,
-      prompts: null,
-      passwords: new Map(),
-      authHostId: null,
-      jumpSessionIds: item.jumpSessionIds,
-      passphrase: null,
-      connecting: false,
-      attemptAbort: null,
-      connectAttemptId: null,
-    });
+      createLiveSession({
+        id,
+        authEpoch,
+        host: item.host,
+        nativeSessionId: item.native.sessionId,
+        attempt: 1,
+        jumpSessionIds: item.jumpSessionIds,
+      })
+    );
     writeSession({
       id,
       startedAt: Date.now(),

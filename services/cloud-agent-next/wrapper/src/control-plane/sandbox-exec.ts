@@ -1414,8 +1414,27 @@ export class SandboxExec {
         }
       }
     }
+    // Signal parents before their descendants. A shell waiting on a child can
+    // run its next command as soon as the child exits, so killing the child
+    // first would let it create side effects before its own signal lands.
+    const remaining = new Set(targets);
+    const ordered: number[] = [];
+    while (remaining.size > 0) {
+      let progressed = false;
+      for (const pid of remaining) {
+        const parent = scan.entries.get(pid)?.parent;
+        if (parent !== undefined && remaining.has(parent)) continue;
+        ordered.push(pid);
+        remaining.delete(pid);
+        progressed = true;
+      }
+      if (!progressed) {
+        for (const pid of remaining) ordered.push(pid);
+        break;
+      }
+    }
     let signaled = false;
-    for (const pid of targets) {
+    for (const pid of ordered) {
       const entry = scan.entries.get(pid);
       if (entry === undefined || excluded.has(pid)) continue;
       try {

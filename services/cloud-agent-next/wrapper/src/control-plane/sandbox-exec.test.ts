@@ -577,6 +577,101 @@ describe('processes', () => {
   );
 
   it.skipIf(process.platform !== 'linux')(
+    'signals a fallback parent before its waiting descendant',
+    async () => {
+      const test = harness();
+      const access = test.exec as unknown as {
+        processes: Map<string, { execToken: string | null }>;
+      };
+      const pidfile = path.join(workspace, 'child-pid');
+      const parent = Bun.spawn(['sh', '-c', 'sleep 30 & echo "$!" > "$1"; wait', 'sh', pidfile], {
+        detached: true,
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+      try {
+        expect(start(test, ['sh', '-c', 'sleep 30']).ok).toBe(true);
+        await waitFor(() => test.exec.inventory().length === 1);
+        const state = access.processes.get('p1');
+        expect(typeof state?.execToken).toBe('string');
+        const token = state?.execToken as string;
+        await waitFor(
+          () => fsSync.existsSync(pidfile) && fsSync.readFileSync(pidfile, 'utf8').trim() !== ''
+        );
+        const childPid = Number(fsSync.readFileSync(pidfile, 'utf8').trim());
+        expect(childPid).toBeGreaterThan(1);
+        const parentIdentity = processIdentity(
+          parent.pid,
+          fsSync.readFileSync(`/proc/${parent.pid}/stat`, 'utf8')
+        );
+        const childIdentity = processIdentity(
+          childPid,
+          fsSync.readFileSync(`/proc/${childPid}/stat`, 'utf8')
+        );
+        expect(childIdentity.parent).toBe(parent.pid);
+        const scan = {
+          entries: new Map([
+            [childPid, childIdentity],
+            [parent.pid, parentIdentity],
+          ]),
+          matchedTokens: new Map([
+            [childPid, [token]],
+            [parent.pid, [token]],
+          ]),
+          tokens: new Set([token]),
+          ownGroup: -1,
+          ownSession: -1,
+          scannedAt: Date.now(),
+        };
+        const killed: number[] = [];
+        const realKill = process.kill.bind(process);
+        const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
+          if (pid === parent.pid || pid === childPid) killed.push(pid);
+          return realKill(pid, signal);
+        });
+        try {
+          const signaled = (
+            test.exec as unknown as {
+              signalFallbackDescendantsFromScan(
+                state: unknown,
+                signal: NodeJS.Signals,
+                scan: unknown
+              ): boolean;
+            }
+          ).signalFallbackDescendantsFromScan(state, 'SIGKILL', scan);
+          expect(signaled).toBe(true);
+          expect(killed).toEqual([parent.pid, childPid]);
+        } finally {
+          killSpy.mockRestore();
+        }
+      } finally {
+        for (const pid of [parent.pid]) {
+          if (processLive(pid)) {
+            try {
+              process.kill(pid, 'SIGKILL');
+            } catch {
+              // Already gone.
+            }
+          }
+        }
+        await parent.exited.catch(() => undefined);
+        if (fsSync.existsSync(pidfile)) {
+          const childPid = Number(fsSync.readFileSync(pidfile, 'utf8').trim());
+          if (childPid > 1 && processLive(childPid)) {
+            try {
+              process.kill(childPid, 'SIGKILL');
+            } catch {
+              // Already gone.
+            }
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    10_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
     'uses a fresh fallback scan before concluding descendants are gone',
     async () => {
       const test = harness();

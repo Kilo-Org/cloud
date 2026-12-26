@@ -409,6 +409,11 @@ test('the resolver CLI reads its merge group base inputs from the environment', 
     }),
     fixture.expected
   );
+  assert.equal(
+    gitRaw(fixture.clone, ['config', '--get', 'remote.origin.promisor']).trim(),
+    'true',
+    'the default fetch keeps the blob filter'
+  );
 });
 
 test('merge_group can disable the fetch blob filter without leaving missing objects', t => {

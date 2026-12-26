@@ -2740,6 +2740,55 @@ test('the extension base step falls back to an empty base when the resolver fail
   );
 });
 
+test('the extension base step publishes the resolver base when the resolver succeeds', t => {
+  const baseStep = workflows['extension-ci.yml'].jobs.changes.steps.find(
+    step => step.id === 'base'
+  );
+  const work = mkdtempSync(join(tmpdir(), 'extension-base-step-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bin = join(work, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'node'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "scripts/ci/resolve-base-sha.mjs" ]; then',
+      '  printf \'%s\\n\' "$STUB_RESOLVED_BASE"',
+      '  exit 0',
+      'fi',
+      'exit 1',
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  const output = join(work, 'output');
+  writeFileSync(output, '');
+  const eventBase = 'b'.repeat(40);
+  const resolved = 'a'.repeat(40);
+  const stepEnv = Object.fromEntries(
+    Object.entries(baseStep.env ?? {}).map(([key, value]) => [
+      key,
+      String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+    ])
+  );
+  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', baseStep.run], {
+    cwd: work,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...stepEnv,
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: eventBase,
+      MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      STUB_RESOLVED_BASE: resolved,
+      GITHUB_OUTPUT: output,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, 'utf8').trim(), `base_sha=${resolved}`);
+});
+
 test('only trufflehog disables the merge group resolver blob filter', () => {
   const trufflehog = load(
     readFileSync(new URL('../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')

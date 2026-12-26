@@ -293,26 +293,36 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export type ReadWranglerVarsOptions = {
+  fallbackToTopLevel?: boolean;
+};
+
 function extractRawVarsBlock(
   parsed: unknown,
-  wranglerEnv?: string
+  wranglerEnv?: string,
+  fallbackToTopLevel = false
 ): Record<string, unknown> | undefined {
   if (!isPlainRecord(parsed)) {
     throw new Error('wrangler.jsonc root must be a JSON object');
   }
-  let container: Record<string, unknown> = parsed;
-  if (wranglerEnv !== undefined) {
-    const envBlock = parsed.env;
-    if (
-      !isPlainRecord(envBlock) ||
-      !Object.hasOwn(envBlock, wranglerEnv) ||
-      !isPlainRecord(envBlock[wranglerEnv])
-    ) {
+  if (wranglerEnv === undefined) {
+    return isPlainRecord(parsed.vars) ? parsed.vars : undefined;
+  }
+  const envBlock = parsed.env;
+  const envConfig =
+    isPlainRecord(envBlock) && Object.hasOwn(envBlock, wranglerEnv)
+      ? envBlock[wranglerEnv]
+      : undefined;
+  if (!isPlainRecord(envConfig)) {
+    if (!fallbackToTopLevel) {
       throw new Error(`wrangler.jsonc does not define env.${wranglerEnv}`);
     }
-    container = envBlock[wranglerEnv];
+    return isPlainRecord(parsed.vars) ? parsed.vars : undefined;
   }
-  return isPlainRecord(container.vars) ? container.vars : undefined;
+  if (Object.hasOwn(envConfig, 'vars')) {
+    return isPlainRecord(envConfig.vars) ? envConfig.vars : undefined;
+  }
+  return fallbackToTopLevel && isPlainRecord(parsed.vars) ? parsed.vars : undefined;
 }
 
 /**
@@ -321,9 +331,14 @@ function extractRawVarsBlock(
  */
 export function readWranglerVarEntries(
   source: string,
-  wranglerEnv?: string
+  wranglerEnv?: string,
+  options: ReadWranglerVarsOptions = {}
 ): Map<string, WranglerVarEntry> {
-  const varsBlock = extractRawVarsBlock(parseJsonc(source), wranglerEnv);
+  const varsBlock = extractRawVarsBlock(
+    parseJsonc(source),
+    wranglerEnv,
+    options.fallbackToTopLevel ?? false
+  );
   const result = new Map<string, WranglerVarEntry>();
   if (!varsBlock) return result;
 
@@ -351,8 +366,12 @@ export function readWranglerRawVars(source: string, wranglerEnv?: string): Map<s
 }
 
 /** Extracts stringified `vars` from a `wrangler.jsonc` source string. */
-export function readWranglerVars(source: string, wranglerEnv?: string): Map<string, string> {
-  const entries = readWranglerVarEntries(source, wranglerEnv);
+export function readWranglerVars(
+  source: string,
+  wranglerEnv?: string,
+  options: ReadWranglerVarsOptions = {}
+): Map<string, string> {
+  const entries = readWranglerVarEntries(source, wranglerEnv, options);
   const result = new Map<string, string>();
   for (const [key, entry] of entries.entries()) {
     result.set(key, entry.value);

@@ -1,52 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import { parseJsonc } from '../../../packages/env-config/src/index';
 import { serviceUrl } from '../mobile-env';
 import { services } from '../services';
 import type { Annotation, ExampleEntry, ResolvedValueSource } from './types';
-
-function stripJsoncComments(text: string): string {
-  let result = '';
-  let i = 0;
-  let inString = false;
-
-  while (i < text.length) {
-    if (inString) {
-      if (text[i] === '\\' && i + 1 < text.length) {
-        result += text[i] + text[i + 1];
-        i += 2;
-      } else if (text[i] === '"') {
-        result += '"';
-        inString = false;
-        i++;
-      } else {
-        result += text[i];
-        i++;
-      }
-    } else {
-      if (text[i] === '"') {
-        result += '"';
-        inString = true;
-        i++;
-      } else if (text[i] === '/' && text[i + 1] === '/') {
-        while (i < text.length && text[i] !== '\n') i++;
-      } else if (text[i] === '/' && text[i + 1] === '*') {
-        i += 2;
-        while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
-        i += 2;
-      } else {
-        result += text[i];
-        i++;
-      }
-    }
-  }
-
-  return result.replace(/,(\s*[}\]])/g, '$1');
-}
-
-function parseJsonc(content: string): unknown {
-  return JSON.parse(stripJsoncComments(content));
-}
 
 function stripEnvQuotes(value: string): string {
   if (value.startsWith('"') && value.endsWith('"')) {

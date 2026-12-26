@@ -511,6 +511,10 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 }
 
-export function getSessionAccessCacheDO(env: Env, params: { kiloUserId: string }) {
-  return env.SESSION_ACCESS_CACHE_DO.getByName(params.kiloUserId);
+export function getSessionAccessCacheDO(
+  env: Env,
+  params: { kiloUserId: string },
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+) {
+  return env.SESSION_ACCESS_CACHE_DO.getByName(params.kiloUserId, options);
 }

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  BYOK_INVALID_REQUEST_MESSAGE,
+  CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
+  CLOUD_AGENT_CONTROL_REASON_MESSAGES,
   CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
+  CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
+  CLOUD_AGENT_USER_FAILURE_MESSAGES,
+  CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
@@ -182,5 +188,24 @@ describe('sessionReadUnavailableMessage', () => {
     expect(sessionReadUnavailableMessage(workerError('NOT_FOUND', 'Session not found'))).toBe(
       undefined
     );
+  });
+});
+
+describe('CLOUD_AGENT_SAFE_FAILURE_MESSAGES', () => {
+  it('derives every canonical server failure message into the safe list', () => {
+    for (const messages of [
+      CLOUD_AGENT_USER_FAILURE_MESSAGES,
+      CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+      CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
+      CLOUD_AGENT_CONTROL_REASON_MESSAGES,
+    ]) {
+      for (const message of Object.values(messages)) {
+        expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).toContain(message);
+      }
+    }
+  });
+
+  it('keeps the BYOK invalid-request message out of the prefix-matching list', () => {
+    expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).not.toContain(BYOK_INVALID_REQUEST_MESSAGE);
   });
 });

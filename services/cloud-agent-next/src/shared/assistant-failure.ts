@@ -1,5 +1,9 @@
 import type { KiloSdkAssistantError } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
+import {
+  BYOK_INVALID_REQUEST_MESSAGE,
+  CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
+} from '@kilocode/app-shared/cloud-agent-error';
 import type {
   CloudAgentAssistantFailureReason,
   CloudAgentProviderOwnership,
@@ -19,29 +23,11 @@ const NATIVE_ACCOUNT_QUOTA_TYPES: ReadonlySet<string> = new Set([
   'provider.go-limit',
 ]);
 
-const ASSISTANT_FAILURE_MESSAGES = {
-  insufficient_credits: 'Assistant request failed: insufficient credits',
-  rate_limited: 'Assistant request was rate limited',
-  model_unavailable: 'Assistant request failed: model not found',
-  provider_authentication: 'Assistant request was not authorized',
-  provider_unavailable: 'Assistant service is unavailable',
-  provider_disconnect: 'Assistant provider connection was lost',
-  gateway_unavailable: 'Assistant gateway was temporarily unavailable',
-  timeout: 'Assistant request timed out',
-  invalid_request: 'Assistant request was invalid',
-  context_limit: 'The model context limit was exceeded',
-  output_limit: 'The model output limit was reached',
-  content_filter: 'The model provider blocked the response under its content policy',
-  structured_output: 'The model response did not match the required format',
-  model_catalog_unavailable: 'The Kilo model catalog could not be loaded',
-  chatgpt_usage_limit: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
-  account_quota_exceeded: 'The usage limit for this account is reached. Try again later',
-  organization_unavailable: 'The organization for this session is not available to this account',
-  variant_unsupported: 'The selected model does not support the selected variant',
-  unknown: 'Assistant request failed',
-} as const satisfies Record<CloudAgentAssistantFailureReason, string>;
-const BYOK_INVALID_REQUEST_MESSAGE =
-  'Your provider rejected the request. Check your provider account and settings.';
+// Adding an assistant failure reason forces its copy into the shared map.
+const ASSISTANT_FAILURE_MESSAGES = CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES satisfies Record<
+  CloudAgentAssistantFailureReason,
+  string
+>;
 const ASSISTANT_INTERRUPT_MESSAGE = 'The message was interrupted by the user';
 const ASSISTANT_FAILURE_REASONS = Object.keys(
   ASSISTANT_FAILURE_MESSAGES

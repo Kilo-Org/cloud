@@ -1,3 +1,5 @@
+import { PREPARATION_CANCELLED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+
 import { PREPARATION_STEP_KEYS } from './preparation-steps';
 import type { PreparationAttempt, PreparationStepSnapshot } from './types';
 
@@ -29,7 +31,7 @@ export function isNoOpCompletedPreparationAttempt(attempt: PreparationAttempt): 
  * or the replayed cloud status would otherwise show the raw code as a failure.
  */
 export const PREPARATION_CANCELLED_CODE = 'preparation_cancelled';
-export const PREPARATION_CANCELLED_MESSAGE = 'Environment preparation was stopped';
+export { PREPARATION_CANCELLED_MESSAGE };
 
 export function isPreparationCancellation(value: string | undefined): boolean {
   if (value === undefined) return false;

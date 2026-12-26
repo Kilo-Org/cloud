@@ -1,3 +1,6 @@
+import { SANDBOX_UNREACHABLE_MESSAGE } from './cloud-agent';
+import { REPOSITORY_CLONE_TIMEOUT_MESSAGE } from './code-review/action-required';
+
 /**
  * The parts of a cloud-agent error that every caller (web tRPC client, mobile
  * app, internal REST fetchers) needs, read from whichever shape it arrived in.
@@ -277,6 +280,201 @@ export function isTerminalCloudAgentAccessError(error: unknown): boolean {
     httpStatus === 404
   );
 }
+
+export const BYOK_INVALID_REQUEST_MESSAGE =
+  'Your provider rejected the request. Check your provider account and settings.';
+
+export const PREPARATION_CANCELLED_MESSAGE = 'Environment preparation was stopped';
+
+export const SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE =
+  'This session is missing a required credential upgrade. Start a new session to continue.';
+
+/**
+ * Canonical user-visible failure copy for every Cloud Agent failure code. The
+ * server maps its failure-code union onto these values at compile time, and the
+ * mobile reader consumes the same strings through
+ * `CLOUD_AGENT_SAFE_FAILURE_MESSAGES`.
+ */
+export const CLOUD_AGENT_USER_FAILURE_MESSAGES = {
+  sandbox_connect_failed: 'Could not connect to the sandbox',
+  workspace_setup_failed: 'Workspace setup failed',
+  kilo_server_failed: 'Kilo server failed to start',
+  wrapper_start_failed: 'Agent wrapper failed to start',
+  invalid_delivery_request: 'The message could not be delivered',
+  session_metadata_missing: 'Session metadata is unavailable',
+  model_missing: 'No model was selected',
+  delivery_failure_unknown: 'The message could not be delivered',
+  wrapper_disconnected: 'Agent wrapper disconnected',
+  wrapper_no_output: 'Agent wrapper made no execution progress during the watchdog window',
+  wrapper_ping_timeout: 'Agent wrapper stopped responding',
+  wrapper_error_before_activity: 'Agent wrapper failed before processing the message',
+  assistant_error: 'Assistant request failed',
+  wrapper_error_after_activity: 'Agent wrapper failed while processing the message',
+  missing_assistant_reply: 'No assistant reply was produced',
+  payment_required: 'Assistant request failed: insufficient credits',
+  admission_billing_unavailable:
+    'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+  container_limit_reached:
+    'Concurrent container limit reached. Stop an existing container before starting another.',
+  compute_account_limit_reached:
+    'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+  account_blocked: 'This account is blocked.',
+  user_interrupt: 'The message was interrupted by the user',
+  container_shutdown: 'The agent container shut down',
+  system_interrupt: 'The message was interrupted',
+  unclassified: 'The message failed',
+} as const;
+
+/** Canonical user-visible copy for every workspace failure subtype. */
+export const CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES = {
+  git_clone_timeout: REPOSITORY_CLONE_TIMEOUT_MESSAGE,
+  git_checkout_timeout: 'Repository checkout timed out',
+  commit_read_timeout: 'Reading the repository commit timed out',
+  git_authentication_failed: 'Repository authentication failed',
+  git_ip_allow_list_blocked:
+    "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
+  git_rate_limited: 'Repository request was rate limited',
+  git_network_failed: 'Repository network request failed',
+  git_remote_server_error: 'Repository server error',
+  git_pack_corrupt: 'Repository data is corrupt',
+  git_checkout_conflict: 'Repository checkout conflict',
+  git_branch_missing: 'Requested repository branch was not found',
+  base_branch_changed: 'Base branch changed while the workspace was starting',
+  base_branch_missing: 'Base branch has not been pushed',
+  base_branch_stale:
+    'Base branch no longer contains this workspace’s recorded base; recreate the stacked workspace',
+  sandbox_storage_full: 'Workspace setup failed: sandbox storage full',
+  kilo_import_timeout: 'Session import timed out',
+  kilo_import_failed: 'Session import failed',
+  setup_command_timeout: 'Setup command timed out',
+  setup_command_failed: 'Setup command failed',
+  workspace_snapshot_start_failed: 'Workspace snapshot could not be restored',
+  environment_snapshot_required: 'Sandbox could not start from the environment snapshot',
+  workspace_setup_unknown: 'Workspace setup failed',
+} as const;
+
+/** Canonical user-visible copy for every assistant failure reason. */
+export const CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES = {
+  insufficient_credits: 'Assistant request failed: insufficient credits',
+  rate_limited: 'Assistant request was rate limited',
+  model_unavailable: 'Assistant request failed: model not found',
+  provider_authentication: 'Assistant request was not authorized',
+  provider_unavailable: 'Assistant service is unavailable',
+  provider_disconnect: 'Assistant provider connection was lost',
+  gateway_unavailable: 'Assistant gateway was temporarily unavailable',
+  timeout: 'Assistant request timed out',
+  invalid_request: 'Assistant request was invalid',
+  context_limit: 'The model context limit was exceeded',
+  output_limit: 'The model output limit was reached',
+  content_filter: 'The model provider blocked the response under its content policy',
+  structured_output: 'The model response did not match the required format',
+  model_catalog_unavailable: 'The Kilo model catalog could not be loaded',
+  chatgpt_usage_limit: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
+  account_quota_exceeded: 'The usage limit for this account is reached. Try again later',
+  organization_unavailable: 'The organization for this session is not available to this account',
+  variant_unsupported: 'The selected model does not support the selected variant',
+  unknown: 'Assistant request failed',
+} as const;
+
+/** Canonical user-visible copy for every control-plane failure reason. */
+export const CLOUD_AGENT_CONTROL_REASON_MESSAGES = {
+  runtime_artifact_unauthorized: 'Runtime download was not authorized',
+  runtime_artifact_invalid: 'Runtime artifact verification failed',
+  runtime_cli_probe_failed: 'Runtime CLI validation failed',
+  runtime_supervisor_missing: 'Runtime supervisor is missing',
+  runtime_startup_failed:
+    'The sandbox runtime could not start after several attempts. Try again shortly.',
+  environment_restore_failed:
+    'Prepared environment restoration failed. Rebuild the environment and try again.',
+  environment_restore_unavailable:
+    'Prepared environment restoration was interrupted. Send a new message to retry. If the failure continues, contact Kilo.',
+  preparation_timeout: 'Environment preparation timed out',
+  preparation_cancelled: PREPARATION_CANCELLED_MESSAGE,
+  workspace_setup_failed: 'Workspace setup failed',
+  factory_authorization_unavailable: 'Factory workflow authorization could not be verified',
+  credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,
+  repository_access_failed:
+    'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
+  github_repository_access_denied:
+    'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.',
+  github_integration_mismatch:
+    'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.',
+  github_installation_token_rejected:
+    'GitHub did not issue a repository credential. Try again shortly.',
+  github_ip_allow_list:
+    'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.',
+  agent_unavailable: 'The agent became unavailable',
+  billing_blocked: 'Sandbox billing requires additional credits',
+  billing_unavailable:
+    'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+  compute_admission_unavailable:
+    'Sandbox compute eligibility could not be verified. Try again shortly.',
+  container_limit_reached:
+    'Container limit reached. Stop an existing container before starting another.',
+  account_blocked: 'This account is blocked.',
+  invalid_configuration: 'Sandbox configuration is invalid or unsupported',
+  network_secret_configuration_invalid:
+    'Network secret configuration is invalid. Check the variable names and allowed domains.',
+  sandbox_create_failed: 'The sandbox could not be created',
+  disk_recovery_pending:
+    'The workspace disk is being released. Send a new message in a few minutes.',
+  sandbox_unreachable: SANDBOX_UNREACHABLE_MESSAGE,
+  connection_lost: 'The sandbox connection was lost',
+  sandbox_lost: 'The sandbox was lost',
+  agent_restarted: 'The agent restarted',
+  sandbox_out_of_memory: 'The sandbox ran out of memory',
+  agent_unresponsive: 'Kilo was not responding and was restarted',
+  no_progress: 'The turn made no progress',
+  no_outcome: 'The turn did not complete',
+  completion_unconfirmed:
+    'The assistant finished its reply, but session completion could not be confirmed. Send a new message to continue.',
+  completion_quiet_drain:
+    'The assistant finished its reply, but background work did not finish in time. Send a new message to continue.',
+  prompt_failed: 'Prompt delivery failed',
+  sandbox_stopped: 'The sandbox stopped while waiting for an answer',
+  execution_limit: 'The turn exceeded its time limit',
+  provider_lifetime_exhausted:
+    'The sandbox reached its provider lifetime limit. Send a new message to start another sandbox.',
+  provider_cleanup_required:
+    'Sandbox launch status could not be recovered. Contact support to reconcile the allocation before starting another sandbox.',
+  byoc_credential_missing: 'The compute connection is no longer available',
+  byoc_aws_not_ready: 'AWS compute setup is not ready',
+  byoc_aws_forbidden:
+    'AWS rejected access to your compute account. Check the customer role and ExternalId.',
+  byoc_aws_quota_exceeded:
+    'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.',
+  byoc_aws_stack_outdated:
+    'The AWS stack needs an update before this sandbox can start. Update the existing CloudFormation stack, then try again.',
+  byoc_aws_stack_unavailable:
+    'The AWS stack is updating or could not be read. Try again in a few minutes.',
+  byoc_aws_proxy_unavailable:
+    'The AWS security proxy is unavailable. Try again. If it remains unavailable, contact Kilo.',
+  byoc_aws_proxy_expired:
+    'The AWS proxy certificate needs replacement. Contact Kilo to update the existing connection.',
+  byoc_aws_scm_host_unsupported: 'AWS compute supports managed SCM on standard public hosts only.',
+  byoc_aws_connection_changed:
+    'The AWS proxy configuration changed. Contact Kilo to repair the existing connection.',
+  byoc_vercel_not_ready: 'Vercel compute setup is not ready',
+  byoc_vercel_forbidden: 'Vercel rejected access to your compute account',
+  byoc_vercel_capacity: 'Vercel compute capacity is unavailable',
+  byoc_vercel_snapshot_missing: 'The Vercel runtime snapshot is missing. Run setup again.',
+  provider_identity_mismatch: 'Sandbox credential containment could not verify provider identity.',
+  network_policy_failed:
+    'The network allowlist could not be applied to the sandbox, so the sandbox did not start or was stopped.',
+} as const;
+
+/**
+ * Every server-emitted safe failure sentence a client may pass through without
+ * translation. `BYOK_INVALID_REQUEST_MESSAGE` is deliberately absent: it is
+ * accepted only as an exact match so a provider suffix cannot masquerade as
+ * safe copy.
+ */
+export const CLOUD_AGENT_SAFE_FAILURE_MESSAGES = [
+  ...Object.values(CLOUD_AGENT_USER_FAILURE_MESSAGES),
+  ...Object.values(CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES),
+  ...Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES),
+  ...Object.values(CLOUD_AGENT_CONTROL_REASON_MESSAGES),
+] as const;
 
 export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
 

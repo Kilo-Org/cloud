@@ -1,2 +1,1 @@
-export const SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE =
-  'This session is missing a required credential upgrade. Start a new session to continue.';
+export { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';

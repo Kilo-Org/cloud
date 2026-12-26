@@ -5,7 +5,10 @@ import React, { act, createElement } from 'react';
 import type { Root, createRoot as CreateRoot } from 'react-dom/client';
 import type * as AlertModule from '@/components/ui/alert';
 import type {
+  NormalizedSavedReviewConfig,
   ReviewConfigForm as ReviewConfigFormComponent,
+  SavedReviewConfigSource,
+  normalizeSavedReviewConfig as NormalizeSavedReviewConfig,
   resolveReviewCoverageState,
 } from './ReviewConfigForm';
 
@@ -346,6 +349,7 @@ async function flush(rounds = 4) {
 
 let ReviewConfigForm: typeof ReviewConfigFormComponent;
 let resolveCoverageState: typeof resolveReviewCoverageState;
+let normalizeSavedConfig: typeof NormalizeSavedReviewConfig;
 let createRoot: typeof CreateRoot;
 
 beforeAll(async () => {
@@ -358,6 +362,7 @@ beforeAll(async () => {
     const mod = await import('./ReviewConfigForm');
     ReviewConfigForm = mod.ReviewConfigForm;
     resolveCoverageState = mod.resolveReviewCoverageState;
+    normalizeSavedConfig = mod.normalizeSavedReviewConfig;
   } finally {
     dom.cleanup();
   }
@@ -1493,6 +1498,203 @@ describe('ReviewConfigForm', () => {
 
     expect(mockPatch).toHaveBeenCalledTimes(1);
     expect(mockToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts clean after hydrating saved overrides, council settings, and exclusions', async () => {
+    const savedConfig = {
+      ...organizationConfig,
+      isEnabled: false,
+      reviewStyle: 'strict',
+      focusAreas: ['security'],
+      thinkingEffort: 'unsupported-effort',
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [1],
+      repositoryModelOverrides: [
+        {
+          repositoryId: 1,
+          repoFullName: 'acme/repo',
+          modelSlug: 'openai/gpt-5',
+          thinkingEffort: 'high',
+        },
+        {
+          repositoryId: 'ignored',
+          repoFullName: 'acme/ignored',
+          modelSlug: 'openai/gpt-5',
+          thinkingEffort: null,
+        },
+      ],
+      excludedBaseBranches: ['develop'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 1, repoFullName: 'acme/repo', branches: ['release/*'] },
+        {
+          repositoryId: 'ignored',
+          repoFullName: 'acme/ignored',
+          branches: ['legacy/*'],
+        },
+      ],
+      council: {
+        enabled: true,
+        aggregation_strategy: 'unanimous',
+        specialists: [
+          {
+            id: 'security',
+            role: 'security',
+            name: 'Security',
+            enabled: true,
+            required: false,
+            lens: 'Review risky changes.',
+          },
+          {
+            id: 'performance',
+            role: 'performance',
+            name: 'Performance',
+            enabled: true,
+            required: false,
+            lens: 'Review slow paths.',
+          },
+        ],
+        required_labels: ['council', 'deep'],
+      },
+      councilEnabledRepositoryIds: [1, 'ignored'],
+      disableReviewMd: true,
+      reviewGuidelineSourceRepositories: ['acme/repo'],
+    };
+    queryStates.config = { data: savedConfig, isLoading: false, error: null };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+    mockPatch.mockResolvedValue({ webhookSync: null });
+    mockToggle.mockResolvedValue({ isEnabled: false, skippedRepositories: [] });
+
+    await renderForm({
+      platform: 'github',
+      councilUiEnabled: true,
+      integrationConnected: true,
+    });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockToggle).toHaveBeenCalledTimes(1);
+
+    queryStates.config = { data: { ...savedConfig }, isLoading: false, error: null };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          councilUiEnabled: true,
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockToggle).toHaveBeenCalledTimes(2);
+  });
+
+  it('normalizes saved overrides, council settings, and exclusions through one helper', () => {
+    const source: SavedReviewConfigSource = {
+      reviewStyle: 'strict',
+      focusAreas: ['security'],
+      customInstructions: '   ',
+      modelSlug: 'anthropic/claude-sonnet-4',
+      thinkingEffort: 'unsupported-effort',
+      gateThreshold: null,
+      repositorySelectionMode: null,
+      repositoryModelOverrides: [
+        {
+          repositoryId: 1,
+          repoFullName: 'acme/repo',
+          modelSlug: 'openai/gpt-5',
+          thinkingEffort: 'high',
+        },
+        {
+          repositoryId: 'ignored',
+          repoFullName: 'acme/ignored',
+          modelSlug: 'openai/gpt-5',
+          thinkingEffort: null,
+        },
+      ],
+      excludedBaseBranches: ['develop'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 1, repoFullName: 'acme/repo', branches: ['release/*'] },
+        { repositoryId: 'ignored', repoFullName: 'acme/ignored', branches: ['legacy/*'] },
+      ],
+      council: {
+        enabled: true,
+        aggregation_strategy: 'unanimous',
+        specialists: [
+          {
+            id: 'security',
+            role: 'security',
+            name: 'Security',
+            enabled: true,
+            required: false,
+            lens: 'Review risky changes.',
+          },
+        ],
+        required_labels: ['council', 'deep'],
+      },
+      councilEnabledRepositoryIds: [1, 'ignored'],
+      disableReviewMd: true,
+      reviewGuidelineSourceRepositories: ['acme/repo'],
+      skipBotPullRequests: null,
+      autoResolveFixedThreads: null,
+      sandboxAllocation: null,
+    };
+
+    const normalized: NormalizedSavedReviewConfig = normalizeSavedConfig(source, {
+      selectionModePicker: true,
+      selectedRepositoryIds: [1],
+      availableVariants: [],
+      isLoadingModels: false,
+    });
+
+    expect(normalized.thinkingEffort).toBeNull();
+    expect(normalized.hasCustomInstructions).toBe(false);
+    expect(normalized.repositoryModelOverrides).toEqual(
+      new Map([
+        [
+          1,
+          {
+            repoFullName: 'acme/repo',
+            modelSlug: 'openai/gpt-5',
+            thinkingEffort: 'high',
+          },
+        ],
+      ])
+    );
+    expect(normalized.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 1, repoFullName: 'acme/repo', branches: ['release/*'] },
+    ]);
+    expect(normalized.councilAggregation).toBe('unanimous');
+    expect(normalized.councilRequiredLabelsInput).toBe('council, deep');
+    expect(normalized.councilEnabledRepositoryIds).toEqual(new Set([1]));
+    expect(normalized.repositorySelectionMode).toBe('all');
+    expect(normalized.useReviewMd).toBe(false);
+    expect(normalized.guidelineSourcesInput).toBe('acme/repo');
+    expect(normalized.skipBotPullRequests).toBe(true);
+    expect(normalized.autoResolveFixedThreads).toBe(false);
   });
 
   it('enables with unsaved edits using a single post-toggle refetch in organization mode', async () => {

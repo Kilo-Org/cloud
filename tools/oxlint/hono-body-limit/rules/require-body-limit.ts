@@ -250,19 +250,26 @@ type StatementLocation = {
   readonly statement: ESTree.Node;
 };
 
-function containingStatement(node: ESTree.Node): StatementLocation | null {
+function statementWithinContainer(node: ESTree.Node, container: ESTree.Node): ESTree.Node | null {
   let current = node;
   for (;;) {
+    if (current !== node && isFunctionNode(current)) return null;
     const parent = parentNode(current);
     if (parent === null) return null;
-    if (isStatementContainer(parent)) {
-      return { container: parent, statement: current };
-    }
+    if (parent === container) return current;
     current = parent;
   }
 }
 
-function writeDominatesUse(reference: VariableReference, useNode: ESTree.Node): boolean {
+function statementBody(container: ESTree.Node): readonly ESTree.Node[] {
+  return (container as unknown as { readonly body?: readonly ESTree.Node[] }).body ?? [];
+}
+
+function statementIndex(container: ESTree.Node, statement: ESTree.Node): number {
+  return statementBody(container).indexOf(statement);
+}
+
+function assignmentStatementLocation(reference: VariableReference): StatementLocation | null {
   const identifier = reference.identifier as ESTree.Node;
   const assignment = parentNode(identifier);
   if (
@@ -270,25 +277,45 @@ function writeDominatesUse(reference: VariableReference, useNode: ESTree.Node): 
     assignment.operator !== '=' ||
     assignment.left !== identifier
   ) {
-    return false;
+    return null;
   }
   let current: ESTree.Node = assignment;
   for (;;) {
     const parent = parentNode(current);
-    if (parent === null) return false;
+    if (parent === null) return null;
     if (parent.type === 'ExpressionStatement') {
-      if (parent.expression !== current) return false;
+      if (parent.expression !== current) return null;
       current = parent;
       continue;
     }
-    if (!isStatementContainer(parent)) return false;
-    const useLocation = containingStatement(useNode);
-    if (useLocation === null || useLocation.container !== parent) return false;
-    const body = (parent as unknown as { readonly body?: readonly ESTree.Node[] }).body ?? [];
-    const writeIndex = body.indexOf(current);
-    const useIndex = body.indexOf(useLocation.statement);
-    return writeIndex !== -1 && useIndex !== -1 && writeIndex < useIndex;
+    if (!isStatementContainer(parent)) return null;
+    return { container: parent, statement: current };
   }
+}
+
+function writeDominatesUse(reference: VariableReference, useNode: ESTree.Node): boolean {
+  const location = assignmentStatementLocation(reference);
+  if (location === null) return false;
+  const useStatement = statementWithinContainer(useNode, location.container);
+  if (useStatement === null) return false;
+  const writeIndex = statementIndex(location.container, location.statement);
+  const useIndex = statementIndex(location.container, useStatement);
+  return writeIndex !== -1 && useIndex !== -1 && writeIndex < useIndex;
+}
+
+function conditionalWriteIsOverwritten(
+  writeNode: ESTree.Node,
+  dominatingLocation: StatementLocation | null
+): boolean {
+  if (dominatingLocation === null) return false;
+  const writeStatement = statementWithinContainer(writeNode, dominatingLocation.container);
+  if (writeStatement === null) return false;
+  const writeIndex = statementIndex(dominatingLocation.container, writeStatement);
+  const dominatingIndex = statementIndex(
+    dominatingLocation.container,
+    dominatingLocation.statement
+  );
+  return writeIndex !== -1 && dominatingIndex !== -1 && writeIndex < dominatingIndex;
 }
 
 function stableVariableInitializer(variable: Variable): ESTree.Expression | null {
@@ -323,7 +350,10 @@ function baseVariableValues(variable: Variable): VariableValue[] | null {
   return initializer === null ? [] : [initializer];
 }
 
-type ConditionalWrite = { readonly expression: ESTree.Expression; readonly start: number };
+type ConditionalWrite = {
+  readonly expression: ESTree.Expression;
+  readonly node: ESTree.Node;
+};
 
 function variableValuesAtUse(variable: Variable, usageNode: ESTree.Node): VariableValue[] | null {
   const baseValues = baseVariableValues(variable);
@@ -345,21 +375,22 @@ function variableValuesAtUse(variable: Variable, usageNode: ESTree.Node): Variab
         lastDominatingStart = start;
       }
     } else {
-      conditionalWrites.push({ expression, start });
+      conditionalWrites.push({ expression, node: identifier });
     }
   }
   let values: VariableValue[];
-  let threshold = -1;
+  let dominatingLocation: StatementLocation | null = null;
   if (lastDominating !== null) {
     const expression = assignedExpressionForWrite(lastDominating);
     if (expression === null) return null;
     values = [expression];
-    threshold = lastDominatingStart;
+    dominatingLocation = assignmentStatementLocation(lastDominating);
   } else {
     values = [...baseValues];
   }
   for (const write of conditionalWrites) {
-    if (write.start > threshold) values.push(write.expression);
+    if (conditionalWriteIsOverwritten(write.node, dominatingLocation)) continue;
+    values.push(write.expression);
   }
   return values;
 }

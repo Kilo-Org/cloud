@@ -181,3 +181,17 @@ conditionallyHonoApp.post('/conditionally-reassigned-app', async c => {
   await c.req.json();
   return c.json({ ok: true });
 });
+
+let nestedDominatingSafeHandler = async (c: {
+  req: { json: () => Promise<unknown> };
+  json: (body: unknown) => unknown;
+}) => {
+  const body = await c.req.json();
+  return c.json(body);
+};
+nestedDominatingSafeHandler = async c => c.json({ ok: true });
+if (flag) {
+  app.post('/nested-dominating-handler', nestedDominatingSafeHandler, async c => {
+    return c.json({ ok: true });
+  });
+}

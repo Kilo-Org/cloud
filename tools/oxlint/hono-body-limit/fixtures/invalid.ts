@@ -250,3 +250,28 @@ if (flag) {
   };
 }
 app.post('/conditionally-unsafe-handler', conditionallyUnsafeHandler);
+
+let nestedAssignedApp = {
+  post(_path: string, ..._handlers: unknown[]) {
+    void _path;
+    void _handlers;
+  },
+} as unknown as typeof app;
+nestedAssignedApp = new Hono();
+if (flag) {
+  nestedAssignedApp.post('/nested-assigned-app', async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+let functionOverwrittenHandler = async c => c.json({ ok: true });
+function setUnsafeHandler() {
+  functionOverwrittenHandler = async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  };
+}
+functionOverwrittenHandler = async c => c.json({ ok: true });
+setUnsafeHandler();
+app.post('/function-write-before-dominating', functionOverwrittenHandler);

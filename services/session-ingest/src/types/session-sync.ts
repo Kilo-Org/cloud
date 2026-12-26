@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
 import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
 import {
+  AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH,
+  AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH,
+} from '@kilocode/notifications/schemas';
+import {
   fitsKiloSdkMessagesCursorId,
   gitBranchValueSchema,
   gitUrlValueSchema,
@@ -183,8 +187,8 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       // `id` participates in storage identities, so it shares the storage-key-segment
       // restrictions (no `/`, no U+0000) but keeps this service's tighter notification
       // contract. The RPC pair (notificationId) is the same string.
-      id: storageKeySegmentSchema.max(64),
-      message: z.string().trim().min(1).max(500),
+      id: storageKeySegmentSchema.max(AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH),
+      message: z.string().trim().min(1).max(AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH),
     }),
   }),
   z.object({

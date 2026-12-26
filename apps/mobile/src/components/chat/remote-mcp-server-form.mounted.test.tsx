@@ -159,4 +159,40 @@ describe('the remote MCP server form', () => {
     await typeInto(1, '');
     expect(dirty.at(-1)).toBe(false);
   });
+
+  it('treats URL respellings of the saved endpoint as unchanged', async () => {
+    const dirty: boolean[] = [];
+    await mount({
+      server: savedPlain,
+      onSave,
+      onDirtyChange: value => {
+        dirty.push(value);
+      },
+    });
+
+    await typeInto(1, 'https://Remote.Example:443/mcp/');
+    expect(dirty.at(-1)).toBe(false);
+
+    await typeInto(1, 'https://remote.example/other');
+    expect(dirty.at(-1)).toBe(true);
+
+    await typeInto(1, 'https://remote.example/mcp?base=/');
+    expect(dirty.at(-1)).toBe(true);
+
+    await typeInto(1, 'https://remote.example/mcp');
+    expect(dirty.at(-1)).toBe(false);
+  });
+
+  it('does not report whitespace-only input on an empty URL as dirty', async () => {
+    const dirty: boolean[] = [];
+    await mount({
+      onSave,
+      onDirtyChange: value => {
+        dirty.push(value);
+      },
+    });
+
+    await typeInto(1, '   ');
+    expect(dirty.at(-1)).toBe(false);
+  });
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
@@ -276,13 +277,13 @@ function registrationRefusal(
   const unknownRefusal: PasskeyRegistrationFailure =
     step === 'options' && failure.httpStatus === 401 ? 'session-ended' : 'failed';
   switch (failure.errorCode) {
-    case 'PASSKEY_MANAGEMENT_REQUIRED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.required: {
       return 'management-required';
     }
-    case 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.authorizationInvalid: {
       return 'authorization-invalid';
     }
-    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
     case 'Unauthorized':

@@ -3,7 +3,10 @@ import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { and, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
-import { type PasskeyManagementOperation } from '@kilocode/app-shared/auth';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
 import {
   device_sessions,
   kilocode_users,
@@ -568,7 +571,7 @@ export async function admitPasskeyManagementCaller(
     return {
       ok: false,
       response: NextResponse.json(
-        { error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' },
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported },
         { status: 403 }
       ),
     };

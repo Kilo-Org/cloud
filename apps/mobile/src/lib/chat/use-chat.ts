@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 import { type LocalImage } from '@/lib/agent-attachments/local-image';
 import { getAuthenticatedOwner, subscribeAuthenticatedOwner } from '@/lib/context-scope';
@@ -145,28 +145,23 @@ export type OpenChat = {
 };
 
 export function useChat(place: ChatPlace | null, opened: string): OpenChat {
-  const [sessionId, setSessionId] = useState(opened);
+  const state = useSyncExternalStore(
+    useCallback(listener => watch(opened, listener), [opened]),
+    useCallback(() => snapshotOf(opened), [opened])
+  );
+
+  // Switching models clones the conversation onto a new session, and the screen
+  // has to follow it. It is not always this screen that asks: a question typed
+  // on another model while an answer was arriving moves the chat when it is
+  // finally asked. The state says where it went, and its session id is the one
+  // chat actions use, so the screen never holds a second copy to fall behind.
+  const sessionId = state.sessionId;
 
   useEffect(() => {
     if (place !== null) {
       void enterChat(place, sessionId);
     }
   }, [place, sessionId]);
-
-  const state = useSyncExternalStore(
-    useCallback(listener => watch(sessionId, listener), [sessionId]),
-    useCallback(() => snapshotOf(sessionId), [sessionId])
-  );
-
-  // Switching models clones the conversation onto a new session, and the screen
-  // has to follow it. It is not always this screen that asks: a question typed
-  // on another model while an answer was arriving moves the chat when it is
-  // finally asked. The state says where it went, so the screen reads that
-  // rather than every mover having to hand the identifier back.
-  const moved = state.sessionId;
-  useEffect(() => {
-    setSessionId(moved);
-  }, [moved]);
 
   return {
     state,

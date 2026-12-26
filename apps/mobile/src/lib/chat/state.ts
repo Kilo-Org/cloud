@@ -240,8 +240,15 @@ export const NOTHING = {
 } satisfies Omit<ChatState, 'sessionId' | 'model' | 'effort' | 'status'>;
 
 function publish(sessionId: string): void {
-  for (const watcher of watchers.get(sessionId) ?? []) {
-    watcher();
+  const target = resolveSessionId(sessionId);
+  for (const [watched, held] of watchers) {
+    /* A watcher stays registered under the id it first watched, so it has to
+       follow any chain of moves onto the chat the id resolves to now. */
+    if (resolveSessionId(watched) === target) {
+      for (const watcher of held) {
+        watcher();
+      }
+    }
   }
 }
 
@@ -252,11 +259,6 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
   const next = { ...previous, ...into };
   states.set(target, next);
   publish(target);
-  if (target !== sessionId) {
-    // A screen still watching the id the chat moved off reads the state above,
-    // so it is told even though the state now lives under the new id.
-    publish(sessionId);
-  }
   // Only when a chat starts or stops working: every word of an answer is a
   // change too, and a list that read the database once per word would read it
   // hundreds of times for one answer. Opening a chat settles to idle without

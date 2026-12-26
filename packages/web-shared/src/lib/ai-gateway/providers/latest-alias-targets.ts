@@ -4,9 +4,9 @@ import {
   type LatestAliasTarget,
   type LatestAliasTargetsConfig,
 } from '@kilocode/db/schema-types';
-import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { selectGatewayConfigRow } from '@kilocode/web-shared/lib/ai-gateway/select-gateway-config-row';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { MetadataDb } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
@@ -31,13 +31,9 @@ export type LatestAliasTargets = ReadonlyMap<string, LatestAliasTarget>;
 export async function readLatestAliasTargets(
   fromDb: Pick<MetadataDb, 'select'> = readDb
 ): Promise<LatestAliasTargets> {
-  const [row] = await fromDb
-    .select({ config: ai_gateway_config.latest_alias_targets })
-    .from(ai_gateway_config)
-    .where(eq(ai_gateway_config.id, 1))
-    .limit(1);
-  if (!row?.config) return new Map();
-  const { aliases } = LatestAliasTargetsConfigSchema.parse(row.config);
+  const config = await selectGatewayConfigRow(fromDb, ai_gateway_config.latest_alias_targets);
+  if (!config) return new Map();
+  const { aliases } = LatestAliasTargetsConfigSchema.parse(config);
   return new Map(aliases.map(entry => [entry.alias, entry]));
 }
 

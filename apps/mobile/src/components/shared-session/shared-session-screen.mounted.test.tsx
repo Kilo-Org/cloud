@@ -16,17 +16,27 @@ import { act, TestRenderer } from '@/test/renderer';
 import { SharedSessionScreen } from './shared-session-screen';
 
 const query = vi.hoisted(() => ({
-  data: undefined as unknown,
+  data: undefined as { pages: unknown[]; pageParams: unknown[] } | undefined,
   isPending: false,
   isError: false,
   isFetching: false,
+  isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  hasNextPage: false,
   fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
   error: null as unknown,
   refetch: vi.fn(),
+  fetchNextPage: vi.fn(),
 }));
 
-/** The options the screen handed `useQuery`, one entry per render. */
+/** The options the screen handed `useInfiniteQuery`, one entry per render. */
 const queryOptions = vi.hoisted(() => ({ seen: [] as unknown[] }));
+
+/** The inputs and options the screen handed `infiniteQueryOptions`. */
+const infinite = vi.hoisted(() => ({
+  inputs: [] as unknown[],
+  options: [] as unknown[],
+}));
 
 // The read settles offline (`SETTLE_WHILE_OFFLINE`), so the failure's wording
 // reads the committed connectivity state; this harness carries it.
@@ -68,7 +78,11 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
       getSharedSession: {
-        queryOptions: () => ({ queryKey: ['cliSessionsV2.getSharedSession'] }),
+        infiniteQueryOptions: (input: unknown, options: Record<string, unknown>) => {
+          infinite.inputs.push(input);
+          infinite.options.push(options);
+          return { queryKey: ['cliSessionsV2.getSharedSession', input], ...options };
+        },
       },
     },
   }),
@@ -77,7 +91,7 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => connectivity.value,
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: unknown) => {
+  useInfiniteQuery: (options: unknown) => {
     queryOptions.seen.push(options);
     return query;
   },
@@ -102,6 +116,15 @@ function sharedByLabel(ownerName: string): string {
 
 function sharedSession(metadata: Record<string, unknown>): Record<string, unknown> {
   return { metadata, messages: [], transcriptUnavailable: false };
+}
+
+/** Wrap response pages in the shape `useInfiniteQuery` exposes as `data`. */
+function infiniteData(...pages: Record<string, unknown>[]) {
+  return { pages, pageParams: pages.map(() => undefined) };
+}
+
+function sessionPage(messages: unknown[]): Record<string, unknown> {
+  return { ...repoSession('main'), messages };
 }
 
 /** A payload that names a repository, which most of these cases watch. */
@@ -151,6 +174,22 @@ function queryErrors(renderer: TestRenderer.ReactTestRenderer) {
   return renderer.root.findAll(node => Object.is(node.type, 'QueryError'));
 }
 
+type TranscriptProps = {
+  hasOlderMessages: boolean;
+  isLoadingOlderMessages: boolean;
+  olderMessagesError: unknown;
+  olderMessagesOmittedItemCount: number;
+  messages: { info: { id: string } }[];
+  onLoadOlderMessages: () => void;
+};
+
+function transcriptProps(renderer: TestRenderer.ReactTestRenderer): TranscriptProps | undefined {
+  const [transcript] = renderer.root.findAll(node =>
+    Object.is(node.type, 'SessionPreviewTranscript')
+  );
+  return (transcript as unknown as { props: TranscriptProps } | undefined)?.props;
+}
+
 // The date the subtitle prints for the same payload timestamp, in the language
 // the screen formats with. The screen adds the year to a session from an
 // earlier year and leaves it off one from the current year, comparing the
@@ -177,10 +216,16 @@ beforeEach(() => {
   query.isPending = false;
   query.isError = false;
   query.isFetching = false;
+  query.isFetchingNextPage = false;
+  query.isFetchNextPageError = false;
+  query.hasNextPage = false;
   query.fetchStatus = 'idle';
   query.error = null;
   query.refetch.mockClear();
+  query.fetchNextPage.mockClear();
   queryOptions.seen = [];
+  infinite.inputs = [];
+  infinite.options = [];
   connectivity.value = 'unknown';
   headers.rendered = [];
 });
@@ -191,7 +236,7 @@ afterEach(() => {
 
 describe('shared session header eyebrow', () => {
   it('paints the repository when the payload has one', () => {
-    query.data = repoSession('main');
+    query.data = infiniteData(repoSession('main'));
     const renderer = renderScreen();
 
     expect(headers.rendered).toHaveLength(1);
@@ -201,7 +246,7 @@ describe('shared session header eyebrow', () => {
   });
 
   it('names the session time when the payload has no repository', () => {
-    query.data = repoLessSession();
+    query.data = infiniteData(repoLessSession());
     const renderer = renderScreen();
 
     expect(headers.rendered).toHaveLength(1);
@@ -236,7 +281,7 @@ describe('shared session header eyebrow', () => {
   });
 
   it('keeps the reserved line when the payload has no usable timestamp', () => {
-    query.data = repoLessSession(null);
+    query.data = infiniteData(repoLessSession(null));
     const renderer = renderScreen();
 
     // A settled payload that names neither a repository nor a time is not a
@@ -259,6 +304,25 @@ describe('shared session read failure', () => {
       refetchOnReconnect: true,
       retry: 1,
     });
+    renderer.unmount();
+  });
+
+  it('pages the transcript with a 50-message limit, stale cache and bounded retention', () => {
+    const renderer = renderScreen();
+
+    expect(infinite.inputs[0]).toMatchObject({ share_token: 'share-token', limit: 50 });
+    expect(queryOptions.seen[0]).toMatchObject({
+      staleTime: 60_000,
+      gcTime: 300_000,
+      maxPages: 5,
+    });
+    const options = queryOptions.seen[0] as {
+      getNextPageParam: (lastPage: { nextCursor: string | null }, pages: unknown[]) => unknown;
+    };
+    expect(options.getNextPageParam({ nextCursor: 'msg_older' }, [{}])).toBe('msg_older');
+    expect(
+      options.getNextPageParam({ nextCursor: 'msg_older' }, [{}, {}, {}, {}, {}])
+    ).toBeUndefined();
     renderer.unmount();
   });
 
@@ -297,11 +361,37 @@ describe('shared session read failure', () => {
     expect(failure?.props.onRetry).toBeTypeOf('function');
     renderer.unmount();
   });
+
+  it('classifies a failed Retry after an unavailable transcript instead of replaying server copy', () => {
+    query.data = infiniteData({ ...repoSession('main'), transcriptUnavailable: true });
+    query.isError = true;
+    query.error = { data: { code: 'NOT_FOUND' } };
+    connectivity.value = 'online';
+    const renderer = renderScreen();
+
+    const [failure] = queryErrors(renderer);
+    expect(failure?.props.variant).toBe('not-found');
+    expect(failure?.props.onRetry).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('shows the offline face when a loaded transcript fails to refetch offline', () => {
+    query.data = infiniteData(repoSession('main'));
+    query.isError = true;
+    query.error = { message: 'Network request failed' };
+    connectivity.value = 'offline';
+    const renderer = renderScreen();
+
+    const [failure] = queryErrors(renderer);
+    expect(failure?.props.variant).toBe('offline');
+    expect(failure?.props.onRetry).toBeTypeOf('function');
+    renderer.unmount();
+  });
 });
 
 describe('shared session transcript boundary', () => {
   it('marks the public transcript untrusted', () => {
-    query.data = repoSession('main');
+    query.data = infiniteData(repoSession('main'));
     const renderer = renderScreen();
 
     const transcripts = renderer.root.findAll(node =>
@@ -311,11 +401,92 @@ describe('shared session transcript boundary', () => {
     expect(transcripts[0]?.props.untrusted).toBe(true);
     renderer.unmount();
   });
+
+  it('treats an unavailable later page as unavailable instead of end-of-history', () => {
+    query.data = infiniteData(sessionPage([{ info: { id: 'msg_1' }, parts: [] }]), {
+      ...sessionPage([]),
+      transcriptUnavailable: true,
+    });
+    const renderer = renderScreen();
+
+    const [failure] = queryErrors(renderer);
+    expect(failure?.props.variant).toBe('server');
+    expect(failure?.props.onRetry).toBeTypeOf('function');
+    expect(transcriptProps(renderer)).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('classifies a terminal older-page failure as non-retryable', () => {
+    query.data = infiniteData(sessionPage([{ info: { id: 'msg_1' }, parts: [] }]));
+    query.hasNextPage = true;
+    query.isFetchNextPageError = true;
+    query.isError = true;
+    query.error = { data: { code: 'NOT_FOUND' } };
+    const renderer = renderScreen();
+
+    const props = transcriptProps(renderer);
+    expect(props?.hasOlderMessages).toBe(true);
+    expect(props?.olderMessagesError).toEqual({ kind: 'invalid_data' });
+    renderer.unmount();
+  });
+
+  it('surfaces messages omitted at the retention bound and stops paging', () => {
+    const message = (id: string) => ({ info: { id }, parts: [] });
+    const pages = Array.from({ length: 5 }, (_, index) => ({
+      ...sessionPage([message(`msg_${index}`)]),
+      hasMore: true,
+      olderMessageCount: index === 4 ? 7 : 10,
+    }));
+    query.data = infiniteData(...pages);
+    query.hasNextPage = false;
+    const renderer = renderScreen();
+
+    const props = transcriptProps(renderer);
+    expect(props?.hasOlderMessages).toBe(false);
+    expect(props?.olderMessagesOmittedItemCount).toBe(7);
+    renderer.unmount();
+  });
+
+  it('deduplicates flattened pages and forwards the older-message controls', () => {
+    const message = (id: string) => ({ info: { id }, parts: [] });
+    query.data = infiniteData(
+      sessionPage([message('msg_2'), message('msg_3')]),
+      sessionPage([message('msg_0'), message('msg_1'), message('msg_2')])
+    );
+    query.hasNextPage = true;
+    query.isFetchingNextPage = true;
+    query.isFetchNextPageError = true;
+    const renderer = renderScreen();
+
+    const [transcript] = renderer.root.findAll(node =>
+      Object.is(node.type, 'SessionPreviewTranscript')
+    );
+    const props = (
+      transcript as unknown as
+        | {
+            props: {
+              hasOlderMessages: boolean;
+              isLoadingOlderMessages: boolean;
+              olderMessagesError: unknown;
+              messages: { info: { id: string } }[];
+              onLoadOlderMessages: () => void;
+            };
+          }
+        | undefined
+    )?.props;
+    expect(props?.hasOlderMessages).toBe(true);
+    expect(props?.isLoadingOlderMessages).toBe(true);
+    expect(props?.olderMessagesError).toEqual({ kind: 'retryable' });
+    expect(props?.messages.map(item => item.info.id)).toEqual(['msg_0', 'msg_1', 'msg_2', 'msg_3']);
+    props?.onLoadOlderMessages();
+    expect(query.fetchNextPage).toHaveBeenCalledTimes(1);
+    renderer.unmount();
+  });
 });
 
 describe('shared session subtitle', () => {
   it('shows the decoded branch, not the stored percent-encoded one', () => {
-    query.data = repoSession('fix/%E8%AB%8B%E6%B1%82%E6%9B%B8');
+    query.data = infiniteData(repoSession('fix/%E8%AB%8B%E6%B1%82%E6%9B%B8'));
     const renderer = renderScreen();
 
     expect(headers.rendered).toHaveLength(1);
@@ -325,7 +496,7 @@ describe('shared session subtitle', () => {
   });
 
   it('isolates the sharer, the branch and the date so a right-to-left date cannot split', () => {
-    query.data = repoSession('fix/%E8%AB%8B%E6%B1%82%E6%9B%B8');
+    query.data = infiniteData(repoSession('fix/%E8%AB%8B%E6%B1%82%E6%9B%B8'));
     const renderer = renderScreen();
 
     // Every segment carries its own isolate pair, so the paragraph direction
@@ -341,7 +512,7 @@ describe('shared session subtitle', () => {
   });
 
   it('leaves no empty isolate pair when the payload has no branch', () => {
-    query.data = repoSession(null);
+    query.data = infiniteData(repoSession(null));
     const renderer = renderScreen();
 
     const subtitle = headers.rendered[0]?.subtitle ?? '';
@@ -362,7 +533,7 @@ describe('shared session subtitle', () => {
 
   it('shows the year when the session started before the current calendar year', () => {
     const priorYear = '2025-10-08T19:40:00.000Z';
-    query.data = repoSession('main', priorYear);
+    query.data = infiniteData(repoSession('main', priorYear));
     const renderer = renderScreen();
 
     // A permanent share outlives its year, so a month and a day alone would
@@ -376,7 +547,7 @@ describe('shared session subtitle', () => {
   });
 
   it('keeps the short date for a session from the current calendar year', () => {
-    query.data = repoSession('main');
+    query.data = infiniteData(repoSession('main'));
     const renderer = renderScreen();
 
     // The clock is pinned inside the current calendar year, so this date does

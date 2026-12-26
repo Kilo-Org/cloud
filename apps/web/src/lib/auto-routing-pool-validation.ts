@@ -4,8 +4,8 @@ import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
 import { tagPersonalByokAvailability } from '@kilocode/web-shared/lib/ai-gateway/handlers/personal-catalog';
 import {
-  getDirectByokModelsForOrganization,
   getDirectByokModelsForUser,
+  getDirectByokOwnerSnapshot,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
@@ -60,20 +60,23 @@ export async function buildEligibleCatalog(params: {
 }): Promise<EligibleCatalog> {
   const { userId, organizationId } = params;
 
-  const [enhanced, byokModels] = await Promise.all([
-    getEnhancedOpenRouterModels({ countryCode: null }),
-    organizationId
-      ? getDirectByokModelsForOrganization(organizationId)
-      : getDirectByokModelsForUser(userId),
-  ]);
-
-  const managedModels = Array.isArray(enhanced.data) ? enhanced.data : [];
-  const managedIds = new Set(managedModels.map(model => model.id));
-  const byokOnlyIds = new Set(byokModels.map(model => model.id));
-
+  const enhancedPromise = getEnhancedOpenRouterModels({
+    countryCode: null,
+    includeEnkrypt: false,
+  });
+  let managedModels: OpenRouterCatalogModel[];
+  let byokModels: OpenRouterCatalogModel[];
   let ownerModels: OpenRouterCatalogModel[];
   let deniesDataCollection = false;
+
   if (organizationId) {
+    const [enhanced, organizationByok] = await Promise.all([
+      enhancedPromise,
+      getDirectByokOwnerSnapshot({ type: 'organization', id: organizationId }),
+    ]);
+    managedModels = Array.isArray(enhanced.data) ? enhanced.data : [];
+    byokModels = organizationByok.models;
+
     // Pool membership is organization-level configuration, so it resolves against
     // the organization's own policy rather than the configuring owner's group
     // grants. A member subject would also require direct membership, which a
@@ -82,13 +85,24 @@ export async function buildEligibleCatalog(params: {
       getOrganizationById(organizationId),
       getAvailableModelsForOrganization(organizationId, { type: 'defaultAccess' }, 'member', {
         countryCode: null,
+        preloadedCatalog: enhanced,
+        preloadedDirectByok: organizationByok,
       }),
     ]);
     deniesDataCollection = organization?.settings.data_collection === 'deny';
     ownerModels = orgCatalog.data;
   } else {
+    const [enhanced, personalByok] = await Promise.all([
+      enhancedPromise,
+      getDirectByokModelsForUser(userId),
+    ]);
+    managedModels = Array.isArray(enhanced.data) ? enhanced.data : [];
+    byokModels = personalByok;
     ownerModels = await personalPoolModels(userId, managedModels);
   }
+
+  const managedIds = new Set(managedModels.map(model => model.id));
+  const byokOnlyIds = new Set(byokModels.map(model => model.id));
 
   const ownerCatalogIds = new Set(ownerModels.map(model => model.id));
   const byId = new Map<string, EligibleModelInfo>();

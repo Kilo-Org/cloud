@@ -627,6 +627,11 @@ export type TRPCMeta = {
   utsAlternate?: KiloApiUtsScope;
   /** The procedure compares its input organization with the verified token before access. */
   utsOrganizationBound?: true;
+  /**
+   * Withheld from the MCP catalog and target-bound MCP invoke, for example a paid operation
+   * that needs an in-app cost confirmation first. First-party tRPC/UTS callers keep access.
+   */
+  mcpExcluded?: true;
 };
 
 // Avoid exporting the entire t-object

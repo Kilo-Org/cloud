@@ -1,12 +1,10 @@
 import { AudioModule, AudioQuality, RecordingPresets, setAudioModeAsync } from 'expo-audio';
 import { File } from 'expo-file-system';
-import * as SecureStore from '@/lib/auth/secure-store';
 
 import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { fetchTranscriptionModels } from '@/lib/hooks/use-transcription-models';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
+import { readOrganizationSelection } from '@/lib/organization-selection-storage';
 import { ProtectedDataUnavailableError } from '@/lib/protected-data';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { createGatewayVoiceInputEngine, type GatewayRecorder } from './gateway-voice-input-engine';
 import { persistFirstTranscriptionModel } from './gateway-transcription-model-selection';
@@ -20,8 +18,8 @@ const HIGH_QUALITY = RecordingPresets.HIGH_QUALITY;
 
 /** The organization scope the voice flow reads and uploads under; null is personal. */
 async function readStoredOrganizationId(): Promise<string | null> {
-  const value = await SecureStore.getItemAsync(ORGANIZATION_STORAGE_KEY);
-  return organizationIdFromStoredSelection(value);
+  const selection = await readOrganizationSelection();
+  return selection.kind === 'organization' ? selection.organizationId : null;
 }
 
 /**

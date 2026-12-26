@@ -14,7 +14,9 @@ import {
   repairCompletedToolMetadata,
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
-import { preparationStepSchema } from './preparation-step';
+import { preparationAttemptBaseSchema, preparationAttemptPageSchema } from './preparation-step';
+
+export { preparationAttemptBaseSchema, preparationAttemptPageSchema };
 import { projectKilo2Message } from './kilo2-source-messages';
 import type {
   CloudAgentSessionId,
@@ -225,28 +227,6 @@ export const cloudSessionMessagesPageInputSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   /** `preview` bounds completed tool bodies; read them with the tool-detail procedure. */
   toolDisplay: toolDisplayModeSchema.optional(),
-});
-
-/**
- * The page's copy of one preparation attempt, steps included, so the page
- * transform can carry them through. Each step is validated with the exact
- * schema the live `preparing` event uses, so the two boundaries cannot drift:
- * the rows the page carries are already inside the live bounds (the
- * control-plane route caps each detail line, ingest guards the capture time to
- * an integer, and the page strips output tails).
- */
-export const preparationAttemptBaseSchema = z.object({
-  id: z.string(),
-  triggerMessageId: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
-  startedAt: z.number(),
-  completedAt: z.number().optional(),
-  safeError: z.string().optional(),
-  revision: z.number(),
-});
-
-export const preparationAttemptPageSchema = preparationAttemptBaseSchema.extend({
-  steps: z.array(preparationStepSchema),
 });
 
 /**

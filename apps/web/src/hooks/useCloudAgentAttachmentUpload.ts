@@ -9,6 +9,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
+  CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_IMAGE_ALLOWED_TYPES,
   CLOUD_AGENT_IMAGE_MAX_DIMENSION_PX,
   CLOUD_AGENT_IMAGE_MAX_ORIGINAL_SIZE_BYTES,
@@ -85,20 +86,64 @@ export type UseCloudAgentAttachmentUploadReturn = {
   };
 };
 
+const CLOUD_AGENT_IMAGE_ALLOWED_TYPE_SET = new Set<string>(CLOUD_AGENT_IMAGE_ALLOWED_TYPES);
+
+const CLOUD_AGENT_DOCUMENT_EXTENSION_TO_MIME = new Map<string, CloudAgentAttachmentAllowedType>();
+const CLOUD_AGENT_TEXT_DOCUMENT_TYPES = new Set<string>();
+
+for (const contentType of CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES) {
+  if (CLOUD_AGENT_IMAGE_ALLOWED_TYPE_SET.has(contentType)) continue;
+  CLOUD_AGENT_DOCUMENT_EXTENSION_TO_MIME.set(
+    CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType].toLowerCase(),
+    contentType
+  );
+  if (contentType.startsWith('text/')) {
+    CLOUD_AGENT_TEXT_DOCUMENT_TYPES.add(contentType);
+  }
+}
+
+const CLOUD_AGENT_MARKDOWN_MIME = 'text/markdown' as const;
+
+/**
+ * Browsers may report `text/plain` for Markdown files. Accept that alias while
+ * keeping every other document extension matched to its canonical MIME.
+ */
+const CLOUD_AGENT_DOCUMENT_MIME_ALIASES: Partial<
+  Record<CloudAgentAttachmentAllowedType, readonly string[]>
+> = {
+  [CLOUD_AGENT_MARKDOWN_MIME]: ['text/plain'],
+};
+
+function formatCloudAgentAttachmentTypeLabel(contentType: CloudAgentAttachmentAllowedType) {
+  const extension = CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType];
+  const label = contentType.startsWith('image/') ? contentType.slice('image/'.length) : extension;
+  return label === 'webp' ? 'WebP' : label.toUpperCase();
+}
+
+const CLOUD_AGENT_SUPPORTED_TYPE_LABELS = CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES.map(
+  formatCloudAgentAttachmentTypeLabel
+);
+const CLOUD_AGENT_SUPPORTED_TYPE_LIST = `${CLOUD_AGENT_SUPPORTED_TYPE_LABELS.slice(0, -1).join(', ')}, or ${CLOUD_AGENT_SUPPORTED_TYPE_LABELS.at(-1)}`;
+
+export function formatUnsupportedCloudAgentAttachmentError(
+  file: Pick<File, 'name' | 'type'>
+): string {
+  return `File type not supported: ${file.type || file.name}. Attach ${CLOUD_AGENT_SUPPORTED_TYPE_LIST} files.`;
+}
+
 export function classifyCloudAgentAttachmentType(
   file: File
 ): CloudAgentAttachmentAllowedType | null {
-  if (/\.md$/i.test(file.name)) {
-    return !file.type || file.type === 'text/plain' || file.type === 'text/markdown'
-      ? 'text/markdown'
-      : null;
+  const lastDot = file.name.lastIndexOf('.');
+  const extension = lastDot >= 0 ? file.name.slice(lastDot + 1).toLowerCase() : '';
+  const documentMime = CLOUD_AGENT_DOCUMENT_EXTENSION_TO_MIME.get(extension);
+
+  if (documentMime) {
+    if (!file.type || file.type === documentMime) return documentMime;
+    if (CLOUD_AGENT_DOCUMENT_MIME_ALIASES[documentMime]?.includes(file.type)) return documentMime;
+    if (documentMime === CLOUD_AGENT_MARKDOWN_MIME) return null;
   }
-  if (/\.txt$/i.test(file.name) && (!file.type || file.type === 'text/plain')) return 'text/plain';
-  if (/\.csv$/i.test(file.name) && (!file.type || file.type === 'text/csv')) return 'text/csv';
-  if (/\.pdf$/i.test(file.name) && (!file.type || file.type === 'application/pdf')) {
-    return 'application/pdf';
-  }
-  if (file.type === 'text/plain' || file.type === 'text/markdown' || file.type === 'text/csv') {
+  if (CLOUD_AGENT_TEXT_DOCUMENT_TYPES.has(file.type)) {
     return null;
   }
 
@@ -113,9 +158,7 @@ export async function preprocessCloudAgentAttachmentFile(
 ): Promise<Pick<CloudAgentAttachmentFile, 'file' | 'contentType' | 'kind'>> {
   const contentType = classifyCloudAgentAttachmentType(file);
   if (!contentType) {
-    throw new Error(
-      `File type not supported: ${file.type || file.name}. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.`
-    );
+    throw new Error(formatUnsupportedCloudAgentAttachmentError(file));
   }
 
   if (contentType.startsWith('image/')) {
@@ -404,9 +447,7 @@ export function useCloudAgentAttachmentUpload(
     const processing = selected.acceptedFiles.flatMap(file => {
       const contentType = classifyCloudAgentAttachmentType(file);
       if (!contentType) {
-        toast.error(
-          `File type not supported: ${file.type || file.name}. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.`
-        );
+        toast.error(formatUnsupportedCloudAgentAttachmentError(file));
         return [];
       }
       const kind = contentType.startsWith('image/') ? ('image' as const) : ('document' as const);

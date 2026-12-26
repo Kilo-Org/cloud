@@ -1,4 +1,12 @@
-import { KiloPassTier } from './purchase-presentation';
+import { KiloPassCadence, KiloPassTier } from './kilo-pass-literals';
+
+export {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KiloPassCadence,
+  type KiloPassCadenceValue,
+  type KiloPassPurchaseKind,
+} from './kilo-pass-literals';
 
 export type KiloPassTierConfig = {
   monthlyPriceUsd: number;
@@ -32,11 +40,6 @@ export const KILO_PASS_TIER_CONFIG = {
     monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
   },
 } satisfies Record<KiloPassTier, KiloPassTierConfig>;
-
-export enum KiloPassCadence {
-  Monthly = 'monthly',
-  Yearly = 'yearly',
-}
 
 export const KILO_PASS_ORDERED_TIERS: readonly KiloPassTier[] = Object.freeze(
   (Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[]).sort(

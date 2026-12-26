@@ -47,6 +47,7 @@ import {
   usePrReviewViewedFiles,
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
+import { countViewedFiles } from '@/lib/pr-review/diff/viewed-files-store';
 import {
   filterPreparedNavigatorFiles,
   prepareNavigatorFiles,
@@ -75,16 +76,6 @@ type PrDiffFileNavigatorProps = {
   readonly onDismiss?: () => void;
   readonly header?: ReactNode;
 };
-
-function countViewed(files: PrReviewFile[], isViewed: (path: string) => boolean): number {
-  let count = 0;
-  for (const file of files) {
-    if (isViewed(file.path)) {
-      count += 1;
-    }
-  }
-  return count;
-}
 
 export function PrDiffFileNavigator({
   owner,
@@ -173,7 +164,7 @@ export function PrDiffFileNavigator({
     [preparedFiles, searchVersion]
   );
 
-  const viewedCount = useMemo(() => countViewed(files, viewed.isViewed), [files, viewed]);
+  const viewedCount = useMemo(() => countViewedFiles(files, viewed.isViewed), [files, viewed]);
 
   const handleSelectFile = useCallback(
     (path: string) => {

@@ -23,7 +23,6 @@ import { useTranslation } from 'react-i18next';
 import { Text as RNText, type TextStyle, useColorScheme, View, type ViewStyle } from 'react-native';
 
 import { type TFunction } from 'i18next';
-import { Text } from '@/components/ui/text';
 import { escapeBidiControls } from '@/lib/bidi';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlight';
@@ -38,6 +37,7 @@ import {
   useDiffFontMetrics,
 } from '@/components/pr-review/diff/diff-font-metrics';
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
+import { HunkHeaderRow } from '@/components/pr-review/diff/pr-diff-hunk-rows';
 
 const COLUMN_GUTTER_WIDTH = 56;
 const COLUMN_INNER_PADDING = 2;
@@ -276,22 +276,5 @@ type HunkSideBySideHeaderProps = {
 };
 
 export function HunkSideBySideHeader({ hunk }: Readonly<HunkSideBySideHeaderProps>) {
-  const colors = useThemeColors();
-  const { t } = useTranslation();
-  const header = escapeBidiControls(hunk.header);
-  return (
-    <View
-      className="border-b-[0.5px] border-hair-soft bg-secondary px-4 py-1"
-      accessibilityLabel={t('prReview.hunkRows.hunkHeader', { header })}
-    >
-      <Text
-        className="font-mono-medium text-xs"
-        // eslint-disable-next-line react-native/no-inline-styles, react-native/no-color-literals -- dynamic muted color + the header's code base direction
-        style={{ color: colors.mutedForeground, ...LTR_TEXT_DIRECTION }}
-        numberOfLines={1}
-      >
-        {header}
-      </Text>
-    </View>
-  );
+  return <HunkHeaderRow header={escapeBidiControls(hunk.header)} />;
 }

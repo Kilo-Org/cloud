@@ -2739,10 +2739,12 @@ describe('BYOK Router', () => {
         provider_id: 'openrouter',
         api_key: 'stored-openrouter-key',
       });
-      const fakeKms = globalThis.fetch;
+      const origFetch = globalThis.fetch;
       const signals: Array<AbortSignal | null | undefined> = [];
       const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-        if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
         signals.push(init?.signal);
         return chatCompletionResponse();
       });
@@ -2789,10 +2791,10 @@ describe('BYOK Router', () => {
         provider_id: 'vercel-ai-gateway',
         api_key: 'revoked-vercel-key',
       });
-      const fakeKms = globalThis.fetch;
+      const origFetch = globalThis.fetch;
       const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
-        isFakeByokKmsRequest(input)
-          ? fakeKms(input, init)
+        isFakeByokKmsRequest(input) || !String(input).startsWith('https://')
+          ? origFetch(input, init)
           : new Response(
               JSON.stringify({
                 error: { message: 'Invalid API key', type: 'authentication_error' },
@@ -2819,10 +2821,12 @@ describe('BYOK Router', () => {
 
     test('does not retry a failed key test request', async () => {
       const caller = await createCallerForUser(ownerUser.id);
-      const fakeKms = globalThis.fetch;
+      const origFetch = globalThis.fetch;
       let upstreamCalls = 0;
       const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-        if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
         upstreamCalls++;
         return new Response(JSON.stringify({ error: { message: 'unavailable' } }), {
           status: 503,
@@ -2844,10 +2848,12 @@ describe('BYOK Router', () => {
       const caller = await createCallerForUser(ownerUser.id);
       const controller = new AbortController();
       const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-      const fakeKms = globalThis.fetch;
+      const origFetch = globalThis.fetch;
       let upstreamSignal: AbortSignal | undefined;
       const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
-        if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
         const signal = init?.signal;
         if (!(signal instanceof AbortSignal)) {
           // Pre-fix requests carry no signal; answer without retrying so the assertion fails fast.
@@ -2887,10 +2893,12 @@ describe('BYOK Router', () => {
     test('propagates a caller abort to the upstream request', async () => {
       const controller = new AbortController();
       const caller = await createCallerForUser(ownerUser.id, { signal: controller.signal });
-      const fakeKms = globalThis.fetch;
+      const origFetch = globalThis.fetch;
       let upstreamSignal: AbortSignal | undefined;
       const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
-        if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
         const signal = init?.signal;
         if (!(signal instanceof AbortSignal)) {
           return Promise.resolve(

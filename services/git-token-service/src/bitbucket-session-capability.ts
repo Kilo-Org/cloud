@@ -1,6 +1,8 @@
-import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
 import { z } from 'zod';
-import { hasCanonicalEncryptedValueFormat } from './github-session-capability.js';
+import {
+  decodeCapabilityEnvelope,
+  encodeCapabilityEnvelope,
+} from './lib/session-capability-envelope.js';
 import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 
@@ -79,51 +81,28 @@ export class BitbucketSessionCapabilityCodec {
 
   issue(subject: BitbucketSessionCapabilitySubject): string {
     const issuedAt = Date.now();
-    const parsed = BitbucketSessionCapabilityClaimsSchema.safeParse({
-      purpose: CAPABILITY_PURPOSE,
-      version: 1,
-      ...subject,
-      issuedAt,
-      expiresAt: issuedAt + MAX_BITBUCKET_SCM_SESSION_CAPABILITY_LIFETIME_MS,
+    return encodeCapabilityEnvelope({
+      prefix: BITBUCKET_CAPABILITY_PREFIX,
+      claims: {
+        purpose: CAPABILITY_PURPOSE,
+        version: 1,
+        ...subject,
+        issuedAt,
+        expiresAt: issuedAt + MAX_BITBUCKET_SCM_SESSION_CAPABILITY_LIFETIME_MS,
+      },
+      claimsSchema: BitbucketSessionCapabilityClaimsSchema,
+      createError: reason => new BitbucketSessionCapabilityError(reason),
+      encryptionKey: this.encryptionKey,
     });
-    if (!parsed.success) throw new BitbucketSessionCapabilityError('invalid_capability');
-    try {
-      return `${BITBUCKET_CAPABILITY_PREFIX}${encryptWithSymmetricKey(
-        JSON.stringify(parsed.data),
-        this.encryptionKey
-      )}`;
-    } catch {
-      throw new BitbucketSessionCapabilityError('capability_configuration_error');
-    }
   }
 
   decode(capability: string): BitbucketSessionCapabilityClaims {
-    if (!capability.startsWith(BITBUCKET_CAPABILITY_PREFIX)) {
-      throw new BitbucketSessionCapabilityError('invalid_capability');
-    }
-    const encrypted = capability.slice(BITBUCKET_CAPABILITY_PREFIX.length);
-    if (!hasCanonicalEncryptedValueFormat(encrypted)) {
-      throw new BitbucketSessionCapabilityError('invalid_capability');
-    }
-    let serialized: string;
-    try {
-      serialized = decryptWithSymmetricKey(encrypted, this.encryptionKey);
-    } catch {
-      throw new BitbucketSessionCapabilityError('invalid_capability');
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(serialized);
-    } catch {
-      throw new BitbucketSessionCapabilityError('invalid_capability');
-    }
-    const parsed = BitbucketSessionCapabilityClaimsSchema.safeParse(value);
-    if (!parsed.success) {
-      throw new BitbucketSessionCapabilityError('invalid_capability');
-    }
-    if (parsed.data.expiresAt <= Date.now()) {
-      throw new BitbucketSessionCapabilityError('expired_capability');
-    }
-    return parsed.data;
+    return decodeCapabilityEnvelope({
+      capability,
+      prefix: BITBUCKET_CAPABILITY_PREFIX,
+      claimsSchema: BitbucketSessionCapabilityClaimsSchema,
+      createError: reason => new BitbucketSessionCapabilityError(reason),
+      encryptionKey: this.encryptionKey,
+    });
   }
 }

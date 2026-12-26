@@ -122,7 +122,7 @@ describe('GitLabSessionCapabilityCodec', () => {
     );
   });
 
-  it('rejects expiry, tampering, and another encryption key', () => {
+  it('rejects expiry, tampering, non-canonical encoding, and another encryption key', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-05-31T12:00:00.000Z'));
     const codec = new GitLabSessionCapabilityCodec(encryptionKey);
@@ -130,7 +130,14 @@ describe('GitLabSessionCapabilityCodec', () => {
     const changedOffset = capability.lastIndexOf('.') + 4;
     const changedCharacter = capability[changedOffset] === 'A' ? 'B' : 'A';
     const tampered = `${capability.slice(0, changedOffset)}${changedCharacter}${capability.slice(changedOffset + 1)}`;
+    const [prefix, envelope] = capability.split('.', 2);
+    const [iv, authTag, ciphertext] = envelope.split(':');
+    const nonCanonicalIv = `${iv.slice(0, 21)}${String.fromCharCode(iv.charCodeAt(21) + 1)}${iv.slice(22)}`;
 
+    expect(Buffer.from(nonCanonicalIv, 'base64').equals(Buffer.from(iv, 'base64'))).toBe(true);
+    expect(() => codec.decode(`${prefix}.${nonCanonicalIv}:${authTag}:${ciphertext}`)).toThrowError(
+      expect.objectContaining({ reason: 'invalid_capability' })
+    );
     expect(() => codec.decode(tampered)).toThrowError(GitLabSessionCapabilityError);
     expect(() =>
       new GitLabSessionCapabilityCodec(anotherEncryptionKey).decode(capability)

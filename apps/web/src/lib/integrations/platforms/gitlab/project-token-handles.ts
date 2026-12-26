@@ -850,11 +850,11 @@ export async function removeStoredProjectAccessToken(
     );
     return {
       outcome: 'retained',
-      retryable: status === undefined || status === 429 || status >= 500,
-      // A definitive provider answer (a 4xx other than the rate limit) repeats
-      // the same refusal, so only those name a rejected credential.
+      retryable: status === undefined || status === 408 || status === 429 || status >= 500,
+      // A definitive provider answer (a 4xx other than a request timeout or the
+      // rate limit) repeats the same refusal, so only those name a rejected credential.
       reason:
-        status !== undefined && status !== 404 && status !== 429 && status < 500
+        status !== undefined && status !== 404 && status !== 408 && status !== 429 && status < 500
           ? 'provider_rejected'
           : 'provider_unconfirmed',
     };

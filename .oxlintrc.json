@@ -79,6 +79,10 @@
     {
       "name": "pagination-int",
       "specifier": "./tools/oxlint/pagination-int/index.ts"
+    },
+    {
+      "name": "http-status-408",
+      "specifier": "./tools/oxlint/http-status-408/index.ts"
     }
   ],
   "options": {
@@ -725,6 +729,28 @@
       ],
       "rules": {
         "trpc-error-envelope/require-shape-aware-reader": "error"
+      }
+    },
+    {
+      // HTTP status classifiers that exclude 429 from a < 500 / <= 499 check
+      // must also exclude 408 or handle status === 408 first so Request Timeout
+      // responses stay transient. Tests and fixtures exercise invalid shapes
+      // and stay outside this rule.
+      "files": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.test.mts",
+        "**/*.test.cts",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "http-status-408/require-408-with-429-exclusion": "error"
       }
     },
     {

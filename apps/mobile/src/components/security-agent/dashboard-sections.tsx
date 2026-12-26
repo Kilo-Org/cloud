@@ -81,25 +81,20 @@ function repoTrailingLabel(
     : i18n.t('securityAgent.dashboard.notMeasured');
 }
 
+function setSearchParam(search: URLSearchParams, key: string, value: string | undefined): void {
+  if (value !== undefined) {
+    search.set(key, value);
+  }
+}
+
 function findingsHref(scope: string, overrides: Partial<SecurityFindingFilters> = {}): Href {
   const params = toSecurityFindingParams({
     ...DEFAULT_SECURITY_FINDING_FILTERS,
     ...overrides,
   });
   const search = new URLSearchParams();
-  const keys = [
-    'status',
-    'severity',
-    'outcomeFilter',
-    'repoFullName',
-    'sortBy',
-    'overdue',
-  ] as const;
-  for (const key of keys) {
-    const value = params[key];
-    if (value !== undefined) {
-      search.set(key, value);
-    }
+  for (const [key, value] of Object.entries(params)) {
+    setSearchParam(search, key, value);
   }
   const query = search.toString();
   const base = getSecurityAgentPath(scope, 'findings') as string;

@@ -1,0 +1,86 @@
+import path from 'node:path';
+
+export type KFactoryViewerMode = 'enabled' | 'disabled' | 'missing-stores';
+
+export type KFactoryViewerPorts = {
+  primary: number;
+  blob: number;
+};
+
+export function kfactoryViewerMode(): KFactoryViewerMode {
+  const raw = process.env.KFACTORY_VIEWER_MODE ?? 'enabled';
+  if (raw !== 'enabled' && raw !== 'disabled' && raw !== 'missing-stores') {
+    throw new Error(
+      `Unsupported KFACTORY_VIEWER_MODE "${raw}"; expected enabled, disabled or missing-stores`
+    );
+  }
+  return raw;
+}
+
+export function kfactoryViewerPorts(): KFactoryViewerPorts {
+  const primary = Number(process.env.KFACTORY_VIEWER_PORT ?? '3310');
+  if (!Number.isInteger(primary) || primary < 1 || primary > 65535) {
+    throw new Error('KFACTORY_VIEWER_PORT must be a valid TCP port');
+  }
+  const blob = Number(process.env.KFACTORY_VIEWER_BLOB_PORT ?? String(primary + 1));
+  if (!Number.isInteger(blob) || blob < 1 || blob > 65535) {
+    throw new Error('KFACTORY_VIEWER_BLOB_PORT must be a valid TCP port');
+  }
+  if (blob === primary) {
+    throw new Error('KFACTORY_VIEWER_BLOB_PORT must differ from KFACTORY_VIEWER_PORT');
+  }
+  return { primary, blob };
+}
+
+export function kfactoryViewerBaseUrl(port: number): string {
+  return `http://localhost:${port}`;
+}
+
+export function kfactoryViewerPrimaryBaseUrl(): string {
+  return kfactoryViewerBaseUrl(kfactoryViewerPorts().primary);
+}
+
+export function kfactoryViewerBlobUrl(): string {
+  return kfactoryViewerBaseUrl(kfactoryViewerPorts().blob);
+}
+
+export const kfactoryViewerBlobStoreId = 'store_kfactory_viewer_e2e';
+export const kfactoryViewerTokenPath = path.resolve('test-results/kfactory-viewer/oidc-token');
+
+function loopbackPostgresUrl(postgresUrl: string): URL {
+  let url: URL;
+  try {
+    url = new URL(postgresUrl);
+  } catch {
+    throw new Error('KFactory viewer E2E requires a loopback PostgreSQL URL');
+  }
+  let hostname: string;
+  try {
+    hostname = decodeURIComponent(url.hostname).toLowerCase();
+  } catch {
+    throw new Error('KFactory viewer E2E requires a loopback PostgreSQL URL');
+  }
+  const hasEffectiveHostOverride = [...url.searchParams.keys()].some(key => {
+    const normalized = key.toLowerCase();
+    return normalized === 'host' || normalized === 'port';
+  });
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hasEffectiveHostOverride) {
+    throw new Error('KFactory viewer E2E requires a loopback PostgreSQL URL');
+  }
+  return url;
+}
+
+export function factoryDatabaseUrlFromPostgresUrl(postgresUrl: string): string {
+  const url = loopbackPostgresUrl(postgresUrl);
+  url.pathname = '/factory';
+  return url.toString();
+}
+
+export function requiredPostgresUrl(): string {
+  const value = process.env.POSTGRES_URL;
+  if (!value) {
+    throw new Error('POSTGRES_URL is required; run pnpm test:db before KFactory viewer E2E');
+  }
+  loopbackPostgresUrl(value);
+  return value;
+}

@@ -382,6 +382,32 @@
       }
     },
     {
+      // Web query error predicates must inspect both flat `data` and serialized
+      // `shape.data` tRPC envelopes, or delegate to getQueryErrorCode().
+      // End-of-life product trees are excluded because repository tooling may
+      // not edit them.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "error"
+      }
+    },
+    {
       // Components defined inside another function get a new identity on every
       // render, so React unmounts and remounts them instead of updating. Tests,
       // fixtures, and end-of-life Kiloclaw trees stay outside this rule.
@@ -432,7 +458,7 @@
         "apps/web/src/components/cloud-agent-next/message-error.ts"
       ],
       "rules": {
-        "web-trpc-error-envelope/require-envelope-helper": "error"
+        "web-trpc-error-envelope/require-envelope-field-helper": "error"
       }
     },
     {

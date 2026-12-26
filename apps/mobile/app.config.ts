@@ -19,6 +19,9 @@ import APP_INTENT_COPY from './plugins/app-intent-copy.json';
 // The iOS app group and File Provider testing-mode contract shared by the app
 // config, prebuild plugins, JS mirror paths and build assertions.
 import IOS_APP_CONTRACT from './plugins/ios-app-contract.json';
+// The Home widget name and press-marker contract shared by the iOS and Android
+// widget targets, the prebuild plugins, and runtime press handling.
+import HOME_WIDGET_CONTRACT from './plugins/home-widget-contract.json';
 // The Android widget name and derived resource naming contract shared by the
 // expo config, prebuild plugins, and runtime widget code.
 import { ANDROID_WIDGET_NAME } from './plugins/android-widget-contract.js';
@@ -566,7 +569,7 @@ const config: ExpoConfig = {
         enablePushNotifications: true,
         widgets: [
           {
-            name: 'ActiveAgentsWidget',
+            name: HOME_WIDGET_CONTRACT.widgetName,
             displayName: WIDGET_GALLERY_COPY.en.displayName,
             description: WIDGET_GALLERY_COPY.en.description,
             contentMarginsDisabled: false,

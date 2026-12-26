@@ -9,7 +9,7 @@ import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-tran
 import { LegacyMessageBubble } from '@/components/cloud-agent-next/LegacyMessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import { useTRPC } from '@/lib/trpc/utils';
-import { isRetryableQueryError } from '@/lib/trpc/query-error';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import {
   mergeWebhookRequestLogs,
   type WebhookRequestLogsResult,
@@ -25,10 +25,9 @@ type WebhookRequestLogsProps = {
 };
 
 function isAccessError(error: unknown): boolean {
-  return (
-    error instanceof TRPCClientError &&
-    ['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND'].includes(error.data?.code)
-  );
+  if (!(error instanceof TRPCClientError)) return false;
+  const code = getQueryErrorCode(error);
+  return code === 'UNAUTHORIZED' || code === 'FORBIDDEN' || code === 'NOT_FOUND';
 }
 
 export function WebhookRequestLogs({

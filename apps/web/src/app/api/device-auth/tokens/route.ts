@@ -32,6 +32,7 @@ import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/fir
 import crypto from 'node:crypto';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { EMAIL_VERIFICATION_CODE_PATTERN } from '@kilocode/app-shared/auth';
 
 const DEVICE_AUTH_APPROVE_RATE_LIMIT_ID = 'device-auth-deny';
 
@@ -52,10 +53,7 @@ const TokensSchema = z.object({
    * The code emailed for adding the pending link, and its challenge. Required
    * to add a pending link to an existing account.
    */
-  pending_link_code: z
-    .string()
-    .regex(/^\d{6}$/)
-    .optional(),
+  pending_link_code: z.string().regex(EMAIL_VERIFICATION_CODE_PATTERN).optional(),
   pending_link_challenge_id: z.uuid().optional(),
 });
 

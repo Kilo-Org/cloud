@@ -1,87 +1,92 @@
-import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import { isTRPCClientError, TRPCClientError } from '@trpc/client';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
 
-declare const error: {
-  data?: { code?: string; message?: string; upstreamCode?: string; httpStatus?: number };
-  shape?: {
-    data?: { code?: string; message?: string; upstreamCode?: string; httpStatus?: number };
-  };
-  responseBody?: string;
+declare const query: {
+  state: { error?: { data?: { code?: string }; shape?: { data?: { code?: string } } } };
 };
-declare const record: {
-  data: { code: string; message: string; upstreamCode?: string; httpStatus?: number };
-};
-declare const result: { data: { code?: string; httpStatus?: number } };
-declare const payload: { data: { message?: string; upstreamCode?: string } };
-declare const shape: { data: { code?: string; message?: string; httpStatus?: number } };
-declare const schema: {
-  safeParse: (value: unknown) => { data?: { message?: string; httpStatus?: number } };
-};
-declare const statusCode: number;
+declare const record: { data: { code: string } };
+declare const schema: { safeParse: (value: unknown) => { data?: { code?: string } } };
 
-export const helperReads = [
-  readTrpcErrorEnvelopeField(error, 'code'),
-  readTrpcErrorEnvelopeField(error, 'message'),
-  readTrpcErrorEnvelopeField(error, 'upstreamCode'),
-  readTrpcErrorEnvelopeField(error, 'httpStatus'),
-  readCloudAgentErrorFields(error),
-  getQueryErrorCode(error),
-];
-export const nonErrorReceivers = [
-  record.data.code,
-  record.data.message,
-  record.data.upstreamCode,
-  record.data.httpStatus,
-  result.data.code,
-  result.data.httpStatus,
-  payload.data.message,
-  payload.data.upstreamCode,
-  shape.data.code,
-  shape.data.message,
-  shape.data.httpStatus,
-];
-export const safeParseResult = schema.safeParse(error).data?.message;
-export const safeParseStatus = schema.safeParse(error).data?.httpStatus;
-const parsedError = schema.safeParse(error);
-export const storedSafeParseResult = parsedError.data?.message;
-export const storedSafeParseStatus = parsedError.data?.httpStatus;
-export const unrelatedErrorFields = [
-  error.data?.toString,
-  error.data?.zodError,
-  error.shape?.data,
-  error.shape?.data?.zodError,
-  error.responseBody,
-  statusCode,
-];
-export function writes(error: {
-  data?: {
-    code?: string;
-    message?: string;
-    upstreamCode?: string;
-    httpStatus?: number;
-    count?: number;
-  };
-}) {
-  error.data = { code: 'MUTATED' };
-  error.data.message = 'MUTATED';
-  error.data.code = 'MUTATED';
-  error.data.httpStatus = 500;
-  delete error.data.message;
-  delete error?.data?.upstreamCode;
-  error.data.count = (error.data.count ?? 0) + 1;
-  delete error?.data?.message;
-  (error.data.code as unknown as number)++;
-  error.data.code! = 'MUTATED';
-  (error.data.code as string) = 'MUTATED';
-  ({ message: error.data.message } = { message: 'MUTATED' });
-  ({ message: error.data.message = 'MUTATED' } = { message: 'MUTATED' });
-  [...error.data.message] = ['MUTATED'];
-  [error.data.message] = ['MUTATED'];
-  for (error.data.message of ['MUTATED']) {
-    // write target
-  }
-  for ({ message: error.data.message } of [{ message: 'MUTATED' }]) {
-    // write target
-  }
+function isAccessError(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    ['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND'].includes(getQueryErrorCode(error) ?? '')
+  );
 }
+
+function isEnvelopeAwareError(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND')
+  );
+}
+
+function isGuardedSafeError(error: unknown): boolean {
+  if (!isTRPCClientError(error)) return false;
+  return getQueryErrorCode(error) === 'FORBIDDEN';
+}
+
+function isTypedEnvelopeError(error: TRPCClientError): boolean {
+  return error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND';
+}
+
+const isShapedError = (error: unknown): boolean =>
+  error instanceof TRPCClientError && error.shape?.data?.code === 'UNAUTHORIZED';
+
+function isAliasedError(error: unknown): boolean {
+  if (!(error instanceof TRPCClientError)) return false;
+  const code = getQueryErrorCode(error);
+  return code === 'CONFLICT' || error.data?.code === 'CONFLICT';
+}
+
+function isPlainObjectError(error: { data?: { code?: string } }): boolean {
+  return error.data?.code === 'CONFLICT';
+}
+
+function isWritableError(error: { data?: { code?: string } }): boolean {
+  error.data!.code = 'CONFLICT';
+  return error instanceof TRPCClientError;
+}
+
+const retryOptions = {
+  retry: (failureCount: number, error: unknown) =>
+    failureCount < 3 && getQueryErrorCode(error) !== 'CONFLICT',
+};
+
+const pollingOptions = {
+  refetchInterval: (current: typeof query) =>
+    (current.state.error?.data?.code ?? current.state.error?.shape?.data?.code) === 'FORBIDDEN'
+      ? false
+      : 3000,
+};
+
+const errorHandlers = {
+  onError: (error: unknown) => {
+    if (error instanceof TRPCClientError && error.data?.code === 'CONFLICT') {
+      return 'conflict';
+    }
+    return 'other';
+  },
+};
+
+const parsedError = schema.safeParse({});
+const safeParseCode = parsedError.data?.code;
+const nonErrorCode = record.data.code;
+const shapedRead = query.state.error?.shape?.data?.code;
+
+export {
+  errorHandlers,
+  isAccessError,
+  isAliasedError,
+  isEnvelopeAwareError,
+  isGuardedSafeError,
+  isPlainObjectError,
+  isShapedError,
+  isTypedEnvelopeError,
+  isWritableError,
+  nonErrorCode,
+  pollingOptions,
+  retryOptions,
+  safeParseCode,
+  shapedRead,
+};

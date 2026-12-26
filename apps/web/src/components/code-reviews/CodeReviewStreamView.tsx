@@ -14,7 +14,7 @@ import { AlertCircle, Loader2, Terminal, CheckCircle2, XCircle } from 'lucide-re
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
-import { isRetryableQueryError } from '@/lib/trpc/query-error';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createWebSocketManager,
@@ -127,12 +127,9 @@ function formatStatusLabel(status: string): string {
 }
 
 function isAccessDeniedError(error: unknown): boolean {
-  return (
-    error instanceof TRPCClientError &&
-    (error.data?.code === 'UNAUTHORIZED' ||
-      error.data?.code === 'FORBIDDEN' ||
-      error.data?.code === 'NOT_FOUND')
-  );
+  if (!(error instanceof TRPCClientError)) return false;
+  const code = getQueryErrorCode(error);
+  return code === 'UNAUTHORIZED' || code === 'FORBIDDEN' || code === 'NOT_FOUND';
 }
 
 function formatAttemptLabel(attempt: CodeReviewAttemptSummary): string {

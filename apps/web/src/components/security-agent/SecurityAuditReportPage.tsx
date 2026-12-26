@@ -53,6 +53,7 @@ import {
   type SecurityFindingStatus,
   type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isRetryableQueryError } from '@/lib/trpc/query-error';
 import { cn } from '@/lib/utils';
@@ -207,7 +208,7 @@ export function hasSecurityAgentAuditReportOwnerContext(
 
 export function isAuditReportPermissionError(error: unknown): boolean {
   if (!isTRPCClientError(error)) return false;
-  const code = error.data?.code;
+  const code = getQueryErrorCode(error);
   return code === 'UNAUTHORIZED' || code === 'FORBIDDEN';
 }
 

@@ -2,6 +2,7 @@
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { TAB_LABEL_TYPOGRAPHY_CLASS } from '@/lib/layout';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { TabBarLabel } from './tab-bar-label';
@@ -62,6 +63,11 @@ describe('TabBarLabel mounted layout', () => {
   it('leaves the announced tab name to the tab button', () => {
     const text = labelText(renderLabel('Home'), 'Home');
     expect(text.props.accessible).toBe(false);
+  });
+
+  it('renders the shared tab label typography', () => {
+    const text = labelText(renderLabel('Home'), 'Home');
+    expect(text.props.className).toContain(TAB_LABEL_TYPOGRAPHY_CLASS);
   });
 
   // Refutes explorer findings 2 (account.png, dark) and 4 (preferences.png,

@@ -1,5 +1,8 @@
+/* eslint-disable max-lines -- one contract suite pins the native widget refresh store, timeline policy, revocation and storage boundaries together */
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
+import { createRequire } from 'node:module';
 
 import { expect, it } from 'vitest';
 
@@ -9,6 +12,24 @@ const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
   'utf8'
 );
+const CONTRACT_SOURCE = readFileSync(
+  new URL('ios/HomeWidgetContract.swift', import.meta.url),
+  'utf8'
+);
+const CONTRACT = JSON.parse(
+  readFileSync(new URL('../../plugins/home-widget-contract.json', import.meta.url), 'utf8')
+) as {
+  widgetName: string;
+  press: {
+    keys: { action: string; approval: string; at: string };
+    actions: { approve: string; newAgent: string };
+    ttlMs: number;
+  };
+};
+const require = createRequire(import.meta.url);
+const { generateHomeWidgetContractSwift } = require('../../plugins/withHomeWidgetRefresh.js') as {
+  generateHomeWidgetContractSwift: () => string;
+};
 const UTS_SOURCE = readFileSync(new URL('ios/HomeWidgetUts.swift', import.meta.url), 'utf8');
 const PROVIDER_SOURCE = readFileSync(
   new URL('ios/WidgetExtension/HomeWidgetTimelineProvider.swift', import.meta.url),
@@ -50,6 +71,41 @@ const refreshSnapshotBody = swiftBlock(
   STORE_SOURCE,
   'private static func refreshSnapshot() async {'
 );
+
+it('pins the shared widget press-marker wire contract', () => {
+  expect(CONTRACT).toEqual({
+    widgetName: 'ActiveAgentsWidget',
+    press: {
+      keys: {
+        action: 'pendingAction',
+        approval: 'pendingApprovalKey',
+        at: 'pendingActionAt',
+      },
+      actions: { approve: 'approve', newAgent: 'new-agent' },
+      ttlMs: 300_000,
+    },
+  });
+});
+
+it('keeps the checked-in Swift contract in sync with the shared JSON contract', () => {
+  expect(CONTRACT_SOURCE).toBe(generateHomeWidgetContractSwift());
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.widgetName');
+  expect(STORE_SOURCE).not.toContain('"ActiveAgentsWidget"');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionKey');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingApprovalKey');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionAtKey');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.approveAction');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.newAgentAction');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionTTL');
+});
+
+it('speaks stale status in the native label without changing the visual status line', () => {
+  expect(refreshSnapshotBody).toContain(
+    '!expired, status == "content", presentation["stale"] as? Bool == true'
+  );
+  expect(refreshSnapshotBody).toContain('if let stale = copy["stale"]');
+  expect(refreshSnapshotBody).toContain('labelInput["statusLine"] = props["statusLine"]');
+});
 
 it('awaits the bounded revocation batch before refresh returns on every path', () => {
   // No unstructured fire-and-forget task: WidgetKit may suspend the extension

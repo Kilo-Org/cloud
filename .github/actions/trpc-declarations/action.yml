@@ -10,16 +10,40 @@ description: >-
   compression method and the platform only on Windows, and the Linux and macOS
   images both compress with zstd. Run it after `pnpm install`.
 
+inputs:
+  probe-base:
+    description: >-
+      Base revision to diff when probing whether the change can alter the tRPC
+      declaration program. When empty, the action hashes, restores and builds
+      unconditionally as before.
+    required: false
+    default: ''
+
+outputs:
+  types_changed:
+    description: Whether the change can alter the declaration program; set when probe-base is provided.
+    value: ${{ steps.probe.outputs.types_changed }}
+
 runs:
   using: composite
   steps:
+    - name: Probe the tRPC declaration program
+      id: probe
+      if: inputs.probe-base != ''
+      shell: bash
+      env:
+        TRPC_PROBE_BASE: ${{ inputs.probe-base }}
+      run: node scripts/ci/trpc-program-probe.mjs >> "$GITHUB_OUTPUT"
+
     - name: Hash tRPC declaration inputs
       id: key
+      if: steps.probe.outputs.types_changed != 'false'
       shell: bash
       run: node scripts/trpc-declaration-key.mjs >> "$GITHUB_OUTPUT"
 
     - name: Restore tRPC declarations
       id: cache
+      if: steps.probe.outputs.types_changed != 'false'
       uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: packages/trpc/dist
@@ -31,6 +55,7 @@ runs:
     # declaration entries skips the build.
     - name: Check the restored declarations
       id: restored
+      if: steps.probe.outputs.types_changed != 'false'
       shell: bash
       env:
         CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
@@ -51,7 +76,7 @@ runs:
     # The build script keeps tsgo under 2 GiB for memory-capped sandboxes. CI
     # runners have at least 8 GB, where that limit only slows the build down.
     - name: Build trpc types
-      if: steps.restored.outputs.usable != 'true'
+      if: steps.probe.outputs.types_changed != 'false' && steps.restored.outputs.usable != 'true'
       shell: bash
       env:
         GOMEMLIMIT: 'off'

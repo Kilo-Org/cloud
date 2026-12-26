@@ -165,6 +165,7 @@ export function CloudReadOnlyThread({
         projection={{
           messages,
           isStreaming,
+          presentationMode,
           groupingMode,
           messageGroups:
             messageGroups ??

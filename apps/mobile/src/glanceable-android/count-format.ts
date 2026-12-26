@@ -1,6 +1,6 @@
 import { i18n } from '@/i18n';
 import { RTL_LANGUAGES, type SupportedLanguage } from '@/i18n/languages';
-import { dateTimeFormat, deviceUses24hourClock } from '@/lib/intl-cache';
+import { formatDeviceClock } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
 
 /**
@@ -22,13 +22,9 @@ export function formatGlanceableClock(at: string): string {
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
-  const uses24hourClock = deviceUses24hourClock();
-  return dateTimeFormat(i18n.language, {
-    ...(today
-      ? { timeStyle: 'short' as const }
-      : { dateStyle: 'short' as const, timeStyle: 'short' as const }),
-    ...(uses24hourClock === null
-      ? {}
-      : { hourCycle: uses24hourClock ? ('h23' as const) : ('h12' as const) }),
-  }).format(date);
+  return formatDeviceClock(
+    date,
+    i18n.language,
+    today ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' }
+  );
 }

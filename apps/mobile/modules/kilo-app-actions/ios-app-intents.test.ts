@@ -362,6 +362,7 @@ describe('the session entity catalog', () => {
   });
 
   it('declares the new intent without a new slug or a new provider entry', () => {
+    expect(intents).toContain('struct OpenNamedSessionIntent: AppIntent {');
     const intent = swiftStruct('OpenNamedSessionIntent');
     expect(intent).toContain('@Parameter(title: "Session")');
     expect(intent).toContain('var session: KiloSessionEntity');

@@ -1,6 +1,7 @@
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 
 import { formatPrefixedMoney, formatPrefixedUsd } from '@/lib/format';
+import { computeHourlyUsdFromCentsPerSecond } from '@/lib/session-compute-total';
 
 /**
  * A compute charge in web's six-digit precision. Sub-cent segments are real
@@ -14,14 +15,9 @@ export function formatComputeAmount(microdollars: number, locale: string): strin
   });
 }
 
-/**
- * The hourly rate a compute charge row was billed at, from the per-second rate
- * the billing rows carry. 3600 seconds times cents per second divided by 100
- * cents per dollar is times 36, the same conversion the session compute sheet
- * uses for its current rates.
- */
+/** The hourly rate a compute charge row was billed at, matching the session compute sheet. */
 export function formatComputeHourlyRate(rateCentsPerSecond: number, locale: string): string {
-  return formatPrefixedMoney(rateCentsPerSecond * 36, locale);
+  return formatPrefixedMoney(computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond), locale);
 }
 
 /**

@@ -33,4 +33,9 @@ describe('formatComputeHourlyRate', () => {
     expect(formatComputeHourlyRate(0.2, 'en')).toBe('$7.20');
     expect(formatComputeHourlyRate(0.4, 'en')).toBe('$14.40');
   });
+
+  test('keeps sub-dollar hourly rates in money precision', () => {
+    expect(formatComputeHourlyRate(0.05, 'en')).toBe('$1.80');
+    expect(formatComputeHourlyRate(0, 'en')).toBe('$0.00');
+  });
 });

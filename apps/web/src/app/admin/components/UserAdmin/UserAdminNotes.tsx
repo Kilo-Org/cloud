@@ -225,7 +225,12 @@ export function UserAdminNotes(user: UserDetailProps) {
                     >
                       <ExternalLink className="h-4 w-4" />
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setNoteToDelete(note)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label="Delete note"
+                      onClick={() => setNoteToDelete(note)}
+                    >
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>

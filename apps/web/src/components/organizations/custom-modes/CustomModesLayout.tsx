@@ -96,7 +96,12 @@ function ModesList({
                   </div>
                   {!readonly && (
                     <div className="-mt-3 -mr-3 flex shrink-0 gap-2">
-                      <Button variant="outline" size="sm" onClick={() => onEditClick(mode)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label="Edit mode"
+                        onClick={() => onEditClick(mode)}
+                      >
                         <Edit className="h-4 w-4" />
                       </Button>
                       {mode.isOverridden ? (
@@ -109,6 +114,11 @@ function ModesList({
                             lifecycleRouteLocked
                               ? 'Organization owners must revert a routed mode.'
                               : undefined
+                          }
+                          aria-label={
+                            lifecycleRouteLocked
+                              ? 'Revert overridden mode: Organization owners must revert a routed mode.'
+                              : 'Revert overridden mode'
                           }
                           className="text-amber-600 hover:text-amber-700"
                         >
@@ -125,6 +135,11 @@ function ModesList({
                               lifecycleRouteLocked
                                 ? 'Organization owners must delete a routed mode.'
                                 : undefined
+                            }
+                            aria-label={
+                              lifecycleRouteLocked
+                                ? 'Delete mode: Organization owners must delete a routed mode.'
+                                : 'Delete mode'
                             }
                             className="text-red-400 hover:text-red-500"
                           >

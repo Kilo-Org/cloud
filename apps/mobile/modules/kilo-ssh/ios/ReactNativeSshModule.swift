@@ -380,16 +380,11 @@ public final class ReactNativeSshModule: Module {
   }
 
   private func shellDimensions(_ options: ShellOptionsRecord) throws -> (cols: UInt32, rows: UInt32) {
-    guard
-      let cols = UInt32(exactly: options.cols),
-      let rows = UInt32(exactly: options.rows),
-      cols > 0,
-      rows > 0
-    else {
-      throw Exception(name: "SshError", description: "cols and rows must be positive integers", code: "Protocol")
+    let size = try translate {
+      try validateShellSize(cols: Int64(options.cols), rows: Int64(options.rows))
     }
 
-    return (cols, rows)
+    return (cols: size.cols, rows: size.rows)
   }
 
   private func openShell(_ sessionId: String, _ options: ShellOptionsRecord) async throws -> String {
@@ -491,70 +486,31 @@ private func translateAsync<Value>(_ call: () async throws -> Value) async throw
 
 private extension ConnectConfigRecord {
   func toNative() throws -> ConnectConfig {
-    guard port >= 1 && port <= 65535 else {
-      throw Exception(name: "SshError", description: "port must be between 1 and 65535", code: "Protocol")
-    }
-    guard connectTimeoutMs > 0, connectTimeoutMs <= Int(UInt32.max) else {
-      throw Exception(
-        name: "SshError",
-        description: "connectTimeoutMs must be between 1 and \(UInt32.max)",
-        code: "Protocol"
-      )
-    }
-    guard keepaliveIntervalS >= 0, keepaliveIntervalS <= Int(UInt32.max) else {
-      throw Exception(
-        name: "SshError",
-        description: "keepaliveIntervalS must be between 0 and \(UInt32.max)",
-        code: "Protocol"
-      )
-    }
-
-    return ConnectConfig(
+    let input = ConnectConfigInput(
       host: host,
-      port: UInt16(port),
+      port: Int64(port),
       username: username,
-      auth: try auth.toNative(),
-      connectTimeoutMs: UInt32(connectTimeoutMs),
-      keepaliveIntervalS: UInt32(keepaliveIntervalS)
+      authType: auth.type,
+      password: auth.password,
+      privateKeyOpenssh: auth.privateKeyOpenssh,
+      passphrase: auth.passphrase,
+      connectTimeoutMs: Int64(connectTimeoutMs),
+      keepaliveIntervalS: Int64(keepaliveIntervalS)
     )
+
+    return try translate { try validateConnectConfig(input: input) }
   }
 }
 
 private extension ForwardConfigRecord {
   func toNative() throws -> ForwardConfig {
-    guard bindPort >= 0 && bindPort <= 65535 else {
-      throw Exception(name: "SshError", description: "bindPort must be between 0 and 65535", code: "Protocol")
-    }
-    guard destPort >= 1 && destPort <= 65535 else {
-      throw Exception(name: "SshError", description: "destPort must be between 1 and 65535", code: "Protocol")
-    }
-
-    return ForwardConfig(
-      bindHost: bindHost,
-      bindPort: UInt16(bindPort),
-      destHost: destHost,
-      destPort: UInt16(destPort)
-    )
-  }
-}
-
-private extension AuthRecord {
-  func toNative() throws -> AuthMethod {
-    switch type {
-    case "password":
-      guard let password else {
-        throw Exception(name: "SshError", description: "password auth needs a password", code: "Protocol")
-      }
-      return .password(password: password)
-    case "key":
-      guard let privateKeyOpenssh else {
-        throw Exception(name: "SshError", description: "key auth needs privateKeyOpenssh", code: "Protocol")
-      }
-      return .key(privateKeyOpenssh: privateKeyOpenssh, passphrase: passphrase)
-    case "keyboardInteractive":
-      return .keyboardInteractive
-    default:
-      throw Exception(name: "SshError", description: "unknown auth type: \(type)", code: "Protocol")
+    try translate {
+      try validateForwardConfig(
+        bindHost: bindHost,
+        bindPort: Int64(bindPort),
+        destHost: destHost,
+        destPort: Int64(destPort)
+      )
     }
   }
 }

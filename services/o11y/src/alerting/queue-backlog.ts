@@ -1,5 +1,4 @@
-// Queue used for ingest.
-export const MONITORED_QUEUE_ID = '965459cfc1a349c190bb813855a65b02';
+// Session-ingest queue monitored by the backlog alert.
 export const MONITORED_QUEUE_NAME = 'session-ingest-processing';
 export const MONITORED_QUEUE_RUNBOOK =
   'https://github.com/Kilo-Org/on-call/blob/main/runbooks/session-ingest-health-and-rollout.md';

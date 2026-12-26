@@ -1,16 +1,20 @@
 /* eslint-disable max-lines -- one hook owns the profile CRUD, default switch, vars, commands, and skills mutation contracts */
-import { type QueryKey, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import {
+  applyOptimisticFilterUpdate,
   invalidateAgentProfileLists,
   invalidateAgentProfileListsAndBindings,
   invalidateAgentProfileOwnerSummaries,
   invalidateAgentProfileSection,
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  rollbackOptimisticMutation,
+  snapshotOptimisticQueries,
   withOrganization,
+  withRowEnabled,
 } from '@/lib/hooks/agent-profile-mutation-helpers';
 import {
   type AgentProfileDetail,
@@ -19,10 +23,6 @@ import {
   type AgentProfileOverview,
   type AgentProfileSkillRow,
 } from '@/lib/hooks/agent-profile-types';
-import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
 import { useTRPC } from '@/lib/trpc';
 
 // Optimistic writes on the same cache region are generation-stamped so an older
@@ -47,14 +47,6 @@ function withDefaultDetail<T extends { id: string; isDefault: boolean }>(
     ? profile.id === profileId
     : profile.id !== profileId && profile.isDefault;
   return profile.isDefault === isDefault ? profile : { ...profile, isDefault };
-}
-
-function withSkillEnabled(
-  skills: AgentProfileSkillRow[],
-  skillId: string,
-  enabled: boolean
-): AgentProfileSkillRow[] {
-  return skills.map(skill => (skill.id === skillId ? { ...skill, enabled } : skill));
 }
 
 /**
@@ -166,31 +158,16 @@ export function useAgentProfileMutations(
     );
   };
 
-  const snapshotProfiles = async () => {
-    await queryClient.cancelQueries({ queryKey: defaultListKey });
-    await queryClient.cancelQueries({ queryKey: defaultCombinedKey });
-    await queryClient.cancelQueries({ queryKey: defaultDetailKey });
-    await queryClient.cancelQueries({ queryKey: defaultOverviewKey });
-    const previous: [QueryKey, unknown][] = [
-      ...queryClient.getQueriesData<AgentProfileListItem[]>({ queryKey: defaultListKey }),
-      ...queryClient.getQueriesData<AgentProfileListCombined>({
-        queryKey: defaultCombinedKey,
-      }),
-      ...queryClient.getQueriesData<AgentProfileDetail>({ queryKey: defaultDetailKey }),
-      ...queryClient.getQueriesData<AgentProfileOverview>({ queryKey: defaultOverviewKey }),
-    ];
-    return { generation: nextMutationGeneration(DEFAULT_MUTATION_KEY), previous };
-  };
+  const snapshotProfiles = () =>
+    snapshotOptimisticQueries(queryClient, DEFAULT_MUTATION_KEY, [
+      { queryKey: defaultListKey },
+      { queryKey: defaultCombinedKey },
+      { queryKey: defaultDetailKey },
+      { queryKey: defaultOverviewKey },
+    ]);
 
-  const rollbackProfiles = (
-    context: { generation: number; previous: [QueryKey, unknown][] } | undefined
-  ) => {
-    if (!context || !isLatestMutationGeneration(DEFAULT_MUTATION_KEY, context.generation)) {
-      return;
-    }
-    for (const [key, data] of context.previous) {
-      queryClient.setQueryData(key, data);
-    }
+  const rollbackProfiles = (context: Parameters<typeof rollbackOptimisticMutation>[2]) => {
+    rollbackOptimisticMutation(queryClient, DEFAULT_MUTATION_KEY, context);
   };
 
   // The quiet create keeps the same settling and the same invalidation, and
@@ -368,25 +345,20 @@ export function useAgentProfileMutations(
     withOrganization(
       trpc.agentProfiles.setSkillEnabled.mutationOptions({
         ...callbacks,
-        onMutate: async variables => {
+        onMutate: variables => {
           const skillsFilter = trpc.agentProfiles.skills.queryFilter({
             profileId: variables.profileId,
             organizationId,
           });
-          await queryClient.cancelQueries(skillsFilter);
-          const generation = nextMutationGeneration(SKILL_MUTATION_KEY);
-          const previous = queryClient.getQueriesData<AgentProfileSkillRow[]>(skillsFilter);
-          queryClient.setQueriesData<AgentProfileSkillRow[]>(skillsFilter, old =>
-            old ? withSkillEnabled(old, variables.skillId, variables.enabled) : old
-          );
-          return { generation, previous };
+          return applyOptimisticFilterUpdate<AgentProfileSkillRow>({
+            queryClient,
+            mutationKey: SKILL_MUTATION_KEY,
+            filter: skillsFilter,
+            update: old => withRowEnabled(old, variables.skillId, variables.enabled),
+          });
         },
         onError: (error, _variables, context) => {
-          if (context && isLatestMutationGeneration(SKILL_MUTATION_KEY, context.generation)) {
-            for (const [key, data] of context.previous) {
-              queryClient.setQueryData(key, data);
-            }
-          }
+          rollbackOptimisticMutation(queryClient, SKILL_MUTATION_KEY, context);
           toastError(error);
         },
         onSettled: (_data, _error, variables) => {

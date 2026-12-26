@@ -8,6 +8,7 @@ declare const globalThis: {
 };
 declare const dynamicRel: string;
 declare const dynamicFeatures: string;
+declare const dynamicTarget: string;
 
 export const flaggedLinks = [
   <a href="https://example.com" target="_blank" />, // reported
@@ -28,6 +29,9 @@ export const flaggedLinks = [
 ];
 
 export const flaggedWindowOpens = [
+  window.open('https://example.com'), // reported
+  window.open('https://example.com', ''), // reported
+  window.open('https://example.com', dynamicTarget, 'noopener'), // reported
   window.open('https://example.com', '_blank'), // reported
   window.open('https://example.com', '_blank', ''), // reported
   window.open('https://example.com', '_blank', 'noopener'), // reported

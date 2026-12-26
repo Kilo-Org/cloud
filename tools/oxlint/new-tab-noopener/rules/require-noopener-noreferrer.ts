@@ -164,7 +164,9 @@ export const requireNoopenerNoreferrerRule = defineRule({
       CallExpression(node) {
         if (!isWindowOpenCallee(node.callee)) return;
         const target = staticArgumentString(node.arguments[1]);
-        if (target === null || target.toLowerCase() !== '_blank') return;
+        // Omitting the target (or passing an empty string) defaults to "_blank".
+        // Only skip when the target is statically known to be a different name.
+        if (target !== null && target !== '' && target.toLowerCase() !== '_blank') return;
         const features = staticArgumentString(node.arguments[2]);
         if (
           features !== null &&

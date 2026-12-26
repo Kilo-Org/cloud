@@ -68,7 +68,7 @@ test('reports new-tab links and window.open calls missing noopener or noreferrer
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 31);
+  assert.equal(expected.length, 34);
   assert.equal(exitCode, 1);
 });
 

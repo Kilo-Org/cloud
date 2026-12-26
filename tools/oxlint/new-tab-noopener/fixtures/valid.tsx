@@ -55,10 +55,10 @@ export const acceptedLinks = [
 ];
 
 export const acceptedWindowOpens = [
-  window.open('https://example.com'),
   window.open('https://example.com', '_self'),
   window.open('https://example.com', '_parent', 'noopener'),
-  window.open('https://example.com', dynamicTarget, 'noopener'),
+  window.open('https://example.com', '', 'noopener,noreferrer'),
+  window.open('https://example.com', dynamicTarget, 'noopener,noreferrer'),
   window.open('https://example.com', '_blank', 'noopener,noreferrer'),
   window.open('https://example.com', '_blank', 'noopener, noreferrer'),
   window.open('https://example.com', '_blank', 'NOOPENER, NOREFERRER'),

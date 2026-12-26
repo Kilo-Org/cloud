@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TestRenderer } from '@/test/renderer';
 
-import { CHIP_FRAME_DP, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
+import { CHIP_FRAME_DP, TOUCH_TARGET_CLASS, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { formatList } from '@/lib/format';
 import {
   BYOK_MODEL_LABEL,
@@ -106,6 +106,17 @@ function trailingIconTypes(root: TestRenderer.ReactTestInstance): string[] {
     .findAll(node => (node.type as string) === 'Check' || (node.type as string) === 'Star')
     .map(node => node.type as string);
 }
+
+describe('ModelPickerOptionRow touch target', () => {
+  it('carries the 44pt target on the row pressable instead of clipped hitSlop', () => {
+    const renderer = renderRow(cliCatalogOption());
+    const [rowPressable] = rowContainer(renderer).findAllByType('Pressable' as never);
+
+    expect(String(rowPressable?.props.className)).toContain(TOUCH_TARGET_CLASS);
+    expect(rowPressable?.props.hitSlop).toBeUndefined();
+    renderer.unmount();
+  });
+});
 
 describe('ModelPickerOptionRow BYOK badge', () => {
   it('renders the BYOK badge for a CLI-catalog option with user BYOK available', () => {

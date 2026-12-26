@@ -1,6 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import {
+  MAX_AUTHORIZATION_LENGTH,
+  NO_STORE_HEADERS,
+  bearerChallengeHeader,
+} from '@kilocode/verify';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -26,7 +30,13 @@ function tagRequired<Result>(result: Result) {
 export async function POST(request: Request): Promise<Response> {
   const authorization = request.headers.get('authorization');
   if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) {
-    return new Response(null, { status: 401 });
+    return new Response(null, {
+      status: 401,
+      headers: {
+        ...NO_STORE_HEADERS,
+        'www-authenticate': bearerChallengeHeader(),
+      },
+    });
   }
   const organizationId = await utsSignedOrganizationId(authorization);
   const auth = await getUserFromAuth({
@@ -35,7 +45,15 @@ export async function POST(request: Request): Promise<Response> {
     uts: { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId },
   });
   if (auth.authFailedResponse) return auth.authFailedResponse;
-  if (auth.userBearerFamily !== 'uts') return new Response(null, { status: 401 });
+  if (auth.userBearerFamily !== 'uts') {
+    return new Response(null, {
+      status: 401,
+      headers: {
+        ...NO_STORE_HEADERS,
+        'www-authenticate': bearerChallengeHeader({ error: 'invalid_token' }),
+      },
+    });
+  }
 
   const parsed = admissionInput.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return new Response(null, { status: 400 });

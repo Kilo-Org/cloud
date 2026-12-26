@@ -6,6 +6,8 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { POST } from './route';
 
 const admits = jest.mocked(admitsInteractiveOrganizationCredential);
@@ -236,4 +238,52 @@ test('enforces organization entitlement even when no new turn is billed', async 
     .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
   expect((await post(ORG, false)).status).toBe(403);
   expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+});
+
+test('challenges a missing authorization header without caching', async () => {
+  const response = await POST(
+    new Request('https://example.test/api/cloud-agent-next/write-admission', {
+      method: 'POST',
+      body: JSON.stringify({
+        cloudAgentSessionId: SESSION,
+        organizationId: ORG,
+        requiresBalance: true,
+      }),
+    })
+  );
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe('Bearer');
+  expect(response.headers.get('cache-control')).toBe('no-store');
+});
+
+test('challenges an over-limit authorization header without caching', async () => {
+  const response = await POST(
+    new Request('https://example.test/api/cloud-agent-next/write-admission', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}` },
+      body: JSON.stringify({
+        cloudAgentSessionId: SESSION,
+        organizationId: ORG,
+        requiresBalance: true,
+      }),
+    })
+  );
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe('Bearer');
+  expect(response.headers.get('cache-control')).toBe('no-store');
+});
+
+test('challenges a verified non-UTS bearer as an invalid token without caching', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: { id: 'fixture-user' },
+  } as unknown as Awaited<ReturnType<typeof getUserFromAuth>>);
+
+  const response = await post();
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
 });

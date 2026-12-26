@@ -1679,7 +1679,11 @@ export class GitTokenRPCEntrypoint
             return {
               success: false,
               reason:
-                error instanceof GitHubTaskResourceError ? error.reason : 'source_unavailable',
+                error instanceof GitHubTaskResourceError
+                  ? error.reason
+                  : error instanceof GitHubRepositoryPermissionsUnavailableError
+                    ? 'repository_permissions_unavailable'
+                    : 'source_unavailable',
             };
           }
           return {

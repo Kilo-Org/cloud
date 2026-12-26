@@ -1,229 +1,34 @@
 /* eslint-disable max-lines -- one suite for the thread card's collapsed/expanded states, its resolve action, its CTA scope and the own-comment row wiring */
+// The module-mock harness, fixtures, and render/query helpers live in
+// discussion-thread.test-helpers. That import MUST stay first: the helper
+// registers the module mocks while it is evaluated.
+import {
+  baseProps,
+  commentRowRenders,
+  findCommentRow,
+  findNode,
+  findPressableByA11yLabel,
+  hookCounts,
+  makeComment,
+  makeThread,
+  reactionState,
+  render,
+  resetDiscussionThreadMocks,
+  resolveMutate,
+  unresolveMutate,
+} from './discussion-thread.test-helpers';
 import { createElement, Fragment } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
+import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiscussionMutationsProvider } from './discussion-mutations';
 import { DiscussionThread } from './discussion-thread';
-import {
-  type ReviewComment,
-  type ReviewThread,
-} from '@/lib/pr-review/discussion/review-discussion-types';
+import { type ReviewComment } from '@/lib/pr-review/discussion/review-discussion-types';
 import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 
-// ── Fixture ──────────────────────────────────────────────────────────
-
-function makeThread(overrides: Partial<ReviewThread> = {}): ReviewThread {
-  return {
-    threadId: 'T1',
-    isResolved: false,
-    isOutdated: false,
-    subjectType: 'LINE',
-    path: 'src/index.ts',
-    line: 10,
-    startLine: null,
-    originalLine: null,
-    originalStartLine: null,
-    diffSide: 'RIGHT',
-    diffHunk: null,
-    comments: [
-      {
-        commentId: 1,
-        nodeId: 'C1',
-        author: { login: 'alice', avatarUrl: 'https://example.com/a.png' },
-        bodyMarkdown: 'hello',
-        createdAt: '2024-01-01T00:00:00Z',
-        reactions: [{ content: 'THUMBS_UP', count: 2, viewerHasReacted: false }],
-      },
-    ],
-    ...overrides,
-  };
-}
-
-function makeComment(nodeId: string, commentId: number): ReviewComment {
-  return {
-    commentId,
-    nodeId,
-    author: { login: 'alice', avatarUrl: null },
-    bodyMarkdown: `body ${nodeId}`,
-    createdAt: '2024-01-01T00:00:00Z',
-    reactions: [{ content: 'THUMBS_UP', count: 2, viewerHasReacted: false }],
-  };
-}
-
-const baseProps = {
-  owner: 'octocat',
-  repo: 'hello',
-  number: 1,
-  expanded: false,
-  onToggleExpand: vi.fn<() => void>(),
-};
-
-// ── Mocks ────────────────────────────────────────────────────────────
-
-const {
-  resolveMutate,
-  unresolveMutate,
-  addReactionMutate,
-  removeReactionMutate,
-  replyMutate,
-  hookCounts,
-  reactionState,
-  commentRowRenders,
-} = vi.hoisted(() => ({
-  resolveMutate: vi.fn(),
-  unresolveMutate: vi.fn(),
-  addReactionMutate: vi.fn(),
-  removeReactionMutate: vi.fn(),
-  replyMutate: vi.fn(),
-  hookCounts: { addReaction: 0, removeReaction: 0, reply: 0, resolve: 0, unresolve: 0 },
-  reactionState: {
-    addPending: false,
-    addCommentNodeId: null as string | null,
-    removePending: false,
-    removeCommentNodeId: null as string | null,
-  },
-  commentRowRenders: new Map<string, number>(),
-}));
-
-vi.mock('react-native', () => ({
-  Pressable: 'Pressable',
-  View: 'View',
-}));
-
-vi.mock('expo-haptics', () => ({
-  selectionAsync: vi.fn(),
-}));
-
-vi.mock('@/components/ui/icons', () => ({
-  Check: 'Check',
-  CheckCheck: 'CheckCheck',
-  ChevronDown: 'ChevronDown',
-  ChevronUp: 'ChevronUp',
-}));
-
-vi.mock('@/components/pr-review/discussion/comment-row', async () => {
-  const { createElement: createHostElement, memo } = await import('react');
-  const CommentRow = memo(function MockCommentRow(props: { comment: { nodeId: string } }) {
-    commentRowRenders.set(
-      props.comment.nodeId,
-      (commentRowRenders.get(props.comment.nodeId) ?? 0) + 1
-    );
-    return createHostElement('CommentRow', props);
-  });
-  return { CommentRow };
-});
-
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
-  ReplyInput: 'ReplyInput',
-}));
-
-vi.mock('@/components/pr-review/discussion/thread-diff-snippet', () => ({
-  ThreadDiffSnippet: 'ThreadDiffSnippet',
-}));
-
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({
-    foreground: '#000000',
-    mutedForeground: '#6F6A61',
-    good: '#22C55E',
-    destructive: '#EF4444',
-    warn: '#F59E0B',
-  }),
-}));
-
-vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
-  useAddReactionMutation: () => {
-    hookCounts.addReaction += 1;
-    return {
-      mutate: addReactionMutate,
-      isPending: reactionState.addPending,
-      variables: reactionState.addCommentNodeId
-        ? { commentNodeId: reactionState.addCommentNodeId, content: 'THUMBS_UP' }
-        : undefined,
-    };
-  },
-  useRemoveReactionMutation: () => {
-    hookCounts.removeReaction += 1;
-    return {
-      mutate: removeReactionMutate,
-      isPending: reactionState.removePending,
-      variables: reactionState.removeCommentNodeId
-        ? { commentNodeId: reactionState.removeCommentNodeId, content: 'THUMBS_UP' }
-        : undefined,
-    };
-  },
-  useReplyToCommentMutation: () => {
-    hookCounts.reply += 1;
-    return { mutate: replyMutate, mutateAsync: vi.fn(), isPending: false };
-  },
-  useResolveThreadMutation: () => {
-    hookCounts.resolve += 1;
-    return { mutate: resolveMutate, isPending: false };
-  },
-  useUnresolveThreadMutation: () => {
-    hookCounts.unresolve += 1;
-    return { mutate: unresolveMutate, isPending: false };
-  },
-}));
-
-// ── Helpers ──────────────────────────────────────────────────────────
-
 beforeEach(() => {
-  vi.clearAllMocks();
-  hookCounts.addReaction = 0;
-  hookCounts.removeReaction = 0;
-  hookCounts.reply = 0;
-  hookCounts.resolve = 0;
-  hookCounts.unresolve = 0;
-  reactionState.addPending = false;
-  reactionState.addCommentNodeId = null;
-  reactionState.removePending = false;
-  reactionState.removeCommentNodeId = null;
-  commentRowRenders.clear();
+  resetDiscussionThreadMocks();
 });
-
-async function render(element: React.ReactElement): Promise<TestRenderer.ReactTestRenderer> {
-  let renderer: TestRenderer.ReactTestRenderer | null = null;
-  await act(async () => {
-    await Promise.resolve();
-    renderer = TestRenderer.create(createElement(DiscussionMutationsProvider, null, element));
-  });
-  // Runtime safety: act() could theoretically fail without assigning.
-  // eslint-disable-next-line typescript-eslint/no-unnecessary-condition
-  if (!renderer) {
-    throw new Error('Failed to create test renderer');
-  }
-  return renderer;
-}
-
-function findNode(
-  root: TestRenderer.ReactTestInstance,
-  type: string,
-  match: (props: Record<string, unknown>) => boolean
-): TestRenderer.ReactTestInstance | undefined {
-  return root.find(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === type &&
-      match(node.props as Record<string, unknown>)
-  );
-}
-
-function findPressableByA11yLabel(
-  root: TestRenderer.ReactTestInstance,
-  label: string
-): TestRenderer.ReactTestInstance | undefined {
-  return findNode(root, 'Pressable', p => p.accessibilityLabel === label);
-}
-
-function findCommentRow(renderer: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance {
-  return renderer.root.find(
-    node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
-  );
-}
 
 // ── Tests ────────────────────────────────────────────────────────────
 

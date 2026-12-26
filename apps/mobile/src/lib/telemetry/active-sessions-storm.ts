@@ -27,7 +27,7 @@ const ACTIVE_SESSIONS_STORM_MESSAGE = 'Active sessions refresh storm';
 const STORM_FINGERPRINT = ['active-sessions-refresh-storm'] as const;
 
 /** The fixed reason schema of the line; a reason absent from a storm is 0. */
-export const ACTIVE_SESSIONS_STORM_REASONS = [
+const ACTIVE_SESSIONS_STORM_REASONS = [
   'enrichment',
   'cli-connected',
   'cli-disconnected',

@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { type TextInput } from 'react-native';
 
+import { clearComposerInput } from '@/components/agents/composer-input-clear';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import {
   decidePrLinkOpen,
@@ -61,16 +62,16 @@ export function usePrLinkField() {
   );
 
   /**
-   * Empty the field after real typing. clear() is the iOS-safe native empty:
-   * setNativeProps({ text: '' }) loses the most-recent-event-count race and
-   * leaves the typed text visible while React state thinks the field is
-   * empty.
+   * Empty the field whatever last wrote its native text: a keystroke or a
+   * programmatic `setNativeProps` write (paste, restored draft). The shared
+   * helper issues both native empty writes because each one is dropped in the
+   * state the other covers.
    */
   const clearField = useCallback(() => {
     textRef.current = '';
     prLinkDraft.text = '';
     updateInputState('');
-    inputRef.current?.clear();
+    clearComposerInput(inputRef.current);
     inputRef.current?.focus();
   }, [updateInputState]);
 

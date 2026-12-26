@@ -77,6 +77,12 @@ import {
   isValidTimezone,
 } from '@/lib/cron-validation';
 import {
+  hashWebhookSecret,
+  triggerConfigFromRegistryRow,
+  triggerRegistryProjection,
+  type TriggerRegistryProjectionOptions,
+} from '@/lib/webhook-agent/trigger-config-registry';
+import {
   createWorkerTrigger,
   getWorkerTrigger,
   getOrgWorkerTriggerExecutionUserIds,
@@ -378,31 +384,18 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
 }
 
 /**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
+ * Writes the canonical trigger configuration columns into the PostgreSQL row. The row is
+ * readable as the source of truth once prompt_template is populated.
  */
-function triggerRegistryProjection(config: TriggerConfigResponse) {
-  return {
-    target_type: config.targetType,
-    cloud_agent_session_id: config.cloudAgentSessionId ?? null,
-    kiloclaw_instance_id: config.kiloclawInstanceId ?? null,
-    activation_mode: config.activationMode,
-    cron_expression: config.cronExpression ?? null,
-    cron_timezone: config.cronTimezone ?? 'UTC',
-    github_repo: config.githubRepo,
-    is_active: config.isActive,
-    profile_id: config.profileId ?? null,
-  };
-}
-
 async function projectTriggerRegistry(
   dbTriggerId: string,
-  config: TriggerConfigResponse
+  config: TriggerConfigResponse,
+  options?: TriggerRegistryProjectionOptions
 ): Promise<void> {
   await db
     .update(cloud_agent_webhook_triggers)
     .set({
-      ...triggerRegistryProjection(config),
+      ...triggerRegistryProjection(config, options),
       updated_at: new Date().toISOString(),
     })
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
@@ -412,8 +405,11 @@ async function readLiveTriggerConfig(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  dbTriggerId: string
+  dbTriggerId: string,
+  dbTrigger?: typeof cloud_agent_webhook_triggers.$inferSelect
 ): Promise<TriggerConfigResponse> {
+  const dbConfig = dbTrigger ? triggerConfigFromRegistryRow(dbTrigger) : null;
+  if (dbConfig) return dbConfig;
   const result = await getWorkerTrigger(userId, organizationId, triggerId);
   if (result.found === 'error') {
     throw new TRPCError({
@@ -1039,8 +1035,9 @@ export const webhookTriggersRouter = createTRPCRouter({
     }),
 
   /**
-   * Get a single trigger's configuration.
-   * Worker is authoritative - PostgreSQL is used for ownership verification only.
+   * Get a single trigger's configuration. Populated PostgreSQL config is canonical;
+   * legacy rows fall back to the worker's TriggerDO, which also supplies runtime scheduling
+   * timestamps.
    */
   get: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -1125,7 +1122,16 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.triggerId
       );
 
-      const executionUserId = workerResult.config.executionUserId ?? null;
+      const dbConfig = triggerConfigFromRegistryRow(dbTrigger);
+      const config: TriggerConfigResponse = dbConfig
+        ? {
+            ...dbConfig,
+            lastScheduledAt: workerResult.config.lastScheduledAt,
+            nextScheduledAt: workerResult.config.nextScheduledAt,
+          }
+        : workerResult.config;
+
+      const executionUserId = config.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
       const { canEdit, canEditReason } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
@@ -1136,7 +1142,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      const result: typeof workerResult.config & {
+      const result: typeof config & {
         inboundUrl: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
@@ -1145,7 +1151,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         sandboxSelection?: SandboxSelectionCapabilities;
         capabilitiesError?: boolean;
       } = {
-        ...workerResult.config,
+        ...config,
         inboundUrl,
         canEdit,
         canEditReason,
@@ -1387,7 +1393,11 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbRecord.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbRecord.id, authoritativeConfig);
+      await projectTriggerRegistry(dbRecord.id, authoritativeConfig, {
+        webhookAuthSecretHash: input.webhookAuth
+          ? hashWebhookSecret(input.webhookAuth.secret)
+          : null,
+      });
 
       const inboundUrl = buildInboundUrl(
         input.organizationId ? undefined : userId,
@@ -1430,7 +1440,8 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.organizationId ? undefined : userId,
         input.organizationId,
         input.triggerId,
-        dbTrigger.id
+        dbTrigger.id,
+        dbTrigger
       );
       const liveTargetType = liveConfig.targetType;
       const liveActivationMode = liveConfig.activationMode;
@@ -1582,7 +1593,23 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbTrigger.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbTrigger.id, updatedConfig);
+      const webhookAuthInput = input.webhookAuth;
+      let webhookAuthSecretHash: string | null | undefined;
+      if (
+        webhookAuthInput &&
+        (webhookAuthInput.secret === null || webhookAuthInput.header === null)
+      ) {
+        webhookAuthSecretHash = null;
+      } else if (webhookAuthInput?.secret != null) {
+        webhookAuthSecretHash = hashWebhookSecret(webhookAuthInput.secret);
+      } else {
+        webhookAuthSecretHash = dbTrigger.webhook_auth_secret_hash ?? undefined;
+      }
+      await projectTriggerRegistry(dbTrigger.id, updatedConfig, {
+        webhookAuthSecretHash,
+        skipPromptTemplate:
+          webhookAuthSecretHash === undefined && updatedConfig.webhookAuthConfigured,
+      });
 
       if (input.organizationId && executionUserId && executionUserId !== userId) {
         await createAuditLog({

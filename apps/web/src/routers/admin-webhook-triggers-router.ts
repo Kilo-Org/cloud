@@ -25,6 +25,7 @@ import {
   summarizeRequestForAdmin,
   type AdminWebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import { triggerConfigFromRegistryRow } from '@/lib/webhook-agent/trigger-config-registry';
 
 const AdminUserScope = z.object({ scope: z.literal('user'), userId: z.string() });
 const AdminOrgScope = z.object({
@@ -115,8 +116,32 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       input.triggerId
     );
 
+    const [dbTrigger] = await db
+      .select()
+      .from(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
+          scope === 'org'
+            ? eq(cloud_agent_webhook_triggers.organization_id, id)
+            : and(
+                eq(cloud_agent_webhook_triggers.user_id, id),
+                isNull(cloud_agent_webhook_triggers.organization_id)
+              )
+        )
+      )
+      .limit(1);
+    const dbConfig = dbTrigger ? triggerConfigFromRegistryRow(dbTrigger) : null;
+    const config = dbConfig
+      ? {
+          ...dbConfig,
+          lastScheduledAt: workerResult.config.lastScheduledAt,
+          nextScheduledAt: workerResult.config.nextScheduledAt,
+        }
+      : workerResult.config;
+
     return {
-      ...workerResult.config,
+      ...config,
       inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,

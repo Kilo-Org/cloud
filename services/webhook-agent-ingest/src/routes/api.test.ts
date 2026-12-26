@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
@@ -10,6 +10,20 @@ import type {
   CapturedRequestSummary,
 } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
+
+const mockPostgresTriggerRows = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
+
+vi.mock('../db/queries', () => ({
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => mockPostgresTriggerRows.rows,
+        }),
+      }),
+    }),
+  }),
+}));
 
 describe('trigger variant validation', () => {
   const createInput = {
@@ -172,10 +186,18 @@ const NAMESPACE = 'user/user-1';
 const TRIGGER_ID = 'trigger-1';
 
 type StoredConfig = {
+  triggerId?: string;
+  namespace?: string;
+  userId?: string | null;
+  orgId?: string | null;
   targetType: 'cloud_agent' | 'kiloclaw_chat';
   activationMode: string;
   sandboxAllocation?: SandboxAllocation;
   isActive?: boolean;
+  promptTemplate?: string;
+  model?: string | null;
+  lastScheduledAt?: string | null;
+  nextScheduledAt?: string | null;
 };
 
 type ScheduledInvocation = { success: true; requestId: string } | { success: false; error: string };
@@ -271,6 +293,7 @@ function createRouteHarness(
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
+    HYPERDRIVE: { connectionString: 'postgres://test' },
     TRIGGER_DO: {
       idFromName,
       get,
@@ -643,8 +666,15 @@ describe('trigger configuration response enrichment', () => {
   it.each(['POST', 'PUT'] as const)(
     'keeps a successful %s when reading the response config fails',
     async method => {
-      const harness = createRouteHarness(method === 'POST' ? null : existingConfig('cloud_agent'));
-      harness.getConfigForResponse.mockRejectedValueOnce(new Error('rpc unavailable'));
+      const existing = existingConfig('cloud_agent');
+      const harness = createRouteHarness(method === 'POST' ? null : existing);
+      if (method === 'POST') {
+        harness.getConfig.mockRejectedValueOnce(new Error('rpc unavailable'));
+      } else {
+        harness.getConfig
+          .mockResolvedValueOnce(existing)
+          .mockRejectedValueOnce(new Error('rpc unavailable'));
+      }
       const payload =
         method === 'POST'
           ? {
@@ -1043,5 +1073,111 @@ describe('organization trigger execution identity batch route', () => {
 
     expect(response.status).toBe(401);
     expect(idFromName).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonical trigger configuration source', () => {
+  function postgresTriggerRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: '00000000-0000-4000-8000-000000000009',
+      trigger_id: TRIGGER_ID,
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'postgres-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Postgres prompt {{body}}',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'secret-hash',
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  function durableConfig(overrides: Partial<StoredConfig> = {}): StoredConfig {
+    return {
+      ...existingConfig('cloud_agent'),
+      triggerId: TRIGGER_ID,
+      namespace: NAMESPACE,
+      userId: 'user-1',
+      orgId: null,
+      promptTemplate: 'DO prompt {{body}}',
+      model: 'do-model',
+      lastScheduledAt: '2026-02-01T00:00:00.000Z',
+      nextScheduledAt: '2026-02-02T00:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    mockPostgresTriggerRows.rows = [];
+  });
+
+  afterEach(() => {
+    mockPostgresTriggerRows.rows = [];
+  });
+
+  it('prefers populated PostgreSQL config while preserving TriggerDO scheduling timestamps', async () => {
+    mockPostgresTriggerRows.rows = [postgresTriggerRow()];
+    const { env } = createRouteHarness(durableConfig());
+
+    const response = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, env);
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { success: boolean; data: Record<string, unknown> };
+    expect(body.success).toBe(true);
+    expect(body.data).toMatchObject({
+      model: 'postgres-model',
+      promptTemplate: 'Postgres prompt {{body}}',
+      lastScheduledAt: '2026-02-01T00:00:00.000Z',
+      nextScheduledAt: '2026-02-02T00:00:00.000Z',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+    });
+    expect(body.data).not.toHaveProperty('webhookAuthSecretHash');
+  });
+
+  it('falls back to TriggerDO when the PostgreSQL prompt_template is null', async () => {
+    mockPostgresTriggerRows.rows = [postgresTriggerRow({ prompt_template: null })];
+    const { env } = createRouteHarness(durableConfig());
+
+    const response = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, env);
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { success: boolean; data: Record<string, unknown> };
+    expect(body.data).toMatchObject({
+      model: 'do-model',
+      promptTemplate: 'DO prompt {{body}}',
+    });
+  });
+
+  it('treats a missing TriggerDO config as missing even when PostgreSQL is populated', async () => {
+    mockPostgresTriggerRows.rows = [postgresTriggerRow()];
+    const harness = createRouteHarness(null);
+
+    const getResponse = await apiRequest(`/triggers/user/user-1/${TRIGGER_ID}`, {}, harness.env);
+    expect(getResponse.status).toBe(404);
+
+    const putResponse = await requestTrigger(harness.env, 'PUT', { promptTemplate: 'Changed' });
+    expect(putResponse.status).toBe(404);
+    expect(harness.updateConfig).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { PostMessageAsUserParams, PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import type * as TokenMintingModule from './services/token-minting-service.js';
 import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
@@ -27,6 +27,7 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 // stand in for the DB lookup of the sandbox id and the kilo-chat service
 // binding cast helper. Logger and prompt-template are left unmocked because
 // they are pure and side-effect-free.
+const mockPostgresTriggerRows = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
@@ -41,7 +42,15 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
-  getWorkerDb: () => ({}),
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => mockPostgresTriggerRows.rows,
+        }),
+      }),
+    }),
+  }),
 }));
 
 vi.mock('./kilo-chat-binding', () => ({
@@ -1963,4 +1972,137 @@ describe('queue consumer secrets source', () => {
       }
     }
   );
+});
+
+describe('canonical trigger configuration source', () => {
+  function postgresTriggerRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: '00000000-0000-4000-8000-000000000009',
+      trigger_id: 'trigger-1',
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'postgres-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Postgres prompt {{body}}',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  function harness(config: TriggerConfig | null) {
+    const prepareBodies: Record<string, unknown>[] = [];
+    const fetch = vi.fn(async (request: Request) => {
+      if (request.url.includes('/trpc/prepareSession')) {
+        prepareBodies.push((await request.clone().json()) as Record<string, unknown>);
+        return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+      }
+      return Response.json({ result: { data: { executionId: 'execution-1', status: 'running' } } });
+    });
+    const stub = {
+      getRequest: vi.fn(async () => ({
+        ...makeRequest('captured'),
+        id: 'req-1',
+        cloudAgentSessionId: null,
+      })),
+      getConfig: vi.fn(async () => config),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
+    };
+    const env = {
+      ...makeEnv(),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
+      STS: { mintTokens: mintFixtureServiceTokens },
+      CALLBACK_TOKEN_SECRET: 'callback-secret',
+      TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
+      CLOUD_AGENT: { fetch },
+    } as unknown as Env;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const deliver = () =>
+      handleWebhookDeliveryBatch(
+        {
+          queue: 'webhook-delivery',
+          messages: [{ body: makeWebhook(), attempts: 1, ack, retry }],
+        } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>,
+        env
+      );
+    return { stub, fetch, prepareBodies, ack, retry, deliver };
+  }
+
+  beforeEach(() => {
+    mockPostgresTriggerRows.rows = [];
+    vi.mocked(checkWorkspaceChatTarget).mockReset().mockResolvedValue(null);
+    mockMintToken
+      .mockReset()
+      .mockResolvedValue({ token: 'test-token', userId: 'user-1', isBot: false });
+  });
+
+  afterEach(() => {
+    mockPostgresTriggerRows.rows = [];
+  });
+
+  const cloudAgentConfig = makeTriggerConfig({
+    targetType: 'cloud_agent',
+    mode: 'code',
+    model: 'do-model',
+    githubRepo: 'owner/repo',
+    promptTemplate: 'DO prompt {{body}}',
+  });
+
+  it('prefers populated PostgreSQL config over TriggerDO config', async () => {
+    mockPostgresTriggerRows.rows = [postgresTriggerRow()];
+    const h = harness(cloudAgentConfig);
+    await h.deliver();
+    expect(h.prepareBodies).toHaveLength(1);
+    expect(h.prepareBodies[0]).toMatchObject({
+      model: 'postgres-model',
+      prompt: expect.stringContaining('Postgres prompt'),
+    });
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to TriggerDO when PostgreSQL prompt_template is null', async () => {
+    mockPostgresTriggerRows.rows = [postgresTriggerRow({ prompt_template: null })];
+    const h = harness(cloudAgentConfig);
+    await h.deliver();
+    expect(h.prepareBodies).toHaveLength(1);
+    expect(h.prepareBodies[0]).toMatchObject({
+      model: 'do-model',
+      prompt: expect.stringContaining('DO prompt'),
+    });
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('treats a missing TriggerDO config as missing even when PostgreSQL is populated', async () => {
+    mockPostgresTriggerRows.rows = [postgresTriggerRow()];
+    const h = harness(null);
+    await h.deliver();
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledOnce();
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
 });

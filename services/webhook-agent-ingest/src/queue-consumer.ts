@@ -324,7 +324,7 @@ async function processWebhookMessage(
 
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub),
+      readTriggerConfig(stub, env),
     ]);
     requestRead = true;
 

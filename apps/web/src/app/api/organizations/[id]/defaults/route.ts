@@ -1,17 +1,17 @@
 import { NextResponse } from 'next/server';
+import type { OrganizationDefaultsResponse } from '@kilocode/app-shared/organizations';
 import { getAuthorizedOrgContextOrSupport } from '@/lib/organizations/organization-auth';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { NextRequest } from 'next/server';
 import {
   OrganizationDefaultsUnavailableError,
   resolveOrganizationDefaults,
-  type OrganizationDefaults,
 } from '@/lib/organizations/organization-defaults';
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
-): Promise<NextResponse<OrganizationDefaults | { error: string }>> {
+): Promise<NextResponse<OrganizationDefaultsResponse | { error: string }>> {
   const organizationId = (await params).id;
   const { success, data, nextResponse } = await getAuthorizedOrgContextOrSupport(
     organizationId,

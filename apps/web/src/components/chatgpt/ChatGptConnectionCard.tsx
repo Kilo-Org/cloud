@@ -30,6 +30,10 @@ import {
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
+  SHARED_AUTH_ERRORS,
+  canonicalAuthErrorCode,
+} from '@/components/auth/auth-error-classification';
+import {
   SignInMethodCodeDialog,
   type SignInMethodChallenge,
 } from '@/components/profile/SignInMethodCodeDialog';
@@ -94,19 +98,48 @@ export type ChatGptConnectionCardViewProps = {
   copy: ChatGptConnectionCardCopy;
 };
 
+/** The connect-specific failure copy, keyed by the returned authorization error code. */
+const CONNECT_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  access_denied: 'ChatGPT was not connected. Try again.',
+  AccessDenied: 'ChatGPT was not connected. Try again.',
+  TURNSTILE_REQUIRED: 'ChatGPT was not connected in time. Try again.',
+  BLOCKED:
+    'Your access to our services has been restricted. Your account is blocked, so ChatGPT was not connected. Contact support if you believe this is an error.',
+  OAuthCallback:
+    'OpenAI sign-in failed because it could not complete the ChatGPT connection. Try again.',
+  OAuthAccountNotLinked:
+    'This ChatGPT account is already linked to another user or Kilo account. Sign in with that account or use a different ChatGPT account.',
+};
+
+/** The shared auth guidance text for a known code, or undefined when one side cannot render it. */
+function sharedAuthErrorMessage(code: string): string | undefined {
+  const canonicalCode = canonicalAuthErrorCode(code);
+  if (canonicalCode === 'BLOCKED' || !Object.hasOwn(SHARED_AUTH_ERRORS, canonicalCode)) {
+    return undefined;
+  }
+  const { body } = SHARED_AUTH_ERRORS[canonicalCode as keyof typeof SHARED_AUTH_ERRORS];
+  switch (body.kind) {
+    case 'text':
+      return body.text;
+    case 'with-support-link':
+      return `${body.before}contact support${body.after}`;
+    case 'admission-required':
+      return body.webText;
+    default:
+      return undefined;
+  }
+}
+
 /** The declined/failed authorization copy, keyed by the returned error code. */
 function openAiChatGptAuthErrorMessage(code: string, fallbackMessage: string): string {
   const signInMethodChangeMessage = signInMethodChangeErrorMessage(code);
   if (signInMethodChangeMessage) {
     return signInMethodChangeMessage;
   }
-  if (code === 'access_denied') {
-    return 'ChatGPT was not connected. Try again.';
+  if (Object.hasOwn(CONNECT_ERROR_MESSAGES, code)) {
+    return CONNECT_ERROR_MESSAGES[code];
   }
-  if (code === 'TURNSTILE_REQUIRED') {
-    return 'ChatGPT was not connected in time. Try again.';
-  }
-  return fallbackMessage;
+  return sharedAuthErrorMessage(code) ?? fallbackMessage;
 }
 
 /** The email claim, or the issuer-scoped subject when the token has no email. */
@@ -231,8 +264,8 @@ function connectionContent({
   }
 
   if (authErrorCode && status?.state !== 'connected') {
-    // A live connection has nothing to recover, and a failure alert beside
-    // 'Connected as ...' would contradict it: the card reports the connection.
+    // A live connection keeps its own body and actions below; the returned
+    // failure is shown beside it instead of replacing the connected state.
     const hasStoredConnection = status?.state === 'error' || status?.state === 'reconnect_required';
     return {
       message: <AuthErrorAlert code={authErrorCode} copy={copy} />,
@@ -267,16 +300,19 @@ function connectionContent({
     const showScopeNote = !copy.showScopeNoteWhenOrganization || Boolean(isOrganization);
     return {
       message: (
-        <div className="type-body text-muted-foreground space-y-1">
-          <p>
-            Connected as {connectionIdentity(status, copy.fallbackIdentityLabel)}
-            {copy.showConnectedDate && status.connectedAt ? (
-              <span> since {formatByokDate(status.connectedAt)}</span>
-            ) : null}
-          </p>
-          {showScopeNote ? <p>{copy.scopeNote}</p> : null}
-          {enabled ? null : <p>{copy.turnedOffNote}</p>}
-        </div>
+        <>
+          {authErrorCode ? <AuthErrorAlert code={authErrorCode} copy={copy} /> : null}
+          <div className="type-body text-muted-foreground space-y-1">
+            <p>
+              Connected as {connectionIdentity(status, copy.fallbackIdentityLabel)}
+              {copy.showConnectedDate && status.connectedAt ? (
+                <span> since {formatByokDate(status.connectedAt)}</span>
+              ) : null}
+            </p>
+            {showScopeNote ? <p>{copy.scopeNote}</p> : null}
+            {enabled ? null : <p>{copy.turnedOffNote}</p>}
+          </div>
+        </>
       ),
       links: <ChatGptUsageLinkView compact />,
       actions: (

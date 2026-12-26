@@ -209,4 +209,19 @@ describe('ChatGptConnectionCard OAuth error query parameter', () => {
     expect(mockReplace).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain('ChatGPT was not connected');
   });
+
+  it('shows actionable copy for a returned connect error code', async () => {
+    mockSearchParams = new URLSearchParams('openai_error=LINKING-FAILED');
+    const container = await renderCard(
+      createElement(OpenAiChatGptCard, {
+        codeChallenge: null,
+        onCodeChallengeChange: jest.fn(),
+      })
+    );
+
+    expect(mockReplace).toHaveBeenCalledWith('/byok');
+    expect(container.textContent).toContain(
+      'Account linking failed. Please try again or contact support if the problem persists.'
+    );
+  });
 });

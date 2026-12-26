@@ -289,6 +289,30 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
 
+  it.each([
+    ['AccessDenied', 'ChatGPT was not connected. Try again.'],
+    ['LINKING-FAILED', 'Account linking failed. Please try again or contact support'],
+    ['ACCOUNT-ALREADY-LINKED', 'This account is already linked to another user.'],
+    ['PROVIDER-ALREADY-LINKED', 'You already have this type of account linked.'],
+    ['BLOCKED', 'Your access to our services has been restricted.'],
+    ['INVALID_VERIFICATION', 'We could not verify your sign-in attempt. Please try again.'],
+    ['IP_MISMATCH', 'Your network address changed during sign-in.'],
+    ['SYSTEM_ERROR', 'A system error occurred while signing in. Please try again in a moment.'],
+    [
+      'OAuthCallback',
+      'OpenAI sign-in failed because it could not complete the ChatGPT connection.',
+    ],
+    ['OAuthAccountNotLinked', 'This ChatGPT account is already linked to another user'],
+  ])(
+    'shows actionable copy for %s instead of the generic connect failure',
+    (authErrorCode, expected) => {
+      const html = render({ status: { state: 'disconnected' }, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain(expected);
+      expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+    }
+  );
+
   it('names the expired linking session instead of the generic connect failure', () => {
     const html = render({ status: { state: 'disconnected' }, authErrorCode: 'TURNSTILE_REQUIRED' });
 
@@ -323,22 +347,26 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html).not.toContain('>Try again<');
   });
 
-  it('reports the stored live connection when a declined attempt is reported late', () => {
+  it('shows the returned alert beside a live connection without replacing its actions', () => {
     const html = render({
       status: {
         state: 'connected',
         email: 'user@example.com',
         subject: 'subject-1',
         connectedAt: CONNECTED_AT,
+        enabled: true,
       },
       authErrorCode: 'access_denied',
+      isOrganization: true,
     });
 
-    // A live connection has nothing to recover, and a failure alert beside
-    // 'Connected as ...' would contradict it: the card reports the connection.
-    expect(html).not.toContain('data-slot="alert"');
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
     expect(html).toContain('Connected as user@example.com');
+    expect(html).toContain('Other members connect their own ChatGPT accounts.');
+    expect(html).toContain('role="switch"');
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
+    expect(html).toContain(CHATGPT_USAGE_SETTINGS_URL);
   });
 });
 

@@ -72,15 +72,31 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).not.toContain(USAGE_LINK_SUMMARY);
   });
 
-  it.each(['__proto__', 'constructor', 'toString', 'unknown'])(
+  it.each(['__proto__', 'constructor', 'toString', 'server_error', 'connect_failed', 'unknown'])(
     'shows the generic failure for the returned code %s',
     async authErrorCode => {
       const html = await render({ status: { state: 'disconnected' }, authErrorCode });
 
-      expect(html).toContain('Try again');
+      expect(html.replace(/&#x27;/g, "'")).toContain(
+        "We couldn't connect the shared services account. Try again."
+      );
       expect(html).not.toContain('function');
     }
   );
+
+  it.each([
+    ['LINKING-FAILED', 'Account linking failed. Please try again or contact support'],
+    ['BLOCKED', 'Your access to our services has been restricted.'],
+    [
+      'OAuthCallback',
+      'OpenAI sign-in failed because it could not complete the ChatGPT connection.',
+    ],
+  ])('shows actionable copy for %s', async (authErrorCode, expected) => {
+    const html = await render({ status: { state: 'disconnected' }, authErrorCode });
+
+    expect(html.replace(/&#x27;/g, "'")).toContain(expected);
+    expect(html).not.toContain("We couldn't connect the shared services account. Try again.");
+  });
 
   it('names the connected account, its scope, the usage link and a disconnect action', async () => {
     const html = await render({ status: connectedStatus() });
@@ -198,16 +214,20 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).toContain('Try again');
   });
 
-  it('reports the live connection when a declined attempt is returned late', async () => {
+  it('shows the returned alert beside a live connection without replacing its identity or actions', async () => {
     const html = await render({
-      status: connectedStatus(),
+      status: connectedStatus({ enabled: true }),
       authErrorCode: 'access_denied',
     });
 
-    expect(html).not.toContain('data-slot="alert"');
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
     expect(html).toContain('Connected as shared@example.com');
+    expect(html).toContain('It is not your own connection.');
+    expect(html).toContain(USAGE_LINK_SUMMARY);
+    expect(html).toContain(CHATGPT_USAGE_SETTINGS_URL);
+    expect(html).toContain('role="switch"');
     expect(html).toContain('Disconnect');
-    expect(html).not.toContain('ChatGPT was not connected');
   });
 
   it('renders a returned authorization error as a destructive alert with the specific declined copy', async () => {

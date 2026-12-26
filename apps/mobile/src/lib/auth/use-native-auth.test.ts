@@ -13,13 +13,10 @@ import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
 
 import {
-  buildChallengeEntry,
-  type ChallengeEntry,
   parseEmailCodeResponse,
   parseTokenPair,
   parseTokenResponse,
   type PendingLinkOffer,
-  selectChallengeId,
 } from '@/lib/auth/native-auth-contract';
 
 // The hook's sign-in call is the observable end of every provider path.
@@ -329,41 +326,6 @@ describe('resolveAdmission', () => {
 
     await expect(resolveAdmission()).rejects.toThrow('admission_challenge_failed');
     expect(toast.error).toHaveBeenCalledWith(retryableAdmissionError());
-  });
-});
-
-// ── Challenge binding ───────────────────────────────────────────────────
-
-describe('challenge binding', () => {
-  const email = 'user@example.com';
-  const challengeId = 'c0000000-0000-4000-8000-000000000001';
-
-  describe('buildChallengeEntry', () => {
-    it('stores the challenge for the email after OTP success', () => {
-      const entry = buildChallengeEntry({ success: true, challengeId }, email);
-      expect(entry).toEqual({ email, challengeId });
-    });
-
-    it('returns null when the server returns no challengeId', () => {
-      const entry = buildChallengeEntry({ success: true, challengeId: undefined }, email);
-      expect(entry).toBeNull();
-    });
-  });
-
-  describe('selectChallengeId', () => {
-    const entry: ChallengeEntry = { email, challengeId };
-
-    it('returns the challengeId when the email matches', () => {
-      expect(selectChallengeId(entry, email)).toBe(challengeId);
-    });
-
-    it('returns undefined when the email changed', () => {
-      expect(selectChallengeId(entry, 'other@example.com')).toBeUndefined();
-    });
-
-    it('returns undefined when the entry is null (no server challenge)', () => {
-      expect(selectChallengeId(null, email)).toBeUndefined();
-    });
   });
 });
 

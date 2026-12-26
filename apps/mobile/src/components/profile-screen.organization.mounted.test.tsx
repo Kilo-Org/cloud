@@ -248,7 +248,12 @@ describe('ProfileScreen Organization section', () => {
 
     flushIdle();
     const viewTitle = i18n.t('profile.viewOrganization');
-    await waitFor(() => findConfigureRows(root, viewTitle).length === 1);
+    // The row shows the same view title and stays disabled until the active
+    // membership resolves, so wait for the role label to settle.
+    await waitFor(() => {
+      const [row] = findConfigureRows(root, viewTitle);
+      return row?.props.disabled === false;
+    });
 
     expect(findConfigureRows(root, i18n.t('profile.manageOrganization'))).toHaveLength(0);
     expect(

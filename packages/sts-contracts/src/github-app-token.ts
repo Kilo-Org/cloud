@@ -87,6 +87,13 @@ export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
     clientId: 'Iv23li0082Ov52Kq90Dt',
     installationId: 196514838,
   },
+  'kilo-infra-github': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-infra-github',
+    appId: 6407900,
+    clientId: 'Iv23liaFaTAPuzCEENG1',
+    installationId: 197822711,
+  },
 } as const;
 
 export type StsGithubAppRelayInstallationName = keyof typeof STS_GITHUB_APP_RELAY_INSTALLATIONS;
@@ -95,6 +102,7 @@ export type StsGithubAppRelayInstallation = {
   name: StsGithubAppRelayInstallationName;
   owner: string;
   appSlug: string;
+  appId?: number;
   clientId: string;
   installationId: number;
 };

@@ -420,7 +420,13 @@ type PinnedGithubAppGrant = {
 /** Exact comparison of a policy's one `github-app-token` grant against a pinned exception. */
 function matchesPinnedGithubAppGrant(policy: Policy, expected: PinnedGithubAppGrant): boolean {
   if (policy.dynamic.length !== 1) return false;
-  const entry = githubAppTokenGrant(policy);
+  return matchesGithubAppGrant(githubAppTokenGrant(policy), expected);
+}
+
+function matchesGithubAppGrant(
+  entry: GithubAppTokenGrant | undefined,
+  expected: PinnedGithubAppGrant
+): boolean {
   if (entry === undefined) return false;
   if (entry.installation !== expected.installation) return false;
   if (!sameList(entry.repositories, expected.repositories)) return false;
@@ -433,6 +439,23 @@ function matchesPinnedGithubAppGrant(policy: Policy, expected: PinnedGithubAppGr
   const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
   return expectedKeys.every(key => permissions[key] === expected.permissions[key]);
 }
+
+const BOUNCER_INFRA_GITHUB_GRANT = {
+  installation: 'kilo-infra-github',
+  repositories: [
+    'Kilo-Org/cloud',
+    'Kilo-Org/bouncer',
+    'Kilo-Org/byok_lambda',
+    'Kilo-Org/kilo-workflow',
+  ],
+  permissions: {
+    administration: 'read',
+    actions: 'read',
+    members: 'read',
+  },
+  maxPerHour: 6,
+  maxPerRun: 1,
+} as const satisfies PinnedGithubAppGrant;
 
 const KILO_MCP_RELEASE_APP_GRANT = {
   installation: 'kilo-maintainer',
@@ -605,6 +628,7 @@ export const INFRA_PLAN_POLICIES = [
   },
   {
     workload: 'ci-infra-bouncer-apply',
+    githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
     repository: 'Kilo-Org/bouncer',
     repositoryId: '1395255492',
     repositoryOwnerId: '201822503',
@@ -629,6 +653,7 @@ export const INFRA_PLAN_POLICIES = [
   },
   {
     workload: 'ci-infra-bouncer-drift',
+    githubAppToken: BOUNCER_INFRA_GITHUB_GRANT,
     repository: 'Kilo-Org/bouncer',
     repositoryId: '1395255492',
     repositoryOwnerId: '201822503',
@@ -686,7 +711,10 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     identity.legacySubject === undefined &&
     identity.repoContextRef === undefined &&
     sameList(policy.environments, ['production']) &&
-    policy.dynamic.length === 1 &&
+    ('githubAppToken' in pin
+      ? policy.dynamic.length === 2 &&
+        matchesGithubAppGrant(githubAppTokenGrant(policy), pin.githubAppToken)
+      : policy.dynamic.length === 1) &&
     grant !== undefined &&
     Object.entries(grant).every(
       ([key, value]) => value === undefined || PINNED_INFRA_PLAN_GRANT_KEYS[key] === true
@@ -1600,6 +1628,16 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
 export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
+  if (
+    entry.installation === BOUNCER_INFRA_GITHUB_GRANT.installation &&
+    (identity.kind !== 'github-oidc' ||
+      githubAppTokenGrant(policy)?.installation !== BOUNCER_INFRA_GITHUB_GRANT.installation ||
+      !isPinnedInfraPlanPolicy(policy, identity))
+  ) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-infra-github requires a pinned bouncer infra plan`
+    );
+  }
   const isKwfPublisherGrant =
     entry.installation === 'kwf-publisher' && isPinnedKwfPublisherIdentity(policy);
   const isKwfDepsBumpGrant =

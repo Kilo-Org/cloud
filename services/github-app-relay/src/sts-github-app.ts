@@ -341,6 +341,7 @@ function validateInstallationReply(
   const account: unknown = Reflect.get(value, 'account');
   if (
     id !== pinned.installationId ||
+    ('appId' in pinned && Reflect.get(value, 'app_id') !== pinned.appId) ||
     appSlug !== pinned.appSlug ||
     typeof account !== 'object' ||
     account === null ||

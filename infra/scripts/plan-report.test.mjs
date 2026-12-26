@@ -38,7 +38,7 @@ shift || true
 has_arg() { local want="$1"; shift; for arg in "$@"; do [ "$arg" = "$want" ] && return 0; done; return 1; }
 has_arg -no-color "$@" || exit 97
 if [ -n "\${FAKE_ENV_LOG:-}" ]; then
-  echo "$cmd $(env | grep -E '^(AXIOM_API_TOKEN|CLOUDFLARE_API_TOKEN|INFISICAL_TOKEN|STRIPE_API_KEY|SUPABASE_ACCESS_TOKEN|VERCEL_API_TOKEN)=.*-test$' | sort | paste -sd ' ' -)" >> "$FAKE_ENV_LOG"
+  echo "$cmd $(env | grep -E '^(AXIOM_API_TOKEN|CLOUDFLARE_API_TOKEN|GITHUB_TOKEN|INFISICAL_TOKEN|STRIPE_API_KEY|SUPABASE_ACCESS_TOKEN|VERCEL_API_TOKEN)=.*-test$' | sort | paste -sd ' ' -)" >> "$FAKE_ENV_LOG"
 fi
 is_saved_plan() { [ "\${1##*/}" = tfplan ] && cmp -s "$1" "$FAKE_PLAN_JSON"; }
 case "$cmd" in
@@ -1046,6 +1046,7 @@ test('only tofu plan and tofu apply receive the provider tokens', () => {
   const tokens = {
     AXIOM_API_TOKEN: 'ax-test',
     CLOUDFLARE_API_TOKEN: 'cf-test',
+    GITHUB_TOKEN: 'gh-test',
     INFISICAL_TOKEN: 'infisical-test',
     STRIPE_API_KEY: 'st-test',
     SUPABASE_ACCESS_TOKEN: 'sb-test',

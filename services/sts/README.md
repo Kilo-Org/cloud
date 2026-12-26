@@ -738,8 +738,8 @@ so a policy without it requests nothing. No policy may name a minting credential
 (`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
 `KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
 `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
-`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`) in `secrets`, whatever its
-identity.
+`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`) in `secrets`,
+whatever its identity.
 
 ```yaml
 scopes: ['web:sts.canary']
@@ -1036,6 +1036,11 @@ Infrastructure plan and daily drift jobs (STS environment `production` only, on 
 | `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `infra-apply.yml` | `production` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 | `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
 | `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+
+Only the two bouncer infra jobs can request `kilo-infra-github` installation tokens for
+`cloud`, `bouncer`, `byok_lambda` and `kilo-workflow`. The grant allows repository Administration
+and Actions read and organization Members read. Actions read also grants access to the workflow
+logs and artifacts of all four repositories.
 
 The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
 short-lived Vercel token through `.github/actions/vercel-oidc-token`, with one Vercel OIDC policy
@@ -1425,8 +1430,9 @@ the same kind of token under a read-only grant. STS reads the App private key fr
 App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the KWF publisher App's from
 `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, the kilocode release-committer App's from
 `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, the `kilo-env-sync` App's from
-`/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`, and the `kilo-kwf-gh-runner` App's from
-`/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
+`/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`, the `kilo-kwf-gh-runner` App's from
+`/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, and the inventory App's from
+`/ci/minting/KILO_INFRA_GITHUB_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
 JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
 the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
 calls `POST /app/installations/<id>/access_tokens` with the grant's exact
@@ -1525,7 +1531,8 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
    release-committer App's PEM key at `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`,
    the dedicated `kilo-env-sync` App's PEM key at `/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`, and
    the dedicated `kilo-kwf-gh-runner` App's PEM key at
-   `/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`,
+   `/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY` and the `kilo-infra-github` App's PEM key
+   at `/ci/minting/KILO_INFRA_GITHUB_APP_PRIVATE_KEY`,
    readable by the
    `minting` identity alone; rotating any App key is replacing its `/ci/minting` value, and no
    policy may name any of them as a bundle secret.

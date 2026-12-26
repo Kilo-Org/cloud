@@ -1,4 +1,5 @@
 import 'server-only';
+import type { RootRouter } from '@/routers/root-router';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { organizationsRouter } from '@/routers/organizations/organization-router';
 import { userRouter } from '@/routers/user-router';
@@ -36,13 +37,7 @@ import { byokRouter } from '@/routers/byok-router';
 import { userExportsRouter } from '@/routers/user-exports-router';
 import { webhookTriggersRouter } from '@/routers/webhook-triggers-router';
 
-/**
- * Mobile-scoped tRPC router. Composes only the namespaces the mobile app
- * consumes, so `@kilocode/trpc/mobile` ships a smaller client-facing type
- * surface than the full `RootRouter`. `root-router.ts` remains the single
- * source of the server router composition: every namespace listed here must
- * also be mounted there, or the call fails at runtime.
- */
+// Mobile subset of `RootRouter`; each key must be mounted in `root-router.ts` (checked below).
 const mobileRouter = createTRPCRouter({
   organizations: organizationsRouter,
   user: userRouter,
@@ -85,4 +80,8 @@ const mobileRouter = createTRPCRouter({
 });
 
 export type MobileRouter = typeof mobileRouter;
+
+type _AssertNever<T extends never> = T;
+type _CheckMobileNamespaces = _AssertNever<Exclude<keyof MobileRouter, keyof RootRouter>>;
+
 export type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';

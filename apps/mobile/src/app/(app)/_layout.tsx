@@ -3,6 +3,7 @@ import { appScreenLayout } from '@/components/app-screen-layout';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
+import { NEW_SESSION_ROUTE_NAME } from '@/components/agents/session-list-routes';
 import { UserWebConnectionProvider } from '@/components/agents/user-web-connection-provider';
 import { EventServiceProvider } from '@/components/event-service-provider';
 import { PickerLaunchRestoreMount } from '@/components/agents/picker-launch-restore-mount';
@@ -203,7 +204,7 @@ export default function AppLayout() {
               name="pr-review/[owner]/[repo]/[number]"
               options={{ headerShown: false }}
             />
-            <Stack.Screen name="agent-chat/new" options={{ headerShown: false }} />
+            <Stack.Screen name={NEW_SESSION_ROUTE_NAME} options={{ headerShown: false }} />
             <Stack.Screen name="agent-chat/[session-id]" />
             <Stack.Screen name="native-remote" />
             <Stack.Screen name="ssh/index" />

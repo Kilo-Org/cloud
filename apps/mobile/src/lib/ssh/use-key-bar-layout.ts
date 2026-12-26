@@ -92,7 +92,7 @@ function startLoad(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (listeners.size === 1 && !loadStarted) {
+  if (!loadStarted || snapshot.status === 'error') {
     startLoad();
   }
   return () => {

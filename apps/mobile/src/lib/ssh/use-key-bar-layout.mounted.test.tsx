@@ -1,10 +1,11 @@
-import { createElement, Fragment } from 'react';
+import { createElement, Fragment, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
 
 import {
   DEFAULT_KEY_BAR_LAYOUT,
+  type KeyBarLayout,
   moveKeyBarKey,
   moveKeyBarKeyTo,
   serializeKeyBarLayout,
@@ -59,7 +60,7 @@ async function flush(): Promise<void> {
   });
 }
 
-async function edit(action: () => void): Promise<void> {
+async function settle(action: () => void): Promise<void> {
   await act(async () => {
     action();
     await vi.dynamicImportSettled();
@@ -75,23 +76,33 @@ function Probe({ index }: Readonly<{ index: number }>): null {
   return null;
 }
 
-async function mountPair(): Promise<void> {
+const single = createElement(Probe, { index: 0 });
+const pair = createElement(Fragment, null, single, createElement(Probe, { index: 1 }));
+
+async function mount(element: ReactElement): Promise<TestRenderer.ReactTestRenderer> {
   const held: { renderer?: TestRenderer.ReactTestRenderer } = {};
-  states.length = 0;
   await act(async () => {
-    held.renderer = TestRenderer.create(
-      createElement(
-        Fragment,
-        null,
-        createElement(Probe, { index: 0 }),
-        createElement(Probe, { index: 1 })
-      )
-    );
+    held.renderer = TestRenderer.create(element);
     await vi.dynamicImportSettled();
   });
-  if (held.renderer) {
-    mounted.push(held.renderer);
+  const renderer = held.renderer;
+  if (!renderer) {
+    throw new Error('renderer was not created');
   }
+  mounted.push(renderer);
+  return renderer;
+}
+
+async function mountPair(): Promise<void> {
+  states.length = 0;
+  await mount(pair);
+}
+
+function expectMountedBars(layout: KeyBarLayout): void {
+  expect(states[0]?.layout).toEqual(layout);
+  expect(states[1]?.layout).toEqual(layout);
+  expect(states[0]?.status).toBe('ready');
+  expect(states[1]?.status).toBe('ready');
 }
 
 beforeEach(() => {
@@ -135,18 +146,13 @@ describe('useKeyBarLayout across mounted terminals', () => {
     expect(states[1]?.status).toBe('loading');
 
     const stored = setKeyBarKeyHidden(moveKeyBarKeyTo(DEFAULT_KEY_BAR_LAYOUT, 0, 2), 'tilde', true);
-    await act(async () => {
+    await settle(() => {
       load.resolve(serializeKeyBarLayout(stored));
-      await vi.dynamicImportSettled();
-      await flushMicrotasks();
     });
-    expect(states[0]?.layout).toEqual(stored);
-    expect(states[1]?.layout).toEqual(stored);
-    expect(states[0]?.status).toBe('ready');
-    expect(states[1]?.status).toBe('ready');
+    expectMountedBars(stored);
     expect(kv.getItem).toHaveBeenCalledTimes(1);
 
-    await edit(() => {
+    await settle(() => {
       states[0]?.move('esc', 1);
     });
     const edited = moveKeyBarKey(stored, 'esc', 1);
@@ -166,14 +172,14 @@ describe('useKeyBarLayout across mounted terminals', () => {
     expect(states[1]?.status).toBe('ready');
 
     const first = moveKeyBarKey(DEFAULT_KEY_BAR_LAYOUT, 'esc', 1);
-    await edit(() => {
+    await settle(() => {
       states[0]?.move('esc', 1);
     });
     expect(states[0]?.layout).toEqual(first);
     expect(states[1]?.layout).toEqual(first);
 
     const second = moveKeyBarKey(first, 'esc', 1);
-    await edit(() => {
+    await settle(() => {
       states[1]?.move('esc', 1);
     });
     expect(states[0]?.layout).toEqual(second);
@@ -186,10 +192,8 @@ describe('useKeyBarLayout across mounted terminals', () => {
       serializeKeyBarLayout(first)
     );
 
-    await act(async () => {
+    await settle(() => {
       firstSave.resolve(undefined);
-      await vi.dynamicImportSettled();
-      await flushMicrotasks();
     });
     expect(kv.setItem).toHaveBeenCalledTimes(2);
     expect(kv.setItem).toHaveBeenNthCalledWith(
@@ -210,16 +214,14 @@ describe('useKeyBarLayout across mounted terminals', () => {
     const failedSave = deferred<undefined>();
     kv.setItem.mockImplementationOnce(() => failedSave.promise);
 
-    await edit(() => {
+    await settle(() => {
       states[0]?.move('esc', 1);
     });
     expect(states[0]?.layout).toEqual(moveKeyBarKey(confirmed, 'esc', 1));
     expect(states[1]?.layout).toEqual(moveKeyBarKey(confirmed, 'esc', 1));
 
-    await act(async () => {
+    await settle(() => {
       failedSave.reject(new Error('storage offline'));
-      await vi.dynamicImportSettled();
-      await flushMicrotasks();
     });
     expect(states[0]?.layout).toEqual(confirmed);
     expect(states[1]?.layout).toEqual(confirmed);
@@ -232,22 +234,17 @@ describe('useKeyBarLayout across mounted terminals', () => {
     kv.getItem.mockImplementationOnce(() => load.promise);
     await mountPair();
 
-    await edit(() => {
+    await settle(() => {
       states[0]?.move('esc', 1);
     });
     const edited = moveKeyBarKey(DEFAULT_KEY_BAR_LAYOUT, 'esc', 1);
     expect(states[1]?.layout).toEqual(edited);
     expect(states[1]?.status).toBe('ready');
 
-    await act(async () => {
+    await settle(() => {
       load.resolve(serializeKeyBarLayout(setKeyBarKeyHidden(DEFAULT_KEY_BAR_LAYOUT, 'tab', true)));
-      await vi.dynamicImportSettled();
-      await flushMicrotasks();
     });
-    expect(states[0]?.layout).toEqual(edited);
-    expect(states[1]?.layout).toEqual(edited);
-    expect(states[0]?.status).toBe('ready');
-    expect(states[1]?.status).toBe('ready');
+    expectMountedBars(edited);
   });
 
   it('ignores a load failure once a newer edit owns the state', async () => {
@@ -255,20 +252,15 @@ describe('useKeyBarLayout across mounted terminals', () => {
     kv.getItem.mockImplementationOnce(() => load.promise);
     await mountPair();
 
-    await edit(() => {
+    await settle(() => {
       states[0]?.move('esc', 1);
     });
     const edited = moveKeyBarKey(DEFAULT_KEY_BAR_LAYOUT, 'esc', 1);
 
-    await act(async () => {
+    await settle(() => {
       load.reject(new Error('locked'));
-      await vi.dynamicImportSettled();
-      await flushMicrotasks();
     });
-    expect(states[0]?.layout).toEqual(edited);
-    expect(states[1]?.layout).toEqual(edited);
-    expect(states[0]?.status).toBe('ready');
-    expect(states[1]?.status).toBe('ready');
+    expectMountedBars(edited);
   });
 
   it('reloads the shared layout for every mounted bar on retry and restores defaults', async () => {
@@ -276,10 +268,8 @@ describe('useKeyBarLayout across mounted terminals', () => {
     kv.getItem.mockImplementationOnce(() => firstLoad.promise);
     await mountPair();
 
-    await act(async () => {
+    await settle(() => {
       firstLoad.reject(new Error('locked'));
-      await vi.dynamicImportSettled();
-      await flushMicrotasks();
     });
     expect(states[0]?.status).toBe('error');
     expect(states[1]?.status).toBe('error');
@@ -288,29 +278,63 @@ describe('useKeyBarLayout across mounted terminals', () => {
     const retryLoad = deferred<string | null>();
     kv.getItem.mockImplementationOnce(() => retryLoad.promise);
     const stored = moveKeyBarKey(DEFAULT_KEY_BAR_LAYOUT, 'esc', 1);
-    await edit(() => {
+    await settle(() => {
       states[1]?.retry();
     });
     expect(states[0]?.status).toBe('loading');
     expect(states[1]?.status).toBe('loading');
     expect(kv.getItem).toHaveBeenCalledTimes(2);
 
-    await act(async () => {
+    await settle(() => {
       retryLoad.resolve(serializeKeyBarLayout(stored));
-      await vi.dynamicImportSettled();
-      await flushMicrotasks();
     });
-    expect(states[0]?.layout).toEqual(stored);
-    expect(states[1]?.layout).toEqual(stored);
-    expect(states[0]?.status).toBe('ready');
-    expect(states[1]?.status).toBe('ready');
+    expectMountedBars(stored);
 
-    await edit(() => {
+    await settle(() => {
       states[0]?.restoreDefault();
     });
     expect(states[0]?.layout).toEqual(DEFAULT_KEY_BAR_LAYOUT);
     expect(states[1]?.layout).toEqual(DEFAULT_KEY_BAR_LAYOUT);
     await flush();
     expect(kv.removeItem).toHaveBeenCalledWith('ssh-key-bar', 'layout');
+  });
+
+  it('retries a failed initial load when another terminal mounts later', async () => {
+    kv.getItem.mockRejectedValueOnce(new Error('locked'));
+    const first = await mount(single);
+    await flush();
+    expect(states[0]?.status).toBe('error');
+    expect(kv.getItem).toHaveBeenCalledTimes(1);
+
+    const stored = moveKeyBarKey(DEFAULT_KEY_BAR_LAYOUT, 'esc', 1);
+    kv.getItem.mockResolvedValueOnce(serializeKeyBarLayout(stored));
+    await settle(() => {
+      first.update(pair);
+    });
+    await flush();
+
+    expect(kv.getItem).toHaveBeenCalledTimes(2);
+    expectMountedBars(stored);
+  });
+
+  it('retries a failed initial load when terminals remount from scratch', async () => {
+    kv.getItem.mockRejectedValueOnce(new Error('locked'));
+    const first = await mount(single);
+    await flush();
+    expect(states[0]?.status).toBe('error');
+
+    await settle(() => {
+      first.unmount();
+    });
+
+    const stored = moveKeyBarKey(DEFAULT_KEY_BAR_LAYOUT, 'esc', 1);
+    kv.getItem.mockResolvedValueOnce(serializeKeyBarLayout(stored));
+    states.length = 0;
+    await mount(single);
+    await flush();
+
+    expect(kv.getItem).toHaveBeenCalledTimes(2);
+    expect(states[0]?.status).toBe('ready');
+    expect(states[0]?.layout).toEqual(stored);
   });
 });

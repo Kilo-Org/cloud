@@ -8,12 +8,10 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { openExternalUrl } from '@/lib/external-link';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { storeUrlForPlatform } from '@/lib/store-links';
 import { i18n } from '@/i18n';
 
-const STORE_URL =
-  Platform.OS === 'ios'
-    ? 'https://apps.apple.com/app/id6761193135'
-    : 'https://play.google.com/store/apps/details?id=com.kilocode.kiloapp';
+const STORE_URL = storeUrlForPlatform(Platform.OS);
 
 export function ForceUpdateScreen() {
   const colors = useThemeColors();

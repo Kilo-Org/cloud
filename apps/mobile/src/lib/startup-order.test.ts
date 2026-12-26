@@ -136,4 +136,24 @@ describe('root layout startup order (text contract)', () => {
       false
     );
   });
+
+  it('defers iOS widget registration past root layout module evaluation', () => {
+    const codeSource = stripComments(layoutSource);
+    const staticImport = /^\s*import\s+(?:[^'"]*from\s+)?['"]@\/glanceable-ios\/register['"]/m.exec(
+      codeSource
+    );
+    expect(
+      staticImport,
+      '_layout.tsx must not statically import @/glanceable-ios/register at module scope'
+    ).toBe(null);
+
+    const registrationEffect =
+      /if\s*\(\s*Platform\.OS\s*!==\s*'ios'\s*\)\s*\{\s*return;\s*\}[\s\S]{0,200}?require\(\s*['"]@\/glanceable-ios\/register['"]\s*\)/.exec(
+        codeSource
+      );
+    expect(
+      registrationEffect,
+      '_layout.tsx must require @/glanceable-ios/register inside a Platform.OS-guarded effect'
+    ).not.toBe(null);
+  });
 });

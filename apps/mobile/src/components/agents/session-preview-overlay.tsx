@@ -218,7 +218,13 @@ function SessionPreviewContent({
     }
   }, [deleteDialog, releasePreview]);
 
-  const closePreview = useCallback(closeSessionPreviewStore, []);
+  const closePreview = useCallback(() => {
+    // A menu action takes over from any dismissal already in flight (the menu
+    // rows stay pressable during the exit animation), so cancel a pending focus
+    // restore instead of pulling focus back after navigation.
+    restoreFocusRef.current = null;
+    closeSessionPreviewStore();
+  }, []);
   const dismissPreview = useCallback(() => {
     restoreFocusRef.current = target.restoreFocus
       ? { focus: target.restoreFocus, epoch: getSessionPreviewOpenEpoch() }

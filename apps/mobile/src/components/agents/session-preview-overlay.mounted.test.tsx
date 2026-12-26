@@ -17,7 +17,12 @@ import {
   targetWith,
   textWith,
 } from './session-preview-overlay.test-helpers';
-import { getSessionPreviewSnapshot } from './session-preview-state';
+import {
+  clearSessionPreviewStore,
+  closeSessionPreviewStore,
+  getSessionPreviewSnapshot,
+  releaseSessionPreviewStore,
+} from './session-preview-state';
 import { isModalSurfacePresented } from '@/lib/modal-surface-veil';
 
 beforeEach(resetPreviewHolder);
@@ -618,19 +623,64 @@ describe('SessionPreviewOverlay', () => {
     expect(restoreFocus).not.toHaveBeenCalled();
   });
 
-  it('ignores a pending restore when another preview opens first', async () => {
+  it('ignores a pending restore after another preview opened and released', async () => {
     const restoreFocus = vi.fn<() => void>();
     const renderer = mountOverlay();
     openPreview(targetWith({ sessionId: 'ses-1', restoreFocus }));
 
     pressByLabel(renderer, i18n.t('common.cancel'));
     openPreview(targetWith({ sessionId: 'ses-2' }));
+    // Release ses-2 too: the snapshot target is null again, so only the epoch
+    // mismatch can keep the stale restore from firing.
+    act(() => {
+      closeSessionPreviewStore();
+      releaseSessionPreviewStore();
+    });
     await act(async () => {
       await new Promise<void>(resolve => {
         setTimeout(resolve, 0);
       });
     });
 
+    expect(getSessionPreviewSnapshot().target).toBeNull();
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('ignores a pending restore when the account boundary clears the preview', async () => {
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    clearSessionPreviewStore();
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('does not restore focus when a menu action runs during the exit animation', async () => {
+    const onOpen = vi.fn<() => void>();
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    previewState.deferCloseAnimation = true;
+    openPreview(targetWith({ onOpen, restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    // The overlay stays mounted through the close animation, so its menu rows
+    // are still pressable; the action takes over and cancels the restore.
+    pressByLabel(renderer, i18n.t('glanceable.openSession'));
+    await act(async () => {
+      previewState.pendingAnimationCallbacks.shift()?.();
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
     expect(restoreFocus).not.toHaveBeenCalled();
   });
 });

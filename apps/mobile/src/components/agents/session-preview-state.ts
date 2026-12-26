@@ -142,6 +142,9 @@ export function releaseSessionPreviewStore(): void {
 
 /** Drops the preview at the account boundary: its target is the leaving account's session. */
 export function clearSessionPreviewStore(): void {
+  // Fence any deferred focus restore scheduled before the boundary: its row
+  // belongs to the leaving account, so it must not run under the next one.
+  openEpoch += 1;
   setSessionPreviewState(CLOSED_SESSION_PREVIEW);
 }
 

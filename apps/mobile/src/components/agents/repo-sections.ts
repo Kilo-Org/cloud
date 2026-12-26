@@ -6,6 +6,7 @@ import {
   type RepoPickerSection,
   type RepoPlatform,
 } from '@/lib/picker-bridge';
+import { DEFAULT_REPOSITORY_PLATFORM, toRepositoryLookupKey } from '@/lib/repo-key';
 
 export type RepoOption = {
   fullName: string;
@@ -18,7 +19,7 @@ export type RepoOption = {
 
 export function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
   return {
-    platform: repo.platform ?? 'github',
+    platform: repo.platform ?? DEFAULT_REPOSITORY_PLATFORM,
     fullName: repo.fullName,
     isPrivate: repo.isPrivate,
     ...(repo.workspaceUuid !== undefined ? { workspaceUuid: repo.workspaceUuid } : {}),
@@ -39,9 +40,7 @@ export function buildRepoSections({
   repositories: RepoOption[];
   recents: RepoOption[];
 }): RepoPickerSection[] {
-  const recentKeys = new Set(
-    recents.map(repo => `${repo.platform ?? 'github'}/${repo.fullName.toLowerCase()}`)
-  );
+  const recentKeys = new Set(recents.map(repo => toRepositoryLookupKey(repo)));
   const sections: RepoPickerSection[] = [];
   if (recents.length > 0) {
     sections.push({
@@ -52,10 +51,10 @@ export function buildRepoSections({
   }
   for (const platform of CODE_REVIEW_PLATFORMS) {
     const repos = repositories.filter(repo => {
-      const repoPlatform = repo.platform ?? 'github';
+      const repoPlatform = repo.platform ?? DEFAULT_REPOSITORY_PLATFORM;
       return (
         repoPlatform === platform &&
-        !recentKeys.has(`${repoPlatform}/${repo.fullName.toLowerCase()}`)
+        !recentKeys.has(toRepositoryLookupKey({ platform: repoPlatform, fullName: repo.fullName }))
       );
     });
     if (repos.length > 0) {

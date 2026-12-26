@@ -4,9 +4,11 @@ import {
   gitlabInstanceOrigin,
   providerFingerprintInput,
   providerPrCheckRollupStatus,
+  providerPrIdentityKey,
+  providerPrLegacyKey,
+  type ProviderPrRef,
   providerPrRefKey,
   providerPrScopedKey,
-  type ProviderPrRef,
 } from './contracts';
 
 const GITHUB: ProviderPrRef = { platform: 'github', owner: 'acme', repo: 'api', number: 7 };
@@ -95,8 +97,33 @@ describe('providerPrRefKey', () => {
   });
 });
 
+describe('providerPrLegacyKey', () => {
+  it('lowercases the repository path and keeps the legacy owner/repo#number shape', () => {
+    expect(providerPrLegacyKey({ owner: 'Acme', repo: 'API', number: 7 })).toBe('acme/api#7');
+  });
+});
+
+describe('providerPrIdentityKey', () => {
+  it('keeps the normalized legacy bytes for an absent or GitHub ref', () => {
+    expect(providerPrIdentityKey({ owner: 'Acme', repo: 'API', number: 7 })).toBe('acme/api#7');
+    expect(providerPrIdentityKey({ owner: 'Acme', repo: 'API', number: 7 }, GITHUB)).toBe(
+      'acme/api#7'
+    );
+  });
+
+  it('appends the provider identity once for GitLab and Bitbucket refs', () => {
+    expect(providerPrIdentityKey({ owner: 'acme', repo: 'api', number: 7 }, GITLAB)).toBe(
+      `acme/api#7@${providerPrRefKey(GITLAB)}`
+    );
+    expect(providerPrIdentityKey({ owner: 'acme', repo: 'api', number: 7 }, BITBUCKET)).toBe(
+      `acme/api#7@${providerPrRefKey(BITBUCKET)}`
+    );
+  });
+});
+
 describe('providerPrScopedKey', () => {
-  it('keeps GitHub legacy key bytes unchanged', () => {
+  it('keeps absent-ref and GitHub legacy key bytes unchanged', () => {
+    expect(providerPrScopedKey(undefined, 'acme/api#7')).toBe('acme/api#7');
     expect(providerPrScopedKey(GITHUB, 'acme/api#7')).toBe('acme/api#7');
   });
 

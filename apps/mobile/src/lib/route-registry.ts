@@ -8,6 +8,8 @@
 
 import { useEffect } from 'react';
 
+import { providerPrLegacyKey } from '@kilocode/app-shared/provider-review';
+
 import { type DiffSelection } from './pr-review/diff-selection-bridge';
 import {
   type BranchPickerBridge,
@@ -135,7 +137,7 @@ export const prDiffSelectionSlot = createSlot('prDiffSelection');
  * a selection or request made for one casing is never lost to another.
  */
 export function prRouteKey(pr: { owner: string; repo: string; number: number }): RouteKey {
-  return `${pr.owner.toLowerCase()}/${pr.repo.toLowerCase()}#${pr.number}`;
+  return providerPrLegacyKey(pr);
 }
 
 /** Drop every route slot, e.g. at an account boundary. */

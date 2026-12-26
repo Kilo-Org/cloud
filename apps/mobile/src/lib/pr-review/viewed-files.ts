@@ -1,7 +1,11 @@
 /* eslint-disable max-lines -- one cohesive viewed-files module: provider keying, the bounded shard cache, legacy migration, and clear fencing share one state machine */
 import { z } from 'zod';
 
-import { type ProviderPrRef, providerPrScopedKey } from '@kilocode/app-shared/provider-review';
+import {
+  providerPrIdentityKey,
+  providerPrLegacyKey,
+  type ProviderPrRef,
+} from '@kilocode/app-shared/provider-review';
 
 import { writeAccountMetadata } from '@/lib/auth/account-metadata-write';
 import {
@@ -155,11 +159,9 @@ export type ViewedFilesRef = ProviderPrRef | ViewedFilePrRef;
  */
 export function viewedFilesKey(ref: ViewedFilesRef): string {
   if ('platform' in ref) {
-    const triple = providerPrTriple(ref);
-    const legacy = `${triple.owner.toLowerCase()}/${triple.repo.toLowerCase()}#${triple.number}`;
-    return providerPrScopedKey(ref, legacy);
+    return providerPrIdentityKey(providerPrTriple(ref), ref);
   }
-  return `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`;
+  return providerPrLegacyKey(ref);
 }
 
 function parseMap(raw: string | null): ViewedFileMap {

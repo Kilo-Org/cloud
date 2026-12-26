@@ -3,7 +3,6 @@ import { type File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 
 import { parseCloudAgentAttachmentUrl } from '@/components/agents/file-part-preview';
-import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
 import {
   type ArtifactMirrorFile,
   type ArtifactMirrorSession,
@@ -11,6 +10,7 @@ import {
   safeArtifactSessionName,
   uniqueArtifactDisplayNames,
 } from '@/lib/artifacts/artifact-mirror-manifest';
+import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { trpcClient } from '@/lib/trpc';
 import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from '@/lib/url-authority';
@@ -745,17 +745,6 @@ function toMirrorFile(artifact: MaterializedArtifact): ArtifactMirrorFile {
     mime: artifact.mime,
     size: artifact.size,
   };
-}
-
-/** Decoded byte count of a base64 payload, from its length and padding. */
-function base64DecodedByteLength(payload: string): number {
-  let padding = 0;
-  if (payload.endsWith('==')) {
-    padding = 2;
-  } else if (payload.endsWith('=')) {
-    padding = 1;
-  }
-  return Math.floor((payload.length * 3) / 4) - padding;
 }
 
 function deleteQuietly(file: File): void {

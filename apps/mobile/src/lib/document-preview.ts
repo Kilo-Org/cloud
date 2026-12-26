@@ -1,8 +1,8 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
-import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { writeBase64DataUrlCacheFile } from '@/lib/base64-data-url';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
@@ -346,14 +346,14 @@ async function writeDataUrlToCache(
   url: string,
   input: { key: string; filename: string | undefined; target: DocumentPreviewTarget }
 ): Promise<MaterializedRemoteFile> {
-  const payload = stripDataUrlBase64Prefix(url, input.target.mimeType);
-  if (payload === undefined) {
+  const written = await writeBase64DataUrlCacheFile(url, input.target.mimeType, {
+    directoryName: CACHE_DIR_NAME,
+    filename: previewCacheFilename(input),
+  });
+  if (written === undefined) {
     throw new Error('decode-failed');
   }
-  const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
-  directory.create({ idempotent: true, intermediates: true });
-  const file = new File(directory, previewCacheFilename(input));
-  await file.write(payload, { encoding: 'base64' });
+  const file = written.file;
   return {
     uri: file.uri,
     delete: () => {

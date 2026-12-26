@@ -4,18 +4,16 @@ import { type UserInteractionEvent } from 'expo-widgets';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glanceable/approve-ask';
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
+import { readSignedInScope } from '@/lib/glanceable/scope';
 import { readWaitingAsk, recordWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import {
   getLiveActivityEnabled,
   whenLiveActivityPreferenceLoaded,
 } from '@/lib/hooks/use-live-activity-preference';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
 import {
@@ -235,34 +233,36 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
 /**
  * Answer one session card's request. Every session card ends on an
  * organization switch, so the stored selection is the scope the card was
- * started in. A locked keychain throws, which is a failed press the user can
- * retry.
+ * started in. An unreadable or unconfirmed scope is a failed press the user
+ * can retry; a signed-out or blank user answers nothing.
  */
 async function answerSessionCard(
   kiloSessionId: string,
   approvalKey: string
 ): Promise<GlanceableApproveResult> {
   try {
-    const [storedOrganization, storedUserId] = await Promise.all([
-      readStoredValue(ORGANIZATION_STORAGE_KEY),
-      readStoredValue(ACTIVE_USER_ID_KEY),
-    ]);
-    const organizationId = organizationIdFromStoredSelection(storedOrganization);
-    const userId = storedUserId;
+    const scope = await readSignedInScope();
+    if (scope.status === 'unavailable') {
+      return { kind: 'retryable' };
+    }
+    if (scope.status !== 'known' || scope.userId.length === 0) {
+      return { kind: 'none' };
+    }
     const scopes = await readSessionCardScopes();
     if (scopes === null) {
       return { kind: 'retryable' };
     }
     if (
-      userId === null ||
-      userId.length === 0 ||
-      !isSessionCardScopeCurrent(scopes.get(kiloSessionId), { userId, organizationId })
+      !isSessionCardScopeCurrent(scopes.get(kiloSessionId), {
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+      })
     ) {
       return { kind: 'none' };
     }
     return await runGlanceableApprove({
       now: () => Date.now(),
-      target: { kiloSessionId, organizationId, approvalKey },
+      target: { kiloSessionId, organizationId: scope.organizationId, approvalKey },
     });
   } catch {
     return { kind: 'retryable' };

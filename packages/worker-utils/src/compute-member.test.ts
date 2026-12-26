@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { computeMemberId, computeMemberMetadata } from './compute-member';
 import {
   CLOUD_AGENT_CONTAINER_SKUS,
+  CLOUD_AGENT_SERVICE_PREFIX,
+  CODE_REVIEW_ORIGIN,
+  CODE_REVIEW_SANDBOX_ID_PREFIX,
   billingCapacityForSandboxClass,
   codeReviewBillingStatusSchema,
   containersBillingStatusSchema,
@@ -65,6 +68,11 @@ describe('compute member attribution', () => {
     for (const service of ['unknown', 'toString', 'constructor', '__proto__']) {
       expect(sandboxCapacityForService(service)).toBeNull();
     }
+  });
+  it('pins canonical service and code-review naming constants', () => {
+    expect(CLOUD_AGENT_SERVICE_PREFIX).toBe('cloud-agent-next-');
+    expect(CODE_REVIEW_ORIGIN).toBe('code-review');
+    expect(CODE_REVIEW_SANDBOX_ID_PREFIX).toBe('crv-');
   });
   it('classifies Cloud Agent services by exact name or dash prefix', () => {
     expect(isCloudAgentService('cloud-agent-next')).toBe(true);

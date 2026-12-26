@@ -10,6 +10,11 @@ import {
   DEFAULT_STALE_INTERVAL_GRACE_SECONDS,
   type RecordStartInput,
 } from '@kilocode/container-usage';
+import {
+  CLOUD_AGENT_SERVICE_PREFIX,
+  CODE_REVIEW_ORIGIN,
+  CODE_REVIEW_SANDBOX_ID_PREFIX,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 
 export const USER_CONTAINER_LIMIT = 20;
 export const LOW_BALANCE_CONTAINER_LIMIT = 3;
@@ -25,8 +30,9 @@ const LIVE_INTERVAL_WINDOW_SECONDS = Math.min(
   DEFAULT_STALE_INTERVAL_GRACE_SECONDS
 );
 const LIVE_INTERVAL_WINDOW = sql`now() - make_interval(secs => ${LIVE_INTERVAL_WINDOW_SECONDS})`;
-const CLOUD_AGENT_SERVICE_PATTERN = 'cloud-agent-next-%';
-const CODE_REVIEW_SERVICE_PATTERN = '%code-review%';
+const CLOUD_AGENT_SERVICE_PATTERN = `${CLOUD_AGENT_SERVICE_PREFIX}%`;
+const CODE_REVIEW_SERVICE_PATTERN = `%${CODE_REVIEW_ORIGIN}%`;
+const CODE_REVIEW_INSTANCE_PATTERN = `${CODE_REVIEW_SANDBOX_ID_PREFIX}%`;
 
 type Transaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type CapacityRequest = Pick<RecordStartInput, 'subject' | 'actor' | 'instanceId' | 'metadata'>;
@@ -46,7 +52,10 @@ export type ContainerLimitRejection = {
 };
 
 function isExempt(request: CapacityRequest): boolean {
-  return request.metadata?.origin === 'code-review' || request.instanceId.startsWith('crv-');
+  return (
+    request.metadata?.origin === CODE_REVIEW_ORIGIN ||
+    request.instanceId.startsWith(CODE_REVIEW_SANDBOX_ID_PREFIX)
+  );
 }
 
 /**
@@ -122,8 +131,8 @@ function liveContainersPredicate(instanceId: string, filter: SQL | undefined): S
     gt(container_usage_interval.last_seen_at, LIVE_INTERVAL_WINDOW),
     like(container_usage_interval.service, CLOUD_AGENT_SERVICE_PATTERN),
     notLike(container_usage_interval.service, CODE_REVIEW_SERVICE_PATTERN),
-    notLike(container_usage_interval.instance_id, 'crv-%'),
-    sql`coalesce(${container_usage_interval.metadata}->>'origin', '') <> 'code-review'`,
+    notLike(container_usage_interval.instance_id, CODE_REVIEW_INSTANCE_PATTERN),
+    sql`coalesce(${container_usage_interval.metadata}->>'origin', '') <> ${CODE_REVIEW_ORIGIN}`,
     // A restarted sandbox can still have an open interval from its previous container.
     ne(container_usage_interval.instance_id, instanceId),
   ];

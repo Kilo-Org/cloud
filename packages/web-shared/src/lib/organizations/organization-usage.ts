@@ -26,6 +26,10 @@ import { sendBalanceAlertEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchLowBalancePush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { after } from 'next/server';
 import { subHours } from 'date-fns';
+import {
+  MAX_DAILY_LIMIT_USD,
+  MAX_MONTHLY_LIMIT_USD,
+} from '@kilocode/web-shared/lib/organizations/constants';
 
 import {
   maybePerformAutoTopUp,
@@ -429,9 +433,6 @@ export async function ingestOrganizationTokenUsage(usage: CoreUsage): Promise<vo
   scheduleOrganizationLowBalanceAlert(usage.organization_id, result);
   scheduleOrganizationUsageAutoTopUp(result);
 }
-
-const MAX_DAILY_LIMIT_USD = 2000;
-const MAX_MONTHLY_LIMIT_USD = 100_000;
 
 function maxLimitUsd(limitType: OrganizationUserLimitType): number {
   return limitType === 'monthly' ? MAX_MONTHLY_LIMIT_USD : MAX_DAILY_LIMIT_USD;

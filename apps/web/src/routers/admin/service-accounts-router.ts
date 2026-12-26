@@ -17,6 +17,7 @@ import {
   MonthlyLimitUsdSchema,
   ServiceAccountDescriptionSchema,
   ServiceAccountNameSchema,
+  ServiceAccountStatusSchema,
 } from '@/routers/service-accounts-schemas';
 
 /**
@@ -112,7 +113,7 @@ export const adminServiceAccountsRouter = createTRPCRouter({
       z.object({
         organizationId: z.uuid(),
         serviceAccountId: z.uuid(),
-        status: z.enum(['active', 'suspended']),
+        status: ServiceAccountStatusSchema,
       })
     )
     .mutation(async ({ input }) => {

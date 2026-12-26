@@ -20,6 +20,7 @@ import {
   buildGitLabCloneUrl,
   validateGitLabRepoAccessForIntegration,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
+import { GitLabRepositoriesFetchError } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import {
   GitLabInstanceUrlError,
@@ -45,6 +46,17 @@ import { getGitLabIntegration } from '@/lib/integrations/gitlab-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { authorizeGitHubRepository } from '@/lib/bot/github-repository-permission';
 import { authorizeGitLabProject } from '@/lib/bot/gitlab-project-permission';
+
+function isInvalidGitLabInstanceUrlError(error: unknown): boolean {
+  if (error instanceof GitLabInstanceUrlError) {
+    return !error.transient;
+  }
+  return (
+    error instanceof GitLabRepositoriesFetchError &&
+    error.failure.kind === 'other' &&
+    error.failure.reason === 'invalid_instance_url'
+  );
+}
 
 function buildBotCallbackUrl(botRequestId: string, currentStep: number | undefined): string {
   const url = new URL(`/api/internal/bot-session-callback/${botRequestId}`, APP_URL);
@@ -161,7 +173,7 @@ export default async function spawnCloudAgentSession(
 
   if (args.gitlabProject) {
     const gitLabProjectErrorResponse = (error: unknown) => {
-      if (error instanceof GitLabInstanceUrlError) {
+      if (isInvalidGitLabInstanceUrlError(error)) {
         return {
           response:
             "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",

@@ -194,11 +194,11 @@ const classifyGitLabRepositoriesFailure = (error: unknown): GitLabRepositoriesFa
   if (error instanceof GitLabProjectsResponseError) {
     return { kind: 'other', errorName: sanitizeGitLabErrorName(error), reason: 'invalid_response' };
   }
-  if (error instanceof GitLabInstanceUrlError && error.transient) {
+  if (error instanceof GitLabInstanceUrlError) {
     return {
       kind: 'other',
       errorName: sanitizeGitLabErrorName(error),
-      reason: 'transient_network',
+      reason: error.transient ? 'transient_network' : 'invalid_instance_url',
     };
   }
   if (error instanceof GitLabListingTimeoutError) {
@@ -299,15 +299,19 @@ export async function validateGitLabRepoAccessForIntegration(
     return false;
   }
 
-  const result = await fetchGitLabRepositoriesForIntegration(integration, actor, false);
+  try {
+    const result = await fetchGitLabRepositoriesForIntegration(integration, actor, false);
 
-  if (!result.integrationInstalled || !result.repositories.length) {
-    return false;
+    if (!result.integrationInstalled || !result.repositories.length) {
+      return false;
+    }
+
+    return result.repositories.some(
+      repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
+    );
+  } catch (error) {
+    throw reportGitLabRepositoriesFailure(error);
   }
-
-  return result.repositories.some(
-    repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
-  );
 }
 
 /**
@@ -328,6 +332,8 @@ export async function validateGitLabRepoAccessForUser(
 
     return await validateGitLabRepoAccessForIntegration(integration, { userId }, projectPath);
   } catch (_error) {
+    // The integration validator reports a fetch failure once; this wrapper
+    // only collapses it to the generic user-facing answer.
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to validate GitLab repository access',
@@ -358,6 +364,9 @@ export async function validateGitLabRepoAccessForOrganization(
       projectPath
     );
   } catch (error) {
+    if (error instanceof GitLabRepositoriesFetchError) {
+      throw error;
+    }
     throw reportGitLabRepositoriesFailure(error);
   }
 }

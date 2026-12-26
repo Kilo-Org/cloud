@@ -7,6 +7,8 @@ import type {
   resolveGitLabToken as ResolveGitLabToken,
   validateGitLabRepoAccessForIntegration as ValidateGitLabRepoAccessForIntegration,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
+import type * as GitLabIntegrationHelpers from '@/lib/cloud-agent/gitlab-integration-helpers';
+import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter';
 
 import type { getBotUserId as GetBotUserId } from '@/lib/bot-users/bot-user-service';
 import type { resolveGitHubRepositoryForOwner as ResolveGitHubRepositoryForOwner } from '@/lib/slack-bot/github-repository-context';
@@ -14,6 +16,7 @@ import type { authorizeGitHubRepository as AuthorizeGitHubRepository } from '@/l
 import type SpawnCloudAgentSession from './spawn-cloud-agent-session';
 import { INSUFFICIENT_CREDITS_RESPONSE } from '@/lib/cloud-agent-next/run-session';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
@@ -108,16 +111,25 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
 }));
 
 const mockFetchGitLabProjectAccessLevel = jest.fn<(...args: unknown[]) => Promise<number | null>>();
+const mockFetchGitLabProjects = jest.fn<(...args: unknown[]) => Promise<unknown[]>>();
 
-jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
-  fetchGitLabProjectAccessLevel: (...args: unknown[]) => mockFetchGitLabProjectAccessLevel(...args),
-  GITLAB_ACCESS_LEVELS: { GUEST: 10, REPORTER: 20, DEVELOPER: 30, MAINTAINER: 40, OWNER: 50 },
-  // The credential refusal classification checks this class, so the mock keeps
-  // the real one instead of an undefined binding.
-  GitLabAuthenticationError: jest.requireActual<{
-    GitLabAuthenticationError: unknown;
-  }>('@/lib/integrations/platforms/gitlab/adapter').GitLabAuthenticationError,
-}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
+  const actual = jest.requireActual<typeof GitLabAdapter>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  );
+  return {
+    fetchGitLabProjectAccessLevel: (...args: unknown[]) =>
+      mockFetchGitLabProjectAccessLevel(...args),
+    fetchGitLabProjects: (...args: unknown[]) => mockFetchGitLabProjects(...args),
+    GITLAB_ACCESS_LEVELS: { GUEST: 10, REPORTER: 20, DEVELOPER: 30, MAINTAINER: 40, OWNER: 50 },
+    // The credential refusal classification and the real GitLab validator
+    // check these classes, so the mock keeps the real bindings.
+    GitLabAuthenticationError: actual.GitLabAuthenticationError,
+    GitLabListingTimeoutError: actual.GitLabListingTimeoutError,
+    GitLabProjectsFetchError: actual.GitLabProjectsFetchError,
+    GitLabProjectsResponseError: actual.GitLabProjectsResponseError,
+  };
+});
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: jest.fn(),
@@ -264,6 +276,7 @@ describe('spawnCloudAgentSession delegation', () => {
     ]);
     mockIsPlatformIntegrationHealthy.mockReturnValue(true);
     mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockFetchGitLabProjects.mockResolvedValue([]);
     mockGitLabInstanceUrlFromIntegration.mockReturnValue('https://gitlab.com');
     mockResolveGitLabToken.mockResolvedValue('gitlab-token');
     mockBuildGitLabCloneUrl.mockReturnValue('https://gitlab.com/group/repo.git');
@@ -841,6 +854,70 @@ describe('spawnCloudAgentSession delegation', () => {
     ).resolves.toEqual(
       expect.objectContaining({ response: expect.stringContaining('Could not verify access') })
     );
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('returns the retry reply when GitLab instance-host resolution is transient', async () => {
+    const actual = await jest.requireActual<typeof GitLabIntegrationHelpers>(
+      '@/lib/cloud-agent/gitlab-integration-helpers'
+    );
+    mockValidateGitLabRepoAccessForIntegration.mockImplementation(
+      actual.validateGitLabRepoAccessForIntegration
+    );
+    mockFetchGitLabProjects.mockRejectedValueOnce(
+      new GitLabInstanceUrlError('GitLab instance URL host could not be resolved.', {
+        transient: true,
+      })
+    );
+
+    await expect(
+      spawnCloudAgentSession(
+        { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        userIntegration,
+        'auth-token',
+        'request-gitlab-transient-host'
+      )
+    ).resolves.toEqual({
+      response: 'Error: Could not verify access to that GitLab project. Please try again.',
+    });
+    const { captureException } = await import('@sentry/nextjs');
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'GitLabRepositoriesFetchError',
+        failure: expect.objectContaining({ reason: 'transient_network' }),
+      }),
+      expect.anything()
+    );
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('returns the invalid-URL reply when GitLab validation rejects a permanent instance URL', async () => {
+    const actual = await jest.requireActual<typeof GitLabIntegrationHelpers>(
+      '@/lib/cloud-agent/gitlab-integration-helpers'
+    );
+    mockValidateGitLabRepoAccessForIntegration.mockImplementation(
+      actual.validateGitLabRepoAccessForIntegration
+    );
+    mockFetchGitLabProjects.mockRejectedValueOnce(
+      new GitLabInstanceUrlError('GitLab instance URL host is not allowed.')
+    );
+
+    await expect(
+      spawnCloudAgentSession(
+        { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        userIntegration,
+        'auth-token',
+        'request-gitlab-invalid-instance-resolution'
+      )
+    ).resolves.toEqual({
+      response:
+        "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
+    });
+    const { captureException } = await import('@sentry/nextjs');
+    expect(captureException).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
 

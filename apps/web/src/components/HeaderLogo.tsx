@@ -17,6 +17,7 @@ type HeaderLogoProps = {
 export default function HeaderLogo({ className, href }: HeaderLogoProps) {
   const pathname = usePathname();
   const [isHovered, setIsHovered] = useState(false);
+  const [hasHovered, setHasHovered] = useState(false);
 
   const shouldReduceMotion = useReducedMotion();
 
@@ -37,20 +38,22 @@ export default function HeaderLogo({ className, href }: HeaderLogoProps) {
         style={{ transformStyle: 'preserve-3d' }}
       >
         <AnimatePresence>
-          <motion.div
-            key="animated"
-            initial={{ opacity: isHovered ? 1 : 0 }}
-            animate={{
-              opacity: isHovered ? 1 : 0,
-              rotate: isHovered ? +270 : 0,
-            }}
-            exit={{ opacity: isHovered ? 1 : 0 }}
-            transition={{ duration: 0.2 }}
-            className="absolute top-0 left-0 size-12"
-            // style={{ transform: 'rotateY(360deg)' }}
-          >
-            <AnimatedKiloLogo />
-          </motion.div>
+          {hasHovered && (
+            <motion.div
+              key="animated"
+              initial={{ opacity: isHovered ? 1 : 0 }}
+              animate={{
+                opacity: isHovered ? 1 : 0,
+                rotate: isHovered ? +270 : 0,
+              }}
+              exit={{ opacity: isHovered ? 1 : 0 }}
+              transition={{ duration: 0.2 }}
+              className="absolute top-0 left-0 size-12"
+              // style={{ transform: 'rotateY(360deg)' }}
+            >
+              <AnimatedKiloLogo />
+            </motion.div>
+          )}
           <motion.div
             key="static"
             initial={{ opacity: isHovered ? 0 : 1 }}
@@ -70,7 +73,10 @@ export default function HeaderLogo({ className, href }: HeaderLogoProps) {
   return (
     <motion.div
       className="mt-px"
-      onHoverStart={() => setIsHovered(true)}
+      onHoverStart={() => {
+        setHasHovered(true);
+        setIsHovered(true);
+      }}
       onHoverEnd={() => setIsHovered(false)}
       whileHover={{
         transition: { duration: 0.2 },

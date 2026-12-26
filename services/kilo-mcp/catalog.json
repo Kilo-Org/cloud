@@ -20410,24 +20410,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "owner": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]+$"
-        },
-        "repo": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]+$"
-        },
-        "number": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
-        },
-        "body": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 65535
-        },
         "path": {
           "type": "string",
           "minLength": 1,
@@ -20457,6 +20439,24 @@
             "RIGHT"
           ]
         },
+        "owner": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65535
+        },
         "commitSha": {
           "type": "string",
           "minLength": 40,
@@ -20469,13 +20469,13 @@
         }
       },
       "required": [
+        "path",
+        "line",
+        "side",
         "owner",
         "repo",
         "number",
         "body",
-        "path",
-        "line",
-        "side",
         "commitSha"
       ],
       "additionalProperties": false
@@ -20483,19 +20483,19 @@
     "tags": [
       "githubprreview",
       "createreviewcomment",
-      "owner",
-      "repo",
-      "number",
-      "body",
       "path",
       "line",
       "side",
       "startline",
       "startside",
+      "owner",
+      "repo",
+      "number",
+      "body",
       "commitsha",
       "operationkey"
     ],
-    "searchBlob": "githubPrReview.createReviewComment Create a new inline review comment on a specific file and line in a GitHub pull request. githubprreview createreviewcomment owner repo number body path line side startline startside commitsha operationkey owner repo number body path line side startLine startSide commitSha operationKey"
+    "searchBlob": "githubPrReview.createReviewComment Create a new inline review comment on a specific file and line in a GitHub pull request. githubprreview createreviewcomment path line side startline startside owner repo number body commitsha operationkey path line side startLine startSide owner repo number body commitSha operationKey"
   },
   "githubPrReview.deleteComment": {
     "path": "githubPrReview.deleteComment",
@@ -45031,17 +45031,17 @@
                   "minLength": 1,
                   "maxLength": 1024
                 },
+                "line": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "side": {
                   "type": "string",
                   "enum": [
                     "LEFT",
                     "RIGHT"
                   ]
-                },
-                "line": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0,
-                  "maximum": 9007199254740991
                 },
                 "startLine": {
                   "type": "integer",
@@ -45051,8 +45051,8 @@
               },
               "required": [
                 "path",
-                "side",
-                "line"
+                "line",
+                "side"
               ],
               "additionalProperties": false
             },
@@ -45110,17 +45110,17 @@
                   "minLength": 1,
                   "maxLength": 1024
                 },
+                "line": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "side": {
                   "type": "string",
                   "enum": [
                     "LEFT",
                     "RIGHT"
                   ]
-                },
-                "line": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0,
-                  "maximum": 9007199254740991
                 },
                 "startLine": {
                   "type": "integer",
@@ -45130,8 +45130,8 @@
               },
               "required": [
                 "path",
-                "side",
-                "line"
+                "line",
+                "side"
               ],
               "additionalProperties": false
             },
@@ -46684,17 +46684,17 @@
                     "minLength": 1,
                     "maxLength": 1024
                   },
+                  "line": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "side": {
                     "type": "string",
                     "enum": [
                       "LEFT",
                       "RIGHT"
                     ]
-                  },
-                  "line": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
                   },
                   "startLine": {
                     "type": "integer",
@@ -46709,8 +46709,8 @@
                 },
                 "required": [
                   "path",
-                  "side",
                   "line",
+                  "side",
                   "body"
                 ],
                 "additionalProperties": false
@@ -46786,17 +46786,17 @@
                     "minLength": 1,
                     "maxLength": 1024
                   },
+                  "line": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "side": {
                     "type": "string",
                     "enum": [
                       "LEFT",
                       "RIGHT"
                     ]
-                  },
-                  "line": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
                   },
                   "startLine": {
                     "type": "integer",
@@ -46811,8 +46811,8 @@
                 },
                 "required": [
                   "path",
-                  "side",
                   "line",
+                  "side",
                   "body"
                 ],
                 "additionalProperties": false

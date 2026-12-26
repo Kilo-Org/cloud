@@ -603,6 +603,14 @@
       }
     },
     {
+      // The auto-open suite pins launch eligibility, consent holds, and the
+      // once-only attempt lifecycle together over one shared mounted harness.
+      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The streaming fence walk holds the incremental chunk buffer, the bounded
       // walk cache, and its secondary lookup indexes together; the compact
       // representation trades lines for quadratic clone avoidance.
@@ -722,6 +730,14 @@
       }
     },
     {
+      // The arming hook suite pins native watch reconciliation, reload restore,
+      // cancellation, and re-arming over one shared native harness.
+      "files": ["src/lib/ssh/session/use-idle-notify-arming.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.
@@ -736,6 +752,18 @@
       "files": ["src/lib/chat/remote-mcp-store.ts"],
       "rules": {
         "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Terminal resize dedupe and coalescing live beside the connection's socket
+      // and teardown lifecycle, and the suite pins those mutation-count
+      // invariants in one place rather than splitting the lifecycle.
+      "files": [
+        "src/lib/ssh/cloud-agent/terminal-connection.ts",
+        "src/lib/ssh/cloud-agent/terminal-connection.test.ts"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 500, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

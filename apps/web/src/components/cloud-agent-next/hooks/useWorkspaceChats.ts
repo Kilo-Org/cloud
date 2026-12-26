@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { skipToken, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryFunctionContext } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from '../types';
@@ -21,7 +22,7 @@ export type ChatTabPages = {
 };
 
 function tabOrderChanged(error: unknown): boolean {
-  return error instanceof TRPCClientError && error.data?.code === 'CONFLICT';
+  return error instanceof TRPCClientError && getQueryErrorCode(error) === 'CONFLICT';
 }
 
 function retryChatPage(failureCount: number, error: unknown): boolean {

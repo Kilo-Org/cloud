@@ -10,6 +10,9 @@ import {
   shouldFollowSessionContentSize,
   shouldScheduleSessionAutoScroll,
 } from './use-session-auto-scroll-state';
+import { motionIsMoving, useSessionListScrollTimeouts } from './use-session-list-scroll-timeouts';
+
+const settleMotion = (): void => undefined;
 
 type UsePartDetailAutoScrollParams = {
   /** True only while the sheet shows a streaming reasoning part. */
@@ -23,8 +26,10 @@ type UsePartDetailAutoScrollParams = {
  * sheet: follow content growth while the user is at the bottom, stop on
  * drag or momentum, resume when the user returns to the bottom. Decisions
  * live in `use-session-auto-scroll-state`; this hook only wires ScrollView
- * events to refs, so streaming ticks cause no re-render churn. Unlike the
- * FlashList hook there is no 80ms retry: a plain ScrollView
+ * events to refs, so streaming ticks cause no re-render churn. Motion and the
+ * programmatic-scroll timer share `useSessionListScrollTimeouts` with the
+ * transcript list, so a dropped momentum-end still settles at the bounded
+ * timeout. Unlike the FlashList hook there is no 80ms retry: a plain ScrollView
  * `scrollToEnd({ animated: false })` lands in one frame. The
  * `isAutoScrollingRef` guard is kept: a scroll event emitted by the
  * programmatic follow (or landing between two rapid content growths) can
@@ -35,51 +40,26 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
   const scrollRef = useRef<ScrollViewInstance>(null);
   const shouldAutoScrollRef = useRef(true);
   const isAutoScrollingRef = useRef(false);
-  const isUserScrollingRef = useRef(false);
   const lastContentHeightRef = useRef(0);
-  const autoScrollResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const userScrollingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearAutoScrollResetTimeout = useCallback(() => {
-    const timeout = autoScrollResetTimeoutRef.current;
-    if (timeout) {
-      clearTimeout(timeout);
-      autoScrollResetTimeoutRef.current = null;
-    }
-  }, []);
-
-  const clearUserScrollingTimeout = useCallback(() => {
-    const timeout = userScrollingTimeoutRef.current;
-    if (timeout) {
-      clearTimeout(timeout);
-      userScrollingTimeoutRef.current = null;
-    }
-  }, []);
+  const timeouts = useSessionListScrollTimeouts();
 
   const scrollToLatest = useCallback(() => {
     isAutoScrollingRef.current = true;
-    clearAutoScrollResetTimeout();
+    timeouts.clearReset();
     scrollRef.current?.scrollToEnd({ animated: false });
-    autoScrollResetTimeoutRef.current = setTimeout(() => {
+    timeouts.resetRef.current = setTimeout(() => {
       isAutoScrollingRef.current = false;
-      autoScrollResetTimeoutRef.current = null;
+      timeouts.resetRef.current = null;
     }, 150);
-  }, [clearAutoScrollResetTimeout]);
+  }, [timeouts]);
 
   useEffect(() => {
+    timeouts.endMotion();
+    timeouts.clearReset();
     shouldAutoScrollRef.current = true;
     isAutoScrollingRef.current = false;
-    isUserScrollingRef.current = false;
     lastContentHeightRef.current = 0;
-  }, [resetKey]);
-
-  useEffect(
-    () => () => {
-      clearAutoScrollResetTimeout();
-      clearUserScrollingTimeout();
-    },
-    [clearAutoScrollResetTimeout, clearUserScrollingTimeout]
-  );
+  }, [resetKey, timeouts]);
 
   const updateFromEvent = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -101,38 +81,33 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
   );
 
   const handleScrollBeginDrag = useCallback(() => {
-    isUserScrollingRef.current = true;
+    timeouts.beginDrag();
     isAutoScrollingRef.current = false;
-    clearAutoScrollResetTimeout();
-    clearUserScrollingTimeout();
-  }, [clearAutoScrollResetTimeout, clearUserScrollingTimeout]);
+    timeouts.clearReset();
+  }, [timeouts]);
 
   const handleScrollEndDrag = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       updateFromEvent(event);
-      // onMomentumScrollEnd is not guaranteed for short or slow drags, so a
-      // fallback clear keeps isUserScrollingRef from sticking at true.
-      // onMomentumScrollBegin cancels it when a real fling starts.
-      clearUserScrollingTimeout();
-      userScrollingTimeoutRef.current = setTimeout(() => {
-        isUserScrollingRef.current = false;
-        userScrollingTimeoutRef.current = null;
-      }, 100);
+      // onMomentumScrollEnd is not guaranteed for short or slow drags, so the
+      // shared 100ms settle ends the drag unless a real fling replaces it.
+      timeouts.endDrag(settleMotion);
     },
-    [clearUserScrollingTimeout, updateFromEvent]
+    [timeouts, updateFromEvent]
   );
 
   const handleMomentumScrollBegin = useCallback(() => {
-    clearUserScrollingTimeout();
-  }, [clearUserScrollingTimeout]);
+    // The fling is bounded by MOMENTUM_BOUND_MS so a dropped momentum end
+    // cannot leave the sheet stuck in user-scrolling state forever.
+    timeouts.beginMomentum(settleMotion);
+  }, [timeouts]);
 
   const handleMomentumScrollEnd = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      clearUserScrollingTimeout();
-      isUserScrollingRef.current = false;
+      timeouts.endMomentum(settleMotion);
       updateFromEvent(event);
     },
-    [clearUserScrollingTimeout, updateFromEvent]
+    [updateFromEvent, timeouts]
   );
 
   const handleContentSizeChange = useCallback(
@@ -144,7 +119,7 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
       }
       if (
         shouldFollowSessionContentSize({
-          isUserScrolling: isUserScrollingRef.current,
+          isUserScrolling: motionIsMoving(timeouts.motionRef.current),
           shouldAutoScroll: shouldAutoScrollRef.current,
           didContentHeightChange,
         })
@@ -152,7 +127,7 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
         scrollToLatest();
       }
     },
-    [enabled, scrollToLatest]
+    [enabled, scrollToLatest, timeouts]
   );
 
   // Pins the first paint to the bottom when the modal shows: onLayout fires
@@ -165,13 +140,13 @@ export function usePartDetailAutoScroll({ enabled, resetKey }: UsePartDetailAuto
     if (
       shouldScheduleSessionAutoScroll({
         isAutoScrolling: isAutoScrollingRef.current,
-        isUserScrolling: isUserScrollingRef.current,
+        isUserScrolling: motionIsMoving(timeouts.motionRef.current),
         shouldAutoScroll: shouldAutoScrollRef.current,
       })
     ) {
       scrollToLatest();
     }
-  }, [enabled, scrollToLatest]);
+  }, [enabled, scrollToLatest, timeouts]);
 
   return {
     scrollRef,

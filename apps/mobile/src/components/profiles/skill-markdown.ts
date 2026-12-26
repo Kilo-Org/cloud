@@ -25,6 +25,32 @@ export function skillErrorKey(error: SkillInputError): string {
   return SKILL_ERROR_KEYS[error];
 }
 
+/** The form field that owns each `validateSkillInput` error code. */
+const SKILL_ERROR_FIELDS = {
+  empty: 'name',
+  'too-long': 'name',
+  'bad-name': 'name',
+  'no-content': 'content',
+} satisfies Record<SkillInputError, 'name' | 'content'>;
+
+/** The field a refused skill input's error belongs under. */
+export function skillErrorField(error: SkillInputError): 'name' | 'content' {
+  return SKILL_ERROR_FIELDS[error];
+}
+
+/** Whether the name field's error should be shown, or `null` when content owns it. */
+export function skillNameErrorShown(error: SkillInputError | null): boolean {
+  return error !== null && SKILL_ERROR_FIELDS[error] === 'name';
+}
+
+/**
+ * The copy key for an error that belongs under the content field, or `null`
+ * for every error the name field owns.
+ */
+export function skillContentErrorKey(error: SkillInputError | null): string | null {
+  return error !== null && SKILL_ERROR_FIELDS[error] === 'content' ? SKILL_ERROR_KEYS[error] : null;
+}
+
 /** The skill fields the row subtitle reads. Structural, so tests need no tRPC type. */
 export type SkillRowSource = { sourceType: string };
 

@@ -44,6 +44,13 @@ describe('emailsError', () => {
     }
   });
 
+  it('rejects entries past the server address length limit', () => {
+    const atLimit = `a@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.${'e'.repeat(60)}`;
+    const overLimit = `a@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.${'e'.repeat(61)}`;
+    expect(emailsError(`one@example.com, ${atLimit}`)).toBeNull();
+    expect(emailsError(`one@example.com, ${overLimit}`)).toBe(invalidCopy);
+  });
+
   it('accepts every entry of a valid list', () => {
     const value = 'one@example.com, first.last+tag@sub.example.co.uk';
     expect(emailsError(value)).toBeNull();

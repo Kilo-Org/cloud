@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { agentVisibilityModeSchema } from './agent-permissions';
 
 /**
  * Canonical Cloud Agent execution statuses, shared by the Cloud Agent worker
@@ -98,7 +99,7 @@ export const CloudAgentMessageResultBaseOutputSchema = z.object({
 export const CloudRuntimeAgentSchema = z.object({
   slug: z.string(),
   name: z.string(),
-  mode: z.enum(['primary', 'subagent', 'all']).optional(),
+  mode: agentVisibilityModeSchema.optional(),
   hidden: z.boolean().optional(),
   disable: z.boolean().optional(),
   model: z.string().optional(),

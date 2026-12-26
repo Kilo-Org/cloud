@@ -14,6 +14,15 @@ export type PrReviewFile = {
   patchMissing: boolean;
 };
 
+/**
+ * The PR diff status vocabulary names a deleted file `removed`. Providers may
+ * spell it `deleted` (GitLab) or `removed` (GitHub), so canonicalize before
+ * display or mapping. Unknown statuses pass through unchanged.
+ */
+export function canonicalPrReviewFileStatus(status: string): string {
+  return status === 'deleted' ? 'removed' : status;
+}
+
 export const PR_REVIEW_MAX_LISTED_FILES = FILES_MAX_LISTED;
 
 // Server caps cursor at 60 (per the S2 read DTO contract). Pages after

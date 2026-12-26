@@ -1288,6 +1288,7 @@ async function interruptCloudAgentSession(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${params.authToken}`,
         },
+        redirect: 'manual',
         body: JSON.stringify({ sessionId: params.cloudAgentSessionId }),
       })
     );
@@ -1529,6 +1530,7 @@ async function launchAttempt(params: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${authToken}`,
       },
+      redirect: 'manual',
       body: JSON.stringify({ cloudAgentSessionId }),
     })
   );
@@ -1928,6 +1930,7 @@ async function verifyPr(params: {
         'User-Agent': 'kilo-security-remediation',
         'X-GitHub-Api-Version': '2022-11-28',
       },
+      redirect: 'manual',
     }
   );
   if (!response.ok) return null;
@@ -1980,6 +1983,7 @@ async function recoverPrByExpectedBranch(params: {
         'User-Agent': 'kilo-security-remediation',
         'X-GitHub-Api-Version': '2022-11-28',
       },
+      redirect: 'manual',
     }
   );
   if (!response.ok) return null;

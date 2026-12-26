@@ -2,6 +2,29 @@ import * as z from 'zod';
 import { CLOUD_AGENT_RULES_INSTRUCTION_NAME } from './cloud-agent-rules';
 
 /**
+ * Canonical agent permission, visibility, and permission-response vocabularies.
+ * The wrapper build copies only `src/shared` and `wrapper`, so this list cannot
+ * come from a workspace package; a parity test keeps it equal to
+ * `@kilocode/session-ingest-contracts`.
+ */
+export const AGENT_PERMISSION_ACTIONS = ['allow', 'ask', 'deny'] as const;
+export type AgentPermissionAction = (typeof AGENT_PERMISSION_ACTIONS)[number];
+export const agentPermissionActionSchema = z.enum(AGENT_PERMISSION_ACTIONS);
+const AGENT_PERMISSION_ACTION_SET: ReadonlySet<string> = new Set(AGENT_PERMISSION_ACTIONS);
+/** True when `value` is one of the canonical agent permission actions. */
+export function isAgentPermissionAction(value: unknown): value is AgentPermissionAction {
+  return typeof value === 'string' && AGENT_PERMISSION_ACTION_SET.has(value);
+}
+
+export const AGENT_VISIBILITY_MODES = ['subagent', 'primary', 'all'] as const;
+export type AgentVisibilityMode = (typeof AGENT_VISIBILITY_MODES)[number];
+export const agentVisibilityModeSchema = z.enum(AGENT_VISIBILITY_MODES);
+
+export const PERMISSION_RESPONSES = ['once', 'always', 'reject'] as const;
+export type PermissionResponse = (typeof PERMISSION_RESPONSES)[number];
+export const permissionResponseSchema = z.enum(PERMISSION_RESPONSES);
+
+/**
  * Agent ids the Kilo CLI owns, plus the cloud mode aliases that resolve to them.
  * The wrapper build copies only `src/shared` and `wrapper`, so this list cannot
  * come from a workspace package; a parity test keeps it equal to
@@ -255,12 +278,14 @@ export const PersistedRuntimeSkillsSchema = z.preprocess(
 
 export type RuntimeSkillInput = z.infer<typeof RuntimeSkillSchema>;
 
-const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 // Flat permissive shape — the runtime tolerates any shape the CLI accepts
 // (bare action string, per-tool map with per-pattern maps, null sentinels).
 // Schema-level typing kept loose so the zod inference used by MetadataSchema
 // stays tractable; tighter validation lives at the web-app boundary.
-const PermissionConfigSchema = z.union([PermissionActionSchema, z.record(z.string(), z.unknown())]);
+const PermissionConfigSchema = z.union([
+  agentPermissionActionSchema,
+  z.record(z.string(), z.unknown()),
+]);
 
 /**
  * Runtime agent schema. Each entry is materialized into
@@ -288,7 +313,7 @@ export const RuntimeAgentSchema = z.object({
     .object({
       prompt: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_PROMPT).optional(),
       description: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_DESCRIPTION).optional(),
-      mode: z.enum(['subagent', 'primary', 'all']).optional(),
+      mode: agentVisibilityModeSchema.optional(),
       model: z
         .string()
         .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_MODEL_LENGTH)

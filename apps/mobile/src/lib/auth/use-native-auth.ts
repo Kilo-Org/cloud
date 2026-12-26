@@ -14,6 +14,7 @@ import {
   signupStepUpMessage,
 } from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
+import { type PendingLinkFailure } from '@/lib/auth/pending-link';
 import {
   authenticateWithPasskey,
   classifyPasskeyError,
@@ -64,8 +65,6 @@ export type EmailCodeRefusal = {
 export type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
 
 type EmailErrorKey = 'login.pleaseEnterEmail' | AuthErrorMessageKey;
-
-type PendingLinkFailure = { message: string; retryable: boolean };
 
 export type NativeAuthResult = {
   busy: BusyAction;

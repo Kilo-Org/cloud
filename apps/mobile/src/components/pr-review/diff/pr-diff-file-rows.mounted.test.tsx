@@ -315,6 +315,23 @@ describe('FileHeaderRow status label in Lithuanian', () => {
   });
 });
 
+describe('FileHeaderRow deleted status display', () => {
+  it.each(['deleted', 'removed'])(
+    'renders the translated deleted label and delete icon for %s',
+    status => {
+      mountRow(status);
+      expect(hostTexts().some(node => node.props.children === i18n.t('common.deleted'))).toBe(true);
+      expect(hostTexts().some(node => node.props.children === status)).toBe(false);
+      expect(renderer?.root.findAll(node => Object.is(node.type, 'FileMinus'))).not.toEqual([]);
+    }
+  );
+
+  it('renders unknown statuses unchanged', () => {
+    mountRow('custom-status');
+    expect(hostTexts().some(node => node.props.children === 'custom-status')).toBe(true);
+  });
+});
+
 describe('ScopedMarkViewedToggle per-row viewed subscription', () => {
   it('re-renders only the toggled file row and leaves sibling rows untouched', () => {
     const commits: RowCommitCounts = new Map();

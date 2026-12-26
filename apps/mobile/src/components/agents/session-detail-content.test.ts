@@ -67,6 +67,7 @@ import {
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SESSION_TITLE_MAX_LENGTH } from '@/components/agents/session-detail-rename-state';
+import { SESSION_TITLE_MAX_LENGTH as SHARED_SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
 import { formatSessionCostBadge } from '@/components/agents/session-list-helpers';
 import { SessionGoalSection } from '@/components/agents/session-goal-section';
@@ -2146,6 +2147,7 @@ describe('SessionDetailContent header title', () => {
       announceError: false,
     });
     expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
+    expect(SESSION_TITLE_MAX_LENGTH).toBe(SHARED_SESSION_TITLE_MAX_LENGTH);
   });
 
   it('shows the localized unnamed name instead of the backend placeholder cached title', async () => {

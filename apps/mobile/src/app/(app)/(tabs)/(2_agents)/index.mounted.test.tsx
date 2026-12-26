@@ -242,12 +242,26 @@ describe('buildGitHubInstallOutcomeAlert (C13 outcome states)', () => {
       'install_state_user_mismatch',
       'not_installation_admin',
       'installation_already_claimed',
+      'shared_installation_disabled',
+      'incompatible_workflow',
       'installation_unavailable',
       'multiple_installations_disabled',
+      'installation_start_refused',
     ] as const) {
       const alert = buildGitHubInstallOutcomeAlert({ kind: 'error', code }, () => undefined);
       expect(alert?.buttons).toEqual([{ text: 'Back' }]);
       expect(alert?.buttons[0]?.onPress).toBeUndefined();
+    }
+    for (const code of [
+      'shared_installation_disabled',
+      'incompatible_workflow',
+      'installation_start_refused',
+    ] as const) {
+      expect(buildGitHubInstallOutcomeAlert({ kind: 'error', code }, () => undefined)).toEqual({
+        title: 'Cannot complete installation',
+        message: 'The GitHub App installation was not completed. Try again from the app.',
+        buttons: [{ text: 'Back' }],
+      });
     }
     expect(
       buildGitHubInstallOutcomeAlert(
@@ -424,6 +438,26 @@ describe('Agents tab return-outcome rendering', () => {
     expect(alertMock).toHaveBeenCalledWith(
       'Cannot complete installation',
       'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.',
+      [{ text: 'Back' }],
+      { cancelable: true }
+    );
+    const backButton = lastAlertButtons()?.[0];
+    expect(backButton?.text).toBe('Back');
+    expect(backButton?.onPress).toBeUndefined();
+    expect(getGitHubInstallReturnOutcome()).toBeNull();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('shared refusal state: mounted alert offers Back and never retry', () => {
+    setGitHubInstallReturnOutcome({ kind: 'error', code: 'shared_installation_disabled' });
+    const renderer = mountRoute();
+
+    expect(alertMock).toHaveBeenCalledTimes(1);
+    expect(alertMock).toHaveBeenCalledWith(
+      'Cannot complete installation',
+      'The GitHub App installation was not completed. Try again from the app.',
       [{ text: 'Back' }],
       { cancelable: true }
     );

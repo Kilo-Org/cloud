@@ -145,23 +145,15 @@ class ReactNativeSshModule : Module() {
     }
 
     Function("notifyWhenIdle") { shellId: String, quietMs: Double, title: String, body: String? ->
-      val source = sshRegistry.shell(shellId)
+      sshRegistry.notifyWhenIdle(androidContext, shellId, quietMs.toLong(), title, body)
+    }
 
-      if (source == null || source.terminated) {
-        false
-      } else {
-        IdleNotifications.watch(
-          context = androidContext,
-          shellId = shellId,
-          quietMs = quietMs.toLong(),
-          activity = source.activity,
-          title = title,
-          body = body,
-          onFinished = { sendEvent(EVENT_COMMAND_FINISHED, mapOf("shellId" to shellId)) },
-        )
+    Function("cancelIdleNotify") { shellId: String ->
+      IdleNotifications.cancel(shellId)
+    }
 
-        true
-      }
+    Function("isIdleNotifyArmed") { shellId: String ->
+      IdleNotifications.isArmed(shellId)
     }
 
     Function("answerHostKey") { requestId: String, accept: Boolean ->

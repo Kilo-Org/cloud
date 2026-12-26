@@ -8,14 +8,20 @@ import type * as BalanceValidationModule from '../balance-validation.js';
 import type * as LoggerModule from '../logger.js';
 import type * as SessionAccessModule from '../session-access.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { serviceToken, stubKeySet, testSigner } from '../internal-service-auth.test-fixture.js';
 
-const { requireCurrentSessionAccessMock, validateUtsWriteAdmissionMock, loggerWarnMock } =
-  vi.hoisted(() => ({
-    requireCurrentSessionAccessMock: vi.fn(),
-    validateUtsWriteAdmissionMock: vi.fn(),
-    loggerWarnMock: vi.fn(),
-  }));
+const {
+  requireCurrentSessionAccessMock,
+  validateUtsWriteAdmissionMock,
+  validateUtsPrepareAdmissionMock,
+  loggerWarnMock,
+} = vi.hoisted(() => ({
+  requireCurrentSessionAccessMock: vi.fn(),
+  validateUtsWriteAdmissionMock: vi.fn(),
+  validateUtsPrepareAdmissionMock: vi.fn(),
+  loggerWarnMock: vi.fn(),
+}));
 
 let actualRequireCurrentSessionAccess:
   | typeof SessionAccessModule.requireCurrentSessionAccess
@@ -23,6 +29,7 @@ let actualRequireCurrentSessionAccess:
 
 vi.mock('../uts-write-admission.js', () => ({
   validateUtsWriteAdmission: validateUtsWriteAdmissionMock,
+  validateUtsPrepareAdmission: validateUtsPrepareAdmissionMock,
 }));
 
 vi.mock('../balance-validation.js', async importOriginal => ({
@@ -60,6 +67,7 @@ const { internalApiProtectedProcedure, protectedProcedure, router, t } =
   await import('../router/auth.js');
 
 const INTERNAL_API_SECRET = 'internal-api-secret';
+const stsSigner = await testSigner();
 
 describe('balanceMiddleware', () => {
   const env = {} as Env;
@@ -92,6 +100,7 @@ describe('balanceMiddleware', () => {
       organizationId: 'org-current',
     });
     validateUtsWriteAdmissionMock.mockResolvedValue({ success: true });
+    validateUtsPrepareAdmissionMock.mockResolvedValue({ success: true });
   });
 
   function createApp(authority?: CloudAgentAuthority) {
@@ -217,6 +226,55 @@ describe('balanceMiddleware', () => {
       options.executionCtx ??
         (options.props === undefined ? undefined : ({ props: options.props } as ExecutionContext))
     );
+  }
+
+  function createPrepareSessionApp(
+    options: {
+      utsPrepareBearer?: string;
+      utsSessionReaderOrganizationId?: string;
+      authority?: CloudAgentAuthority;
+    } = {}
+  ) {
+    const calls: string[] = [];
+    const testRouter = router({
+      prepareSession: t.procedure
+        .input(value => value)
+        .mutation(({ input }) => {
+          calls.push('prepareSession');
+          return { ok: true, input };
+        }),
+    });
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', async (c, next) => {
+      c.set('userId', 'user-123');
+      if (options.utsPrepareBearer !== undefined) {
+        c.set('utsPrepareBearer', options.utsPrepareBearer);
+        c.set('utsSessionReaderUserId', 'user-123');
+        if (options.utsSessionReaderOrganizationId !== undefined) {
+          c.set('utsSessionReaderOrganizationId', options.utsSessionReaderOrganizationId);
+        }
+      } else {
+        c.set('authToken', 'token-123');
+      }
+      if (options.authority) c.set('cloudAgentAuthority', options.authority);
+      await next();
+    });
+    app.use('/trpc/*', balanceMiddleware);
+    app.use(
+      '/trpc/*',
+      trpcServer({
+        router: testRouter,
+        createContext: (_opts, c) => ({
+          env: c.env,
+          userId: c.get('userId'),
+          authToken: c.get('authToken'),
+          utsPrepareBearer: c.get('utsPrepareBearer'),
+          cloudAgentAuthority: c.get('cloudAgentAuthority'),
+          request: c.req.raw,
+        }),
+      })
+    );
+    return { app, calls };
   }
 
   it('uses the current parent runtime token for a scoped follow-up balance check', async () => {
@@ -376,12 +434,11 @@ describe('balanceMiddleware', () => {
   });
 
   it('requires the exact STS action and refuses a token beside the shared key', async () => {
-    const signer = await testSigner();
-    stubKeySet(signer);
+    stubKeySet(stsSigner);
     try {
       const { app } = createTrpcApp();
       const headers = {
-        'x-kilo-service-authorization': await serviceToken(signer, {
+        'x-kilo-service-authorization': await serviceToken(stsSigner, {
           scope: 'cloud-agent-next:session.prepare',
         }),
       };
@@ -410,6 +467,255 @@ describe('balanceMiddleware', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it.each([
+    ['autoInitiate is true', { autoInitiate: true }, true],
+    ['autoInitiate is false', { autoInitiate: false }, false],
+    ['autoInitiate is omitted', {}, false],
+    [
+      'workspaceContinuation is true',
+      { workspaceContinuation: true, cloneFromKiloSessionId: 'ses_12345678901234567890123456' },
+      false,
+    ],
+  ])('validates prepareSession balance only when %s', async (_name, body, expectedBalanceCheck) => {
+    vi.mocked(validateBalanceOnly).mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits',
+    });
+    const { app, calls } = createPrepareSessionApp();
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111',
+      ...body,
+    });
+
+    if (expectedBalanceCheck) {
+      expect(response.status).toBe(402);
+      expect(validateBalanceOnly).toHaveBeenCalledWith(
+        'token-123',
+        '11111111-1111-4111-8111-111111111111',
+        env,
+        undefined
+      );
+      expect(calls).toEqual([]);
+    } else {
+      expect(response.status).toBe(200);
+      expect(validateBalanceOnly).not.toHaveBeenCalled();
+      expect(calls).toEqual(['prepareSession']);
+    }
+  });
+
+  it('honors a valid internal balance skip for an immediate prepare', async () => {
+    vi.mocked(validateBalanceOnly).mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits',
+    });
+    const { app, calls } = createPrepareSessionApp();
+
+    const response = await postTrpcApp(
+      app,
+      '/trpc/prepareSession',
+      { autoInitiate: true },
+      {
+        headers: {
+          'x-skip-balance-check': 'true',
+          'x-internal-api-key': INTERNAL_API_SECRET,
+        },
+        requestEnv: { INTERNAL_API_SECRET } as Env,
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual(['prepareSession']);
+  });
+
+  it('admits the verified STS action balance skip for an immediate prepare', async () => {
+    stubKeySet(stsSigner);
+    try {
+      vi.mocked(validateBalanceOnly).mockResolvedValue({
+        success: false,
+        status: 402,
+        message: 'Insufficient credits',
+      });
+      const { app, calls } = createPrepareSessionApp();
+      const headers = {
+        'x-skip-balance-check': 'true',
+        'x-kilo-service-authorization': await serviceToken(stsSigner, {
+          scope: 'cloud-agent-next:session.prepare',
+        }),
+        [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await serviceToken(stsSigner, {
+          scope: 'cloud-agent-next:balance.bypass',
+        }),
+      };
+
+      const response = await postTrpcApp(
+        app,
+        '/trpc/prepareSession',
+        { autoInitiate: true },
+        { headers, requestEnv: { STS_ENVIRONMENT: 'production' } as Env }
+      );
+
+      expect(response.status).toBe(200);
+      expect(validateBalanceOnly).not.toHaveBeenCalled();
+      expect(calls).toEqual(['prepareSession']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('defers an immediate prepare with a Cloud Agent authority to preflight', async () => {
+    const getToken = vi.fn().mockResolvedValue('parent-runtime-token');
+    const { app, calls } = createPrepareSessionApp({ authority: authority() });
+
+    const response = await postTrpcApp(
+      app,
+      '/trpc/prepareSession',
+      { autoInitiate: true },
+      { requestEnv: parentTokenEnv(getToken) }
+    );
+
+    expect(response.status).toBe(200);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(getToken).not.toHaveBeenCalled();
+    expect(calls).toEqual(['prepareSession']);
+  });
+
+  it('rejects an immediate prepare under a kilo-api prepare grant without credits', async () => {
+    validateUtsPrepareAdmissionMock.mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits',
+    });
+    const { app, calls } = createPrepareSessionApp({
+      utsPrepareBearer: 'prepare-bearer',
+      utsSessionReaderOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      autoInitiate: true,
+      kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111',
+      model: 'kilo/vendor/model',
+    });
+
+    expect(response.status).toBe(402);
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
+      env,
+      bearer: 'prepare-bearer',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      requiresBalance: true,
+      modelId: 'kilo/vendor/model',
+    });
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it('leaves the model unset for an immediate prepare with a command initial turn', async () => {
+    const { app, calls } = createPrepareSessionApp({
+      utsPrepareBearer: 'prepare-bearer',
+      utsSessionReaderOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      autoInitiate: true,
+      kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111',
+      model: 'kilo-auto/free',
+      initialPayload: { type: 'command', command: 'review' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
+      env,
+      bearer: 'prepare-bearer',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      requiresBalance: true,
+      modelId: undefined,
+    });
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual(['prepareSession']);
+  });
+
+  it('rejects an immediate prepare whose organization differs from the prepare grant', async () => {
+    const { app, calls } = createPrepareSessionApp({
+      utsPrepareBearer: 'prepare-bearer',
+      utsSessionReaderOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      autoInitiate: true,
+      kilocodeOrganizationId: '22222222-2222-4222-8222-222222222222',
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Organization does not match the credential' },
+    });
+    expect(validateUtsPrepareAdmissionMock).not.toHaveBeenCalled();
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it('allows an immediate prepare under a funded kilo-api prepare grant', async () => {
+    const { app, calls } = createPrepareSessionApp({
+      utsPrepareBearer: 'prepare-bearer',
+      utsSessionReaderOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      autoInitiate: true,
+      kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    expect(response.status).toBe(200);
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
+      env,
+      bearer: 'prepare-bearer',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      requiresBalance: true,
+      modelId: undefined,
+    });
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual(['prepareSession']);
+  });
+
+  it('checks a personal prepare grant against the personal payer', async () => {
+    const { app, calls } = createPrepareSessionApp({ utsPrepareBearer: 'prepare-bearer' });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', { autoInitiate: true });
+
+    expect(response.status).toBe(200);
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
+      env,
+      bearer: 'prepare-bearer',
+      organizationId: null,
+      requiresBalance: true,
+      modelId: undefined,
+    });
+    expect(calls).toEqual(['prepareSession']);
+  });
+
+  it('leaves a split prepare under a kilo-api prepare grant unchecked', async () => {
+    validateUtsPrepareAdmissionMock.mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits',
+    });
+    const { app, calls } = createPrepareSessionApp({
+      utsPrepareBearer: 'prepare-bearer',
+      utsSessionReaderOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    expect(response.status).toBe(200);
+    expect(validateUtsPrepareAdmissionMock).not.toHaveBeenCalled();
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual(['prepareSession']);
   });
 
   it('leaves a user-only mutation on the normal balance path', async () => {

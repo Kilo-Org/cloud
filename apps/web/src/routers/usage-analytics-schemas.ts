@@ -445,6 +445,8 @@ export const DashboardInputSchema = refineUsageWindow(
     projectLimit: z.number().int().min(1).max(100).default(10),
     userLimit: z.number().int().min(1).max(100).default(10),
     includeUserBreakdown: z.boolean().default(false),
+    includeProjectBreakdown: z.boolean().default(true),
+    includeBenchmarkCharges: z.boolean().default(true),
     poolLimit: z.number().int().min(1).max(MAX_BENCHMARK_POOLS).default(MAX_BENCHMARK_POOLS),
   })
 );

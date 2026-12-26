@@ -78,7 +78,7 @@ function render(state: State, environment: LiveActivityEnvironment = ENVIRONMENT
  * placeholder stays a literal and the layout parses the empty fallback; this
  * hands the layout `copy` for that one parse instead.
  */
-function renderWithCopy(copy: Record<string, string>) {
+function renderWithCopy(copy: Record<string, string | number>) {
   return (state: State) => {
     const parse = JSON.parse.bind(JSON);
     const spy = vi
@@ -168,6 +168,20 @@ describe('session card layout: states', () => {
       render({ ...BASE, currentStep: { verb: 'reading', target: 'auth.ts' } }).banner
     );
     expect(shown).toContain('Reading auth.ts');
+  });
+
+  it('uses the baked quiet window instead of a local copy', () => {
+    const state: State = {
+      ...BASE,
+      lastActivityAt: new Date(NOW - 2 * 60_000).toISOString(),
+      currentStep: { verb: 'reading', target: 'auth.ts' },
+    };
+    // Within the default window, the working card still shows its step.
+    expect(texts(render(state).banner)).toContain('Reading auth.ts');
+    // A shorter baked window makes the same activity quiet.
+    const shown = texts(renderWithCopy({ quietAfterMs: 60_000 })(state).banner);
+    expect(shown.filter(value => value === 'No activity for')).toHaveLength(1);
+    expect(shown).not.toContain('Reading auth.ts');
   });
 
   it('names the state time of a scheduled and a finished card once', () => {

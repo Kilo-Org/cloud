@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -12,10 +13,12 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parseEnvValue } from '../../packages/env-config/src/index';
 import {
   buildInfraDownArgs,
   composeInterpolatedKeys,
   formatComposeEnvAssignment,
+  readEnvValue,
   writeComposeSecretsEnvFile,
 } from './runner.ts';
 
@@ -39,6 +42,12 @@ function setupRepo(envLocal?: string): string {
   return directory;
 }
 
+function repoEnvPath(directory: string): string {
+  const envFile = readdirSync(directory).find(name => name.startsWith('.env'));
+  assert.ok(envFile);
+  return path.join(directory, envFile);
+}
+
 void test('composeInterpolatedKeys extracts unique braced variable names', () => {
   const directory = setupRepo('');
   try {
@@ -59,6 +68,28 @@ void test('formatComposeEnvAssignment leaves simple tokens unquoted', () => {
 
 void test('formatComposeEnvAssignment escapes quotes for Compose', () => {
   assert.equal(formatComposeEnvAssignment('KEY', 'he said "hi"'), 'KEY="he said \\"hi\\""');
+});
+
+void test('formatComposeEnvAssignment escapes line breaks and round-trips special values', () => {
+  const value = 'first line\nsecond\rthird "quoted" \\';
+  const line = formatComposeEnvAssignment('KEY', value);
+
+  assert.equal(line.includes('\n'), false);
+  assert.equal(line.includes('\r'), false);
+  assert.equal(line, 'KEY="first line\\nsecond\\rthird \\"quoted\\" \\\\"');
+  assert.equal(parseEnvValue(line.slice('KEY='.length)), value);
+});
+
+void test('readEnvValue decodes quoted escapes and preserves empty values', () => {
+  const directory = setupRepo('KEY="line1\\nline2"\nEMPTY=""\n');
+  try {
+    const envPath = repoEnvPath(directory);
+    assert.equal(readEnvValue(envPath, 'KEY'), 'line1\nline2');
+    assert.equal(readEnvValue(envPath, 'EMPTY'), '');
+    assert.equal(readEnvValue(envPath, 'MISSING'), undefined);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 void test('writeComposeSecretsEnvFile keeps only Compose-interpolated keys', () => {

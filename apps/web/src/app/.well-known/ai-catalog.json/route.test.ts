@@ -1,3 +1,11 @@
+import {
+  AI_CATALOG_MEDIA_TYPE,
+  KILO_MCP_AI_CATALOG_ID,
+  KILO_MCP_PUBLIC_ORIGIN,
+  KILO_MCP_SERVER_CARD_PATH,
+  SERVER_CARD_MEDIA_TYPE,
+  buildAiCatalog,
+} from '@kilocode/uts-contracts';
 import { NextRequest } from 'next/server';
 import { GET, HEAD, OPTIONS } from './route';
 
@@ -12,11 +20,7 @@ describe('GET|HEAD|OPTIONS /.well-known/ai-catalog.json', () => {
     const etag = res.headers.get('etag');
     expect(etag).toMatch(/^"[0-9a-f]{32}"$/);
 
-    const body = (await res.json()) as {
-      specVersion: string;
-      entries: Array<{ identifier: string; type: string; url: string }>;
-    };
-    expect(body).toEqual({
+    const expectedCatalog = {
       specVersion: '1.0',
       entries: [
         {
@@ -25,7 +29,18 @@ describe('GET|HEAD|OPTIONS /.well-known/ai-catalog.json', () => {
           url: 'https://mcp.kiloapps.io/mcp/server-card',
         },
       ],
-    });
+    };
+    const body = (await res.json()) as {
+      specVersion: string;
+      entries: Array<{ identifier: string; type: string; url: string }>;
+    };
+    expect(body).toEqual(expectedCatalog);
+    expect(AI_CATALOG_MEDIA_TYPE).toBe('application/ai-catalog+json');
+    expect(KILO_MCP_AI_CATALOG_ID).toBe('urn:air:kilo.ai:mcp:kilo-mcp');
+    expect(SERVER_CARD_MEDIA_TYPE).toBe('application/mcp-server-card+json');
+    expect(KILO_MCP_PUBLIC_ORIGIN).toBe('https://mcp.kiloapps.io');
+    expect(KILO_MCP_SERVER_CARD_PATH).toBe('/mcp/server-card');
+    expect(buildAiCatalog(KILO_MCP_PUBLIC_ORIGIN)).toEqual(expectedCatalog);
 
     const notModified = GET(
       new NextRequest('https://app.kilo.ai/.well-known/ai-catalog.json', {

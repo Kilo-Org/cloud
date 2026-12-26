@@ -269,7 +269,11 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     return listOpenSetupRunsForOwner(db, owner);
   }),
   resolveSecretRequests: baseProcedure
-    .input(runInput.extend({ skipped: z.array(keySchema).max(20) }))
+    .input(
+      runInput.extend({
+        skipped: z.array(keySchema).max(ENVIRONMENT_SETUP_LIMITS.MAX_SECRET_REQUESTS_PER_RUN),
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
       const result = await db.transaction(tx => resolveSecretRequests(tx, { ...input, owner }));
@@ -284,8 +288,12 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
   resolveNetworkRequests: baseProcedure
     .input(
       runInput.extend({
-        approved: z.array(egressDomainSchema).max(20),
-        declined: z.array(egressDomainSchema).max(20),
+        approved: z
+          .array(egressDomainSchema)
+          .max(ENVIRONMENT_SETUP_LIMITS.MAX_NETWORK_HOSTS_PER_REQUEST),
+        declined: z
+          .array(egressDomainSchema)
+          .max(ENVIRONMENT_SETUP_LIMITS.MAX_NETWORK_HOSTS_PER_REQUEST),
       })
     )
     .mutation(async ({ ctx, input }) => {

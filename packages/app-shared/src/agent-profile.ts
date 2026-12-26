@@ -1,3 +1,12 @@
+import {
+  AGENT_PERMISSION_ACTIONS,
+  isAgentPermissionAction,
+  type AgentPermissionAction,
+} from '@kilocode/session-ingest-contracts';
+import * as z from 'zod';
+
+export { AGENT_PERMISSION_ACTIONS, isAgentPermissionAction };
+
 /**
  * Agent ids the Kilo CLI owns, plus the cloud mode aliases that resolve to them.
  * A profile agent, runtime agent, or council specialist uses an id of its own,
@@ -185,6 +194,77 @@ export const MAX_PROFILE_COMMANDS = 20;
 export const MAX_PROFILE_COMMAND_LENGTH = 500;
 export const MAX_PROFILE_VARS = 50;
 
+/** Profile MCP server input bounds shared by server contracts and client editors. */
+export const MAX_MCP_SERVER_NAME_LENGTH = 100;
+export const MAX_MCP_ENV_OR_HEADERS = 50;
+export const MCP_SERVER_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
+export const MIN_MCP_TIMEOUT_MS = 1;
+export const MAX_MCP_TIMEOUT_MS = 3_600_000;
+export const MAX_MCP_URL_LENGTH = 2048;
+export const MAX_MCP_COMMAND_ARGS = 50;
+export const MAX_MCP_COMMAND_ARG_LENGTH = 500;
+export const MAX_MCP_ENV_OR_HEADER_KEY_LENGTH = 128;
+export const MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH = 4096;
+
+/** User-supplied local MCP config: env values are plaintext strings, encrypted at-rest on write. */
+export const mcpLocalConfigInputSchema = z.object({
+  command: z.array(z.string().max(MAX_MCP_COMMAND_ARG_LENGTH)).min(1).max(MAX_MCP_COMMAND_ARGS),
+  environment: z
+    .record(
+      z.string().max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH),
+      z.string().max(MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH)
+    )
+    .refine(
+      obj => Object.keys(obj).length <= MAX_MCP_ENV_OR_HEADERS,
+      `Maximum ${MAX_MCP_ENV_OR_HEADERS} environment entries per MCP server`
+    )
+    .optional(),
+});
+
+export const mcpRemoteConfigInputSchema = z.object({
+  url: z.string().url().max(MAX_MCP_URL_LENGTH),
+  headers: z
+    .record(
+      z.string().max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH),
+      z.string().max(MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH)
+    )
+    .refine(
+      obj => Object.keys(obj).length <= MAX_MCP_ENV_OR_HEADERS,
+      `Maximum ${MAX_MCP_ENV_OR_HEADERS} header entries per MCP server`
+    )
+    .optional(),
+});
+
+const mcpServerInputBase = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(MAX_MCP_SERVER_NAME_LENGTH)
+    .regex(
+      MCP_SERVER_NAME_PATTERN,
+      'Name must contain only letters, numbers, underscores, and dashes'
+    ),
+  enabled: z.boolean().optional(),
+  timeout: z.number().int().min(MIN_MCP_TIMEOUT_MS).max(MAX_MCP_TIMEOUT_MS).optional(),
+});
+
+export const mcpLocalServerInputSchema = mcpServerInputBase.extend({
+  type: z.literal('local'),
+  config: mcpLocalConfigInputSchema,
+});
+
+export const mcpRemoteServerInputSchema = mcpServerInputBase.extend({
+  type: z.literal('remote'),
+  config: mcpRemoteConfigInputSchema,
+});
+
+export const mcpServerFullInputSchema = z.discriminatedUnion('type', [
+  mcpLocalServerInputSchema,
+  mcpRemoteServerInputSchema,
+]);
+
+export type McpServerInput = z.infer<typeof mcpServerFullInputSchema>;
+
 /** Profile metadata bounds shared by server contracts and client editors. */
 export const MAX_PROFILE_NAME_LENGTH = 100;
 export const MAX_PROFILE_DESCRIPTION_LENGTH = 500;
@@ -296,6 +376,12 @@ export function isReservedEnvironmentKey(key: string): boolean {
   );
 }
 
+/** Root config file name packaged by clients and recognized by import parsing. */
+export const CONFIG_ARCHIVE_FILE_NAME = 'kilo.json';
+
+/** Maximum base64 encoded import body accepted by the server and packaged by clients. */
+export const MAX_IMPORT_ENCODED_LENGTH = 8 * 1024 * 1024;
+
 /** Profile config import categories, in display order. */
 export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;
 
@@ -319,7 +405,7 @@ export const PERMISSION_TOOLS = [
 
 export type PermissionTool = (typeof PERMISSION_TOOLS)[number];
 
-type AgentProfilePermissionAction = 'allow' | 'ask' | 'deny';
+type AgentProfilePermissionAction = AgentPermissionAction;
 type AgentProfilePermissionRule =
   | AgentProfilePermissionAction
   | null
@@ -339,9 +425,7 @@ function isPermissionTool(value: string): value is PermissionTool {
 export function readWholeToolAction(
   permission: AgentProfilePermissionInput
 ): AgentProfilePermissionAction | undefined {
-  return permission === 'allow' || permission === 'ask' || permission === 'deny'
-    ? permission
-    : undefined;
+  return isAgentPermissionAction(permission) ? permission : undefined;
 }
 
 /**

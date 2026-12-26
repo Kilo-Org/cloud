@@ -15,6 +15,10 @@ import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
 import { matchesProviderReviewRef } from '../../../src/shared/git-branch.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
+import {
+  SETUP_COMMAND_HARD_TIMEOUT_MS,
+  SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
+} from '../../../src/shared/setup-script.js';
 import { isBloblessReviewCloneEligible, createGitProgressReporter } from '../session-bootstrap.js';
 import {
   isTimeoutTermination,
@@ -32,9 +36,6 @@ import {
  * builder.
  */
 
-/** Spec §7 "Setup commands": current per-command limits. */
-export const SETUP_COMMAND_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
-export const SETUP_COMMAND_HARD_TIMEOUT_MS = 8 * 60_000;
 export const LOCAL_GIT_TIMEOUT_MS = 30_000;
 export const BITMAP_CLONE_HISTORY_DEEPEN = 200;
 /** Spec §7 "Clone or fetch": network errors get 3 attempts with backoff. */

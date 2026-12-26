@@ -17,7 +17,7 @@
  * loading: it will not settle until the network returns, so it is not a
  * skeleton state — the body offers the offline state with a retry instead.
  */
-export function selectSessionListIsLoading(input: {
+export function selectSessionListLoadState(input: {
   /** Query inputs (org, persisted filters, identity) have resolved. */
   ready: boolean;
   isSearching: boolean;
@@ -29,11 +29,16 @@ export function selectSessionListIsLoading(input: {
   searchIsPaused: boolean;
   /** `stored.isPaused` — the stored read is paused with no cached page. */
   storedIsPaused: boolean;
-}): boolean {
+}) {
   if (!input.ready) {
-    return true;
+    return { isLoading: true, isPaused: false };
   }
-  return input.isSearching
-    ? input.searchIsPending && !input.searchIsPaused
-    : input.storedIsPending && !input.storedIsPaused;
+  const isPending = input.isSearching ? input.searchIsPending : input.storedIsPending;
+  const queryIsPaused = input.isSearching ? input.searchIsPaused : input.storedIsPaused;
+  // A paused read is unresolved, not loading: once the network returns it
+  // settles, so it owns the offline surface instead of endless skeletons.
+  // Settled or cached queries (not pending) are neither loading nor paused,
+  // even when a background refetch is paused.
+  const isPaused = isPending && queryIsPaused;
+  return { isLoading: isPending && !isPaused, isPaused };
 }

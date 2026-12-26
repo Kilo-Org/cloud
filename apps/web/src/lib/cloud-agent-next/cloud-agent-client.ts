@@ -1212,7 +1212,7 @@ export class CloudAgentNextClient {
       if (
         error instanceof TRPCClientError &&
         error.message === WORKTREE_MEMBERSHIP_CHANGED &&
-        (error.data?.code === 'CONFLICT' || error.shape?.data?.code === 'CONFLICT')
+        readCloudAgentErrorFields(error).code === 'CONFLICT'
       ) {
         throw error;
       }
@@ -1429,8 +1429,7 @@ export class CloudAgentNextClient {
       );
     } catch (error) {
       if (error instanceof TRPCClientError) {
-        const code = error.data?.code ?? error.shape?.data?.code;
-        const httpStatus = error.data?.httpStatus ?? error.shape?.data?.httpStatus;
+        const { code, httpStatus } = readCloudAgentErrorFields(error);
         if (code === 'UNAUTHORIZED' || httpStatus === 401) {
           throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
         }
@@ -1809,7 +1808,7 @@ export class CloudAgentNextClient {
       if (unavailable) throw unavailable;
       if (
         error instanceof TRPCClientError &&
-        (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND') &&
+        readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
         error.message === 'Message not found'
       ) {
         return null;

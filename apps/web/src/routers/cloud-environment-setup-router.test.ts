@@ -34,6 +34,7 @@ import {
   addNetworkRequests,
   recordVerification,
   cancelSetupRun,
+  ENVIRONMENT_SETUP_LIMITS,
 } from '@kilocode/cloud-agent-profile';
 import {
   getSandboxAllocationRequest,
@@ -105,7 +106,16 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
 }));
 jest.mock('@kilocode/cloud-agent-profile', () => {
   const actual = jest.requireActual<typeof CloudAgentProfile>('@kilocode/cloud-agent-profile');
-  return { ...actual, getEnvironment: jest.fn(actual.getEnvironment) };
+  return {
+    ...actual,
+    ENVIRONMENT_SETUP_LIMITS: {
+      ...actual.ENVIRONMENT_SETUP_LIMITS,
+      MAX_REQUIREMENTS_LENGTH: 120,
+      MAX_SECRET_REQUESTS_PER_RUN: 3,
+      MAX_NETWORK_HOSTS_PER_REQUEST: 4,
+    },
+    getEnvironment: jest.fn(actual.getEnvironment),
+  };
 });
 jest.mock('@/lib/cloud-agent/environment-setup/worker', () => ({
   ...jest.requireActual<typeof SetupWorker>('@/lib/cloud-agent/environment-setup/worker'),
@@ -201,6 +211,41 @@ afterEach(async () => {
 });
 
 describe('environment setup user procedures', () => {
+  test('rejects inputs beyond the canonical setup limits', async () => {
+    const user = await insertTestUser();
+    const api = caller(user);
+    const runId = '00000000-0000-4000-8000-000000000001';
+
+    await expect(
+      api.start({
+        repositories,
+        requirements: 'x'.repeat(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH + 1),
+        model: 'test/model',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      api.resolveSecretRequests({
+        runId,
+        skipped: Array.from(
+          { length: ENVIRONMENT_SETUP_LIMITS.MAX_SECRET_REQUESTS_PER_RUN + 1 },
+          (_, index) => `SKIPPED_${index}`
+        ),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const hosts = Array.from(
+      { length: ENVIRONMENT_SETUP_LIMITS.MAX_NETWORK_HOSTS_PER_REQUEST + 1 },
+      (_, index) => `host${index}.example.com`
+    );
+    await expect(
+      api.resolveNetworkRequests({ runId, approved: hosts, declined: [] })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      api.resolveNetworkRequests({ runId, approved: [], declined: hosts })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   test.each([undefined, '', '   '])('starts without guidance: %j', async requirements => {
     const user = await insertTestUser();
     const result = await caller(user).start({ repositories, requirements, model: 'test/model' });

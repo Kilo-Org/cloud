@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- cohesive mounted-test suite for the session filter sheet */
+import { PLATFORM_FILTER_METADATA_BY_FILTER } from '@kilocode/app-shared/platforms';
 import { act, type ComponentProps } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { type Pressable, ScrollView, View } from 'react-native';
@@ -250,7 +251,7 @@ describe('SessionFilterModal', () => {
       i18n.t('agentChat.sessionFilter.platformSlack'),
       i18n.t('common.github'),
       i18n.t('agentChat.sessionFilter.platformLinear'),
-      'GASTOWN',
+      PLATFORM_FILTER_METADATA_BY_FILTER.gastown.label,
       i18n.t('agentChat.sessionFilter.platformOther'),
       firstProject.displayName,
       secondProject.displayName,
@@ -277,7 +278,7 @@ describe('SessionFilterModal', () => {
       i18n.t('agentChat.sessionFilter.platformSlack'),
       i18n.t('common.github'),
       i18n.t('agentChat.sessionFilter.platformLinear'),
-      'GASTOWN',
+      PLATFORM_FILTER_METADATA_BY_FILTER.gastown.label,
       i18n.t('agentChat.sessionFilter.platformOther'),
       firstProject.displayName,
       secondProject.displayName,

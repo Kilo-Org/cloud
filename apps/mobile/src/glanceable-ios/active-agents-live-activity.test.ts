@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
 import { activeAgentsLiveActivityLayout, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import { buildGlanceableLiveActivityContentState } from './view-props';
 
 describe('Live Activity registration', () => {
@@ -252,7 +253,7 @@ describe('Live Activity press target', () => {
   it('renders the baked approve target on every Approve button', () => {
     const approveTarget = 'approve-from-copy';
     const layout = renderWithCopy({ approveTarget })(PERMISSION);
-    for (const surface of [layout.banner, layout.expandedBottom]) {
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       const targets = buttons(surface).map(button => button.props.target);
       expect(targets).toEqual([approveTarget]);
     }
@@ -260,8 +261,10 @@ describe('Live Activity press target', () => {
 
   it('falls back to the shared approve target when no copy is baked', () => {
     const layout = render(PERMISSION);
-    for (const surface of [layout.banner, layout.expandedBottom]) {
-      expect(buttons(surface).map(button => button.props.target)).toEqual(['approve']);
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      expect(buttons(surface).map(button => button.props.target)).toEqual([
+        GLANCEABLE_APPROVE_TARGET,
+      ]);
     }
   });
 });

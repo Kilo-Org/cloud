@@ -772,7 +772,7 @@ describe('session card layout: surfaces', () => {
       awaitingPermission: true,
       approvalKey: 'a'.repeat(64),
     });
-    for (const surface of [layout.banner, layout.expandedBottom]) {
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       const buttons = collect(surface).filter(item => item.kind === 'Button');
       expect(buttons.map(button => button.props.target)).toEqual([approveTarget]);
     }

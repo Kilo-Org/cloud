@@ -25,6 +25,10 @@ describe('parseAgentSessionSortBy', () => {
     expect(parseAgentSessionSortBy('updatedAt')).toBe('updated_at');
     expect(parseAgentSessionSortBy('createdAt')).toBe('updated_at');
   });
+
+  it('falls back to updated_at for activity, which mobile timestamp helpers do not support', () => {
+    expect(parseAgentSessionSortBy('activity')).toBe<AgentSessionSortBy>('updated_at');
+  });
 });
 
 describe('getAgentSessionTimestamp', () => {

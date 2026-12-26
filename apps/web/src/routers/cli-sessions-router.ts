@@ -5,6 +5,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, and, desc, lt, or, ilike, sql, isNull, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
+import {
+  DEFAULT_SESSION_SORT,
+  timestampSessionSortBySchema,
+} from '@kilocode/session-ingest-contracts';
 import { cliSessions, sharedCliSessions, type CliSession } from '@kilocode/db/schema';
 import { CliSessionSharedState } from '@/types/cli-session-shared-state';
 import {
@@ -172,7 +176,7 @@ const ListSessionsInputSchema = z.object({
   cursor: ListSessionsCursorSchema.optional(),
   limit: sessionListLimitSchema,
   createdOnPlatform: createdOnPlatformFilter.optional(),
-  orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
+  orderBy: timestampSessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   organizationId: z.uuid().nullable().optional(),
   gitUrl: gitUrlFilter.optional(),
 });

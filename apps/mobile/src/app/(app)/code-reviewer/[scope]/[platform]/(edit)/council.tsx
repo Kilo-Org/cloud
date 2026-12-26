@@ -13,6 +13,7 @@ import { CouncilSpecialistsSection } from '@/components/code-reviewer/council-sp
 import { ReviewerErrorScreen } from '@/components/code-reviewer/reviewer-error-screen';
 import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { InvalidRouteState } from '@/components/invalid-route-state';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { Users } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
@@ -184,12 +185,14 @@ function CouncilScreen({
             />
           </RowGroup>
           {belowMinimum ? (
-            <Text variant="muted" className="text-xs" accessibilityLiveRegion="polite">
-              {t('codeReviewer.council.minSpecialists', {
+            <AccessibleStatus
+              message={t('codeReviewer.council.minSpecialists', {
                 minimum: formatNumber(COUNCIL_MIN_SPECIALISTS, i18n.language),
                 selected: formatNumber(specialists, i18n.language),
               })}
-            </Text>
+              tone="status"
+              className="text-xs"
+            />
           ) : null}
         </Section>
 

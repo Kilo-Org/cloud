@@ -232,11 +232,12 @@ async function fetchGitLab(
   redirectCount = 0,
   sameOriginRedirectsOnly = false
 ): Promise<Response> {
-  const response = await fetchGitLabOnce(
-    url,
-    budget ? { ...init, signal: budget.signal } : init,
-    budget
-  );
+  const signal = budget
+    ? init?.signal
+      ? AbortSignal.any([budget.signal, init.signal])
+      : budget.signal
+    : init?.signal;
+  const response = await fetchGitLabOnce(url, budget ? { ...init, signal } : init, budget);
   if (!isGitLabRedirect(response.status)) {
     if (response.status === 401 || response.status === 403) {
       evictGitLabUserCacheForResponse(url, init);

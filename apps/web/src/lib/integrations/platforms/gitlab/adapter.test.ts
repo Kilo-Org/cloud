@@ -1640,6 +1640,38 @@ describe('findKiloProjectAccessToken', () => {
   });
 });
 
+describe('listProjectAccessTokens cancellation', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('aborts a budgeted listing request when the caller signal fires', async () => {
+    const caller = new AbortController();
+    const callerReason = new Error('listing cancelled by caller');
+    let requestSignal: AbortSignal | undefined;
+    mockFetch.mockImplementationOnce(async (_url: string, init: RequestInit) => {
+      requestSignal = init.signal as AbortSignal;
+      caller.abort(callerReason);
+      if (requestSignal.aborted) {
+        throw requestSignal.reason;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => [],
+      } as Response;
+    });
+
+    const pending = listProjectAccessTokens('token', 123, undefined, caller.signal);
+
+    await expect(pending).rejects.toBe(callerReason);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(requestSignal?.aborted).toBe(true);
+    expect(requestSignal?.reason).toBe(callerReason);
+  });
+});
+
 describe('listProjectWebhooks pagination', () => {
   beforeEach(() => {
     mockFetch.mockReset();

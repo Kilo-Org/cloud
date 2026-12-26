@@ -11,6 +11,7 @@ import {
   DEFAULT_SESSION_TITLE_PATTERN,
   isDefaultSessionTitle,
 } from '../ingest/default-session-title';
+import { checkLegacyOrganizationSso } from './legacy-organization-sso';
 
 export { sessionTitleSchema };
 
@@ -24,6 +25,8 @@ export type ReportedSessionTitleInput = z.infer<typeof reportSessionTitleSchema>
 export type ReportedSessionTitleResult =
   | { kind: 'not_found' }
   | { kind: 'refused' }
+  | { kind: 'sso_required' }
+  | { kind: 'unavailable' }
   | { kind: 'applied'; row: SessionEventDbRow };
 
 export async function applyReportedSessionTitle(
@@ -33,24 +36,61 @@ export async function applyReportedSessionTitle(
     kiloUserId: string;
     input: ReportedSessionTitleInput;
     scope?: SQL;
+    connectionString?: string;
+    legacyInteractive?: boolean;
+    legacyOrganizationId?: string;
+    legacySsoOrganizationId?: string;
   }
 ): Promise<ReportedSessionTitleResult> {
   const ownership = and(
     eq(cli_sessions_v2.session_id, params.sessionId),
     eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
     activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId),
+    params.legacyOrganizationId !== undefined
+      ? eq(cli_sessions_v2.organization_id, params.legacyOrganizationId)
+      : undefined,
     params.scope
   );
 
-  const [existing] = await db
-    .select({
-      title: cli_sessions_v2.title,
-      updated_at: cli_sessions_v2.updated_at,
-    })
-    .from(cli_sessions_v2)
-    .where(ownership)
-    .limit(1);
+  const [existing] =
+    params.legacyInteractive === true
+      ? await db
+          .select({
+            title: cli_sessions_v2.title,
+            updated_at: cli_sessions_v2.updated_at,
+            organization_id: cli_sessions_v2.organization_id,
+          })
+          .from(cli_sessions_v2)
+          .where(ownership)
+          .limit(1)
+      : await db
+          .select({
+            title: cli_sessions_v2.title,
+            updated_at: cli_sessions_v2.updated_at,
+          })
+          .from(cli_sessions_v2)
+          .where(ownership)
+          .limit(1);
   if (!existing) return { kind: 'not_found' };
+  if (params.legacyInteractive === true) {
+    const organizationId =
+      'organization_id' in existing && typeof existing.organization_id === 'string'
+        ? existing.organization_id
+        : null;
+    if (organizationId !== null) {
+      if (params.connectionString === undefined) return { kind: 'unavailable' };
+      const outcome = await checkLegacyOrganizationSso({
+        connectionString: params.connectionString,
+        kiloUserId: params.kiloUserId,
+        organizationId,
+        legacyInteractive: true,
+        legacyOrganizationId: params.legacyOrganizationId,
+        legacySsoOrganizationId: params.legacySsoOrganizationId,
+      });
+      if (outcome === 'sso_required') return { kind: 'sso_required' };
+      if (outcome === 'unavailable') return { kind: 'unavailable' };
+    }
+  }
 
   const { title, generated } = params.input;
   const existingIsPlaceholder = isDefaultSessionTitle(existing.title);

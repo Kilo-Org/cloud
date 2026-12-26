@@ -10,6 +10,7 @@ import {
   loadLiveDomainAuthorities,
   organizationSsoAuthorityRowsSql,
   organizationSsoDomainsSql,
+  readInteractiveOrganizationAccess,
   ssoDomainClaimProjection,
 } from './organization-sso';
 
@@ -40,6 +41,17 @@ function fakeDb(batches: unknown[][], onSelect?: () => void): OrganizationSsoDb 
       return chain;
     },
   } as unknown as OrganizationSsoDb;
+}
+
+function thenableChain(rows: unknown[]): Record<string, unknown> {
+  const chain: Record<string, unknown> = {};
+  chain.from = () => chain;
+  chain.leftJoin = () => chain;
+  chain.where = () => chain;
+  chain.limit = () => chain;
+  chain.then = (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
+    Promise.resolve(rows).then(resolve, reject);
+  return chain;
 }
 
 function organizationRow(overrides: Record<string, unknown> = {}) {
@@ -238,6 +250,86 @@ describe('the interactive organization SSO admission', () => {
       )
     ).resolves.toBe(true);
     expect(admissionSelects).toBe(1);
+  });
+});
+
+describe('readInteractiveOrganizationAccess', () => {
+  it('preloads member domain authorities in the single access query', async () => {
+    const authority = {
+      id: ORG,
+      domain: 'example.test',
+      matchedDomain: 'example.test',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_workos',
+    };
+    const memberRow = organizationRow({
+      domains: ['example.test'],
+      workosOrganizationId: 'org_workos',
+      directMember: true,
+      inheritedMember: false,
+    });
+    let selects = 0;
+    let captured: Record<string, unknown> = {};
+    const db = {
+      select(selection: Record<string, unknown>) {
+        const isOrganizationQuery = selects === 0;
+        selects += 1;
+        if (isOrganizationQuery) captured = selection;
+        const rows = isOrganizationQuery
+          ? [
+              {
+                ...memberRow,
+                ...('domainAuthorities' in selection ? { domainAuthorities: [authority] } : {}),
+              },
+            ]
+          : [authority];
+        return thenableChain(rows);
+      },
+    } as unknown as OrganizationSsoDb;
+
+    await expect(
+      readInteractiveOrganizationAccess(db, {
+        kiloUserId: '00000000-0000-4000-8000-000000000001',
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+      })
+    ).resolves.toBe('admitted');
+    expect(selects).toBe(1);
+
+    const authoritySql = compiledSql(
+      captured.domainAuthorities as Parameters<PgDialect['sqlToQuery']>[0]
+    );
+    expect(authoritySql).toMatch(/case\s+when/i);
+    expect(authoritySql).toMatch(/deleted_at"?\s+is\s+null/i);
+    expect(authoritySql).toMatch(/organization_memberships"?\."?id"?\s+is\s+not\s+null/i);
+    expect(authoritySql).toMatch(/parent_organization_memberships/i);
+  });
+
+  it('returns not_member for a non-member in a single query', async () => {
+    let selects = 0;
+    const db = {
+      select() {
+        selects += 1;
+        return thenableChain([
+          organizationRow({
+            domains: ['example.test'],
+            directMember: false,
+            inheritedMember: false,
+          }),
+        ]);
+      },
+    } as unknown as OrganizationSsoDb;
+
+    await expect(
+      readInteractiveOrganizationAccess(db, {
+        kiloUserId: '00000000-0000-4000-8000-000000000001',
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+      })
+    ).resolves.toBe('not_member');
+    expect(selects).toBe(1);
   });
 });
 

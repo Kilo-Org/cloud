@@ -52,6 +52,7 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
 import { clearLiveRosterOrganizationClaims } from './services/live-roster';
+import { invalidateKiloUserPepperCache } from './services/kilo-user-pepper';
 import { getSessionExport } from './services/session-export';
 import {
   INTERNAL_CALLER_HEADER,
@@ -518,6 +519,9 @@ app.post(DEVICE_CLOSE_PATH, async c => {
   }
 
   if (parsed.data.userIds) {
+    // Block and pepper-rotation notifications arrive here as account-only batches. Drop the
+    // named rows on this isolate immediately; other isolates revalidate within the short TTL.
+    for (const kiloUserId of parsed.data.userIds) invalidateKiloUserPepperCache(kiloUserId);
     return c.json(
       await closeDeviceSessionsBatch('session-ingest', parsed.data.userIds, async kiloUserId =>
         getUserConnectionDO(c.env, { kiloUserId }).closeAllSockets()
@@ -525,6 +529,7 @@ app.post(DEVICE_CLOSE_PATH, async c => {
     );
   }
   const { kiloUserId, deviceSessionId } = parsed.data;
+  invalidateKiloUserPepperCache(kiloUserId);
   try {
     const stub = getUserConnectionDO(c.env, { kiloUserId });
     if (deviceSessionId) await stub.closeDeviceSockets(deviceSessionId);
@@ -553,6 +558,7 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
+    invalidateKiloUserPepperCache(parsed.data.kiloUserId);
     const cache = getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId });
     if (parsed.data.allSessions) {
       await cache.invalidateAll();

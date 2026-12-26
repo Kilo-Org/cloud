@@ -5,8 +5,14 @@ import {
   STS_ISSUERS,
   STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
 } from '@kilocode/sts-contracts';
+import type * as KiloUserPepper from './services/kilo-user-pepper';
 
 vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }));
+const invalidateKiloUserPepperCache = vi.hoisted(() => vi.fn());
+vi.mock('./services/kilo-user-pepper', async importOriginal => ({
+  ...(await importOriginal<typeof KiloUserPepper>()),
+  invalidateKiloUserPepperCache,
+}));
 
 const closeDeviceSockets = vi.fn(async (_id: string) => 1);
 const closeAllSockets = vi.fn(async () => 2);
@@ -45,6 +51,7 @@ beforeAll(async () => {
 beforeEach(() => {
   closeDeviceSockets.mockClear();
   closeAllSockets.mockClear();
+  invalidateKiloUserPepperCache.mockClear();
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => Response.json(signer.jwks))
@@ -102,9 +109,11 @@ it('closes only the specified device or all sockets when omitted', async () => {
   const deviceSessionId = crypto.randomUUID();
   expect((await close(await credential(), deviceSessionId)).status).toBe(204);
   expect(closeDeviceSockets).toHaveBeenCalledWith(deviceSessionId);
+  expect(invalidateKiloUserPepperCache).toHaveBeenCalledWith('user-1');
   expect(closeAllSockets).not.toHaveBeenCalled();
   expect((await close(await credential())).status).toBe(204);
   expect(closeAllSockets).toHaveBeenCalledTimes(1);
+  expect(invalidateKiloUserPepperCache).toHaveBeenCalledTimes(2);
 });
 
 it('closes and names its resource in the production configuration, with no STS_RESOURCE_ORIGIN', async () => {
@@ -143,6 +152,7 @@ it('reports a close failure without logging the request body', async () => {
   closeAllSockets.mockRejectedValueOnce(new Error('local fixture failure'));
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   expect((await close(await credential())).status).toBe(503);
+  expect(invalidateKiloUserPepperCache).toHaveBeenCalledWith('user-1');
   expect(log).toHaveBeenCalledWith(
     JSON.stringify({
       event: 'device_session_close_failed',
@@ -168,4 +178,5 @@ it('applies the same STS gate and accepts only a capped account-only batch', asy
   expect(await result.json()).toEqual({ confirmed: 1, failed: 1, timedOut: 0, unattempted: 0 });
   expect(closeAllSockets).toHaveBeenCalledTimes(2);
   expect(closeDeviceSockets).not.toHaveBeenCalled();
+  expect(invalidateKiloUserPepperCache.mock.calls).toEqual([['user-1'], ['user-2']]);
 });

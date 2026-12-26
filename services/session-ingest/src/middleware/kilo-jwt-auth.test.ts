@@ -10,6 +10,7 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
+import type * as KiloUserPepper from '../services/kilo-user-pepper';
 import {
   clearSecretCacheForTest,
   signKiloToken,
@@ -61,6 +62,19 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
   readInteractiveOrganizationAccess,
 }));
+
+// Production caches active account rows per isolate; these tests expect every
+// request to observe the row their setup just installed.
+vi.mock('../services/kilo-user-pepper', async importOriginal => {
+  const actual = await importOriginal<typeof KiloUserPepper>();
+  return {
+    ...actual,
+    readKiloUserPepper: (...args: Parameters<typeof actual.readKiloUserPepper>) => {
+      actual.invalidateKiloUserPepperCache();
+      return actual.readKiloUserPepper(...args);
+    },
+  };
+});
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: getWorkerDbMock.mockImplementation(() => ({

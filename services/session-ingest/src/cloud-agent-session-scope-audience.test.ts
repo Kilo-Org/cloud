@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearSecretCacheForTest } from '@kilocode/worker-utils';
+import { invalidateKiloUserPepperCache } from './services/kilo-user-pepper';
 import type { Env } from './env';
 import {
   SESSION_INGEST_AUDIENCE,
@@ -102,6 +103,7 @@ const routes = [
 describe('Cloud Agent session scope audience authentication', () => {
   beforeEach(() => {
     clearSecretCacheForTest();
+    invalidateKiloUserPepperCache();
     userRows.clear();
     userRows.set(USER_ID, { pepper: PEPPER, blockedReason: null });
     getUserById.mockClear();

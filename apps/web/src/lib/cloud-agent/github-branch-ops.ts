@@ -36,11 +36,15 @@ function splitRepository(repositoryFullName: string): { owner: string; repo: str
 
 /**
  * Encodes a branch as literal slash-separated path segments so the shared egress never refuses an
- * encoded separator, dot segment or backslash. A malformed branch is a missing branch, not an
- * error: the caller only needs to know GitHub does not hold it.
+ * encoded separator or dot segment. A malformed branch is a missing branch, not an error: the
+ * caller only needs to know GitHub does not hold it.
  */
 function encodeGitHubBranchPath(branch: string): string | null {
-  if (branch.includes('\\')) return null;
+  for (const character of branch) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || character === '\\') return null;
+  }
+  if (branch.includes('..')) return null;
   try {
     return encodeGitHubPath(branch, 'ref');
   } catch {

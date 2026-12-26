@@ -145,6 +145,26 @@ describe('fetchGitHubBranchHead', () => {
     expectGitHubEgressAllowed(requests[0]?.url ?? '');
   });
 
+  it.each([
+    ['feat/{x}', '/repos/kilo-org/kilocode/branches/feat/%7Bx%7D'],
+    ['feat/100%', '/repos/kilo-org/kilocode/branches/feat/100%25'],
+    ['feat/a b', '/repos/kilo-org/kilocode/branches/feat/a%20b'],
+    ['feat/%2e', '/repos/kilo-org/kilocode/branches/feat/%252e'],
+    ['feat/:name', '/repos/kilo-org/kilocode/branches/feat/%3Aname'],
+  ])(
+    'encodes branch %j once through the real Octokit path with no template expansion',
+    async (branch, expectedPath) => {
+      const requests = useRealOctokit(() => Response.json({ commit: { sha: 'abc123' } }));
+
+      await expect(fetchGitHubBranchHead({ ...branchParams, branch })).resolves.toEqual({
+        sha: 'abc123',
+      });
+
+      expect(requests).toEqual([{ method: 'GET', url: `https://api.github.com${expectedPath}` }]);
+      expectGitHubEgressAllowed(requests[0]?.url ?? '');
+    }
+  );
+
   it('returns null for a real 404 branch response and rethrows other HTTP errors', async () => {
     useRealOctokit(
       () =>
@@ -169,7 +189,7 @@ describe('fetchGitHubBranchHead', () => {
     ).rejects.toMatchObject({ status: 500 });
   });
 
-  it.each(['../main', 'feat/./x', 'feat//x', '', 'feat/a\\b'])(
+  it.each(['../main', 'feat/./x', 'feat//x', '', 'feat/a\\b', 'feat/a..b', 'feat/line\nbreak'])(
     'returns null for malformed branch %j without resolving egress or minting a token',
     async branch => {
       await expect(fetchGitHubBranchHead({ ...branchParams, branch })).resolves.toBeNull();

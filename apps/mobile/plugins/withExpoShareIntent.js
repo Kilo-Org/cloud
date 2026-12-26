@@ -1,38 +1,14 @@
 const fs = require('fs');
-const Module = require('module');
 const path = require('path');
 
 const { withFinalizedMod, withXcodeProject } = require('expo/config-plugins');
 
-// expo-share-intent@6.1.1 requires @expo/plist without declaring it. Under pnpm's
-// isolated linker the nested plugin cannot resolve that package from its own
-// directory. Resolve the copy that ships with @expo/config-plugins and patch
-// Module resolution only while loading the upstream plugin.
-const expoConfigPluginsEntry = require.resolve('expo/config-plugins');
-const configPluginsPkg = require.resolve('@expo/config-plugins/package.json', {
-  paths: [path.dirname(expoConfigPluginsEntry)],
-});
-const expoPlistEntry = require.resolve('@expo/plist', {
-  paths: [path.dirname(configPluginsPkg)],
-});
-
 function loadUpstreamPlugin() {
-  const originalResolveFilename = Module._resolveFilename;
-  Module._resolveFilename = function resolveWithPlistFallback(request, parent, isMain, options) {
-    if (request === '@expo/plist') {
-      return expoPlistEntry;
-    }
-    return originalResolveFilename.call(this, request, parent, isMain, options);
-  };
-  try {
-    // Clear cache so a previous failed load does not stick.
-    const resolved = require.resolve('expo-share-intent/app.plugin.js');
-    delete require.cache[resolved];
-    const mod = require(resolved);
-    return typeof mod === 'function' ? mod : mod.default;
-  } finally {
-    Module._resolveFilename = originalResolveFilename;
-  }
+  // Clear cache so a previous failed load does not stick.
+  const resolved = require.resolve('expo-share-intent/app.plugin.js');
+  delete require.cache[resolved];
+  const mod = require(resolved);
+  return typeof mod === 'function' ? mod : mod.default;
 }
 
 const withExpoShareIntentUpstream = loadUpstreamPlugin();

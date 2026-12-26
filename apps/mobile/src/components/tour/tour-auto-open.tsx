@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { subscribeToConsentChanges } from '@/lib/consent';
 import { checkConsentGate } from '@/lib/consent-gate';
+import { isConsentRoutePath, isTourRoutePath, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import {
   claimTourAutoOpenAttempt,
@@ -12,19 +13,11 @@ import {
 import { useTourCompletion } from '@/lib/tour/tour-completion';
 import { useTourGatewayUsage } from '@/lib/tour/use-tour-gate-usage';
 
-const TOUR_ROUTE = '/(app)/tour';
-
-/** The tour pathname as expo-router reports it, with and without its group. */
-const TOUR_PATHNAMES = new Set<string>([TOUR_ROUTE, '/tour']);
-
-/**
- * The pre-app consent gate. A push fired from the gate itself is bounced back
- * by its bootstrap guard within a frame, so the component never pushes while
- * the gate route is on screen. The primary hold is the account's consent
- * state (`useConsentGateState`): the gate can still redirect to the gate
- * route even when this component is mounted on a normal one.
- */
-const CONSENT_PATHNAMES = new Set<string>(['/consent', '/(app)/consent', '/consent-details']);
+// The pre-app consent gate. A push fired from the gate itself is bounced back
+// by its bootstrap guard within a frame, so the component never pushes while
+// the gate route is on screen. The primary hold is the account's consent
+// state (`useConsentGateState`): the gate can still redirect to the gate
+// route even when this component is mounted on a normal one.
 
 /** Where the account stands against the pre-app consent gate. */
 type ConsentGateState = 'loading' | 'pending' | 'accepted';
@@ -153,12 +146,12 @@ export function TourAutoOpen() {
     if (consentGate !== 'accepted') {
       return;
     }
-    if (CONSENT_PATHNAMES.has(pathname)) {
+    if (isConsentRoutePath(pathname)) {
       return;
     }
     // An explicit Profile open put the tour on screen: consume the launch
     // attempt so it never pushes behind the person later in this process.
-    if (TOUR_PATHNAMES.has(pathname)) {
+    if (isTourRoutePath(pathname)) {
       openedForRef.current = userId;
       spendTourAutoOpenAttempt();
       return;
@@ -173,7 +166,7 @@ export function TourAutoOpen() {
     if (hasUsage) {
       return;
     }
-    router.push(TOUR_ROUTE as Href);
+    router.push(TOUR_ROUTE_HREF as Href);
   }, [userId, isLoaded, isCompleted, consentGate, pathname, router, usageLoaded, hasUsage]);
 
   return null;

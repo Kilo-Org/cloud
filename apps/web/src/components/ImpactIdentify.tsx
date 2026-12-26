@@ -17,13 +17,22 @@ async function sha1Hex(value: string): Promise<string> {
 }
 
 function getStableAnonymousProfileId(): string {
-  const existing = window.localStorage.getItem(IMPACT_CUSTOM_PROFILE_ID_STORAGE_KEY)?.trim();
+  let existing: string | undefined;
+  try {
+    existing = window.localStorage.getItem(IMPACT_CUSTOM_PROFILE_ID_STORAGE_KEY)?.trim();
+  } catch {
+    // Storage is blocked; fall back to a per-page profile id.
+  }
   if (existing) {
     return existing;
   }
 
   const generated = `kilo-anon:${crypto.randomUUID()}`;
-  window.localStorage.setItem(IMPACT_CUSTOM_PROFILE_ID_STORAGE_KEY, generated);
+  try {
+    window.localStorage.setItem(IMPACT_CUSTOM_PROFILE_ID_STORAGE_KEY, generated);
+  } catch {
+    // Storage is blocked or full; the generated id still identifies this page.
+  }
   return generated;
 }
 

@@ -960,10 +960,17 @@ function ProdTab({
   const approvalChallenge = useMutation(
     trpc.admin.secrets.approvalChallenge.mutationOptions({
       onSuccess: (data, variables) => {
-        sessionStorage.setItem(
-          pendingConfirmationKey(variables.requestId),
-          JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
-        );
+        try {
+          sessionStorage.setItem(
+            pendingConfirmationKey(variables.requestId),
+            JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
+          );
+        } catch {
+          toast.error(
+            'Could not store the approval nonce in this browser tab; allow site storage and start the approval again'
+          );
+          return;
+        }
         window.location.assign(data.confirmUrl);
       },
       onError: (error, variables) => {

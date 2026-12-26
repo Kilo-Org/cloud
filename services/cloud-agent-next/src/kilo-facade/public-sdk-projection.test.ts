@@ -564,6 +564,12 @@ describe('projectPrivateWorktreePaths', () => {
             {
               text: 'Space /Users/alice/My Project/workspace/proj/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
             },
+            {
+              text: 'Unicode /Users/İgor/workspace/proj/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
+            },
+            {
+              text: 'FileURI file:///Users/alice/workspace/proj/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
+            },
             { text: 'Local /home/bob/workspace/kilo/worktrees/worktree_foo/x' },
             { text: 'URL https://github.com/acme/workspace/blob/sessions/ses_1.ts' },
             {
@@ -619,6 +625,9 @@ describe('projectPrivateWorktreePaths', () => {
             },
             {
               text: `\${ROOT}${uuidSessionDir}/a.ts )${uuidSessionDir}/b.ts !${uuidSessionDir}/c.ts cursor://file${uuidSessionDir}/d.ts`,
+            },
+            {
+              text: `/tmp/a\u0000${uuidSessionDir}/a.ts /tmp/a.log: \${ROOT}${uuidSessionDir}/b.ts`,
             },
             { text: `file://${uuidSessionDir.replace('/workspace/', '/workspace//')}/a.ts` },
             { text: encodeURIComponent(`file://${uuidSessionDir}/a.ts`) },

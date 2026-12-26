@@ -98,7 +98,8 @@ function buildCollectedRootGuard(directories: readonly string[]): CollectedRootG
     const segments = dir.split('/');
     let encodedLen = (segments.length - 1) * 6;
     const segmentPatterns = segments.map(segment => {
-      const encodedSegment = encodeURIComponent(segment);
+      // Surrogate-safe percent-encoding so lone UTF-16 surrogates in metadata never throw URIError.
+      const encodedSegment = segment.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
       encodedLen += Math.max(segment.length, encodedSegment.length);
       if (encodedSegment === segment) return escapeRegexLiteral(segment);
       return `(?:${escapeRegexLiteral(segment)}|${escapeRegexLiteral(encodedSegment)})`;
@@ -150,8 +151,11 @@ function avoidSpanningWorkspaceRoot(
   if (safeCut <= 0) return 0;
 
   // 1. Check exact collected non-`/workspace` worktree directories first.
+  // Checking `>= 0` (not `> 0`) ensures a collected root starting at buffer
+  // index 0 returns 0 so `findSafeJsonStringCut` skips inner space cuts instead
+  // of splitting the root.
   const collectedSpanStart = findCollectedSpanStart(raw, safeCut, collectedGuard);
-  if (collectedSpanStart > 0) {
+  if (collectedSpanStart >= 0) {
     return stepBeforeEscapeAndSurrogate(raw, collectedSpanStart);
   }
 
@@ -199,7 +203,7 @@ function avoidSpanningWorkspaceRoot(
     // segment to a space inside `/Users/alice/My Pro/workspace/.../worktrees/...`
     // moves all the way before the collected root instead of splitting it.
     const recheck = findCollectedSpanStart(raw, chosen, collectedGuard);
-    if (recheck > 0) chosen = recheck;
+    if (recheck >= 0) chosen = recheck;
     return stepBeforeEscapeAndSurrogate(raw, chosen);
   }
   return safeCut;

@@ -201,6 +201,29 @@ describe('pipeProjectedJsonByteStream', () => {
       expect(wtOutput).not.toContain('worktree_420ae020');
       expect(JSON.parse(wtOutput)).toEqual({ text: replace(wtRepeated) });
     }
+
+    // 3. A collected root with whitespace starting at string index 0 followed by a long
+    // delimiter-free tail must not be split at its inner space, and lone surrogates in
+    // collected directory metadata must not throw URIError.
+    const indexZeroRoot =
+      '/Users/alice/My Project/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const loneSurrogateDir =
+      '/Users/\uD800/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const indexZeroText = `${indexZeroRoot}/a.ts${'x'.repeat(1500)}`;
+    const indexZeroOut = await runStreamProjection(
+      JSON.stringify({ text: indexZeroText }),
+      createPublicShareTextProjector([indexZeroRoot, loneSurrogateDir]),
+      {
+        chunkSize: 113,
+        flushThresholdChars: 600,
+        carryChars: 256,
+        collectedDirectories: [indexZeroRoot, loneSurrogateDir],
+      }
+    );
+    expect(indexZeroOut).not.toContain('worktree_420ae020');
+    expect(JSON.parse(indexZeroOut)).toEqual({
+      text: `/cloud-agent/workspace/a.ts${'x'.repeat(1500)}`,
+    });
   });
 
   it.each([

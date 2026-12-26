@@ -62,7 +62,7 @@ const WORKSPACE_NAME_PATTERN = /workspace/i;
 // wrapper (`${ROOT}`, `)/`, `!/`, `i/`, `w/`, NUL, ANSI, `cursor://`, `vscode-remote://`,
 // `ssh://`, `http://localhost/...`, `/@fs`, etc.).
 const MINTED_UUID_NEGATIVE_BOUNDARY =
-  String.raw`(?<!(?<![/:])\/(?:Users|home|Volumes|mnt|media|opt|var|tmp|srv|etc|private|root)(?:\/[A-Za-z0-9._ -]{1,64}){0,4}|(?<![A-Za-z0-9._+-])[A-Za-z]:[\\/](?!\/)[^\r\n"'` +
+  String.raw`(?<!(?:(?<![/:])|file:\/\/)\/(?:Users|home|Volumes|mnt|media|opt|var|tmp|srv|etc|private|root)(?:\/(?:[A-Za-z0-9._ -]|[^\x00-\x7f]){1,64}){0,4}|(?<![A-Za-z0-9._+-])[A-Za-z]:[\\/](?!\/)[^\r\n"'` +
   '`' +
   String.raw`<>&?#]{0,128}|https?:\/\/(?!localhost(?::\d{1,5})?(?:\/|$)|127\.0\.0\.1(?::\d{1,5})?(?:\/|$))[A-Za-z0-9._:-]{1,128}(?:\/[A-Za-z0-9._/-]{0,128})?)`;
 const EMBEDDED_LEFT_BOUNDARY =

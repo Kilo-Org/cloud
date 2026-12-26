@@ -18,7 +18,15 @@
       "android.permission.READ_MEDIA_VIDEO",
       "android.permission.READ_MEDIA_AUDIO"
     ],
-    "permissions": ["android.permission.ACCESS_NOTIFICATION_POLICY"]
+    "permissions": ["android.permission.ACCESS_NOTIFICATION_POLICY"],
+    "intentFilters": [
+      {
+        "action": "VIEW",
+        "autoVerify": true,
+        "data": [{ "scheme": "https", "host": "app.kilo.ai", "pathPattern": "/*" }],
+        "category": ["BROWSABLE", "DEFAULT"]
+      }
+    ]
   },
   "scheme": ["kiloapp", "com.kilocode.kiloapp"],
   "orientation": "default",

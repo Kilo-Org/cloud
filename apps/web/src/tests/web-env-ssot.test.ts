@@ -5,8 +5,10 @@ import { load as loadYaml } from 'js-yaml';
 
 const repoRoot = join(__dirname, '../../../..');
 
+type EnvVarManifestBinding = string | { target: string; as?: string };
+
 type EnvVarManifestEntry = {
-  targets?: string[];
+  targets?: EnvVarManifestBinding[];
 };
 
 type EnvManifest = {
@@ -33,11 +35,18 @@ describe('apps/web/.env single source of truth', () => {
     const manifest = loadYaml(
       readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')
     ) as EnvManifest;
-    const managedForWeb = new Set(
-      Object.entries(manifest.vars ?? {})
-        .filter(([, entry]) => entry.targets?.includes('vercel:kilocode-app'))
-        .map(([key]) => key)
-    );
+    const managedForWeb = new Set<string>();
+    for (const [key, entry] of Object.entries(manifest.vars ?? {})) {
+      for (const binding of entry.targets ?? []) {
+        if (typeof binding === 'string') {
+          if (binding === 'vercel:kilocode-app') {
+            managedForWeb.add(key);
+          }
+        } else if (binding.target === 'vercel:kilocode-app') {
+          managedForWeb.add(binding.as ?? key);
+        }
+      }
+    }
 
     const duplicated = readWebEnvKeys().filter(key => managedForWeb.has(key));
 

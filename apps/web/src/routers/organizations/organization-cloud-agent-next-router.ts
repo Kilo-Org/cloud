@@ -10,6 +10,7 @@ import {
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
   rethrowCloudAgentInterruptError,
+  type CloudAgentNextClient,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
@@ -113,6 +114,28 @@ import {
   baseListPreviewServicesNextOutputSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
   cloudAgentReleasePendingUploadsSchema,
+  baseListHostedWorkspacesNextOutputSchema,
+  organizationListHostedWorkspacesNextSchema,
+  baseGetHostedWorkspaceNextOutputSchema,
+  organizationGetHostedWorkspaceNextSchema,
+  baseGetHostedWorkspaceStatusNextOutputSchema,
+  organizationGetHostedWorkspaceStatusNextSchema,
+  baseGetHostedWorkspaceChangesNextOutputSchema,
+  organizationGetHostedWorkspaceChangesNextSchema,
+  baseRefreshHostedWorkspaceChangesNextOutputSchema,
+  organizationRefreshHostedWorkspaceChangesNextSchema,
+  baseGetHostedWorkspaceChangeFileNextOutputSchema,
+  organizationGetHostedWorkspaceChangeFileNextSchema,
+  baseGetHostedWorkspacePullRequestNextOutputSchema,
+  organizationGetHostedWorkspacePullRequestNextSchema,
+  baseRefreshHostedWorkspacePullRequestNextOutputSchema,
+  organizationRefreshHostedWorkspacePullRequestNextSchema,
+  baseGetHostedWorkspacePullRequestFileNextOutputSchema,
+  organizationGetHostedWorkspacePullRequestFileNextSchema,
+  baseListHostedSessionsNextOutputSchema,
+  organizationListHostedSessionsNextSchema,
+  baseListHostedWorkspaceRepositoriesNextSchema,
+  baseListHostedWorkspaceRepositoriesNextOutputSchema,
 } from '../cloud-agent-next-schemas';
 import { generateCloudAgentAttachmentUploadUrl } from '@/lib/r2/cloud-agent-attachments';
 import {
@@ -605,6 +628,38 @@ const artifactProcedure = organizationMemberProcedure.use(async ({ getRawInput, 
   observeArtifactPathRefusal(await getRawInput());
   return next();
 });
+
+/**
+ * Maps one hosted workspace Worker failure onto the tRPC answer clients
+ * already retry, preserving the Worker's not-found and refusal codes.
+ */
+function rethrowHostedWorkspaceError(error: unknown): never {
+  if (error instanceof TRPCClientError) {
+    const { code, httpStatus } = readCloudAgentErrorFields(error);
+    if (code === 'SERVICE_UNAVAILABLE' || httpStatus === 503) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Hosted workspace data is temporarily unavailable. Try again.',
+        cause: error,
+      });
+    }
+  }
+  rethrowCloudAgentError(error);
+}
+
+async function withOrganizationHostedWorkspaceClient<T>(
+  ctx: { user: User; headersList?: Headers },
+  organizationId: string,
+  call: (client: CloudAgentNextClient) => Promise<T>
+): Promise<T> {
+  const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList, organizationId);
+  const client = createCloudAgentNextClient(authToken);
+  try {
+    return await call(client);
+  } catch (error) {
+    rethrowHostedWorkspaceError(error);
+  }
+}
 
 /**
  * Cloud Agent Next Router (Organization Context)
@@ -2386,4 +2441,117 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           }),
       })
     ),
+
+  listHostedWorkspaces: organizationMemberProcedure
+    .input(organizationListHostedWorkspacesNextSchema)
+    .output(baseListHostedWorkspacesNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.listHostedWorkspaces(rest)
+      );
+    }),
+
+  listHostedWorkspaceRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
+    .input(baseListHostedWorkspaceRepositoriesNextSchema)
+    .output(baseListHostedWorkspaceRepositoriesNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withOrganizationHostedWorkspaceClient(ctx, input.organizationId, client =>
+        client.listHostedWorkspaceRepositories(input)
+      )
+    ),
+
+  getHostedWorkspace: organizationMemberProcedure
+    .input(organizationGetHostedWorkspaceNextSchema)
+    .output(baseGetHostedWorkspaceNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.getHostedWorkspace(rest)
+      );
+    }),
+
+  getHostedWorkspaceStatus: organizationMemberProcedure
+    .input(organizationGetHostedWorkspaceStatusNextSchema)
+    .output(baseGetHostedWorkspaceStatusNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.getHostedWorkspaceStatus({ ...rest, kilocodeOrganizationId: organizationId })
+      );
+    }),
+
+  getHostedWorkspaceChanges: organizationMemberProcedure
+    .input(organizationGetHostedWorkspaceChangesNextSchema)
+    .output(baseGetHostedWorkspaceChangesNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.getHostedWorkspaceChanges({ ...rest, kilocodeOrganizationId: organizationId })
+      );
+    }),
+
+  refreshHostedWorkspaceChanges: organizationMemberProcedure
+    .input(organizationRefreshHostedWorkspaceChangesNextSchema)
+    .output(baseRefreshHostedWorkspaceChangesNextOutputSchema)
+    .mutation(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.refreshHostedWorkspaceChanges({ ...rest, kilocodeOrganizationId: organizationId })
+      );
+    }),
+
+  getHostedWorkspaceChangeFile: organizationMemberProcedure
+    .input(organizationGetHostedWorkspaceChangeFileNextSchema)
+    .output(baseGetHostedWorkspaceChangeFileNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.getHostedWorkspaceChangeFile({ ...rest, kilocodeOrganizationId: organizationId })
+      );
+    }),
+
+  getHostedWorkspacePullRequest: organizationMemberProcedure
+    .input(organizationGetHostedWorkspacePullRequestNextSchema)
+    .output(baseGetHostedWorkspacePullRequestNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.getHostedWorkspacePullRequest({ ...rest, kilocodeOrganizationId: organizationId })
+      );
+    }),
+
+  refreshHostedWorkspacePullRequest: organizationMemberMutationProcedure
+    .input(organizationRefreshHostedWorkspacePullRequestNextSchema)
+    .output(baseRefreshHostedWorkspacePullRequestNextOutputSchema)
+    .mutation(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.refreshHostedWorkspacePullRequest(rest)
+      );
+    }),
+
+  getHostedWorkspacePullRequestFile: organizationMemberProcedure
+    .input(organizationGetHostedWorkspacePullRequestFileNextSchema)
+    .output(baseGetHostedWorkspacePullRequestFileNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.getHostedWorkspacePullRequestFile({
+          ...rest,
+          kilocodeOrganizationId: organizationId,
+        })
+      );
+    }),
+
+  listHostedSessions: organizationMemberProcedure
+    .input(organizationListHostedSessionsNextSchema)
+    .output(baseListHostedSessionsNextOutputSchema)
+    .query(({ ctx, input }) => {
+      const { organizationId, ...rest } = input;
+      return withOrganizationHostedWorkspaceClient(ctx, organizationId, client =>
+        client.listHostedSessions(rest)
+      );
+    }),
 });

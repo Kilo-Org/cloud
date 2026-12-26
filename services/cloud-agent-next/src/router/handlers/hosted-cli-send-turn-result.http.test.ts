@@ -9,7 +9,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createMessageId } from '../../shared/message-id.js';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type { HonoContext } from '../../hono-context.js';
-import type { Env } from '../../types.js';
+import type { Env, TRPCContext } from '../../types.js';
 
 type LogEntry = {
   event?: string;
@@ -467,5 +467,96 @@ describe('hosted turn result', () => {
     expect(response.status).toBe(503);
     const failed = logs.find(entry => entry.event === 'cloud_agent_next_hosted_cli_auth_failed');
     expect(failed).toMatchObject({ reason: 'signing_secret_unavailable' });
+  });
+});
+
+describe('hosted turn result personal legacy credential', () => {
+  function legacyContext(env: Env, overrides: Partial<TRPCContext> = {}): TRPCContext {
+    return {
+      env,
+      userId,
+      authToken: 'legacy-personal-token',
+      request: new Request('https://worker.test/trpc/getHostedTurnResult'),
+      ...overrides,
+    };
+  }
+
+  it('accepts an unbound personal legacy credential and binds it to the personal tenant', async () => {
+    const caller = appRouter.createCaller(legacyContext(await env()));
+
+    await expect(
+      caller.getHostedTurnResult({ sessionId: personalKiloSessionId })
+    ).resolves.toMatchObject({ cloudAgentSessionId: personalSessionId, turn: latestTurn });
+    expect(resolveRoot).toHaveBeenCalledWith(null, {
+      kiloUserId: userId,
+      kiloSessionId: personalKiloSessionId,
+    });
+    expect(sessionAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: userId,
+        cloudAgentSessionId: personalSessionId,
+        expectedOrganizationId: null,
+      })
+    );
+  });
+
+  it('refuses organization-bound legacy credentials before resolving the session', async () => {
+    const caller = appRouter.createCaller(
+      legacyContext(await env(), { legacyTokenOrganizationId: organizationId })
+    );
+
+    await expect(
+      caller.getHostedTurnResult({ sessionId: personalKiloSessionId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Personal credential required' });
+    expect(resolveRoot).not.toHaveBeenCalled();
+    expect(sessionAccess).not.toHaveBeenCalled();
+  });
+
+  it('refuses bot credentials before reading a session', async () => {
+    const caller = appRouter.createCaller(
+      legacyContext(await env(), { botId: 'bot-hosted-turn-result' })
+    );
+
+    await expect(
+      caller.getHostedTurnResult({ sessionId: personalKiloSessionId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Session access denied' });
+    expect(resolveRoot).not.toHaveBeenCalled();
+    expect(sessionAccess).not.toHaveBeenCalled();
+  });
+
+  it('refuses delegated Cloud Agent authority before reading a session', async () => {
+    const caller = appRouter.createCaller(
+      legacyContext(await env(), {
+        cloudAgentAuthority: {
+          version: 1,
+          ownerId: userId,
+          parentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+          organizationId,
+          authorizationId: '00000000-0000-4000-8000-000000000002',
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+      })
+    );
+
+    await expect(
+      caller.getHostedTurnResult({ sessionId: personalKiloSessionId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(resolveRoot).not.toHaveBeenCalled();
+    expect(sessionAccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps a personal legacy credential from reading a same-owner organization session', async () => {
+    const caller = appRouter.createCaller(legacyContext(await env()));
+
+    await expect(
+      caller.getHostedTurnResult({ sessionId: organizationSessionId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(sessionAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudAgentSessionId: organizationSessionId,
+        expectedOrganizationId: null,
+      })
+    );
+    expect(getTurnResult).not.toHaveBeenCalled();
   });
 });

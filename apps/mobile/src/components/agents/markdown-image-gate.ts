@@ -12,6 +12,7 @@ import {
   occurrences,
   substituteImageLoadLinks,
 } from './markdown-image-occurrences';
+import { classifyMarkdownImageUri } from './markdown-image-src';
 import { lexMarkdown, registerMarkdownParseCacheClearer } from './markdown-parse-cache';
 
 export type MarkdownImageRef = {
@@ -555,7 +556,7 @@ function collectImages(tokens: TokensList): MarkdownImageRef[] {
  * reader confirmed this URI or trusts its host (`markdown-image-confirm`).
  */
 export function isMarkdownImageDisplayable(href: string): boolean {
-  return href.startsWith('https://') && isMarkdownImageLoadAllowed(href);
+  return classifyMarkdownImageUri(href) === 'https' && isMarkdownImageLoadAllowed(href);
 }
 
 /** The image URI behind a gated image's "Load" link, or null for any other link. */
@@ -590,7 +591,7 @@ function imageLoadDestination(href: string): string | null {
 function gatedImageMarkdown(image: MarkdownImageRef, t: TFunction): string {
   const host = formatTrustedImageHost(image.href);
   const prefix = image.alt.trim() ? `${image.alt.trim()} · ` : '';
-  if (!image.href.startsWith('https://')) {
+  if (classifyMarkdownImageUri(image.href) !== 'https') {
     // http and data URIs never load, matching the HTML image chip.
     const label = host
       ? `${host} · ${t('agentChat.markdownImage.httpsOnly')}`

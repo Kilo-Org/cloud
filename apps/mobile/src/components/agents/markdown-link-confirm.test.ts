@@ -64,6 +64,16 @@ describe('formatLinkHost', () => {
     expect(formatLinkHost('http://example.com:80/p')).toBe('example.com');
   });
 
+  it('canonicalizes ports and keys the host the native client reaches', () => {
+    expect(formatLinkHost('https://example.com:0443/p')).toBe('example.com');
+    expect(formatLinkHost('http://example.com:0443/p')).toBe('example.com:443');
+    expect(formatLinkHost('https://example.com:099/p')).toBe('example.com:99');
+    expect(formatLinkHost('https://example.com:65536/p')).toBeNull();
+    const bracketedV6 = `[${['2001', 'DB8', '', '1'].join(':')}]:8443`;
+    expect(formatLinkHost(`https://${bracketedV6}/p`)).toBe(bracketedV6.toLowerCase());
+    expect(formatLinkHost('https://attacker.com/x@example.test/p')).toBe('attacker.com');
+  });
+
   it('returns null for an unparseable value', () => {
     expect(formatLinkHost('not a url')).toBeNull();
     expect(formatLinkHost('https://')).toBeNull();
@@ -190,10 +200,22 @@ describe('confirmAndOpenMarkdownLink', () => {
   });
 
   it('opens a non-HTTP(S) scheme without showing the Alert', () => {
-    confirmAndOpenMarkdownLink('mailto:hello@kilo.ai', { label: 'link' });
+    confirmAndOpenMarkdownLink('mailto:user@example.test', { label: 'link' });
 
-    expect(openExternalUrl).toHaveBeenCalledWith('mailto:hello@kilo.ai', { label: 'link' });
+    expect(openExternalUrl).toHaveBeenCalledWith('mailto:user@example.test', { label: 'link' });
     expect(alert).not.toHaveBeenCalled();
+  });
+
+  it('confirms a leading-zero default port by the canonical host key', () => {
+    trusted.add('example.com');
+
+    confirmAndOpenMarkdownLink('https://example.com:0443/path', { label: 'link' });
+
+    expect(alert).not.toHaveBeenCalled();
+    expect(openExternalUrl).toHaveBeenCalledWith('https://example.com/path', {
+      label: 'link',
+      retryOnError: true,
+    });
   });
 });
 

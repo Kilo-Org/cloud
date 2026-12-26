@@ -4,6 +4,7 @@ import { toast } from 'sonner-native';
 import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
 import { getTrustedHostsHasLoaded, isTrustedHost, trustHost } from '@/lib/hooks/use-trusted-hosts';
+import { formatHttpUrlHost, parseHttpUrlAuthority } from '@/lib/url-authority';
 
 type ParsedLink = {
   url: URL;
@@ -23,21 +24,26 @@ function parseLinkUrl(href: string): ParsedLink | null {
   }
   const scheme = (schemeMatch[1] ?? '').toLowerCase();
   const rest = href.slice(schemeMatch[0].length);
-  const isHttp = scheme === 'http' || scheme === 'https';
 
-  if (isHttp || rest.startsWith('//') || rest.startsWith('\\')) {
-    // HTTP(S) requires a well-formed "//" authority; a backslash anywhere in
-    // the scheme separator or before the first path/query/fragment delimiter
-    // is ambiguous between parsers.
-    if (isHttp && !rest.startsWith('//')) {
+  if (scheme === 'http' || scheme === 'https') {
+    // HTTP(S) requires a well-formed "//" authority; the shared authority
+    // parser rejects backslashes and malformed authorities, and yields the
+    // same host key the destination checks use.
+    const authority = parseHttpUrlAuthority(href);
+    if (authority === null) {
       return null;
     }
+    try {
+      return { url: new URL(href), host: formatHttpUrlHost(authority) };
+    } catch {
+      return null;
+    }
+  }
+
+  if (rest.startsWith('//') || rest.startsWith('\\')) {
     const authorityStart = rest.startsWith('//') ? 2 : 0;
     const authority = /^[^/?#]*/.exec(rest.slice(authorityStart))?.[0] ?? '';
     if (authority.includes('\\')) {
-      return null;
-    }
-    if (isHttp && authority === '') {
       return null;
     }
   }
@@ -46,12 +52,9 @@ function parseLinkUrl(href: string): ParsedLink | null {
     const url = new URL(href);
     const hostname = url.hostname.toLowerCase();
     const port = url.port;
-    const isDefaultPort =
-      (url.protocol === 'http:' && (port === '' || port === '80')) ||
-      (url.protocol === 'https:' && (port === '' || port === '443'));
     return {
       url,
-      host: port !== '' && !isDefaultPort ? `${hostname}:${port}` : hostname,
+      host: port !== '' ? `${hostname}:${port}` : hostname,
     };
   } catch {
     return null;

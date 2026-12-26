@@ -101,6 +101,20 @@ export function parseHttpUrlAuthority(uri: string): HttpUrlAuthority | null {
 }
 
 /**
+ * Display and match key for an `http(s)` URL's authority: lowercased hostname,
+ * plus `:port` only when the port is not the protocol default. Leading-zero
+ * ports are already canonicalized by {@link parseHttpUrlAuthority}, so `:0443`
+ * and `:443` key the same endpoint.
+ */
+export function formatHttpUrlHost(authority: HttpUrlAuthority): string {
+  const isDefaultPort =
+    authority.port === '' ||
+    (authority.protocol === 'http' && authority.port === '80') ||
+    (authority.protocol === 'https' && authority.port === '443');
+  return isDefaultPort ? authority.hostname : `${authority.hostname}:${authority.port}`;
+}
+
+/**
  * The only network origin a stored artifact URL may name: Kilo's Cloudflare R2
  * S3 API endpoint in front of its account buckets.
  */

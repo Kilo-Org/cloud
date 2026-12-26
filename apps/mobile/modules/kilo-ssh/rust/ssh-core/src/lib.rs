@@ -5,6 +5,7 @@
 uniffi::setup_scaffolding!();
 
 mod error;
+mod error_codes;
 mod export;
 mod forward;
 mod key;

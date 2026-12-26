@@ -83,4 +83,23 @@ describe('SeatChangeModal query gating', () => {
     expect(mockedUseOrganizationSeatUsage).toHaveBeenCalledWith('org_123', { enabled: true });
     expect(mockedUsePaidCreditPolicyReady).toHaveBeenCalledWith({ enabled: true });
   });
+
+  it('associates the new seat count label and names the stepper buttons', () => {
+    const markup = renderModal(true);
+
+    const labelMatch = markup.match(/<label[^>]*for="([^"]+)"[^>]*>New Seat Count<\/label>/);
+    expect(labelMatch).not.toBeNull();
+    const inputMatch = markup.match(/<input[^>]*id="([^"]+)"/);
+    expect(inputMatch).not.toBeNull();
+    expect(inputMatch?.[1]).toBe(labelMatch?.[1]);
+
+    expect(markup).toContain('aria-label="Decrease seat count"');
+    expect(markup).toContain('aria-label="Increase seat count"');
+    expect(markup).toMatch(
+      /<button[^>]*aria-label="Decrease seat count"[^>]*>[\s\S]*?<svg[^>]*aria-hidden="true"/
+    );
+    expect(markup).toMatch(
+      /<button[^>]*aria-label="Increase seat count"[^>]*>[\s\S]*?<svg[^>]*aria-hidden="true"/
+    );
+  });
 });

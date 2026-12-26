@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
 import { Input } from '@/components/ui/input';
@@ -50,6 +50,7 @@ export function SeatChangeModal({
   price: number;
 }) {
   const policyReady = usePaidCreditPolicyReady({ enabled: isOpen });
+  const seatCountInputId = useId();
   const [newSeatCount, setNewSeatCount] = useState(currentSeatCount);
   const [inputValue, setInputValue] = useState(currentSeatCount.toString());
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -276,13 +277,16 @@ export function SeatChangeModal({
             )}
 
             <div>
-              <label className="text-sm font-medium">New Seat Count</label>
+              <label htmlFor={seatCountInputId} className="text-sm font-medium">
+                New Seat Count
+              </label>
               <div className="mt-1">
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
+                    aria-label="Decrease seat count"
                     onClick={handleDecrement}
                     disabled={
                       isLoading ||
@@ -290,9 +294,10 @@ export function SeatChangeModal({
                     }
                     className="h-10 w-10 p-0"
                   >
-                    <Minus className="h-4 w-4" />
+                    <Minus className="h-4 w-4" aria-hidden="true" />
                   </Button>
                   <Input
+                    id={seatCountInputId}
                     type="text"
                     value={inputValue}
                     onChange={e => handleSeatCountChange(e.target.value)}
@@ -306,11 +311,12 @@ export function SeatChangeModal({
                     type="button"
                     variant="outline"
                     size="sm"
+                    aria-label="Increase seat count"
                     onClick={handleIncrement}
                     disabled={isLoading}
                     className="h-10 w-10 p-0"
                   >
-                    <Plus className="h-4 w-4" />
+                    <Plus className="h-4 w-4" aria-hidden="true" />
                   </Button>
                 </div>
                 {validationError && (

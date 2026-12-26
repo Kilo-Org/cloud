@@ -75,7 +75,7 @@ import {
 import { pickClassifierWinner } from './winner';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
-import { noLiveBenchmarkChunks } from './profile-entry-claims';
+import { LIVE_BENCHMARK_CHUNK_STATUS_SQL, noLiveBenchmarkChunks } from './profile-entry-claims';
 import {
   PAID_CASE_UNUSABLE_REASON,
   canonicalRequestCaseDisplayTransitionSql,
@@ -373,7 +373,9 @@ export async function savePolicyComputed(
 
 export async function getLiveContainerLanes(db: D1Database): Promise<number> {
   const row = await db
-    .prepare("SELECT COUNT(*) AS lanes FROM scheduler_chunks WHERE status IN ('queued', 'active')")
+    .prepare(
+      `SELECT COUNT(*) AS lanes FROM scheduler_chunks WHERE status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}`
+    )
     .first<{ lanes: number }>();
   return row?.lanes ?? 0;
 }

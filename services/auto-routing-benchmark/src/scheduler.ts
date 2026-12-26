@@ -14,6 +14,7 @@ import {
   livePendingRecoveryCondition,
   settledPendingRecoveryCutoffIso,
 } from './settled-pending-recovery';
+import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 import {
   DEPLOY_INTENT_LEASE_ID,
   DISPATCH_LEASE_ID,
@@ -602,7 +603,7 @@ export async function scheduleRunChunks(
 export const SCHEDULER_LIVE_SQL = `
   SELECT chunk.model, chunk.slot, run.router || '/' || run.purpose AS share
   FROM scheduler_chunks AS chunk JOIN benchmark_runs AS run ON run.id = chunk.run_id
-  WHERE chunk.status IN ('queued', 'active')
+  WHERE chunk.status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}
 `;
 
 /**
@@ -941,7 +942,7 @@ export async function startChunk(
     .prepare(`
     UPDATE scheduler_chunks SET status = 'active',
       lease_until = CASE status WHEN 'queued' THEN ? ELSE lease_until END
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND lease_until > ?
+    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL} AND lease_until > ?
       AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = scheduler_chunks.run_id AND status = 'running')
   `)
     .bind(now + SCHEDULER_ACTIVE_LEASE_MS, id, token, now)
@@ -1036,7 +1037,7 @@ async function deferChunkWithCap(
     .prepare(`UPDATE scheduler_chunks SET
     status = CASE WHEN ${capSql} THEN 'failed' ELSE 'pending' END, ${extraSetSql}
     available_at = ?, slot = NULL, token = NULL, lease_until = 0
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')
+    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL} AND (? = 0 OR status = 'queued')
     RETURNING status`)
     .bind(availableAt, id, token, onlyQueuedFlag);
   if (failureClass === undefined) {
@@ -1051,7 +1052,7 @@ async function deferChunkWithCap(
         INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
         SELECT run_id, model, variant, rep, chunk, 0, ?, ?
         FROM scheduler_chunks
-        WHERE id = ? AND token = ? AND status IN ('queued', 'active')
+        WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}
           AND (? = 0 OR status = 'queued')
           AND (${capSql})
         ON CONFLICT DO NOTHING
@@ -1072,7 +1073,7 @@ export async function deferThrottledChunk(
     .prepare(`UPDATE scheduler_chunks SET status = 'pending', attempts = MAX(attempts - 1, 0),
     throttle_deferrals = throttle_deferrals + 1, available_at = ?, slot = NULL, token = NULL,
     lease_until = 0
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active')`)
+    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}`)
     .bind(availableAt, id, token)
     .run();
 }
@@ -1087,7 +1088,7 @@ export async function deferCatalogChunk(
     .prepare(`UPDATE scheduler_chunks SET status = 'pending', attempts = MAX(attempts - 1, 0),
     catalog_deferrals = catalog_deferrals + 1, available_at = ?, slot = NULL, token = NULL,
     lease_until = 0
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active')`)
+    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}`)
     .bind(availableAt, id, token)
     .run();
 }
@@ -1369,7 +1370,7 @@ export async function recoverChunks(db: D1Database, now: number): Promise<Schedu
       attempts = CASE WHEN ${chunkIsUserSql('scheduler_chunks')} THEN MAX(attempts - 1, 0) ELSE attempts END,
       lease_reclaims = CASE WHEN ${chunkIsUserSql('scheduler_chunks')} THEN lease_reclaims + 1 ELSE lease_reclaims END,
       slot = NULL, token = NULL, lease_until = 0
-      WHERE status IN ('queued', 'active') AND lease_until <= ?`)
+      WHERE status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL} AND lease_until <= ?`)
       .bind(now),
   ];
   if (sweepDue) {

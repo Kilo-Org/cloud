@@ -1,6 +1,8 @@
-// Test support for audit-report-screen.mounted.test.tsx and
-// audit-report-screen.report.mounted.test.tsx: the module-mock harness, the
-// report fixture, and the render/query helpers. The vi.mock registrations in
+// Test support for audit-report-screen.mounted.test.tsx,
+// audit-report-screen.report.mounted.test.tsx,
+// audit-report-screen-evidence.mounted.test.tsx, and
+// audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
+// report fixtures, and the render/query helpers. The vi.mock registrations in
 // this module body run while it is evaluated — which is why the test files
 // must import this module FIRST, before the screen or any other module that
 // has to resolve against these mocks.
@@ -24,6 +26,7 @@ const hoisted = vi.hoisted(() => ({
   personalQueryOptions: vi.fn(),
   orgQueryOptions: vi.fn(),
   useQuery: vi.fn(),
+  formatDate: vi.fn(String),
 }));
 
 // FlashList renders through callbacks, so a host-string mock would drop its
@@ -56,6 +59,7 @@ const flashListMock = vi.hoisted(
 
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
+export const formatDate = hoisted.formatDate;
 const useQuery = hoisted.useQuery;
 
 vi.mock('react-native', () => ({
@@ -85,7 +89,7 @@ vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
 });
 vi.mock('@/lib/format', () => ({
   formatCalendarDate: String,
-  formatDate: String,
+  formatDate: hoisted.formatDate,
   formatNumber: String,
 }));
 vi.mock('@/lib/utils', () => ({
@@ -93,10 +97,26 @@ vi.mock('@/lib/utils', () => ({
   cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
   parseTimestamp: (value: unknown) => value,
 }));
-vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/screen-header', () => ({
+  ScreenHeader: (props: { subtitle?: ReactNode }) =>
+    createElement(
+      'ScreenHeader',
+      props,
+      props.subtitle ? createElement('Text', { key: 'subtitle' }, props.subtitle) : null
+    ),
+}));
+// The real state renders the title, then its description node (string or node),
+// below it; the mock forwards its props and renders both, so prop-based and
+// rendered-text assertions both hold.
 vi.mock('@/components/empty-state', () => ({
-  EmptyState: 'EmptyState',
   StateAction: 'StateAction',
+  EmptyState: (props: { title?: string; description?: ReactNode }) =>
+    createElement(
+      'EmptyState',
+      props,
+      createElement('Text', { key: 'title' }, props.title),
+      props.description
+    ),
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/security-agent/collapsible-section', () => ({
@@ -130,44 +150,50 @@ vi.mock('@/components/tab-screen', () => ({
 export type R = TestRenderer.ReactTestRenderer;
 export type I = TestRenderer.ReactTestInstance;
 
-const FINDING = {
-  findingId: 'f1',
-  source: 'dependabot',
-  sourceId: null,
-  repository: 'org/repo',
-  title: 'Prototype pollution in lodash',
-  severity: 'high',
-  status: 'open',
-  packageName: 'lodash',
-  packageEcosystem: 'npm',
-  manifestPath: 'package.json',
-  patchedVersion: null,
-  ghsaId: null,
-  cveId: null,
-  cweIds: [],
-  cvssScore: null,
-  dependabotUrl: null,
-  firstDetectedAt: '2026-01-01T00:00:00.000Z',
-  canonicalFindingId: null,
-  deleted: false,
-  sla: { status: 'unknown', deadline: null, reason: 'missing_recorded_deadline' },
-  hasLegacySupplementalActivity: false,
-  events: [
-    {
-      id: 'e1',
-      action: 'security.finding.created',
-      label: 'Imported',
-      occurredAt: '2026-01-01T00:00:00.000Z',
-      sourceOccurredAt: null,
-      recordedAt: '2026-01-01T00:00:00.000Z',
-      actor: { type: 'system', displayName: 'Kilo system', masked: false },
-      beforeState: null,
-      afterState: null,
-      metadata: null,
-      legacySupplemental: false,
-    },
-  ],
-};
+export function makeAuditEvent(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'e1',
+    action: 'security.finding.created',
+    label: 'Imported',
+    occurredAt: '2026-01-01T00:00:00.000Z',
+    sourceOccurredAt: null,
+    recordedAt: '2026-01-01T00:00:00.000Z',
+    actor: { type: 'system', displayName: 'Kilo system', masked: false },
+    beforeState: null,
+    afterState: null,
+    metadata: null,
+    legacySupplemental: false,
+    ...overrides,
+  };
+}
+
+export function makeAuditFinding(overrides: Record<string, unknown> = {}) {
+  return {
+    findingId: 'f1',
+    source: 'dependabot',
+    sourceId: null,
+    repository: 'org/repo',
+    title: 'Prototype pollution in lodash',
+    severity: 'high',
+    status: 'open',
+    packageName: 'lodash',
+    packageEcosystem: 'npm',
+    manifestPath: 'package.json',
+    patchedVersion: null,
+    ghsaId: null,
+    cveId: null,
+    cweIds: [],
+    cvssScore: null,
+    dependabotUrl: null,
+    firstDetectedAt: '2026-01-01T00:00:00.000Z',
+    canonicalFindingId: null,
+    deleted: false,
+    sla: { status: 'unknown', deadline: null, reason: 'missing_recorded_deadline' },
+    hasLegacySupplementalActivity: false,
+    events: [makeAuditEvent()],
+    ...overrides,
+  };
+}
 
 export function makeReport(overrides: Record<string, unknown> = {}) {
   return {
@@ -190,7 +216,7 @@ export function makeReport(overrides: Record<string, unknown> = {}) {
       bySeverity: { critical: 0, high: 1, medium: 0, low: 0 },
       byAction: {},
     },
-    findings: [FINDING],
+    findings: [makeAuditFinding()],
     ...overrides,
   };
 }
@@ -240,7 +266,15 @@ function isInstance(child: I | string): child is I {
 export function firstChildTypeOfScreenRoot(root: I): string | undefined {
   const screenView = root.children.find(isInstance);
   const first = screenView?.children.find(isInstance);
-  return first && typeof first.type === 'string' ? first.type : undefined;
+  if (!first) {
+    return undefined;
+  }
+  if (typeof first.type === 'string') {
+    return first.type;
+  }
+  // Composite mocks render a host element of the same name underneath.
+  const host = first.children.find(isInstance);
+  return host && typeof host.type === 'string' ? host.type : undefined;
 }
 
 export function useQueryEnabledFlags(): boolean[] {
@@ -257,4 +291,5 @@ export function resetQueryMocks(): void {
   orgQueryOptions.mockClear();
   useQuery.mockClear();
   useQuery.mockReset();
+  formatDate.mockClear();
 }

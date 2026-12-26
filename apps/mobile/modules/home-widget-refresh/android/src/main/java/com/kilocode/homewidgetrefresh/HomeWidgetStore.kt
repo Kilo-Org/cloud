@@ -28,6 +28,8 @@ internal object HomeWidgetStore {
   private const val DEFAULT_REFRESH_MS = 1_800_000L
   private const val MIN_REFRESH_DELAY_MS = 900_000L
   private const val REPLACEMENT_TTL_MS = 5 * 60 * 1000L
+  /** Mutable snapshot and timing live only in dedicated preferences, never in the protected config. */
+  private val MUTABLE_CONFIG_KEYS = setOf("data", "refreshAt", "refreshDelay")
   private fun prefs(context: Context) = context.getSharedPreferences("home-widget-refresh", Context.MODE_PRIVATE)
   /** The one cadence clamp: a refresh instant becomes a delay of at least the minimum. */
   private fun delayFrom(refreshAt: Long, now: Long): Long = (refreshAt - now).coerceAtLeast(MIN_REFRESH_DELAY_MS)
@@ -56,7 +58,8 @@ internal object HomeWidgetStore {
       decodeBase64 = { Base64.decode(it, Base64.NO_WRAP) },
     ) ?: return null
     val parsed = JSONObject(opened.plaintext)
-    if (opened.migratedFromLegacy && store.edit().putString(name, protect(parsed)).commit()) {
+    val value = if (name == "protectedContext") sanitizedConfig(parsed) else parsed
+    if (opened.migratedFromLegacy && store.edit().putString(name, protect(value)).commit()) {
       val hasOtherLegacy = listOf("protectedContext", "protectedRevocations").any { keyName ->
         keyName != name && store.getString(keyName, null)?.startsWith(HomeWidgetEnvelope.V2_PREFIX) == false
       }
@@ -64,10 +67,18 @@ internal object HomeWidgetStore {
         runCatching { keyStore().deleteEntry(LEGACY_ALIAS_V1) }
       }
     }
-    return parsed
+    return value
   }
   private fun protect(value: JSONObject): String =
     HomeWidgetEnvelope.seal(value.toString(), keyV2()) { Base64.encodeToString(it, Base64.NO_WRAP) }
+  private fun sanitizedConfig(config: JSONObject): JSONObject {
+    val sanitized = JSONObject()
+    for (key in config.keys()) {
+      if (key !in MUTABLE_CONFIG_KEYS) sanitized.put(key, config.get(key))
+    }
+    return sanitized
+  }
+  private fun protectConfig(config: JSONObject): String = protect(sanitizedConfig(config))
 
   @Synchronized fun config(context: Context): JSONObject? =
     try { readProtected(context, "protectedContext") } catch (_: Exception) { null }
@@ -175,7 +186,7 @@ internal object HomeWidgetStore {
     val refreshAt = config.number("refreshAt") ?: (System.currentTimeMillis() + DEFAULT_REFRESH_MS)
     val edit = prefs(context).edit()
     if (oldGrant?.text("grantId") != config.optJSONObject("uts")?.text("grantId")) queueRevocation(context, edit, oldGrant)
-    check(edit.putString("protectedContext", protect(config))
+    check(edit.putString("protectedContext", protectConfig(config))
       .rotateGeneration().putString("data", config.getJSONObject("data").toString())
       .remove("terminalFence").remove("refusedUts").remove("pendingReplacement").putLong("refreshAt", refreshAt)
       .putLong("refreshDelay", delayFrom(refreshAt, System.currentTimeMillis())).commit())
@@ -293,7 +304,7 @@ internal object HomeWidgetStore {
     synchronized(this) {
       if (!current(context, scope, accountEpoch, generation)) return null
       val latest = config(context) ?: return null
-      check(prefs(context).edit().putString("protectedContext", protect(latest.put("uts", renewed))).commit())
+      check(prefs(context).edit().putString("protectedContext", protectConfig(latest.put("uts", renewed))).commit())
       return renewed.getString("token")
     }
   }

@@ -8,6 +8,7 @@ import {
 } from '@kilocode/db/schema';
 import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { eq, max, sql } from 'drizzle-orm';
+import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { MAX_PROFILE_AGENTS } from './contracts/agents';
 import { MAX_PROFILE_KILO_COMMANDS } from './contracts/kilo-commands';
@@ -115,6 +116,76 @@ export type ConfigImportPreview = {
   instructions: ImportCategoryPreview<PostImportInstruction>;
   issues: ImportIssue[];
 };
+
+export const importFieldChangeSchema = z.object({
+  field: z.string(),
+  before: z.unknown(),
+  after: z.unknown(),
+});
+
+export const importIssueSchema = z.object({
+  severity: z.enum(['error', 'warning']),
+  code: z.string(),
+  category: z.string(),
+  path: z.string().nullable(),
+  field: z.string().nullable(),
+  message: z.string(),
+});
+
+export const postImportAgentSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  // Stored configs may predate current write-time option/permission caps.
+  config: StoredAgentConfigSchema,
+});
+
+export const postImportKiloCommandSchema = z.object({
+  name: z.string(),
+  description: z.string().nullable(),
+  template: z.string(),
+  agent: z.string().nullable(),
+  model: z.string().nullable(),
+  subtask: z.boolean(),
+  enabled: z.boolean(),
+});
+
+export const postImportSkillSchema = z.object({
+  name: z.string(),
+  description: z.string().nullable(),
+  rawMarkdown: z.string(),
+  files: z.record(z.string(), z.string()),
+  enabled: z.boolean(),
+  sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
+  sourceUrl: z.string().nullable(),
+});
+
+export const postImportInstructionSchema = z.object({
+  name: z.string(),
+  content: z.string(),
+  enabled: z.boolean(),
+});
+
+export function importCategoryPreviewSchema<T extends z.ZodTypeAny>(item: T) {
+  return z.object({
+    added: z.array(z.object({ id: z.string(), item })),
+    changed: z.array(
+      z.object({
+        id: z.string(),
+        before: item,
+        after: item,
+        changes: z.array(importFieldChangeSchema),
+      })
+    ),
+  });
+}
+
+export const configImportPreviewSchema = z.object({
+  agents: importCategoryPreviewSchema(postImportAgentSchema),
+  commands: importCategoryPreviewSchema(postImportKiloCommandSchema),
+  skills: importCategoryPreviewSchema(postImportSkillSchema),
+  instructions: importCategoryPreviewSchema(postImportInstructionSchema),
+  issues: z.array(importIssueSchema),
+});
 
 type ImportTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 

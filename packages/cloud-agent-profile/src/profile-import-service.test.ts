@@ -1,10 +1,16 @@
+import { AgentConfigSchema, StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { describe, expect, test } from 'vitest';
 import {
   MAX_IMPORT_DIFF_CHANGES,
   MAX_IMPORT_DIFF_DEPTH,
   MAX_IMPORT_DIFF_PATH_LENGTH,
 } from './import/limits';
-import { collectFieldChanges, type ImportFieldChange } from './profile-import-service';
+import {
+  collectFieldChanges,
+  configImportPreviewSchema,
+  type ConfigImportPreview,
+  type ImportFieldChange,
+} from './profile-import-service';
 
 function diff(before: unknown, after: unknown): ImportFieldChange[] {
   const changes: ImportFieldChange[] = [];
@@ -113,5 +119,171 @@ describe('collectFieldChanges', () => {
     const before = nest(20_000, { leaf: 'same' });
     const after = nest(20_000, { leaf: 'same' });
     expect(diff(before, after)).toEqual([]);
+  });
+});
+
+describe('configImportPreviewSchema', () => {
+  const legacyConfig = {
+    prompt: 'Legacy prompt',
+    options: { oversized: 'x'.repeat(100 * 1024) },
+  };
+
+  const preview: ConfigImportPreview = {
+    agents: {
+      added: [
+        {
+          id: 'reviewer',
+          item: {
+            slug: 'reviewer',
+            name: 'Reviewer',
+            config: legacyConfig,
+          },
+        },
+      ],
+      changed: [
+        {
+          id: 'planner',
+          before: {
+            slug: 'planner',
+            name: 'Planner',
+            config: { description: 'Old' },
+          },
+          after: {
+            slug: 'planner',
+            name: 'Planner',
+            config: { description: 'New' },
+          },
+          changes: [{ field: 'config.description', before: 'Old', after: 'New' }],
+        },
+      ],
+    },
+    commands: {
+      added: [
+        {
+          id: 'deploy',
+          item: {
+            name: 'deploy',
+            description: null,
+            template: 'Deploy $ARGUMENTS',
+            agent: null,
+            model: null,
+            subtask: false,
+            enabled: true,
+          },
+        },
+      ],
+      changed: [
+        {
+          id: 'review',
+          before: {
+            name: 'review',
+            description: 'Old',
+            template: 'Review',
+            agent: 'reviewer',
+            model: 'provider/model',
+            subtask: true,
+            enabled: false,
+          },
+          after: {
+            name: 'review',
+            description: 'New',
+            template: 'Review',
+            agent: 'reviewer',
+            model: 'provider/model',
+            subtask: true,
+            enabled: true,
+          },
+          changes: [
+            { field: 'description', before: 'Old', after: 'New' },
+            { field: 'enabled', before: false, after: true },
+          ],
+        },
+      ],
+    },
+    skills: {
+      added: [
+        {
+          id: 'release',
+          item: {
+            name: 'release',
+            description: 'Release helper',
+            rawMarkdown: '# Release',
+            files: { 'scripts/release.sh': 'echo release' },
+            enabled: true,
+            sourceType: 'skills-sh',
+            sourceUrl: 'https://skills.sh/example/release',
+          },
+        },
+      ],
+      changed: [
+        {
+          id: 'lint',
+          before: {
+            name: 'lint',
+            description: null,
+            rawMarkdown: '# Lint',
+            files: {},
+            enabled: false,
+            sourceType: 'custom',
+            sourceUrl: null,
+          },
+          after: {
+            name: 'lint',
+            description: 'Lint helper',
+            rawMarkdown: '# Lint',
+            files: {},
+            enabled: true,
+            sourceType: 'custom',
+            sourceUrl: null,
+          },
+          changes: [
+            { field: 'description', before: null, after: 'Lint helper' },
+            { field: 'enabled', before: false, after: true },
+          ],
+        },
+      ],
+    },
+    instructions: {
+      added: [
+        {
+          id: 'style',
+          item: { name: 'style', content: 'Use tabs', enabled: true },
+        },
+      ],
+      changed: [
+        {
+          id: 'testing',
+          before: { name: 'testing', content: 'Old', enabled: true },
+          after: { name: 'testing', content: 'New', enabled: true },
+          changes: [{ field: 'content', before: 'Old', after: 'New' }],
+        },
+      ],
+    },
+    issues: [
+      {
+        severity: 'warning',
+        code: 'unmapped-entry',
+        category: 'archive',
+        path: 'unmapped.txt',
+        field: null,
+        message: 'Ignored unmapped entry',
+      },
+      {
+        severity: 'error',
+        code: 'agent-config-invalid',
+        category: 'agents',
+        path: null,
+        field: 'config',
+        message: 'Invalid config',
+      },
+    ],
+  };
+
+  test('round-trips every field of the canonical preview contract', () => {
+    expect(AgentConfigSchema.safeParse(legacyConfig).success).toBe(false);
+    expect(StoredAgentConfigSchema.safeParse(legacyConfig).success).toBe(true);
+
+    const parsed = configImportPreviewSchema.parse(preview);
+    expect(parsed).toEqual(preview);
   });
 });

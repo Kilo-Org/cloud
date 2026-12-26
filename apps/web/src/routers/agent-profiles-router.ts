@@ -25,9 +25,9 @@ import {
   MAX_IMPORT_ENCODED_LENGTH,
   selectImportItems,
 } from '@kilocode/cloud-agent-profile/import';
-import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import {
   combinedProfileMetadataResultSchema,
+  configImportPreviewSchema,
   combinedProfilesResultSchema,
   createProfileBodySchema,
   MAX_PROFILE_VARS,
@@ -79,75 +79,6 @@ async function ensureOrganizationManageAccess(
 // Input schemas
 const ProfileIdSchema = z.object({
   profileId: z.uuid(),
-});
-
-const ImportFieldChangeSchema = z.object({
-  field: z.string(),
-  before: z.unknown(),
-  after: z.unknown(),
-});
-
-const PreviewAgentSchema = z.object({
-  slug: z.string(),
-  name: z.string(),
-  config: StoredAgentConfigSchema,
-});
-
-const PreviewKiloCommandSchema = z.object({
-  name: z.string(),
-  description: z.string().nullable(),
-  template: z.string(),
-  agent: z.string().nullable(),
-  model: z.string().nullable(),
-  subtask: z.boolean(),
-  enabled: z.boolean(),
-});
-
-const PreviewSkillSchema = z.object({
-  name: z.string(),
-  description: z.string().nullable(),
-  rawMarkdown: z.string(),
-  files: z.record(z.string(), z.string()),
-  enabled: z.boolean(),
-  sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
-  sourceUrl: z.string().nullable(),
-});
-
-const PreviewInstructionSchema = z.object({
-  name: z.string(),
-  content: z.string(),
-  enabled: z.boolean(),
-});
-
-const ImportIssueSchema = z.object({
-  severity: z.enum(['error', 'warning']),
-  code: z.string(),
-  category: z.string(),
-  path: z.string().nullable(),
-  field: z.string().nullable(),
-  message: z.string(),
-});
-
-function importCategoryPreviewSchema<T extends z.ZodTypeAny>(item: T) {
-  return z.object({
-    added: z.array(z.object({ id: z.string(), item })),
-    changed: z.array(
-      z.object({
-        id: z.string(),
-        before: item,
-        after: item,
-        changes: z.array(ImportFieldChangeSchema),
-      })
-    ),
-  });
-}
-
-const ConfigImportPreviewSchema = z.object({
-  agents: importCategoryPreviewSchema(PreviewAgentSchema),
-  commands: importCategoryPreviewSchema(PreviewKiloCommandSchema),
-  skills: importCategoryPreviewSchema(PreviewSkillSchema),
-  instructions: importCategoryPreviewSchema(PreviewInstructionSchema),
-  issues: z.array(ImportIssueSchema),
 });
 
 const importSelectionIdsSchema = z
@@ -1324,7 +1255,7 @@ export const agentProfilesRouter = createTRPCRouter({
         archive: z.string().min(1),
       })
     )
-    .output(ConfigImportPreviewSchema)
+    .output(configImportPreviewSchema)
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       const parsed = parseLocalConfigArchive(decodeImportArchive(input.archive));

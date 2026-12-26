@@ -386,6 +386,7 @@ export {
 export {
   buildImportPreview,
   applyImport,
+  configImportPreviewSchema,
   type ConfigImportPreview,
   type ImportCategoryPreview,
   type ImportChangedItem,

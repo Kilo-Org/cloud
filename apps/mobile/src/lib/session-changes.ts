@@ -3,7 +3,10 @@
 
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
-import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
+import {
+  canonicalPrReviewFileStatus,
+  type PrReviewFile,
+} from '@/lib/pr-review/diff/pr-review-file-types';
 
 type SessionDiff = inferRouterOutputs<MobileRouter>['cliSessionsV2']['getSessionDiff'];
 export type SessionDiffFile = Extract<SessionDiff, { kind: 'files' }>['files'][number];
@@ -17,7 +20,7 @@ export function sessionDiffFileToPrReviewFile(file: SessionDiffFile): PrReviewFi
   return {
     path: file.file,
     previousPath: null,
-    status: file.status === 'deleted' ? 'removed' : (file.status ?? 'modified'),
+    status: canonicalPrReviewFileStatus(file.status ?? 'modified'),
     additions: file.additions,
     deletions: file.deletions,
     patch: file.patch || null,

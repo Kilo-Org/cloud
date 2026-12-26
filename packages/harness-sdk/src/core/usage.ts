@@ -1,4 +1,5 @@
 import { Effect, Ref } from 'effect';
+import { createIs, type tags } from 'typia';
 import { type ModelUsage, zeroUsage } from './model.js';
 import type { Wiring } from './wiring.js';
 
@@ -35,32 +36,43 @@ const isZeroUsage = (usage: ModelUsage): boolean =>
   usage.cacheWriteTokens === 0 &&
   (usage.cost ?? 0) === 0;
 
-const isCount = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+/** A stored count as this app writes it: a number that is not negative. */
+type StoredCount = number & tags.Minimum<0>;
 
+interface StoredUsage {
+  readonly inputTokens: StoredCount;
+  readonly outputTokens: StoredCount;
+  readonly cacheReadTokens: StoredCount;
+  readonly cacheWriteTokens: StoredCount;
+  readonly cost?: StoredCount;
+}
+
+const isStoredUsage = createIs<StoredUsage>();
+
+/**
+ * Reads one stored entry, or nothing when any count is missing, negative, or
+ * not finite. typia checks the shape and the sign; its number check accepts
+ * `Infinity`, which `JSON.parse` turns an overflowing literal into.
+ */
 const parseUsage = (value: unknown): ModelUsage | undefined => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (!isStoredUsage(value)) {
     return undefined;
   }
-  const record = value as Record<string, unknown>;
-  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost } = record;
   if (
-    !isCount(inputTokens) ||
-    !isCount(outputTokens) ||
-    !isCount(cacheReadTokens) ||
-    !isCount(cacheWriteTokens)
+    !Number.isFinite(value.inputTokens) ||
+    !Number.isFinite(value.outputTokens) ||
+    !Number.isFinite(value.cacheReadTokens) ||
+    !Number.isFinite(value.cacheWriteTokens) ||
+    (value.cost !== undefined && !Number.isFinite(value.cost))
   ) {
     return undefined;
   }
-  if (cost !== undefined && !isCount(cost)) {
-    return undefined;
-  }
   return {
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheWriteTokens,
-    ...(cost === undefined ? {} : { cost }),
+    inputTokens: value.inputTokens,
+    outputTokens: value.outputTokens,
+    cacheReadTokens: value.cacheReadTokens,
+    cacheWriteTokens: value.cacheWriteTokens,
+    ...(value.cost === undefined ? {} : { cost: value.cost }),
   };
 };
 

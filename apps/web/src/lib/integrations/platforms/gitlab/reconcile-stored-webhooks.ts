@@ -168,19 +168,31 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     };
   });
 
-  const projectsAdoptedDuringCleanup = new Set<number>();
+  const adoptedProjectsDuringCleanup = new Map<number, number>();
   for (const orphan of orphanedHooks) {
     if (!accessToken) break;
     const projectKey = String(orphan.projectId);
 
     // Re-check under the metadata lock whether the project is still absent
     // before issuing the provider DELETE. If a concurrent selection save has
-    // recorded it again, keep the hook it tracks.
+    // recorded it again, keep the hook it tracks but clear its signing-key
+    // version because that entry may have been written using the previous
+    // webhook secret, so a later reconcile refreshes its token.
     let shouldDelete = false;
     await mutateGitLabMetadata(input.integration.id, currentMetadata => {
       const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
       const existing = currentWebhooks[projectKey];
       shouldDelete = existing === undefined || existing.hook_id !== orphan.hookId;
+      if (!shouldDelete && existing && existing.signing_key_version !== undefined) {
+        return {
+          set: {
+            configured_webhooks: {
+              ...currentWebhooks,
+              [projectKey]: { ...existing, signing_key_version: undefined },
+            },
+          },
+        };
+      }
       return null;
     });
     if (!shouldDelete) {
@@ -213,7 +225,20 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
           const currentWebhooks = parseConfiguredGitLabWebhooks(
             currentMetadata.configured_webhooks
           );
-          if (currentWebhooks[projectKey]) return null;
+          const existing = currentWebhooks[projectKey];
+          if (existing) {
+            // Preserve a concurrently recorded entry, but clear its
+            // signing-key version so a later reconcile refreshes its token.
+            if (existing.signing_key_version === undefined) return null;
+            return {
+              set: {
+                configured_webhooks: {
+                  ...currentWebhooks,
+                  [projectKey]: { ...existing, signing_key_version: undefined },
+                },
+              },
+            };
+          }
           // Keep the orphan entry recorded so a later sync retries cleanup.
           return {
             set: {
@@ -241,16 +266,29 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     await mutateGitLabMetadata(input.integration.id, currentMetadata => {
       const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
       const existing = currentWebhooks[projectKey];
-      if (!existing || existing.hook_id !== orphan.hookId) {
-        // No concurrent save recorded this hook (or it installed a different
-        // hook); leave any other entry untouched.
+      if (!existing) {
+        // No concurrent save recorded this hook; nothing to keep or restore.
         return null;
+      }
+      if (existing.hook_id !== orphan.hookId) {
+        // A concurrent save installed a different hook for this project.
+        // Leave that entry untouched, but clear its signing-key version
+        // because it may have been written with the previous webhook secret.
+        if (existing.signing_key_version === undefined) return null;
+        return {
+          set: {
+            configured_webhooks: {
+              ...currentWebhooks,
+              [projectKey]: { ...existing, signing_key_version: undefined },
+            },
+          },
+        };
       }
       if (existing.signing_key_version !== undefined) {
         // A concurrent save adopted this hook while the provider delete was
         // in flight. Clear its signing-key version so a later sync also
         // recreates it if the restore below fails, and recreate it below.
-        projectsAdoptedDuringCleanup.add(orphan.projectId);
+        adoptedProjectsDuringCleanup.set(orphan.projectId, orphan.hookId);
         return {
           set: {
             configured_webhooks: {
@@ -271,20 +309,22 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     });
   }
 
-  if (projectsAdoptedDuringCleanup.size > 0 && accessToken) {
+  if (adoptedProjectsDuringCleanup.size > 0 && accessToken) {
+    const adoptedProjectIds = [...adoptedProjectsDuringCleanup.keys()];
     try {
-      const currentMetadata = await mutateGitLabMetadata(input.integration.id, () => null);
-      await restoreDeletedGitLabWebhooks({
-        integration: { id: input.integration.id, metadata: currentMetadata },
+      const restoreErrors = await restoreDeletedGitLabWebhooks({
+        integration: { id: input.integration.id, metadata: input.integration.metadata },
         userId: input.userId,
         organizationId: input.organizationId,
-        projectIds: [...projectsAdoptedDuringCleanup],
-        recreatedProjectIds: [...projectsAdoptedDuringCleanup],
+        projectIds: adoptedProjectIds,
+        recreatedProjectIds: adoptedProjectIds,
+        expectedHookIds: adoptedProjectsDuringCleanup,
         accessToken,
       });
+      webhookSync.errors.push(...restoreErrors);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      for (const projectId of projectsAdoptedDuringCleanup) {
+      for (const projectId of adoptedProjectIds) {
         webhookSync.errors.push({
           projectId,
           error: errorMessage,
@@ -293,7 +333,7 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
       }
       logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Failed to restore adopted webhook', {
         integrationId: input.integration.id,
-        projectIds: [...projectsAdoptedDuringCleanup],
+        projectIds: adoptedProjectIds,
         error: errorMessage,
       });
     }
@@ -540,17 +580,35 @@ async function restoreDeletedGitLabWebhooks(input: {
   projectIds: readonly number[];
   /** Projects whose recorded hooks were just deleted, so they must be recreated. */
   recreatedProjectIds?: readonly number[];
+  /**
+   * When provided, only projects whose recorded entry still matches the expected hook ID are
+   * restored, and the final merge only writes keys that still point at that hook.
+   */
+  expectedHookIds?: ReadonlyMap<number, number>;
   accessToken?: string;
-}): Promise<void> {
-  const uniqueProjectIds = [...new Set(input.projectIds)];
-  if (uniqueProjectIds.length === 0) return;
+}): Promise<GitLabWebhookSyncSummary['errors']> {
+  const candidateProjectIds = [...new Set(input.projectIds)];
+  if (candidateProjectIds.length === 0) return [];
 
+  const freshMetadata = await mutateGitLabMetadata(input.integration.id, () => null);
   const {
     webhookSecret,
     instanceUrl,
     configuredWebhooks: existingWebhooks,
-  } = parseGitLabWebhookMetadata(input.integration.metadata);
-  if (!webhookSecret) return;
+  } = parseGitLabWebhookMetadata(freshMetadata);
+  if (!webhookSecret) return [];
+
+  const expectedHookIds = input.expectedHookIds;
+  const uniqueProjectIds = expectedHookIds
+    ? candidateProjectIds.filter(projectId => {
+        const expectedHookId = expectedHookIds.get(projectId);
+        return (
+          expectedHookId !== undefined &&
+          existingWebhooks[String(projectId)]?.hook_id === expectedHookId
+        );
+      })
+    : candidateProjectIds;
+  if (uniqueProjectIds.length === 0) return [];
 
   // Pass only the affected project IDs as both current and previous selection and scoped
   // existing map: syncWebhooksForRepositories can then ONLY create/update these hooks and can
@@ -567,11 +625,14 @@ async function restoreDeletedGitLabWebhooks(input: {
 
   const accessToken =
     input.accessToken ??
-    (await getValidGitLabToken(input.integration, {
-      userId: input.userId,
-      organizationId: input.organizationId,
-    }));
-  const { updatedWebhooks } = await syncWebhooksForRepositories(
+    (await getValidGitLabToken(
+      { ...input.integration, metadata: freshMetadata },
+      {
+        userId: input.userId,
+        organizationId: input.organizationId,
+      }
+    ));
+  const { result, updatedWebhooks } = await syncWebhooksForRepositories(
     accessToken,
     { secret: webhookSecret, integrationId: input.integration.id },
     uniqueProjectIds,
@@ -585,21 +646,35 @@ async function restoreDeletedGitLabWebhooks(input: {
     const entry = updatedWebhooks[String(projectId)];
     if (entry) restoredEntries[String(projectId)] = entry;
   }
-  if (Object.keys(restoredEntries).length === 0) return;
-
-  // Merge only the restored project keys under the integration metadata lock so unrelated
-  // hooks recorded concurrently are never overwritten or dropped.
-  await mutateGitLabMetadata(input.integration.id, currentMetadata => {
-    const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
-    return {
-      set: {
-        configured_webhooks: {
-          ...currentWebhooks,
-          ...restoredEntries,
-        },
-      },
-    };
-  });
+  if (Object.keys(restoredEntries).length > 0) {
+    // Merge only the restored project keys under the integration metadata lock so unrelated
+    // hooks recorded concurrently are never overwritten or dropped. When restoring specific
+    // adopted hooks, re-verify each key still records that hook so a concurrent deselection
+    // or replacement is never resurrected.
+    await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+      const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+      const merged = { ...currentWebhooks };
+      let changed = false;
+      for (const [projectKey, entry] of Object.entries(restoredEntries)) {
+        if (expectedHookIds) {
+          const expectedHookId = expectedHookIds.get(Number(projectKey));
+          const currentEntry = currentWebhooks[projectKey];
+          if (
+            expectedHookId === undefined ||
+            currentEntry === undefined ||
+            currentEntry.hook_id !== expectedHookId
+          ) {
+            continue;
+          }
+        }
+        merged[projectKey] = entry;
+        changed = true;
+      }
+      if (!changed) return null;
+      return { set: { configured_webhooks: merged } };
+    });
+  }
+  return result.errors;
 }
 
 function readSelectedGitLabProjectIds(config: unknown): number[] {
@@ -723,12 +798,23 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
         if (projectsToRestore.length > 0) {
           const liveIntegration = await getIntegrationForOwner(input.owner, 'gitlab', 'active');
           if (liveIntegration) {
-            await restoreDeletedGitLabWebhooks({
+            const restoreErrors = await restoreDeletedGitLabWebhooks({
               integration: liveIntegration,
               userId: input.userId,
               organizationId: input.owner.type === 'org' ? input.owner.id : undefined,
               projectIds: projectsToRestore,
             });
+            if (restoreErrors.length > 0) {
+              logExceptInTest(
+                '[cleanupManagedGitLabWebhooksForOwner] Post-delete webhook restore failed',
+                {
+                  integrationId: liveIntegration.id,
+                  agentConfigId: input.agentConfigId,
+                  deletedProjectIds: result.deletedProjectIds,
+                  errors: restoreErrors,
+                }
+              );
+            }
           }
         }
       }

@@ -1,29 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import {
-  listOutboxRows,
-  type OutboxRow,
-  removeOutboxRow,
-  writeOutboxRow,
-} from '@/lib/persist/mutation-outbox';
+  getMutationOutboxStore,
+  type MutationOutboxStore,
+  type OutboxRowInput,
+} from '@/lib/persist/mutation-outbox-store';
 
-/**
- * What one load did: applied its rows, failed to read them, or was superseded
- * by a newer load (identity change or an explicit refresh) and applied nothing.
- */
-type LoadOutcome = 'loaded' | 'failed' | 'superseded';
-
-/** A row the caller supplies; the taxonomy is forced by the write helper. */
-export type OutboxRowInput = {
-  operationKey: string;
-  fingerprint: string;
-  input: unknown;
-};
+export type { OutboxRowInput } from '@/lib/persist/mutation-outbox-store';
 
 /**
  * Loads the current user's outbox rows on launch and exposes the two write
- * paths plus key reuse (P1-E-40c).
+ * paths plus key reuse (P1-E-40c). Concurrently mounted hook instances share
+ * one in-memory store per user, so a load, write, remove, refresh, or key
+ * lookup in one instance is visible to every other instance.
  *
  * - `getStoredOperationKey` returns the stored `operationKey` for a matching
  *   `safe-retry` fingerprint, or null. A caller must check this BEFORE minting
@@ -40,7 +30,8 @@ export type OutboxRowInput = {
  * - `writeSafeRetry` / `writeReconcileFirst` persist a row under the forced
  *   taxonomy. `never-replay` has no write helper and is never enqueued.
  * - Both write helpers preserve an existing stored row's `operationKey` for the
- *   same fingerprint: a fresh in-memory key must never overwrite it.
+ *   same fingerprint: a fresh in-memory key must never overwrite it, and the
+ *   written row is published to every mounted instance.
  * - `writeReconcileFirst` requires a `scope` so a dashboard can filter
  *   `needsReconcile` to its own scope.
  * - `needsReconcile` surfaces the `reconcile-first` rows that must show a card
@@ -51,163 +42,78 @@ export type OutboxRowInput = {
  */
 export function useMutationOutbox() {
   const { userId, isLoading } = useCurrentUserId();
-  const [rows, setRows] = useState<OutboxRow[]>([]);
-  // Latest rows, readable without a stale closure: a submit that awaits the
-  // load must read the freshly-loaded rows, not the rows captured at render.
-  const rowsRef = useRef<OutboxRow[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const loadedRef = useRef(false);
-  const loadFailedRef = useRef(false);
-  const waitersRef = useRef<(() => void)[]>([]);
+  const store = getMutationOutboxStore(userId);
+  const storeRef = useRef<MutationOutboxStore>(store);
 
-  const markLoaded = useCallback(() => {
-    if (loadedRef.current) {
-      return;
-    }
-    loadedRef.current = true;
-    setLoaded(true);
-    const waiters = waitersRef.current;
-    waitersRef.current = [];
-    for (const resolve of waiters) {
-      resolve();
-    }
-  }, []);
-
-  const resetLoaded = useCallback(() => {
-    loadedRef.current = false;
-    setLoaded(false);
-  }, []);
-
-  // Generation fence: a load applies only when its captured generation is
-  // still current (a ref dodges type-aware flow narrowing, same pattern as
-  // useFencedDraftLoad).
-  const loadGenerationRef = useRef(0);
-
-  // Single loader for the launch load, `refresh`, and a `whenLoaded` retry. A
-  // superseded load applies nothing and marks nothing: the load that
-  // superseded it releases the waiters, so `loaded` stays generation-fenced.
-  const runLoad = useCallback(async (): Promise<LoadOutcome> => {
-    loadGenerationRef.current += 1;
-    const generation = loadGenerationRef.current;
-    if (!userId) {
-      rowsRef.current = [];
-      setRows([]);
-      loadFailedRef.current = false;
-      markLoaded();
-      return 'loaded';
-    }
-    const loadedRows = await listOutboxRows(userId);
-    if (loadGenerationRef.current !== generation) {
-      return 'superseded';
-    }
-    if (loadedRows === null) {
-      // Marked loaded even though the read failed: `whenLoaded` reports the
-      // failure and retries, so a waiter is never left hanging.
-      loadFailedRef.current = true;
-      markLoaded();
-      return 'failed';
-    }
-    loadFailedRef.current = false;
-    rowsRef.current = loadedRows;
-    setRows(loadedRows);
-    markLoaded();
-    return 'loaded';
-  }, [userId, markLoaded]);
-
-  const whenLoaded = useCallback(async (): Promise<boolean> => {
-    if (!loadedRef.current) {
-      await new Promise<void>(resolve => {
-        waitersRef.current.push(resolve);
-      });
-    }
-    // A failed read must never pass as "no stored rows"; re-read so the user's
-    // retry can succeed, and report the failure so the caller refuses.
-    return loadFailedRef.current ? (await runLoad()) === 'loaded' : true;
-  }, [runLoad]);
-
-  // `loaded` stays false while the identity is still resolving, so a submit
-  // cannot read rows before the user is known.
   useEffect(() => {
-    if (isLoading) {
-      loadGenerationRef.current += 1;
-      rowsRef.current = [];
-      setRows([]);
-      resetLoaded();
-      return undefined;
-    }
-    resetLoaded();
-    void runLoad();
-    return () => {
-      loadGenerationRef.current += 1;
-    };
-  }, [isLoading, runLoad, resetLoaded]);
+    storeRef.current = store;
+    store.syncIdentity(isLoading);
+  }, [store, isLoading]);
 
-  const getStoredOperationKey = useCallback((fingerprint: string): string | null => {
-    const row = rowsRef.current.find(
-      r => r.fingerprint === fingerprint && r.taxonomy === 'safe-retry'
-    );
-    return row?.operationKey ?? null;
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+
+  const whenLoaded = useCallback((): Promise<boolean> => {
+    const waitForCurrent = async (): Promise<boolean> => {
+      const current = storeRef.current;
+      await current.waitUntilLoaded();
+      if (current.isRetired()) {
+        // An identity switch retires the old store; follow the new one. An
+        // unmounted hook has no identity to switch to, so a waiter settles.
+        if (storeRef.current === current) {
+          return false;
+        }
+        return waitForCurrent();
+      }
+      if (storeRef.current !== current) {
+        return waitForCurrent();
+      }
+      // A failed read must never pass as "no stored rows"; re-read so the
+      // user's retry can succeed, and report the failure so the caller refuses.
+      if (!current.hasLoadFailed()) {
+        return true;
+      }
+      const outcome = await current.reload();
+      if (current.isRetired()) {
+        if (storeRef.current === current) {
+          return false;
+        }
+        return waitForCurrent();
+      }
+      if (storeRef.current !== current) {
+        return waitForCurrent();
+      }
+      return outcome === 'loaded';
+    };
+    return waitForCurrent();
   }, []);
+
+  const getStoredOperationKey = useCallback(
+    (fingerprint: string): string | null => store.getStoredOperationKey(fingerprint),
+    [store]
+  );
 
   const writeSafeRetry = useCallback(
     async (row: OutboxRowInput): Promise<void> => {
-      if (!userId) {
-        return;
-      }
-      // A stored safe-retry row owns its operationKey: a relaunch must reuse
-      // it, so a fresh in-memory key must never overwrite the stored one.
-      const stored = rowsRef.current.find(
-        r => r.fingerprint === row.fingerprint && r.taxonomy === 'safe-retry'
-      );
-      const operationKey = stored?.operationKey ?? row.operationKey;
-      await writeOutboxRow(userId, { ...row, operationKey, taxonomy: 'safe-retry' });
+      await store.writeSafeRetry(row);
     },
-    [userId]
+    [store]
   );
 
   const writeReconcileFirst = useCallback(
-    async (row: OutboxRowInput & { scope: string }): Promise<string> => {
-      if (!userId) {
-        return row.operationKey;
-      }
-      // A stored reconcile-first row owns its operationKey: a "Sync now" that
-      // races a crash row must not replace the stored key with a fresh
-      // in-memory key, or the reconcile retry would POST the wrong key. The
-      // resolved key is returned so the caller POSTs the row's own key.
-      const stored = rowsRef.current.find(
-        r => r.fingerprint === row.fingerprint && r.taxonomy === 'reconcile-first'
-      );
-      const operationKey = stored?.operationKey ?? row.operationKey;
-      await writeOutboxRow(userId, { ...row, operationKey, taxonomy: 'reconcile-first' });
-      return operationKey;
-    },
-    [userId]
+    (row: OutboxRowInput & { scope: string }): Promise<string> => store.writeReconcileFirst(row),
+    [store]
   );
 
   const remove = useCallback(
-    async (fingerprint: string): Promise<boolean> => {
-      if (!userId) {
-        return true;
-      }
-      const removed = await removeOutboxRow(userId, fingerprint);
-      // Only a committed delete may drop the row: a row that is still stored
-      // must stay visible, or its reconcile card vanishes while a relaunch
-      // reads the row back.
-      if (!removed) {
-        return false;
-      }
-      rowsRef.current = rowsRef.current.filter(r => r.fingerprint !== fingerprint);
-      setRows(previous => previous.filter(r => r.fingerprint !== fingerprint));
-      return true;
-    },
-    [userId]
+    (fingerprint: string): Promise<boolean> => store.remove(fingerprint),
+    [store]
   );
 
   const refresh = useCallback(() => {
-    void runLoad();
-  }, [runLoad]);
+    store.refresh();
+  }, [store]);
 
-  const needsReconcile = rows.filter(r => r.taxonomy === 'reconcile-first');
+  const needsReconcile = snapshot.rows.filter(r => r.taxonomy === 'reconcile-first');
 
   return {
     getStoredOperationKey,
@@ -215,7 +121,7 @@ export function useMutationOutbox() {
     writeReconcileFirst,
     remove,
     needsReconcile,
-    loaded,
+    loaded: snapshot.loaded,
     whenLoaded,
     refresh,
   };

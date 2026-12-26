@@ -12,3 +12,12 @@ export function sanitizeUserInput(input: string): string {
     .replace(/[\r\n]+/g, ' ') // Replace newlines with spaces
     .trim();
 }
+
+/**
+ * Neutralizes any line in untrusted text that imitates a prompt delimiter for
+ * the given marker label, so it cannot forge or close the marker block early.
+ */
+export function neutralizeMarkerLines(text: string, label: string): string {
+  const pattern = new RegExp(`=+\\s*(?:BEGIN|END)\\s+${label}[^\\n\\u0085\\u2028\\u2029]*`, 'gi');
+  return text.replace(pattern, '[removed marker-like line]');
+}

@@ -1,0 +1,263 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement, useEffect } from 'react';
+import type { createRoot as createReactRoot, Root } from 'react-dom/client';
+import type * as DrawerStackModule from './DrawerStack';
+import type { DrawerStackApi, DrawerStackRenderContent } from './DrawerStack';
+
+// Jest compiles JSX with the classic runtime, so component modules loaded after this point need
+// a global React binding even though Next.js compiles them with the automatic runtime.
+globalThis.React = React;
+
+jest.mock('motion/react', () => {
+  const ReactModule = jest.requireActual<typeof React>('react');
+  const MotionDiv = ReactModule.forwardRef<HTMLDivElement, Record<string, unknown>>(
+    function MockMotionDiv(
+      { initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props },
+      ref
+    ) {
+      return ReactModule.createElement('div', { ...props, ref });
+    }
+  );
+  return {
+    AnimatePresence: ({ children }: { children?: React.ReactNode }) =>
+      ReactModule.createElement(ReactModule.Fragment, null, children),
+    motion: { div: MotionDiv },
+  };
+});
+
+jest.mock('@/components/ui/sonner', () => ({
+  useDrawerToastOffset: () => undefined,
+}));
+
+type DrawerStackHook = () => DrawerStackApi<string>;
+
+let createDrawerStack: typeof DrawerStackModule.createDrawerStack;
+let createRoot: typeof createReactRoot;
+let useDrawerStack: DrawerStackHook;
+
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL('https://example.test/') }
+  );
+  let activeElement: Element | null = null;
+  const setActiveElement = (element: Element | null) => {
+    activeElement = element;
+  };
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => activeElement,
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'focus', {
+    configurable: true,
+    value(this: Element) {
+      setActiveElement(this);
+    },
+  });
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    window,
+    document,
+    React,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Drawer test root missing');
+  return {
+    container: container as HTMLElement,
+    window,
+    restore: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+function Harness({ onReady }: { onReady: (api: DrawerStackApi<string>) => void }) {
+  const api = useDrawerStack();
+  useEffect(() => {
+    onReady(api);
+  }, [api, onReady]);
+  return null;
+}
+
+function dispatchTab(target: HTMLElement, domWindow: { Event: typeof Event }, shiftKey: boolean) {
+  const event = Object.assign(new domWindow.Event('keydown', { bubbles: true, cancelable: true }), {
+    key: 'Tab',
+    shiftKey,
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+describe('DrawerStack focus trap', () => {
+  let container: HTMLElement;
+  let domWindow: { Event: typeof Event };
+  let restoreDom: () => void;
+  let root: Root | undefined;
+  let Provider: React.ComponentType<{
+    children: React.ReactNode;
+    renderContent: DrawerStackRenderContent<string>;
+  }>;
+
+  beforeAll(async () => {
+    const dom = installDom();
+    container = dom.container;
+    domWindow = dom.window;
+    restoreDom = dom.restore;
+    ({ createRoot } = await import('react-dom/client'));
+    const stackModule = await import('./DrawerStack');
+    createDrawerStack = stackModule.createDrawerStack;
+    const stack = createDrawerStack<string>();
+    Provider = stack.DrawerStackProvider;
+    useDrawerStack = stack.useDrawerStack as DrawerStackHook;
+  });
+
+  afterAll(() => {
+    restoreDom();
+  });
+
+  beforeEach(() => {
+    container.replaceChildren();
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+  });
+
+  async function renderAndOpen() {
+    let api: DrawerStackApi<string> | undefined;
+    const currentRoot = createRoot(container);
+    root = currentRoot;
+    await act(async () => {
+      currentRoot.render(
+        createElement(Provider, {
+          renderContent: entry =>
+            createElement(
+              'div',
+              null,
+              createElement('button', { type: 'button' }, 'First control'),
+              createElement('h2', { tabIndex: -1 }, 'Drawer heading'),
+              createElement('button', { type: 'button' }, `Content ${entry}`),
+              createElement('button', { type: 'button' }, 'Last control')
+            ),
+          children: createElement(Harness, {
+            onReady: value => {
+              api = value;
+            },
+          }),
+        })
+      );
+    });
+    if (!api) throw new Error('Drawer stack api not captured');
+    await act(async () => {
+      api?.open('details');
+    });
+
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    if (!dialog) throw new Error('Drawer dialog missing');
+    const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('button')];
+    if (buttons.length < 2) throw new Error('Drawer controls missing');
+    return { dialog, first: buttons[0], last: buttons[buttons.length - 1] };
+  }
+
+  it('moves focus from the dialog container to the last control on Shift+Tab', async () => {
+    const { dialog, last } = await renderAndOpen();
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+
+    const event = dispatchTab(dialog, domWindow, true);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('moves focus from the dialog container to the first control on Tab', async () => {
+    const { dialog, first } = await renderAndOpen();
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+
+    const event = dispatchTab(dialog, domWindow, false);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('leaves Tab to the browser from a tabIndex={-1} descendant inside the drawer', async () => {
+    const { dialog } = await renderAndOpen();
+    const heading = dialog.querySelector<HTMLElement>('h2');
+    if (!heading) throw new Error('Drawer heading missing');
+
+    heading.focus();
+    expect(document.activeElement).toBe(heading);
+
+    const forwards = dispatchTab(heading, domWindow, false);
+    expect(forwards.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(heading);
+
+    const backwards = dispatchTab(heading, domWindow, true);
+    expect(backwards.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(heading);
+  });
+
+  it('keeps wrapping between the first and last drawer controls', async () => {
+    const { dialog, first, last } = await renderAndOpen();
+
+    first.focus();
+    const backwards = dispatchTab(first, domWindow, true);
+    expect(backwards.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+
+    last.focus();
+    const forwards = dispatchTab(last, domWindow, false);
+    expect(forwards.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+  });
+
+  it('closes the top layer on Escape', async () => {
+    const { dialog } = await renderAndOpen();
+    const escape = Object.assign(new domWindow.Event('keydown', { bubbles: true }), {
+      key: 'Escape',
+    });
+    act(() => {
+      window.dispatchEvent(escape);
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(dialog.isConnected).toBe(false);
+  });
+});

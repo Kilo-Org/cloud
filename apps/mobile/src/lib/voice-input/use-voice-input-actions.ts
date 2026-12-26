@@ -4,6 +4,7 @@ import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { impactHaptic } from '@/lib/haptics';
 
 import {
@@ -394,11 +395,11 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
                   if (result.status === 'download_scheduled') {
                     // A scheduled download is the accepted outcome of the
                     // user's tap, not a failure — render it as one.
-                    toast.success(i18n.t('voiceInput.offlineModelDownloadScheduled'));
+                    announcingToast.success(i18n.t('voiceInput.offlineModelDownloadScheduled'));
                   }
                 } catch {
                   invalidateVoiceRecognitionLocalesCache();
-                  toast.error(i18n.t('voiceInput.unavailableLanguage'));
+                  announcingToast.error(i18n.t('voiceInput.unavailableLanguage'));
                 }
               })();
             },

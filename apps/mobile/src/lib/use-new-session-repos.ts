@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 
 import {
   bitbucketRowsUnlisted,
@@ -95,7 +96,7 @@ const NEW_SESSION_REPOS_STALE_TIME_MS = 5 * 60 * 1000;
  * How long the three provider lists may stay in their first load before the
  * repository region stops waiting for them.
  *
- * Matches the client control-plane deadline (`CONTROL_PLANE_DEADLINE_MS`):
+ * Follows the client control-plane deadline (`CONTROL_PLANE_DEADLINE_MS`):
  * the three lists travel in one batched request, the transport abandons an
  * attempt after that deadline, and the query retries it, so a throttled link
  * can keep the whole set pending for minutes. In a scope with no provider
@@ -105,7 +106,7 @@ const NEW_SESSION_REPOS_STALE_TIME_MS = 5 * 60 * 1000;
  * After the bound the section renders what it has, exactly as it does for a
  * provider that reports nothing.
  */
-export const PROVIDER_QUERY_SETTLE_BOUND_MS = 15_000;
+export const PROVIDER_QUERY_SETTLE_BOUND_MS = CONTROL_PLANE_DEADLINE_MS;
 
 export function useNewSessionRepos({
   organizationId,
@@ -521,7 +522,7 @@ function repoKey(repository: NewSessionRepository): string {
  * retry instead. Long enough for a slow provider round trip, short enough that
  * a stalled request never leaves a spinner that cannot end.
  */
-const BRANCH_SETTLE_BOUND_MS = 15_000;
+const BRANCH_SETTLE_BOUND_MS = CONTROL_PLANE_DEADLINE_MS;
 
 export type RepositoryBranchesState = {
   /** The provider's default branch, or null when it reports none. */

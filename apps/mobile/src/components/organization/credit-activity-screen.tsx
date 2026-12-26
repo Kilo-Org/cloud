@@ -212,20 +212,18 @@ export function OrganizationCreditActivityScreen() {
   const isLoading = query.isPending;
   const hasLoadedPages = (query.data?.pages.length ?? 0) > 0;
 
-  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — show
-  // a permanent state with no Retry, even when pages were loaded before access
-  // was revoked. Any other first-page error stays retryable.
-  const errorCode = query.error?.data?.code;
-  const isPermanentError =
-    query.isError &&
-    (errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED');
-  const isFullScreenError = query.isError && (!hasLoadedPages || isPermanentError);
-
   // NOT_FOUND maps to the not-found state; FORBIDDEN/UNAUTHORIZED map to the
   // permission state, and a request that ran out its deadline keeps the
   // retryable slow-response state. Any other error stays the retryable neutral
   // state.
   const classified = trpcErrorVariant(query.error);
+  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — show
+  // a permanent state with no Retry, even when pages were loaded before access
+  // was revoked. Any other first-page error stays retryable.
+  const isPermanentError =
+    query.isError && (classified === 'not-found' || classified === 'permission');
+  const isFullScreenError = query.isError && (!hasLoadedPages || isPermanentError);
+
   const errorVariant: QueryErrorVariant =
     classified === 'not-found' || classified === 'permission' || classified === 'timeout'
       ? classified

@@ -9,9 +9,8 @@
 // emitted for one PR is never delivered to another PR's diff list if both
 // remain mounted.
 
-import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
-import { type PrIdentity } from './diff-selection-bridge';
-import { prFileNavSlot, prRouteKey, type RouteKey } from '../route-registry';
+import { prBridgeRouteKey, type PrIdentity } from './diff-selection-bridge';
+import { prFileNavSlot } from '../route-registry';
 
 export type FileNavigatorRequest = PrIdentity & {
   path: string;
@@ -19,18 +18,8 @@ export type FileNavigatorRequest = PrIdentity & {
 
 type Listener = (request: FileNavigatorRequest) => void;
 
-/**
- * The bridge slot key for one PR identity: the same provider-scoped key the
- * diff-selection bridge uses, so every slot resolves under the full provider
- * identity (rule 17).
- */
-function navigatorRouteKey(pr: PrIdentity): RouteKey {
-  const legacy = prRouteKey(pr);
-  return pr.ref ? providerPrScopedKey(pr.ref, legacy) : legacy;
-}
-
 export function requestScrollToFile(request: FileNavigatorRequest) {
-  const listeners = prFileNavSlot.get(navigatorRouteKey(request));
+  const listeners = prFileNavSlot.get(prBridgeRouteKey(request));
   if (!listeners) {
     return;
   }
@@ -40,7 +29,7 @@ export function requestScrollToFile(request: FileNavigatorRequest) {
 }
 
 export function subscribeFileNavigatorRequest(pr: PrIdentity, listener: Listener): () => void {
-  const routeKey = navigatorRouteKey(pr);
+  const routeKey = prBridgeRouteKey(pr);
   const existing = prFileNavSlot.get(routeKey);
   if (existing) {
     existing.add(listener);

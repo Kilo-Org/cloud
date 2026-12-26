@@ -1,5 +1,9 @@
-import { type MutationOptions, type QueryClient } from '@tanstack/react-query';
+import { type MutationOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { type useTRPC } from '@/lib/trpc';
 
 type AgentProfilesTrpc = ReturnType<typeof useTRPC>['agentProfiles'];
@@ -111,6 +115,71 @@ export function invalidateAgentProfileOwnerSummaries(
   const scope = { organizationId };
   void queryClient.invalidateQueries({ queryKey: trpc.overview.queryKey(scope) });
   void queryClient.invalidateQueries({ queryKey: trpc.get.queryKey(scope) });
+}
+
+/** Replace only the matching row's `enabled` flag, leaving every other row intact. */
+export function withRowEnabled<T extends { id: string; enabled: boolean }>(
+  rows: readonly T[],
+  id: string,
+  enabled: boolean
+): T[] {
+  return rows.map(row => (row.id === id ? { ...row, enabled } : row));
+}
+
+/** The generation-stamped rollback data recorded before an optimistic write. */
+export type OptimisticMutationContext = {
+  generation: number;
+  previous: [QueryKey, unknown][];
+};
+
+/**
+ * Cancel and snapshot every query matching `filters`, stamping one mutation
+ * generation so an older mutation's failure cannot roll back a newer write.
+ */
+export async function snapshotOptimisticQueries(
+  queryClient: QueryClient,
+  mutationKey: string,
+  filters: readonly { queryKey: QueryKey }[]
+): Promise<OptimisticMutationContext> {
+  await Promise.all(filters.map(filter => queryClient.cancelQueries(filter)));
+  const previous = filters.flatMap(filter =>
+    queryClient.getQueriesData({ queryKey: filter.queryKey })
+  );
+  return { generation: nextMutationGeneration(mutationKey), previous };
+}
+
+/**
+ * Snapshot every query matching `filter`, then apply an optimistic row update
+ * to the cached lists that exist.
+ */
+export async function applyOptimisticFilterUpdate<T>({
+  queryClient,
+  mutationKey,
+  filter,
+  update,
+}: {
+  queryClient: QueryClient;
+  mutationKey: string;
+  filter: { queryKey: QueryKey };
+  update: (rows: T[]) => T[];
+}): Promise<OptimisticMutationContext> {
+  const context = await snapshotOptimisticQueries(queryClient, mutationKey, [filter]);
+  queryClient.setQueriesData<T[]>(filter, old => (old ? update(old) : old));
+  return context;
+}
+
+/** Restore a snapshot unless a newer mutation already owns that cache region. */
+export function rollbackOptimisticMutation(
+  queryClient: QueryClient,
+  mutationKey: string,
+  context: OptimisticMutationContext | undefined
+): void {
+  if (!context || !isLatestMutationGeneration(mutationKey, context.generation)) {
+    return;
+  }
+  for (const [key, data] of context.previous) {
+    queryClient.setQueryData(key, data);
+  }
 }
 
 /** One per-profile section read in this owner scope. */

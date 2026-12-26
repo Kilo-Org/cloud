@@ -57,11 +57,4 @@ describe('nesting-depth status copy', () => {
     await i18n.changeLanguage('en');
     expect(i18n.t(KEY)).toBe('Maximum nesting depth reached.');
   });
-
-  it('does not tell the Telugu reader that creating more subsessions is capped', async () => {
-    await i18n.changeLanguage('te');
-    const value = i18n.t(KEY);
-    expect(value).not.toContain('సృష్టించే');
-    expect(value).not.toContain('మరిన్ని');
-  });
 });

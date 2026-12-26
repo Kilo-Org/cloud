@@ -23,7 +23,6 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
   organizationRestAccessContext,
-  StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
@@ -32,6 +31,7 @@ import {
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type { User } from '@kilocode/db/schema';
+import { trpcErrorResponse } from '@/lib/trpc/error-response';
 
 const MAX_MODE_BODY_BYTES = 4 * 1024;
 
@@ -42,22 +42,6 @@ function workerResultResponse(result: { status: number; body: unknown }): NextRe
   return NextResponse.json(AutoRoutingModeResponseSchema.parse(result.body), {
     status: result.status,
   });
-}
-
-function trpcErrorResponse(error: unknown): NextResponse | null {
-  if (!(error instanceof TRPCError)) return null;
-  if (error.cause instanceof StaffRequestRefusal) return error.cause.response;
-  const status =
-    error.code === 'UNAUTHORIZED'
-      ? 401
-      : error.code === 'FORBIDDEN'
-        ? 403
-        : error.code === 'NOT_FOUND'
-          ? 404
-          : error.code === 'SERVICE_UNAVAILABLE'
-            ? 503
-            : 500;
-  return NextResponse.json({ error: error.message }, { status });
 }
 
 async function resolveOwner(

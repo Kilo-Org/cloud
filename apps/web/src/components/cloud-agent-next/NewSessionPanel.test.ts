@@ -44,6 +44,7 @@ if (typeof globalThis.cancelAnimationFrame === 'undefined') {
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
 const mockPartitionRepositories = jest.fn();
+let mockDefaultCommands: { name: string; description?: string }[] = [];
 
 jest.mock('./repository-partitions', () => {
   const actual = jest.requireActual<typeof RepositoryPartitionsModule>('./repository-partitions');
@@ -352,7 +353,7 @@ jest.mock('@/lib/localStorage', () => ({
 jest.mock(
   '@cloud-agent-shared',
   () => ({
-    commandsOrDefault: () => [],
+    commandsOrDefault: () => mockDefaultCommands,
   }),
   { virtual: true }
 );
@@ -621,6 +622,51 @@ type HandoffDraft = {
 };
 
 let NewSessionPanel: typeof NewSessionPanelComponent;
+
+describe('NewSessionPanel slash-command combobox', () => {
+  it('exposes combobox state and links to the active option', async () => {
+    jest.clearAllMocks();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    mockDefaultCommands = [{ name: 'help', description: 'Show help' }];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel, {})));
+      await waitForStartButton(dom.container);
+      act(() => changeTextareaValue(dom.container, '/'));
+
+      const textarea = dom.container.querySelector('textarea');
+      if (!textarea) throw new Error('textarea missing');
+      expect(textarea.getAttribute('role')).toBe('combobox');
+      expect(textarea.getAttribute('aria-expanded')).toBe('true');
+      expect(textarea.getAttribute('aria-autocomplete')).toBe('list');
+
+      const listboxId = textarea.getAttribute('aria-controls');
+      expect(listboxId).toBeTruthy();
+      const activeId = textarea.getAttribute('aria-activedescendant');
+      expect(activeId).toBe(`${listboxId}-option-0`);
+
+      const document = dom.container.ownerDocument;
+      const listbox = document.getElementById(listboxId!);
+      expect(listbox?.getAttribute('role')).toBe('listbox');
+      const activeOption = document.getElementById(activeId!);
+      expect(activeOption?.getAttribute('role')).toBe('option');
+      expect(activeOption?.getAttribute('aria-selected')).toBe('true');
+      expect(activeOption?.textContent).toContain('/help');
+
+      act(() => changeTextareaValue(dom.container, ''));
+      expect(textarea.getAttribute('aria-expanded')).toBe('false');
+      expect(textarea.hasAttribute('aria-controls')).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockDefaultCommands = [];
+    }
+  });
+});
 
 beforeAll(async () => {
   ({ NewSessionPanel } = await import('./NewSessionPanel'));

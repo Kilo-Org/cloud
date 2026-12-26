@@ -5,6 +5,7 @@ import type * as ReactI18next from 'react-i18next';
 
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { SuggestToolCardBody } from './suggest-tool-card';
+import { CANONICAL_TOOL_NAMES, type CanonicalToolName } from './tool-presentation';
 import { shouldCenterPartDetail } from './part-detail-model';
 import {
   BashToolCardBody,
@@ -174,24 +175,25 @@ function renderedText(el: React.ReactElement): string {
 
 type ToolBody = React.ComponentType<{ part: ToolPart }>;
 
-const routingTable: [string, ToolBody][] = [
-  ['read', ReadToolCardBody],
-  ['edit', EditToolCardBody],
-  ['write', WriteToolCardBody],
-  ['bash', BashToolCardBody],
-  ['glob', GlobToolCardBody],
-  ['grep', GrepToolCardBody],
-  ['websearch', WebSearchToolCardBody],
-  ['codesearch', WebSearchToolCardBody],
-  ['webfetch', WebSearchToolCardBody],
-  ['list', ListToolCardBody],
-  ['patch', PatchToolCardBody],
-  ['apply_patch', PatchToolCardBody],
-  ['todoread', TodoToolCardBody],
-  ['todowrite', TodoToolCardBody],
-  ['task', TaskToolCardBody],
-  ['suggest', SuggestToolCardBody],
-];
+const bodyByTool: Record<CanonicalToolName, ToolBody> = {
+  read: ReadToolCardBody,
+  edit: EditToolCardBody,
+  write: WriteToolCardBody,
+  bash: BashToolCardBody,
+  glob: GlobToolCardBody,
+  grep: GrepToolCardBody,
+  websearch: WebSearchToolCardBody,
+  list: ListToolCardBody,
+  patch: PatchToolCardBody,
+  todoread: TodoToolCardBody,
+  task: TaskToolCardBody,
+  suggest: SuggestToolCardBody,
+};
+
+const routingTable: [CanonicalToolName, ToolBody][] = CANONICAL_TOOL_NAMES.map(tool => [
+  tool,
+  bodyByTool[tool],
+]);
 
 describe('ToolPartDetailBody routing', () => {
   beforeEach(() => {
@@ -247,50 +249,28 @@ describe('ToolPartDetailBody status line', () => {
     getToolFileAttachments.mockReturnValue([]);
   });
 
-  it('renders the Running… status line for a running part', () => {
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part: makeToolPart('bash', runningState) });
-    expect(
-      findAll(root, el => el.type === 'Text' && textChildren(el) === 'agentChat.partDetail.running')
-    ).toHaveLength(1);
-    expect(
-      findAll(root, el => el.type === 'Text' && textChildren(el) === 'agentChat.partDetail.pending')
-    ).toHaveLength(0);
-  });
-
-  it('renders the Pending… status line for a pending part', () => {
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part: makeToolPart('bash', pendingState) });
-    expect(
-      findAll(root, el => el.type === 'Text' && textChildren(el) === 'agentChat.partDetail.pending')
-    ).toHaveLength(1);
-  });
-
-  it('renders no status line for a completed part', () => {
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part: makeToolPart('bash', completedState) });
-    const statusLines = findAll(
+  const statusLines = (root: React.ReactNode) =>
+    findAll(
       root,
       el =>
         el.type === 'Text' &&
         (textChildren(el) === 'agentChat.partDetail.pending' ||
           textChildren(el) === 'agentChat.partDetail.running')
-    );
-    expect(statusLines).toHaveLength(0);
-  });
+    ).map(el => textChildren(el));
 
-  it('renders no status line for an error part', () => {
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part: makeToolPart('bash', errorState) });
-    const statusLines = findAll(
-      root,
-      el =>
-        el.type === 'Text' &&
-        (textChildren(el) === 'agentChat.partDetail.pending' ||
-          textChildren(el) === 'agentChat.partDetail.running')
-    );
-    expect(statusLines).toHaveLength(0);
-  });
+  it.each([
+    ['running', runningState, ['agentChat.partDetail.running']],
+    ['pending', pendingState, ['agentChat.partDetail.pending']],
+    ['completed', completedState, []],
+    ['error', errorState, []],
+  ] satisfies [string, ToolPart['state'], string[]][])(
+    'renders status lines for a %s part',
+    (_name, state, expected) => {
+      // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+      const root = ToolPartDetailBody({ part: makeToolPart('bash', state) });
+      expect(statusLines(root)).toEqual(expected);
+    }
+  );
 });
 
 describe('ToolPartDetailBody error placement', () => {

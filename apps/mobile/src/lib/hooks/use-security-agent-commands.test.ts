@@ -17,12 +17,8 @@ import {
   reconcile,
   trpcError,
 } from './use-security-agent-commands.test-helpers';
-import {
-  BATCH_COMMAND_LIMIT,
-  chunkCommandIds,
-  isMissingBatchProcedureError,
-  splitTrackedCommandIds,
-} from '@/lib/security-agent';
+import { BATCH_COMMAND_LIMIT, chunkCommandIds, splitTrackedCommandIds } from '@/lib/security-agent';
+import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({}),
@@ -66,33 +62,51 @@ describe('splitTrackedCommandIds (100-id slice)', () => {
   });
 });
 
-describe('isMissingBatchProcedureError (fallback signature)', () => {
+describe('isMissingQueryProcedureError (fallback signature)', () => {
+  const missingProcedureMessage = 'No "query"-procedure on path "securityAgent.getCommandStatuses"';
+
   it('engages only on the procedure-missing NOT_FOUND signature', () => {
+    expect(isMissingQueryProcedureError(trpcError('NOT_FOUND', missingProcedureMessage))).toBe(
+      true
+    );
+  });
+
+  it('reads the signature from shaped and envelope-carried errors', () => {
     expect(
-      isMissingBatchProcedureError(
-        trpcError('NOT_FOUND', 'No "query"-procedure on path "securityAgent.getCommandStatuses"')
-      )
+      isMissingQueryProcedureError({
+        message: 'shape carry',
+        shape: { data: { code: 'NOT_FOUND', message: missingProcedureMessage } },
+      })
+    ).toBe(true);
+    expect(
+      isMissingQueryProcedureError({
+        data: { code: 'NOT_FOUND', message: missingProcedureMessage },
+      })
+    ).toBe(true);
+    expect(
+      isMissingQueryProcedureError({
+        code: 'NOT_FOUND',
+        message: missingProcedureMessage,
+      })
     ).toBe(true);
   });
 
   it('rejects a bare NOT_FOUND (the per-command purge path)', () => {
     expect(
-      isMissingBatchProcedureError(trpcError('NOT_FOUND', 'Security Agent command not found'))
+      isMissingQueryProcedureError(trpcError('NOT_FOUND', 'Security Agent command not found'))
     ).toBe(false);
   });
 
   it('rejects a non-NOT_FOUND code even with the procedure-missing message', () => {
     expect(
-      isMissingBatchProcedureError(
-        trpcError('INTERNAL_SERVER_ERROR', 'No "query"-procedure on path "x"')
-      )
+      isMissingQueryProcedureError(trpcError('INTERNAL_SERVER_ERROR', missingProcedureMessage))
     ).toBe(false);
   });
 
   it('rejects non-tRPC errors and empty values', () => {
-    expect(isMissingBatchProcedureError(new Error('Network request failed'))).toBe(false);
-    expect(isMissingBatchProcedureError(null)).toBe(false);
-    expect(isMissingBatchProcedureError(undefined)).toBe(false);
+    expect(isMissingQueryProcedureError(new Error('Network request failed'))).toBe(false);
+    expect(isMissingQueryProcedureError(null)).toBe(false);
+    expect(isMissingQueryProcedureError(undefined)).toBe(false);
   });
 });
 

@@ -35,7 +35,96 @@ import {
 import Link from 'next/link';
 import { toast } from 'sonner';
 import type { BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
+
+const DEFAULT_BULK_BLOCK_ERROR = 'Unexpected response from bulk-block endpoint';
+
+type BulkBlockFailure = Extract<BulkBlockResponse, { success: false }>;
+
+function normalizeClosureCount(value: unknown): number {
+  return typeof value === 'number' ? value : 0;
+}
+
+function normalizeUnconfirmedClosures(value: unknown): UnconfirmedDeviceClosures {
+  const record =
+    typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  return {
+    'session-ingest': normalizeClosureCount(record['session-ingest']),
+    'event-service': normalizeClosureCount(record['event-service']),
+  };
+}
+
+function normalizeBatchFailure(value: unknown): BulkBlockFailure['batchFailure'] {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    record.code !== 'batch_outcome_unknown' ||
+    typeof record.committedCount !== 'number' ||
+    typeof record.batchSize !== 'number'
+  ) {
+    return undefined;
+  }
+  return {
+    code: 'batch_outcome_unknown',
+    committedCount: record.committedCount,
+    batchSize: record.batchSize,
+    unconfirmedClosures: normalizeUnconfirmedClosures(record.unconfirmedClosures),
+  };
+}
+
+function normalizeBulkBlockResponse(value: unknown): BulkBlockResponse {
+  if (typeof value !== 'object' || value === null) {
+    return { success: false, error: DEFAULT_BULK_BLOCK_ERROR, foundIds: [] };
+  }
+  const record = value as Record<string, unknown>;
+  if (record.success === true) {
+    return {
+      success: true,
+      updatedCount: typeof record.updatedCount === 'number' ? record.updatedCount : 0,
+      alreadyBlockedCount:
+        typeof record.alreadyBlockedCount === 'number' ? record.alreadyBlockedCount : 0,
+      skippedCount: typeof record.skippedCount === 'number' ? record.skippedCount : 0,
+      unconfirmedClosures: normalizeUnconfirmedClosures(record.unconfirmedClosures),
+    };
+  }
+  const failure: BulkBlockFailure = {
+    success: false,
+    error:
+      typeof record.error === 'string' && record.error.trim().length > 0
+        ? record.error
+        : DEFAULT_BULK_BLOCK_ERROR,
+    foundIds: Array.isArray(record.foundIds)
+      ? record.foundIds.filter((id): id is string => typeof id === 'string')
+      : [],
+  };
+  if (record.forbiddenSuperadmin === true) failure.forbiddenSuperadmin = true;
+  const batchFailure = normalizeBatchFailure(record.batchFailure);
+  if (batchFailure) failure.batchFailure = batchFailure;
+  return failure;
+}
+
+async function parseBulkBlockResponse(res: Response): Promise<BulkBlockResponse> {
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return {
+      success: false,
+      error: `${DEFAULT_BULK_BLOCK_ERROR} (HTTP ${res.status})`,
+      foundIds: [],
+    };
+  }
+  try {
+    return normalizeBulkBlockResponse(JSON.parse(text) as unknown);
+  } catch {
+    return {
+      success: false,
+      error: `${DEFAULT_BULK_BLOCK_ERROR} (HTTP ${res.status})`,
+      foundIds: [],
+    };
+  }
+}
 
 function BulkBlockTab() {
   const [rawIds, setRawIds] = useState('');
@@ -53,7 +142,7 @@ function BulkBlockTab() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kilo_user_emails_or_ids: ids, block_reason: reason }),
       });
-      return res.json() as Promise<BulkBlockResponse>;
+      return parseBulkBlockResponse(res);
     },
     onSuccess: (response, { reason }) => {
       setResult(response);
@@ -168,7 +257,9 @@ function RecentBlocksTab() {
   const [unblockTarget, setUnblockTarget] = useState<RecentBlockRow | null>(null);
   const [showSingleUserGroups, setShowSingleUserGroups] = useState(false);
 
-  const { data, isLoading } = useQuery(trpc.admin.bulkBlock.recentBlocks.queryOptions());
+  const { data, isLoading, isError, error } = useQuery(
+    trpc.admin.bulkBlock.recentBlocks.queryOptions()
+  );
 
   const unblockMutation = useMutation(
     trpc.admin.bulkBlock.unblockRecentBlock.mutationOptions({
@@ -214,7 +305,13 @@ function RecentBlocksTab() {
               )}
             </Label>
           </div>
-          {isLoading ? (
+          {isError ? (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {error?.message || 'Failed to load recent bulk blocks'}
+              </AlertDescription>
+            </Alert>
+          ) : isLoading ? (
             <div className="text-muted-foreground py-8 text-center text-sm">Loading…</div>
           ) : rows.length === 0 ? (
             <div className="text-muted-foreground py-8 text-center">

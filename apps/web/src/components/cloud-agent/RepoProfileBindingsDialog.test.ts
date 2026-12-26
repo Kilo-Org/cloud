@@ -15,6 +15,12 @@ type RecordedQuery = {
 };
 
 let mockRecordedQueries: RecordedQuery[] = [];
+let mockRepoBindings: {
+  repoFullName: string;
+  platform: 'github' | 'gitlab';
+  profileId: string;
+  profileName: string;
+}[] = [];
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: {
@@ -60,7 +66,7 @@ jest.mock('@/lib/trpc/utils', () => {
 });
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useRepoBindings: () => ({ data: [], isLoading: false }),
+  useRepoBindings: () => ({ data: mockRepoBindings, isLoading: false }),
   useBindRepoMutation: () => ({ mutate: jest.fn() }),
   useUnbindRepoMutation: () => ({ mutate: jest.fn() }),
   useProfileMetadata: () => ({ data: [] }),
@@ -134,7 +140,11 @@ jest.mock('@/components/ui/badge', () => ({
 }));
 
 jest.mock('@/components/ui/button', () => ({
-  Button: ({ children }: { children?: ReactNode }) => createElement('button', null, children),
+  Button: ({
+    children,
+    ...props
+  }: React.ButtonHTMLAttributes<HTMLButtonElement> & { children?: ReactNode }) =>
+    createElement('button', props, children),
 }));
 
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -155,6 +165,32 @@ function renderDialog(open: boolean, organizationId?: string) {
   );
   return mockRecordedQueries;
 }
+
+describe('RepoProfileBindingsDialog binding controls', () => {
+  it('gives the icon-only remove button an accessible name', () => {
+    mockRepoBindings = [
+      {
+        repoFullName: 'acme/widgets',
+        platform: 'github',
+        profileId: 'profile-1',
+        profileName: 'Production',
+      },
+    ];
+
+    const markup = renderToStaticMarkup(
+      createElement(RepoProfileBindingsDialog, {
+        open: true,
+        onOpenChange: jest.fn(),
+      })
+    );
+
+    expect(markup).toContain('aria-label="Remove default profile for acme/widgets"');
+    expect(markup).toMatch(
+      /<button[^>]*aria-label="Remove default profile for acme\/widgets"[^>]*>[\s\S]*?<svg[^>]*aria-hidden="true"/
+    );
+    mockRepoBindings = [];
+  });
+});
 
 describe('RepoProfileBindingsDialog repository queries', () => {
   it.each([

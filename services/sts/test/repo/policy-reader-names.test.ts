@@ -29,9 +29,8 @@ import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worke
  * canonical name an STS reader asks for) and the earlier `SECRETS_STORE_BINDINGS`, which main's
  * `notifications` reader still uses, so a sibling batch that has not renamed its map yet is
  * checked instead of failing the parse. `bouncer-watch` has no `src/secrets.ts` here (it lives
- * in another repository); `o11y`, `audit-relay` and
- * `cloudflare-webhook-agent-ingest` declare no map at all — their names are a type union, one name
- * per binding, no table to copy — so their own suites cover them.
+ * in another repository); `o11y` and `audit-relay` declare no map at all — their names are a type
+ * union, one name per binding, no table to copy — so their own suites cover them.
  */
 
 /** The map shapes a reader may declare; a source file carries at most one of them. */
@@ -160,6 +159,24 @@ describe('policy secrets match the reader that serves them', () => {
 
   it('reads at least one canonical lookup, so a parse change cannot make the check vacuous', () => {
     expect(canonicalOf.size).toBeGreaterThan(0);
+  });
+
+  it('registers cloudflare-webhook-agent-ingest with its reader bindings and canonical lookup', () => {
+    expect(WORKER_SECRET_CONTRACTS['cloudflare-webhook-agent-ingest']).toEqual({
+      baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
+      productionSecrets: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
+      aliases: {},
+      bindings: {
+        INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
+        CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
+        NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+      },
+      canonicalStsNames: {
+        CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      },
+      localOnlySecrets: [],
+      localOnlyReaderNames: ['INTERNAL_API_SECRET'],
+    });
   });
 
   for (const [workload, contract] of migratedContracts) {

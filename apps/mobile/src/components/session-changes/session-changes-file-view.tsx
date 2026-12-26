@@ -20,6 +20,7 @@ import { FileDiff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 import {
+  diffLineNumber,
   type ParsedDiffLine,
   type ParsedPatch,
   parsePatch,
@@ -43,15 +44,13 @@ type FileRow =
       reviewLine: number;
     };
 
-/** The review side and line a diff row anchors to: a deleted line keeps its old number. */
 function reviewLineFor(
   line: ParsedDiffLine
 ): { side: 'deletions' | 'additions'; lineNumber: number } | null {
-  if (line.type === 'del') {
-    return line.oldLine === undefined ? null : { side: 'deletions', lineNumber: line.oldLine };
-  }
-  const lineNumber = line.newLine ?? line.oldLine;
-  return lineNumber === undefined ? null : { side: 'additions', lineNumber };
+  const lineNumber = diffLineNumber(line);
+  return lineNumber === undefined
+    ? null
+    : { side: line.type === 'del' ? 'deletions' : 'additions', lineNumber };
 }
 
 function reviewLineKey(side: 'deletions' | 'additions', lineNumber: number): string {

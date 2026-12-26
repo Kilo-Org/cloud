@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 
 import study
-from study import ACCEPTED_RESULT_STATUSES, OPERATIONAL_STATUSES, STATUS_BUDGET_LIMITED
+from study import ACCEPTED_RESULT_STATUSES, STATUS_BUDGET_LIMITED
 
 
 BOOTSTRAP_RESAMPLES = 10000

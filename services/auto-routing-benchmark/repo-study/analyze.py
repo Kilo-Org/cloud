@@ -200,7 +200,7 @@ def analyze(out, phase):
     panel, tasks, rows, missing = _phase_data(out, phase, cfg, candidates)
     scope = scope_digest(out, cfg)
     report = {"version": 1, "phase": phase, "panel_sha256": digest(panel), "missingOrInvalidRuns": missing, "pools": {}, "limitations": ["Small historical public repository panel; possible pretraining exposure.", "Policy predictions use issue text only, never hidden tests or task IDs.", "Paired intervals use repository families; few families do not establish broad superiority.", "Selection results replay independent fixed-model runs, not production classifier-inclusive routing.", "Costs exclude VM infrastructure and predictor CPU."]}
-    report["outcomeDefinition"] = "Resolved within preregistered bounds. Budget/time exhaustion or an accounting-aborted rollout without a usable patch is completion failure, not an executed hidden-test semantic grade. Infrastructure-invalid or missing results are excluded from every arm; statuses remain separate."
+    report["outcomeDefinition"] = "Resolved within preregistered bounds. Budget/time exhaustion or an accounting-aborted rollout without a usable patch is completion failure, not an executed hidden-test semantic grade. Infrastructure-invalid, provider-operational (provider_unavailable or provider_refused), or missing results are excluded from every arm; statuses remain separate."
     report["billingDefinition"] = "Unresolved bills are not zero. Monetary intervals use settled known charges as lower bounds and all retained request maxima as upper bounds. Cost-efficiency gates compare candidate upper bounds with baseline lower bounds."
     report["exclusion_manifest_sha256"] = scope
     report["excludedOutcomes"] = _excluded_outcomes(out, phase, panel, cfg, candidates)

@@ -12256,6 +12256,51 @@ describe('the download hold on a real call', () => {
     expect(downloads.cancelled).toStrictEqual([84]);
   });
 
+  it('does not treat an attachment header on a non-document fetch as a download of the click', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+    });
+    const apiUrl = `${MAIN_ORIGIN}/api/report`;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] === 'mousePressed') {
+          cdp.emit('Network.requestWillBeSent', {
+            request: { method: 'GET', url: apiUrl },
+            requestId: 'click-xhr-attachment',
+            type: 'XHR',
+          });
+          cdp.emit('Network.responseReceived', {
+            requestId: 'click-xhr-attachment',
+            response: {
+              headers: { 'Content-Disposition': 'attachment; filename="report.txt"' },
+              status: 200,
+              url: apiUrl,
+            },
+            type: 'XHR',
+          });
+          cdp.emit('Network.loadingFinished', { requestId: 'click-xhr-attachment' });
+        }
+
+        return {};
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(downloads.cancelled).toStrictEqual([]);
+  });
+
   it('waits the full approved window for a delayed item instead of reporting the browser as blocking it', async () => {
     const downloads = createFakeDownloads();
     const { hold } = holdOver(downloads);

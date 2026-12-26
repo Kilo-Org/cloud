@@ -5797,10 +5797,16 @@ export const createBrowserRuntime = ({
         );
         // Whether this call received a response served as an attachment: a download is on its way even before
         // The browser announces the item, and the navigation may already have completed or aborted as one.
+        // Only a Document response becomes a download: Chrome ignores Content-Disposition on fetch/XHR/subresources.
         const hasAttachmentResponse = (): boolean =>
           runSession
             .networkRequests()
-            .some(request => !requestsBefore.has(request.requestId) && isAttachment(request));
+            .some(
+              request =>
+                !requestsBefore.has(request.requestId) &&
+                request.resourceType === 'Document' &&
+                isAttachment(request)
+            );
         // The step this call is: what a download it starts is reported against, and what the token then binds.
         // The moment the guard is armed, which its settle window is measured from and a navigate expectation covers.
         const guardArmedAt = Date.now();

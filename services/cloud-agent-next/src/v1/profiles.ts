@@ -1,3 +1,4 @@
+import { PROFILE_NAME_TAKEN_MESSAGE } from '@kilocode/app-shared/agent-profile';
 import { getPgDb } from '../db/pg.js';
 import {
   createProfileWithContent,
@@ -190,7 +191,7 @@ export const profileHandlers = {
           const exists = await profileExistsForOwner(database, claim.resourceId, owner);
           if (!exists) {
             if (duplicate) {
-              throw conflict('profile_exists', 'A profile with this name already exists');
+              throw conflict('profile_exists', PROFILE_NAME_TAKEN_MESSAGE);
             }
             mapConfigServiceFailure(error);
           }
@@ -262,7 +263,7 @@ export const profileHandlers = {
       description: body.description,
     }).catch(error => {
       if (uniqueViolation(error)) {
-        throw conflict('profile_exists', 'A profile with this name already exists');
+        throw conflict('profile_exists', PROFILE_NAME_TAKEN_MESSAGE);
       }
       if (isNotFound(error)) throw notFound('No such profile');
       mapConfigServiceFailure(error);

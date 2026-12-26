@@ -32,6 +32,7 @@ import {
   writeVoiceInputLanguage,
 } from '@/lib/voice-input/voice-input-language-preference';
 import { useGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
+import { resolveVoiceInputEngineName } from '@/lib/voice-input/voice-input-engine-mode';
 import { useVoiceRecognitionLanguages } from '@/lib/voice-input/use-voice-recognition-languages';
 
 // The picker sheet renders its own scroll container (`scrollable={false}`), so
@@ -260,6 +261,7 @@ export function VoiceLanguagePickerSheet() {
   const router = useRouter();
   const { gatewayTranscriptionEnabled, hasLoaded: gatewayTranscriptionLoaded } =
     useGatewayTranscriptionPreference();
+  const engine = resolveVoiceInputEngineName(gatewayTranscriptionEnabled);
   const chosen = useVoiceInputLanguage();
   const chosenLoaded = useVoiceInputLanguageLoaded();
   const [query, setQuery] = useState('');
@@ -312,16 +314,17 @@ export function VoiceLanguagePickerSheet() {
   // never runs in gateway mode.
   let content: ReactNode = <SkeletonRows />;
   if (gatewayTranscriptionLoaded && chosenLoaded) {
-    content = gatewayTranscriptionEnabled ? (
-      <VoiceLanguageList
-        options={gatewayOptions}
-        chosen={reconcileVoiceInputLanguageTag(chosen, SUPPORTED_LANGUAGES)}
-        query={query}
-        onSelect={onSelect}
-      />
-    ) : (
-      <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />
-    );
+    content =
+      engine === 'gateway' ? (
+        <VoiceLanguageList
+          options={gatewayOptions}
+          chosen={reconcileVoiceInputLanguageTag(chosen, SUPPORTED_LANGUAGES)}
+          query={query}
+          onSelect={onSelect}
+        />
+      ) : (
+        <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />
+      );
   }
 
   return (

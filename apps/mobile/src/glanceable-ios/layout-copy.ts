@@ -10,6 +10,7 @@ import {
 import { formatPrefixedMoney } from '@/lib/format';
 import { localeOrEnglish, numberFormat } from '@/lib/intl-cache';
 
+import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
 import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 
 /**
@@ -123,6 +124,13 @@ export function glanceableLayoutCopy() {
     locale: resolveGlanceableLocale(i18n.language),
     digits: glanceableDigits(),
     sessionUrlPrefix: LAUNCHER_SESSION_URL_PREFIX,
+    // Press-marker wire keys and actions come from the shared widget contract so
+    // the stringified layout, JS sweep, and Swift refresh cannot drift apart.
+    widgetPressActionKey: HOME_WIDGET_CONTRACT.press.keys.action,
+    widgetPressApprovalKey: HOME_WIDGET_CONTRACT.press.keys.approval,
+    widgetPressActionAtKey: HOME_WIDGET_CONTRACT.press.keys.at,
+    widgetApproveAction: HOME_WIDGET_CONTRACT.press.actions.approve,
+    widgetNewAgentAction: HOME_WIDGET_CONTRACT.press.actions.newAgent,
     quietAfterMs: SESSION_CARD_QUIET_AFTER_MS,
   };
 }

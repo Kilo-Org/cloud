@@ -28,6 +28,7 @@ import {
 } from './native-admission-counters';
 import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
+  ADMISSION_REQUIRED,
   DEV_SENTINEL_PAYLOAD,
   type AdmissionKind,
   type AdmissionPayload,
@@ -403,7 +404,7 @@ export type AdmissionRefusalDetail = {
 };
 
 /** The one refusal code an admission verifier returns. */
-export const ADMISSION_REQUIRED = 'ADMISSION_REQUIRED' as const;
+export { ADMISSION_REQUIRED };
 
 /**
  * A refused admission proof. `recovery` is set only for the unknown-key case

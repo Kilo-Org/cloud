@@ -21,6 +21,7 @@ import { type GlanceableLiveActivityContentState } from '@kilocode/notifications
 
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
+  ageGlanceableSnapshot,
   glanceableCountLines,
   glanceableScheduledAt,
   glanceableSpokenLabel,
@@ -364,20 +365,6 @@ export type GlanceableLiveActivityProps = GlanceableLiveActivityContentState & {
   approving?: boolean;
 };
 
-/** The status a later timeline frame draws: expired at expiry, stale once the window lapses. */
-function frameStatus(
-  snapshot: GlanceableAgentsSnapshot,
-  time: number
-): GlanceableAgentsSnapshot['status'] {
-  if (time >= parseTimestamp(snapshot.expiresAt).getTime()) {
-    return 'expired';
-  }
-  if (time >= parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS) {
-    return 'stale';
-  }
-  return snapshot.status;
-}
-
 /**
  * Every writer supplies the same current/stale/expiry/wake frames. Home counts
  * remain last-known at activity expiry; accessories still expire privately.
@@ -412,15 +399,12 @@ export function widgetTimelineFrames(
       date: new Date(time),
       props: toWidgetProps({
         ...buildGlanceableViewProps(
-          { ...snapshot, status: frameStatus(snapshot, time) },
+          ageGlanceableSnapshot(snapshot, time),
           {},
           translate,
           data,
           time
         ),
-        ...(time >= parseTimestamp(snapshot.expiresAt).getTime()
-          ? { countLines: [], primaryCount: 0, primaryKind: null, primaryLabel: null }
-          : {}),
         home: buildHomeWidgetPresentation(data, time),
       }),
     }));

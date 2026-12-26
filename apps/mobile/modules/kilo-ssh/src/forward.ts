@@ -14,6 +14,8 @@ export type ForwardConfig = {
 
 /** A running forward. `stop` ends the listener and its open connections. */
 export type Forward = {
+  /** The native listener id, which matches the registry entry across runtimes. */
+  readonly forwardId: string;
   /** The port data actually reaches. */
   port: number;
   stop: () => Promise<void>;
@@ -35,6 +37,7 @@ async function track(start: () => Promise<NativeForwardStart>): Promise<Forward>
   const forward = await guard(start);
 
   return {
+    forwardId: forward.forwardId,
     port: forward.port,
     stop: () => guard(() => ReactNativeSsh.stopForward(forward.forwardId)),
   };

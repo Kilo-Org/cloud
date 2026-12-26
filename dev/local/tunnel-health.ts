@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { parseEnvFile } from '../../packages/env-config/src/index';
 
 /**
  * Liveness for tunnel services, which listen on no local port.
@@ -34,12 +35,7 @@ const TUNNEL_URL_SOURCES: Record<string, TunnelUrlSource> = {
 
 /** Read `key` from dotenv-style text. Later assignments win, comments do not. */
 function readEnvValueFromText(content: string, key: string): string | undefined {
-  let value: string | undefined;
-  for (const line of content.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith(`${key}=`)) continue;
-    value = trimmed.slice(key.length + 1).replace(/^["']|["']$/g, '');
-  }
+  const value = parseEnvFile(content).get(key);
   return value === '' ? undefined : value;
 }
 

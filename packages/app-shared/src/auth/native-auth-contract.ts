@@ -52,6 +52,9 @@ export const AdmissionChallengeRequestSchema = z.object({
   platform: z.enum(ADMISSION_PLATFORMS),
 });
 
+/** The wire error code for a request that lacks an accepted native admission proof. */
+export const ADMISSION_REQUIRED = 'ADMISSION_REQUIRED' as const;
+
 /**
  * The one refused-admission recovery the client may run itself: this device
  * asserted with a key id the server has never stored, so dropping the stored id

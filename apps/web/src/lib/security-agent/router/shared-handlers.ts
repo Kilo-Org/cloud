@@ -1737,6 +1737,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           totalCount,
           runningCount: concurrencyCheck.currentCount,
           concurrencyLimit: concurrencyCheck.limit,
+          canStartAnalysis: concurrencyCheck.allowed,
           activeAnalysisFindingIds: concurrencyCheck.activeAnalysisFindingIds ?? [],
         };
       },

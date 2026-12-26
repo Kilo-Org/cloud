@@ -20,7 +20,7 @@ import {
   type BriefingPreferences,
   type BriefingReport,
 } from '@kilocode/app-shared/agent-briefing';
-import type { OrganizationRole } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { briefingFactsSchema, type BriefingFacts } from './evidence';
 import { nextBriefingTime, validateBriefingSchedule } from './schedule';
 const DEFAULT_BRIEFING_MODEL = '~deepseek/deepseek-flash-latest';
@@ -67,7 +67,7 @@ export async function briefingContextsByUsers(
     .where(
       and(
         isNull(organizations.deleted_at),
-        sql`${organization_memberships.role} <> 'billing_manager'`
+        inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
       )
     );
   for (const row of rows) {
@@ -112,7 +112,7 @@ export async function briefingContexts(
     .where(
       and(
         isNull(organizations.deleted_at),
-        sql`${organization_memberships.role} <> 'billing_manager'`,
+        inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES]),
         organizationId ? eq(organizations.id, organizationId) : undefined
       )
     );
@@ -483,13 +483,13 @@ export type BriefingSnapshotTarget = {
   contextKey: string;
   organizationId: string | null;
   organizationIsLive: boolean;
-  membershipRole: OrganizationRole | null;
+  membershipRole: (typeof organization_memberships.$inferSelect)['role'] | null;
 };
 
 /**
  * Lightweight ownership and authorization target for read/dismiss mutations:
- * selects only the context keys and the caller's direct non-billing_manager
- * membership role, never snapshot facts, summaries, or source sessions.
+ * selects only the context keys and the caller's direct organization session
+ * access role, never snapshot facts, summaries, or source sessions.
  */
 export async function getBriefingSnapshotTarget(
   userId: string,
@@ -510,7 +510,7 @@ export async function getBriefingSnapshotTarget(
       and(
         eq(organization_memberships.organization_id, agent_briefing_snapshots.organization_id),
         eq(organization_memberships.kilo_user_id, userId),
-        sql`${organization_memberships.role} <> 'billing_manager'`
+        inArray(organization_memberships.role, [...ORGANIZATION_SESSION_ACCESS_ROLES])
       )
     )
     .where(

@@ -138,7 +138,9 @@ import {
 import { TRPCError } from '@trpc/server';
 import {
   readWidgetApprovalKey,
+  readWidgetApprovalKeys,
   widgetApprovalKeyRequestSchema,
+  widgetApprovalKeysRequestSchema,
   type WidgetApproval,
 } from './widget-approval-key.js';
 import { z } from 'zod';
@@ -1485,6 +1487,32 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   }
   c.header('Cache-Control', 'no-store');
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
+});
+
+// Batched form of the same identity read for followed session cards: every
+// target is checked against the shared user and organization scope in one
+// access read, inaccessible or mispaired entries answer with null fields, and
+// one session's DO failure isolates to that entry.
+app.post('/internal/widgets/approval-keys', async (c: Context<HonoContext>) => {
+  const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
+  if (unauthorized) return unauthorized;
+
+  const parsed = widgetApprovalKeysRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.text('Invalid request', 400);
+  }
+
+  let approvals: WidgetApproval[];
+  try {
+    approvals = await readWidgetApprovalKeys(c.env, parsed.data);
+  } catch (error) {
+    // A transient access lookup (503) comes from `resolveCurrentSessionsAccess`;
+    // anything else is an unexpected failure (500).
+    if (error instanceof TRPCError) return projectSessionAccessHttpError(error);
+    throw error;
+  }
+  c.header('Cache-Control', 'no-store');
+  return c.json({ approvals });
 });
 
 app.use('/trpc/*', authMiddleware);

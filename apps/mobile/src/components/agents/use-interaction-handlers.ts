@@ -1,6 +1,8 @@
 import { useCallback, useState } from 'react';
 import { toast } from 'sonner-native';
 
+import { type PermissionResponse } from '@kilocode/cloud-agent-sdk';
+
 import { announceForA11y } from '@/lib/a11y/announce';
 import {
   type BlockingCardSubmissionError,
@@ -117,7 +119,7 @@ export function useInteractionHandlers({
   }, [manager, kiloSessionId, readAnsweredRaiseTime, activeQuestion, surface]);
 
   const handleRespondToPermission = useCallback(
-    async (response: 'once' | 'always' | 'reject'): Promise<'ok' | 'retryable' | 'terminal'> => {
+    async (response: PermissionResponse): Promise<'ok' | 'retryable' | 'terminal'> => {
       if (!activePermission) {
         // Nothing to answer: treat it as handled so a caller cannot retry a
         // request that is no longer on screen.

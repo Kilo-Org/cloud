@@ -1,0 +1,529 @@
+import { defineRule } from '@oxlint/plugins';
+import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
+
+type PredicateFunction =
+  | ESTree.FunctionDeclaration
+  | ESTree.FunctionExpression
+  | ESTree.ArrowFunctionExpression;
+
+type FunctionState = {
+  readonly namedPredicate: boolean;
+  readonly queryPredicate: boolean;
+  readonly envelopeAware: boolean;
+  readonly checksTrpcClientError: boolean;
+};
+
+const PREDICATE_NAME = /^(?:is|has|should|can|must|are|was|were)[A-Z]/;
+const QUERY_PREDICATE_PROPERTIES = new Set([
+  'retry',
+  'retryDelay',
+  'refetchInterval',
+  'refetchOnWindowFocus',
+  'refetchOnReconnect',
+]);
+const ENVELOPE_HELPERS = new Set([
+  'getQueryErrorCode',
+  'readTrpcErrorField',
+  'readCloudAgentErrorCode',
+  'readCloudAgentErrorFields',
+]);
+
+function unwrap(expression: ESTree.Expression): ESTree.Expression {
+  let current = expression;
+  for (;;) {
+    switch (current.type) {
+      case 'ParenthesizedExpression':
+      case 'ChainExpression':
+        current = current.expression;
+        continue;
+      case 'TSAsExpression':
+      case 'TSTypeAssertion':
+      case 'TSNonNullExpression':
+      case 'TSSatisfiesExpression':
+        current = (current as { expression: ESTree.Expression }).expression;
+        continue;
+      default:
+        return current;
+    }
+  }
+}
+
+function memberPropertyName(member: ESTree.MemberExpression): string | null {
+  if (!member.computed) {
+    return member.property.type === 'Identifier' ? member.property.name : null;
+  }
+  return member.property.type === 'Literal' && typeof member.property.value === 'string'
+    ? member.property.value
+    : null;
+}
+
+function propertyKeyName(property: ESTree.Property): string | null {
+  const key = property.key as ESTree.Node;
+  if (property.computed) {
+    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
+    if (key.type === 'Identifier') return key.name;
+    return null;
+  }
+  if (key.type === 'Identifier') return key.name;
+  if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
+  return null;
+}
+
+function isFunctionNode(node: ESTree.Node): node is PredicateFunction {
+  return (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  );
+}
+
+function isTransparentExpression(node: ESTree.Node): boolean {
+  return (
+    node.type === 'ParenthesizedExpression' ||
+    node.type === 'ChainExpression' ||
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSTypeAssertion' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSSatisfiesExpression'
+  );
+}
+
+function isErrorName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === 'err' || lower.includes('error');
+}
+
+function isErrorExpression(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') {
+    return isErrorName(target.name);
+  }
+  if (target.type === 'MemberExpression') {
+    const property = memberPropertyName(target);
+    return property !== null && isErrorName(property);
+  }
+  return false;
+}
+
+/**
+ * Whether the receiver of `.data` is an error expression, directly
+ * (`error.data`) or server-shaped (`error.shape.data`).
+ */
+function isErrorEnvelopeReceiver(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'MemberExpression' && memberPropertyName(target) === 'shape') {
+    return isErrorExpression(target.object as ESTree.Expression);
+  }
+  return isErrorExpression(target);
+}
+
+function resolveVariable(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference
+): Variable | null {
+  let scope: Scope | null = sourceCode.getScope(identifier);
+  while (scope !== null) {
+    const variable = scope.set.get(identifier.name);
+    if (variable !== undefined) {
+      return variable;
+    }
+    scope = scope.upper;
+  }
+  return null;
+}
+
+function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | null {
+  if (variable.defs.length !== 1) {
+    return null;
+  }
+  const [definition] = variable.defs;
+  return definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator'
+    ? definition.node
+    : null;
+}
+
+function isStableVariable(variable: Variable, declarator: ESTree.VariableDeclarator): boolean {
+  return (
+    declarator.parent.type === 'VariableDeclaration' &&
+    variable.references.every(reference => reference.init || !reference.isWrite())
+  );
+}
+
+function isSafeParseResult(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  visitedVariables = new Set<Variable>()
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'CallExpression') {
+    const callee = unwrap(target.callee);
+    return callee.type === 'MemberExpression' && memberPropertyName(callee) === 'safeParse';
+  }
+  if (target.type !== 'Identifier') {
+    return false;
+  }
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || visitedVariables.has(variable)) {
+    return false;
+  }
+  const declarator = variableDeclarator(variable);
+  if (declarator === null || declarator.init === null || !isStableVariable(variable, declarator)) {
+    return false;
+  }
+  visitedVariables.add(variable);
+  return isSafeParseResult(sourceCode, declarator.init, visitedVariables);
+}
+
+function transparentExpression(node: ESTree.Node): ESTree.Expression | null {
+  switch (node.type) {
+    case 'ParenthesizedExpression':
+    case 'ChainExpression':
+      return node.expression;
+    case 'TSAsExpression':
+    case 'TSTypeAssertion':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression':
+      return (node as { expression: ESTree.Expression }).expression;
+    default:
+      return null;
+  }
+}
+
+function isWriteTarget(node: ESTree.MemberExpression): boolean {
+  let current: ESTree.Node = node;
+  for (;;) {
+    const parent = current.parent;
+    if (parent == null) {
+      return false;
+    }
+    if (transparentExpression(parent) === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'Property' && parent.value === current) {
+      if (parent.parent?.type === 'ObjectPattern') {
+        current = parent;
+        continue;
+      }
+    }
+    if (
+      parent.type === 'ObjectPattern' &&
+      parent.properties.some(property => property === current)
+    ) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'ArrayPattern' && parent.elements.some(element => element === current)) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'RestElement' && parent.argument === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'AssignmentPattern' && parent.left === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'AssignmentExpression' && parent.left === current) {
+      return true;
+    }
+    if (parent.type === 'UpdateExpression' && parent.argument === current) {
+      return true;
+    }
+    if (
+      parent.type === 'UnaryExpression' &&
+      parent.operator === 'delete' &&
+      parent.argument === current
+    ) {
+      return true;
+    }
+    if (
+      (parent.type === 'ForOfStatement' || parent.type === 'ForInStatement') &&
+      parent.left === current
+    ) {
+      return true;
+    }
+    return false;
+  }
+}
+
+function enclosingFunction(node: ESTree.Node): PredicateFunction | null {
+  let current = node.parent;
+  while (current != null) {
+    if (isFunctionNode(current)) {
+      return current;
+    }
+    current = current.parent;
+  }
+  return null;
+}
+
+function predicateFunctionName(node: PredicateFunction): string | null {
+  if (node.type === 'FunctionDeclaration') {
+    return node.id?.name ?? null;
+  }
+  const parent = node.parent;
+  if (
+    parent != null &&
+    parent.type === 'VariableDeclarator' &&
+    parent.init === node &&
+    parent.id.type === 'Identifier'
+  ) {
+    return parent.id.name;
+  }
+  return null;
+}
+
+function hasBooleanReturnType(node: PredicateFunction): boolean {
+  return node.returnType?.typeAnnotation.type === 'TSBooleanKeyword';
+}
+
+function isNamedPredicate(node: PredicateFunction): boolean {
+  if (hasBooleanReturnType(node)) {
+    return true;
+  }
+  const name = predicateFunctionName(node);
+  return name !== null && PREDICATE_NAME.test(name);
+}
+
+function isQueryPredicateCallback(node: PredicateFunction): boolean {
+  let child: ESTree.Node = node;
+  let parent = node.parent;
+  while (parent != null) {
+    if (isFunctionNode(parent) || parent.type === 'Program') {
+      return false;
+    }
+    if (parent.type === 'Property' && parent.value === child) {
+      const key = propertyKeyName(parent);
+      return key !== null && QUERY_PREDICATE_PROPERTIES.has(key);
+    }
+    if (
+      !isTransparentExpression(parent) &&
+      parent.type !== 'ConditionalExpression' &&
+      parent.type !== 'LogicalExpression' &&
+      parent.type !== 'SequenceExpression'
+    ) {
+      return false;
+    }
+    child = parent;
+    parent = parent.parent;
+  }
+  return false;
+}
+
+function walkNode(root: ESTree.Node, callback: (node: ESTree.Node) => boolean | void): void {
+  const visit = (node: ESTree.Node) => {
+    if (node !== root && isFunctionNode(node)) {
+      return;
+    }
+    if (callback(node) === false) {
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'parent') continue;
+      const value = (node as unknown as Record<string, unknown>)[key];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item !== null && typeof item === 'object' && 'type' in item) {
+            visit(item as ESTree.Node);
+          }
+        }
+      } else if (value !== null && typeof value === 'object' && 'type' in value) {
+        visit(value as ESTree.Node);
+      }
+    }
+  };
+  visit(root);
+}
+
+function isEnvelopeHelperCall(node: ESTree.CallExpression): boolean {
+  const callee = unwrap(node.callee as ESTree.Expression);
+  if (callee.type === 'Identifier') {
+    return ENVELOPE_HELPERS.has(callee.name);
+  }
+  if (callee.type === 'MemberExpression') {
+    const name = memberPropertyName(callee);
+    return name !== null && ENVELOPE_HELPERS.has(name);
+  }
+  return false;
+}
+
+function isShapedDataCodeRead(node: ESTree.MemberExpression): boolean {
+  if (memberPropertyName(node) !== 'code') {
+    return false;
+  }
+  const dataMember = unwrap(node.object as ESTree.Expression);
+  if (dataMember.type !== 'MemberExpression' || memberPropertyName(dataMember) !== 'data') {
+    return false;
+  }
+  const shapeMember = unwrap(dataMember.object as ESTree.Expression);
+  return shapeMember.type === 'MemberExpression' && memberPropertyName(shapeMember) === 'shape';
+}
+
+function isTrpcClientErrorInstanceof(node: ESTree.BinaryExpression): boolean {
+  if (node.operator !== 'instanceof') {
+    return false;
+  }
+  const right = unwrap(node.right as ESTree.Expression);
+  if (right.type === 'Identifier') {
+    return right.name === 'TRPCClientError';
+  }
+  if (right.type === 'MemberExpression') {
+    return memberPropertyName(right) === 'TRPCClientError';
+  }
+  return false;
+}
+
+function isTrpcClientErrorGuardCall(node: ESTree.CallExpression): boolean {
+  const callee = unwrap(node.callee as ESTree.Expression);
+  if (callee.type === 'Identifier') {
+    return callee.name === 'isTRPCClientError';
+  }
+  if (callee.type === 'MemberExpression') {
+    return memberPropertyName(callee) === 'isTRPCClientError';
+  }
+  return false;
+}
+
+function parameterAnnotation(
+  parameter: ESTree.ParamPattern
+): ESTree.TSTypeAnnotation | null | undefined {
+  if (parameter.type === 'TSParameterProperty') {
+    return parameterAnnotation(parameter.parameter);
+  }
+  if (parameter.type === 'RestElement') {
+    return parameter.typeAnnotation ?? parameterAnnotation(parameter.argument);
+  }
+  if (parameter.type === 'AssignmentPattern') {
+    return parameter.typeAnnotation ?? parameter.left.typeAnnotation;
+  }
+  return parameter.typeAnnotation;
+}
+
+function isTrpcClientErrorTypeReference(type: ESTree.TSTypeReference): boolean {
+  const { typeName } = type;
+  if (typeName.type === 'Identifier') {
+    return typeName.name === 'TRPCClientError';
+  }
+  return typeName.right.name === 'TRPCClientError';
+}
+
+function isTrpcClientErrorType(type: ESTree.TSType | null | undefined): boolean {
+  if (type == null) {
+    return false;
+  }
+  switch (type.type) {
+    case 'TSTypeReference':
+      return isTrpcClientErrorTypeReference(type);
+    case 'TSParenthesizedType':
+      return isTrpcClientErrorType(type.typeAnnotation);
+    case 'TSUnionType':
+      return type.types.some(isTrpcClientErrorType);
+    default:
+      return false;
+  }
+}
+
+function hasTrpcClientErrorParameter(node: PredicateFunction): boolean {
+  return node.params.some(parameter =>
+    isTrpcClientErrorType(parameterAnnotation(parameter)?.typeAnnotation)
+  );
+}
+
+function analyzeFunction(node: PredicateFunction): FunctionState {
+  const namedPredicate = isNamedPredicate(node);
+  const queryPredicate = isQueryPredicateCallback(node);
+  if (!namedPredicate && !queryPredicate) {
+    return {
+      namedPredicate: false,
+      queryPredicate: false,
+      envelopeAware: false,
+      checksTrpcClientError: false,
+    };
+  }
+  let envelopeAware = false;
+  let checksTrpcClientError = hasTrpcClientErrorParameter(node);
+  walkNode(node, current => {
+    if (current.type === 'CallExpression' && isEnvelopeHelperCall(current)) {
+      envelopeAware = true;
+    }
+    if (current.type === 'MemberExpression' && isShapedDataCodeRead(current)) {
+      envelopeAware = true;
+    }
+    if (current.type === 'BinaryExpression' && isTrpcClientErrorInstanceof(current)) {
+      checksTrpcClientError = true;
+    }
+    if (current.type === 'CallExpression' && isTrpcClientErrorGuardCall(current)) {
+      checksTrpcClientError = true;
+    }
+  });
+  return {
+    namedPredicate,
+    queryPredicate,
+    envelopeAware,
+    checksTrpcClientError,
+  };
+}
+
+/**
+ * Require web tRPC query error predicates to read error codes through
+ * getQueryErrorCode() or to inspect both flat `data` and serialized
+ * `shape.data` envelopes.
+ */
+export const requireEnvelopeHelperRule = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow error predicates that read only flat `error.data?.code` from TRPCClientError; use getQueryErrorCode() from @/lib/trpc/query-error or inspect error.shape?.data?.code as well.',
+    },
+    messages: {
+      requireEnvelopeHelper:
+        'Read tRPC error codes through getQueryErrorCode() from @/lib/trpc/query-error instead of only flat `error.data?.code`; serialized errors carry the code at `error.shape?.data?.code`.',
+    },
+  },
+  createOnce(context) {
+    const states = new WeakMap<PredicateFunction, FunctionState>();
+    return {
+      MemberExpression(node) {
+        if (memberPropertyName(node) !== 'code') {
+          return;
+        }
+        const dataMember = unwrap(node.object as ESTree.Expression);
+        if (dataMember.type !== 'MemberExpression' || memberPropertyName(dataMember) !== 'data') {
+          return;
+        }
+        const receiver = dataMember.object as ESTree.Expression;
+        if (isSafeParseResult(context.sourceCode, receiver)) {
+          return;
+        }
+        if (!isErrorEnvelopeReceiver(receiver)) {
+          return;
+        }
+        if (isWriteTarget(node)) {
+          return;
+        }
+        const fn = enclosingFunction(node);
+        if (fn === null) {
+          return;
+        }
+        let state = states.get(fn);
+        if (state === undefined) {
+          state = analyzeFunction(fn);
+          states.set(fn, state);
+        }
+        if ((!state.namedPredicate && !state.queryPredicate) || state.envelopeAware) {
+          return;
+        }
+        if (state.namedPredicate && !state.checksTrpcClientError) {
+          return;
+        }
+        context.report({
+          node,
+          messageId: 'requireEnvelopeHelper',
+        });
+      },
+    };
+  },
+});

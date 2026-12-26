@@ -2545,6 +2545,35 @@ describe('a chat that moved', () => {
     expect(snapshotOf('s2').status).toBe('opening');
     expect(snapshotOf(opened).sessionId).toBe(opened);
   });
+
+  it('stops the chat it became when the id it moved off is stopped', async () => {
+    storedHistory = [];
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: null });
+    await settled();
+
+    finish?.();
+    await settled();
+
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    expect(snapshotOf('s2').status).toBe('working');
+
+    emitEvent?.({ kind: 'delta', text: ' more' });
+    await settled();
+
+    /* A Stop pressed while the screen still holds the id the chat moved off
+       resolves to the live session: the answer is interrupted there, and the
+       partial answer is kept under the id that carried on. */
+    await stopChat(opened);
+    await settled();
+
+    expect(snapshotOf('s2').status).toBe('idle');
+    expect(snapshotOf('s2').answering).toEqual([]);
+    expect(snapshotOf('s2').askedAnswer).toBe('ok more');
+    const persisted = await askedIn('s2');
+    expect(persisted?.answer).toBe('ok more');
+  });
 });
 
 describe('the chat list', () => {

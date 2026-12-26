@@ -9,6 +9,7 @@
 // the same decision tree. No React, no react-query, no expo modules —
 // that keeps it testable in plain Node.
 
+import { TERMS_REQUIRED_MESSAGE } from '@kilocode/app-shared/pr-review';
 import { i18n } from '@/i18n';
 import { servedAnswer } from '@/lib/query/read-failure-variant';
 import { isControlPlaneTimeout, readTrpcErrorField } from '@/lib/trpc-error';
@@ -167,8 +168,11 @@ export function classifyPrReviewMutationError(error: unknown): PrReviewMutationE
       message: error instanceof Error ? error.message : i18n.t('prReview.operation.forbidden'),
     };
   }
-  if (code === 'PRECONDITION_FAILED' && readTrpcErrorField(error, 'message') === 'terms_required') {
-    return { kind: 'terms-required', message: 'terms_required' };
+  if (
+    code === 'PRECONDITION_FAILED' &&
+    readTrpcErrorField(error, 'message') === TERMS_REQUIRED_MESSAGE
+  ) {
+    return { kind: 'terms-required', message: TERMS_REQUIRED_MESSAGE };
   }
   if (code === 'PRECONDITION_FAILED' || code === 'UNAUTHORIZED') {
     return {

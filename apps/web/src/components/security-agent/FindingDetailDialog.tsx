@@ -78,6 +78,7 @@ import {
 import { getFindingAnalysisState, toWebTone } from './security-finding-list-presentation';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
+  canRestartSecurityAnalysis,
   formatRemediationOrigin,
   formatValidationEvidenceEntry,
   getDismissalReasonLabel,
@@ -1521,7 +1522,7 @@ function FindingAnalysisPanel({
   onDismiss,
   onSelectTab,
 }: FindingAnalysisProps) {
-  const canRestartAnalysis = analysisStatus === 'running' && finding.status === 'open';
+  const canRestartAnalysis = canRestartSecurityAnalysis(finding.status, analysisStatus);
   const presentation = getAnalysisPresentation({
     finding,
     analysis,

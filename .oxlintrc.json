@@ -37,8 +37,16 @@
       "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
     },
     {
+      "name": "guarded-stream-cancel",
+      "specifier": "./tools/oxlint/guarded-stream-cancel/index.ts"
+    },
+    {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "trpc-error-http-status",
+      "specifier": "./tools/oxlint/trpc-error-http-status/index.ts"
     },
     {
       "name": "trpc-error-envelope",
@@ -47,6 +55,10 @@
     {
       "name": "no-nested-component",
       "specifier": "./tools/oxlint/no-nested-component/index.ts"
+    },
+    {
+      "name": "web-trpc-error-envelope",
+      "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -255,6 +267,21 @@
       }
     },
     {
+      // REST route handlers map TRPCError codes to HTTP statuses only through
+      // getHTTPStatusCodeFromError() or trpcErrorResponse() so every client
+      // refusal keeps its standard status.
+      "files": [
+        "apps/web/src/app/api/auto-routing/mode/route.ts",
+        "apps/web/src/app/api/cloud-agent-next/sessions/stream-ticket/route.ts",
+        "apps/web/src/app/api/code-indexing/delete/route.ts",
+        "apps/web/src/app/api/code-indexing/upsert-by-file/route.ts",
+        "apps/web/src/app/api/upload-cli-session-blob-v2/route.ts"
+      ],
+      "rules": {
+        "trpc-error-http-status/require-standard-status-mapping": "error"
+      }
+    },
+    {
       // Clipboard writes must handle promise rejections so denied clipboard
       // access surfaces instead of becoming an unhandled rejection.
       "files": [
@@ -370,6 +397,32 @@
       }
     },
     {
+      // Web query error predicates must inspect both flat `data` and serialized
+      // `shape.data` tRPC envelopes, or delegate to getQueryErrorCode().
+      // End-of-life product trees are excluded because repository tooling may
+      // not edit them.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "error"
+      }
+    },
+    {
       // Components defined inside another function get a new identity on every
       // render, so React unmounts and remounts them instead of updating. Tests,
       // fixtures, and end-of-life Kiloclaw trees stay outside this rule.
@@ -393,6 +446,34 @@
       ],
       "rules": {
         "no-nested-component/no-nested-component": "error"
+      }
+    },
+    {
+      // Web cloud-agent-next query error classifiers must read tRPC envelope
+      // fields through the shared helpers so direct `data` and serialized
+      // `shape.data` envelopes are classified consistently. Tests, fixtures,
+      // and the non-tRPC assistant message error reader stay outside this rule.
+      "files": [
+        "apps/web/src/components/cloud-agent-next/**/*.ts",
+        "apps/web/src/components/cloud-agent-next/**/*.tsx"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/components/cloud-agent-next/message-error.ts"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-field-helper": "error"
       }
     },
     {
@@ -467,6 +548,25 @@
       ],
       "rules": {
         "no-abort-signal-timeout/no-abort-signal-timeout": "error"
+      }
+    },
+    {
+      // Awaited stream and response body cancellations can reject when the
+      // stream is already closed, cancelled or errored, so they must handle
+      // rejection without masking the caller's domain error.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "guarded-stream-cancel/require-rejection-handling": "error"
       }
     },
     {

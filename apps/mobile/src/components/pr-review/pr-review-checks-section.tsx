@@ -1,21 +1,15 @@
 /* eslint-disable max-lines -- the section owns every CHECKS state in one file: the card shell, the tone/rollup helpers and the rows share one surface, and splitting the visible-loading fix away from the states it must match scatters it across callers. */
 import { providerPrCheckRollupStatus } from '@kilocode/app-shared/provider-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Circle,
-  ExternalLink,
-  Loader2,
-  MinusCircle,
-  XCircle,
-} from '@/components/ui/icons';
+import { ExternalLink } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import {
   type PrReviewChecksStatus,
   PrReviewChecksStatusRow,
+  STATUS_COLOR,
+  STATUS_ICON,
 } from '@/components/pr-review/pr-review-checks-status-row';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
 import { Button } from '@/components/ui/button';
@@ -66,74 +60,20 @@ type PrReviewChecksRead = {
   readonly refetch: VoidFunction;
 };
 
-type CheckTone = 'success' | 'failure' | 'pending' | 'skipped' | 'neutral' | 'warning';
-
-function classifyCheckTone(status: string, conclusion: string | null): CheckTone {
-  // GitHub's CheckRun.status: queued | in_progress | completed | pending | waiting | requested.
-  // conclusion is null unless status === 'completed'.
-  if (status !== 'completed') {
-    return 'pending';
-  }
-  switch (conclusion) {
-    case 'success': {
-      return 'success';
-    }
-    // GitHub's commit-status `error` state is a real API conclusion the
-    // server already counts as failure (mappers.ts rollupState).
-    case 'failure':
-    case 'startup_failure':
-    case 'error': {
-      return 'failure';
-    }
-    case 'skipped':
-    case 'cancelled':
-    case 'stale': {
-      return 'skipped';
-    }
-    case 'timed_out':
-    case 'action_required': {
-      return 'warning';
-    }
-    case 'neutral':
-    case null: {
-      return 'neutral';
-    }
-    default: {
-      return 'neutral';
-    }
-  }
-}
-
-const TONE_COLOR = {
-  success: 'good',
-  failure: 'destructive',
-  pending: 'mutedForeground',
-  skipped: 'mutedForeground',
-  neutral: 'mutedForeground',
-  warning: 'warn',
-} satisfies Record<CheckTone, keyof ReturnType<typeof useThemeColors>>;
-
-const TONE_ICON = {
-  success: CheckCircle2,
-  failure: XCircle,
-  pending: Loader2,
-  skipped: MinusCircle,
-  neutral: Circle,
-  warning: AlertTriangle,
-} satisfies Record<CheckTone, typeof CheckCircle2>;
-
 function CheckRow({ run }: Readonly<{ run: CheckRun }>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const tone = classifyCheckTone(run.status, run.conclusion);
-  const Icon = TONE_ICON[tone];
-  const iconColor = colors[TONE_COLOR[tone]];
+  // A row reads the same rollup status its group header counts, so its icon,
+  // color and spinner always match the group it sits under.
+  const status = providerPrCheckRollupStatus(run.status, run.conclusion);
+  const Icon = STATUS_ICON[status];
+  const iconColor = colors[STATUS_COLOR[status]];
 
   const subtitle = run.appName ?? '';
 
   const body = (
     <View className={cn('flex-row items-center gap-3 px-4 py-3', 'min-h-11')}>
-      <SpinningIcon icon={Icon} size={16} color={iconColor} spinning={tone === 'pending'} />
+      <SpinningIcon icon={Icon} size={16} color={iconColor} spinning={status === 'pending'} />
       <View className="flex-1 gap-0.5">
         <Text className="text-sm font-medium" numberOfLines={1}>
           {run.name}

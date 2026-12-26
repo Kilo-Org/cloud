@@ -24,6 +24,11 @@ export const URL_SCHEMES = {
   kiloMcpUrl: ['https:'],
 };
 
+/** Production web host shared by the allowlist, the Expo config's iOS and
+ *  Android link claims, the session handoff origin, and the config assertion
+ *  script. */
+export const APP_HOST = 'app.kilo.ai';
+
 /** Production host allowlist, seeded from the committed mobile production
  *  defaults: the apps/mobile/.env URL values (api.kilo.ai, app.kilo.ai,
  *  cloud-agent-next.kilosessions.ai, ingest.kilosessions.ai,
@@ -40,7 +45,7 @@ export const URL_SCHEMES = {
  *  any build, never at runtime in a store build. */
 export const PRODUCTION_HOSTS = [
   'api.kilo.ai',
-  'app.kilo.ai',
+  APP_HOST,
   'cloud-agent-next.kilosessions.ai',
   'events.kiloapps.io',
   'ingest.kilosessions.ai',

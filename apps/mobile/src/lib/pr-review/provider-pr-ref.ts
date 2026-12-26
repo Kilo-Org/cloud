@@ -406,6 +406,30 @@ export function providerPrCapabilities(platform: ProviderPrPlatform): ProviderRe
 }
 
 /**
+ * The provider's merge repo settings, projected once from the shared
+ * capability table so overview normalization and the merge sheet agree on
+ * which methods (and auto-merge) the provider accepts.
+ */
+export type ProviderPrMergeRepoSettings = Readonly<{
+  allowMergeCommit: boolean;
+  allowSquashMerge: boolean;
+  allowRebaseMerge: boolean;
+  allowAutoMerge: boolean;
+}>;
+
+export function providerPrMergeRepoSettings(
+  platform: ProviderPrPlatform
+): ProviderPrMergeRepoSettings {
+  const { mergeMethods, autoMerge } = providerPrCapabilities(platform);
+  return {
+    allowMergeCommit: mergeMethods.includes('merge'),
+    allowSquashMerge: mergeMethods.includes('squash'),
+    allowRebaseMerge: mergeMethods.includes('rebase'),
+    allowAutoMerge: autoMerge.supported,
+  };
+}
+
+/**
  * Bitbucket Cloud is organization-context only, so a scope without an
  * organization cannot be queried at all. GitHub and GitLab work personally.
  */

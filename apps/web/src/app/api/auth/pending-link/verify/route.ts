@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
+  EMAIL_VERIFICATION_CODE_PATTERN,
   PENDING_LINK_ERROR_CODES,
   type PendingLinkErrorResponse,
   type PendingLinkVerifyResponse,
@@ -39,7 +40,7 @@ import {
 } from '@/lib/auth/auth-audit';
 
 const bodySchema = z.object({
-  code: z.string().regex(/^\d{6}$/),
+  code: z.string().regex(EMAIL_VERIFICATION_CODE_PATTERN),
 });
 const MAX_VERIFY_BODY_BYTES = 16 * 1024;
 

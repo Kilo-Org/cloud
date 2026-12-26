@@ -16,7 +16,11 @@ vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
 type OrgListEntry = { organizationId: string; role: string };
 
 /** The `listFindings` counters the analysis-capacity hook reads. */
-type CapacityCounts = { runningCount?: number; concurrencyLimit?: number };
+type CapacityCounts = {
+  runningCount?: number;
+  concurrencyLimit?: number;
+  canStartAnalysis?: boolean;
+};
 
 const queryState = vi.hoisted(() => ({
   data: undefined as OrgListEntry[] | CapacityCounts | undefined,
@@ -244,6 +248,23 @@ describe('useSecurityAnalysisCapacity', () => {
     });
   }
 
+  function pollForData(
+    data: { runningCount?: number; concurrencyLimit?: number; canStartAnalysis?: boolean },
+    failed = false
+  ) {
+    const options = queryState.options.at(-1) as {
+      refetchInterval: (query: {
+        state: {
+          data?: { runningCount?: number; concurrencyLimit?: number; canStartAnalysis?: boolean };
+          error?: unknown;
+        };
+      }) => unknown;
+    };
+    return options.refetchInterval({
+      state: { data, error: failed ? new Error('read') : null },
+    });
+  }
+
   it('exposes the derived state next to the raw counters', () => {
     queryState.data = { runningCount: 1, concurrencyLimit: 3 };
     expect(capacityFor('personal').state).toBe('available');
@@ -269,6 +290,26 @@ describe('useSecurityAnalysisCapacity', () => {
     // A failed read keeps the last counts; the notice's retry owns recovery, so
     // the silent poll must stop rather than re-read every few seconds.
     expect(pollFor(3, 3, true)).toBe(false);
+  });
+
+  it('uses the server canStartAnalysis decision without requiring both counters', () => {
+    queryState.data = { canStartAnalysis: true };
+    const available = capacityFor('personal');
+    expect(available.state).toBe('available');
+    expect(available.canStartAnalysis).toBe(true);
+    expect(pollForData({ canStartAnalysis: true })).toBe(false);
+
+    queryState.data = { canStartAnalysis: false };
+    const full = capacityFor('personal');
+    expect(full.state).toBe('full');
+    expect(pollForData({ canStartAnalysis: false })).toBe(SECURITY_ANALYSIS_CAPACITY_POLL_MS);
+
+    // Server decision wins over disagreeing counters.
+    queryState.data = { canStartAnalysis: false, runningCount: 0, concurrencyLimit: 3 };
+    expect(capacityFor('personal').state).toBe('full');
+    expect(pollForData({ canStartAnalysis: false, runningCount: 0, concurrencyLimit: 3 })).toBe(
+      SECURITY_ANALYSIS_CAPACITY_POLL_MS
+    );
   });
 
   it('re-reads a cached probe answer superseded by a newer delivered page', () => {

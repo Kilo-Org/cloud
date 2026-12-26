@@ -41,6 +41,7 @@ import { listTtfbAlertingConfigs, type TtfbAlertingConfig } from './ttfb-config-
 import { evaluateContainerAllocations, queryContainerAllocations } from './container-allocations';
 import { evaluateQueueBacklogAlert } from './queue-backlog-evaluate';
 import { queryQueueBacklog } from './queue-backlog-query';
+import { MONITORED_QUEUE_NAME, MONITORED_QUEUE_RUNBOOK } from './queue-backlog';
 import { queryUsageQueueBacklog, USAGE_QUEUE_NAME } from './usage-queue-backlog-query';
 import { evaluateDeadLetterQueueAlert } from './dead-letter-queue-evaluate';
 import { queryDeadLetterQueue } from './dead-letter-queue-query';
@@ -1085,12 +1086,20 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     })(),
     (async () => {
       try {
+        const inventory = await queueInventory;
+        if (!inventory.ok) throw inventory.error;
+        const queueId = selectQueueId(inventory.queueIds, MONITORED_QUEUE_NAME);
         // One page per open backlog episode: a larger backlog needs the same read
         // of backlog age, consumer concurrency and DeleteMessage outcomes, so a
         // magnitude change does not page again. A failed post leaves the episode
         // state unwritten and the next tick retries it.
         await withIoSlot(ioLimiter, () =>
-          evaluateQueueBacklogAlert(env, e => queryQueueBacklog(e, fetch, undefined, ctx))
+          evaluateQueueBacklogAlert(env, async e => ({
+            ...(await queryQueueBacklog(e, fetch, queueId, ctx)),
+            queueName: MONITORED_QUEUE_NAME,
+            runbookUrl: MONITORED_QUEUE_RUNBOOK,
+            pageOnlyMetadata: true,
+          }))
         );
       } catch (err) {
         return new Error('queue_backlog evaluation', { cause: err });

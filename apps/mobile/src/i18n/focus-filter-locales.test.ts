@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import copy from '../../plugins/focus-filter-copy.json';
 import APP_INTENT_COPY from '../../plugins/app-intent-copy.json';
 import { renderLocalizableStrings } from '../../plugins/app-intent-copy.js';
+import { CATALOG_LOADERS } from './catalogs';
 import {
   buildFocusFilterStringsFiles,
   FOCUS_FILTER_STRINGS,
@@ -133,13 +134,30 @@ describe('buildFocusFilterStringsFiles', () => {
     );
   });
 
-  it('throws when any string is empty', () => {
+  it('throws when any prebuild string is empty', () => {
     const incomplete: FocusFilterCopy = {
       ...copy,
-      de: { ...copy.de, agentProgress: '   ' },
+      de: { ...copy.de, description: '   ' },
     };
     expect(() => buildFocusFilterStringsFiles(incomplete)).toThrow(
-      'Missing or empty Focus-filter copy for de.agentProgress'
+      'Missing or empty Focus-filter copy for de.description'
+    );
+  });
+
+  it('throws when the locale catalog lacks the channel label', () => {
+    const missing = { ...CATALOG_LOADERS, de: () => ({}) };
+    expect(() => buildFocusFilterStringsFiles(copy, missing)).toThrow(
+      'Missing or empty locale catalog notifications.channel.agentProgress for de'
+    );
+  });
+
+  it.each(['', '   '])('throws when the catalog channel label is %j', agentProgress => {
+    const empty = {
+      ...CATALOG_LOADERS,
+      de: () => ({ notifications: { channel: { agentProgress } } }),
+    };
+    expect(() => buildFocusFilterStringsFiles(copy, empty)).toThrow(
+      'Missing or empty locale catalog notifications.channel.agentProgress for de'
     );
   });
 });

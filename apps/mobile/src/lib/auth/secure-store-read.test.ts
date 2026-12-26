@@ -19,13 +19,6 @@ async function rejectedRead(message: string): Promise<string | null> {
   throw new Error(message);
 }
 
-/** A handed-over read that already resolved `null`, built without
- *  `Promise.resolve` so the promise rule stays satisfied. */
-// eslint-disable-next-line require-await -- an async return is the resolved promise under test
-async function resolvedNullRead(): Promise<string | null> {
-  return null;
-}
-
 /** Replaces the config module before every dynamic import of the helper: the
  *  real module needs the app build's baked `extra` and cannot load under
  *  Vitest. Called in each suite's `beforeEach`, so no suite depends on the
@@ -46,95 +39,6 @@ async function loadHelper() {
   const mod = await import('./secure-store-read');
   return mod.readStoredValueWithRetry;
 }
-
-async function loadNullRetryHelper() {
-  const mod = await import('./secure-store-read');
-  return mod.readStoredValueRetryingNull;
-}
-
-describe('readStoredValueRetryingNull', () => {
-  beforeEach(() => {
-    mockConfig(0);
-    // `mockReset` instead of `clearAllMocks`: one-time implementations queued
-    // by a previous test (`mockRejectedValueOnce`) must not leak into this
-    // suite's defaults.
-    getItemAsync.mockReset();
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    restoreConfig();
-  });
-
-  it('returns the value on a healthy first read without waiting', async () => {
-    getItemAsync.mockResolvedValue('stored-token');
-    const readStoredValueRetryingNull = await loadNullRetryHelper();
-
-    await expect(readStoredValueRetryingNull('auth-token')).resolves.toBe('stored-token');
-    expect(getItemAsync).toHaveBeenCalledTimes(1);
-  });
-
-  it('retries a null and returns the value a later attempt resolves', async () => {
-    getItemAsync
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue('stored-token');
-    const readStoredValueRetryingNull = await loadNullRetryHelper();
-
-    const read = readStoredValueRetryingNull('auth-token');
-    await vi.advanceTimersByTimeAsync(2000);
-
-    await expect(read).resolves.toBe('stored-token');
-    expect(getItemAsync).toHaveBeenCalledTimes(3);
-  });
-
-  it('returns null after four null resolutions on the 250/500/1000 ms cadence', async () => {
-    getItemAsync.mockResolvedValue(null);
-    const readStoredValueRetryingNull = await loadNullRetryHelper();
-
-    const read = readStoredValueRetryingNull('auth-token');
-
-    await vi.advanceTimersByTimeAsync(0);
-    expect(getItemAsync).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(250);
-    expect(getItemAsync).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(getItemAsync).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(getItemAsync).toHaveBeenCalledTimes(4);
-
-    // Four attempts is the whole budget: the last null is the answer, and no
-    // further read is issued.
-    await expect(read).resolves.toBeNull();
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(getItemAsync).toHaveBeenCalledTimes(4);
-  });
-
-  it('propagates a rejection after the budget', async () => {
-    getItemAsync.mockRejectedValue(new Error('keychain unavailable'));
-    const readStoredValueRetryingNull = await loadNullRetryHelper();
-
-    const settled = expect(readStoredValueRetryingNull('auth-token')).rejects.toThrow(
-      'keychain unavailable'
-    );
-    await vi.advanceTimersByTimeAsync(2000);
-
-    await settled;
-    expect(getItemAsync).toHaveBeenCalledTimes(4);
-  });
-
-  it('retries a null first attempt with a fresh read', async () => {
-    getItemAsync.mockResolvedValue('fresh-token');
-    const readStoredValueRetryingNull = await loadNullRetryHelper();
-
-    const read = readStoredValueRetryingNull('auth-token', undefined, resolvedNullRead());
-    await vi.advanceTimersByTimeAsync(250);
-
-    await expect(read).resolves.toBe('fresh-token');
-    expect(getItemAsync).toHaveBeenCalledTimes(1);
-  });
-});
 
 describe('readStoredValueWithRetry', () => {
   let events: TelemetryEvent[] = [];

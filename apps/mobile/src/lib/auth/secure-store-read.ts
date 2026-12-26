@@ -63,51 +63,12 @@ export async function readStoredValueWithRetry(
   options?: SecureStoreReadOptions,
   firstAttempt?: Promise<string | null>
 ): Promise<string | null> {
-  const value = await readWithRetry(key, { options, firstAttempt, nullIsFailure: false });
-  return value;
-}
-
-/**
- * Reads `key` like `readStoredValueWithRetry`, but treats a `null` resolution
- * as a failed read and retries it on the same 250/500/1000 ms cadence. The
- * final attempt's `null` is returned when the budget is spent; a rejection
- * still propagates after the budget, exactly as `readStoredValueWithRetry`
- * does.
- *
- * Use this for a member of the credential set: while the device is not yet
- * unlocked, a read of a `WHEN_UNLOCKED_THIS_DEVICE_ONLY` key answers `null`,
- * which must not be read as "no stored session".
- */
-export async function readStoredValueRetryingNull(
-  key: string,
-  options?: SecureStoreReadOptions,
-  firstAttempt?: Promise<string | null>
-): Promise<string | null> {
-  const value = await readWithRetry(key, { options, firstAttempt, nullIsFailure: true });
-  return value;
-}
-
-/**
- * The one retry loop both exports share: four attempts (three more after the
- * first) with 250/500/1000 ms backoff. A rejection always spends an attempt
- * and backs off; a `null` resolution spends an attempt only when the caller
- * counts it as a failure (`nullIsFailure`).
- */
-type RetryRead = {
-  options: SecureStoreReadOptions | undefined;
-  firstAttempt: Promise<string | null> | undefined;
-  nullIsFailure: boolean;
-};
-
-async function readWithRetry(key: string, read: RetryRead): Promise<string | null> {
-  let pending = read.firstAttempt;
+  let pending = firstAttempt;
   for (const retryDelayMs of RETRY_DELAYS_MS) {
     try {
       // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      const value = await readOnce(key, read.options, pending);
-      if (value !== null || !read.nullIsFailure) {
-        return value;
-      }
+      const value = await readOnce(key, options, pending);
+      return value;
     } catch (error) {
       // A locked device refuses every retry too: fail now, unreported. The
       // caller owns the locked outcome (bootstrap waits for unlock).
@@ -125,7 +86,7 @@ async function readWithRetry(key: string, read: RetryRead): Promise<string | nul
   // rejection once here at warning level with the stable read fingerprint —
   // reporting per attempt would multiply one failure into four events.
   try {
-    return await readOnce(key, read.options, pending);
+    return await readOnce(key, options, pending);
   } catch (error) {
     reportSecureStoreFailure('read', error);
     throw error;

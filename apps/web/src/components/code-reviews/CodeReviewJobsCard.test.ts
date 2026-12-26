@@ -402,6 +402,43 @@ describe('CodeReviewJobsCard', () => {
     expect(dom.container.textContent).toContain('#1');
   });
 
+  it('renders authored recovery copy instead of raw diagnostics for workspace and repository failures', async () => {
+    const reasons = [
+      'workspace_setup_failed',
+      'repository_clone_failed',
+      'repository_auth_failed',
+      'repository_checkout_failed',
+      'setup_command_failed',
+    ];
+    await render('github', {
+      isLoading: false,
+      data: {
+        success: true,
+        reviews: reasons.map((reason, index) => ({
+          ...REVIEW,
+          id: `review-${index}`,
+          platform: 'github',
+          status: 'failed',
+          terminal_reason: reason,
+          error_message: `raw diagnostic for ${reason}`,
+          pr_title: `Failed review ${index}`,
+        })),
+        total: reasons.length,
+        hasMore: false,
+      },
+    });
+
+    for (const reason of reasons) {
+      expect(dom.container.textContent).not.toContain(`raw diagnostic for ${reason}`);
+    }
+    expect(dom.container.textContent).toContain('Repository access denied');
+    expect(dom.container.textContent).toContain(
+      'Kilo could not authenticate to the repository. Check the repository integration permissions'
+    );
+    expect(dom.container.textContent).toContain('Setup command failed');
+    expect(dom.container.textContent).toContain('Workspace setup failed');
+  });
+
   it('shows a GitLab reconnect link alongside Retry for a rejected GitLab credential', async () => {
     const errorMessage = new GitLabReviewCredentialRejectedError('integration-1', 'group/project')
       .message;

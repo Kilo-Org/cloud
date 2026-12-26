@@ -33,6 +33,39 @@ describe('getCodeReviewTerminalReasonCopy', () => {
     });
   });
 
+  it('maps workspace and repository failures to recovery guidance', () => {
+    const reasons = [
+      'workspace_setup_failed',
+      'repository_clone_failed',
+      'repository_auth_failed',
+      'repository_checkout_failed',
+      'setup_command_failed',
+    ];
+
+    for (const reason of reasons) {
+      const copy = getCodeReviewTerminalReasonCopy(reason);
+      expect(copy).not.toBeNull();
+      expect(copy?.summaryBody.startsWith('<!-- kilo-review -->')).toBe(true);
+      expect(copy?.label.length).toBeGreaterThan(0);
+      expect(copy?.message.length).toBeGreaterThan(0);
+      expect(copy?.checkTitle.length).toBeGreaterThan(0);
+      expect(copy?.checkSummary.length).toBeGreaterThan(0);
+    }
+
+    expect(getCodeReviewTerminalReasonCopy('repository_auth_failed')).toMatchObject({
+      label: 'Repository access denied',
+      message:
+        'Kilo could not authenticate to the repository. Check the repository integration permissions, then retry the review.',
+      checkTitle: 'Kilo Code Review could not access the repository',
+    });
+    expect(getCodeReviewTerminalReasonCopy('setup_command_failed')?.message).toContain(
+      'setup command'
+    );
+    expect(getCodeReviewTerminalReasonCopy('workspace_setup_failed')?.summaryBody).toContain(
+      'Retry the review'
+    );
+  });
+
   it('explains the model-limitation reasons', () => {
     expect(getCodeReviewTerminalReasonCopy('assistant_output_limit')).toMatchObject({
       label: 'Output limit reached',

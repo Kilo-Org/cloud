@@ -83,6 +83,10 @@
     {
       "name": "pagination-int",
       "specifier": "./tools/oxlint/pagination-int/index.ts"
+    },
+    {
+      "name": "guarded-request-json",
+      "specifier": "./tools/oxlint/guarded-request-json/index.ts"
     }
   ],
   "options": {
@@ -304,6 +308,30 @@
       ],
       "rules": {
         "trpc-error-http-status/require-standard-status-mapping": "error"
+      }
+    },
+    {
+      // Incoming request bodies are parsed with request.json(), which rejects on
+      // malformed JSON. Every API route handler must handle that rejection via
+      // .catch(...) or await inside try { ... } catch so invalid bodies return a
+      // controlled 4xx response instead of an unhandled error.
+      "files": ["apps/web/src/app/**/route.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-request-json/require-guarded-request-json": "error"
       }
     },
     {

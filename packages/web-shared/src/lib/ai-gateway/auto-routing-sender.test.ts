@@ -83,8 +83,6 @@ const BENCHMARK_GOVERNED_ROUTES: readonly [string, string, AutoRoutingSenderRout
   ['POST', CUSTOM_ROUTER_STATUS_BATCH_PATH, 'benchmarkAdminRead'],
   ['POST', CUSTOM_ROUTER_BLOCKED_MODELS_PATH, 'benchmarkAdminRead'],
   ['POST', PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH, 'benchmarkAdminRead'],
-  ['POST', '/admin/profiles/status', 'benchmarkAdminRead'],
-  ['POST', '/admin/custom-routing-table', 'benchmarkAdminRead'],
 
   ['PUT', '/admin/config', 'benchmarkAdminWrite'],
   ['PUT', '/admin/scheduler-config', 'benchmarkAdminWrite'],

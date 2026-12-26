@@ -1,16 +1,22 @@
-import { createElement } from 'react';
+import { act, createElement, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { createRequire } from 'node:module';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { toast } from 'sonner';
-import { SMART_FOLDER_WORKTREE_ORDER_LIMIT } from '@/lib/cloud-agent/workspace-folders';
+import {
+  SMART_FOLDER_WORKTREE_ORDER_LIMIT,
+  type WorkspaceFolder,
+} from '@/lib/cloud-agent/workspace-folders';
 import { useWorkspaceFolders, type WorkspaceFolderController } from './useWorkspaceFolders';
 
 const mockMutateAsync = jest.fn(async () => ({ success: true }));
 const mockInvalidateQueries = jest.fn(
   async (_options?: { queryKey?: readonly unknown[] }) => undefined
 );
+const mockQueryFolders: WorkspaceFolder[] = [];
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: { folders: [] }, isPending: false }),
+  useQuery: () => ({ data: { folders: mockQueryFolders }, isPending: false }),
   useMutation: () => ({ mutateAsync: mockMutateAsync }),
   useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
@@ -49,6 +55,8 @@ function folderController(): WorkspaceFolderController {
     controller = useWorkspaceFolders('oauth/github|folder-order-test', undefined, {
       collapsedFolderIds: [],
       setCollapsedFolderIds: jest.fn(),
+      initializedSmartDoneFolderIds: [],
+      setInitializedSmartDoneFolderIds: jest.fn(),
     });
     return null;
   }
@@ -57,7 +65,10 @@ function folderController(): WorkspaceFolderController {
   return controller;
 }
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockQueryFolders.length = 0;
+});
 
 describe('smart-folder order dispatch', () => {
   it('explains the size limit without dispatching or reporting a retryable failure', async () => {
@@ -189,5 +200,97 @@ describe('scoped query invalidation', () => {
         ['search'],
       ])
     );
+  });
+});
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const loadLinkedom = (): { parseHTML: (html: string) => { window: typeof globalThis } } => {
+    try {
+      return requireFromHere('linkedom') as {
+        parseHTML: (html: string) => { window: typeof globalThis };
+      };
+    } catch {
+      return requireFromHere(
+        '../../../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
+      ) as { parseHTML: (html: string) => { window: typeof globalThis } };
+    }
+  };
+  const { window } = loadLinkedom().parseHTML('<html><body><div id="root"></div></body></html>');
+  const previous = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+      .IS_REACT_ACT_ENVIRONMENT,
+  };
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  return {
+    container: window.document.getElementById('root') as HTMLElement,
+    cleanup: () => Object.assign(globalThis, previous),
+  };
+}
+
+describe('smart-done folder bookkeeping', () => {
+  const doneFolderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const doneFolder: WorkspaceFolder = {
+    id: doneFolderId,
+    name: 'Done',
+    color: 'default',
+    kind: 'smart',
+    smartPreset: 'done',
+    sortMode: 'activity',
+    manualWorktreeOrder: [],
+    worktreeIds: [],
+  };
+
+  it('collapses unseen smart-done folders through the cookie-backed setters', () => {
+    const dom = installDom();
+    const root: Root = createRoot(dom.container);
+    mockQueryFolders.push(doneFolder);
+    let state = {
+      collapsedFolderIds: [] as string[],
+      initializedSmartDoneFolderIds: [] as string[],
+    };
+
+    function Harness() {
+      const [collapsedFolderIds, setCollapsedFolderIds] = useState<string[]>([]);
+      const [initializedSmartDoneFolderIds, setInitializedSmartDoneFolderIds] = useState<string[]>(
+        []
+      );
+      state = { collapsedFolderIds, initializedSmartDoneFolderIds };
+      useWorkspaceFolders('user-1', undefined, {
+        collapsedFolderIds,
+        setCollapsedFolderIds,
+        initializedSmartDoneFolderIds,
+        setInitializedSmartDoneFolderIds,
+      });
+      return null;
+    }
+
+    try {
+      act(() => root.render(createElement(Harness)));
+      expect(state).toEqual({
+        collapsedFolderIds: [doneFolderId],
+        initializedSmartDoneFolderIds: [doneFolderId],
+      });
+      act(() => root.render(createElement(Harness)));
+      expect(state).toEqual({
+        collapsedFolderIds: [doneFolderId],
+        initializedSmartDoneFolderIds: [doneFolderId],
+      });
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
   });
 });

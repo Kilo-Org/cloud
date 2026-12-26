@@ -11,6 +11,7 @@ export type SidebarPreferences = {
   platformFilter: string[];
   projectFilter: string[];
   collapsedFolderIds: string[];
+  initializedSmartDoneFolderIds: string[];
 };
 
 export const SIDEBAR_PREFERENCES_COOKIE = 'cloud-agent-sidebar';
@@ -24,6 +25,7 @@ export const DEFAULT_SIDEBAR_PREFERENCES: SidebarPreferences = {
   platformFilter: DEFAULT_SIDEBAR_PLATFORM_FILTER,
   projectFilter: [],
   collapsedFolderIds: [],
+  initializedSmartDoneFolderIds: [],
 };
 
 const storedSchema = z.object({
@@ -31,6 +33,8 @@ const storedSchema = z.object({
   p: z.array(z.string()).max(MAX_FILTER_ITEMS),
   r: z.array(z.string()).max(MAX_FILTER_ITEMS),
   c: z.array(z.string()).max(MAX_COLLAPSED_FOLDERS),
+  // Added after the first cookies shipped; missing values default to an empty list.
+  s: z.array(z.string()).max(MAX_COLLAPSED_FOLDERS).optional(),
 });
 
 /** The stored choices, or null when the cookie is missing, malformed or another user's. */
@@ -40,25 +44,41 @@ export function parseSidebarPreferences(
 ): SidebarPreferences | null {
   const stored = parseCloudAgentCookie(value, userId, storedSchema);
   return stored
-    ? { platformFilter: stored.p, projectFilter: stored.r, collapsedFolderIds: stored.c }
+    ? {
+        platformFilter: stored.p,
+        projectFilter: stored.r,
+        collapsedFolderIds: stored.c,
+        initializedSmartDoneFolderIds: stored.s ?? [],
+      }
     : null;
 }
 
 /**
  * The encoded cookie value. When the choices do not fit, the oldest collapsed
- * folders and then the last project filters are left out.
+ * folders, then the oldest initialized smart-done folders, then the last project
+ * filters are left out.
  */
 export function encodeSidebarPreferences(preferences: SidebarPreferences, userId: string): string {
   const platformFilter = preferences.platformFilter.slice(0, MAX_FILTER_ITEMS);
   let projectFilter = preferences.projectFilter.slice(0, MAX_FILTER_ITEMS);
   let collapsedFolderIds = preferences.collapsedFolderIds.slice(-MAX_COLLAPSED_FOLDERS);
+  let initializedSmartDoneFolderIds =
+    preferences.initializedSmartDoneFolderIds.slice(-MAX_COLLAPSED_FOLDERS);
   const encode = () =>
     encodeURIComponent(
-      JSON.stringify({ u: userId, p: platformFilter, r: projectFilter, c: collapsedFolderIds })
+      JSON.stringify({
+        u: userId,
+        p: platformFilter,
+        r: projectFilter,
+        c: collapsedFolderIds,
+        s: initializedSmartDoneFolderIds,
+      })
     );
   let value = encode();
   while (value.length > MAX_ENCODED_LENGTH) {
     if (collapsedFolderIds.length > 0) collapsedFolderIds = collapsedFolderIds.slice(1);
+    else if (initializedSmartDoneFolderIds.length > 0)
+      initializedSmartDoneFolderIds = initializedSmartDoneFolderIds.slice(1);
     else if (projectFilter.length > 0) projectFilter = projectFilter.slice(0, -1);
     else break;
     value = encode();

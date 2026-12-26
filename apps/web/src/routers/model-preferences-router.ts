@@ -3,9 +3,14 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { eq, sql } from 'drizzle-orm';
 import { user_model_preferences } from '@kilocode/db/schema';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { filterAvailableModelIdsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
+import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -37,25 +42,29 @@ const getInput = z
 
 async function getAllowedModelIdsForOrg(
   organizationId: string,
-  kiloUserId: string,
-  candidateModelIds: readonly string[]
+  ctx: TRPCContext
 ): Promise<Set<string>> {
-  return filterAvailableModelIdsForOrganization(
-    organizationId,
-    {
-      type: 'member',
-      kiloUserId,
-      // Callers reach this after `ensureOrganizationAccess`, which also admits Kilo
-      // admins and parent-organization owners without a membership row.
+  // Use the same catalog composition as the organization model picker so saved
+  // preferences agree with the models the picker lists (including custom routers
+  // and auto-routing visibility). Callers reach this after
+  // `ensureOrganizationAccess`, which also admits Kilo admins and
+  // parent-organization owners without a membership row, so mirror its
+  // `allowNonMember: true` admission.
+  const catalog = await loadOrganizationModelCatalog(() =>
+    loadAvailableModelsForOrganization({
+      userId: ctx.user.id,
+      organizationId,
+      audience: 'member',
       allowNonMember: true,
-    },
-    candidateModelIds,
-    { countryCode: null, fromDb: readDb }
+      headersList: ctx.headersList,
+      fromDb: ctx.fromDb,
+    })
   );
+  return new Set(catalog.data.map(model => model.id));
 }
 
-function isAllowed(id: string, allowed: Set<string> | null): boolean {
-  return allowed === null || allowed.has(id);
+function isAllowed(id: string, allowed: Set<string>): boolean {
+  return allowed.has(id);
 }
 
 export const modelPreferencesRouter = createTRPCRouter({
@@ -85,10 +94,7 @@ export const modelPreferencesRouter = createTRPCRouter({
         return { favorites, lastSelected: row?.last_selected ?? null };
       }
 
-      const candidateIds = Array.from(
-        new Set([...favorites, ...(row?.last_selected ? [row.last_selected.model] : [])])
-      );
-      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx.user.id, candidateIds);
+      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx);
       return {
         favorites: favorites.filter(id => isAllowed(id, allowed)),
         lastSelected:

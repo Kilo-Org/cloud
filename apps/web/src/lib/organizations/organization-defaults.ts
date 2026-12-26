@@ -20,16 +20,9 @@ import {
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import type { ProviderLookup } from '@kilocode/web-shared/lib/model-allow.server';
+import type { OrganizationDefaultsResponse } from '@kilocode/app-shared/organizations';
 import type { Organization } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-
-export type OrganizationDefaults = {
-  defaultModel: string;
-  // `null` when the organization's policy blocks the free model. Clients must
-  // not fall back to `defaultModel` for free-tier requests, since that may be a
-  // paid model; a null value signals no free model is permitted.
-  defaultFreeModel: string | null;
-};
 
 /** Raised when organization policy leaves no model available for a default. */
 export class OrganizationDefaultsUnavailableError extends Error {
@@ -67,7 +60,7 @@ export async function resolveOrganizationDefaults(params: {
    * value for legacy callers and the authorized row id for UTS callers.
    */
   policyOrganizationId: string;
-}): Promise<OrganizationDefaults> {
+}): Promise<OrganizationDefaultsResponse> {
   const { organization, userId, policyOrganizationId } = params;
   // Get organization's default model setting
   let defaultModel = organization.settings?.default_model;

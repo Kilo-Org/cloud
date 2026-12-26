@@ -39,8 +39,22 @@ const fullBundle = Object.fromEntries(NAMES.map(name => [name, 'bundle-value']))
 
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
 function stsBinding(bundle: BundleResult = okBundle(fullBundle)) {
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
-  return { binding: { getBundle } satisfies BundleBinding, getBundle };
+  const called = Promise.withResolvers<void>();
+  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => {
+    called.resolve();
+    return bundle;
+  });
+  return { binding: { getBundle } satisfies BundleBinding, getBundle, called: called.promise };
+}
+
+/**
+ * The binding call waits for the caller proof's WebCrypto operation, which fake timers do not
+ * advance. Let the STS answer land before moving the clock past the first-load window, so the
+ * recorded failure is the unavailable answer rather than the deadline winning the race.
+ */
+async function waitForBindingAnswer(sts: ReturnType<typeof stsBinding>): Promise<void> {
+  await sts.called;
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 describe('readUserDataExportSecret', () => {
@@ -143,6 +157,7 @@ describe('readOptionalUserDataExportSecret', () => {
         'NEXTAUTH_SECRET'
       );
 
+      await waitForBindingAnswer(sts);
       await vi.advanceTimersByTimeAsync(25_000);
       expect(await read).toBeUndefined();
 
@@ -238,6 +253,7 @@ describe('clientGeoHashKey', () => {
         STS: sts.binding,
       });
 
+      await waitForBindingAnswer(sts);
       await vi.advanceTimersByTimeAsync(25_000);
       expect(await read).toBeUndefined();
 

@@ -54,6 +54,6 @@ export async function run() {
     console.log(`✓ Backfilled free_trial_end_at for ${updateResult.rowCount ?? 0} organizations`);
   } catch (error) {
     console.error('\n✗ Backfill failed:', error);
-    process.exit(1);
+    throw error;
   }
 }

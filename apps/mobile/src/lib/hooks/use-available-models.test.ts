@@ -1,13 +1,14 @@
 /* eslint-disable max-lines -- the model-catalog failure suites and organization endpoint encoding suites share one fetch harness */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { OrganizationDefaultsResponseSchema } from '@kilocode/app-shared/organizations';
+
 import { TELEMETRY_DESCRIPTION_KEY } from '@/lib/telemetry/error-sink';
 
 import {
   fetchModels,
   fetchOrgDefaults,
   OpenRouterModelsResponseSchema,
-  OrganizationDefaultsResponseSchema,
   toModelOptions,
 } from './use-available-models';
 
@@ -154,7 +155,28 @@ describe('OpenRouterModelsResponseSchema', () => {
 });
 
 describe('OrganizationDefaultsResponseSchema', () => {
-  it('parses a valid defaultModel body', () => {
+  it('parses a body with a defaultFreeModel id or null', () => {
+    expect(
+      OrganizationDefaultsResponseSchema.parse({
+        defaultModel: 'priced/model',
+        defaultFreeModel: 'free/model',
+      })
+    ).toEqual({
+      defaultModel: 'priced/model',
+      defaultFreeModel: 'free/model',
+    });
+    expect(
+      OrganizationDefaultsResponseSchema.parse({
+        defaultModel: 'priced/model',
+        defaultFreeModel: null,
+      })
+    ).toEqual({
+      defaultModel: 'priced/model',
+      defaultFreeModel: null,
+    });
+  });
+
+  it('accepts a legacy body that omits defaultFreeModel', () => {
     expect(OrganizationDefaultsResponseSchema.parse({ defaultModel: 'priced/model' })).toEqual({
       defaultModel: 'priced/model',
     });
@@ -198,6 +220,47 @@ async function rejectionOf(read: () => Promise<unknown>): Promise<Error> {
   }
   throw new Error('Expected the read to reject');
 }
+
+describe('fetchOrgDefaults', () => {
+  it('preserves a free model id and null from the defaults response', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ defaultModel: 'priced/model', defaultFreeModel: 'free/model' })
+    );
+    await expect(fetchOrgDefaults('org_1')).resolves.toEqual({
+      defaultModel: 'priced/model',
+      defaultFreeModel: 'free/model',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ defaultModel: 'priced/model', defaultFreeModel: null })
+    );
+    await expect(fetchOrgDefaults('org_1')).resolves.toEqual({
+      defaultModel: 'priced/model',
+      defaultFreeModel: null,
+    });
+  });
+
+  it('accepts a legacy response without defaultFreeModel', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ defaultModel: 'priced/model' }));
+    await expect(fetchOrgDefaults('org_1')).resolves.toEqual({ defaultModel: 'priced/model' });
+  });
+
+  it('rejects a schema-invalid response with the catalog error behavior', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 200 }));
+
+    const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
+
+    expect(error.name).toBe('ModelCatalogInvalidSchemaError');
+    expect(declaredTelemetry(error)).toEqual({
+      level: 'error',
+      fingerprint: ['models-fetch', 'org-defaults', 'invalid-schema'],
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'org-defaults',
+      },
+    });
+  });
+});
 
 describe('model-catalog read failures', () => {
   it('keeps a successful models read unchanged', async () => {

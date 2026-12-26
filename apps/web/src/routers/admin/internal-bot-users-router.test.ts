@@ -436,6 +436,7 @@ describe('admin internal bot users: provisionCiBots', () => {
       cloud: 'created',
       limit: 'applied',
       uts: 'error',
+      error: 'CI bot account is unusable in UTS',
     });
     expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
     expect(setAuditOutcome).toHaveBeenCalledWith({

@@ -61,7 +61,7 @@ vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'org-1' }),
 }));
 vi.mock('@/lib/pr-review/pending-review-provider', () => ({
-  pendingReviewDraftKey: () => 'owner/repo#3',
+  providerPendingReviewDraftKey: () => 'owner/repo#3',
   PendingReviewProvider: ({ children }: { children: React.ReactNode }) =>
     React.createElement('PendingReviewProvider', null, children),
 }));

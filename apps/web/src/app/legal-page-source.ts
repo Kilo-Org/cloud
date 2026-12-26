@@ -286,3 +286,24 @@ export async function loadLegalMainHtml(options: {
 
   return promise;
 }
+
+/** Build the shared extract, load, and fallback wrappers for one legal source. */
+export function createLegalPageSource(options: {
+  sourceUrl: string;
+  missingMessage: string;
+  fallbackHtml: string;
+}) {
+  const extractMainHtml = (html: string): string =>
+    extractLegalMainHtml({
+      html,
+      sourceUrl: options.sourceUrl,
+      missingMessage: options.missingMessage,
+    });
+
+  const loadMainHtml = (): Promise<string> =>
+    loadLegalMainHtml({ sourceUrl: options.sourceUrl, extract: extractMainHtml });
+
+  const fetchMainHtml = (): Promise<string> => loadMainHtml().catch(() => options.fallbackHtml);
+
+  return { extractMainHtml, loadMainHtml, fetchMainHtml };
+}

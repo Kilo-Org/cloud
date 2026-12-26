@@ -181,7 +181,9 @@ export async function parseRevocationList(
 ): Promise<RevocationList> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   if (base64url.encode(digest) !== listHash) throw new Error('list does not match the head hash');
-  const wire = RevocationListWireSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+  const wire = RevocationListWireSchema.parse(
+    JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+  );
   return {
     revokedBefore: new Map(Object.entries(wire.revoked_before)),
     revokedSids: new Set(wire.revoked_sids),

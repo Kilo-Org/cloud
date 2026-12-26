@@ -8,7 +8,6 @@ import {
   cloud_agent_session_runs,
   cloud_agent_sessions,
   cli_sessions_v2,
-  type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import {
   CLOUD_AGENT_FAILURE_CODES,
@@ -18,6 +17,7 @@ import {
   type CloudAgentFailureCode,
   type CloudAgentSessionFailureCode,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { CloudAgentRunStatuses } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
   assertOrganizationSso,
@@ -31,15 +31,7 @@ const RUN_EXPORT_LIMIT = 500;
 const RUN_RETENTION_DAYS = 90;
 const DIAGNOSTIC_RETENTION_DAYS = 30;
 
-const CLOUD_AGENT_SESSION_RUN_STATUSES = [
-  'queued',
-  'accepted',
-  'completed',
-  'failed',
-  'interrupted',
-] as const satisfies readonly CloudAgentSessionRunStatus[];
-
-const cloudAgentRunStatusSchema = z.enum(CLOUD_AGENT_SESSION_RUN_STATUSES);
+const cloudAgentRunStatusSchema = z.enum(CloudAgentRunStatuses);
 
 const isoTimestampSchema = z.string().datetime();
 const nullableIsoTimestampSchema = isoTimestampSchema.nullable();

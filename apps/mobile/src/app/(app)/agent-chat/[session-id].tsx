@@ -1,13 +1,15 @@
+/* eslint-disable max-lines -- The route keeps its open-identity fences and metadata refresh coordinator together. */
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { type Href, useLocalSearchParams } from 'expo-router';
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { useRef, useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 
 import {
   getAuthenticatedOwner,
   isAuthenticatedOwner,
+  isCurrentOwner,
   subscribeAuthenticatedOwner,
 } from '@/lib/context-scope';
 
@@ -37,7 +39,17 @@ import { parseResumeAnchor } from '@/lib/session-resume';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { shouldRetrySessionNotFound } from '@/lib/spawned-not-found-retry';
-import { useTRPC } from '@/lib/trpc';
+import { trpcClient, useTRPC } from '@/lib/trpc';
+
+type SessionRuntimeStateResult = Awaited<
+  ReturnType<typeof trpcClient.cliSessionsV2.getWithRuntimeState.query>
+>;
+type SessionMetadataRefreshListener = (result: SessionRuntimeStateResult) => void;
+type SessionRefreshCoordinator = {
+  key: string;
+  metadataInFlight: Promise<SessionRuntimeStateResult> | null;
+  refreshInFlight: Promise<SessionRuntimeStateResult> | null;
+};
 
 export default function SessionDetailScreen() {
   const owner = useSyncExternalStore(subscribeAuthenticatedOwner, getAuthenticatedOwner);
@@ -145,79 +157,229 @@ export default function SessionDetailScreen() {
     // restarts the rendered guard with the clock.
     sessionRendered.current = null;
   }
-  // Narrow the metadata invalidation to this session's own query key. The whole
+  // Narrow metadata freshness to this session's own query key. The whole
   // `cliSessionsV2` procedure prefix would also invalidate the stored
   // `cliSessionsV2.list` pages behind this pushed route, so returning to the app
-  // (or refocusing the route) refetched every retained list page alongside the
-  // metadata. Once the session has rendered with fresh metadata,
-  // `SessionDetailContent` already refetches `getWithRuntimeState` on focus, so
-  // this route only refreshes model preferences; before the first fresh render
-  // (offline, stalled, or error) it still refreshes the opened session's row.
-  const metadataQueryKey = trpc.cliSessionsV2.getWithRuntimeState.queryKey({
-    session_id: sessionId ?? '',
-  });
-  useRouteForegroundRefresh([metadataQueryKey, [['modelPreferences']]], {
-    onRefresh: () => {
-      void queryClient.invalidateQueries({ queryKey: [['modelPreferences']] });
-      if (sessionRendered.current !== providerKey) {
-        void queryClient.invalidateQueries({ queryKey: metadataQueryKey });
-      }
-    },
-  });
-
-  const sessionQuery = useQuery(
+  // (or refocusing the route) must never refetch those retained list pages.
+  const metadataQueryInput = { session_id: sessionId ?? '' };
+  const metadataQueryKey = trpc.cliSessionsV2.getWithRuntimeState.queryKey(metadataQueryInput);
+  const metadataQueryHash = hashKey([
+    ...metadataQueryKey,
+    owner.authEpoch,
+    owner.generation,
+    owner.userId,
+  ]);
+  const metadataQueryOptions = trpc.cliSessionsV2.getWithRuntimeState.queryOptions(
+    metadataQueryInput,
     {
-      ...trpc.cliSessionsV2.getWithRuntimeState.queryOptions(
-        { session_id: sessionId ?? '' },
-        {
-          retry: (failureCount, error) => {
-            // One predicate answers for every open: a `NOT_FOUND` repeats
-            // within the shared 8×1s budget, whichever screen or link started
-            // the open, including an open that began on the identity restored
-            // from storage. The account boundary stays immediate because an
-            // access denial is `UNAUTHORIZED`/`FORBIDDEN`, which the predicate
-            // never retries.
-            const errorCode =
-              (error as { data?: { code?: string } } | null)?.data?.code ??
-              (error as { code?: string } | null)?.code;
-            return shouldRetrySessionNotFound({
-              attempt: failureCount,
-              errorCode,
-            });
-          },
-          // kilocode_change - C3b: TanStack Query's default retryDelay is
-          // exponential backoff (1s, 2s, 4s, 8s, ... capped at 30s), which
-          // would stretch the 8-attempt ceiling well past the "~8s is
-          // generous" budget the spawned-row window actually needs. Pin a
-          // flat 1s cadence so 8 attempts stay close to 8 seconds elapsed,
-          // matching the plan's stated timing. Only in effect while a retry is
-          // allowed at all (a `NOT_FOUND` within the budget) — every other code
-          // returns `false` on the first failure, so this delay is never
-          // consulted.
-          retryDelay: 1000,
-        }
-      ),
-      // Isolate account metadata while preserving the typed tRPC key and prefix invalidation.
-      queryHash: hashKey([
-        ...trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: sessionId ?? '' }),
-        owner.authEpoch,
-        owner.generation,
-        owner.userId,
-      ]),
-      // A param the store cannot address as a session id never starts a
-      // metadata read: the permanent not-found state below renders instead, so
-      // a malformed param cannot fire the read even when the route was opened
-      // without an organization. The rule accepts every id shape the store can
-      // hold, not only the canonical one, because an older stored session is
-      // addressed by the id it was created with.
-      enabled:
-        isAuthenticatedOwner(owner) &&
-        routeOrganizationId === undefined &&
-        sessionId !== null &&
-        isAddressableStoredSessionId(sessionId),
+      retry: (failureCount, error) => {
+        // One predicate answers for every open: a `NOT_FOUND` repeats
+        // within the shared 8×1s budget, whichever screen or link started
+        // the open, including an open that began on the identity restored
+        // from storage. The account boundary stays immediate because an
+        // access denial is `UNAUTHORIZED`/`FORBIDDEN`, which the predicate
+        // never retries.
+        const errorCode =
+          (error as { data?: { code?: string } } | null)?.data?.code ??
+          (error as { code?: string } | null)?.code;
+        return shouldRetrySessionNotFound({
+          attempt: failureCount,
+          errorCode,
+        });
+      },
+      // kilocode_change - C3b: TanStack Query's default retryDelay is
+      // exponential backoff (1s, 2s, 4s, 8s, ... capped at 30s), which
+      // would stretch the 8-attempt ceiling well past the "~8s is
+      // generous" budget the spawned-row window actually needs. Pin a
+      // flat 1s cadence so 8 attempts stay close to 8 seconds elapsed,
+      // matching the plan's stated timing. Only in effect while a retry is
+      // allowed at all (a `NOT_FOUND` within the budget) — every other code
+      // returns `false` on the first failure, so this delay is never
+      // consulted.
+      retryDelay: 1000,
     }
-    // The route renders the session's own subtree; no suspense boundary.
   );
+  // A param the store cannot address as a session id never starts a
+  // metadata read: the permanent not-found state below renders instead, so
+  // a malformed param cannot fire the read even when the route was opened
+  // without an organization. The rule accepts every id shape the store can
+  // hold, not only the canonical one, because an older stored session is
+  // addressed by the id it was created with.
+  const metadataQueryEnabled =
+    isAuthenticatedOwner(owner) &&
+    routeOrganizationId === undefined &&
+    sessionId !== null &&
+    isAddressableStoredSessionId(sessionId);
+
+  // One in-flight refresh per metadata snapshot identity (owner generation,
+  // account, auth epoch, session, route organization, and query enabled state).
+  // The coordinator keeps no completed result: once settled its in-flight
+  // entries clear, so the next return refetches, while overlapping
+  // focus/foreground callers share one request.
+  const refreshSnapshotIdentity = `${providerKey}:${metadataQueryHash}:${
+    metadataQueryEnabled ? '1' : '0'
+  }`;
+  const refreshCoordinatorRef = useRef<SessionRefreshCoordinator | null>(null);
+  let coordinator = refreshCoordinatorRef.current;
+  if (coordinator === null || coordinator.key !== refreshSnapshotIdentity) {
+    coordinator = {
+      key: refreshSnapshotIdentity,
+      metadataInFlight: null,
+      refreshInFlight: null,
+    };
+    refreshCoordinatorRef.current = coordinator;
+  }
+
+  // Listeners belong to the mounted route scope, not one coordinator instance:
+  // a same-provider identity change (e.g. restored identity confirmed) swaps
+  // the coordinator without remounting the session subtree.
+  const sessionMetadataListenersRef = useRef<{
+    key: string;
+    listeners: Set<SessionMetadataRefreshListener>;
+  } | null>(null);
+  let listenerScope = sessionMetadataListenersRef.current;
+  if (listenerScope === null || listenerScope.key !== providerKey) {
+    listenerScope = { key: providerKey, listeners: new Set() };
+    sessionMetadataListenersRef.current = listenerScope;
+  }
+
+  // Bind the coordinator, target query key/hash, and session id to the full
+  // snapshot identity rather than resolving mutable refs when a query runs. A
+  // TanStack query from a previous identity can still resume or retry after
+  // the route instance is reused; it must keep using its own snapshot so it
+  // cannot fetch the next session's metadata into the old cache entry, share
+  // another identity's in-flight slot, or notify the next session's listeners.
+  // Owner and query options stay current per request while the identity is
+  // unchanged, since they can change without changing the identity key.
+  const refreshSnapshotRef = useRef<{
+    identity: string;
+    coordinator: SessionRefreshCoordinator;
+    owner: typeof owner;
+    sessionId: typeof sessionId;
+    target: {
+      queryKey: typeof metadataQueryKey;
+      queryHash: string;
+      options: typeof metadataQueryOptions;
+    } | null;
+  } | null>(null);
+  let snapshot = refreshSnapshotRef.current;
+  if (snapshot === null || snapshot.identity !== refreshSnapshotIdentity) {
+    snapshot = {
+      identity: refreshSnapshotIdentity,
+      coordinator,
+      owner,
+      sessionId,
+      target: metadataQueryEnabled
+        ? {
+            queryKey: metadataQueryKey,
+            queryHash: metadataQueryHash,
+            options: metadataQueryOptions,
+          }
+        : null,
+    };
+    refreshSnapshotRef.current = snapshot;
+  } else {
+    // Same snapshot identity: refresh the request-time values read when a
+    // request starts, without re-binding the session-scoped coordinator or
+    // query key/hash.
+    snapshot.owner = owner;
+    if (snapshot.target !== null) {
+      snapshot.target.options = metadataQueryOptions;
+    }
+  }
+  const refreshSnapshot = snapshot;
+
+  const fetchSessionMetadata = useCallback(
+    (
+      context?: Parameters<NonNullable<typeof metadataQueryOptions.queryFn>>[0]
+    ): Promise<SessionRuntimeStateResult> => {
+      const {
+        coordinator: requestCoordinator,
+        owner: ownerAtRequest,
+        target,
+        sessionId: targetSessionId,
+      } = refreshSnapshot;
+      if (targetSessionId === null) {
+        return Promise.reject(new Error('Session metadata refresh unavailable'));
+      }
+      if (requestCoordinator.metadataInFlight !== null) {
+        return requestCoordinator.metadataInFlight;
+      }
+      const rawQueryFn = target?.options.queryFn;
+      const request = (async () => {
+        try {
+          const result = rawQueryFn
+            ? await rawQueryFn(context as never)
+            : await trpcClient.cliSessionsV2.getWithRuntimeState.query({
+                session_id: targetSessionId,
+              });
+          if (
+            refreshCoordinatorRef.current === requestCoordinator &&
+            isCurrentOwner(ownerAtRequest)
+          ) {
+            for (const listener of sessionMetadataListenersRef.current?.listeners ?? []) {
+              listener(result);
+            }
+          }
+          return result;
+        } finally {
+          requestCoordinator.metadataInFlight = null;
+        }
+      })();
+      requestCoordinator.metadataInFlight = request;
+      return request;
+    },
+    [refreshSnapshot]
+  );
+
+  const refreshSessionMetadata = useCallback((): Promise<SessionRuntimeStateResult> => {
+    const { coordinator: refreshCoordinator, target } = refreshSnapshot;
+    if (refreshCoordinator.refreshInFlight !== null) {
+      return refreshCoordinator.refreshInFlight;
+    }
+    const request = (async () => {
+      try {
+        if (target !== null) {
+          // Reuse the route's account-scoped query entry without a second
+          // request: fetchQuery targets the same queryHash, shares the raw read
+          // through the coordinator, and writes the result (or its retryable
+          // error) into the route's metadata cache.
+          return await queryClient.fetchQuery({
+            ...target.options,
+            queryKey: target.queryKey,
+            queryHash: target.queryHash,
+            staleTime: 0,
+            queryFn: fetchSessionMetadata,
+          });
+        }
+        return await fetchSessionMetadata();
+      } finally {
+        refreshCoordinator.refreshInFlight = null;
+      }
+    })();
+    refreshCoordinator.refreshInFlight = request;
+    return request;
+  }, [fetchSessionMetadata, queryClient, refreshSnapshot]);
+
+  const subscribeSessionMetadata = useCallback((listener: SessionMetadataRefreshListener) => {
+    const listeners = sessionMetadataListenersRef.current?.listeners;
+    if (listeners === undefined) {
+      return () => undefined;
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, []);
+
+  const sessionQuery = useQuery({
+    ...metadataQueryOptions,
+    queryFn: fetchSessionMetadata,
+    // Isolate account metadata while preserving the typed tRPC key and prefix invalidation.
+    queryHash: metadataQueryHash,
+    enabled: metadataQueryEnabled,
+    // The route renders the session's own subtree; no suspense boundary.
+  });
 
   const displayedProviderKey = useRef<string | null>(null);
 
@@ -225,6 +387,42 @@ export default function SessionDetailScreen() {
     organizationId: routeOrganizationId ?? sessionQuery.data?.organization_id ?? null,
     isResolved: routeOrganizationId !== undefined || sessionQuery.data != null,
   };
+
+  // Only the resolved session preference query is refreshed. A broad
+  // `modelPreferences` prefix would refetch every mounted organization and
+  // personal scope when this session regains focus, and an exact match keeps
+  // the personal key (which has no `input`) from matching organization scopes.
+  const resolvedPreferenceQueryKey = displayScope.isResolved
+    ? trpc.modelPreferences.get.queryKey(
+        displayScope.organizationId ? { organizationId: displayScope.organizationId } : undefined
+      )
+    : null;
+  const canRefreshMetadata =
+    isAuthenticatedOwner(owner) && sessionId !== null && isAddressableStoredSessionId(sessionId);
+
+  useRouteForegroundRefresh(
+    resolvedPreferenceQueryKey
+      ? [metadataQueryKey, resolvedPreferenceQueryKey]
+      : [metadataQueryKey],
+    {
+      onRefresh: async () => {
+        if (resolvedPreferenceQueryKey !== null) {
+          void queryClient.invalidateQueries({
+            queryKey: resolvedPreferenceQueryKey,
+            exact: true,
+          });
+        }
+        if (canRefreshMetadata) {
+          try {
+            await refreshSessionMetadata();
+          } catch {
+            // Keep the rendered session and cache state; the next foreground or
+            // focus return retries.
+          }
+        }
+      },
+    }
+  );
 
   // The live account confirmed the session; a pending metadata read only
   // decides the organization the provider mounts with, so the skeleton holds
@@ -443,6 +641,8 @@ export default function SessionDetailScreen() {
         sessionId={sessionId as KiloSessionId}
         cachedTitle={sessionDisplayTitle(sessionQuery.data?.title)}
         displayScope={displayScope}
+        refreshSessionMetadata={refreshSessionMetadata}
+        subscribeSessionMetadata={subscribeSessionMetadata}
         openedVia={via === 'push' ? 'push' : 'app'}
         shareId={shareId}
         autoSend={autoSendParam === '1'}

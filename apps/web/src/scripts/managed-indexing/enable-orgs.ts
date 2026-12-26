@@ -4,6 +4,7 @@ import { isNull, eq, and, or, gt, gte, sql } from 'drizzle-orm';
 import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { cliConfirm } from '@/scripts/lib/cli-confirm';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 async function getTrialOrgs(): Promise<Organization[]> {
   const fortyDaysAgo = new Date();
@@ -90,7 +91,7 @@ async function enableCodeIndexingForOrgs(
   return { successCount, errorCount };
 }
 
-export async function run(): Promise<void> {
+export async function run(): Promise<ScriptOutcome | void> {
   console.log('🚀 Starting code indexing enablement for eligible organizations...');
   console.log('');
 
@@ -150,7 +151,7 @@ export async function run(): Promise<void> {
 
   if (errorCount > 0) {
     console.log('⚠️  Some organizations failed to update. Check the error details above.');
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   console.log('✨ Code indexing enablement complete!');

@@ -1,5 +1,5 @@
 import 'server-only';
-import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { PendingLinkClientSummary } from '@kilocode/app-shared/auth';
 import {
   getPendingLinkBySecret,
   readPendingLinkSecret,
@@ -7,28 +7,7 @@ import {
 } from '@/lib/auth/pending-link';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
-/** The client-safe projection of a pending link, gated on the caller's own session. */
-export type PendingLinkClientSummary =
-  | {
-      proven: false;
-      provider: AuthProviderId;
-      email: string;
-      displayName: string | null;
-      kind: 'existing_account' | 'explicit_link';
-      emailCode: boolean;
-      expiresAt: string;
-    }
-  | {
-      proven: true;
-      provider: AuthProviderId;
-      email: string;
-      displayName: string | null;
-      kind: 'existing_account' | 'explicit_link';
-      emailCode: boolean;
-      expiresAt: string;
-      accountEmail: string;
-      methods: AuthProviderId[];
-    };
+export type { PendingLinkClientSummary };
 
 /**
  * Reads the pending-link cookie and returns the summary its holder may see.

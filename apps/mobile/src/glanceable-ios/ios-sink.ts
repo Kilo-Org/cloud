@@ -729,6 +729,7 @@ export function _resetIosSinkForTests(): void {
   cancelPendingStart();
   _resetActionNoticeForTests();
   lastSinkContext = null;
+  lastSinkScopeKey = null;
   activeTerminalWidgetFrame = null;
   widgetPublishEpoch += 1;
 }
@@ -739,6 +740,13 @@ export function _resetIosSinkForTests(): void {
  * one the last publish ran under to register the card's token.
  */
 let lastSinkContext: GlanceableSinkContext | null = null;
+
+/**
+ * The scope `lastSinkContext` was recorded for. A plain switch-off keeps both,
+ * so turning the switch back on can raise a card from a follow change under
+ * the same scope; a snapshot for another scope never inherits the context.
+ */
+let lastSinkScopeKey: string | null = null;
 
 /**
  * Re-render the aggregate card after a follow or an unfollow, from the last
@@ -753,7 +761,11 @@ export function republishAggregateCard(): void {
   if (snapshot === null) {
     return;
   }
-  iosSink.publish(snapshot, lastSinkContext ?? undefined);
+  const ctx =
+    lastSinkContext !== null && lastSinkScopeKey === snapshot.scopeKey
+      ? lastSinkContext
+      : undefined;
+  iosSink.publish(snapshot, ctx);
 }
 
 /** Monotonic counter incremented on every widget publish (and test reset). */
@@ -857,6 +869,7 @@ function startOrUpdateCard(
   prefetched?: readonly NativeActivitySnapshot[]
 ): void {
   lastSinkContext = ctx;
+  lastSinkScopeKey = snapshot.scopeKey;
   // The in-app switch and the system Live Activities switch are checked
   // first: they cost no native call. ActivityKit's own switch still decides
   // the rest, and `start` remains the authority on it.
@@ -977,6 +990,12 @@ export const iosSink: GlanceableSink = {
    * press must never raise a new card.
    */
   publish(snapshot, ctx) {
+    // Clear the follow-republish context before any widget write: a terminal
+    // snapshot ends the scope, and a throwing updateSnapshot must not skip it.
+    if (isTerminalGlanceableStatus(snapshot.status)) {
+      lastSinkContext = null;
+      lastSinkScopeKey = null;
+    }
     widgetPublishEpoch += 1;
     const publishEpoch = widgetPublishEpoch;
 
@@ -1011,6 +1030,8 @@ export const iosSink: GlanceableSink = {
   },
 
   endImmediate() {
+    // The in-app switch also calls this; keeping the same-scope context lets a
+    // follow republish raise the card again once the switch returns.
     void endNow();
   },
 };

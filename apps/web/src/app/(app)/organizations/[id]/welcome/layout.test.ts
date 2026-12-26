@@ -1,7 +1,8 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
@@ -94,18 +95,11 @@ type LayoutProps = {
   params: Promise<{ id: string }>;
 };
 type Layout = (props: LayoutProps) => Promise<React.ReactNode>;
-type ElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type Element = React.ReactElement<ElementProps>;
 
 // The layout module imports mocked bindings, which initialize after a static
 // import would evaluate `layout.tsx`, so load it lazily.
 async function loadLayout(): Promise<Layout> {
   return (await import('./layout')).default as Layout;
-}
-
-function collectElements(node: React.ReactNode): Element[] {
-  if (!React.isValidElement<ElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
 }
 
 function expectedQueryKey(organizationId: string): readonly unknown[] {
@@ -115,16 +109,6 @@ function expectedQueryKey(organizationId: string): readonly unknown[] {
     queryClient: new QueryClient(),
   });
   return trpc.organizations.getOnboardingChecklist.queryOptions({ organizationId }).queryKey;
-}
-
-function hydratedQueryData(node: React.ReactNode, queryKey: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(queryKey);
-  client.clear();
-  return data;
 }
 
 function authorizedResult() {

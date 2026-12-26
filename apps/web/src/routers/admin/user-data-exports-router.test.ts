@@ -1,7 +1,16 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+import { isActiveUserDataExportStatus } from '@kilocode/uts-contracts';
 import { dispatchUserDataExport } from '@/lib/user-data-export-worker-client';
+import {
+  buildExportHealthSql,
+  classifyExportHealth,
+  hasLegacyGeneratorState,
+  type ExportEmailStatus,
+  type ExportHealthInput,
+  type ExportStatus,
+} from './user-data-export-health';
 import {
   setDataExportRecoveryAuditSinkForTest,
   type DataExportRecoveryAuditEvent,
@@ -927,5 +936,337 @@ describe('adminUserDataExportsRouter', () => {
       await db.query.user_data_exports.findFirst({ where: eq(user_data_exports.id, target.id) })
     ).toBeDefined();
     expect(mockDispatchUserDataExport).not.toHaveBeenCalled();
+  });
+
+  it('keeps SQL export-health predicates in exact parity with classifyExportHealth', async () => {
+    const asOf = '2026-08-09T19:00:00.000Z';
+    const published = {
+      attemptCount: 0,
+      availableAt: '2026-08-09T18:58:00.000Z',
+      sentAt: '2026-08-09T18:59:00.000Z',
+    };
+    const due = { attemptCount: 0, availableAt: '2026-08-09T18:59:00.000Z', sentAt: null };
+    const backoff = { attemptCount: 0, availableAt: '2026-08-09T19:01:00.000Z', sentAt: null };
+    type ParityCase = {
+      label: string;
+      id?: string;
+      status: ExportStatus;
+      attemptCount?: number;
+      leaseExpiresAt?: string | null;
+      hasWorkerLease?: boolean;
+      currentSource?: string | null;
+      hasSourceCursor?: boolean;
+      nextPartNumber?: number;
+      hasPersistedParts?: boolean;
+      expiresAt?: string | null;
+      hasR2Object?: boolean;
+      hasMultipartUpload?: boolean;
+      emailStatus?: ExportEmailStatus;
+      emailAttemptCount?: number;
+      emailLeaseExpiresAt?: string | null;
+      outbox?: { attemptCount: number; availableAt: string; sentAt: string | null } | null;
+    };
+
+    const rows: ParityCase[] = [
+      { label: 'healthy queued export', status: 'queued', outbox: published },
+      { label: 'queued export with due dispatch', status: 'queued', outbox: due },
+      { label: 'queued export with backoff dispatch', status: 'queued', outbox: backoff },
+      { label: 'queued export missing outbox', status: 'queued', outbox: null },
+      {
+        label: 'queued export holding a lease',
+        status: 'queued',
+        hasWorkerLease: true,
+        outbox: published,
+      },
+      {
+        label: 'processing export with live lease',
+        status: 'processing',
+        hasWorkerLease: true,
+        outbox: published,
+      },
+      {
+        label: 'processing export with stale lease below max attempts',
+        status: 'processing',
+        hasWorkerLease: true,
+        attemptCount: 4,
+        leaseExpiresAt: '2026-08-09T18:59:00.000Z',
+        outbox: published,
+      },
+      {
+        label: 'processing export with stale lease at max attempts',
+        status: 'processing',
+        hasWorkerLease: true,
+        attemptCount: 5,
+        leaseExpiresAt: '2026-08-09T18:59:00.000Z',
+        outbox: { attemptCount: 1, availableAt: '2026-08-09T18:58:00.000Z', sentAt: null },
+      },
+      {
+        label: 'processing export with lease expiring at the as-of boundary',
+        status: 'processing',
+        hasWorkerLease: true,
+        attemptCount: 5,
+        leaseExpiresAt: asOf,
+        outbox: published,
+      },
+      { label: 'processing export without a lease', status: 'processing', outbox: published },
+      {
+        label: 'finalizing export with live lease',
+        status: 'finalizing',
+        hasWorkerLease: true,
+        hasMultipartUpload: true,
+        outbox: published,
+      },
+      {
+        label: 'finalizing export without a lease',
+        status: 'finalizing',
+        hasMultipartUpload: true,
+        outbox: published,
+      },
+      {
+        label: 'ready export with sent email',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: '2026-08-16T19:00:00.000Z',
+        emailStatus: 'sent',
+        outbox: published,
+      },
+      {
+        label: 'ready export with failed email',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: '2026-08-16T19:00:00.000Z',
+        emailStatus: 'failed',
+        outbox: published,
+      },
+      {
+        label: 'ready export with untouched pending email',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: '2026-08-16T19:00:00.000Z',
+        emailStatus: 'pending',
+        outbox: published,
+      },
+      {
+        label: 'ready export with retryable email',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: '2026-08-16T19:00:00.000Z',
+        emailStatus: 'sending',
+        emailAttemptCount: 2,
+        emailLeaseExpiresAt: '2026-08-09T18:50:00.000Z',
+        outbox: published,
+      },
+      {
+        label: 'ready export with stranded email',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: '2026-08-16T19:00:00.000Z',
+        emailStatus: 'sending',
+        emailAttemptCount: 4,
+        emailLeaseExpiresAt: '2026-08-09T18:50:00.000Z',
+        outbox: published,
+      },
+      {
+        label: 'ready export with sending email lease at the as-of boundary',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: '2026-08-16T19:00:00.000Z',
+        emailStatus: 'sending',
+        emailAttemptCount: 1,
+        emailLeaseExpiresAt: asOf,
+        outbox: published,
+      },
+      {
+        label: 'ready export with failed email at the expiry boundary',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: asOf,
+        emailStatus: 'failed',
+        outbox: published,
+      },
+      {
+        label: 'ready export with retained object past expiry',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: '2026-08-09T18:00:00.000Z',
+        emailStatus: 'sent',
+        outbox: published,
+      },
+      {
+        label: 'ready export with retained object and null expiry',
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: null,
+        emailStatus: 'pending',
+        outbox: published,
+      },
+      {
+        label: 'ready export with null expiry and no retained object',
+        status: 'ready',
+        hasR2Object: false,
+        expiresAt: null,
+        emailStatus: 'pending',
+        outbox: published,
+      },
+      {
+        label: 'failed export with multipart upload cleanup',
+        status: 'failed',
+        hasMultipartUpload: true,
+        outbox: {
+          attemptCount: 0,
+          availableAt: '2026-08-09T18:58:00.000Z',
+          sentAt: '2026-08-09T18:59:00.000Z',
+        },
+      },
+      { label: 'healthy expired export', status: 'expired', outbox: published },
+      {
+        label: 'expired export with a held lease',
+        status: 'expired',
+        hasWorkerLease: true,
+        outbox: published,
+      },
+      {
+        label: 'ready export with a held lease',
+        status: 'ready',
+        hasWorkerLease: true,
+        hasR2Object: false,
+        expiresAt: null,
+        outbox: published,
+      },
+      {
+        label: 'legacy current source state',
+        status: 'queued',
+        currentSource: 'kilocode_users',
+        outbox: published,
+      },
+      {
+        label: 'legacy source cursor state',
+        status: 'queued',
+        hasSourceCursor: true,
+        outbox: published,
+      },
+      {
+        label: 'legacy next part number state',
+        status: 'queued',
+        nextPartNumber: 2,
+        outbox: published,
+      },
+      {
+        label: 'legacy persisted parts state',
+        id: leasedProcessingExportId,
+        status: 'queued',
+        hasPersistedParts: true,
+        outbox: published,
+      },
+    ];
+    const cases = rows.map((row, index) => ({
+      ...row,
+      id: row.id ?? `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    }));
+
+    const healthSql = buildExportHealthSql(sql`${asOf}::timestamptz`);
+    const exportValues = sql.join(
+      cases.map(
+        row =>
+          sql`(
+          ${row.id}::uuid, ${row.status}::text, ${row.attemptCount ?? 0}::int,
+          ${row.leaseExpiresAt ?? null}::timestamptz,
+          ${row.hasWorkerLease ? 'lease-token' : null}::text,
+          ${row.currentSource ?? null}::text,
+          ${row.hasSourceCursor ? 'cursor-1' : null}::text,
+          ${row.nextPartNumber ?? 1}::int,
+          ${row.hasMultipartUpload ? 'multipart-upload' : null}::text,
+          ${row.expiresAt ?? null}::timestamptz,
+          ${row.hasR2Object ? 'exports/object.jsonl.gz' : null}::text,
+          ${row.emailStatus ?? 'pending'}::text,
+          ${row.emailAttemptCount ?? 0}::int,
+          ${row.emailLeaseExpiresAt ?? null}::timestamptz,
+          ${row.outbox ? row.id : null}::uuid
+        )`
+      ),
+      sql`, `
+    );
+    const outboxValues = sql.join(
+      cases
+        .filter(row => row.outbox)
+        .map(row => {
+          const outbox = row.outbox!;
+          return sql`(
+            ${row.id}::uuid, ${outbox.attemptCount}::int,
+            ${outbox.availableAt}::timestamptz, ${outbox.sentAt}::timestamptz
+          )`;
+        }),
+      sql`, `
+    );
+    const result = await db.execute<{
+      id: string;
+      needs_attention: boolean;
+      active: boolean;
+      stale_lease: boolean;
+      pending_dispatch: boolean;
+      failed: boolean;
+      cleanup_due: boolean;
+      email_unhealthy: boolean;
+    }>(sql`
+      SELECT
+        e.id::text AS id,
+        (${healthSql.needsAttention})::boolean AS needs_attention,
+        (${healthSql.active})::boolean AS active,
+        (${healthSql.staleLease})::boolean AS stale_lease,
+        (${healthSql.pendingDispatch})::boolean AS pending_dispatch,
+        (${healthSql.failed})::boolean AS failed,
+        (${healthSql.cleanupDue})::boolean AS cleanup_due,
+        (${healthSql.emailUnhealthy})::boolean AS email_unhealthy
+      FROM (VALUES ${exportValues}) AS e(
+        id, status, attempt_count, lease_expires_at, lease_token, current_source,
+        source_cursor, next_part_number, multipart_upload_id, expires_at, r2_object_key,
+        email_status, email_attempt_count, email_lease_expires_at, current_outbox_id
+      )
+      LEFT JOIN (VALUES ${outboxValues}) AS o(id, attempt_count, available_at, sent_at)
+        ON o.id = e.current_outbox_id
+    `);
+
+    const byId = new Map(result.rows.map(row => [row.id, row]));
+    for (const row of cases) {
+      const input: ExportHealthInput = {
+        status: row.status,
+        attemptCount: row.attemptCount ?? 0,
+        leaseExpiresAt: row.leaseExpiresAt ?? null,
+        hasWorkerLease: row.hasWorkerLease ?? false,
+        currentOutboxId: row.outbox ? row.id : null,
+        currentOutboxAvailableAt: row.outbox?.availableAt ?? null,
+        currentOutboxSentAt: row.outbox?.sentAt ?? null,
+        currentOutboxAttemptCount: row.outbox?.attemptCount ?? null,
+        hasMultipartUpload: row.hasMultipartUpload ?? false,
+        hasLegacyGeneratorState: hasLegacyGeneratorState({
+          currentSource: row.currentSource ?? null,
+          hasSourceCursor: row.hasSourceCursor ?? false,
+          nextPartNumber: row.nextPartNumber ?? 1,
+          hasPersistedParts: row.hasPersistedParts ?? false,
+        }),
+        hasR2Object: row.hasR2Object ?? false,
+        expiresAt: row.expiresAt ?? null,
+        emailStatus: row.emailStatus ?? 'pending',
+        emailAttemptCount: row.emailAttemptCount ?? 0,
+        emailLeaseExpiresAt: row.emailLeaseExpiresAt ?? null,
+      };
+      const health = classifyExportHealth(input, asOf);
+      const actual = byId.get(row.id)!;
+      expect({ label: row.label, ...actual }).toEqual({
+        label: row.label,
+        id: row.id,
+        needs_attention: health.reasons.length > 0,
+        active: isActiveUserDataExportStatus(row.status),
+        stale_lease:
+          health.execution === 'lease_recovery_due' ||
+          health.execution === 'lease_attempts_exhausted',
+        pending_dispatch: input.currentOutboxId !== null && health.dispatch === 'due',
+        failed: health.reasons.includes('export_failed'),
+        cleanup_due:
+          health.reasons.includes('failed_multipart_cleanup_due') ||
+          health.reasons.includes('expiry_cleanup_due'),
+        email_unhealthy: ['failed', 'stranded', 'retry_due'].includes(health.email),
+      });
+    }
   });
 });

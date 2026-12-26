@@ -1,5 +1,5 @@
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { readSignedInScope } from '@/lib/glanceable/scope';
+import { isProtectedDataAvailable } from '@/lib/protected-data';
 
 /**
  * The account and scope the Android follow lifecycle reads from the keychain
@@ -9,9 +9,6 @@ import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys
 
 /** One followed session's scope. */
 type StoredSessionScope = { userId: string; organizationId: string | null };
-
-/** The one read this module needs from the keychain module. */
-type SecureStoreModule = { getItemAsync: (key: string) => Promise<string | null> };
 
 /**
  * The stored scope: the account and organization, `null` when no account is
@@ -32,34 +29,37 @@ export function _setStoredContextReaderForTests(reader: StoredContextReader | nu
 }
 
 /**
- * The stored account and scope, as the iOS adoption reads them. The keychain
- * module loads lazily: this module's file is imported by the Home widget
- * register, whose suites never load a native store.
+ * The stored account and scope, as the iOS adoption reads them. The shared
+ * gated scope reader resolves the account through the widget scope store, and
+ * the stored grant proves whether the device is signed out: a missing identity
+ * hint with a stored or unreadable grant, or an unreadable read, keeps the
+ * cards until a later pass can answer. The store loads lazily: this module's
+ * file is imported by the Home widget register, whose suites never load a
+ * native store.
  */
 export async function readStoredContext(): Promise<StoredContext> {
   if (storedContextReader !== null) {
     return storedContextReader();
   }
   try {
-    // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-    const { getItemAsync } = require('@/lib/auth/secure-store') as SecureStoreModule;
-    const [userResult, organizationResult] = await Promise.allSettled([
-      getItemAsync(ACTIVE_USER_ID_KEY),
-      getItemAsync(ORGANIZATION_STORAGE_KEY),
+    const [scope, grant] = await Promise.all([
+      readSignedInScope(),
+      // Lazy: the grant store loads `expo-secure-store`, which widget suites must not import.
+      import('@/lib/auth/uts-session').then(({ hasStoredMobileGrant }) => hasStoredMobileGrant()),
     ]);
-    if (userResult.status === 'rejected') {
+    if (scope.status === 'unavailable') {
       return 'unavailable';
     }
-    if (userResult.value === null) {
+    if (scope.status === 'absent') {
+      return grant === false ? null : 'unavailable';
+    }
+    if (grant === false) {
       return null;
     }
-    if (organizationResult.status === 'rejected') {
+    if (grant === undefined && isProtectedDataAvailable()) {
       return 'unavailable';
     }
-    return {
-      userId: userResult.value,
-      organizationId: organizationIdFromStoredSelection(organizationResult.value),
-    };
+    return { userId: scope.userId, organizationId: scope.organizationId };
   } catch {
     // The next foreground or push reads it again.
     return 'unavailable';

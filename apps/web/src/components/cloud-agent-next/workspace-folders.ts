@@ -1,10 +1,6 @@
 import { z } from 'zod';
-import {
-  cloudAgentSessionIdSchema,
-  cloudAgentWorktreeIdSchema,
-} from '@kilocode/session-ingest-contracts';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkspaceFolder, WorkspaceFolderColor } from '@/lib/cloud-agent/workspace-folders';
-import type { SidebarSessionDateGroup, SidebarWorktreeGroup } from './hooks/useSidebarSessions';
 
 export const workspaceFolderColors = [
   { value: 'default', label: 'Default', css: 'var(--muted-foreground)' },
@@ -26,43 +22,11 @@ export function getWorkspaceFolderColor(color: WorkspaceFolderColor): string {
 export const controlPlaneSessionIdSchema = cloudAgentSessionIdSchema;
 const collapsedFolderIdsSchema = z.array(z.uuid());
 
-export function isFolderWorkspace(group: SidebarWorktreeGroup): boolean {
-  return (
-    cloudAgentWorktreeIdSchema.safeParse(group.worktreeId).success &&
-    group.sessions.some(
-      session => controlPlaneSessionIdSchema.safeParse(session.cloudAgentSessionId).success
-    )
-  );
-}
-
 export function getWorkspaceFolderId(
   folders: readonly WorkspaceFolder[],
   worktreeId: string
 ): string | null {
   return folders.find(folder => folder.worktreeIds.includes(worktreeId))?.id ?? null;
-}
-
-export function groupWorkspacesByFolder(
-  dateGroups: readonly SidebarSessionDateGroup[],
-  folders: readonly WorkspaceFolder[]
-) {
-  const folderGroups = folders.map<{ folder: WorkspaceFolder; worktrees: SidebarWorktreeGroup[] }>(
-    folder => ({ folder, worktrees: [] })
-  );
-  const groupsByWorktree = new Map(
-    folderGroups.flatMap(group => group.folder.worktreeIds.map(id => [id, group] as const))
-  );
-  const ungrouped = dateGroups.flatMap(group => {
-    const items = group.items.filter(item => {
-      if (item.type !== 'worktree' || !isFolderWorkspace(item)) return true;
-      const folderGroup = groupsByWorktree.get(item.worktreeId);
-      if (!folderGroup) return true;
-      folderGroup.worktrees.push(item);
-      return false;
-    });
-    return items.length > 0 ? [{ ...group, items }] : [];
-  });
-  return { folderGroups, ungrouped };
 }
 
 export type WorkspaceFolderDragItem =

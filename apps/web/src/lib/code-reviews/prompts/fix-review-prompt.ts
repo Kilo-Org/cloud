@@ -1,4 +1,5 @@
 import type { FixReviewComment } from '@/lib/code-reviews/fix-review/select-comments';
+import { neutralizeMarkerLines } from './prompt-utils';
 
 function escapeForDoubleQuotedShell(value: string): string {
   return value
@@ -6,18 +7,6 @@ function escapeForDoubleQuotedShell(value: string): string {
     .replaceAll('"', '\\"')
     .replaceAll('$', '\\$')
     .replaceAll('`', '\\`');
-}
-
-/**
- * Comment bodies are attacker-reachable text. They are fenced by markers that
- * carry a per-session nonce, and any line that imitates a marker is replaced so
- * a body cannot close its own block and continue as instructions.
- */
-function neutralizeReviewCommentMarkers(body: string): string {
-  return body.replace(
-    /=+\s*(?:BEGIN|END)\s+REVIEW COMMENT[^\n\u0085\u2028\u2029]*/gi,
-    '[removed marker-like line]'
-  );
 }
 
 /** Keeps a value on its own line and out of the marker format. */
@@ -49,7 +38,9 @@ function renderReviewComment(
     `path: ${location}`,
     `author: ${singleLine(comment.authorLogin)}`,
     'body:',
-    neutralizeReviewCommentMarkers(comment.body),
+    // Comment bodies are attacker-reachable text fenced by nonce markers; any
+    // line imitating a marker is replaced so it cannot close its own block.
+    neutralizeMarkerLines(comment.body, 'REVIEW COMMENT'),
     `===== END REVIEW COMMENT ${index} OF ${total} ${nonce} =====`,
   ].join('\n');
 }

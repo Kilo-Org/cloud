@@ -2,6 +2,8 @@ import { expect, it } from '@jest/globals';
 import { compareModelRows } from './modelOrder';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import {
+  filterModelRows,
+  filterProviderRows,
   matchesPolicyFilters,
   NO_POLICY_FILTERS,
   type RegionFilter,
@@ -96,4 +98,80 @@ it('separates models available in a region from unavailable ones', () => {
   expect(matches(['us'], 'eu')).toBe(false);
   expect(matches(['us'], 'not-eu')).toBe(true);
   expect(matches([], 'not-eu')).toBe(true);
+});
+
+it('filters model rows by search and selected state', () => {
+  const rows = [
+    { modelId: 'openai/gpt-5', modelName: 'GPT-5', providerSlugs: ['openai'] },
+    { modelId: 'anthropic/claude', modelName: 'Claude', providerSlugs: ['anthropic', 'bedrock'] },
+  ];
+  const options = {
+    selectedOnly: false,
+    isSelected: (row: { modelId: string }) => row.modelId === 'anthropic/claude',
+  };
+
+  expect(filterModelRows(rows, { ...options, search: '  BEDROCK ' }).map(r => r.modelId)).toEqual([
+    'anthropic/claude',
+  ]);
+  expect(filterModelRows(rows, { ...options, search: 'gpt' }).map(r => r.modelId)).toEqual([
+    'openai/gpt-5',
+  ]);
+  expect(
+    filterModelRows(rows, { ...options, search: '', selectedOnly: true }).map(r => r.modelId)
+  ).toEqual(['anthropic/claude']);
+});
+
+it('filters provider rows by search, headquarters, policy, and selection', () => {
+  const rows = [
+    {
+      providerSlug: 'openai',
+      providerDisplayName: 'OpenAI',
+      noTraining: true,
+      zdr: false,
+      headquarters: 'US',
+      openRouterRequired: true,
+    },
+    {
+      providerSlug: 'mistral',
+      providerDisplayName: 'Mistral',
+      noTraining: false,
+      zdr: true,
+      headquarters: 'FR',
+      byokOnly: true,
+    },
+  ];
+  const base = {
+    search: '',
+    filters: NO_POLICY_FILTERS,
+    headquarters: [] as string[],
+    selectedOnly: false,
+    isSelected: (row: { providerSlug: string }) => row.providerSlug === 'openai',
+    hasByokRules: true,
+    showOpenRouterRequired: true,
+  };
+
+  expect(filterProviderRows(rows, { ...base, search: ' MIST ' }).map(r => r.providerSlug)).toEqual([
+    'mistral',
+  ]);
+  expect(filterProviderRows(rows, { ...base, search: 'openai' }).map(r => r.providerSlug)).toEqual([
+    'openai',
+  ]);
+  expect(
+    filterProviderRows(rows, { ...base, headquarters: ['FR'] }).map(r => r.providerSlug)
+  ).toEqual(['mistral']);
+  expect(
+    filterProviderRows(rows, {
+      ...base,
+      filters: { ...NO_POLICY_FILTERS, noTraining: 'yes' },
+    }).map(r => r.providerSlug)
+  ).toEqual(['openai']);
+  expect(
+    filterProviderRows(rows, {
+      ...base,
+      filters: { ...NO_POLICY_FILTERS, requirement: 'byok' },
+    }).map(r => r.providerSlug)
+  ).toEqual(['mistral']);
+  expect(
+    filterProviderRows(rows, { ...base, selectedOnly: true }).map(r => r.providerSlug)
+  ).toEqual(['openai']);
 });

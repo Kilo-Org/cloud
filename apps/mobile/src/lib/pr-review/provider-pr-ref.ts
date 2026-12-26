@@ -29,8 +29,13 @@ import { type TFunction } from 'i18next';
 import { createContext, createElement, type ReactNode, useContext, useMemo } from 'react';
 
 import { reviewerPlatformLabel } from '@/lib/code-reviewer-config';
-import { isGitLabPathSegment, splitHttpUrl } from '@/lib/pr-review/provider-pr-url';
-import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
+import {
+  isBitbucketSlug,
+  isGitLabPathSegment,
+  parseProviderPrNumber,
+  splitHttpUrl,
+} from '@/lib/pr-review/provider-pr-url';
+import { parseParam } from '@/lib/route-params';
 
 export { providerPrRefKey, type GitHubPrRef, type ProviderPrPlatform, type ProviderPrRef };
 
@@ -256,7 +261,7 @@ export function parseProviderPrRoute(params: {
     return null;
   }
   const identity = segments as string[];
-  const number = parsePositiveIntParam(identity.at(-1));
+  const number = parseProviderPrNumber(identity.at(-1));
   if (number === null) {
     return null;
   }
@@ -269,9 +274,13 @@ export function parseProviderPrRoute(params: {
     if (path.length !== 2 || !first || !second) {
       return null;
     }
-    return platform === 'github'
-      ? githubPrRef(first, second, number)
-      : { platform: 'bitbucket', workspace: first, repoSlug: second, prId: number };
+    if (platform === 'github') {
+      return githubPrRef(first, second, number);
+    }
+    if (!isBitbucketSlug(first) || !isBitbucketSlug(second)) {
+      return null;
+    }
+    return { platform: 'bitbucket', workspace: first, repoSlug: second, prId: number };
   }
   if (!path.every(segment => isGitLabPathSegment(segment))) {
     return null;

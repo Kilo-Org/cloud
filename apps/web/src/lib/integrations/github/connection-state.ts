@@ -6,6 +6,7 @@ import {
   consumeGitHubPkceOAuthState,
   createGitHubPkceOAuthState,
   verifyGitHubPkceOAuthState,
+  type GitHubPkceOAuthStateFailure,
 } from './pkce-oauth-state';
 
 const PREFIX = 'github-connection:';
@@ -52,8 +53,15 @@ export async function verifyGitHubConnectionOAuthState(state: string | null, use
   return result.payload;
 }
 
-export async function consumeGitHubConnectionOAuthState(state: string | null, userId: string) {
+export type GitHubConnectionOAuthStateResult =
+  | ({ status: 'consumed'; codeVerifier: string } & z.infer<typeof Payload>)
+  | GitHubPkceOAuthStateFailure;
+
+export async function consumeGitHubConnectionOAuthState(
+  state: string | null,
+  userId: string
+): Promise<GitHubConnectionOAuthStateResult> {
   const result = await consumeGitHubPkceOAuthState(connectionStateOptions(state, userId));
-  if (result.status !== 'consumed') return null;
-  return { ...result.payload, codeVerifier: result.codeVerifier };
+  if (result.status !== 'consumed') return result;
+  return { status: 'consumed', ...result.payload, codeVerifier: result.codeVerifier };
 }

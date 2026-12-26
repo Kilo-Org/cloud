@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentFormSheet, type AgentSaveFailure } from '@/components/profiles/agent-form-sheet';
 import { type AgentSource, PERMISSION_TOOLS } from '@/components/profiles/profile-agents-model';
 import { i18n } from '@/i18n';
-import { act, type ReactTestInstance } from '@/test/renderer';
+import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { MAX_PROFILE_AGENTS } from '@/lib/agent-profile-forms';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
@@ -643,5 +643,115 @@ describe('AgentFormSheet draft', () => {
     const second = await mountSheet(null);
     expect(findField(second.renderer.root, 'Agent slug').props.defaultValue).toBe('');
     second.unmount();
+  });
+
+  it('derives the variant picker from the restored model draft', async () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [
+        modelOption('anthropic/claude', ['low', 'high']),
+        modelOption('openai/gpt', ['medium']),
+      ],
+    });
+
+    const first = await mountSheet(agentSource(), [], 'profiles:agents:test');
+    changeText(first.renderer.root, 'Model override', 'openai/gpt');
+    first.unmount();
+
+    const second = await mountSheet(agentSource(), [], 'profiles:agents:test');
+    expect(findField(second.renderer.root, 'Model override').props.defaultValue).toBe('openai/gpt');
+    const effortLabels = findAll(second.renderer.root, 'Pressable').map(node =>
+      String(node.props.accessibilityLabel)
+    );
+    expect(effortLabels).toContain('medium thinking effort');
+    expect(effortLabels).not.toContain('high thinking effort');
+    second.unmount();
+  });
+});
+
+describe('AgentFormSheet refetched agent', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.useAvailableModels.mockReturnValue({ models: [] });
+  });
+
+  it('keeps the mount snapshot when the profile refetches while open', () => {
+    const base = agentSource();
+    const mountedAgent: AgentSource = {
+      ...base,
+      config: { ...base.config, permission: 'ask', disable: true },
+    };
+    /* One host whose `agent` prop the case replaces, so the sheet stays mounted
+       the way a refetch leaves it. */
+    function SheetHost({ agent }: Readonly<{ agent: AgentSource }>) {
+      return createElement(AgentFormSheet, {
+        agent,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: payload => {
+          h.onSave(payload);
+          return Promise.resolve();
+        },
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { agent: mountedAgent }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+
+    act(() => {
+      renderer.update(
+        createElement(SheetHost, {
+          agent: {
+            ...base,
+            name: 'Renamed',
+            config: { ...base.config, permission: { bash: 'deny' }, disable: false },
+          },
+        })
+      );
+    });
+
+    // The fields, title, and permission note stay on what the sheet mounted with.
+    expect(findOne(renderer.root, 'SheetHeader').props.title).toBe('Reviewer');
+    expect(findField(renderer.root, 'Agent name').props.defaultValue).toBe('Reviewer');
+    expect(findField(renderer.root, 'Model override').props.defaultValue).toBe('anthropic/claude');
+    for (const node of toolSwitches(renderer.root)) {
+      expect(node.props.disabled).toBe(true);
+    }
+    expect(
+      findAll(renderer.root, 'Text').some(
+        node => node.props.children === i18n.t('profiles.agents.wholeToolRule', { rule: 'ask' })
+      )
+    ).toBe(true);
+
+    // An untouched sheet is not dirty against the mount snapshot.
+    pressCancel(renderer.root);
+    expect(h.confirm).not.toHaveBeenCalled();
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+
+    // Save merges the mount-time hidden config and permission, not the refetched ones.
+    pressDone(renderer.root);
+    expect(h.onSave).toHaveBeenCalledTimes(1);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      slug: 'reviewer',
+      name: 'Reviewer',
+      config: {
+        disable: true,
+        permission: 'ask',
+        model: 'anthropic/claude',
+      },
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
   });
 });

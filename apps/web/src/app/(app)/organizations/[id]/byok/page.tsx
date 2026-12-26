@@ -1,28 +1,13 @@
 import { Suspense } from 'react';
-import * as Sentry from '@sentry/nextjs';
-import { dehydrate, HydrationBoundary, isCancelledError, QueryClient } from '@tanstack/react-query';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { TRPCError } from '@trpc/server';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { rootRouter } from '@/routers/root-router';
+import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { BYOKContent } from '@/components/organizations/BYOKContent';
-
-/** A slow backend must not hold the page; the client loads what the server did not. */
-const BYOK_PAGE_PREFETCH_TIMEOUT_MS = 1500;
-
-function reportPrefetchError(error: unknown) {
-  // Timeout cancellations are expected; only genuine prefetch failures are useful.
-  if (isCancelledError(error)) return;
-  // Auth refusals are expected for signed-out requests; the client handles its
-  // own sign-in redirect.
-  if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
-    return;
-  }
-  Sentry.captureException(error);
-}
 
 async function OrganizationBYOKPageContent({
   organizationId,
@@ -35,12 +20,12 @@ async function OrganizationBYOKPageContent({
   // first render instead of flashing loading or error states. A failed or slow
   // prefetch is non-fatal: the client queries still fetch and retry.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-  try {
-    const prefetch = (async () => {
+  await runBoundedServerPrefetch({
+    queryClient,
+    reportErrorsAfterTimeout: true,
+    prefetch: async ({ isTimedOut }) => {
       const ctx = await createTRPCContext();
-      if (timedOut) return;
+      if (isTimedOut()) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const scopedInput = { organizationId };
       const queries: Promise<unknown>[] = [
@@ -62,32 +47,10 @@ async function OrganizationBYOKPageContent({
       }
       const results = await Promise.allSettled(queries);
       for (const result of results) {
-        if (result.status === 'rejected') reportPrefetchError(result.reason);
+        if (result.status === 'rejected') reportServerPrefetchError(result.reason);
       }
-    })();
-    // Once the race settles on timeout, a late rejection from this promise must
-    // not surface as an unhandled rejection.
-    void prefetch.catch(error => {
-      if (timedOut) reportPrefetchError(error);
-    });
-    await Promise.race([
-      prefetch,
-      new Promise<void>(resolve => {
-        timeout = setTimeout(() => {
-          timedOut = true;
-          resolve();
-        }, BYOK_PAGE_PREFETCH_TIMEOUT_MS);
-      }),
-    ]);
-    if (timedOut) {
-      // Abort in-flight prefetches so they do not duplicate the client's refetches.
-      await queryClient.cancelQueries();
-    }
-  } catch (error) {
-    reportPrefetchError(error);
-  } finally {
-    clearTimeout(timeout);
-  }
+    },
+  });
 
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>

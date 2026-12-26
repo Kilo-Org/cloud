@@ -22,6 +22,7 @@ import {
   useResubscribeDefaults,
 } from '@/app/api/organizations/hooks';
 import { usePostHog } from 'posthog-js/react';
+import { toast } from 'sonner';
 
 type UpgradeTrialDialogProps = {
   open: boolean;
@@ -109,11 +110,17 @@ export function UpgradeTrialDialog({
         billingCycle,
       });
 
-      if (result.url) {
-        window.location.href = result.url;
+      if (!result.url) {
+        throw new Error('Failed to create subscription link: missing checkout URL');
       }
+      window.location.href = result.url;
     } catch (error) {
       console.error('Failed to create subscription link:', error);
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to create subscription link'
+      );
       setIsPurchasing(false);
     }
   };

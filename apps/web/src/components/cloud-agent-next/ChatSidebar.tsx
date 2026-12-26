@@ -259,10 +259,7 @@ const SessionRow = memo(function SessionRow({
 
   const isV2 = session.sessionId.startsWith('ses_');
   const sidebarStatus = getSidebarSessionStatus(session);
-  const sessionActivityIndicatorKind = getSessionActivityIndicatorKind(
-    sidebarStatus,
-    session.sessionStatusUpdatedAt ?? null
-  );
+  const sessionActivityIndicatorKind = getSessionActivityIndicatorKind(sidebarStatus);
   const shouldReplaceTime = isLive || sessionActivityIndicatorKind !== null;
 
   return (
@@ -312,10 +309,7 @@ const SessionRow = memo(function SessionRow({
                   )}
                 >
                   {sessionActivityIndicatorKind ? (
-                    <SessionStatusIndicator
-                      status={sidebarStatus}
-                      statusUpdatedAt={session.sessionStatusUpdatedAt ?? null}
-                    />
+                    <SessionStatusIndicator status={sidebarStatus} />
                   ) : null}
                 </span>
               ) : (
@@ -878,12 +872,7 @@ const MemoizedWorktreeGroupRow = memo(function WorktreeGroupRowContent({
                       '[@media(any-pointer:coarse)]:invisible [@media(hover:none)]:invisible'
                   )}
                 >
-                  {activity.status && (
-                    <SessionStatusIndicator
-                      status={activity.status}
-                      statusUpdatedAt={activity.statusUpdatedAt}
-                    />
-                  )}
+                  {activity.status && <SessionStatusIndicator status={activity.status} />}
                 </span>
               ) : (
                 <span
@@ -1987,10 +1976,7 @@ export function ChatSidebar({
                   Remote
                 </div>
                 {liveOnlySessions.map(activeS => {
-                  const activityIndicatorKind = getSessionActivityIndicatorKind(
-                    activeS.status,
-                    null
-                  );
+                  const activityIndicatorKind = getSessionActivityIndicatorKind(activeS.status);
 
                   return (
                     <div
@@ -2022,7 +2008,7 @@ export function ChatSidebar({
                       )}
                       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                         {activityIndicatorKind ? (
-                          <SessionStatusIndicator status={activeS.status} statusUpdatedAt={null} />
+                          <SessionStatusIndicator status={activeS.status} />
                         ) : null}
                       </span>
                     </div>

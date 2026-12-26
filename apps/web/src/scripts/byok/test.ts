@@ -2,8 +2,18 @@ import 'dotenv/config';
 import OpenAI from 'openai';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
-import type { Stream } from 'openai/streaming';
-import type { ChatCompletionChunk } from 'openai/resources';
+import type { ChatCompletionCreateParamsStreaming } from 'openai/resources/chat/completions';
+
+type GatewayChatCompletionCreateParamsStreaming = ChatCompletionCreateParamsStreaming & {
+  providerOptions: {
+    gateway: {
+      only: string[];
+      byok: {
+        anthropic: { apiKey: string }[];
+      };
+    };
+  };
+};
 
 async function main() {
   // Get API key from command-line argument or environment variable
@@ -23,7 +33,7 @@ async function main() {
     baseURL: VERCEL_AI_GATEWAY.apiUrl,
   });
 
-  const stream = (await openai.chat.completions.create({
+  const request: GatewayChatCompletionCreateParamsStreaming = {
     model: 'anthropic/claude-sonnet-4.5',
     messages: [
       {
@@ -44,8 +54,9 @@ async function main() {
         },
       },
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any)) as unknown as Stream<ChatCompletionChunk>;
+  };
+
+  const stream = await openai.chat.completions.create(request);
 
   for await (const chunk of stream) {
     const content = chunk.choices[0]?.delta?.content;

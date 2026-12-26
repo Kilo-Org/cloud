@@ -1,47 +1,13 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
+import { useCopyToClipboard } from './useCopyToClipboard';
 
 export const CopyJsonButton: React.FC<{ rawData: object }> = ({ rawData }) => {
-  const [copied, setCopied] = useState(false);
-
-  // Reset copied state after 2 seconds
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => {
-      setCopied(false);
-    }, 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const { copied, copy } = useCopyToClipboard();
 
   const handleCopy = () => {
-    const jsonString = JSON.stringify(rawData, null, 2);
-
-    if (typeof window !== 'undefined' && window.navigator && window.navigator.clipboard) {
-      window.navigator.clipboard
-        .writeText(jsonString)
-        .then(() => {
-          setCopied(true);
-        })
-        .catch(error => console.error('Failed to copy JSON: ', error));
-    } else {
-      // Fallback for environments where clipboard API is not available
-      const textArea = document.createElement('textarea');
-      textArea.value = jsonString;
-      textArea.style.position = 'fixed';
-      document.body.appendChild(textArea);
-      textArea.focus();
-      textArea.select();
-      try {
-        const successful = document.execCommand('copy');
-        if (successful) {
-          setCopied(true);
-        }
-      } catch (err) {
-        console.error('Fallback: Could not copy JSON: ', err);
-      }
-      document.body.removeChild(textArea);
-    }
+    void copy(JSON.stringify(rawData, null, 2));
   };
 
   return (

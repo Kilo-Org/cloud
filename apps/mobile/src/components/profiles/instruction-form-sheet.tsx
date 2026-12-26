@@ -77,8 +77,14 @@ export function InstructionFormSheet({
 }: Readonly<InstructionFormSheetProps>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const nameRef = useFormDraftRef(draftScope, 'name', instruction?.name ?? '');
-  const contentRef = useFormDraftRef(draftScope, 'content', instruction?.content ?? '');
+  // The fields are mount-seeded while the edit source comes from a live query,
+  // so the open sheet keeps the instruction it mounted with: a background
+  // refetch must not change the title or dirty baseline under the typed text.
+  const [source] = useState(instruction);
+  const initialName = source?.name ?? '';
+  const initialContent = source?.content ?? '';
+  const nameRef = useFormDraftRef(draftScope, 'name', initialName);
+  const contentRef = useFormDraftRef(draftScope, 'content', initialContent);
   const [namePreview, setNamePreview] = useState(() => instructionNamePreview(nameRef.current));
   const [error, setError] = useState<InstructionInputError | null>(null);
   const { scrollRef, fieldLayout, scrollToField } = useFormFieldScroll<
@@ -100,9 +106,7 @@ export function InstructionFormSheet({
     contentKey === null ? undefined : t(contentKey, { max: INSTRUCTION_CONTENT_MAX_LENGTH });
 
   const { requestClose, requestDismiss, dialog } = useSheetDismissGuard({
-    isDirty: () =>
-      nameRef.current !== (instruction?.name ?? '') ||
-      contentRef.current !== (instruction?.content ?? ''),
+    isDirty: () => nameRef.current !== initialName || contentRef.current !== initialContent,
     // `isSaving` alone lags one render, so the burst window reads as idle; the
     // pending admission closes that window at once.
     isRunning: () => isSaving || feedback.status === 'pending',
@@ -145,7 +149,7 @@ export function InstructionFormSheet({
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>
       <SheetHeader
-        title={instruction ? t('profiles.instructionEditTitle') : t('profiles.addInstruction')}
+        title={source ? t('profiles.instructionEditTitle') : t('profiles.addInstruction')}
         onDone={submit}
         onCancel={requestClose}
         doneLabel={t('common.save')}

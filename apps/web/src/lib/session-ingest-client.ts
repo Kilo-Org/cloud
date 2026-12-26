@@ -1070,6 +1070,12 @@ export const MAX_SHARED_SESSION_PAGE_LIMIT = 200;
 /** Maximum number of cached shared-session transcripts. */
 export const SHARED_SESSION_CACHE_MAX_ENTRIES = 64;
 
+/** Largest single converted transcript retained in the cache, in bytes. */
+export const SHARED_SESSION_CACHE_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+
+/** Total approximate memory the cached transcripts may retain, in bytes. */
+export const SHARED_SESSION_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
 /** How long a cached shared-session transcript stays fresh, in milliseconds. */
 export const SHARED_SESSION_CACHE_TTL_MS = 60_000;
 
@@ -1091,6 +1097,12 @@ export type SharedSessionRead = {
   nextCursor: string | null;
   /** True when an older page can be requested with `nextCursor`. */
   hasMore: boolean;
+  /**
+   * How many older messages remain after this page. 0 for a full transcript, an
+   * unavailable transcript, or the oldest page. Lets a bounded pager say how
+   * much history it stopped short of.
+   */
+  olderMessageCount: number;
 };
 
 export type SharedSessionPageOptions = {
@@ -1109,17 +1121,56 @@ type CachedSharedSession = {
 type SharedSessionCacheEntry = {
   value: CachedSharedSession;
   expiresAt: number;
+  bytes: number;
 };
 
 const sharedSessionCache = new Map<string, SharedSessionCacheEntry>();
+let sharedSessionCacheBytes = 0;
+
+function deleteCachedSharedSession(shareToken: string): void {
+  const entry = sharedSessionCache.get(shareToken);
+  if (!entry) return;
+  sharedSessionCache.delete(shareToken);
+  sharedSessionCacheBytes = Math.max(0, sharedSessionCacheBytes - entry.bytes);
+}
+
+function sweepExpiredSharedSessionCache(now: number): void {
+  for (const [shareToken, entry] of sharedSessionCache) {
+    if (now >= entry.expiresAt) {
+      deleteCachedSharedSession(shareToken);
+    }
+  }
+}
+
+function estimateSharedSessionBytes(value: CachedSharedSession): number {
+  let bytes = 0;
+  const stack: unknown[] = [value.metadata, value.messages];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === 'string') {
+      bytes += Buffer.byteLength(current, 'utf8');
+    } else if (current === null || current === undefined) {
+      bytes += 4;
+    } else if (typeof current === 'number' || typeof current === 'boolean') {
+      bytes += 8;
+    } else if (Array.isArray(current)) {
+      bytes += 16;
+      for (const item of current) stack.push(item);
+    } else if (typeof current === 'object') {
+      bytes += 32;
+      for (const item of Object.values(current as Record<string, unknown>)) stack.push(item);
+    }
+  }
+  return bytes;
+}
 
 function readCachedSharedSession(shareToken: string): CachedSharedSession | null {
+  const now = Date.now();
+  // Sweep every expired entry, not only the one being looked up, so idle shares
+  // cannot keep occupying the byte budget after their TTL.
+  sweepExpiredSharedSessionCache(now);
   const entry = sharedSessionCache.get(shareToken);
   if (!entry) return null;
-  if (Date.now() >= entry.expiresAt) {
-    sharedSessionCache.delete(shareToken);
-    return null;
-  }
   // Refresh recency so the least-recently-used entry is evicted first.
   sharedSessionCache.delete(shareToken);
   sharedSessionCache.set(shareToken, entry);
@@ -1127,15 +1178,24 @@ function readCachedSharedSession(shareToken: string): CachedSharedSession | null
 }
 
 function writeCachedSharedSession(shareToken: string, value: CachedSharedSession): void {
-  sharedSessionCache.delete(shareToken);
+  deleteCachedSharedSession(shareToken);
+  const bytes = estimateSharedSessionBytes(value);
+  // A single oversized transcript is still served for this request, but never
+  // retained: one huge session must not evict every other warm transcript.
+  if (bytes > SHARED_SESSION_CACHE_MAX_ENTRY_BYTES) return;
   sharedSessionCache.set(shareToken, {
     value,
     expiresAt: Date.now() + SHARED_SESSION_CACHE_TTL_MS,
+    bytes,
   });
-  while (sharedSessionCache.size > SHARED_SESSION_CACHE_MAX_ENTRIES) {
+  sharedSessionCacheBytes += bytes;
+  while (
+    sharedSessionCache.size > SHARED_SESSION_CACHE_MAX_ENTRIES ||
+    sharedSessionCacheBytes > SHARED_SESSION_CACHE_MAX_BYTES
+  ) {
     const oldestKey = sharedSessionCache.keys().next().value;
     if (oldestKey === undefined) break;
-    sharedSessionCache.delete(oldestKey);
+    deleteCachedSharedSession(oldestKey);
   }
 }
 
@@ -1146,8 +1206,9 @@ function writeCachedSharedSession(shareToken: string, value: CachedSharedSession
 export function invalidateSharedSessionCache(shareToken?: string): void {
   if (shareToken === undefined) {
     sharedSessionCache.clear();
+    sharedSessionCacheBytes = 0;
   } else {
-    sharedSessionCache.delete(shareToken);
+    deleteCachedSharedSession(shareToken);
   }
 }
 
@@ -1173,14 +1234,17 @@ function normalizeSharedSessionLimit(limit: number | undefined): number {
  * `hasMore: false`. With `limit` (or `cursor`) messages are returned in
  * chronological order, walking backwards from the newest message or from just
  * before `cursor`, and `nextCursor` names the oldest message in the page when an
- * older page remains. Converted transcripts are cached in a bounded LRU+TTL map
- * so repeated page reads do not re-fetch or re-validate the snapshot.
+ * older page remains. Converted transcripts are cached in a byte- and
+ * entry-bounded LRU+TTL map, but every read re-resolves the share capability
+ * with the worker so revocation, rotation, expiry, and blocked accounts take
+ * effect immediately on every instance. An unavailable transcript is never
+ * cached, so Retry re-reads the snapshot.
  */
 export async function fetchSharedSession(
   shareToken: string,
   options?: SharedSessionPageOptions
 ): Promise<SharedSessionRead | null> {
-  const cached = readCachedSharedSession(shareToken) ?? (await loadSharedSession(shareToken));
+  const cached = await resolveSharedSession(shareToken);
   if (!cached) {
     return null;
   }
@@ -1195,6 +1259,7 @@ export async function fetchSharedSession(
       transcriptUnavailable: cached.transcriptUnavailable,
       nextCursor: null,
       hasMore: false,
+      olderMessageCount: 0,
     };
   }
 
@@ -1209,6 +1274,7 @@ export async function fetchSharedSession(
         transcriptUnavailable: cached.transcriptUnavailable,
         nextCursor: null,
         hasMore: false,
+        olderMessageCount: 0,
       };
     }
     end = cursorIndex;
@@ -1223,7 +1289,28 @@ export async function fetchSharedSession(
     transcriptUnavailable: cached.transcriptUnavailable,
     nextCursor,
     hasMore: nextCursor !== null,
+    olderMessageCount: start,
   };
+}
+
+/**
+ * Resolve the capability on every read. A cached transcript is never a cached
+ * capability: the worker's metadata read enforces `public_id` generation,
+ * revocation, blocked accounts, and JWT expiry, so a revoked link stops
+ * resolving immediately even on a warm instance. A null answer evicts the
+ * cached transcript; other failures propagate without serving stale data.
+ */
+async function resolveSharedSession(shareToken: string): Promise<CachedSharedSession | null> {
+  const cached = readCachedSharedSession(shareToken);
+  if (!cached) {
+    return loadSharedSession(shareToken);
+  }
+  const metadata = await fetchSharedSessionMetadata(shareToken);
+  if (!metadata) {
+    deleteCachedSharedSession(shareToken);
+    return null;
+  }
+  return { ...cached, metadata };
 }
 
 async function loadSharedSession(shareToken: string): Promise<CachedSharedSession | null> {
@@ -1232,19 +1319,19 @@ async function loadSharedSession(shareToken: string): Promise<CachedSharedSessio
     return null;
   }
 
-  let value: CachedSharedSession;
   if (shared.transcriptUnavailable || shared.snapshot === null) {
     // A valid capability whose snapshot read failed is not a dead link: the
     // metadata above resolved, so the viewer keeps the session and reports the
-    // transcript as unavailable rather than claiming the link expired.
-    value = { metadata: shared.metadata, messages: [], transcriptUnavailable: true };
-  } else {
-    value = {
-      metadata: shared.metadata,
-      messages: toSharedTranscriptMessages(shared.snapshot.messages),
-      transcriptUnavailable: false,
-    };
+    // transcript as unavailable rather than claiming the link expired. Do not
+    // cache the unavailable state: a Retry must re-read the snapshot instead of
+    // replaying the failure for the cache TTL.
+    return { metadata: shared.metadata, messages: [], transcriptUnavailable: true };
   }
+  const value: CachedSharedSession = {
+    metadata: shared.metadata,
+    messages: toSharedTranscriptMessages(shared.snapshot.messages),
+    transcriptUnavailable: false,
+  };
   writeCachedSharedSession(shareToken, value);
   return value;
 }

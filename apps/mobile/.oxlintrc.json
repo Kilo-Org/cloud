@@ -588,7 +588,7 @@
       // paginated transcript boundary together over one test setup.
       "files": ["src/components/shared-session/shared-session-screen.mounted.test.tsx"],
       "rules": {
-        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 480, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

@@ -174,6 +174,22 @@ function queryErrors(renderer: TestRenderer.ReactTestRenderer) {
   return renderer.root.findAll(node => Object.is(node.type, 'QueryError'));
 }
 
+type TranscriptProps = {
+  hasOlderMessages: boolean;
+  isLoadingOlderMessages: boolean;
+  olderMessagesError: unknown;
+  olderMessagesOmittedItemCount: number;
+  messages: { info: { id: string } }[];
+  onLoadOlderMessages: () => void;
+};
+
+function transcriptProps(renderer: TestRenderer.ReactTestRenderer): TranscriptProps | undefined {
+  const [transcript] = renderer.root.findAll(node =>
+    Object.is(node.type, 'SessionPreviewTranscript')
+  );
+  return (transcript as unknown as { props: TranscriptProps } | undefined)?.props;
+}
+
 // The date the subtitle prints for the same payload timestamp, in the language
 // the screen formats with. The screen adds the year to a session from an
 // earlier year and leaves it off one from the current year, comparing the
@@ -345,6 +361,32 @@ describe('shared session read failure', () => {
     expect(failure?.props.onRetry).toBeTypeOf('function');
     renderer.unmount();
   });
+
+  it('classifies a failed Retry after an unavailable transcript instead of replaying server copy', () => {
+    query.data = infiniteData({ ...repoSession('main'), transcriptUnavailable: true });
+    query.isError = true;
+    query.error = { data: { code: 'NOT_FOUND' } };
+    connectivity.value = 'online';
+    const renderer = renderScreen();
+
+    const [failure] = queryErrors(renderer);
+    expect(failure?.props.variant).toBe('not-found');
+    expect(failure?.props.onRetry).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('shows the offline face when a loaded transcript fails to refetch offline', () => {
+    query.data = infiniteData(repoSession('main'));
+    query.isError = true;
+    query.error = { message: 'Network request failed' };
+    connectivity.value = 'offline';
+    const renderer = renderScreen();
+
+    const [failure] = queryErrors(renderer);
+    expect(failure?.props.variant).toBe('offline');
+    expect(failure?.props.onRetry).toBeTypeOf('function');
+    renderer.unmount();
+  });
 });
 
 describe('shared session transcript boundary', () => {
@@ -357,6 +399,51 @@ describe('shared session transcript boundary', () => {
     );
     expect(transcripts).toHaveLength(1);
     expect(transcripts[0]?.props.untrusted).toBe(true);
+    renderer.unmount();
+  });
+
+  it('treats an unavailable later page as unavailable instead of end-of-history', () => {
+    query.data = infiniteData(sessionPage([{ info: { id: 'msg_1' }, parts: [] }]), {
+      ...sessionPage([]),
+      transcriptUnavailable: true,
+    });
+    const renderer = renderScreen();
+
+    const [failure] = queryErrors(renderer);
+    expect(failure?.props.variant).toBe('server');
+    expect(failure?.props.onRetry).toBeTypeOf('function');
+    expect(transcriptProps(renderer)).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('classifies a terminal older-page failure as non-retryable', () => {
+    query.data = infiniteData(sessionPage([{ info: { id: 'msg_1' }, parts: [] }]));
+    query.hasNextPage = true;
+    query.isFetchNextPageError = true;
+    query.isError = true;
+    query.error = { data: { code: 'NOT_FOUND' } };
+    const renderer = renderScreen();
+
+    const props = transcriptProps(renderer);
+    expect(props?.hasOlderMessages).toBe(true);
+    expect(props?.olderMessagesError).toEqual({ kind: 'invalid_data' });
+    renderer.unmount();
+  });
+
+  it('surfaces messages omitted at the retention bound and stops paging', () => {
+    const message = (id: string) => ({ info: { id }, parts: [] });
+    const pages = Array.from({ length: 5 }, (_, index) => ({
+      ...sessionPage([message(`msg_${index}`)]),
+      hasMore: true,
+      olderMessageCount: index === 4 ? 7 : 10,
+    }));
+    query.data = infiniteData(...pages);
+    query.hasNextPage = false;
+    const renderer = renderScreen();
+
+    const props = transcriptProps(renderer);
+    expect(props?.hasOlderMessages).toBe(false);
+    expect(props?.olderMessagesOmittedItemCount).toBe(7);
     renderer.unmount();
   });
 

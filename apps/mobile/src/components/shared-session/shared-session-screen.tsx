@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
-import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type OlderMessagesError, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { SessionPreviewTranscript } from '@/components/agents/session-preview-transcript';
 import { QueryError } from '@/components/query-error';
@@ -18,6 +18,7 @@ import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-s
 import {
   hasRetentionBudget,
   INFINITE_QUERY_MAX_PAGES,
+  stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
 import {
@@ -28,6 +29,7 @@ import {
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { sessionBranchLabel } from '@/lib/session-branch-label';
 import { useTRPC } from '@/lib/trpc';
+import { isRetryableTrpcError, readTrpcErrorField } from '@/lib/trpc-error';
 import { parseTimestamp } from '@/lib/utils';
 
 /**
@@ -44,7 +46,13 @@ const SHARED_TRANSCRIPT_PAGE_SIZE = 50;
 /** How long an unobserved shared transcript stays in the query cache. */
 const SHARED_TRANSCRIPT_GC_TIME_MS = 5 * 60_000;
 
-type SharedTranscriptPage = { messages: readonly StoredMessage[] };
+type SharedTranscriptPage = {
+  messages: readonly StoredMessage[];
+  transcriptUnavailable?: boolean;
+  hasMore?: boolean;
+  nextCursor?: string | null;
+  olderMessageCount?: number;
+};
 
 /**
  * Flatten pages into one oldest-first transcript, dropping duplicate message
@@ -68,6 +76,21 @@ function dedupeSharedTranscriptPages(
     }
   }
   return messages;
+}
+
+/**
+ * A failed older-page read: only retryable causes invite another attempt. A
+ * terminal code (a revoked share, a forbidden token) is shown as unavailable
+ * without a Retry CTA, and the list will not auto-refire it.
+ */
+function sharedOlderMessagesError(
+  isOlderPageError: boolean,
+  error: unknown
+): OlderMessagesError | null {
+  if (!isOlderPageError) {
+    return null;
+  }
+  return isRetryableTrpcError(error) ? { kind: 'retryable' } : { kind: 'invalid_data' };
 }
 
 function sharedCreatedDate(createdAt: string | null | undefined): Date | null {
@@ -146,7 +169,21 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
   const pages = query.data?.pages;
   const firstPage = pages?.[0];
   const metadata = firstPage?.metadata;
-  const transcriptUnavailable = firstPage?.transcriptUnavailable ?? false;
+  // A later page can report the transcript unavailable when the snapshot read
+  // fails after page one loaded; treat any unavailable page as the unavailable
+  // state instead of appending an empty terminal page.
+  const transcriptUnavailable = pages?.some(page => page.transcriptUnavailable) ?? false;
+  const lastPage = pages?.at(-1);
+  const retentionLimited = stoppedAtRetentionBound(
+    pages?.length ?? 0,
+    lastPage?.hasMore === true || lastPage?.nextCursor != null,
+    INFINITE_QUERY_MAX_PAGES
+  );
+  const olderMessageCount = lastPage?.olderMessageCount;
+  const olderMessagesOmittedItemCount = retentionLimited ? Math.max(1, olderMessageCount ?? 0) : 0;
+  const isOlderPageError = query.isFetchNextPageError;
+  const olderMessagesError = sharedOlderMessagesError(isOlderPageError, query.error);
+  const hasFatalReadError = query.isError && !isOlderPageError;
   const messages = dedupeSharedTranscriptPages(pages);
   const ownerName = metadata?.ownerName ?? t('sharedSession.someone');
   const repoLabel = metadata?.gitUrl ? formatGitUrlProject(metadata.gitUrl) : null;
@@ -200,10 +237,11 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
   }
 
   let body: ReactNode = null;
-  if (query.isError && query.data === undefined) {
+  if (hasFatalReadError) {
     // A dead link is terminal: NOT_FOUND is the expired/revoked/rotated-out
-    // answer, so the screen offers no retry that cannot succeed.
-    if (query.error.data?.code === 'NOT_FOUND') {
+    // answer, so the screen offers no retry that cannot succeed. A later-page
+    // failure keeps the transcript below instead of replacing it.
+    if (readTrpcErrorField(query.error, 'code') === 'NOT_FOUND') {
       body = (
         <QueryError
           variant="not-found"
@@ -254,9 +292,10 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
         // The transcript is this screen's whole body, so an empty one centres
         // in the band the header leaves instead of hugging the header.
         emptyPlacement="center"
-        hasOlderMessages={query.hasNextPage}
+        hasOlderMessages={query.hasNextPage && !retentionLimited}
         isLoadingOlderMessages={query.isFetchingNextPage}
-        olderMessagesError={query.isFetchNextPageError ? { kind: 'retryable' } : null}
+        olderMessagesError={olderMessagesError}
+        olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
         onLoadOlderMessages={() => {
           void query.fetchNextPage();
         }}

@@ -181,48 +181,47 @@ export async function findAttributionIdentityVerdict(
 ): Promise<AttributionIdentityVerdict> {
   // An interactive user token answers to the organization's live SSO policy; a workload token
   // keeps its grant-based admission.
-  if (claims.credential === 'uts' && claims.interactive) {
-    const row = await loadIdentityWithSsoRow(db, claims);
-    if (!row) return { admitted: false, refusal: 'identity_missing' };
-    const evaluated = evaluateIdentityRow(row, claims);
-    if ('refusal' in evaluated) return { admitted: false, refusal: evaluated.refusal };
-    if (row.id === null) return { admitted: false, refusal: 'membership_missing' };
-
-    const admittedBySso = await admitsInteractiveOrganizationCredentialFromRow(db, {
-      organizationId: row.id,
-      organization: {
-        id: row.id,
-        deletedAt: row.organizationDeletedAt,
-        domains: row.domains,
-        parentOrganizationId: row.parentOrganizationId,
-        parentId: row.parentId,
-        parentDeletedAt: row.parentDeletedAt,
-        parentDomains: row.parentDomains,
-        parentParentOrganizationId: row.parentParentOrganizationId,
-        workosOrganizationId: row.workosOrganizationId,
-        parentWorkosOrganizationId: row.parentWorkosOrganizationId,
-      },
-      amr: claims.amr,
-      ...(claims.tokenOrganizationId !== undefined && {
-        tokenOrganizationId: claims.tokenOrganizationId,
-      }),
-      ...(claims.ssoOrganizationId !== undefined && {
-        ssoOrganizationId: claims.ssoOrganizationId,
-      }),
-    });
-    if (!admittedBySso) return { admitted: false, refusal: 'sso_required' };
-    if (!isAttributionOrganizationRole(evaluated.organizationRole)) {
-      return { admitted: false, refusal: 'role_not_allowed' };
-    }
-    return { admitted: true, organizationRole: evaluated.organizationRole };
-  }
-
-  const row = await loadIdentityRow(db, claims);
+  const interactive = claims.credential === 'uts' && claims.interactive;
+  const row = interactive
+    ? await loadIdentityWithSsoRow(db, claims)
+    : await loadIdentityRow(db, claims);
   if (!row) return { admitted: false, refusal: 'identity_missing' };
   const evaluated = evaluateIdentityRow(row, claims);
   if ('refusal' in evaluated) return { admitted: false, refusal: evaluated.refusal };
-  if (claims.credential === 'uts' && !isAttributionOrganizationRole(evaluated.organizationRole)) {
-    return { admitted: false, refusal: 'role_not_allowed' };
+
+  if (claims.credential === 'uts') {
+    if (claims.interactive) {
+      const ssoRow = row as AttributionIdentityWithSsoRow;
+      if (ssoRow.id === null) {
+        return { admitted: false, refusal: 'membership_missing' };
+      }
+      const admittedBySso = await admitsInteractiveOrganizationCredentialFromRow(db, {
+        organizationId: ssoRow.id,
+        organization: {
+          id: ssoRow.id,
+          deletedAt: ssoRow.organizationDeletedAt,
+          domains: ssoRow.domains,
+          parentOrganizationId: ssoRow.parentOrganizationId,
+          parentId: ssoRow.parentId,
+          parentDeletedAt: ssoRow.parentDeletedAt,
+          parentDomains: ssoRow.parentDomains,
+          parentParentOrganizationId: ssoRow.parentParentOrganizationId,
+          workosOrganizationId: ssoRow.workosOrganizationId,
+          parentWorkosOrganizationId: ssoRow.parentWorkosOrganizationId,
+        },
+        amr: claims.amr,
+        ...(claims.tokenOrganizationId !== undefined && {
+          tokenOrganizationId: claims.tokenOrganizationId,
+        }),
+        ...(claims.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: claims.ssoOrganizationId,
+        }),
+      });
+      if (!admittedBySso) return { admitted: false, refusal: 'sso_required' };
+    }
+    if (!isAttributionOrganizationRole(evaluated.organizationRole)) {
+      return { admitted: false, refusal: 'role_not_allowed' };
+    }
   }
   return { admitted: true, organizationRole: evaluated.organizationRole };
 }

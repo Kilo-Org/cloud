@@ -128,8 +128,8 @@ const SaveReviewConfigInputSchema = buildSaveReviewConfigInputSchema({
   selectedRepositoryIds: organizationRepositoryIdsField,
   repositoryId: organizationRepositoryIdField,
   sandboxAllocation: sandboxAllocationSchema,
-  extraShape: {
-    ...OrganizationIdInputSchema.shape,
+  leadingShape: OrganizationIdInputSchema.shape,
+  trailingShape: {
     // Org-level council config (specialists + governance), shared by every council-enabled repo.
     // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
     council: CodeReviewCouncilConfigSchema.nullable().optional(),
@@ -149,8 +149,8 @@ const PatchReviewConfigInputSchema = buildPatchReviewConfigInputSchema({
   selectedRepositoryDeltaId: organizationRepositoryIdField,
   repositoryId: organizationRepositoryIdField,
   sandboxAllocation: sandboxAllocationSchema,
-  extraShape: {
-    ...OrganizationIdInputSchema.shape,
+  leadingShape: OrganizationIdInputSchema.shape,
+  trailingShape: {
     council: CodeReviewCouncilConfigSchema.nullable().optional(),
     councilEnabledRepositoryIds: organizationRepositoryIdsField.optional(),
   },

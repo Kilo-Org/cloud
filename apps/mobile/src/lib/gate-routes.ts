@@ -27,6 +27,7 @@ const TOUR_ROUTE_PATH = '/tour';
 /** Navigation targets for the bootstrap gates and the first-sign-in tour. */
 export const FORCE_UPDATE_ROUTE_HREF = FORCE_UPDATE_ROUTE_PATH;
 export const CONSENT_ROUTE_HREF = '/(app)/consent';
+export const CONSENT_DETAILS_ROUTE_HREF = '/(app)/consent-details';
 export const TOUR_ROUTE_HREF = '/(app)/tour';
 
 const GATE_ROUTE_PATH_SET: ReadonlySet<string> = new Set(GATE_ROUTE_PATHS);

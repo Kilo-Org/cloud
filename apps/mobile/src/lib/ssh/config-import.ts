@@ -1,4 +1,4 @@
-import { type SSH_AUTH_METHODS } from '@/lib/persist/schema';
+import { type SshAuthMethod } from '@kilocode/app-shared/analytics';
 
 import {
   type ExistingJumpHost,
@@ -20,8 +20,6 @@ import {
   type SshConfigForwardDraft,
 } from './ssh-config-forward';
 import { parseSshConfig, type SshConfigBlock, type SshConfigEntry } from './ssh-config-parse';
-
-type SshAuthMethod = (typeof SSH_AUTH_METHODS)[number];
 
 /** Something the preview says about a host before it is imported. */
 export type SshConfigWarning =

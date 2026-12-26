@@ -1,7 +1,8 @@
+import { type SshForwardDirection } from '@kilocode/app-shared/analytics';
 import { type SshConfigEntry } from './ssh-config-parse';
 
 export type SshConfigForwardDraft = Readonly<{
-  direction: 'local' | 'remote';
+  direction: SshForwardDirection;
   bindHost: string;
   bindPort: number;
   destinationHost: string;

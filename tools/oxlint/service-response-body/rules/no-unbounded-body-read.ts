@@ -225,7 +225,7 @@ export const noUnboundedBodyReadRule = defineRule({
     const assignments = new Map<Variable, ESTree.Expression[]>();
     const pending: { node: ESTree.MemberExpression; method: string }[] = [];
     return {
-      before() {
+      Program() {
         assignments.clear();
         pending.length = 0;
       },

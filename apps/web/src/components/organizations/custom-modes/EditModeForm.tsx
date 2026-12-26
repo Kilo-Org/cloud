@@ -79,7 +79,7 @@ export function EditModeForm({
   onSuccess,
   onCancel,
 }: EditModeFormProps) {
-  const { data, isLoading, error } = useOrganizationModeById(organizationId, modeId);
+  const { data, isLoading, error, refetch } = useOrganizationModeById(organizationId, modeId);
   const { data: modesData } = useOrganizationModes(organizationId);
   const updateMutation = useUpdateOrganizationMode();
   const deleteMutation = useDeleteOrganizationMode();
@@ -146,7 +146,7 @@ export function EditModeForm({
         title="Error Loading Mode"
         description="Failed to load mode details"
         error={error instanceof Error ? error : new Error('Mode not found')}
-        onRetry={() => {}}
+        onRetry={() => void refetch()}
       />
     );
   }

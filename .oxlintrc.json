@@ -9,6 +9,10 @@
     {
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
+    },
+    {
+      "name": "no-abort-signal-timeout",
+      "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
     }
   ],
   "options": {
@@ -209,6 +213,25 @@
       ],
       "rules": {
         "canonical-org-uuid/require-lowercase-org-uuid": "error"
+      }
+    },
+    {
+      // AbortSignal.timeout() cannot be cancelled in workerd: its timer stays
+      // pinned open for the full duration after the bounded work settles. Worker
+      // source must use the cancellable withTimeoutSignal/fetchWithTimeout helpers.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-abort-signal-timeout/no-abort-signal-timeout": "error"
       }
     },
     {

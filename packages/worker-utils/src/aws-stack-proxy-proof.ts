@@ -1,6 +1,7 @@
 import { AwsV4Signer } from 'aws4fetch';
 import { z } from 'zod';
 import { awsRegion, readAwsResponse, type AwsCredentials, type AwsFetch } from './aws-client';
+import { withTimeoutSignal } from './fetch-timeout';
 import { awsEc2InstanceIdSchema } from './aws-ec2';
 import {
   AWS_STACK_PROXY_NONCE_HEADER,
@@ -114,37 +115,46 @@ export async function verifyAwsStackProxyProof(input: {
   const age = Math.abs((input.now ?? Date.now)() - signedAt(proof.date));
   if (!(age <= MAX_PROOF_AGE_MS)) throw new AwsStackProxyProofError('stale');
 
-  let response: Response;
-  try {
-    response = await (input.fetch ?? fetch)(
-      new Request(stsUrl(region), {
-        method: 'POST',
-        headers: {
-          ...stsHeaders(proof.nonce),
-          'x-amz-date': proof.date,
-          'x-amz-security-token': proof.sessionToken,
-          authorization: proof.authorization,
-        },
-        body: STS_BODY,
-        redirect: 'manual',
-        signal: input.signal
-          ? AbortSignal.any([input.signal, AbortSignal.timeout(STS_TIMEOUT_MS)])
-          : AbortSignal.timeout(STS_TIMEOUT_MS),
-      })
-    );
-  } catch {
-    throw new AwsStackProxyProofError('unavailable');
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new AwsStackProxyProofError(
-      response.status >= 500 || response.status === 429 ? 'unavailable' : 'rejected'
-    );
-  }
   let arn: string | undefined;
   try {
-    arn = /<Arn>([^<]{1,2048})<\/Arn>/.exec(await readAwsResponse(response, 16_384))?.[1];
-  } catch {
+    arn = await withTimeoutSignal(
+      STS_TIMEOUT_MS,
+      async signal => {
+        let response: Response;
+        try {
+          response = await (input.fetch ?? fetch)(
+            new Request(stsUrl(region), {
+              method: 'POST',
+              headers: {
+                ...stsHeaders(proof.nonce),
+                'x-amz-date': proof.date,
+                'x-amz-security-token': proof.sessionToken,
+                authorization: proof.authorization,
+              },
+              body: STS_BODY,
+              redirect: 'manual',
+              signal,
+            })
+          );
+        } catch {
+          throw new AwsStackProxyProofError('unavailable');
+        }
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new AwsStackProxyProofError(
+            response.status >= 500 || response.status === 429 ? 'unavailable' : 'rejected'
+          );
+        }
+        try {
+          return /<Arn>([^<]{1,2048})<\/Arn>/.exec(await readAwsResponse(response, 16_384))?.[1];
+        } catch {
+          throw new AwsStackProxyProofError('unavailable');
+        }
+      },
+      input.signal
+    );
+  } catch (error) {
+    if (error instanceof AwsStackProxyProofError) throw error;
     throw new AwsStackProxyProofError('unavailable');
   }
   const prefix = `arn:aws:sts::${accountId}:assumed-role/${awsStackProxyRoleName(input.installationId)}/`;

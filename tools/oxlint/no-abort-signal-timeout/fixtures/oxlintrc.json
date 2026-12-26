@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-abort-signal-timeout", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-abort-signal-timeout/no-abort-signal-timeout": "error"
+  }
+}

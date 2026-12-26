@@ -90,7 +90,10 @@ import {
 } from '@/components/agents/session-goal-collapse';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
-import { resolveSelectionModelDisplay } from '@/components/agents/session-model-display';
+import {
+  resolveModelDisplay,
+  resolveSelectionModelDisplay,
+} from '@/components/agents/session-model-display';
 import { SessionFollowButton } from '@/components/agents/session-follow-button';
 import {
   canAutoApprovePermissions,
@@ -938,20 +941,7 @@ export function SessionDetailContent({
     if (!contextInfo) {
       return resolveSelectionModelDisplay(displayModel, modelOptionsForToolbar);
     }
-    const match = modelOptionsForToolbar.find(
-      option =>
-        (option.modelRef?.providerID === contextInfo.providerID &&
-          option.modelRef.modelID === contextInfo.modelID) ||
-        (contextInfo.providerID === 'kilo' &&
-          option.showGatewayMetadata &&
-          option.id === contextInfo.modelID)
-    );
-    return {
-      model: match?.name ?? match?.displayId ?? contextInfo.modelID,
-      provider:
-        match?.provider?.name ??
-        (contextInfo.providerID === 'kilo' ? 'Kilo' : contextInfo.providerID),
-    };
+    return resolveModelDisplay(contextInfo.providerID, contextInfo.modelID, modelOptionsForToolbar);
   }, [contextInfo, displayModel, modelOptionsForToolbar]);
   const setSessionConfig = useSetAtom(manager.atoms.sessionConfig);
 

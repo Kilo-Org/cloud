@@ -13,6 +13,7 @@ import {
   nextPrLinkVerification,
   nextPrLinkVerificationBatch,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
+  PR_LINK_REFRESH_COALESCE_MS,
   PR_LINK_RETRY_COOLDOWN_MS,
   PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
@@ -300,6 +301,80 @@ describe('useStandaloneSessions PR verification', () => {
   let root: Root;
   let queryClient: QueryClient;
 
+  type BatchResult = {
+    results: Array<{
+      sessionId: string;
+      associatedPr: { reviewDecisionPending: boolean } | null;
+      error: { code: string; message: string } | null;
+    }>;
+  };
+  type BatchResultItem = BatchResult['results'][number];
+
+  function requestedSessionIds(index: number) {
+    const call = mockRefreshAssociatedPullRequests.mock.calls[index];
+    return (call[0] as { sessionIds: string[] }).sessionIds;
+  }
+
+  function prSession(sessionId: string) {
+    return {
+      session_id: sessionId,
+      prLinkVerificationKey: `key_${sessionId}`,
+      status: 'idle',
+      updated_at: '2026-11-10T12:00:00Z',
+    };
+  }
+
+  function inputs(scope = 'a') {
+    const filters = {
+      organizationId: null,
+      createdOnPlatform: ['cloud-agent-web'],
+      gitUrl: [`https://github.com/acme/${scope}`],
+    };
+    return {
+      listInput: sidebarListInput({
+        ...filters,
+        updatedSince: '2026-11-05T00:00:00.000Z',
+      }),
+      searchInput: { search_string: '', ...filters },
+    };
+  }
+
+  function batchResult(
+    sessionIds: string[],
+    describe: (sessionId: string, index: number) => Partial<BatchResultItem> = () => ({})
+  ): BatchResult {
+    return {
+      results: sessionIds.map((sessionId, index) => {
+        const overrides = describe(sessionId, index);
+        return {
+          sessionId,
+          associatedPr: overrides.associatedPr ?? null,
+          error: overrides.error ?? null,
+        };
+      }),
+    };
+  }
+
+  async function settle() {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0);
+    });
+  }
+
+  async function settleUntil(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (predicate()) return;
+      await settle();
+    }
+    throw new Error(message);
+  }
+
+  async function advanceFakeTimers(milliseconds: number) {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(milliseconds);
+    });
+  }
+
   async function flush(ticks = 1) {
     for (let index = 0; index < ticks; index++) {
       await act(async () => {
@@ -526,6 +601,460 @@ describe('useStandaloneSessions PR verification', () => {
       await flush(2);
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+
+  it('coalesces refreshes across serial successful batches into one bounded window', async () => {
+    jest.useFakeTimers();
+    try {
+      const sessions = Array.from({ length: 45 }, (_, index) => prSession(`ses_${index}`));
+      mockListSessions.mockResolvedValue({ cliSessions: sessions });
+      const batches = [
+        Promise.withResolvers<BatchResult>(),
+        Promise.withResolvers<BatchResult>(),
+        Promise.withResolvers<BatchResult>(),
+      ];
+      let batchIndex = 0;
+      mockRefreshAssociatedPullRequests.mockImplementation(() => batches[batchIndex++].promise);
+      const { listInput, searchInput } = inputs();
+      const onPrChanged = jest.fn();
+      function Probe() {
+        useStandaloneSessions({
+          listInput,
+          searchInput,
+          isSearchActive: false,
+          onPrChanged,
+          userId: 'user-1',
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(
+          createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 1,
+        'first verification batch did not start'
+      );
+      await act(async () => {
+        batches[0].resolve(
+          batchResult(requestedSessionIds(0), (_sessionId, index) =>
+            index === 0 ? { associatedPr: { reviewDecisionPending: false } } : {}
+          )
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 2,
+        'second verification batch did not start'
+      );
+      await act(async () => {
+        batches[1].resolve(
+          batchResult(requestedSessionIds(1), (_sessionId, index) =>
+            index === 0 ? { associatedPr: { reviewDecisionPending: false } } : {}
+          )
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 3,
+        'third verification batch did not start'
+      );
+      await act(async () => {
+        batches[2].resolve(
+          batchResult(requestedSessionIds(2), (_sessionId, index) =>
+            index === 0 ? { associatedPr: { reviewDecisionPending: false } } : {}
+          )
+        );
+      });
+      await settle();
+
+      expect([0, 1, 2].map(index => requestedSessionIds(index).length)).toEqual([20, 20, 5]);
+      expect(onPrChanged).not.toHaveBeenCalled();
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS - 1);
+      expect(onPrChanged).not.toHaveBeenCalled();
+      await advanceFakeTimers(1);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+      await settle();
+      expect(mockRefreshAssociatedPullRequests).toHaveBeenCalledTimes(3);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('refreshes promptly once for a single successful batch', async () => {
+    jest.useFakeTimers();
+    try {
+      mockListSessions.mockResolvedValue({ cliSessions: [prSession('ses_0')] });
+      const result = Promise.withResolvers<BatchResult>();
+      mockRefreshAssociatedPullRequests.mockImplementation(() => result.promise);
+      const { listInput, searchInput } = inputs();
+      const onPrChanged = jest.fn();
+      function Probe() {
+        useStandaloneSessions({
+          listInput,
+          searchInput,
+          isSearchActive: false,
+          onPrChanged,
+          userId: 'user-1',
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(
+          createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 1,
+        'verification batch did not start'
+      );
+      await act(async () => {
+        result.resolve(
+          batchResult(['ses_0'], () => ({ associatedPr: { reviewDecisionPending: false } }))
+        );
+      });
+      await settle();
+
+      expect(onPrChanged).not.toHaveBeenCalled();
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS - 1);
+      expect(onPrChanged).not.toHaveBeenCalled();
+      await advanceFakeTimers(1);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not schedule a refresh when no result has an associated PR', async () => {
+    jest.useFakeTimers();
+    try {
+      mockListSessions.mockResolvedValue({ cliSessions: [prSession('ses_0')] });
+      const result = Promise.withResolvers<BatchResult>();
+      mockRefreshAssociatedPullRequests.mockImplementation(() => result.promise);
+      const { listInput, searchInput } = inputs();
+      const onPrChanged = jest.fn();
+      function Probe() {
+        useStandaloneSessions({
+          listInput,
+          searchInput,
+          isSearchActive: false,
+          onPrChanged,
+          userId: 'user-1',
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(
+          createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 1,
+        'verification batch did not start'
+      );
+      await act(async () => {
+        result.resolve(batchResult(['ses_0']));
+      });
+      await settle();
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS * 2);
+
+      expect(mockRefreshAssociatedPullRequests).toHaveBeenCalledTimes(1);
+      expect(onPrChanged).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps partial errors and retries while still coalescing refresh notifications', async () => {
+    jest.useFakeTimers();
+    try {
+      const sessions = Array.from({ length: 25 }, (_, index) => prSession(`ses_${index}`));
+      mockListSessions.mockResolvedValue({ cliSessions: sessions });
+      const batches = [Promise.withResolvers<BatchResult>(), Promise.withResolvers<BatchResult>()];
+      let batchIndex = 0;
+      mockRefreshAssociatedPullRequests.mockImplementation(() => batches[batchIndex++].promise);
+      const { listInput, searchInput } = inputs();
+      const onPrChanged = jest.fn();
+      function Probe() {
+        useStandaloneSessions({
+          listInput,
+          searchInput,
+          isSearchActive: false,
+          onPrChanged,
+          userId: 'user-1',
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(
+          createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 1,
+        'first verification batch did not start'
+      );
+      await act(async () => {
+        batches[0].resolve(
+          batchResult(requestedSessionIds(0), sessionId => {
+            if (sessionId === 'ses_0') return { associatedPr: { reviewDecisionPending: false } };
+            if (sessionId === 'ses_1') {
+              return {
+                error: { code: 'SERVICE_UNAVAILABLE', message: 'Temporarily unavailable' },
+              };
+            }
+            if (sessionId === 'ses_2') {
+              return { error: { code: 'BAD_REQUEST', message: 'Rejected' } };
+            }
+            return {};
+          })
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 2,
+        'retryable failure was not retried in the next batch'
+      );
+      expect(requestedSessionIds(1)).toEqual([
+        'ses_1',
+        'ses_20',
+        'ses_21',
+        'ses_22',
+        'ses_23',
+        'ses_24',
+      ]);
+      await act(async () => {
+        batches[1].resolve(batchResult(requestedSessionIds(1)));
+      });
+      await settle();
+
+      expect(onPrChanged).not.toHaveBeenCalled();
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS - 1);
+      expect(onPrChanged).not.toHaveBeenCalled();
+      await advanceFakeTimers(1);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+      expect(mockRefreshAssociatedPullRequests).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps processing a long queue while refreshing at most once per bounded window', async () => {
+    jest.useFakeTimers();
+    try {
+      const sessions = Array.from({ length: 45 }, (_, index) => prSession(`ses_${index}`));
+      mockListSessions.mockResolvedValue({ cliSessions: sessions });
+      const batches = [
+        Promise.withResolvers<BatchResult>(),
+        Promise.withResolvers<BatchResult>(),
+        Promise.withResolvers<BatchResult>(),
+      ];
+      let batchIndex = 0;
+      mockRefreshAssociatedPullRequests.mockImplementation(() => batches[batchIndex++].promise);
+      const { listInput, searchInput } = inputs();
+      const onPrChanged = jest.fn();
+      function Probe() {
+        useStandaloneSessions({
+          listInput,
+          searchInput,
+          isSearchActive: false,
+          onPrChanged,
+          userId: 'user-1',
+        });
+        return null;
+      }
+      const resolveBatch = async (index: number) => {
+        await act(async () => {
+          batches[index].resolve(
+            batchResult(requestedSessionIds(index), (_sessionId, itemIndex) =>
+              itemIndex === 0 ? { associatedPr: { reviewDecisionPending: false } } : {}
+            )
+          );
+        });
+      };
+
+      await act(async () => {
+        root.render(
+          createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 1,
+        'first verification batch did not start'
+      );
+      await resolveBatch(0);
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 2,
+        'second verification batch did not start'
+      );
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS - 1);
+      await resolveBatch(1);
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 3,
+        'third verification batch did not start'
+      );
+
+      expect(onPrChanged).not.toHaveBeenCalled();
+      await advanceFakeTimers(1);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+
+      await resolveBatch(2);
+      await settle();
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS - 1);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+      await advanceFakeTimers(1);
+      expect(onPrChanged).toHaveBeenCalledTimes(2);
+      expect([0, 1, 2].flatMap(requestedSessionIds)).toHaveLength(45);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('flushes against the original scope on scope changes and ignores stale scope results', async () => {
+    jest.useFakeTimers();
+    try {
+      mockListSessions.mockImplementation(async (input: { gitUrl?: string[] }) => {
+        const scope = (input.gitUrl?.[0] ?? 'https://github.com/acme/a').split('/').pop() ?? 'a';
+        return { cliSessions: [prSession(`ses_${scope}`)] };
+      });
+      const batches = [
+        Promise.withResolvers<BatchResult>(),
+        Promise.withResolvers<BatchResult>(),
+        Promise.withResolvers<BatchResult>(),
+      ];
+      let batchIndex = 0;
+      mockRefreshAssociatedPullRequests.mockImplementation(() => {
+        const batch = batches[batchIndex++];
+        return batch ? batch.promise : new Promise(() => {});
+      });
+      const callbacks = {
+        a: jest.fn(),
+        b: jest.fn(),
+        c: jest.fn(),
+      };
+      function Probe({ scope }: { scope: 'a' | 'b' | 'c' }) {
+        const { listInput, searchInput } = inputs(scope);
+        useStandaloneSessions({
+          listInput,
+          searchInput,
+          isSearchActive: false,
+          onPrChanged: callbacks[scope],
+          userId: `user-${scope}`,
+        });
+        return null;
+      }
+      const renderScope = async (scope: 'a' | 'b' | 'c') => {
+        await act(async () => {
+          root.render(
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(Probe, { scope })
+            )
+          );
+        });
+      };
+
+      await renderScope('a');
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 1,
+        'scope a batch did not start'
+      );
+      await renderScope('b');
+      await settle();
+      await act(async () => {
+        batches[0].resolve(
+          batchResult(requestedSessionIds(0), () => ({
+            associatedPr: { reviewDecisionPending: false },
+          }))
+        );
+      });
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 2,
+        'scope b batch did not start'
+      );
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS);
+      expect(callbacks.a).toHaveBeenCalledTimes(1);
+      expect(callbacks.b).not.toHaveBeenCalled();
+
+      await act(async () => {
+        batches[1].resolve(
+          batchResult(requestedSessionIds(1), () => ({
+            associatedPr: { reviewDecisionPending: false },
+          }))
+        );
+      });
+      await settle();
+      expect(callbacks.b).not.toHaveBeenCalled();
+
+      await renderScope('c');
+      await settle();
+      expect(callbacks.b).toHaveBeenCalledTimes(1);
+      expect(callbacks.c).not.toHaveBeenCalled();
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS);
+      expect(callbacks.b).toHaveBeenCalledTimes(1);
+      expect(callbacks.c).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('flushes a pending refresh when the hook unmounts', async () => {
+    jest.useFakeTimers();
+    try {
+      mockListSessions.mockResolvedValue({ cliSessions: [prSession('ses_0')] });
+      const result = Promise.withResolvers<BatchResult>();
+      mockRefreshAssociatedPullRequests.mockImplementation(() => result.promise);
+      const { listInput, searchInput } = inputs();
+      const onPrChanged = jest.fn();
+      function Hook() {
+        useStandaloneSessions({
+          listInput,
+          searchInput,
+          isSearchActive: false,
+          onPrChanged,
+          userId: 'user-1',
+        });
+        return null;
+      }
+      function Frame({ visible }: { visible: boolean }) {
+        return visible ? createElement(Hook) : null;
+      }
+      const renderFrame = async (visible: boolean) => {
+        await act(async () => {
+          root.render(
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(Frame, { visible })
+            )
+          );
+        });
+      };
+
+      await renderFrame(true);
+      await settleUntil(
+        () => mockRefreshAssociatedPullRequests.mock.calls.length === 1,
+        'verification batch did not start'
+      );
+      await act(async () => {
+        result.resolve(
+          batchResult(['ses_0'], () => ({ associatedPr: { reviewDecisionPending: false } }))
+        );
+      });
+      await settle();
+      expect(onPrChanged).not.toHaveBeenCalled();
+
+      await renderFrame(false);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+      await advanceFakeTimers(PR_LINK_REFRESH_COALESCE_MS);
+      expect(onPrChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
     }
   });
 });

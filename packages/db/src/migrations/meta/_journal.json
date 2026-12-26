@@ -4054,6 +4054,13 @@
       "when": 1798234000000,
       "tag": "0578_security_audit_log_effective_at_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 579,
+      "version": "7",
+      "when": 1798235000000,
+      "tag": "0579_credit_transactions_org_visible_ledger_index",
+      "breakpoints": true
     }
   ]
 }

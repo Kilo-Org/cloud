@@ -95,6 +95,7 @@ export function FeatureInterestUserList({
                 onClick={() => setShowQueries(!showQueries)}
                 className="text-muted-foreground hover:text-foreground transition-colors"
                 title="Show PostHog queries"
+                aria-label="Show PostHog queries"
               >
                 <HelpCircle className="h-5 w-5" />
               </button>

@@ -12,7 +12,6 @@ import {
   type UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
 import { normalizeTransportPayload } from '@/components/agents/mobile-session-transport-payload';
-import { withCloudAgentDiagnostics } from '@/components/agents/mobile-session-diagnostics';
 import { RequestDeadlineError } from '@kilocode/event-service';
 import {
   fetchMobileSessionSnapshotPage,
@@ -740,15 +739,8 @@ export function createMobileAgentSessionManager({
         ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
       };
     },
-    getTicket: async (
-      sessionId: CloudAgentSessionId
-    ): Promise<{ ticket: string; expiresAt: number }> => {
-      const result = await withCloudAgentDiagnostics('getTicket', organizationId, async () => {
-        const ticket = await fetchCloudAgentStreamTicket(sessionId, organizationId);
-        return ticket;
-      });
-      return result;
-    },
+    getTicket: (sessionId: CloudAgentSessionId): Promise<{ ticket: string; expiresAt: number }> =>
+      fetchCloudAgentStreamTicket(sessionId, organizationId),
     fetchSnapshot: async (id: KiloSessionId) => {
       // Bounded fallback: the transports prefer `fetchSnapshotPage`, and this
       // legacy seam now reads the same newest page instead of exporting the
@@ -822,134 +814,118 @@ export function createMobileAgentSessionManager({
     },
     api: {
       send: async input => {
-        await withCloudAgentDiagnostics('send', organizationId, async () => {
-          const baseInput = {
-            cloudAgentSessionId: input.sessionId as string,
-            payload: input.payload,
-            messageId: input.messageId,
-            ...(input.attachments ? { attachments: input.attachments } : {}),
-          };
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.sendMessage.mutate(
-              { ...baseInput, organizationId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.sendMessage.mutate(baseInput, skipBatchOptions);
-        });
-      },
-      /* eslint-disable @typescript-eslint/promise-function-async, require-await -- thin tRPC passthrough */
-      cancelQueuedMessage: async input =>
-        withCloudAgentDiagnostics('cancelQueuedMessage', organizationId, async () => {
-          if (organizationId) {
-            return trpcClient.organizations.cloudAgentNext.cancelQueuedMessage.mutate(
-              { sessionId: input.sessionId, messageId: input.messageId, organizationId },
-              skipBatchOptions
-            );
-          }
-          return trpcClient.cloudAgentNext.cancelQueuedMessage.mutate(
-            { sessionId: input.sessionId, messageId: input.messageId },
-            skipBatchOptions
-          );
-        }),
-      /* eslint-enable @typescript-eslint/promise-function-async, require-await */
-      interrupt: async payload => {
-        await withCloudAgentDiagnostics('interrupt', organizationId, async () => {
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.interruptSession.mutate(
-              { organizationId, sessionId: payload.sessionId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.interruptSession.mutate(
-            { sessionId: payload.sessionId },
-            skipBatchOptions
-          );
-        });
-      },
-      answer: async payload => {
-        await withCloudAgentDiagnostics('answer', organizationId, async () => {
-          const input = {
-            sessionId: payload.sessionId,
-            questionId: payload.requestId,
-            answers: payload.answers,
-          };
-          const answered = organizationId
-            ? await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
-                { ...input, organizationId },
-                skipBatchOptions
-              )
-            : await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
-          assertInteractionPending(answered);
-        });
-      },
-      reject: async payload => {
-        await withCloudAgentDiagnostics('reject', organizationId, async () => {
-          const input = {
-            sessionId: payload.sessionId,
-            questionId: payload.requestId,
-          };
-          const rejected = organizationId
-            ? await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
-                { ...input, organizationId },
-                skipBatchOptions
-              )
-            : await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
-          assertInteractionPending(rejected);
-        });
-      },
-      respondToPermission: async payload => {
-        await withCloudAgentDiagnostics('permission', organizationId, async () => {
-          // The one answer path: the activity action runs the same body
-          // (`runGlanceableApprove` -> `answerSessionPermission`).
-          const answered = await answerSessionPermission({
-            cloudAgentSessionId: payload.sessionId,
-            organizationId,
-            requestId: payload.requestId,
-            response: payload.response,
-          });
-          assertInteractionPending(answered);
-        });
-      },
-    },
-    prepare: async input => {
-      const prepared = await withCloudAgentDiagnostics('prepare', organizationId, async () => {
-        const castInput = {
-          ...input,
-          initialPayload: input.initialPayload
-            ? normalizeTransportPayload(input.initialPayload)
-            : undefined,
-          mode: input.mode as AgentMode,
+        const baseInput = {
+          cloudAgentSessionId: input.sessionId as string,
+          payload: input.payload,
+          messageId: input.messageId,
+          ...(input.attachments ? { attachments: input.attachments } : {}),
         };
-        const result = organizationId
-          ? await trpcClient.organizations.cloudAgentNext.prepareSession.mutate(
-              { ...castInput, organizationId },
-              skipBatchOptions
-            )
-          : await trpcClient.cloudAgentNext.prepareSession.mutate(castInput, skipBatchOptions);
-        return {
-          cloudAgentSessionId: result.cloudAgentSessionId as CloudAgentSessionId,
-          kiloSessionId: result.kiloSessionId as KiloSessionId,
-        };
-      });
-      return prepared;
-    },
-    initiate: async input => {
-      await withCloudAgentDiagnostics('initiate', organizationId, async () => {
         if (organizationId) {
-          await trpcClient.organizations.cloudAgentNext.initiateFromPreparedSession.mutate(
-            { cloudAgentSessionId: input.cloudAgentSessionId, organizationId },
+          await trpcClient.organizations.cloudAgentNext.sendMessage.mutate(
+            { ...baseInput, organizationId },
             skipBatchOptions
           );
           return;
         }
-        await trpcClient.cloudAgentNext.initiateFromPreparedSession.mutate(
-          { cloudAgentSessionId: input.cloudAgentSessionId },
+        await trpcClient.cloudAgentNext.sendMessage.mutate(baseInput, skipBatchOptions);
+      },
+      /* eslint-disable @typescript-eslint/promise-function-async, require-await -- thin tRPC passthrough */
+      cancelQueuedMessage: async input => {
+        if (organizationId) {
+          return trpcClient.organizations.cloudAgentNext.cancelQueuedMessage.mutate(
+            { sessionId: input.sessionId, messageId: input.messageId, organizationId },
+            skipBatchOptions
+          );
+        }
+        return trpcClient.cloudAgentNext.cancelQueuedMessage.mutate(
+          { sessionId: input.sessionId, messageId: input.messageId },
           skipBatchOptions
         );
-      });
+      },
+      /* eslint-enable @typescript-eslint/promise-function-async, require-await */
+      interrupt: async payload => {
+        if (organizationId) {
+          await trpcClient.organizations.cloudAgentNext.interruptSession.mutate(
+            { organizationId, sessionId: payload.sessionId },
+            skipBatchOptions
+          );
+          return;
+        }
+        await trpcClient.cloudAgentNext.interruptSession.mutate(
+          { sessionId: payload.sessionId },
+          skipBatchOptions
+        );
+      },
+      answer: async payload => {
+        const input = {
+          sessionId: payload.sessionId,
+          questionId: payload.requestId,
+          answers: payload.answers,
+        };
+        const answered = organizationId
+          ? await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
+              { ...input, organizationId },
+              skipBatchOptions
+            )
+          : await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+        assertInteractionPending(answered);
+      },
+      reject: async payload => {
+        const input = {
+          sessionId: payload.sessionId,
+          questionId: payload.requestId,
+        };
+        const rejected = organizationId
+          ? await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
+              { ...input, organizationId },
+              skipBatchOptions
+            )
+          : await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+        assertInteractionPending(rejected);
+      },
+      respondToPermission: async payload => {
+        // The one answer path: the activity action runs the same body
+        // (`runGlanceableApprove` -> `answerSessionPermission`).
+        const answered = await answerSessionPermission({
+          cloudAgentSessionId: payload.sessionId,
+          organizationId,
+          requestId: payload.requestId,
+          response: payload.response,
+        });
+        assertInteractionPending(answered);
+      },
+    },
+    prepare: async input => {
+      const castInput = {
+        ...input,
+        initialPayload: input.initialPayload
+          ? normalizeTransportPayload(input.initialPayload)
+          : undefined,
+        mode: input.mode as AgentMode,
+      };
+      const result = organizationId
+        ? await trpcClient.organizations.cloudAgentNext.prepareSession.mutate(
+            { ...castInput, organizationId },
+            skipBatchOptions
+          )
+        : await trpcClient.cloudAgentNext.prepareSession.mutate(castInput, skipBatchOptions);
+      return {
+        cloudAgentSessionId: result.cloudAgentSessionId as CloudAgentSessionId,
+        kiloSessionId: result.kiloSessionId as KiloSessionId,
+      };
+    },
+    initiate: async input => {
+      if (organizationId) {
+        await trpcClient.organizations.cloudAgentNext.initiateFromPreparedSession.mutate(
+          { cloudAgentSessionId: input.cloudAgentSessionId, organizationId },
+          skipBatchOptions
+        );
+        return;
+      }
+      await trpcClient.cloudAgentNext.initiateFromPreparedSession.mutate(
+        { cloudAgentSessionId: input.cloudAgentSessionId },
+        skipBatchOptions
+      );
     },
     // The SDK states a failed send itself: `send` calls this hook and then
     // sets an error status indicator (packages/cloud-agent-sdk/src/

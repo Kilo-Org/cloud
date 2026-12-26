@@ -126,6 +126,7 @@ import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/consta
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { readProfileUsage } from '@/lib/profile-usage';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
   billingHistoryResponseSchema,
@@ -334,9 +335,16 @@ const KiloPassSubscriptionStateSchema = KiloPassSubscriptionStateBaseSchema.exte
   scheduledChange: KiloPassScheduledChangeSchema.nullable(),
 });
 
+const GetStateInputSchema = z
+  .object({
+    includeAverageMonthlyUsageLast3Months: z.boolean().optional(),
+  })
+  .optional();
+
 const GetStateOutputSchema = z.object({
   subscription: KiloPassSubscriptionStateSchema.nullable(),
   isEligibleForFirstMonthPromo: z.boolean(),
+  averageMonthlyUsageUsd: z.number().nullable().optional(),
 });
 
 const GetAverageMonthlyUsageLast3MonthsOutputSchema = z.object({
@@ -1701,6 +1709,107 @@ export async function resolveKiloPassStateForQuery(
   return getKiloPassStateForUser(db, ctx.user.id);
 }
 
+async function getAverageMonthlyUsageLast3MonthsUsd(params: {
+  userId: string;
+  route: string;
+  omitErrorMessage?: boolean;
+}): Promise<number> {
+  const now = dayjs().utc();
+  const since = now.subtract(3, 'months').startOf('day');
+  const coverage = await getUsageCoverage();
+  // Allow the usual few hours of rollup lag, but never recommend a tier from partial history.
+  if (
+    !coverage ||
+    since.isBefore(coverage.startDate) ||
+    now.subtract(8, 'hours').isAfter(coverage.endDate)
+  ) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Three months of usage history are temporarily unavailable',
+    });
+  }
+
+  const usage = await timedUsageQuery(
+    {
+      db: readDb,
+      route: params.route,
+      queryLabel: 'kilo_pass_avg_3mo_usage',
+      scope: 'user',
+      period: '3months',
+      omitErrorMessage: params.omitErrorMessage,
+      snapshot: true,
+    },
+    tx =>
+      readProfileUsage(tx, {
+        userId: params.userId,
+        scope: { kind: 'personal' },
+        since: since.toISOString(),
+        groupBy: {},
+        coverage,
+      })
+  );
+
+  const totalCost_mUsd = usage.reduce((total, day) => total + day.total_cost, 0);
+  return roundToCents(fromMicrodollars(totalCost_mUsd) / 3);
+}
+
+async function withUsageReadDeadline<T>(run: () => Promise<T>): Promise<T> {
+  const remainingTimeoutMs = currentUsageReadScope()?.remainingTimeoutMs();
+  if (remainingTimeoutMs === undefined) return run();
+  if (remainingTimeoutMs <= 0) {
+    throw new TRPCError({
+      code: 'TIMEOUT',
+      message: 'Usage data temporarily unavailable',
+    });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      run(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new TRPCError({
+              code: 'TIMEOUT',
+              message: 'Usage data temporarily unavailable',
+            })
+          );
+        }, remainingTimeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveAverageMonthlyUsageLast3MonthsOrNull(params: {
+  userId: string;
+  route: string;
+  omitErrorMessage?: boolean;
+}): Promise<number | null> {
+  try {
+    return await withUsageReadDeadline(() => getAverageMonthlyUsageLast3MonthsUsd(params));
+  } catch (error) {
+    if (
+      error instanceof TRPCError &&
+      (error.code === 'SERVICE_UNAVAILABLE' || error.code === 'TIMEOUT')
+    ) {
+      return null;
+    }
+    captureException(error);
+    return null;
+  }
+}
+
+function withAverageMonthlyUsage<T extends Record<string, unknown>>(
+  state: T,
+  includeAverageMonthlyUsageLast3Months: boolean,
+  averageMonthlyUsageUsd: number | null | undefined
+): T & { averageMonthlyUsageUsd?: number | null } {
+  if (!includeAverageMonthlyUsageLast3Months) return state;
+  return { ...state, averageMonthlyUsageUsd: averageMonthlyUsageUsd ?? null };
+}
+
 export const kiloPassRouter = createTRPCRouter({
   getPurchasePresentation: personalKiloPassProcedure
     .input(GetPurchasePresentationInputSchema)
@@ -1717,42 +1826,11 @@ export const kiloPassRouter = createTRPCRouter({
   getAverageMonthlyUsageLast3Months: personalKiloPassProcedure
     .output(GetAverageMonthlyUsageLast3MonthsOutputSchema)
     .query(async ({ ctx }) => {
-      const now = dayjs().utc();
-      const since = now.subtract(3, 'months').startOf('day');
-      const coverage = await getUsageCoverage();
-      // Allow the usual few hours of rollup lag, but never recommend a tier from partial history.
-      if (
-        !coverage ||
-        since.isBefore(coverage.startDate) ||
-        now.subtract(8, 'hours').isAfter(coverage.endDate)
-      ) {
-        throw new TRPCError({
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Three months of usage history are temporarily unavailable',
-        });
-      }
-
-      const usage = await timedUsageQuery(
-        {
-          db: readDb,
-          route: 'kiloPass.getAverageMonthlyUsageLast3Months',
-          queryLabel: 'kilo_pass_avg_3mo_usage',
-          scope: 'user',
-          period: '3months',
-          snapshot: true,
-        },
-        tx =>
-          readProfileUsage(tx, {
-            userId: ctx.user.id,
-            scope: { kind: 'personal' },
-            since: since.toISOString(),
-            groupBy: {},
-            coverage,
-          })
-      );
-
-      const totalCost_mUsd = usage.reduce((total, day) => total + day.total_cost, 0);
-      const averageMonthlyUsageUsd = roundToCents(fromMicrodollars(totalCost_mUsd) / 3);
+      const averageMonthlyUsageUsd = await getAverageMonthlyUsageLast3MonthsUsd({
+        userId: ctx.user.id,
+        route: 'kiloPass.getAverageMonthlyUsageLast3Months',
+        omitErrorMessage: ctx.userBearerFamily === 'uts',
+      });
       return { averageMonthlyUsageUsd };
     }),
 
@@ -1866,14 +1944,28 @@ export const kiloPassRouter = createTRPCRouter({
 
   getState: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(GetStateInputSchema)
     .output(GetStateOutputSchema)
-    .query(async ({ ctx }) => {
+    .query(async ({ ctx, input }) => {
+      const includeAverageMonthlyUsageLast3Months =
+        input?.includeAverageMonthlyUsageLast3Months === true;
+      const usageParams = {
+        userId: ctx.user.id,
+        route: 'kiloPass.getState',
+        omitErrorMessage: ctx.userBearerFamily === 'uts',
+      };
       const subscriptionBase = await resolveKiloPassStateForQuery(ctx);
       if (!subscriptionBase) {
-        return {
-          subscription: null,
-          isEligibleForFirstMonthPromo: true,
-        };
+        return withAverageMonthlyUsage(
+          {
+            subscription: null,
+            isEligibleForFirstMonthPromo: true,
+          },
+          includeAverageMonthlyUsageLast3Months,
+          includeAverageMonthlyUsageLast3Months
+            ? await resolveAverageMonthlyUsageLast3MonthsOrNull(usageParams)
+            : undefined
+        );
       }
 
       // A pass that already ended is final: the stored status and end date are
@@ -1881,13 +1973,25 @@ export const kiloPassRouter = createTRPCRouter({
       // provider here turned a lapsed pass into a load error whenever that read
       // failed, so every terminal state answers before the provider is touched.
       if (isStripeSubscriptionEnded(subscriptionBase.status)) {
+        const endedState = buildEndedKiloPassSubscriptionState({
+          kiloUserId: ctx.user.id,
+          subscription: subscriptionBase,
+          status: subscriptionBase.status,
+        });
+        if (!includeAverageMonthlyUsageLast3Months) {
+          return {
+            subscription: await endedState,
+            isEligibleForFirstMonthPromo: false,
+          };
+        }
+        const [subscription, averageMonthlyUsageUsd] = await Promise.all([
+          endedState,
+          resolveAverageMonthlyUsageLast3MonthsOrNull(usageParams),
+        ]);
         return {
-          subscription: await buildEndedKiloPassSubscriptionState({
-            kiloUserId: ctx.user.id,
-            subscription: subscriptionBase,
-            status: subscriptionBase.status,
-          }),
+          subscription,
           isEligibleForFirstMonthPromo: false,
+          averageMonthlyUsageUsd,
         };
       }
 
@@ -1953,16 +2057,27 @@ export const kiloPassRouter = createTRPCRouter({
       ]);
 
       if (isStripeSubscriptionEnded(stripeSubscription.status)) {
+        const endedState = buildEndedKiloPassSubscriptionState({
+          kiloUserId: ctx.user.id,
+          subscription: subscriptionBase,
+          status: stripeSubscription.status,
+          providerEndedAt: getStripeReportedEndedAtIso(stripeSubscription),
+          isFirstTimeSubscriberEver: preloaded.welcomePromoAccountContext.isFirstTimeSubscriberEver,
+        });
+        if (!includeAverageMonthlyUsageLast3Months) {
+          return {
+            subscription: await endedState,
+            isEligibleForFirstMonthPromo: false,
+          };
+        }
+        const [subscription, averageMonthlyUsageUsd] = await Promise.all([
+          endedState,
+          resolveAverageMonthlyUsageLast3MonthsOrNull(usageParams),
+        ]);
         return {
-          subscription: await buildEndedKiloPassSubscriptionState({
-            kiloUserId: ctx.user.id,
-            subscription: subscriptionBase,
-            status: stripeSubscription.status,
-            providerEndedAt: getStripeReportedEndedAtIso(stripeSubscription),
-            isFirstTimeSubscriberEver:
-              preloaded.welcomePromoAccountContext.isFirstTimeSubscriberEver,
-          }),
+          subscription,
           isEligibleForFirstMonthPromo: false,
+          averageMonthlyUsageUsd,
         };
       }
 

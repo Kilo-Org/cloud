@@ -560,19 +560,19 @@ describe('Cloud Agent Worker SDK capture', () => {
     expect(SENTRY_ERROR_OPTIONS.beforeSend(unreadable)).toBeNull();
   });
 
-  // Reproducing the sampled trace through `withSentry` under the Node test runner
-  // sent no transaction even before the sampler, so this pins the options: the
-  // sampler outranks an incoming decision.
-  it('samples no trace even when an incoming trace header asks for sampling', () => {
-    const options = cloudAgentSentryOptions(telemetryEnv);
-    expect(
-      options.tracesSampler?.({
-        name: 'send message',
-        attributes: {},
-        parentSampled: true,
-        inheritOrSampleWith: () => 1,
-      } as Parameters<NonNullable<Sentry.CloudflareOptions['tracesSampler']>>[0])
-    ).toBe(0);
+  // A zero rate or sampler still makes the SDK treat tracing as configured and
+  // create unsampled spans and scopes, so tracing must stay unconfigured.
+  it('leaves tracing unconfigured so no trace is sampled', () => {
+    const candidates: Sentry.CloudflareOptions[] = [
+      SENTRY_ERROR_OPTIONS,
+      cloudAgentSentryOptions(telemetryEnv),
+    ];
+    for (const options of candidates) {
+      expect('tracesSampleRate' in options).toBe(false);
+      expect('tracesSampler' in options).toBe(false);
+      expect(options.tracesSampleRate).toBeUndefined();
+      expect(options.tracesSampler).toBeUndefined();
+    }
   });
 
   it.each([

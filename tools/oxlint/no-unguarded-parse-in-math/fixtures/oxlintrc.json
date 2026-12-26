@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-unguarded-parse-in-math", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-unguarded-parse-in-math/no-unguarded-parse-in-math": "error"
+  }
+}

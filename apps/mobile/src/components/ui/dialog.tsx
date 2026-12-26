@@ -60,7 +60,12 @@ export function DialogCard({
             placement === 'top' ? 'justify-start pt-[25%]' : 'justify-center'
           )}
         >
-          <Pressable accessible={false} className="absolute inset-0" onPress={onClose}>
+          <Pressable
+            accessible={false}
+            focusable={false}
+            className="absolute inset-0"
+            onPress={onClose}
+          >
             <View className="absolute inset-0 bg-black opacity-50" />
           </Pressable>
           <View className="gap-4 rounded-xl bg-card p-5">{children}</View>

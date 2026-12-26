@@ -1,8 +1,8 @@
 import * as SecureStore from '@/lib/auth/secure-store';
 import { useCallback, useEffect, useState } from 'react';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import {
   type AgentSessionFilters,
@@ -59,7 +59,7 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
           setSaved({ kind: 'unreadable', edited: false });
           // The defaults on screen are not what is stored: say the read failed
           // instead of blaming the write that follows it.
-          toast.error(i18n.t('common.couldNotLoad'));
+          announcingToast.error(i18n.t('common.couldNotLoad'));
         }
       }
     };
@@ -92,7 +92,7 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
         // change won't survive relaunch — tell the user so it's not a silent
         // surprise later. The saved state stays as it was, so a later edit
         // retries the write.
-        toast.error(i18n.t('common.couldNotSaveSetting'));
+        announcingToast.error(i18n.t('common.couldNotSaveSetting'));
       }
     };
 

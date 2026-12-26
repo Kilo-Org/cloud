@@ -36,10 +36,6 @@ export function consumeMergePartialSuccess(ref: ProviderPrTriple): PartialMergeS
   return value;
 }
 
-export function clearMergePartialSuccess(ref: ProviderPrTriple): void {
-  store.delete(key(ref));
-}
-
 /** Drop every entry at the account boundary: a result belongs to the account that merged. */
 export function clearAllMergePartialSuccess(): void {
   store.clear();

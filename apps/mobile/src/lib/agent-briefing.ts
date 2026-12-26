@@ -1,9 +1,9 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
 import {
   briefingAccessDenied,
@@ -166,7 +166,7 @@ export function useBriefingDismissals() {
         }
         const current = client.getQueryData<BriefingDismissal[]>(queryKey) ?? [];
         client.setQueryData(queryKey, revertBriefingDismissalUpdate(current, context.reverts));
-        toast.error(i18n.t('common.couldNotSaveSetting'));
+        announcingToast.error(i18n.t('common.couldNotSaveSetting'));
       } finally {
         context.release();
       }

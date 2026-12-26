@@ -333,6 +333,7 @@ describe('McpFormSheet double press', () => {
         existingNames: [],
         isSaving: false,
         draftScope: 'test:mcp',
+        onFieldEdited: () => undefined,
         onClose: () => {
           h.onClose();
         },
@@ -374,6 +375,7 @@ describe('AgentFormSheet double press', () => {
         existingSlugs: [],
         isSaving: false,
         draftScope: 'test:agent',
+        onFieldEdited: () => undefined,
         onClose: () => {
           h.onClose();
         },

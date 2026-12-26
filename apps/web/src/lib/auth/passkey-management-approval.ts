@@ -1,12 +1,11 @@
 import 'server-only';
 
 import { STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 
 import {
   readPasskeyManagementSsoRequestForApproval,
+  resolveRequiredPasskeyManagementSsoOrganization,
   type PasskeyManagementOperation,
 } from './passkey-management';
 
@@ -122,20 +121,12 @@ export async function evaluatePasskeyManagementApproval(params: {
     };
   }
 
-  // The account's domain must still require the organization the request was
-  // started for. A policy change between the two legs refuses the approval
-  // rather than approving under an organization that no longer governs it.
-  const domain = getLowerDomainFromEmail(owner.google_user_email);
-  const authority = domain
-    ? await resolveSsoAuthorityForDomain(domain)
-    : ({ status: 'not_required' } as const);
-  if (
-    authority.status !== 'required' ||
-    !request.ssoOrganizationId ||
-    authority.sourceOrganizationId !== request.ssoOrganizationId
-  ) {
-    return { status: 'organization_not_required' };
-  }
+  // The account's domain must still require the organization the request was started for.
+  const requiredOrganizationId = await resolveRequiredPasskeyManagementSsoOrganization(
+    owner.google_user_email,
+    request.ssoOrganizationId
+  );
+  if (!requiredOrganizationId) return { status: 'organization_not_required' };
 
   const signedInAt = params.session.authenticatedAt;
   if (
@@ -146,7 +137,7 @@ export async function evaluatePasskeyManagementApproval(params: {
     return { status: 'stale' };
   }
 
-  if (params.session.ssoSourceOrganizationId !== request.ssoOrganizationId) {
+  if (params.session.ssoSourceOrganizationId !== requiredOrganizationId) {
     return { status: 'sso_required' };
   }
 
@@ -155,6 +146,6 @@ export async function evaluatePasskeyManagementApproval(params: {
     requestId: params.requestId,
     operation: request.operation,
     accountEmail: owner.google_user_email,
-    requiredOrganizationId: request.ssoOrganizationId,
+    requiredOrganizationId,
   };
 }

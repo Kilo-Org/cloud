@@ -2170,6 +2170,17 @@ describe('setupNotificationBackgroundHandler', () => {
     secureStore.clear();
   });
 
+  it('registers the foreground base sinks without loading platform register files', () => {
+    mocks.platform.OS = 'ios';
+    const platformLoader = vi.fn<() => void>();
+    _setGlanceableSinksLoaderForTests(platformLoader);
+
+    setupNotificationBackgroundHandler();
+
+    expect(platformLoader).not.toHaveBeenCalled();
+    _setGlanceableSinksLoaderForTests(null);
+  });
+
   it('restores the persisted fence then applies a glanceable push via applyGlanceablePushData', async () => {
     // Leave in-memory state empty and persist the fence in SecureStore instead,
     // exactly as a killed process finds it. The executor must call
@@ -2477,6 +2488,26 @@ describe('setupNotificationBackgroundHandler', () => {
 });
 
 describe('runBackgroundNotificationTask', () => {
+  it('loads the platform sinks in the headless runner', async () => {
+    // Only the headless runner registers the iOS widget/Live Activity sink; a
+    // foreground start leaves it to the root layout's mount effect.
+    mocks.platform.OS = 'ios';
+    const loaded = await loadNotifications();
+    const platformLoader = vi.fn<() => void>();
+    loaded._setGlanceableSinksLoaderForTests(platformLoader);
+
+    await loaded.runBackgroundNotificationTask({
+      data: {
+        notification: null,
+        data: { dataString: JSON.stringify(activeGlanceablePush()) },
+      },
+      error: null,
+      executionInfo: { eventId: 'sinks', taskName: 'active-agents-glanceable-background-task' },
+    });
+
+    expect(platformLoader).toHaveBeenCalledTimes(1);
+  });
+
   it('returns NoData for a non-glanceable payload without setup', async () => {
     mocks.languageResolved = 'de';
     const loaded = await loadNotifications();
@@ -3427,10 +3458,11 @@ describe('cold iOS background delivery', () => {
     for (const listener of mocks.startTokenListeners) {
       listener({ activityPushToStartToken: 'scope-token' });
     }
-    notifications._setGlanceableSinksLoaderForTests(() => {
-      registry.registerGlanceableSink(persist.persistGlanceableSink);
-      registry.registerGlanceableSink(sink.iosSink);
-    });
+    // The headless executor alone does not load platform sinks; this cold
+    // process registers the persist and iOS sinks directly, as a fresh
+    // headless start discovers them through the background runner.
+    registry.registerGlanceableSink(persist.persistGlanceableSink);
+    registry.registerGlanceableSink(sink.iosSink);
     notifications.setupNotificationBackgroundHandler();
     const executor = mocks.defineTask.mock.calls[0]?.[1] as (body: {
       data: { notification: null; data: { dataString: string } };
@@ -3973,7 +4005,6 @@ describe('cold iOS background delivery', () => {
         userId: null,
         pushTokens: [],
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['failed-activity-token'],
       },
     ]);
@@ -3992,7 +4023,6 @@ describe('cold iOS background delivery', () => {
     expect(await background.cleanup.readLogoutCleanupRecords()).toMatchObject([
       {
         userId: null,
-        needsActivityUnregister: true,
         activityTokens: ['failed-activity-token'],
       },
     ]);

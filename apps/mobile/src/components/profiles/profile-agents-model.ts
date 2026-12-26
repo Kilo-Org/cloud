@@ -13,7 +13,9 @@
  */
 
 import {
+  AGENT_PERMISSION_ACTIONS,
   AGENT_SLUG_PATTERN,
+  isAgentPermissionAction,
   isReservedAgentSlug,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
@@ -23,6 +25,8 @@ import {
   readDisabledTools as readSharedDisabledTools,
   readWholeToolAction as readSharedWholeToolAction,
 } from '@kilocode/app-shared/agent-profile';
+
+import { type AgentVisibilityMode } from '@kilocode/app-shared/cloud-agent';
 
 import { type AgentProfileDetail } from '@/lib/hooks/agent-profile-types';
 
@@ -42,7 +46,7 @@ export const AGENT_DESCRIPTION_MAX_LENGTH = MAX_AGENT_DESCRIPTION_LENGTH;
 /** The agent config exactly as `agentProfiles.get` returns it. */
 type ProfileAgentConfig = AgentProfileDetail['agents'][number]['config'];
 
-export type AgentVisibility = NonNullable<ProfileAgentConfig['mode']>;
+export type AgentVisibility = AgentVisibilityMode;
 
 /**
  * The permission map an agent config carries. Derived from the tRPC output, so
@@ -109,12 +113,7 @@ export function agentRows(agents: readonly AgentSource[]): AgentRow[] {
  * rules.
  */
 function permissionMapOf(permission: AgentPermissionMap): Readonly<Record<string, unknown>> {
-  if (
-    permission == null ||
-    permission === 'allow' ||
-    permission === 'ask' ||
-    permission === 'deny'
-  ) {
+  if (permission == null || isAgentPermissionAction(permission)) {
     return {};
   }
   return permission;
@@ -135,11 +134,11 @@ export function readDisabledTools(permission: AgentPermissionMap): string[] {
 }
 
 /** The three actions a per-pattern rule can hold, in the CLI's spelling. */
-const RULE_ACTIONS = ['allow', 'ask', 'deny'] as const;
+const RULE_ACTIONS = AGENT_PERMISSION_ACTIONS;
 
 /** Whether a stored pattern value holds an action, which a `null` sentinel does not. */
 function isRuleAction(value: unknown): value is (typeof RULE_ACTIONS)[number] {
-  return RULE_ACTIONS.some(action => action === value);
+  return isAgentPermissionAction(value);
 }
 
 /** Whether a stored tool value is a per-pattern map rather than one action string. */

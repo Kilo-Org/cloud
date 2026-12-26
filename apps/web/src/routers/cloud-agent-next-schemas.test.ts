@@ -11,6 +11,7 @@ import {
   baseGetSandboxStatusNextSchema,
   baseGetMessageResultNextOutputSchema,
   baseGetSessionNextOutputSchema,
+  baseAnswerPermissionNextSchema,
   basePrepareSessionNextSchema,
   organizationPrepareSessionNextSchema,
   personalPrepareSessionNextSchema,
@@ -44,6 +45,7 @@ import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-lim
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 import {
   CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  PERMISSION_RESPONSES,
   CloudAgentExecutionStatusProjectionSchema,
   CloudAgentMessageResultBaseOutputSchema,
   CloudAgentMessageResultStatusSchema,
@@ -1779,5 +1781,19 @@ describe('terminal PTY schemas', () => {
     expect(
       baseCloseTerminalNextOutputSchema.safeParse({ success: true, extra: true }).success
     ).toBe(true);
+  });
+});
+
+describe('baseAnswerPermissionNextSchema', () => {
+  const base = { sessionId: 'session-1', permissionId: 'permission-1' };
+
+  it('accepts exactly the canonical permission responses', () => {
+    expect([...PERMISSION_RESPONSES]).toEqual(['once', 'always', 'reject']);
+    for (const response of ['once', 'always', 'reject']) {
+      expect(baseAnswerPermissionNextSchema.safeParse({ ...base, response }).success).toBe(true);
+    }
+    expect(baseAnswerPermissionNextSchema.safeParse({ ...base, response: 'never' }).success).toBe(
+      false
+    );
   });
 });

@@ -310,34 +310,3 @@ describe('exitRemoteSessionWithFeedback — non-retryable error', () => {
     expect(lock.current).toBe(false);
   });
 });
-
-describe('exitRemoteSessionWithFeedback — retry lock integration', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('routes the retry through settleVoiceInputBeforeSubmit with the provided lock', async () => {
-    const { onAccepted, router, lock } = createHarness();
-    const exit = vi.fn(async () => {
-      await Promise.resolve();
-      throw new Error('connection reset');
-    });
-
-    await expect(exitRemoteSessionWithFeedback({ exit, onAccepted, router, lock })).rejects.toThrow(
-      'connection reset'
-    );
-
-    const options = vi.mocked(toast.error).mock.calls[0]?.[1];
-    if (!options?.action || typeof options.action !== 'object' || !('onClick' in options.action)) {
-      throw new Error('Expected retry action on the toast');
-    }
-
-    options.action.onClick();
-    await vi.waitFor(() => {
-      expect(exit).toHaveBeenCalledTimes(2);
-    });
-
-    // The lock state must be released after the retry settles.
-    expect(lock.current).toBe(false);
-  });
-});

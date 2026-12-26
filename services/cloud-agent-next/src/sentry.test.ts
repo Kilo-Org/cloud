@@ -27,21 +27,47 @@ import {
 } from './shared/sentry.js';
 import type { Env } from './types.js';
 
-const sentryInstrumentMock = vi.hoisted(() => ({ instrument: vi.fn() }));
+const sentryMocks = vi.hoisted(() => ({
+  instrument: vi.fn(),
+  withScope: vi.fn(),
+  withIsolationScope: vi.fn(),
+  startSpan: vi.fn(),
+  startNewTrace: vi.fn(),
+  continueTrace: vi.fn(),
+  init: vi.fn(),
+}));
 
 vi.mock('@sentry/cloudflare', async importOriginal => {
   const actual = await importOriginal<typeof Sentry>();
+  sentryMocks.withScope.mockImplementation(actual.withScope);
+  sentryMocks.withIsolationScope.mockImplementation(actual.withIsolationScope);
+  sentryMocks.startSpan.mockImplementation(actual.startSpan);
+  sentryMocks.startNewTrace.mockImplementation(actual.startNewTrace);
+  sentryMocks.continueTrace.mockImplementation(actual.continueTrace);
+  sentryMocks.init.mockImplementation(actual._INTERNAL_init);
   return {
     ...actual,
     instrumentDurableObjectWithSentry:
-      sentryInstrumentMock.instrument as unknown as typeof actual.instrumentDurableObjectWithSentry,
+      sentryMocks.instrument as unknown as typeof actual.instrumentDurableObjectWithSentry,
+    withScope: sentryMocks.withScope as unknown as typeof actual.withScope,
+    withIsolationScope:
+      sentryMocks.withIsolationScope as unknown as typeof actual.withIsolationScope,
+    startSpan: sentryMocks.startSpan as unknown as typeof actual.startSpan,
+    startNewTrace: sentryMocks.startNewTrace as unknown as typeof actual.startNewTrace,
+    continueTrace: sentryMocks.continueTrace as unknown as typeof actual.continueTrace,
+    _INTERNAL_init: sentryMocks.init as unknown as typeof actual._INTERNAL_init,
   };
 });
+
+function clearSentryMocks(): void {
+  for (const mock of Object.values(sentryMocks)) mock.mockClear();
+}
 
 afterEach(() => {
   // The SDK keeps one client per isolate. Each test needs its own transport, so
   // drop the cached client instead of reusing the client of an earlier test.
   delete (globalThis as { __SENTRY_CLOUDFLARE_CLIENT__?: unknown }).__SENTRY_CLOUDFLARE_CLIENT__;
+  clearSentryMocks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -812,13 +838,15 @@ describe('Cloud Agent Durable Object instrumentation', () => {
   }
 
   function installInstrumentMock() {
-    sentryInstrumentMock.instrument.mockClear();
-    sentryInstrumentMock.instrument.mockImplementation(fakeInstrument);
+    sentryMocks.instrument.mockClear();
+    sentryMocks.instrument.mockImplementation(fakeInstrument);
   }
 
-  type OptionsCallback = (env: Env) => Sentry.CloudflareOptions;
+  function clearCachedClient() {
+    delete (globalThis as { __SENTRY_CLOUDFLARE_CLIENT__?: unknown }).__SENTRY_CLOUDFLARE_CLIENT__;
+  }
 
-  it('instruments a Durable Object class once and reuses shared client options', () => {
+  it('initializes one shared client per isolate without SDK auto-instrumentation', () => {
     installInstrumentMock();
     invalidateDurableObjectSentryOptionsCache();
     const Instrumented = instrumentCloudAgentDurableObject(
@@ -831,12 +859,13 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     const second = new Instrumented(ctx, env);
     expect(first).toBeInstanceOf(ProbeDurableObject);
     expect(second).toBeInstanceOf(ProbeDurableObject);
-    expect(sentryInstrumentMock.instrument).toHaveBeenCalledTimes(1);
-    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
-    const firstOptions = optionsCallback(env);
-    const secondOptions = optionsCallback(env);
-    expect(secondOptions).toBe(firstOptions);
-    expect(firstOptions.cacheClient).not.toBe(false);
+    expect(first.ctx).toBe(ctx);
+    expect(first.env).toBe(env);
+    expect(sentryMocks.instrument).not.toHaveBeenCalled();
+    expect(sentryMocks.init).toHaveBeenCalledTimes(1);
+    expect(
+      (Sentry.getClient()?.getOptions() as { cacheClient?: boolean } | undefined)?.cacheClient
+    ).toBe(true);
   });
 
   it('walks and wraps a fresh prototype once across Durable Object instances', () => {
@@ -860,6 +889,172 @@ describe('Cloud Agent Durable Object instrumentation', () => {
       ([value]) => value === FreshDurableObject.prototype
     );
     expect(prototypeCalls).toHaveLength(0);
+    expect(sentryMocks.instrument).not.toHaveBeenCalled();
+  });
+
+  it('runs non-throwing handlers without SDK instrumentation, scope forks, or spans', async () => {
+    installInstrumentMock();
+    class HotProbeDurableObject {
+      readonly ctx: unknown;
+      readonly env: unknown;
+
+      constructor(ctx: unknown, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      readValue(): number {
+        return 42;
+      }
+
+      async asyncValue(): Promise<number> {
+        await Promise.resolve();
+        return 7;
+      }
+
+      fetch(): string {
+        return 'fetched';
+      }
+
+      alarm(): string {
+        return 'alarmed';
+      }
+
+      webSocketMessage(): string {
+        return 'message';
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      HotProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => HotProbeDurableObject;
+    const storage = { get: vi.fn() };
+    const waitUntil = vi.fn();
+    const ctx = {
+      id: { name: 'workspace_hot' },
+      storage,
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const env = telemetryEnv as Env;
+    const instance = new Instrumented(ctx, env);
+    expect(instance.ctx).toBe(ctx);
+    expect(instance.env).toBe(env);
+    expect((instance.ctx as DurableObjectState).storage).toBe(storage);
+    expect(sentryMocks.instrument).not.toHaveBeenCalled();
+
+    for (const mock of [
+      sentryMocks.instrument,
+      sentryMocks.withScope,
+      sentryMocks.withIsolationScope,
+      sentryMocks.startSpan,
+      sentryMocks.startNewTrace,
+      sentryMocks.continueTrace,
+    ]) {
+      mock.mockClear();
+    }
+    expect(instance.readValue()).toBe(42);
+    await expect(instance.asyncValue()).resolves.toBe(7);
+    expect(instance.fetch()).toBe('fetched');
+    expect(instance.alarm()).toBe('alarmed');
+    expect(instance.webSocketMessage()).toBe('message');
+    expect(sentryMocks.instrument).not.toHaveBeenCalled();
+    expect(sentryMocks.withScope).not.toHaveBeenCalled();
+    expect(sentryMocks.withIsolationScope).not.toHaveBeenCalled();
+    expect(sentryMocks.startSpan).not.toHaveBeenCalled();
+    expect(sentryMocks.startNewTrace).not.toHaveBeenCalled();
+    expect(sentryMocks.continueTrace).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(storage.get).not.toHaveBeenCalled();
+  });
+
+  it('captures only internal failures with scope work, mechanism, and bounded flush', async () => {
+    installInstrumentMock();
+    const capture = vi
+      .spyOn(Sentry.Scope.prototype, 'captureException')
+      .mockImplementation(() => 'event-id');
+    const setTag = vi.spyOn(Sentry.Scope.prototype, 'setTag');
+    class FailureProbeDurableObject {
+      readonly ctx: unknown;
+      readonly env: unknown;
+
+      constructor(ctx: unknown, env: unknown) {
+        this.ctx = ctx;
+        this.env = env;
+      }
+
+      forbidden(): never {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+
+      rpcFailure(): never {
+        throw new TypeError('internal-rpc-failure');
+      }
+
+      rpcRejectsUndefined(): Promise<void> {
+        return Promise.reject();
+      }
+
+      fetch(): never {
+        throw new SyntaxError('fetch-failure');
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      FailureProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => FailureProbeDurableObject;
+    const flushes: Promise<unknown>[] = [];
+    const waitUntil = vi.fn((promise: Promise<unknown>) => {
+      flushes.push(promise);
+    });
+    const ctx = {
+      id: { name: 'workspace_failure' },
+      waitUntil,
+    } as unknown as DurableObjectState;
+    const instance = new Instrumented(ctx, telemetryEnv as Env);
+    capture.mockClear();
+    setTag.mockClear();
+    waitUntil.mockClear();
+    for (const mock of [
+      sentryMocks.instrument,
+      sentryMocks.withScope,
+      sentryMocks.withIsolationScope,
+    ]) {
+      mock.mockClear();
+    }
+
+    expect(() => instance.forbidden()).toThrow();
+    expect(sentryMocks.withScope).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+
+    const rpcError = (() => {
+      try {
+        instance.rpcFailure();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('Expected rpcFailure to throw');
+    })();
+    expect(sentryMocks.withScope).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenLastCalledWith(rpcError, {
+      mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+    });
+    expect(setTag).not.toHaveBeenCalled();
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    await expect(instance.rpcRejectsUndefined()).rejects.toThrow('undefined');
+    expect(sentryMocks.withScope).toHaveBeenCalledTimes(2);
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(setTag).toHaveBeenCalledWith('rpcMethod', 'rpcRejectsUndefined');
+    expect(waitUntil).toHaveBeenCalledTimes(2);
+
+    expect(() => instance.fetch()).toThrow('fetch-failure');
+    expect(capture).toHaveBeenCalledTimes(3);
+    expect(setTag).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledTimes(3);
+    await Promise.all(flushes);
+    expect(sentryMocks.instrument).not.toHaveBeenCalled();
   });
 
   it('isolates shared options by active Durable Object instance and component', async () => {
@@ -895,8 +1090,7 @@ describe('Cloud Agent Durable Object instrumentation', () => {
       env
     );
     const sandbox = new SandboxProbe({ id: { name: 'sandbox_one' } } as DurableObjectState, env);
-    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
-    const options = optionsCallback(env);
+    const options = Sentry.getClient()?.getOptions() as Sentry.CloudflareOptions;
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -923,9 +1117,7 @@ describe('Cloud Agent Durable Object instrumentation', () => {
     class ConstructorProbeDurableObject extends ProbeDurableObject {
       constructor(ctx: DurableObjectState, env: Env) {
         super(ctx, env);
-        const optionsCallback = sentryInstrumentMock.instrument.mock
-          .calls[0]?.[0] as OptionsCallback;
-        const options = optionsCallback(env);
+        const options = Sentry.getClient()?.getOptions() as Sentry.CloudflareOptions;
         constructionEvent = Promise.resolve(
           options.beforeSend?.(
             {
@@ -994,8 +1186,7 @@ describe('Cloud Agent Durable Object instrumentation', () => {
       { id: { name: 'workspace_worker' } } as DurableObjectState,
       telemetryEnv as Env
     );
-    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
-    const durableObjectOptions = optionsCallback(telemetryEnv as Env);
+    const durableObjectOptions = Sentry.getClient()?.getOptions() as Sentry.CloudflareOptions;
     let workerEvent: ErrorEvent | null | undefined;
     const worker = instrumentCloudAgentWorker({
       async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
@@ -1027,28 +1218,35 @@ describe('Cloud Agent Durable Object instrumentation', () => {
       'session'
     ) as unknown as new (ctx: DurableObjectState, env: Env) => OptionsCacheProbeDurableObject;
     const ctx = { id: { name: 'workspace_cache' } } as DurableObjectState;
-    new Instrumented(ctx, telemetryEnv as Env);
-    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
     const env = telemetryEnv as Env;
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const build = (versionEnv: Env) => {
+      clearCachedClient();
+      new Instrumented(ctx, versionEnv);
+      const options = sentryMocks.init.mock.calls.at(-1)?.[0] as
+        | Sentry.CloudflareOptions
+        | undefined;
+      expect(options).toBeDefined();
+      return options!;
+    };
     try {
-      const first = optionsCallback(env);
-      expect(optionsCallback({ ...env })).toBe(first);
+      const first = build(env);
+      expect(build({ ...env }).beforeSend).toBe(first.beforeSend);
       invalidateDurableObjectSentryOptionsCache();
-      const afterInvalidation = optionsCallback(env);
-      expect(afterInvalidation).not.toBe(first);
+      const afterInvalidation = build(env);
+      expect(afterInvalidation.beforeSend).not.toBe(first.beforeSend);
       now.mockReturnValue(1_000 + 60_001);
-      const afterExpiry = optionsCallback(env);
-      expect(afterExpiry).not.toBe(afterInvalidation);
+      const afterExpiry = build(env);
+      expect(afterExpiry.beforeSend).not.toBe(afterInvalidation.beforeSend);
       invalidateDurableObjectSentryOptionsCache();
       const fixedNow = 200_000;
       now.mockReturnValue(fixedNow);
-      const oldest = optionsCallback({ ...env, CF_VERSION_METADATA: { id: 'release-0' } });
+      const oldest = build({ ...env, CF_VERSION_METADATA: { id: 'release-0' } });
       for (let index = 1; index < 17; index += 1) {
-        optionsCallback({ ...env, CF_VERSION_METADATA: { id: `release-${index}` } });
+        build({ ...env, CF_VERSION_METADATA: { id: `release-${index}` } });
       }
-      expect(optionsCallback({ ...env, CF_VERSION_METADATA: { id: 'release-0' } })).not.toBe(
-        oldest
+      expect(build({ ...env, CF_VERSION_METADATA: { id: 'release-0' } }).beforeSend).not.toBe(
+        oldest.beforeSend
       );
     } finally {
       now.mockRestore();

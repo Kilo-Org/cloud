@@ -1,121 +1,94 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  markBuiltInHandlers,
-  recordRpcMethodFailures,
+  registerDurableObjectSentryContext,
   rpcMethodForError,
+  wrapDurableObjectBuiltInHandlers,
+  wrapDurableObjectPrototype,
 } from './sentry-rpc-method.js';
+import type { DurableObjectSentryContext } from './sentry-rpc-method.js';
 
-class Probe {
+const context: DurableObjectSentryContext = {
+  component: 'session',
+  identity: { sessionId: 'workspace_test' },
+};
+
+function makeProbeClass() {
+  return class Probe {
+    method(): void {
+      throw new TypeError('rpc-failure');
+    }
+
+    outer(): void {
+      this.method();
+    }
+
+    async asyncMethod(): Promise<void> {
+      throw new RangeError('async-rpc-failure');
+    }
+
+    async returnsValue(): Promise<string> {
+      return 'value';
+    }
+
+    nestedHelper(): Promise<string> {
+      return Promise.resolve('nested');
+    }
+
+    outerPromise(): Promise<string> {
+      return this.nestedHelper();
+    }
+
+    fetch(): void {
+      throw new SyntaxError('fetch-failure');
+    }
+
+    webSocketMessage(): void {
+      throw new Error('websocket-failure');
+    }
+
+    dup(): void {}
+
+    connect(): void {}
+  };
+}
+
+class HeldProbe {
   releases: Array<() => void> = [];
 
-  method(): void {
-    throw new TypeError('private-rpc-failure');
-  }
-
-  outer(): void {
-    this.method();
-  }
-
-  async asyncMethod(): Promise<void> {
-    throw new RangeError('private-async-rpc-failure');
-  }
-
-  async held(): Promise<void> {
+  async held(): Promise<string> {
     await new Promise<void>(resolve => this.releases.push(resolve));
-    throw new Error('private-held-failure');
+    return 'value';
   }
+}
 
-  fetch(): void {
-    throw new SyntaxError('private-fetch-failure');
-  }
+class OwnHandlerProbe {
+  fetch: (() => void) | undefined;
 }
 
 class SharedRejectionProbe {
   #shared?: Promise<never>;
 
   first(): Promise<never> {
-    this.#shared ??= Promise.reject(new TypeError('private-shared-failure'));
+    this.#shared ??= Promise.reject(new TypeError('shared-failure'));
     return this.#shared;
   }
 
   second(): Promise<never> {
-    this.#shared ??= Promise.reject(new TypeError('private-shared-failure'));
+    this.#shared ??= Promise.reject(new TypeError('shared-failure'));
     return this.#shared;
   }
 }
 
-class NestedPromiseProbe {
-  value = Promise.resolve('value');
-  nestedResult?: Promise<string>;
-
-  helper(): Promise<string> {
-    return this.value;
-  }
-
-  outer(): Promise<string> {
-    this.nestedResult = this.helper();
-    return Promise.resolve('outer');
+class ThenableProbe {
+  thenable(): PromiseLike<string> {
+    return {
+      then(onFulfilled, onRejected) {
+        return Promise.reject(new Error('thenable-failure')).then(onFulfilled, onRejected);
+      },
+    };
   }
 }
-
-class AsyncNestedPromiseProbe {
-  value = Promise.resolve('value');
-  nestedResult?: Promise<string>;
-
-  helper(): Promise<string> {
-    return this.value;
-  }
-
-  async outer(): Promise<string> {
-    await Promise.resolve();
-    this.nestedResult = this.helper();
-    return await this.value;
-  }
-}
-
-class NestedFailureProbe {
-  helper(): never {
-    throw new TypeError('private-nested-failure');
-  }
-
-  caught(): unknown {
-    try {
-      this.helper();
-    } catch (error) {
-      // Swallowed helper failures must not be attributed to the RPC method.
-      return error;
-    }
-    return undefined;
-  }
-
-  propagated(): void {
-    this.helper();
-  }
-}
-
-class BuiltInReentryProbe {
-  owner?: { fetch: () => unknown };
-
-  setup(): void {
-    this.owner = builtInOwner(() => this.helper());
-  }
-
-  helper(): string {
-    return 'value';
-  }
-
-  callFetch(): unknown {
-    return this.owner!.fetch();
-  }
-}
-
-recordRpcMethodFailures(Probe.prototype);
-recordRpcMethodFailures(SharedRejectionProbe.prototype);
-recordRpcMethodFailures(NestedPromiseProbe.prototype);
-recordRpcMethodFailures(AsyncNestedPromiseProbe.prototype);
-recordRpcMethodFailures(NestedFailureProbe.prototype);
-recordRpcMethodFailures(BuiltInReentryProbe.prototype);
 
 function thrownBy(call: () => void): unknown {
   try {
@@ -126,99 +99,173 @@ function thrownBy(call: () => void): unknown {
   return undefined;
 }
 
-function builtInOwner(call: () => unknown): { fetch: () => unknown } {
-  const owner = { fetch: call };
-  markBuiltInHandlers(owner);
-  return owner;
-}
-
-describe('Durable Object RPC method record', () => {
-  it('names the method that threw synchronously or rejected', async () => {
+describe('Durable Object error-only method wrapper', () => {
+  it('names the outermost RPC method that threw synchronously or rejected', async () => {
+    const Probe = makeProbeClass();
+    const onError = vi.fn();
+    const wrapped = wrapDurableObjectPrototype(Probe.prototype, onError)!;
     const probe = new Probe();
-    expect(rpcMethodForError(thrownBy(() => probe.method()))).toBe('method');
-    const rejection = await probe.asyncMethod().catch((error: unknown) => error);
-    expect(rpcMethodForError(rejection)).toBe('asyncMethod');
+    registerDurableObjectSentryContext(probe, context);
+
+    const syncError = thrownBy(() => probe.outer());
+    expect(rpcMethodForError(syncError)).toBe('outer');
+    expect(onError).toHaveBeenCalledWith(syncError, context, 'outer');
+
+    const asyncError = await probe.asyncMethod().catch((error: unknown) => error);
+    expect(rpcMethodForError(asyncError)).toBe('asyncMethod');
+    expect(onError).toHaveBeenCalledWith(asyncError, context, 'asyncMethod');
+
+    const directError = thrownBy(() =>
+      Reflect.apply(wrapped.get('method') as (...args: unknown[]) => unknown, probe, [])
+    );
+    expect(rpcMethodForError(directError)).toBe('method');
   });
 
-  it('names the method the caller invoked, not an internal call', () => {
+  it('does not record or capture built-in handler failures as RPC methods', () => {
+    const Probe = makeProbeClass();
+    const onError = vi.fn();
+    const wrapped = wrapDurableObjectPrototype(Probe.prototype, onError)!;
     const probe = new Probe();
-    expect(rpcMethodForError(thrownBy(() => probe.outer()))).toBe('outer');
+    registerDurableObjectSentryContext(probe, context);
+
+    const fetchError = thrownBy(() => probe.fetch());
+    expect(rpcMethodForError(fetchError)).toBeUndefined();
+    expect(onError).toHaveBeenCalledWith(fetchError, context, undefined);
+    const webSocketError = thrownBy(() => probe.webSocketMessage());
+    expect(rpcMethodForError(webSocketError)).toBeUndefined();
+    expect(onError).toHaveBeenCalledWith(webSocketError, context, undefined);
+    expect(wrapped.get('fetch')).toBe(Probe.prototype.fetch);
+    expect(wrapped.has('dup')).toBe(false);
+    expect(wrapped.has('connect')).toBe(false);
+    expect(wrapped.has('constructor')).toBe(false);
   });
 
-  it('does not record handlers the runtime does not dispatch over RPC', () => {
-    const probe = new Probe();
-    expect(rpcMethodForError(thrownBy(() => probe.fetch()))).toBeUndefined();
+  it('wraps a prototype chain only once across instances', () => {
+    const Probe = makeProbeClass();
+    class Fresh extends Probe {
+      count(): number {
+        return 1;
+      }
+    }
+    const onError = vi.fn();
+    const wrapped = wrapDurableObjectPrototype(Fresh.prototype, onError);
+    expect(wrapped).toBeDefined();
+    expect(wrapDurableObjectPrototype(Fresh.prototype, onError)).toBeUndefined();
+    const first = new Fresh();
+    const second = new Fresh();
+    registerDurableObjectSentryContext(first, context);
+    registerDurableObjectSentryContext(second, context);
+    expect(first.count()).toBe(1);
+    expect(second.count()).toBe(1);
   });
 
-  it('does not record a helper failure from a built-in handler', () => {
-    const probe = new Probe();
-    const owner = builtInOwner(() => probe.method());
-    expect(rpcMethodForError(thrownBy(() => owner.fetch()))).toBeUndefined();
+  it('short-circuits nested method calls without re-entering the context', async () => {
+    const Probe = makeProbeClass();
+    const runSpy = vi.spyOn(AsyncLocalStorage.prototype, 'run');
+    try {
+      const onError = vi.fn();
+      wrapDurableObjectPrototype(Probe.prototype, onError);
+      const probe = new Probe();
+      registerDurableObjectSentryContext(probe, context);
+      expect(await probe.returnsValue()).toBe('value');
+      expect(await probe.outerPromise()).toBe('nested');
+      expect(runSpy).toHaveBeenCalledTimes(2);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      runSpy.mockRestore();
+    }
+  });
+
+  it('keeps the original promise identity for native async methods', () => {
+    const held = new Promise<string>(() => {});
+    class IdentityProbe {
+      returnsPromise(): Promise<string> {
+        return held;
+      }
+    }
+    wrapDurableObjectPrototype(IdentityProbe.prototype, vi.fn());
+    const probe = new IdentityProbe();
+    registerDurableObjectSentryContext(probe, context);
+    expect(probe.returnsPromise()).toBe(held);
+  });
+
+  it('rethrows a non-native thenable rejection unchanged after capture', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(ThenableProbe.prototype, onError);
+    const probe = new ThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+    const error = await probe.thenable().then(
+      () => undefined,
+      (rejection: unknown) => rejection
+    );
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) throw new Error('Expected Error');
+    expect(error.message).toBe('thenable-failure');
+    expect(onError).toHaveBeenCalledWith(error, context, 'thenable');
   });
 
   it('keeps the first method for a rejection shared by two calls', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SharedRejectionProbe.prototype, onError);
     const probe = new SharedRejectionProbe();
+    registerDurableObjectSentryContext(probe, context);
     const first = probe.first().catch((error: unknown) => error);
     const second = probe.second().catch((error: unknown) => error);
     const error = await first;
     expect(await second).toBe(error);
-    // The SDK sends the first capture of one error object, so a later call must
-    // not overwrite the method that capture reports.
     expect(rpcMethodForError(error)).toBe('first');
   });
 
-  it('keeps each concurrent call at its own depth', async () => {
-    const probe = new Probe();
-    const first = probe.held().catch((error: unknown) => error);
-    const second = probe.held().catch((error: unknown) => error);
+  it('isolates overlapping calls to the same instance', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(HeldProbe.prototype, onError);
+    const probe = new HeldProbe();
+    registerDurableObjectSentryContext(probe, context);
+    const first = probe.held();
+    const second = probe.held();
     expect(probe.releases).toHaveLength(2);
     for (const release of probe.releases) release();
-    expect(rpcMethodForError(await first)).toBe('held');
-    expect(rpcMethodForError(await second)).toBe('held');
+    expect(await first).toBe('value');
+    expect(await second).toBe('value');
   });
 
-  it('short-circuits nested helpers without re-entering the call path', async () => {
-    const runSpy = vi.spyOn(AsyncLocalStorage.prototype, 'run');
-    try {
-      const probe = new NestedPromiseProbe();
-      expect(await probe.outer()).toBe('outer');
-      expect(probe.nestedResult).toBe(probe.value);
-      expect(runSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      runSpy.mockRestore();
-    }
+  it('leaves calls without a registered Durable Object context untouched', () => {
+    const Probe = makeProbeClass();
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(Probe.prototype, onError);
+    const probe = new Probe();
+    expect(thrownBy(() => probe.outer())).toBeInstanceOf(TypeError);
+    expect(onError).not.toHaveBeenCalled();
   });
 
-  it('keeps the enclosing context for nested async helpers across await', async () => {
-    const runSpy = vi.spyOn(AsyncLocalStorage.prototype, 'run');
-    try {
-      const probe = new AsyncNestedPromiseProbe();
-      expect(await probe.outer()).toBe('value');
-      expect(probe.nestedResult).toBe(probe.value);
-      expect(runSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      runSpy.mockRestore();
-    }
+  it('wraps own built-in handlers without labeling them as RPC methods', () => {
+    const onError = vi.fn();
+    const probe = new OwnHandlerProbe();
+    probe.fetch = () => {
+      throw new RangeError('own-fetch-failure');
+    };
+    registerDurableObjectSentryContext(probe, context);
+    wrapDurableObjectBuiltInHandlers(probe, onError);
+    const error = thrownBy(() => probe.fetch?.());
+    expect(error).toBeInstanceOf(RangeError);
+    expect(onError).toHaveBeenCalledWith(error, context, undefined);
+
+    onError.mockClear();
+    const detached = probe.fetch;
+    const detachedError = thrownBy(() => detached?.call(undefined));
+    expect(detachedError).toBeInstanceOf(RangeError);
+    expect(onError).toHaveBeenCalledWith(detachedError, context, undefined);
   });
 
-  it('records only failures that escape the outer RPC method', () => {
-    const probe = new NestedFailureProbe();
-    const caught = probe.caught();
-    expect(caught).toBeInstanceOf(TypeError);
-    expect((caught as TypeError).message).toBe('private-nested-failure');
-    expect(rpcMethodForError(caught)).toBeUndefined();
-    expect(rpcMethodForError(thrownBy(() => probe.propagated()))).toBe('propagated');
-  });
-
-  it('short-circuits built-in handlers and helpers inside an active call path', () => {
-    const probe = new BuiltInReentryProbe();
-    probe.setup();
-    const runSpy = vi.spyOn(AsyncLocalStorage.prototype, 'run');
-    try {
-      expect(probe.callFetch()).toBe('value');
-      expect(runSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      runSpy.mockRestore();
-    }
+  it('keeps the original error when reporting itself throws', () => {
+    const Probe = makeProbeClass();
+    wrapDurableObjectPrototype(Probe.prototype, () => {
+      throw new Error('reporter-failure');
+    });
+    const probe = new Probe();
+    registerDurableObjectSentryContext(probe, context);
+    const error = thrownBy(() => probe.method());
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as TypeError).message).toBe('rpc-failure');
   });
 });

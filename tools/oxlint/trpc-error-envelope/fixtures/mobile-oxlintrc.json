@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "trpc-error-envelope", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "trpc-error-envelope/require-shared-helper": "error"
+  }
+}

@@ -19,6 +19,10 @@
     {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "trpc-error-envelope",
+      "specifier": "./tools/oxlint/trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -220,6 +224,21 @@
       ],
       "rules": {
         "canonical-org-uuid/require-lowercase-org-uuid": "error"
+      }
+    },
+    {
+      // Web tRPC errors can arrive with the direct `data` envelope or the
+      // serialized `shape.data` envelope; every direct field read keeps a
+      // matching `shape.data` fallback or goes through a shared helper.
+      "files": [
+        "apps/web/src/components/cloud-agent-next/tool-part-detail-state.ts",
+        "apps/web/src/components/cloud-agent-next/use-cloud-session-fork.ts",
+        "apps/web/src/lib/cloud-agent-next/cloud-agent-client.ts",
+        "apps/web/src/routers/cli-sessions-v2-router.ts",
+        "apps/web/src/routers/cloud-agent-settings-router.ts"
+      ],
+      "rules": {
+        "trpc-error-envelope/require-shape-data-fallback": "error"
       }
     },
     {

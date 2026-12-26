@@ -62,6 +62,10 @@
     {
       "name": "mobile-reduced-motion",
       "specifier": "../../tools/oxlint/mobile-reduced-motion/index.ts"
+    },
+    {
+      "name": "trpc-error-envelope",
+      "specifier": "../../tools/oxlint/trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -781,6 +785,38 @@
       "files": ["src/lib/auth/**/*.ts", "src/lib/auth/**/*.tsx"],
       "rules": {
         "mobile-auth-boundary/require-typed-boundary-error": "error"
+      }
+    },
+    {
+      // Mobile tRPC error reads must use the shared dual-envelope helpers so
+      // both `data` and `shape.data` are covered. The shared helper module and
+      // the pre-existing direct-envelope readers are the only exceptions; new
+      // code routes through readTrpcErrorField, readTrpcErrorEnvelopeData, or
+      // readTrpcErrorEnvelopeField.
+      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**",
+        "src/test/**",
+        "**/*test-utils*",
+        "**/*test-helpers*",
+        "src/lib/trpc-error.ts",
+        "src/app/*/agent-chat/?session-id?.tsx",
+        "src/components/code-reviewer/review-detail-screen.tsx",
+        "src/components/security-agent/audit-report-screen.tsx",
+        "src/components/security-agent/dismiss-finding-screen.tsx",
+        "src/components/security-agent/finding-detail-screen.tsx",
+        "src/lib/hooks/use-agent-sessions.ts",
+        "src/lib/security-agent.ts",
+        "src/lib/agent-attachments/agent-attachment-types.ts",
+        "src/lib/artifacts/artifact-crawl.ts",
+        "src/lib/use-new-session-repos.ts",
+        "src/components/code-reviewer/platform-list-screen.tsx",
+        "src/components/code-reviewer/platform-overview-screen.tsx"
+      ],
+      "rules": {
+        "trpc-error-envelope/require-shared-helper": "error"
       }
     },
     {

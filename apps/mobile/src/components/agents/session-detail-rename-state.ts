@@ -1,3 +1,4 @@
+import { SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { i18n } from '@/i18n';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 
@@ -64,14 +65,12 @@ type SessionDetailRenameState = {
 };
 
 /**
- * The longest session title the rename endpoint accepts, in characters. It
- * mirrors the server's `RenameSessionInputSchema` (`title: z.string().max(200)`
- * in apps/web/src/routers/cli-sessions-v2-router.ts). Every rename surface must
- * allow this many characters: a lower field cap silently drops the rest of the
- * title, and the header then renders a mid-word fragment such as
- * "…verification pa" instead of the title the user typed.
+ * The longest session title the rename endpoint accepts, in UTF-16 code units.
+ * Sourced from the shared contract so mobile inputs and web validation cannot
+ * drift apart: a lower field cap silently drops the rest of the title, and the
+ * header then renders a mid-word fragment instead of the title the user typed.
  */
-export const SESSION_TITLE_MAX_LENGTH = 200;
+export { SESSION_TITLE_MAX_LENGTH };
 
 /**
  * The title as it may be shown on screen, or undefined when the session has

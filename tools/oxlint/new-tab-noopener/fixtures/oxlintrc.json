@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "new-tab-noopener", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "new-tab-noopener/require-noopener-noreferrer": "error"
+  }
+}

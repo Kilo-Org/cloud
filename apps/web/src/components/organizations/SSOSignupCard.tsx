@@ -81,7 +81,7 @@ export function SSOSignupCard({
 
   const handleSetupSSO = () => {
     posthog?.capture('sso_setup_initiated', { organizationId });
-    window.open('https://kilo.ai/setup-sso', '_blank');
+    window.open('https://kilo.ai/setup-sso', '_blank', 'noopener,noreferrer');
   };
 
   const handleDomainVerification = () => {

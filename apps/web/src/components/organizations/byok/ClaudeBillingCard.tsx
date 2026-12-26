@@ -76,7 +76,7 @@ function ClaudeConsoleLink() {
       aria-label="Set a spend limit or unlink under Linked platforms in Claude Console"
       href={LINKED_PLATFORMS_URL}
       target="_blank"
-      rel="noreferrer"
+      rel="noopener noreferrer"
     >
       Claude Console <ExternalLink aria-hidden className="size-3.5" />
     </a>

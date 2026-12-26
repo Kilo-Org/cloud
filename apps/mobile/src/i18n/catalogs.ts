@@ -18,7 +18,18 @@ const nodeModule = (globalThis as ProcessWithBuiltinModule).process?.getBuiltinM
   'node:module'
 );
 
-if (nodeModule && !('require' in globalThis)) {
+function hasRequireBinding(): boolean {
+  try {
+    // CommonJS and Metro bundles expose `require` as a module-scoped binding;
+    // Node's ESM loader omits it, so reading it throws a ReferenceError there.
+    const binding: unknown = require;
+    return binding !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+if (nodeModule && !hasRequireBinding()) {
   (globalThis as { require?: (id: string) => ResourceKey }).require = nodeModule.createRequire(
     import.meta.url
   );

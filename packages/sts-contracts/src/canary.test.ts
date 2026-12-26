@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import nextConfig from '../../../apps/web/next.config.mjs?raw';
+import workersConfig from '../../../config/env/workers.yaml?raw';
+import wranglerConfig from '../../../services/usage-ingest/wrangler.jsonc?raw';
 import {
   STS_CANARY_DETAIL_MAX,
+  STS_CANARY_WEB_METADATA_PATH,
+  STS_CANARY_WEB_PATH,
   STS_DENIED_PROBE_APL_EXCLUSION,
   StsCanaryCheckSchema,
   StsCanaryReportSchema,
@@ -59,6 +64,30 @@ describe('STS canary report', () => {
         negatives: { ...PASSING.negatives, stsDenied: 'skipped' },
       }).success
     ).toBe(false);
+  });
+});
+
+function expectPathname(rawUrl: string | undefined, expected: string): void {
+  expect(rawUrl).toBeDefined();
+  expect(new URL(rawUrl ?? '').pathname).toBe(expected);
+}
+
+describe('web canary route path parity', () => {
+  it('keeps the Next.js metadata rewrite aligned with the shared paths', () => {
+    expect(nextConfig).toContain(`source: '${STS_CANARY_WEB_METADATA_PATH}'`);
+    expect(nextConfig).toContain(`destination: '${STS_CANARY_WEB_PATH}/metadata'`);
+  });
+
+  it('keeps WEB_STS_CANARY_URL in wrangler.jsonc aligned with the shared path', () => {
+    const match = wranglerConfig.match(/"WEB_STS_CANARY_URL":\s*"([^"]+)"/);
+    expectPathname(match?.[1], STS_CANARY_WEB_PATH);
+  });
+
+  it('keeps WEB_STS_CANARY_URL in config/env/workers.yaml aligned with the shared path', () => {
+    const match = workersConfig.match(
+      /^ {2}WEB_STS_CANARY_URL:\n(?: {4}.*\n)*? {4}production: (\S+)$/m
+    );
+    expectPathname(match?.[1], STS_CANARY_WEB_PATH);
   });
 });
 

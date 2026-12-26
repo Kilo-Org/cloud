@@ -129,7 +129,7 @@ const nextConfig = {
         // Kilo-specific schema additions on top of the upstream opencode schema.
         // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
         // resource path, so this rewrite serves only that resource; it must stay equal to
-        // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
+        // `STS_CANARY_WEB_METADATA_PATH` in @kilocode/sts-contracts.
         {
           source: '/.well-known/oauth-protected-resource/api/internal/sts-canary',
           destination: '/api/internal/sts-canary/metadata',

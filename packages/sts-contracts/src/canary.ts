@@ -48,6 +48,10 @@ export const STS_DENIED_PROBE_APL_EXCLUSION = `| where not(tostring(column_ifexi
 
 /** usage-ingest's route that verifies a `usage-ingest:sts.canary` token and answers 204. */
 export const STS_CANARY_VERIFY_PATH = '/sts-canary/verify';
+/** The web app's route that runs the canary and answers with `StsCanaryReport`. */
+export const STS_CANARY_WEB_PATH = '/api/internal/sts-canary';
+/** The RFC 9728 §3.1 metadata path for the web canary route. */
+export const STS_CANARY_WEB_METADATA_PATH = `/.well-known/oauth-protected-resource${STS_CANARY_WEB_PATH}`;
 /** One id per canary run, sent on every hop so the logs of both services join on it. */
 export const STS_CANARY_RUN_HEADER = 'x-sts-canary-run';
 export const StsCanaryRunIdSchema = z.uuid();

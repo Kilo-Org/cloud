@@ -11,6 +11,7 @@ import {
   LIGHT_PIE_STROKE_COLOR,
   lightPieThemeVariables,
 } from './mermaid-pie-theme';
+import { diagramSurfaceFor, getPalette } from './markdown-palette';
 import { pieThemeVariables } from './mermaid-pie-fills';
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
 import { compositeOver } from '@/lib/pr-review/diff/syntax-colors';
@@ -526,6 +527,19 @@ describe('pie theme variables', () => {
 });
 
 describe('both pie ramps', () => {
+  it('shares the markdown palette diagram page for both schemes', () => {
+    expect(diagramSurfaceFor(darkColors)).toBe(DARK_DIAGRAM_PAGE);
+    expect(diagramSurfaceFor(lightColors)).toBe(LIGHT_DIAGRAM_PAGE);
+    expect(DARK_PIE_SECTION_INK).toBe(diagramSurfaceFor(darkColors));
+    expect(DARK_PIE_STROKE_COLOR).toBe(diagramSurfaceFor(darkColors));
+    expect(LIGHT_PIE_SECTION_INK).toBe(diagramSurfaceFor(lightColors));
+    expect(LIGHT_PIE_STROKE_COLOR).toBe(diagramSurfaceFor(lightColors));
+    expect(DARK_PIE_SECTION_INK).toBe(getPalette('assistant', darkColors).diagramSurface);
+    expect(DARK_PIE_STROKE_COLOR).toBe(getPalette('assistant', darkColors).diagramSurface);
+    expect(LIGHT_PIE_SECTION_INK).toBe(getPalette('assistant', lightColors).diagramSurface);
+    expect(LIGHT_PIE_STROKE_COLOR).toBe(getPalette('assistant', lightColors).diagramSurface);
+  });
+
   it('names each slice in the same hue family in light and dark mode', () => {
     // A series that changes hue between modes renames itself: a reader who knows
     // the Working slice is blue in light mode has to see blue, muted, in dark

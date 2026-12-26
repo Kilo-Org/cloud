@@ -21,11 +21,11 @@ import { LATENCY_INGEST_URL } from '@/lib/config';
 import { setBreadcrumbSink, setTelemetrySink } from '@/lib/telemetry/error-sink';
 import { isExpectedMcpAnswer } from '@/lib/telemetry/mcp-sse-probe';
 import { createNetworkErrorFetch } from '@/lib/telemetry/network-errors';
+import { TRPC_PATH } from '@/lib/telemetry/request-target';
 import { planSentryCapture } from '@/lib/telemetry/sentry-capture-plan';
 import { LATENCY_INGEST_URL_DEFAULT } from '@/lib/url-contract';
 
 const HTTP_URL_PATTERN = /^https?:\/\//iu;
-const TRPC_PATH = '/api/trpc';
 
 // Telemetry transports. The SDK must never observe itself: a failed Sentry
 // upload reported back to Sentry (or a PostHog flush) is an infinite loop.

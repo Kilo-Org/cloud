@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import { authorizeGitHubTaskRequest, type GitHubTaskRequest } from './github-task-policy.js';
 import { authorizeGitHubTaskCredential } from './github-task-authorization.js';
+import { GitHubRepositoryPermissionsUnavailableError } from './github-token-service.js';
 import type { GetCloudAgentAuthForRepoSuccess } from './index.js';
 
 const grant: GitHubTaskGrant = {
@@ -31,7 +32,12 @@ const env = {
   GITHUB_APP_CLIENT_ID: 'synthetic-client',
   STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
 };
-const tokens = { getToken: vi.fn(), getTokenForRepositoryIds: vi.fn() };
+const tokens = {
+  getToken: vi.fn(),
+  getRepositoryOnlyTokenForRepositoryIds: vi.fn(),
+  resolveSessionRepositoryPermissions: vi.fn(),
+};
+const narrowedPermissions = { contents: 'write', pull_requests: 'write' } as const;
 const fetchMock = vi.fn();
 const repo = (id: number, owner: string, name: string, privacy = true) => ({
   id,
@@ -61,7 +67,8 @@ async function credential(request: GitHubTaskRequest, identity = auth) {
 beforeEach(() => {
   vi.clearAllMocks();
   tokens.getToken.mockResolvedValue('trusted-org-installation-token');
-  tokens.getTokenForRepositoryIds.mockResolvedValue('scoped-installation-token');
+  tokens.getRepositoryOnlyTokenForRepositoryIds.mockResolvedValue('scoped-installation-token');
+  tokens.resolveSessionRepositoryPermissions.mockResolvedValue(narrowedPermissions);
   fetchMock.mockReset().mockImplementation(async (input: string, init: RequestInit) => {
     const path = new URL(input).pathname;
     const headers = new Headers(init.headers);
@@ -127,6 +134,7 @@ describe('connected identity isolation for organization worktrees', () => {
       access_token: 'ambient-personal-token',
       target: 'acme',
       repository_ids: [101, 202],
+      permissions: narrowedPermissions,
     });
   });
   it('keeps write credentials restricted to the current repository and allows the default branch', async () => {
@@ -141,6 +149,7 @@ describe('connected identity isolation for organization worktrees', () => {
       access_token: 'ambient-personal-token',
       target: 'acme',
       repository_ids: [101],
+      permissions: narrowedPermissions,
     });
   });
   it('never redeems write credentials for another repository, including public ones', async () => {
@@ -175,6 +184,7 @@ describe('connected identity isolation for organization worktrees', () => {
       access_token: 'ambient-personal-token',
       target: 'acme',
       repository_ids: [101],
+      permissions: narrowedPermissions,
     });
   });
   it.each(['user', 'installation'] as const)(
@@ -205,10 +215,11 @@ describe('connected identity isolation for organization worktrees', () => {
             access_token: 'current-repository-token',
             target: 'acme',
             repository_ids: [101],
+            permissions: narrowedPermissions,
           });
         }
       }
-      expect(tokens.getTokenForRepositoryIds).not.toHaveBeenCalled();
+      expect(tokens.getRepositoryOnlyTokenForRepositoryIds).not.toHaveBeenCalled();
     }
   );
 
@@ -238,7 +249,7 @@ describe('connected identity isolation for organization worktrees', () => {
       expect(await credential(request, identity)).toBe('current-repository-token');
     }
     expect(tokens.getToken).not.toHaveBeenCalled();
-    expect(tokens.getTokenForRepositoryIds).not.toHaveBeenCalled();
+    expect(tokens.getRepositoryOnlyTokenForRepositoryIds).not.toHaveBeenCalled();
   });
 
   it('uses the same installation for sibling reads and narrows the forwarded credential by IDs', async () => {
@@ -246,6 +257,7 @@ describe('connected identity isolation for organization worktrees', () => {
       ...auth,
       source: 'installation' as const,
       githubToken: 'current-repository-token',
+      installationPermissions: { contents: 'write', pull_requests: 'write' },
     };
     expect(
       await credential(
@@ -254,7 +266,12 @@ describe('connected identity isolation for organization worktrees', () => {
       )
     ).toBe('scoped-installation-token');
     expect(tokens.getToken).toHaveBeenCalledWith('123', 'standard');
-    expect(tokens.getTokenForRepositoryIds).toHaveBeenCalledWith('123', [101, 202], 'standard');
+    expect(tokens.getRepositoryOnlyTokenForRepositoryIds).toHaveBeenCalledWith(
+      '123',
+      [101, 202],
+      'standard',
+      { contents: 'write', pull_requests: 'write' }
+    );
   });
 
   it('still looks up sibling metadata when an owner-read accompanies a sibling read', async () => {
@@ -277,7 +294,12 @@ describe('connected identity isolation for organization worktrees', () => {
     expect(await credential(request, identity)).toBe('scoped-installation-token');
     expect(tokens.getToken).toHaveBeenCalledOnce();
     expect(tokens.getToken).toHaveBeenCalledWith('123', 'standard');
-    expect(tokens.getTokenForRepositoryIds).toHaveBeenCalledWith('123', [101, 202], 'standard');
+    expect(tokens.getRepositoryOnlyTokenForRepositoryIds).toHaveBeenCalledWith(
+      '123',
+      [101, 202],
+      'standard',
+      null
+    );
   });
 
   it('does not mint an installation-wide token for owner-read with a public repository read', async () => {
@@ -299,11 +321,78 @@ describe('connected identity isolation for organization worktrees', () => {
     };
     expect(await credential(request, identity)).toBe('current-repository-token');
     expect(tokens.getToken).not.toHaveBeenCalled();
-    expect(tokens.getTokenForRepositoryIds).not.toHaveBeenCalled();
+    expect(tokens.getRepositoryOnlyTokenForRepositoryIds).not.toHaveBeenCalled();
     const foreign = fetchMock.mock.calls.filter(([url]) =>
       new URL(url).pathname.startsWith('/repos/public-owner/')
     );
     expect(foreign).toHaveLength(1);
     expect(new Headers(foreign[0][1].headers).has('authorization')).toBe(false);
+  });
+
+  it('narrows installation permissions synchronously when scoping user tokens', async () => {
+    const identity = {
+      ...auth,
+      installationPermissions: {
+        contents: 'read',
+        metadata: 'write',
+        members: 'read',
+        administration: 'write',
+      },
+    };
+    expect(
+      await credential(
+        { method: 'GET', url: 'https://api.github.com/repos/acme/sibling/contents/file' },
+        identity
+      )
+    ).toBe('owner-scoped-user-token');
+    expect(tokens.resolveSessionRepositoryPermissions).not.toHaveBeenCalled();
+    expect(JSON.parse(fetchMock.mock.calls.at(-1)?.[1].body)).toEqual({
+      access_token: 'ambient-personal-token',
+      target: 'acme',
+      repository_ids: [101, 202],
+      permissions: { contents: 'read', metadata: 'read' },
+    });
+  });
+
+  it('refuses to scope a user token when permissions cannot be narrowed', async () => {
+    const identity = { ...auth, installationPermissions: { members: 'read' } };
+    tokens.resolveSessionRepositoryPermissions.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+    await expect(
+      credential(
+        { method: 'GET', url: 'https://api.github.com/repos/acme/current/contents/file' },
+        identity
+      )
+    ).rejects.toBeInstanceOf(GitHubRepositoryPermissionsUnavailableError);
+    expect(tokens.resolveSessionRepositoryPermissions).toHaveBeenCalledWith('123', 'standard', {
+      members: 'read',
+    });
+    expect(
+      fetchMock.mock.calls.some(([url]) => new URL(url).pathname.endsWith('/token/scoped'))
+    ).toBe(false);
+  });
+
+  it('refuses to mint a multi-repository installation token when permissions cannot be narrowed', async () => {
+    const identity = {
+      ...auth,
+      source: 'installation' as const,
+      githubToken: 'current-repository-token',
+    };
+    tokens.getRepositoryOnlyTokenForRepositoryIds.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+    await expect(
+      credential(
+        { method: 'GET', url: 'https://api.github.com/repos/acme/sibling/contents/file' },
+        identity
+      )
+    ).rejects.toBeInstanceOf(GitHubRepositoryPermissionsUnavailableError);
+    expect(tokens.getRepositoryOnlyTokenForRepositoryIds).toHaveBeenCalledWith(
+      '123',
+      [101, 202],
+      'standard',
+      null
+    );
   });
 });

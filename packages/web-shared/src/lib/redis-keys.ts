@@ -98,6 +98,10 @@ export const watchPrCiInboxRedisKey = (input: {
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
 
+/** Cooldown claim per monitored replication slot and risk state; see replication-health cron. */
+export const replicationHealthSlotAlertRedisKey = (slotName: string, riskState: string) =>
+  redisKey(`db-replication-health:slot-alert:v1:${slotName}:${riskState}`);
+
 export const USAGE_BACKFILL_HEALTH_KEY = redisKey('microdollar-usage-backfill:ingest:v1');
 
 /** Held while one Kilo Pass checkout request reconciles Stripe sessions for a user. */

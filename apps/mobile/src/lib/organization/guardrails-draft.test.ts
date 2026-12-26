@@ -2,6 +2,7 @@
 import {
   detectorChoice as APP_SHARED_DETECTOR_CHOICE,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
+  ENKRYPT_DETECTOR_LIMITS as APP_SHARED_ENKRYPT_DETECTOR_LIMITS,
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
   hasBlockingDetector as APP_SHARED_HAS_BLOCKING_DETECTOR,
   withInputDetectorChoice as APP_SHARED_WITH_INPUT_DETECTOR_CHOICE,
@@ -583,5 +584,27 @@ describe('isGuardrailsFormDraft', () => {
         detectors: { ...draft.detectors, injection_attack: { enabled: true, action: 'warn' } },
       })
     ).toBe(false);
+  });
+
+  it('rejects invalid policy rule values, formats, and over-limit fields', () => {
+    const valid = toDraft(richConfig());
+    expect(isGuardrailsFormDraft(valid)).toBe(true);
+
+    const invalidRule = toDraft(richConfig());
+    mutateFirstRule(invalidRule, rule => {
+      (rule as { risk_category: string }).risk_category = 'unknown';
+    });
+    expect(isGuardrailsFormDraft(invalidRule)).toBe(false);
+
+    const invalidFormat = toDraft(richConfig());
+    (invalidFormat.detectors.policy_violation as { format: string }).format = 'unknown';
+    expect(isGuardrailsFormDraft(invalidFormat)).toBe(false);
+
+    const overLimit = toDraft(richConfig());
+    overLimit.detectors.keyword_detector.banned_keywords = Array.from(
+      { length: APP_SHARED_ENKRYPT_DETECTOR_LIMITS.keywords + 1 },
+      (_, index) => `keyword-${index}`
+    );
+    expect(isGuardrailsFormDraft(overLimit)).toBe(false);
   });
 });

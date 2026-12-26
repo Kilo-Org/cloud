@@ -21,6 +21,7 @@ const FS_READ_TEST_RE =
  */
 function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
   const deps: Record<string, string[]> = {
+    'e2e/**/*.test.ts': ['e2e/**'],
     'modules/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
     'plugins/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
     'scripts/**/*.test.ts': [

@@ -3,6 +3,7 @@ import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { getUserFromSession } from '@kilocode/web-shared/lib/user/server';
 import { peekAccountLinkingSession } from '@/lib/account-linking-session';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
@@ -140,7 +141,7 @@ async function redirectToByok(request: NextRequest, errorCode: string): Promise<
       errorCode,
       pending?.session.chatGptScope
     ),
-    request.nextUrl.origin
+    APP_URL
   );
   return NextResponse.redirect(redirectUrl);
 }

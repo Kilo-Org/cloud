@@ -19,6 +19,7 @@ import {
   isProfileAgentVisibleInPicker,
   isRedundantAgentSlug,
   resolvePinnedAgentModel,
+  resolveProfileLayers,
   isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
@@ -633,5 +634,43 @@ describe('resolvePinnedAgentModel', () => {
         ],
       })
     ).toEqual({ model: 'gpt-5', variant: 'fast', agentName: 'Runtime Bot' });
+  });
+});
+
+describe('resolveProfileLayers', () => {
+  it('fills base from the repo binding and top from the explicit pick over the default', () => {
+    expect(
+      resolveProfileLayers({
+        repoBindingProfileId: 'repo',
+        effectiveDefaultProfileId: 'default',
+        explicitOverrideProfileId: 'picked',
+      })
+    ).toEqual({
+      base: { profileId: 'repo', source: 'repo-binding' },
+      top: { profileId: 'picked', source: 'explicit' },
+    });
+    expect(
+      resolveProfileLayers({
+        repoBindingProfileId: null,
+        effectiveDefaultProfileId: 'default',
+        explicitOverrideProfileId: null,
+      })
+    ).toEqual({
+      base: null,
+      top: { profileId: 'default', source: 'default' },
+    });
+  });
+
+  it('drops a top layer that duplicates the base', () => {
+    expect(
+      resolveProfileLayers({
+        repoBindingProfileId: 'same',
+        effectiveDefaultProfileId: 'same',
+        explicitOverrideProfileId: null,
+      })
+    ).toEqual({
+      base: { profileId: 'same', source: 'repo-binding' },
+      top: null,
+    });
   });
 });

@@ -9,8 +9,8 @@ import type { KiloCommandsTab as KiloCommandsTabComponent } from './KiloCommands
 const mockToast = { success: jest.fn(), error: jest.fn() };
 const createKiloCommand = jest.fn<(input: unknown) => Promise<void>>();
 const updateKiloCommand = jest.fn<(input: unknown) => Promise<void>>();
-let mockModelsSelectorResult: { data: { data: { id: string; name: string }[] } | [] } = {
-  data: [],
+let mockModelsSelectorResult: { data: { data: { id: string; name: string }[] } | undefined } = {
+  data: { data: [] },
 };
 let mockModelComboboxProps:
   | { models: { id: string; name: string }[]; isLoading?: boolean }
@@ -47,7 +47,7 @@ describe('KiloCommandsTab name validation', () => {
   beforeEach(async () => {
     mockToast.success.mockReset();
     mockToast.error.mockReset();
-    mockModelsSelectorResult = { data: [] };
+    mockModelsSelectorResult = { data: { data: [] } };
     mockModelComboboxProps = undefined;
     createKiloCommand.mockReset();
     updateKiloCommand.mockReset();
@@ -168,6 +168,8 @@ describe('KiloCommandsTab name validation', () => {
   });
 
   it('passes an empty picker option list when the selector result has no catalog entries', async () => {
+    mockModelsSelectorResult = { data: { data: [] } };
+
     await openAddForm();
 
     expect(mockModelComboboxProps?.models).toEqual([]);

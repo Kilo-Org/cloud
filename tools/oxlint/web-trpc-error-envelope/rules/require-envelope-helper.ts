@@ -375,6 +375,62 @@ function isTrpcClientErrorInstanceof(node: ESTree.BinaryExpression): boolean {
   return false;
 }
 
+function isTrpcClientErrorGuardCall(node: ESTree.CallExpression): boolean {
+  const callee = unwrap(node.callee as ESTree.Expression);
+  if (callee.type === 'Identifier') {
+    return callee.name === 'isTRPCClientError';
+  }
+  if (callee.type === 'MemberExpression') {
+    return memberPropertyName(callee) === 'isTRPCClientError';
+  }
+  return false;
+}
+
+function parameterAnnotation(
+  parameter: ESTree.ParamPattern
+): ESTree.TSTypeAnnotation | null | undefined {
+  if (parameter.type === 'TSParameterProperty') {
+    return parameterAnnotation(parameter.parameter);
+  }
+  if (parameter.type === 'RestElement') {
+    return parameter.typeAnnotation ?? parameterAnnotation(parameter.argument);
+  }
+  if (parameter.type === 'AssignmentPattern') {
+    return parameter.typeAnnotation ?? parameter.left.typeAnnotation;
+  }
+  return parameter.typeAnnotation;
+}
+
+function isTrpcClientErrorTypeReference(type: ESTree.TSTypeReference): boolean {
+  const { typeName } = type;
+  if (typeName.type === 'Identifier') {
+    return typeName.name === 'TRPCClientError';
+  }
+  return typeName.right.name === 'TRPCClientError';
+}
+
+function isTrpcClientErrorType(type: ESTree.TSType | null | undefined): boolean {
+  if (type == null) {
+    return false;
+  }
+  switch (type.type) {
+    case 'TSTypeReference':
+      return isTrpcClientErrorTypeReference(type);
+    case 'TSParenthesizedType':
+      return isTrpcClientErrorType(type.typeAnnotation);
+    case 'TSUnionType':
+      return type.types.some(isTrpcClientErrorType);
+    default:
+      return false;
+  }
+}
+
+function hasTrpcClientErrorParameter(node: PredicateFunction): boolean {
+  return node.params.some(parameter =>
+    isTrpcClientErrorType(parameterAnnotation(parameter)?.typeAnnotation)
+  );
+}
+
 function analyzeFunction(node: PredicateFunction): FunctionState {
   const namedPredicate = isNamedPredicate(node);
   const queryPredicate = isQueryPredicateCallback(node);
@@ -387,7 +443,7 @@ function analyzeFunction(node: PredicateFunction): FunctionState {
     };
   }
   let envelopeAware = false;
-  let checksTrpcClientError = false;
+  let checksTrpcClientError = hasTrpcClientErrorParameter(node);
   walkNode(node, current => {
     if (current.type === 'CallExpression' && isEnvelopeHelperCall(current)) {
       envelopeAware = true;
@@ -396,6 +452,9 @@ function analyzeFunction(node: PredicateFunction): FunctionState {
       envelopeAware = true;
     }
     if (current.type === 'BinaryExpression' && isTrpcClientErrorInstanceof(current)) {
+      checksTrpcClientError = true;
+    }
+    if (current.type === 'CallExpression' && isTrpcClientErrorGuardCall(current)) {
       checksTrpcClientError = true;
     }
   });

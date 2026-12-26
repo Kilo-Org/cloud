@@ -1,4 +1,4 @@
-import { TRPCClientError } from '@trpc/client';
+import { isTRPCClientError, TRPCClientError } from '@trpc/client';
 
 declare const query: {
   state: { error?: { data?: { code?: string }; shape?: { data?: { code?: string } } } };
@@ -9,6 +9,15 @@ function isAccessError(error: unknown): boolean {
     error instanceof TRPCClientError &&
     ['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND'].includes(error.data?.code) // reported
   );
+}
+
+function isGuardedAccessError(error: unknown): boolean {
+  if (!isTRPCClientError(error)) return false;
+  return error.data?.code === 'UNAUTHORIZED'; // reported
+}
+
+function isTypedConflictError(error: TRPCClientError): boolean {
+  return error.data?.code === 'CONFLICT'; // reported
 }
 
 function isConflictError(error: unknown): boolean {

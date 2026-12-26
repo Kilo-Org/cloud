@@ -1,4 +1,4 @@
-import { TRPCClientError } from '@trpc/client';
+import { isTRPCClientError, TRPCClientError } from '@trpc/client';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
 
 declare const query: {
@@ -19,6 +19,15 @@ function isEnvelopeAwareError(error: unknown): boolean {
     error instanceof TRPCClientError &&
     (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND')
   );
+}
+
+function isGuardedSafeError(error: unknown): boolean {
+  if (!isTRPCClientError(error)) return false;
+  return getQueryErrorCode(error) === 'FORBIDDEN';
+}
+
+function isTypedEnvelopeError(error: TRPCClientError): boolean {
+  return error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND';
 }
 
 const isShapedError = (error: unknown): boolean =>
@@ -70,8 +79,10 @@ export {
   isAccessError,
   isAliasedError,
   isEnvelopeAwareError,
+  isGuardedSafeError,
   isPlainObjectError,
   isShapedError,
+  isTypedEnvelopeError,
   isWritableError,
   nonErrorCode,
   pollingOptions,

@@ -15,7 +15,7 @@ describe.each([
     expect(response.body).toBeNull();
     expect(await response.text()).toBe('');
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('vary')).toBe('RSC, Sec-Fetch-Site');
+    expect(response.headers.get('vary')).toBe('RSC, Sec-Fetch-Site, Referer');
   });
 });
 

@@ -28,7 +28,7 @@ export type TerminalState =
 type TerminalSize = { cols: number; rows: number };
 
 /** Leading-edge cooldown window for coalescing rapid geometry bursts. */
-export const RESIZE_COALESCE_MS = 100;
+const RESIZE_COALESCE_MS = 100;
 
 /** The control-plane calls a terminal is made of, scoped by the caller. */
 export type TerminalOperations = {
@@ -329,9 +329,8 @@ export class TerminalConnection {
     if (ptyId === null || size === null) {
       return;
     }
-    if (this.matchesLastResized(ptyId, size)) {
-      return;
-    }
+    // A resize is fire-and-forget, so a send that failed or was dropped around
+    // the previous socket's loss is only corrected by resending on every open.
     this.sendResize(ptyId, size);
   }
 

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  RESIZE_COALESCE_MS,
   TerminalConnection,
   type TerminalOperations,
   type TerminalSocket,
@@ -10,6 +9,8 @@ import {
 import { parseTerminalFrame, type TerminalFrame } from './terminal-protocol';
 
 const SANDBOX_SLEEPING = 'The sandbox is sleeping. Send a message to resume.';
+/** Leading-edge cooldown window for coalescing rapid geometry bursts. */
+const RESIZE_COALESCE_MS = 100;
 
 type FakeSocket = TerminalSocket & {
   url: string;
@@ -353,7 +354,7 @@ describe('TerminalConnection', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('does not resend resize on reconnect to the same pty with unchanged geometry', async () => {
+  it('resends geometry on reconnect to the same pty in case the previous resize was dropped', async () => {
     const harness = createHarness();
     harness.connection.setSize(80, 24);
     harness.connection.start();
@@ -371,7 +372,12 @@ describe('TerminalConnection', () => {
     expect(harness.sockets).toHaveLength(2);
 
     harness.sockets.at(-1)?.open();
-    expect(harness.operations.resize).toHaveBeenCalledOnce();
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+    expect(harness.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_1',
+      cols: 80,
+      rows: 24,
+    });
     expect(vi.getTimerCount()).toBe(0);
   });
 

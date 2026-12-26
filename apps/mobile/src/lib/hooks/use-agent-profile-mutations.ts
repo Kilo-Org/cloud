@@ -5,6 +5,8 @@ import { toast } from 'sonner-native';
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import {
   applyOptimisticFilterUpdate,
+  createdAgentProfileSummary,
+  insertCreatedProfileInLists,
   invalidateAgentProfileLists,
   invalidateAgentProfileListsAndBindings,
   invalidateAgentProfileOwnerSummaries,
@@ -177,10 +179,24 @@ export function useAgentProfileMutations(
     withOrganization(
       trpc.agentProfiles.create.mutationOptions({
         ...(options.quietCreateErrorToast ? { networkMode: callbacks.networkMode } : callbacks),
-        onSuccess: (_data, variables) => {
+        onSuccess: (data, variables) => {
           // New Profile creates with no hook-level organization and passes the
           // owner in the mutation input, so invalidate from the effective one.
           const scope = variables.organizationId ?? organizationId;
+          // Keep the selector's counts current before the invalidated refetch
+          // lands, in the canonical list cache rather than component state.
+          insertCreatedProfileInLists(queryClient, trpc.agentProfiles, {
+            organizationId: scope,
+            profile: createdAgentProfileSummary({
+              id: data.id,
+              name: variables.name,
+              description: variables.description,
+              vars: variables.vars,
+              commands: variables.commands,
+              isDefault: variables.setAsDefault === true,
+              createdAt: new Date().toISOString(),
+            }),
+          });
           invalidateLists(scope);
           if (variables.setAsDefault === true) {
             // The server clears `isDefault` on the previous default sibling.

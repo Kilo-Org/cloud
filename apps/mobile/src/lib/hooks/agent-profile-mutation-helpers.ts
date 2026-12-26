@@ -1,6 +1,10 @@
 import { type MutationOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
 import {
+  type AgentProfileListCombined,
+  type AgentProfileListItem,
+} from '@/lib/hooks/agent-profile-types';
+import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
@@ -124,6 +128,132 @@ export function withRowEnabled<T extends { id: string; enabled: boolean }>(
   enabled: boolean
 ): T[] {
   return rows.map(row => (row.id === id ? { ...row, enabled } : row));
+}
+
+/** The full summary a create inserts into the scope's list cache before refetch. */
+type CreatedAgentProfileSummary = Omit<AgentProfileListItem, 'ownerType'>;
+
+/**
+ * Build the row a successful create optimistically writes into the list cache.
+ *
+ * The create response carries only the id, so the rest comes from the submitted
+ * input and the same rules the create stores: whitespace-only commands never
+ * reach the table, while every submitted variable is stored. The counts for
+ * collections the create cannot populate are zero.
+ */
+export function createdAgentProfileSummary({
+  id,
+  name,
+  description,
+  vars,
+  commands,
+  isDefault,
+  createdAt,
+}: {
+  id: string;
+  name: string;
+  description?: string;
+  vars?: readonly unknown[];
+  commands?: readonly string[];
+  isDefault: boolean;
+  createdAt: string;
+}): CreatedAgentProfileSummary {
+  return {
+    id,
+    name,
+    description: description ?? null,
+    isDefault,
+    createdAt,
+    updatedAt: createdAt,
+    varCount: vars?.length ?? 0,
+    commandCount: commands?.filter(command => command.trim().length > 0).length ?? 0,
+    mcpServerCount: 0,
+    skillCount: 0,
+    agentCount: 0,
+    kiloCommandCount: 0,
+    instructionCount: 0,
+  };
+}
+
+function withoutDefault<T extends { id: string; isDefault: boolean }>(row: T): T {
+  return row.isDefault ? { ...row, isDefault: false } : row;
+}
+
+/**
+ * Insert the created row at the end of the matching owner bucket and, when it is
+ * the default, clear the previous default sibling. A row with the same id is
+ * replaced so a duplicate create retry cannot list it twice.
+ */
+function withCreatedProfileRow<T extends { id: string; isDefault: boolean }>(
+  rows: readonly T[],
+  created: T
+): T[] {
+  return [
+    ...rows
+      .filter(row => row.id !== created.id)
+      .map(row => (created.isDefault ? withoutDefault(row) : row)),
+    created,
+  ];
+}
+
+function withCreatedProfileInCombined(
+  combined: AgentProfileListCombined,
+  created: AgentProfileListCombined['orgProfiles'][number]
+): AgentProfileListCombined {
+  const orgProfiles =
+    created.ownerType === 'organization'
+      ? withCreatedProfileRow(combined.orgProfiles, created)
+      : combined.orgProfiles;
+  const personalProfiles =
+    created.ownerType === 'user'
+      ? withCreatedProfileRow(combined.personalProfiles, created)
+      : combined.personalProfiles;
+  return {
+    ...combined,
+    orgProfiles,
+    personalProfiles,
+    // Personal defaults outrank organization defaults, matching listCombined.
+    effectiveDefaultId:
+      (
+        personalProfiles.find(profile => profile.isDefault) ??
+        orgProfiles.find(profile => profile.isDefault)
+      )?.id ?? null,
+  };
+}
+
+/**
+ * Write a created profile's summary into the canonical list caches for its owner
+ * scope before the mutation invalidates them. A personal create updates the
+ * personal list and the personal bucket of every combined list (each embeds
+ * personal profiles); an organization create updates only that organization's
+ * list and combined read. Invalidation remains authoritative afterwards.
+ */
+export function insertCreatedProfileInLists(
+  queryClient: QueryClient,
+  trpc: AgentProfilesTrpc,
+  {
+    organizationId,
+    profile,
+  }: { organizationId: string | undefined; profile: CreatedAgentProfileSummary }
+): void {
+  if (organizationId === undefined) {
+    queryClient.setQueryData<AgentProfileListItem[]>(trpc.list.queryKey({}), old =>
+      old ? withCreatedProfileRow<AgentProfileListItem>(old, profile) : old
+    );
+    queryClient.setQueriesData<AgentProfileListCombined>(
+      { queryKey: trpc.listCombined.pathFilter().queryKey },
+      old => (old ? withCreatedProfileInCombined(old, { ...profile, ownerType: 'user' }) : old)
+    );
+    return;
+  }
+  queryClient.setQueryData<AgentProfileListItem[]>(trpc.list.queryKey({ organizationId }), old =>
+    old ? withCreatedProfileRow<AgentProfileListItem>(old, profile) : old
+  );
+  queryClient.setQueryData<AgentProfileListCombined>(
+    trpc.listCombined.queryKey({ organizationId }),
+    old =>
+      old ? withCreatedProfileInCombined(old, { ...profile, ownerType: 'organization' }) : old
+  );
 }
 
 /** The generation-stamped rollback data recorded before an optimistic write. */

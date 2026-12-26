@@ -3,47 +3,22 @@
 import type { ReactNode } from 'react';
 import { useId } from 'react';
 
+import type {
+  CodeReviewAnalyticsChangeType as ChangeType,
+  CodeReviewAnalyticsComplexityLevel as ComplexityLevel,
+  CodeReviewFindingCategory as FindingCategory,
+  CodeReviewFindingSecurityClass as SecurityClass,
+} from '@kilocode/db/schema-types';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  CODE_REVIEW_ANALYTICS_CHANGE_TYPE_LABELS,
+  CODE_REVIEW_ANALYTICS_COMPLEXITY_LEVEL_LABELS,
+  CODE_REVIEW_ANALYTICS_IMPACT_LEVEL_LABELS,
+  CODE_REVIEW_FINDING_CATEGORY_LABELS,
+  CODE_REVIEW_FINDING_SECURITY_CLASS_LABELS,
+  CODE_REVIEW_FINDING_SEVERITY_LABELS,
+} from '@/lib/code-reviews/analytics/labels';
 import { cn } from '@/lib/utils';
-
-type ChangeType =
-  | 'bug_fix'
-  | 'feature'
-  | 'refactor'
-  | 'maintenance'
-  | 'dependency'
-  | 'test'
-  | 'documentation'
-  | 'mixed'
-  | 'other';
-
-type ComplexityLevel = 'low' | 'medium' | 'high';
-
-type FindingCategory =
-  | 'security'
-  | 'correctness'
-  | 'reliability'
-  | 'data_integrity'
-  | 'performance'
-  | 'compatibility'
-  | 'maintainability'
-  | 'test_quality'
-  | 'documentation'
-  | 'accessibility'
-  | 'other';
-
-type SecurityClass =
-  | 'auth_access'
-  | 'injection'
-  | 'data_protection'
-  | 'request_resource_boundary'
-  | 'deserialization_object_integrity'
-  | 'dependency_supply_chain'
-  | 'memory_safety'
-  | 'availability'
-  | 'concurrency'
-  | 'security_configuration'
-  | 'other';
 
 type DistributionRow<T extends string> = {
   value: T;
@@ -97,9 +72,7 @@ type BarItem = {
 };
 
 const impactLabels = {
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
+  ...CODE_REVIEW_ANALYTICS_IMPACT_LEVEL_LABELS,
   unclassified: 'Unclassified (low confidence)',
 } as const;
 
@@ -109,52 +82,6 @@ const impactColors = {
   high: 'bg-chart-5',
   unclassified: 'bg-chart-4',
 } as const satisfies Record<keyof typeof impactLabels, BarColor>;
-
-const complexityLabels = {
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-} as const satisfies Record<ComplexityLevel, string>;
-
-const changeTypeLabels = {
-  bug_fix: 'Bug fix',
-  feature: 'Feature',
-  refactor: 'Refactor',
-  maintenance: 'Maintenance',
-  dependency: 'Dependency',
-  test: 'Test',
-  documentation: 'Documentation',
-  mixed: 'Mixed',
-  other: 'Other',
-} as const satisfies Record<ChangeType, string>;
-
-const findingCategoryLabels = {
-  security: 'Security',
-  correctness: 'Correctness',
-  reliability: 'Reliability',
-  data_integrity: 'Data integrity',
-  performance: 'Performance',
-  compatibility: 'Compatibility',
-  maintainability: 'Maintainability',
-  test_quality: 'Test quality',
-  documentation: 'Documentation',
-  accessibility: 'Accessibility',
-  other: 'Other',
-} as const satisfies Record<FindingCategory, string>;
-
-const securityClassLabels = {
-  auth_access: 'Authentication and access',
-  injection: 'Injection',
-  data_protection: 'Data protection',
-  request_resource_boundary: 'Request and resource boundaries',
-  deserialization_object_integrity: 'Deserialization and object integrity',
-  dependency_supply_chain: 'Dependency and supply chain',
-  memory_safety: 'Memory safety',
-  availability: 'Availability',
-  concurrency: 'Concurrency',
-  security_configuration: 'Security configuration',
-  other: 'Other',
-} as const satisfies Record<SecurityClass, string>;
 
 const complexityOrder: ComplexityLevel[] = ['low', 'medium', 'high'];
 const impactOrder: Array<keyof ImpactBreakdown['impact']> = [
@@ -235,9 +162,9 @@ function SeverityBarList<Row extends SeverityBreakdownRow<string>>({
       {rows.map(row => {
         const rowDetail = detailForRow?.(row);
         const severityCounts = [
-          { label: 'Critical', count: row.critical },
-          { label: 'Warning', count: row.warning },
-          { label: 'Suggestion', count: row.suggestion },
+          { label: CODE_REVIEW_FINDING_SEVERITY_LABELS.critical, count: row.critical },
+          { label: CODE_REVIEW_FINDING_SEVERITY_LABELS.warning, count: row.warning },
+          { label: CODE_REVIEW_FINDING_SEVERITY_LABELS.suggestion, count: row.suggestion },
         ];
         const visibleSummary = severityCounts
           .filter(severity => severity.count > 0)
@@ -294,13 +221,16 @@ function SeverityLegend() {
       aria-hidden="true"
     >
       <span className="flex items-center gap-1.5">
-        <span className="bg-chart-5 size-2 rounded-full" /> Critical
+        <span className="bg-chart-5 size-2 rounded-full" />{' '}
+        {CODE_REVIEW_FINDING_SEVERITY_LABELS.critical}
       </span>
       <span className="flex items-center gap-1.5">
-        <span className="bg-chart-3 size-2 rounded-full" /> Warning
+        <span className="bg-chart-3 size-2 rounded-full" />{' '}
+        {CODE_REVIEW_FINDING_SEVERITY_LABELS.warning}
       </span>
       <span className="flex items-center gap-1.5">
-        <span className="bg-chart-2 size-2 rounded-full" /> Suggestion
+        <span className="bg-chart-2 size-2 rounded-full" />{' '}
+        {CODE_REVIEW_FINDING_SEVERITY_LABELS.suggestion}
       </span>
     </div>
   );
@@ -407,7 +337,7 @@ function ChangeProfileSection({
     const row = complexityByValue.get(value);
     return {
       key: value,
-      label: complexityLabels[value],
+      label: CODE_REVIEW_ANALYTICS_COMPLEXITY_LEVEL_LABELS[value],
       count: row?.count ?? 0,
       detail: lowConfidenceDetail(row?.lowConfidenceCount ?? 0),
       color: 'bg-chart-1' as const,
@@ -417,7 +347,7 @@ function ChangeProfileSection({
     .sort((left, right) => right.count - left.count || left.value.localeCompare(right.value))
     .map(row => ({
       key: row.value,
-      label: changeTypeLabels[row.value],
+      label: CODE_REVIEW_ANALYTICS_CHANGE_TYPE_LABELS[row.value],
       count: row.count,
       detail: lowConfidenceDetail(row.lowConfidenceCount),
       color: 'bg-chart-2' as const,
@@ -488,7 +418,7 @@ function FindingTaxonomySection({
             <SeverityBarList
               rows={findingBreakdown}
               label="Finding category and severity distribution"
-              labelForRow={row => findingCategoryLabels[row.value]}
+              labelForRow={row => CODE_REVIEW_FINDING_CATEGORY_LABELS[row.value]}
             />
           ) : (
             <p className="text-muted-foreground text-sm">
@@ -501,7 +431,7 @@ function FindingTaxonomySection({
             <SeverityBarList
               rows={securityBreakdown}
               label="Security concern class and severity distribution"
-              labelForRow={row => securityClassLabels[row.value]}
+              labelForRow={row => CODE_REVIEW_FINDING_SECURITY_CLASS_LABELS[row.value]}
             />
           </BreakdownCard>
         )}

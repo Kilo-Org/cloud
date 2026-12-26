@@ -1763,7 +1763,9 @@ describe('SessionDetailScreen foreground refresh scope', () => {
 
     expect(firstQueryFn).toHaveBeenCalledTimes(1);
     expect(nextQueryFn).not.toHaveBeenCalled();
-    expect(rawQueryFn).not.toHaveBeenCalled();
+    // The overridden query options stand in for `getWithRuntimeState`, so the
+    // tRPC fallback path must not also fire for the resumed query.
+    expect(sessionRuntimeStateQueryMock).not.toHaveBeenCalled();
     expect(resumedResult).toEqual({ session_id: firstSessionId, associatedPr: null });
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();

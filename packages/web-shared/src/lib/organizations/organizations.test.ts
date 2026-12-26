@@ -35,6 +35,7 @@ import {
   getUserOrganizationsWithSeats,
   getProfileOrganizations,
   createOrganization,
+  defaultOrganizationSettings,
   addUserToOrganization,
   addSsoUserToOrganization,
   OrganizationRoleUpdateLimitError,
@@ -126,6 +127,15 @@ describe('Organizations', () => {
   });
 
   describe('createOrganization', () => {
+    test('returns fresh base default settings on every call', () => {
+      const first = defaultOrganizationSettings();
+      const second = defaultOrganizationSettings();
+
+      expect(first).toEqual({ enable_usage_limits: false, code_indexing_enabled: true });
+      expect(second).toEqual(first);
+      expect(first).not.toBe(second);
+    });
+
     test('enables recommendations digest for new enterprise organizations only', async () => {
       const user = await insertTestUser();
 
@@ -817,6 +827,10 @@ describe('Organizations', () => {
       expect(organization.updated_at).toBeDefined();
       expect(organization.total_microdollars_acquired - organization.microdollars_used).toBe(0);
       expect(organization.auto_top_up_enabled).toBe(false);
+      expect(organization.settings).toMatchObject({
+        enable_usage_limits: false,
+        code_indexing_enabled: true,
+      });
 
       const userOrgs = await getUserOrganizationsWithSeats(user.id);
 

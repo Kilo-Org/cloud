@@ -1,7 +1,16 @@
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { describe, expect, it, vi, type Mock } from 'vitest';
-import { secretsFor } from '../src/secrets';
+import devVarsExample from '../.dev.vars.example?raw';
+import wranglerTest from '../wrangler.test.jsonc?raw';
+import stsPolicy from '../../sts/policy/audit-relay.yaml?raw';
+import workloadsRaw from '../../../dev/local/auth/workloads.json?raw';
+import {
+  AUDIT_RELAY_SECRET_NAMES,
+  LOCAL_AUDIT_RELAY_SECRET_KEYS,
+  PRODUCTION_AUDIT_RELAY_SECRET_KEYS,
+  secretsFor,
+} from '../src/secrets';
 import type { SecretsEnv } from '../src/secrets';
 
 const FETCHED_AT = '2026-11-25T10:00:00.000Z';
@@ -120,6 +129,90 @@ describe('secretsFor', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+function sortedKeys(names: readonly string[]): string[] {
+  return [...names].sort();
+}
+
+function localSecretsFromDevVars(source: string): Record<string, string> {
+  const prefix = 'AUDIT_RELAY_LOCAL_SECRETS=';
+  const line = source
+    .split(/\r?\n/)
+    .map(entry => entry.trim())
+    .find(entry => entry.startsWith(prefix));
+  if (!line) throw new Error('AUDIT_RELAY_LOCAL_SECRETS missing from .dev.vars.example');
+  return JSON.parse(line.slice(prefix.length)) as Record<string, string>;
+}
+
+function localSecretsFromWrangler(source: string): Record<string, string> {
+  const match = /"AUDIT_RELAY_LOCAL_SECRETS"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(source);
+  if (!match) throw new Error('AUDIT_RELAY_LOCAL_SECRETS missing from wrangler.test.jsonc');
+  return JSON.parse(JSON.parse(match[1]!)) as Record<string, string>;
+}
+
+function parseStsPolicySecrets(source: string): { base: string[]; production: string[] } {
+  const base: string[] = [];
+  const production: string[] = [];
+  let mode: 'base' | 'grant' | 'other' = 'other';
+  let productionIndent: number | null = null;
+  for (const raw of source.split(/\r?\n/)) {
+    const line = raw.replace(/\s+#.*$/, '');
+    const text = line.trim();
+    if (text === '' || text.startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      productionIndent = null;
+      mode = text === 'secrets:' ? 'base' : text === 'environmentGrants:' ? 'grant' : 'other';
+      continue;
+    }
+    if (mode === 'base' && text.startsWith('- ')) {
+      base.push(text.slice(2).trim());
+      continue;
+    }
+    if (mode !== 'grant') continue;
+    if (productionIndent === null) {
+      if (text === 'production:') productionIndent = indent;
+      continue;
+    }
+    if (indent <= productionIndent) {
+      productionIndent = null;
+      continue;
+    }
+    if (text.startsWith('- ')) production.push(text.slice(2).trim());
+  }
+  return { base, production };
+}
+
+describe('secret name parity', () => {
+  it('keeps .dev.vars.example local secrets in sync', () => {
+    const keys = Object.keys(localSecretsFromDevVars(devVarsExample));
+    expect(sortedKeys(keys)).toEqual(sortedKeys(LOCAL_AUDIT_RELAY_SECRET_KEYS));
+  });
+
+  it('keeps wrangler.test.jsonc local secrets in sync', () => {
+    const keys = Object.keys(localSecretsFromWrangler(wranglerTest));
+    expect(sortedKeys(keys)).toEqual(sortedKeys(LOCAL_AUDIT_RELAY_SECRET_KEYS));
+  });
+
+  it('keeps the STS policy production grants in sync', () => {
+    const policy = parseStsPolicySecrets(stsPolicy);
+    expect(sortedKeys([...policy.base, ...policy.production])).toEqual(
+      sortedKeys(PRODUCTION_AUDIT_RELAY_SECRET_KEYS)
+    );
+  });
+
+  it('keeps local development overrides in sync', () => {
+    const workloads = JSON.parse(workloadsRaw) as Record<string, { secrets?: string[] }>;
+    const override = workloads['audit-relay']?.secrets ?? [];
+    expect(sortedKeys(override)).toEqual(
+      sortedKeys([AUDIT_RELAY_SECRET_NAMES.localSlackWebhookPage])
+    );
+    const policy = parseStsPolicySecrets(stsPolicy);
+    expect(sortedKeys([...policy.base, ...override])).toEqual(
+      sortedKeys(LOCAL_AUDIT_RELAY_SECRET_KEYS)
+    );
   });
 });
 

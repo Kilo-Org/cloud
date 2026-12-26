@@ -86,6 +86,14 @@ const mockListNativelyUninstallableIds =
   jest.fn<(integrations: readonly PlatformIntegration[]) => Promise<Set<string>>>();
 const mockGetPrimaryGitHubIntegrationForOrganization =
   jest.fn<(organizationId: string) => Promise<PlatformIntegration | null>>();
+const mockUpdateModel =
+  jest.fn<
+    (
+      owner: Owner,
+      modelSlug: string,
+      integrationId?: string
+    ) => Promise<{ success: boolean; error?: string }>
+  >();
 const mockUninstallApp = jest.fn<() => Promise<{ success: boolean; message: string }>>();
 const mockCheckUserPendingInstallation =
   jest.fn<
@@ -182,6 +190,8 @@ jest.mock('@/lib/integrations/github-apps-service', () => ({
   listIntegrations: (owner: Owner) => mockListIntegrations(owner),
   listNativelyUninstallableIds: (integrations: readonly PlatformIntegration[]) =>
     mockListNativelyUninstallableIds(integrations),
+  updateModel: (owner: Owner, modelSlug: string, integrationId?: string) =>
+    mockUpdateModel(owner, modelSlug, integrationId),
   uninstallApp: () => mockUninstallApp(),
   checkUserPendingInstallation: (userId: string) => mockCheckUserPendingInstallation(userId),
   listBranches: (owner: Owner, integrationId: string, repositoryFullName: string) =>
@@ -380,6 +390,7 @@ let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
     }>;
     installations: Array<{
       id: string;
+      canManageModel: boolean;
       reviewAssignments: Array<{ repositoryId: number; organizationId: string }>;
     }>;
   }>;
@@ -402,6 +413,11 @@ let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
     accountLogin: string;
     appType?: 'standard' | 'lite';
   }) => Promise<{ success: boolean }>;
+  updateModel: (input: {
+    organizationId?: string;
+    integrationId?: string;
+    modelSlug: string;
+  }) => Promise<{ success: boolean; error?: string }>;
   uninstallApp: (input: {
     organizationId?: string;
     integrationId?: string;
@@ -745,6 +761,7 @@ describe('githubAppsRouter organization install capability', () => {
     mockListIntegrations.mockResolvedValue([]);
     mockGetPrimaryGitHubIntegrationForOrganization.mockResolvedValue(null);
     mockUninstallApp.mockResolvedValue({ success: true, message: 'GitHub App uninstalled' });
+    mockUpdateModel.mockResolvedValue({ success: true });
     mockGetGitHubReviewOrganizationFamily.mockReset();
     mockListGitHubReviewRepositoryAssignmentsForInstallations.mockReset().mockResolvedValue([]);
   });
@@ -993,6 +1010,59 @@ describe('githubAppsRouter organization install capability', () => {
       expect(listed.installations).toHaveLength(0);
     }
   );
+
+  it.each(organizationRoles)(
+    'reports model-editing capability for organization %s roles',
+    async role => {
+      mockEnsureOrganizationAccess.mockResolvedValue(role);
+      mockListIntegrations.mockResolvedValue([
+        { ...organizationIntegration(), github_connection_role: 'workflow' },
+      ]);
+      const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+      const listed = await caller.listOrganizationInstallations({ organizationId });
+
+      expect(listed.installations).toHaveLength(1);
+      expect(listed.installations[0]?.canManageModel).toBe(role === 'owner' || role === 'admin');
+    }
+  );
+
+  it.each(['billing_manager', 'member'] satisfies OrganizationRole[])(
+    'refuses model updates from organization %s roles',
+    async role => {
+      mockEnsureOrganizationAccess.mockImplementation(async (_ctx, _organizationId, roles) => {
+        if (roles && !roles.includes(role)) {
+          throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Organization role required' });
+        }
+        return role;
+      });
+      const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+      await expect(
+        caller.updateModel({ organizationId, integrationId, modelSlug: 'test/model' })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ user: expect.objectContaining({ id: 'user-1' }) }),
+        organizationId,
+        organizationManageRoles
+      );
+      expect(mockUpdateModel).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(organizationManageRoles)('updates the model for organization %s roles', async role => {
+    mockEnsureOrganizationAccess.mockResolvedValue(role);
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(
+      caller.updateModel({ organizationId, integrationId, modelSlug: 'test/model' })
+    ).resolves.toEqual({ success: true });
+    expect(mockUpdateModel).toHaveBeenCalledWith(
+      { type: 'org', id: organizationId },
+      'test/model',
+      integrationId
+    );
+  });
 
   it('hides additional installation capability for organizations outside the allowlist', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
